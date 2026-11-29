@@ -230,6 +230,7 @@ export function SelectMeetingTemplateModal({
               variant="secondary"
               size="sm"
               leadingIcon={RefreshCw}
+              disabled={loading || Boolean(selectingId)}
               onClick={() => void loadPublishedTemplates()}
             >
               Retry
@@ -242,6 +243,7 @@ export function SelectMeetingTemplateModal({
             Loading published meeting templates…
           </div>
         ) : templates.length === 0 ? (
+          error ? null : (
           <div
             style={{
               padding: 28,
@@ -273,6 +275,7 @@ export function SelectMeetingTemplateModal({
               </Button>
             )}
           </div>
+          )
         ) : (
           <>
             {templates.length > 3 && (

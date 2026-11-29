@@ -269,8 +269,20 @@ describe("Authorized template loading, error recovery, retry & permission change
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/Company A directory unavailable/i);
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByText(/No published meeting templates available/i)).not.toBeInTheDocument();
 
-    // Permission updates to Company B while modal stays open -> reloads automatically and clears error
+    // Retry when Company A recovers -> clears error and loads Company A template
+    const alphaTpl = makeDirectoryEntry(TPL_A, COMPANY_A, "Alpha Published");
+    state.listManagedTemplates.mockImplementation(async (tid: string | null) => {
+      if (tid === COMPANY_A) return [alphaTpl];
+      if (tid === COMPANY_B) return [betaTpl];
+      return [];
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Alpha Published")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // Permission updates to Company B while modal stays open -> reloads automatically
     act(() => {
       updateMockAccess({
         is_super_admin: false,
