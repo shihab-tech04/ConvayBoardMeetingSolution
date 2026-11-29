@@ -694,7 +694,7 @@ export function ParticipantSelectorStep({
                 <span
                   className="flex items-center justify-center w-8 h-8 rounded-xl transition-all"
                   style={isActive
-                    ? { background: "var(--color-primary)", color: "#fff", boxShadow: "0 2px 8px rgba(75,86,148,.3)" }
+                    ? { background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", boxShadow: "0 2px 8px var(--color-primary-shadow, rgba(75,86,148,.3))" }
                     : { background: "rgba(98,105,129,.12)", color: "#626981" }}
                 >
                   <Icon size={15} strokeWidth={2} aria-hidden="true" />

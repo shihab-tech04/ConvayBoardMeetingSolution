@@ -138,7 +138,7 @@ function RichToolbar({ editor }: { editor: ReturnType<typeof useEditor> }) {
           placeholder="https://example.com"
           style={{ flex: 1, minWidth: 160, border: "1px solid var(--color-border)", borderRadius: 4, padding: "3px 8px", fontSize: "0.78rem", background: "var(--color-card)", color: "var(--color-foreground)", outline: "none" }}
         />
-        <button type="button" onClick={applyLink} style={{ padding: "3px 10px", borderRadius: 4, border: "none", background: "var(--color-primary)", color: "#fff", fontSize: "0.75rem", cursor: "pointer", fontWeight: 600 }}>
+        <button type="button" onClick={applyLink} style={{ padding: "3px 10px", borderRadius: 4, border: "none", background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", fontSize: "0.75rem", cursor: "pointer", fontWeight: 600 }}>
           {linkUrl.trim() ? "Apply" : "Remove"}
         </button>
         <button type="button" onClick={() => setLinkOpen(false)} style={{ padding: "3px 8px", borderRadius: 4, border: "1px solid var(--color-border)", background: "transparent", fontSize: "0.75rem", cursor: "pointer", color: "var(--color-text-secondary)" }}>

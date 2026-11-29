@@ -4,11 +4,11 @@
   "version": "0.0.1",
   "type": "module",
   "scripts": {
-    "build": "vite build --config vite.figma.config.ts",
+    "build": "vite build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "dev": "vite --host 0.0.0.0 --config vite.figma.config.ts",
-    "preview": "vite preview --config vite.figma.config.ts",
+    "dev": "vite --host 0.0.0.0 --port 3000",
+    "preview": "vite preview --host 0.0.0.0 --port 3000",
     "format": "oxfmt"
   },
   "dependencies": {
@@ -76,11 +76,9 @@
       "optional": true
     }
   },
-  "pnpm": {
-    "overrides": {
-      "vite": "6.3.5",
-      "lodash": "4.18.1",
-      "yaml@1": "1.10.3"
-    }
+  "overrides": {
+    "vite": "6.3.5",
+    "lodash": "4.18.1",
+    "yaml": "1.10.3"
   }
 }

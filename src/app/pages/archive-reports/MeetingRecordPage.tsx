@@ -186,7 +186,7 @@ export function MeetingRecordPage() {
           onClick={() => { void Promise.resolve(meetingReg.refresh?.()).catch(error =>
             toast.error(error instanceof Error ? error.message : "Unable to load the meeting record.")
           ); }}
-          style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "#fff", border: "none", cursor: "pointer" }}
+          style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}
         >
           Retry Loading
         </button>
@@ -202,7 +202,7 @@ export function MeetingRecordPage() {
         <p style={{ color: "var(--color-muted-foreground)", marginBottom: "1.5rem" }}>
           No meeting record found for ID: {meetingId}
         </p>
-        <button onClick={() => navigate(-1)} style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "#fff", border: "none", cursor: "pointer" }}>
+        <button onClick={() => navigate(-1)} style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}>
           Go Back
         </button>
       </div>
@@ -319,7 +319,7 @@ export function MeetingRecordPage() {
           <div role="alert" style={{ textAlign: "center", padding: "1.5rem" }}>
             <p style={{ marginBottom: "0.75rem" }}>Unable to load meeting participants.</p>
             <button type="button" onClick={() => { void Promise.resolve(participantReg.refresh?.()).catch(() => toast.error("Unable to refresh participants.")); }}
-              style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "#fff", border: "none", cursor: "pointer" }}>Retry</button>
+              style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}>Retry</button>
           </div>
         ) : participantHistoryState === "empty" ? (
           <EmptyState icon={Users} message="No participant records linked to this meeting." />
@@ -349,7 +349,7 @@ export function MeetingRecordPage() {
           <div role="alert" style={{ textAlign: "center", padding: "1.5rem" }}>
             <p style={{ marginBottom: "0.75rem" }}>Unable to load attendance history.</p>
             <button type="button" onClick={() => { void Promise.resolve(attendanceReg.refresh?.()).catch(() => toast.error("Unable to refresh attendance.")); }}
-              style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "#fff", border: "none", cursor: "pointer" }}>Retry</button>
+              style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}>Retry</button>
           </div>
         ) : attendanceHistoryState === "empty" ? (
           <EmptyState icon={Users} message="No attendance records for this meeting." />
@@ -780,7 +780,7 @@ export function MeetingRecordPage() {
                       setBusyMinutesId(null);
                     }
                   }}
-                  style={{ padding: "4px 12px", borderRadius: 6, fontSize: "0.78rem", background: "var(--color-primary)", color: "#fff", border: "none", cursor: "pointer" }}
+                  style={{ padding: "4px 12px", borderRadius: 6, fontSize: "0.78rem", background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}
                 >
                   Submit Revision Request
                 </button>
@@ -828,7 +828,7 @@ export function MeetingRecordPage() {
                       toast.error(error instanceof Error ? error.message : "Could not update minutes.");
                     } finally { setBusyMinutesId(null); }
                   }}
-                  style={{ padding: "4px 14px", borderRadius: 6, fontSize: "0.8rem", background: "var(--color-primary)", color: "#fff", border: "none", cursor: "pointer" }}
+                  style={{ padding: "4px 14px", borderRadius: 6, fontSize: "0.8rem", background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}
                 >
                   Save
                 </button>
@@ -921,7 +921,7 @@ export function MeetingRecordPage() {
                           {parentOptions.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
                         </select>
                         <button
-                          style={{ marginLeft: "0.5rem", padding: "0.3rem 0.75rem", borderRadius: 6, background: "var(--color-primary)", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.78rem", fontWeight: 600 }}
+                          style={{ marginLeft: "0.5rem", padding: "0.3rem 0.75rem", borderRadius: 6, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.78rem", fontWeight: 600 }}
                           onClick={async () => {
                             const parentId = tempAgendaParent[a.id];
                             const saved = await agendaReg.update(a.id, {

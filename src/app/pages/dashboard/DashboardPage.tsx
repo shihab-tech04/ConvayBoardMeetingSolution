@@ -131,7 +131,7 @@ function MeetingDetailModal({ meeting, onClose, navigate, startAction }: Meeting
   const { themeId } = useSettings();
   const isDark = themeId === "dark-mode";
   const heroBg = isDark
-    ? "linear-gradient(135deg, #1e2130 0%, #252836 100%)"
+    ? "linear-gradient(135deg, var(--color-surface-secondary, #20232D) 0%, var(--color-surface-raised, #272B36) 100%)"
     : "linear-gradient(135deg, var(--color-primary-dark) 0%, var(--color-primary) 100%)";
 
   // Body scroll lock
@@ -419,10 +419,10 @@ function HeroSlide({ meeting, now, navigate, primaryAction, startAction, userRol
   const isDark = themeId === "dark-mode";
 
   const primaryStyle: React.CSSProperties =
-    action.tone === "warning" ? { background: "var(--color-warning)", color: "#fff", border: "none" }
-    : action.tone === "success" ? { background: "var(--color-success)", color: "#fff", border: "none" }
+    action.tone === "warning" ? { background: "var(--color-warning)", color: "var(--color-on-warning, #fff)", border: "none" }
+    : action.tone === "success" ? { background: "var(--color-success)", color: "var(--color-on-success, #fff)", border: "none" }
     : action.tone === "primary" ? (isDark
-        ? { background: "var(--color-primary)", color: "#fff", border: "none", boxShadow: "0 2px 8px rgba(0,0,0,0.3)" }
+        ? { background: "var(--color-primary)", color: "var(--color-text-on-primary, #171A38)", border: "none", boxShadow: "0 2px 8px rgba(0,0,0,0.3)" }
         : { background: "#fff", color: "var(--color-primary-dark)", border: "none", boxShadow: "0 2px 8px rgba(0,0,0,0.2)" })
     : { background: "rgba(255,255,255,0.18)", color: "#fff", border: "1px solid rgba(255,255,255,0.3)" };
 
@@ -541,7 +541,7 @@ function MeetingHeroCarousel({ meetings, now, navigate, getPrimaryAction, getSta
   const { themeId } = useSettings();
   const isDark = themeId === "dark-mode";
   const carouselBg = isDark
-    ? "linear-gradient(140deg, #1e2130 0%, #252836 100%)"
+    ? "linear-gradient(140deg, var(--color-surface-secondary, #20232D) 0%, var(--color-surface-raised, #272B36) 100%)"
     : "linear-gradient(140deg, var(--color-primary-dark) 0%, var(--color-primary) 100%)";
 
   const total = meetings.length;
@@ -583,8 +583,9 @@ function MeetingHeroCarousel({ meetings, now, navigate, getPrimaryAction, getSta
     <div
       style={{
         background: carouselBg,
+        border: isDark ? "1px solid var(--color-border)" : "none",
         borderRadius: "var(--radius-xl)", color: "#fff",
-        boxShadow: isDark ? "0 4px 20px rgba(0,0,0,0.4)" : "0 4px 20px rgba(52,61,115,0.22)",
+        boxShadow: isDark ? "var(--shadow-md)" : "0 4px 20px rgba(52,61,115,0.22)",
         position: "relative", overflow: "hidden",
         minHeight: 268, flex: 1,
       }}

@@ -107,9 +107,9 @@ export const THEMES: Record<ThemeId, ThemeConfig> = {
   "dark-mode": {
     id: "dark-mode",
     name: "Dark Mode",
-    primary: "#0F828C",
-    primaryDark: "#0B6269",
-    primaryLight: "#0B3034",
+    primary: "#A8B3FF",
+    primaryDark: "#909DF5",
+    primaryLight: "#30386B",
     secondary: "#A9BED9",
     accent: "#F2C76D",
     background: "#121319",

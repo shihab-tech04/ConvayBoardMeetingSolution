@@ -1,5 +1,6 @@
+import { useMemo, type ReactNode } from "react";
 import { createTheme, ThemeProvider } from "@mui/material/styles";
-import type { ReactNode } from "react";
+import { useSettings } from "../../hooks/useSettings";
 
 const _origError = console.error.bind(console);
 console.error = (...args: unknown[]) => {
@@ -7,105 +8,122 @@ console.error = (...args: unknown[]) => {
   _origError(...args);
 };
 
-const muiTheme = createTheme({
-  components: {
-    MuiPaper: {
-      styleOverrides: {
-        root: {
-          border: "1px solid var(--color-border)",
-          boxShadow: "0 4px 16px rgba(0,0,0,0.08), 0 1px 4px rgba(0,0,0,0.04)",
-          borderRadius: "var(--radius-md)",
-          backgroundColor: "var(--color-surface)",
-          color: "var(--color-text-primary)",
-        },
-      },
+function buildMuiTheme(isDark: boolean) {
+  return createTheme({
+    palette: {
+      mode: isDark ? "dark" : "light",
     },
-    MuiMenu: {
-      styleOverrides: {
-        paper: { marginTop: "4px" },
-        list: { padding: "4px" },
-      },
-    },
-    MuiMenuItem: {
-      styleOverrides: {
-        root: {
-          fontSize: "13px",
-          color: "var(--color-text-primary)",
-          borderRadius: "var(--radius-sm)",
-          minHeight: "36px",
-          "&:hover": {
-            backgroundColor: "var(--color-primary-alpha-6)",
-            color: "var(--color-primary)",
+    components: {
+      MuiPaper: {
+        styleOverrides: {
+          root: {
+            border: "1px solid var(--color-border)",
+            boxShadow: "var(--shadow-md, 0 4px 16px rgba(0,0,0,0.08))",
+            borderRadius: "var(--radius-md, 8px)",
+            backgroundColor: isDark ? "var(--color-surface-raised, #272B36)" : "var(--color-surface)",
+            backgroundImage: "none",
+            color: "var(--color-text-primary)",
           },
-          "&.Mui-selected": {
-            backgroundColor: "var(--color-primary-alpha-10)",
-            color: "var(--color-primary)",
-            fontWeight: 600,
-            "&:hover": { backgroundColor: "var(--color-primary-alpha-12)" },
+        },
+      },
+      MuiMenu: {
+        styleOverrides: {
+          paper: { marginTop: "4px" },
+          list: { padding: "4px" },
+        },
+      },
+      MuiMenuItem: {
+        styleOverrides: {
+          root: {
+            fontSize: "13px",
+            color: "var(--color-text-primary)",
+            borderRadius: "var(--radius-sm, 6px)",
+            minHeight: "36px",
+            "&:hover": {
+              backgroundColor: "var(--color-primary-alpha-6)",
+              color: "var(--color-primary)",
+            },
+            "&.Mui-selected": {
+              backgroundColor: "var(--color-primary-alpha-10)",
+              color: "var(--color-primary)",
+              fontWeight: 600,
+              "&:hover": { backgroundColor: "var(--color-primary-alpha-12)" },
+            },
+            "&.Mui-focused": { backgroundColor: "var(--color-primary-alpha-6)" },
           },
-          "&.Mui-focused": { backgroundColor: "var(--color-primary-alpha-6)" },
         },
       },
-    },
-    MuiOutlinedInput: {
-      styleOverrides: {
-        root: {
-          borderRadius: "var(--radius-md)",
-          backgroundColor: "var(--color-surface)",
-          color: "var(--color-text-primary)",
-          fontSize: "14px",
-        },
-        notchedOutline: {
-          borderColor: "var(--color-border)",
-        },
-      },
-    },
-    MuiInputLabel: {
-      styleOverrides: {
-        root: {
-          color: "var(--color-text-secondary)",
-          fontSize: "14px",
-          "&.Mui-focused": { color: "var(--color-primary)" },
-          "&.Mui-error": { color: "var(--color-error)" },
+      MuiOutlinedInput: {
+        styleOverrides: {
+          root: {
+            borderRadius: "var(--radius-md, 8px)",
+            backgroundColor: isDark ? "var(--color-input-background, #20232D)" : "var(--color-surface)",
+            color: "var(--color-text-primary)",
+            fontSize: "14px",
+            "&:hover .MuiOutlinedInput-notchedOutline": {
+              borderColor: isDark ? "var(--color-border-strong, #4A5060)" : "var(--color-primary)",
+            },
+            "&.Mui-focused .MuiOutlinedInput-notchedOutline": {
+              borderColor: "var(--color-input-focus, var(--color-primary))",
+            },
+          },
+          notchedOutline: {
+            borderColor: isDark ? "var(--color-input-border, #414756)" : "var(--color-border)",
+          },
         },
       },
-    },
-    MuiFormHelperText: {
-      styleOverrides: {
-        root: {
-          fontSize: "12px",
-          marginLeft: 0,
-          color: "var(--color-text-secondary)",
-          "&.Mui-error": { color: "var(--color-error)" },
+      MuiInputLabel: {
+        styleOverrides: {
+          root: {
+            color: "var(--color-text-secondary)",
+            fontSize: "14px",
+            "&.Mui-focused": { color: "var(--color-primary)" },
+            "&.Mui-error": { color: "var(--color-error)" },
+          },
         },
       },
-    },
-    MuiSelect: {
-      styleOverrides: {
-        icon: { color: "var(--color-text-secondary)" },
-      },
-    },
-    MuiPopover: {
-      styleOverrides: {
-        paper: {
-          border: "1px solid var(--color-border)",
-          boxShadow: "0 4px 16px rgba(0,0,0,0.08), 0 1px 4px rgba(0,0,0,0.04)",
+      MuiFormHelperText: {
+        styleOverrides: {
+          root: {
+            fontSize: "12px",
+            marginLeft: 0,
+            color: "var(--color-text-secondary)",
+            "&.Mui-error": { color: "var(--color-error)" },
+          },
         },
       },
+      MuiSelect: {
+        styleOverrides: {
+          icon: { color: "var(--color-text-secondary)" },
+        },
+      },
+      MuiPopover: {
+        styleOverrides: {
+          paper: {
+            border: "1px solid var(--color-border)",
+            boxShadow: "var(--shadow-md, 0 4px 16px rgba(0,0,0,0.08))",
+            backgroundColor: isDark ? "var(--color-surface-overlay, #2D323F)" : "var(--color-surface)",
+            backgroundImage: "none",
+          },
+        },
+      },
+      MuiCssBaseline: { styleOverrides: "" },
     },
-    MuiCssBaseline: { styleOverrides: "" },
-  },
-  shadows: [
-    "none",
-    "0 1px 3px rgba(0,0,0,0.04)",
-    "0 2px 6px rgba(0,0,0,0.06)",
-    "0 4px 12px rgba(0,0,0,0.08)",
-    "0 4px 16px rgba(0,0,0,0.08)",
-    ...Array(20).fill("0 4px 20px rgba(0,0,0,0.10)"),
-  ] as any,
-});
+    shadows: [
+      "none",
+      "0 1px 3px rgba(0,0,0,0.04)",
+      "0 2px 6px rgba(0,0,0,0.06)",
+      "0 4px 12px rgba(0,0,0,0.08)",
+      "0 4px 16px rgba(0,0,0,0.08)",
+      ...Array(20).fill("0 4px 20px rgba(0,0,0,0.10)"),
+    ] as any,
+  });
+}
 
 export function MuiProvider({ children, ...rest }: { children: ReactNode; [key: string]: unknown }) {
   void rest;
+  const { themeId } = useSettings();
+  const isDark = themeId === "dark-mode";
+  const muiTheme = useMemo(() => buildMuiTheme(isDark), [isDark]);
   return <ThemeProvider theme={muiTheme}>{children}</ThemeProvider>;
 }
