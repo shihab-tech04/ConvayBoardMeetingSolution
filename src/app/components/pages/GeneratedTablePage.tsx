@@ -530,6 +530,10 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
             if (step.recovered) toast.info("The saved step is invalid. Review Meeting Details before continuing.");
             setDrawer(null);
             setEditRow(null);
+            if (cfg.onOpenDraft) {
+              cfg.onOpenDraft(fresh, step.index);
+              return;
+            }
             setStepValues(buildInitialValuesFromRow(fresh, entryFields));
             setEntryStep(step.index);
             setWizardDraftId(draftId);

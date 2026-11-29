@@ -24,12 +24,18 @@ import { validateLeadershipRoster } from "../../pages/return-register/leadership
 import { readAttendanceRequirement, hasInvalidAttendanceRequirement } from "../../pages/return-register/attendanceRequirement";
 import { meetingAccessBlockers, meetingWizardAccess } from "../../pages/return-register/meetingAccess";
 import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "../../pages/return-register/meetingAgendaSelection";
+import {
+  resolveReviewStepMapping,
+  validateCustomFieldValue,
+} from "../../pages/meetings/templateEngine/templateDependencies";
+import { collectStepFields, type TemplateBuilderDefinition } from "../../pages/meetings/templateEngine/templateSchema";
 
 // ── Props ──────────────────────────────────────────────────────────────────────
 
 export interface MeetingReviewPanelProps {
   values: Record<string, EntryFormValue>;
   onGoToStep: (step: number) => void;
+  template?: TemplateBuilderDefinition;
   allAgendas?: AgendaSubmission[];
   agendaDocLinks?: AgendaDocumentLink[];
   allDocuments?: BoardDocument[];
@@ -42,7 +48,7 @@ export interface MeetingReviewPanelProps {
 // ── Sub-components ─────────────────────────────────────────────────────────────
 
 function SummaryCard({ icon, title, step, onEdit, children }: {
-  icon: React.ReactNode; title: string; step: number;
+  icon: React.ReactNode; title: string; step: number | null;
   onEdit: (step: number) => void; children: React.ReactNode;
 }) {
   return (
@@ -52,14 +58,16 @@ function SummaryCard({ icon, title, step, onEdit, children }: {
           {icon}
         </span>
         <span className="text-sm font-bold text-[var(--foreground)]">{title}</span>
-        <button
-          type="button"
-          className="ml-auto flex items-center gap-1.5 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors px-2.5 py-1 rounded-lg hover:bg-[var(--surface-raised)]"
-          onClick={() => onEdit(step)}
-          aria-label={`Edit ${title}`}
-        >
-          <Edit2 size={11} strokeWidth={2} /> Edit
-        </button>
+        {step !== null && (
+          <button
+            type="button"
+            className="ml-auto flex items-center gap-1.5 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors px-2.5 py-1 rounded-lg hover:bg-[var(--surface-raised)]"
+            onClick={() => onEdit(step)}
+            aria-label={`Edit ${title}`}
+          >
+            <Edit2 size={11} strokeWidth={2} /> Edit
+          </button>
+        )}
       </div>
       <div className="px-4 py-3 space-y-2">{children}</div>
     </div>
@@ -97,16 +105,9 @@ function Empty({ text }: { text: string }) {
 function v(values: Record<string, EntryFormValue>, key: string): string {
   const raw = values[key];
   if (raw == null || raw === "") return "";
-  if (Array.isArray(raw)) return raw.join(", ");
+  if (Array.isArray(raw)) return raw.map(item => (item instanceof File ? item.name : String(item))).join(", ");
+  if (typeof raw === "boolean") return raw ? "Yes" : "No";
   return String(raw);
-}
-
-/** Resolve a user display name from either a user ID or a legacy "Name — Designation" label. */
-function resolveUserName(val: string, bmsUsers: BmsUser[]): string {
-  if (!val) return "";
-  const byId = bmsUsers.find(u => u.id === val);
-  if (byId) return byId.name;
-  return val.split(" — ")[0].trim();
 }
 
 /** Resolve a governance body display name from id, body_id, or body_name. */
@@ -149,13 +150,64 @@ function scheduledDuration(startTime: string, endTime: string): number {
 
 interface Blocker { label: string; step: number }
 
+const CORE_REVIEW_FIELD_KEYS = new Set([
+  "meeting_title", "meeting_type", "committee", "meeting_date", "start_time", "end_time",
+  "time_zone", "chairperson", "secretary", "organizer", "confidentiality",
+  "purpose", "description", "notes", "mode", "venue",
+]);
+
 // ── Main Component ────────────────────────────────────────────────────────────
 
 export function MeetingReviewPanel({
-  values, onGoToStep,
+  values, onGoToStep, template,
   allAgendas = [], agendaDocLinks = [], allDocuments = [], documentVersions = [],
   governanceBodies = [], quorumRules = [], bmsUsers = [],
 }: MeetingReviewPanelProps) {
+
+  const stepMapping = useMemo(() => {
+    if (!template) {
+      return {
+        detailsStep: 0,
+        leadershipStep: 0,
+        participantsStep: 1,
+        agendasStep: 2,
+        modeQuorumStep: 3,
+      };
+    }
+    return resolveReviewStepMapping(template);
+  }, [template]);
+
+  const templateFieldKeys = useMemo(() => {
+    if (!template) return null;
+    return new Set(template.steps.flatMap(step => collectStepFields(step).map(f => f.key)));
+  }, [template]);
+
+  const hasDetails = stepMapping.detailsStep !== null;
+  const hasLeadership = !template || (
+    (templateFieldKeys?.has("chairperson") ?? false) ||
+    (templateFieldKeys?.has("secretary") ?? false) ||
+    (templateFieldKeys?.has("organizer") ?? false)
+  );
+  const hasParticipants = stepMapping.participantsStep !== null;
+  const hasAgendas = stepMapping.agendasStep !== null;
+  const hasModeQuorum = stepMapping.modeQuorumStep !== null;
+
+  const customStepSummaries = useMemo(() => {
+    if (!template) return [];
+    return template.steps
+      .map((step, stepIndex) => {
+        if (step.componentId === "review_schedule") return null;
+        const extraFields = collectStepFields(step).filter(f => !CORE_REVIEW_FIELD_KEYS.has(f.key));
+        if (extraFields.length === 0) return null;
+        return {
+          stepIndex,
+          stepId: step.id,
+          title: step.title,
+          fields: extraFields,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+  }, [template]);
 
   // ── Parse canonical blobs ──────────────────────────────────────────────────
   const relationshipState = useMemo(() => {
@@ -233,42 +285,89 @@ export function MeetingReviewPanel({
       configured: result.status !== "not_configured", met: result.status === "expected", ruleSource, result, rule };
   }, [values, governanceBodies, quorumRules, participants]);
 
-  // ── Scheduling blockers ────────────────────────────────────────────────────
+  // ── Scheduling blockers (step indices follow active template sequence) ──────
   const blockers = useMemo((): Blocker[] => {
     const out: Blocker[] = [];
-    for(const label of [...validateMeetingIdentity(identity),...validateMeetingSchedule(schedule),
-      ...leadership.missing.map(role=>meetingLeadershipLabel(role)+" must be selected from active registered users")])
-      out.push({label,step:0});
-    const body=findBody(identity.committee,governanceBodies);
-    if(body?.status && body.status!=="Active") out.push({label:`Governance body "${body.body_name}" is not active`,step:0});
-    if(relationshipState.error) out.push({label:relationshipState.error,step:/agenda|document/i.test(relationshipState.error)?2:1});
-    if(!relationshipState.error) validateLeadershipRoster(participants,leadership).forEach(label=>out.push({label,step:1}));
-    documentPlan.errors.forEach(label=>out.push({label,step:2}));
+    const detailsIdx = stepMapping.detailsStep ?? 0;
+    const leadershipIdx = stepMapping.leadershipStep ?? detailsIdx;
+    const participantsIdx = stepMapping.participantsStep;
+    const agendasIdx = stepMapping.agendasStep;
+    const modeIdx = stepMapping.modeQuorumStep;
 
-    if (participantStats.invalidAttendance) out.push({ label: "Correct invalid attendance requirements", step: 1 });
-    if (participantStats.total === 0)
-      out.push({ label: "At least one participant is required",                  step: 1 });
-    if (participantStats.required === 0)
-      out.push({ label: "At least one required participant must be assigned",    step: 1 });
-    if (participantStats.quorum === 0)
-      out.push({ label: "At least one quorum-eligible participant is required",  step: 1 });
+    if (hasDetails) {
+      for (const label of [...validateMeetingIdentity(identity), ...validateMeetingSchedule(schedule)]) {
+        out.push({ label, step: detailsIdx });
+      }
+      const body = findBody(identity.committee, governanceBodies);
+      if (body?.status && body.status !== "Active") {
+        out.push({ label: `Governance body "${body.body_name}" is not active`, step: detailsIdx });
+      }
+    }
 
-    // An agenda-free meeting is ready to schedule when the other gates pass.
-    // Check explicitly selected agendas using the same rules as Step 3 and Save.
-    validateOptionalMeetingAgendas(
-      relationshipState.error ? parseOptionalMeetingAgendas(values.selected_agenda_ids_json) : agendaEntries, allAgendas,
-    ).forEach(label => out.push({ label, step: 2 }));
+    if (hasLeadership) {
+      for (const role of leadership.missing) {
+        out.push({
+          label: `${meetingLeadershipLabel(role)} must be selected from active registered users`,
+          step: leadershipIdx,
+        });
+      }
+    }
 
-    meetingAccessBlockers({...values,...access}).forEach(label => out.push({ label, step: 3 }));
+    if (relationshipState.error) {
+      const targetIdx = /agenda|document/i.test(relationshipState.error)
+        ? (agendasIdx ?? 0)
+        : (participantsIdx ?? 0);
+      out.push({ label: relationshipState.error, step: targetIdx });
+    }
 
-    // Quorum is assessed at meeting time; an unconfigured or not-yet-met
-    // projection is information, not a scheduling blocker.
+    if (hasParticipants && participantsIdx !== null) {
+      if (!relationshipState.error && hasLeadership) {
+        validateLeadershipRoster(participants, leadership).forEach(label =>
+          out.push({ label, step: participantsIdx }),
+        );
+      }
+      if (participantStats.invalidAttendance) out.push({ label: "Correct invalid attendance requirements", step: participantsIdx });
+      if (participantStats.total === 0) out.push({ label: "At least one participant is required", step: participantsIdx });
+      if (participantStats.required === 0) out.push({ label: "At least one required participant must be assigned", step: participantsIdx });
+      if (participantStats.quorum === 0) out.push({ label: "At least one quorum-eligible participant is required", step: participantsIdx });
+    }
 
-    if (docStats.missingAccess > 0)
-      out.push({ label: `${docStats.missingAccess} document access conflict${docStats.missingAccess > 1 ? "s" : ""} must be resolved`, step: 2 });
+    if (hasAgendas && agendasIdx !== null) {
+      documentPlan.errors.forEach(label => out.push({ label, step: agendasIdx }));
+      validateOptionalMeetingAgendas(
+        relationshipState.error ? parseOptionalMeetingAgendas(values.selected_agenda_ids_json) : agendaEntries,
+        allAgendas,
+      ).forEach(label => out.push({ label, step: agendasIdx }));
+      if (docStats.missingAccess > 0) {
+        out.push({
+          label: `${docStats.missingAccess} document access conflict${docStats.missingAccess > 1 ? "s" : ""} must be resolved`,
+          step: agendasIdx,
+        });
+      }
+    }
+
+    if (hasModeQuorum && modeIdx !== null) {
+      meetingAccessBlockers({ ...values, ...access }).forEach(label => out.push({ label, step: modeIdx }));
+    }
+
+    if (template) {
+      template.steps.forEach((step, idx) => {
+        if (step.componentId === "review_schedule") return;
+        for (const field of collectStepFields(step)) {
+          if (CORE_REVIEW_FIELD_KEYS.has(field.key)) continue;
+          const err = validateCustomFieldValue(field, values);
+          if (err) out.push({ label: err, step: idx });
+        }
+      });
+    }
 
     return out;
-  }, [values, governanceBodies, bmsUsers, participantStats, agendaEntries, agendaStats, quorumStats, docStats, identity, schedule, leadership, participants, relationshipState, documentPlan, allAgendas]);
+  }, [
+    stepMapping, hasDetails, hasLeadership, hasParticipants, hasAgendas, hasModeQuorum,
+    identity, schedule, governanceBodies, leadership, relationshipState, participants,
+    participantStats, documentPlan, values, agendaEntries, allAgendas, docStats.missingAccess,
+    access, template,
+  ]);
 
   const isReady = blockers.length === 0;
   const scheduledMin = scheduledDuration(v(values, "start_time"), v(values, "end_time"));
@@ -330,125 +429,158 @@ export function MeetingReviewPanel({
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
 
         {/* Meeting */}
-        <SummaryCard icon={<CalendarDays size={13} strokeWidth={2} />} title="Meeting" step={0} onEdit={onGoToStep}>
-          <Row label="Title"           value={identity.meeting_title} />
-          <Row label="Type"            value={identity.meeting_type} />
-          <Row label="Governance Body" value={resolveBodyName(v(values, "committee"), governanceBodies)} />
-          <Row label="Date"            value={v(values, "meeting_date")} />
-          <Row label="Time"            value={[v(values, "start_time"), v(values, "end_time")].filter(Boolean).join(" – ")} />
-          <Row label="Time Zone"       value={schedule.time_zone} />
-          <Row label="Confidentiality" value={v(values, "confidentiality")} />
-          <MultilineRow label="Purpose" value={v(values, "purpose")} />
-          <MultilineRow label="Description" value={v(values, "description")} />
-          <MultilineRow label="Supporting Notes" value={v(values, "notes")} />
-          {scheduledMin > 0 && <Row label="Duration" value={durationLabel(scheduledMin)} />}
-        </SummaryCard>
+        {hasDetails && (
+          <SummaryCard icon={<CalendarDays size={13} strokeWidth={2} />} title="Meeting" step={stepMapping.detailsStep} onEdit={onGoToStep}>
+            <Row label="Title"           value={identity.meeting_title} />
+            <Row label="Type"            value={identity.meeting_type} />
+            <Row label="Governance Body" value={resolveBodyName(v(values, "committee"), governanceBodies)} />
+            <Row label="Date"            value={v(values, "meeting_date")} />
+            <Row label="Time"            value={[v(values, "start_time"), v(values, "end_time")].filter(Boolean).join(" – ")} />
+            <Row label="Time Zone"       value={schedule.time_zone} />
+            <Row label="Confidentiality" value={v(values, "confidentiality")} />
+            <MultilineRow label="Purpose" value={v(values, "purpose")} />
+            <MultilineRow label="Description" value={v(values, "description")} />
+            <MultilineRow label="Supporting Notes" value={v(values, "notes")} />
+            {scheduledMin > 0 && <Row label="Duration" value={durationLabel(scheduledMin)} />}
+          </SummaryCard>
+        )}
 
         {/* Leadership */}
-        <SummaryCard icon={<Landmark size={13} strokeWidth={2} />} title="Leadership" step={0} onEdit={onGoToStep}>
-          <Row label="Chairperson" value={leadership.names.chairperson || "Not verified"} warn={!leadership.ids.chairperson} />
-          <Row label="Secretary" value={leadership.names.secretary || "Not verified"} warn={!leadership.ids.secretary} />
-          <Row label="Organizer" value={leadership.names.organizer || "Not verified"} warn={!leadership.ids.organizer} />
-          {!v(values, "chairperson") && <Empty text="Chairperson not assigned" />}
-          {!v(values, "secretary")   && <Empty text="Secretary not assigned" />}
-        </SummaryCard>
+        {hasLeadership && (
+          <SummaryCard icon={<Landmark size={13} strokeWidth={2} />} title="Leadership" step={stepMapping.leadershipStep} onEdit={onGoToStep}>
+            <Row label="Chairperson" value={leadership.names.chairperson || "Not verified"} warn={!leadership.ids.chairperson} />
+            <Row label="Secretary" value={leadership.names.secretary || "Not verified"} warn={!leadership.ids.secretary} />
+            <Row label="Organizer" value={leadership.names.organizer || "Not verified"} warn={!leadership.ids.organizer} />
+            {!v(values, "chairperson") && <Empty text="Chairperson not assigned" />}
+            {!v(values, "secretary")   && <Empty text="Secretary not assigned" />}
+          </SummaryCard>
+        )}
 
         {/* Participants */}
-        <SummaryCard icon={<Users size={13} strokeWidth={2} />} title="Participants" step={1} onEdit={onGoToStep}>
-          {participantStats.total > 0 ? (
-            <>
-              <Row label="Total"           value={String(participantStats.total)} />
-              <Row label="Required"        value={String(participantStats.required)} />
-              <Row label="Optional"        value={String(participantStats.optional)} />
-              <Row label="By Invitation"   value={String(participantStats.invited)} />
-              <Row label="Voting Eligible" value={String(participantStats.voting)} />
-              <Row label="Quorum Eligible" value={String(participantStats.quorum)} />
-              {participantStats.presenters > 0 && <Row label="Presenters" value={String(participantStats.presenters)} />}
-              {participants.map(p=><MultilineRow key={p.user_id} label={p.user_name || p.user_id} value={[p.participant_type,readAttendanceRequirement(p),p.voting_eligible?"Voting eligible":"Not voting eligible",p.quorum_eligible?"Quorum eligible":"Not quorum eligible",p.user_id].join(" · ")} />)}
-              {!participants.some(p=>p.user_id===leadership.ids.chairperson) && <div className="text-[10px] text-amber-600">Chairperson not in participant list</div>}
-              {!participants.some(p=>p.user_id===leadership.ids.secretary) && <div className="text-[10px] text-amber-600">Meeting Secretary not in participant list</div>}
-            </>
-          ) : (
-            <Empty text="No participants added" />
-          )}
-        </SummaryCard>
+        {hasParticipants && (
+          <SummaryCard icon={<Users size={13} strokeWidth={2} />} title="Participants" step={stepMapping.participantsStep} onEdit={onGoToStep}>
+            {participantStats.total > 0 ? (
+              <>
+                <Row label="Total"           value={String(participantStats.total)} />
+                <Row label="Required"        value={String(participantStats.required)} />
+                <Row label="Optional"        value={String(participantStats.optional)} />
+                <Row label="By Invitation"   value={String(participantStats.invited)} />
+                <Row label="Voting Eligible" value={String(participantStats.voting)} />
+                <Row label="Quorum Eligible" value={String(participantStats.quorum)} />
+                {participantStats.presenters > 0 && <Row label="Presenters" value={String(participantStats.presenters)} />}
+                {participants.map(p=><MultilineRow key={p.user_id} label={p.user_name || p.user_id} value={[p.participant_type,readAttendanceRequirement(p),p.voting_eligible?"Voting eligible":"Not voting eligible",p.quorum_eligible?"Quorum eligible":"Not quorum eligible",p.user_id].join(" · ")} />)}
+                {hasLeadership && !participants.some(p=>p.user_id===leadership.ids.chairperson) && <div className="text-[10px] text-amber-600">Chairperson not in participant list</div>}
+                {hasLeadership && !participants.some(p=>p.user_id===leadership.ids.secretary) && <div className="text-[10px] text-amber-600">Meeting Secretary not in participant list</div>}
+              </>
+            ) : (
+              <Empty text="No participants added" />
+            )}
+          </SummaryCard>
+        )}
 
         {/* Agendas */}
-        <SummaryCard icon={<ListChecks size={13} strokeWidth={2} />} title="Agendas" step={2} onEdit={onGoToStep}>
-          {agendaEntries.length > 0 ? (
-            <>
-              <Row label="Parent Agendas"  value={String(agendaStats.parentCount)} />
-              <Row label="Child Items"     value={String(agendaStats.childCount)} />
-              <Row label="Total Duration"  value={durationLabel(agendaStats.totalDuration)} />
-              {scheduledMin > 0 && agendaStats.totalDuration > scheduledMin && (
-                <div className="text-[10px] text-amber-600">
-                  Agenda duration ({durationLabel(agendaStats.totalDuration)}) exceeds scheduled time ({durationLabel(scheduledMin)})
-                </div>
-              )}
-              {agendaStats.votingCount > 0 && <Row label="Decision Items" value={String(agendaStats.votingCount)} />}
-              <Row label="Readiness"       value={agendaStats.allApproved ? "All Approved" : "Some not Approved"} warn={!agendaStats.allApproved} />
-              {documentPlan.agendas.map((a,i)=><Row key={a.id} label={a.depth===0?"Agenda "+(i+1):"Child item"} value={a.title+" · "+a.id} />)}
-            </>
-          ) : (
-            <Empty text="No agenda attached (optional)" />
-          )}
-        </SummaryCard>
+        {hasAgendas && (
+          <SummaryCard icon={<ListChecks size={13} strokeWidth={2} />} title="Agendas" step={stepMapping.agendasStep} onEdit={onGoToStep}>
+            {agendaEntries.length > 0 ? (
+              <>
+                <Row label="Parent Agendas"  value={String(agendaStats.parentCount)} />
+                <Row label="Child Items"     value={String(agendaStats.childCount)} />
+                <Row label="Total Duration"  value={durationLabel(agendaStats.totalDuration)} />
+                {scheduledMin > 0 && agendaStats.totalDuration > scheduledMin && (
+                  <div className="text-[10px] text-amber-600">
+                    Agenda duration ({durationLabel(agendaStats.totalDuration)}) exceeds scheduled time ({durationLabel(scheduledMin)})
+                  </div>
+                )}
+                {agendaStats.votingCount > 0 && <Row label="Decision Items" value={String(agendaStats.votingCount)} />}
+                <Row label="Readiness"       value={agendaStats.allApproved ? "All Approved" : "Some not Approved"} warn={!agendaStats.allApproved} />
+                {documentPlan.agendas.map((a,i)=><Row key={a.id} label={a.depth===0?"Agenda "+(i+1):"Child item"} value={a.title+" · "+a.id} />)}
+              </>
+            ) : (
+              <Empty text="No agenda attached (optional)" />
+            )}
+          </SummaryCard>
+        )}
 
         {/* Documents */}
-        <SummaryCard icon={<Files size={13} strokeWidth={2} />} title="Documents" step={2} onEdit={onGoToStep}>
-          <Row label="Agenda Docs"    value={docStats.agendaDocCount > 0 ? String(docStats.agendaDocCount) : ""} />
-          <Row label="Additional"     value={docStats.additionalCount > 0 ? String(docStats.additionalCount) : ""} />
-          {docStats.agendaDocCount === 0 && docStats.additionalCount === 0 && <Empty text="No documents linked" />}
-          {docStats.restrictedCount > 0 && <Row label="Restricted"  value={String(docStats.restrictedCount)} />}
-          {documentPlan.documents.map(d=><MultilineRow key={d.document_id} label={d.document_name} value={d.document_id+" · Version "+d.version+(d.document_version_id?" · "+d.document_version_id:"")+" · "+(d.source==="agenda"?"Agenda "+d.source_agenda_id:"Additional")} />)}
-          {docStats.missingAccess > 0 && (
-            <div className="text-[10px] text-red-600 dark:text-red-400">
-              {docStats.missingAccess} access conflict{docStats.missingAccess > 1 ? "s" : ""} — resolve before scheduling
-            </div>
-          )}
-          {docStats.missingAccess === 0 && (docStats.agendaDocCount + docStats.additionalCount) > 0 && (
-            <div className="text-[10px] text-emerald-600 dark:text-emerald-400">No role-based document access conflicts detected</div>
-          )}
-        </SummaryCard>
+        {hasAgendas && (
+          <SummaryCard icon={<Files size={13} strokeWidth={2} />} title="Documents" step={stepMapping.agendasStep} onEdit={onGoToStep}>
+            <Row label="Agenda Docs"    value={docStats.agendaDocCount > 0 ? String(docStats.agendaDocCount) : ""} />
+            <Row label="Additional"     value={docStats.additionalCount > 0 ? String(docStats.additionalCount) : ""} />
+            {docStats.agendaDocCount === 0 && docStats.additionalCount === 0 && <Empty text="No documents linked" />}
+            {docStats.restrictedCount > 0 && <Row label="Restricted"  value={String(docStats.restrictedCount)} />}
+            {documentPlan.documents.map(d=><MultilineRow key={d.document_id} label={d.document_name} value={d.document_id+" · Version "+d.version+(d.document_version_id?" · "+d.document_version_id:"")+" · "+(d.source==="agenda"?"Agenda "+d.source_agenda_id:"Additional")} />)}
+            {docStats.missingAccess > 0 && (
+              <div className="text-[10px] text-red-600 dark:text-red-400">
+                {docStats.missingAccess} access conflict{docStats.missingAccess > 1 ? "s" : ""} — resolve before scheduling
+              </div>
+            )}
+            {docStats.missingAccess === 0 && (docStats.agendaDocCount + docStats.additionalCount) > 0 && (
+              <div className="text-[10px] text-emerald-600 dark:text-emerald-400">No role-based document access conflicts detected</div>
+            )}
+          </SummaryCard>
+        )}
 
         {/* Mode */}
-        <SummaryCard
-          icon={mode === "Virtual" ? <Video size={13} strokeWidth={2} /> : <MapPin size={13} strokeWidth={2} />}
-          title="Mode & Venue" step={3} onEdit={onGoToStep}
-        >
-          <Row label="Mode"             value={mode || "Not selected"} />
-          {(mode === "Physical" || mode === "Hybrid") && <Row label="Venue"          value={v(values, "venue")}            warn={!v(values, "venue")} />}
-          {(mode === "Virtual"  || mode === "Hybrid") && <Row label="Platform"       value="LiveKit" />}
-          {(mode === "Virtual" || mode === "Hybrid") && <Row label="LiveKit Join Link" value={access.virtual_link || "Assigned when saved"} />}
-          {v(values, "invitation_date")  && <Row label="Invitation Date" value={v(values, "invitation_date")} />}
-          {v(values, "board_pack_date")  && <Row label="Board Pack Date" value={v(values, "board_pack_date")} />}
-        </SummaryCard>
+        {hasModeQuorum && (
+          <SummaryCard
+            icon={mode === "Virtual" ? <Video size={13} strokeWidth={2} /> : <MapPin size={13} strokeWidth={2} />}
+            title="Mode & Venue" step={stepMapping.modeQuorumStep} onEdit={onGoToStep}
+          >
+            <Row label="Mode"             value={mode || "Not selected"} />
+            {(mode === "Physical" || mode === "Hybrid") && <Row label="Venue"          value={v(values, "venue")}            warn={!v(values, "venue")} />}
+            {(mode === "Virtual"  || mode === "Hybrid") && <Row label="Platform"       value="LiveKit" />}
+            {(mode === "Virtual" || mode === "Hybrid") && <Row label="LiveKit Join Link" value={access.virtual_link || "Assigned when saved"} />}
+            {v(values, "invitation_date")  && <Row label="Invitation Date" value={v(values, "invitation_date")} />}
+            {v(values, "board_pack_date")  && <Row label="Board Pack Date" value={v(values, "board_pack_date")} />}
+          </SummaryCard>
+        )}
 
         {/* Quorum */}
-        <SummaryCard icon={<ShieldCheck size={13} strokeWidth={2} />} title="Quorum" step={3} onEdit={onGoToStep}>
-          <Row label="Rule"             value={quorumStats.ruleSource} />
-          {quorumStats.rule && <>
-            <Row label="Policy ID" value={quorumStats.rule.rule_id || quorumStats.rule.id} />
-            <Row label="Policy version" value={quorumStats.rule.policy_version==null?"Not versioned":String(quorumStats.rule.policy_version)} />
-            <Row label="Rule type" value={String(quorumStats.rule.rule_type ?? "")} />
-            <Row label="Required roles" value={quorumStats.result.requiredRoles.join(", ")} />
-            <Row label="Lost-quorum action" value={String(quorumStats.rule.lost_quorum_action ?? "Not configured")} />
-          </>}
-          <Row label="Quorum Eligible"  value={String(quorumStats.eligible)} />
-          {quorumStats.required > 0 && <Row label="Required Count" value={String(quorumStats.required)} />}
-          {quorumStats.requiredPct > 0 && <Row label="Required %" value={`${quorumStats.requiredPct}%`} />}
-          {quorumStats.result.reasons.map(reason=><Empty key={reason} text={reason} />)}
-          {quorumStats.configured ? (
-            <div className={`flex items-center gap-1 text-[10px] mt-0.5 ${quorumStats.met ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"}`}>
-              {quorumStats.met
-                ? <><CheckCircle2 size={9} strokeWidth={2} /> Projected to meet</>
-                : <><XCircle size={9} strokeWidth={2} /> {quorumStatusLabel(quorumStats.result)}</>
-              }
-            </div>
-          ) : (
-            <Empty text="Quorum not configured — scheduling is allowed" />
-          )}
-        </SummaryCard>
+        {hasModeQuorum && (
+          <SummaryCard icon={<ShieldCheck size={13} strokeWidth={2} />} title="Quorum" step={stepMapping.modeQuorumStep} onEdit={onGoToStep}>
+            <Row label="Rule"             value={quorumStats.ruleSource} />
+            {quorumStats.rule && <>
+              <Row label="Policy ID" value={quorumStats.rule.rule_id || quorumStats.rule.id} />
+              <Row label="Policy version" value={quorumStats.rule.policy_version==null?"Not versioned":String(quorumStats.rule.policy_version)} />
+              <Row label="Rule type" value={String(quorumStats.rule.rule_type ?? "")} />
+              <Row label="Required roles" value={quorumStats.result.requiredRoles.join(", ")} />
+              <Row label="Lost-quorum action" value={String(quorumStats.rule.lost_quorum_action ?? "Not configured")} />
+            </>}
+            <Row label="Quorum Eligible"  value={String(quorumStats.eligible)} />
+            {quorumStats.required > 0 && <Row label="Required Count" value={String(quorumStats.required)} />}
+            {quorumStats.requiredPct > 0 && <Row label="Required %" value={`${quorumStats.requiredPct}%`} />}
+            {quorumStats.result.reasons.map(reason=><Empty key={reason} text={reason} />)}
+            {quorumStats.configured ? (
+              <div className={`flex items-center gap-1 text-[10px] mt-0.5 ${quorumStats.met ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"}`}>
+                {quorumStats.met
+                  ? <><CheckCircle2 size={9} strokeWidth={2} /> Projected to meet</>
+                  : <><XCircle size={9} strokeWidth={2} /> {quorumStatusLabel(quorumStats.result)}</>
+                }
+              </div>
+            ) : (
+              <Empty text="Quorum not configured — scheduling is allowed" />
+            )}
+          </SummaryCard>
+        )}
+
+        {/* Additional / Custom template steps */}
+        {customStepSummaries.map(cs => (
+          <SummaryCard
+            key={cs.stepId}
+            icon={<Settings2 size={13} strokeWidth={2} />}
+            title={cs.title}
+            step={cs.stepIndex}
+            onEdit={onGoToStep}
+          >
+            {cs.fields.every(f => !v(values, f.key)) ? (
+              <Empty text="No entries provided yet" />
+            ) : (
+              cs.fields.map(f => (
+                <Row key={f.id} label={f.label} value={v(values, f.key)} />
+              ))
+            )}
+          </SummaryCard>
+        ))}
 
         {/* Readiness summary */}
         <div className="border border-[var(--border)] rounded-xl overflow-hidden bg-[var(--surface)] shadow-sm">
@@ -482,3 +614,4 @@ export function MeetingReviewPanel({
     </div>
   );
 }
+

@@ -1,249 +1,295 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { Plus, Eye, Pencil } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router";
+import { Copy, Eye, Info, Pencil, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "../../components/buttons/Button";
-import { UnifiedDataTable } from "../../components/tables/UnifiedDataTable";
-import { AppModal } from "../../components/modals/AppModal";
-import { SConfirmModal } from "../../components/modals/SConfirmModal";
-import { AppTextField } from "../../components/forms/AppTextField";
 import { AppSelectField } from "../../components/forms/AppSelectField";
+import { UnifiedDataTable } from "../../components/tables/UnifiedDataTable";
+import type { TabDef } from "../../components/tables";
+import {
+  listCompanies,
+  readCompany,
+  type CompanySummary,
+} from "../../services/saas/companyDirectory";
 import {
   listManagedTemplates,
   readManagedTemplate,
-  saveTemplateVersion,
-  validateMeetingTemplateDefinition,
   type MeetingTemplateDirectoryEntry,
   type MeetingTemplateVersion,
-  type MeetingTemplateDefinition,
-  type MeetingFieldType,
 } from "../../services/saas/meetingTemplateControl";
-import type { TableRow } from "../../pages/modulePageUtils";
-import { BADGE, fc } from "../../pages/modulePageUtils";
+import {
+  readAccessSnapshot,
+  useAccessSnapshot,
+} from "../../services/supabase/convayAccess";
+import { BADGE, fc, type TableRow } from "../modulePageUtils";
+import { hydrateFromSqlDefinition, sanitizeSqlId } from "./templateEngine/templateSchema";
+import {
+  TemplateBuilderModal,
+  type CopyStarterConfig,
+} from "./template-builder/TemplateBuilderModal";
 
-const fieldTypes: MeetingFieldType[] = [
-  "text", "textarea", "date", "datetime", "number", "select", "multiselect", "checkbox",
-  "file", "participants", "agenda", "resolution", "quorum", "meeting_room", "duration",
-];
-
-interface DraftForm {
-  key: string;
-  title: string;
-  description: string;
-  definition: MeetingTemplateDefinition;
+function deriveTemplateStatus(entry: MeetingTemplateDirectoryEntry): "Published" | "Draft" | "Newer Draft" {
+  if (entry.published_revision === null) return "Draft";
+  if (entry.revision > entry.published_revision) return "Newer Draft";
+  return "Published";
 }
 
-const freshDraft = (): DraftForm => ({
-  key: "",
-  title: "",
-  description: "",
-  definition: {
-    steps: [{
-      id: "step_" + crypto.randomUUID().slice(0, 8),
-      title: "Meeting information",
-      fields: [{ id: "field_" + crypto.randomUUID().slice(0, 8), label: "Meeting title", type: "text" as MeetingFieldType, required: true }],
-    }],
-  },
-});
+function formatRevisionDisplay(entry: MeetingTemplateDirectoryEntry): string {
+  if (entry.published_revision !== null && entry.revision > entry.published_revision) {
+    return `v${entry.revision} (Live v${entry.published_revision})`;
+  }
+  return `v${entry.revision}`;
+}
 
 export function MeetingTemplatePage() {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const access = useAccessSnapshot();
+
+  const isSuperAdmin = access.is_super_admin;
+  const companyAdminIds = access.company_admin_tenant_ids;
+  const isCompanyAdminOnly = !isSuperAdmin && companyAdminIds.length > 0;
+  const canManageTemplates =
+    isSuperAdmin ||
+    companyAdminIds.length > 0 ||
+    access.effective_permissions.some((p) =>
+      p === "mtg_create" || p === "settings_manage" || p === "saas_manage",
+    );
+
+  const [companies, setCompanies] = useState<Array<Pick<CompanySummary, "id" | "display_name" | "lifecycle_state">>>([]);
+  const [scopeValue, setScopeValue] = useState<string>(() =>
+    companyAdminIds[0] ?? "__global__",
+  );
+
+  // Sync default scope when access loads
+  useEffect(() => {
+    if (!access.loaded) return;
+    if (isCompanyAdminOnly && scopeValue === "__global__" && companyAdminIds[0]) {
+      setScopeValue(companyAdminIds[0]);
+    }
+  }, [access.loaded, isCompanyAdminOnly, companyAdminIds, scopeValue]);
+
+  const activeTenantId = scopeValue === "__global__" ? null : scopeValue;
+
   const [templates, setTemplates] = useState<MeetingTemplateDirectoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
   const [search, setSearch] = useState("");
+  const [statusTab, setStatusTab] = useState("all");
   const [page, setPage] = useState(1);
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
 
-  // Modal / Editor state
-  const [modalOpen, setModalOpen] = useState(false);
-  const [modalMode, setModalMode] = useState<"create" | "edit" | "view">("create");
-  const [activeTemplate, setActiveTemplate] = useState<MeetingTemplateVersion | null>(null);
-  const [draft, setDraft] = useState<DraftForm>(freshDraft);
-  const [initialDraftSnapshot, setInitialDraftSnapshot] = useState<string>("");
-  const [busy, setBusy] = useState(false);
-  const [formError, setFormError] = useState("");
-  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const mutationLock = useRef(false);
+  // Modal state
+  const [builderOpen, setBuilderOpen] = useState(false);
+  const [builderMode, setBuilderMode] = useState<"create" | "edit" | "view">("create");
+  const [selectedTemplate, setSelectedTemplate] = useState<MeetingTemplateVersion | null>(null);
+  const [copyStarter, setCopyStarter] = useState<CopyStarterConfig | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+
+  const directoryEpoch = useRef(0);
+  const autoOpenedCreate = useRef(false);
+  const returnToCreate = searchParams.get("returnToCreate") === "1";
+
+  // Load authorized company directory for owner scoping
+  useEffect(() => {
+    if (!access.loaded) return;
+    let cancelled = false;
+    const loadScope = isSuperAdmin
+      ? listCompanies().then((dir) => dir.companies)
+      : companyAdminIds.length > 0
+        ? Promise.all(companyAdminIds.map((cid) => readCompany(cid).then((r) => r.company)))
+        : Promise.resolve([]);
+
+    void loadScope
+      .then((list) => {
+        if (!cancelled) setCompanies(list);
+      })
+      .catch(() => {
+        if (!cancelled) setCompanies([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [access.loaded, isSuperAdmin, companyAdminIds]);
+
+  const scopeOptions = useMemo(() => {
+    const opts: Array<{ value: string; label: string }> = [];
+    if (isSuperAdmin || companyAdminIds.length > 0 || companies.length === 0) {
+      opts.push({ value: "__global__", label: "Global Starter Templates" });
+    }
+    for (const company of companies) {
+      opts.push({ value: company.id, label: company.display_name });
+    }
+    // Ensure pinned company ID appears even before company metadata finishes loading
+    for (const cid of companyAdminIds) {
+      if (!opts.some((o) => o.value === cid)) {
+        opts.push({ value: cid, label: "Company Workspace" });
+      }
+    }
+    return opts;
+  }, [isSuperAdmin, companyAdminIds, companies]);
+
+  const writableScopeOptions = useMemo(() => {
+    if (isSuperAdmin) return scopeOptions;
+    if (companyAdminIds.length > 0) {
+      return scopeOptions.filter((o) => o.value !== "__global__");
+    }
+    return scopeOptions;
+  }, [isSuperAdmin, companyAdminIds.length, scopeOptions]);
+
+  const defaultWriteTenantId = useMemo(() => {
+    if (activeTenantId) return activeTenantId;
+    if (isCompanyAdminOnly) return companyAdminIds[0] ?? null;
+    return null;
+  }, [activeTenantId, isCompanyAdminOnly, companyAdminIds]);
 
   const loadTemplates = useCallback(async () => {
+    const epoch = ++directoryEpoch.current;
+    const accessAtStart = readAccessSnapshot();
     setLoading(true);
     setError(undefined);
     try {
-      const items = await listManagedTemplates(null);
+      const items = await listManagedTemplates(activeTenantId);
+      if (directoryEpoch.current !== epoch) return;
+      if (accessAtStart.loaded && readAccessSnapshot() !== accessAtStart) return;
       setTemplates(items);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load meeting templates");
+      if (directoryEpoch.current !== epoch) return;
+      setError(err instanceof Error ? err.message : "Unable to load meeting templates.");
     } finally {
-      setLoading(false);
+      if (directoryEpoch.current === epoch) {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [activeTenantId]);
 
   useEffect(() => {
     void loadTemplates();
   }, [loadTemplates]);
 
-  const hasUnsavedChanges = useMemo(() => {
-    if (modalMode === "view") return false;
-    const currentSnapshot = JSON.stringify({
-      title: draft.title,
-      description: draft.description,
-      definition: draft.definition,
-    });
-    return currentSnapshot !== initialDraftSnapshot;
-  }, [modalMode, draft, initialDraftSnapshot]);
+  const handleOpenCreate = useCallback(() => {
+    setSelectedTemplate(null);
+    setCopyStarter(null);
+    setBuilderMode("create");
+    setBuilderOpen(true);
+  }, []);
 
-  const handleOpenCreate = () => {
-    const fresh = freshDraft();
-    setDraft(fresh);
-    setInitialDraftSnapshot(JSON.stringify({
-      title: fresh.title,
-      description: fresh.description,
-      definition: fresh.definition,
-    }));
-    setActiveTemplate(null);
-    setModalMode("create");
-    setFormError("");
-    setRequestId(crypto.randomUUID());
-    setModalOpen(true);
-  };
+  // Honor ?create=1 entry from "No published templates" CTA on All Meetings
+  useEffect(() => {
+    if (!autoOpenedCreate.current && searchParams.get("create") === "1" && canManageTemplates) {
+      autoOpenedCreate.current = true;
+      handleOpenCreate();
+      const next = new URLSearchParams(searchParams);
+      next.delete("create");
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams, canManageTemplates, handleOpenCreate]);
 
-  const handleOpenEdit = async (row: TableRow, viewOnly = false) => {
+  const handleOpenTemplate = async (row: TableRow, mode: "view" | "edit" | "copy") => {
     const id = String(row.id ?? row.template_id ?? "");
-    const rev = Number(row.revision ?? 1);
-    if (!id) return;
-    setBusy(true);
-    setFormError("");
+    const rawRev = Number(row.raw_revision ?? 1);
+    if (!id || loadingDetail) return;
+    setLoadingDetail(true);
     try {
-      const detail = await readManagedTemplate(id, rev);
-      setActiveTemplate(detail);
-      const d: DraftForm = {
-        key: detail.template_key,
-        title: detail.title,
-        description: detail.description,
-        definition: detail.definition,
-      };
-      setDraft(d);
-      setInitialDraftSnapshot(JSON.stringify({
-        title: d.title,
-        description: d.description,
-        definition: d.definition,
-      }));
-      setModalMode(viewOnly ? "view" : "edit");
-      setRequestId(crypto.randomUUID());
-      setModalOpen(true);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Unable to load template details");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSave = async () => {
-    if (busy || mutationLock.current || modalMode === "view") return;
-    setFormError("");
-    try {
-      if (draft.title.trim().length < 3 || draft.title.trim().length > 160) {
-        throw new Error("Template title must be 3–160 characters");
+      const detail = await readManagedTemplate(id, Number.isFinite(rawRev) ? rawRev : 1);
+      if (mode === "copy") {
+        const baseKey = sanitizeSqlId(`${detail.template_key}_copy`, "custom_meeting");
+        setSelectedTemplate(null);
+        setCopyStarter({
+          sourceTemplateId: detail.id,
+          definition: hydrateFromSqlDefinition(detail.definition),
+          suggestedTitle: `${detail.title} (Company Copy)`,
+          suggestedKey: baseKey,
+          description: detail.description ?? "",
+        });
+        setBuilderMode("create");
+        setBuilderOpen(true);
+      } else {
+        setCopyStarter(null);
+        setSelectedTemplate(detail);
+        setBuilderMode(mode);
+        setBuilderOpen(true);
       }
-      if (modalMode === "create" && !/^[a-z][a-z0-9_-]{2,63}$/.test(draft.key)) {
-        throw new Error("Template key must be 3–64 lowercase letters, digits, dashes or underscores");
-      }
-      validateMeetingTemplateDefinition(draft.definition);
-
-      const action = modalMode === "create" ? "create" : "revise";
-      const payload = modalMode === "create"
-        ? {
-            request_id: requestId,
-            tenant_id: null,
-            template_key: draft.key,
-            title: draft.title.trim(),
-            description: draft.description,
-            definition: draft.definition,
-          }
-        : {
-            request_id: requestId,
-            tenant_id: null,
-            template_id: activeTemplate!.id,
-            expected_revision: activeTemplate!.current_revision,
-            title: draft.title.trim(),
-            description: draft.description,
-            definition: draft.definition,
-          };
-
-      mutationLock.current = true;
-      setBusy(true);
-      await saveTemplateVersion(action, payload);
-      toast.success(modalMode === "create" ? "Meeting template created" : "Meeting template revision saved");
-      setModalOpen(false);
-      setRequestId(crypto.randomUUID());
-      void loadTemplates();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Unable to save meeting template";
-      setFormError(msg);
-      toast.error(msg);
+      toast.error(err instanceof Error ? err.message : "Unable to load template details.");
     } finally {
-      mutationLock.current = false;
-      setBusy(false);
+      setLoadingDetail(false);
     }
   };
 
-  const handlePublish = async () => {
-    if (!activeTemplate || busy || mutationLock.current) return;
-    try {
-      mutationLock.current = true;
-      setBusy(true);
-      await saveTemplateVersion("publish", {
-        request_id: requestId,
-        tenant_id: null,
-        template_id: activeTemplate.id,
-        expected_revision: activeTemplate.current_revision,
-      });
-      toast.success("Meeting template published");
-      setModalOpen(false);
-      setRequestId(crypto.randomUUID());
-      void loadTemplates();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Publishing failed");
-    } finally {
-      mutationLock.current = false;
-      setBusy(false);
-    }
-  };
+  const tableRows = useMemo(
+    () =>
+      templates.map((t) => ({
+        ...t,
+        id: t.id,
+        raw_revision: t.revision,
+        template_name: t.title,
+        template_key: t.template_key,
+        revision_label: formatRevisionDisplay(t),
+        status: deriveTemplateStatus(t),
+        updated_at: t.updated_at ? t.updated_at.slice(0, 10) : "—",
+      })),
+    [templates],
+  );
 
-  // Table rows mapping
-  const tableRows = useMemo(() => templates.map(t => ({
-    ...t,
-    id: t.id,
-    template_name: t.title,
-    template_key: t.template_key,
-    revision: `v${t.revision}`,
-    status: t.published_revision !== null ? "Published" : "Draft",
-    updated_at: t.updated_at ? t.updated_at.slice(0, 10) : "—",
-  })), [templates]);
-
-  const filteredRows = useMemo(() => {
+  const searchFilteredRows = useMemo(() => {
     if (!search.trim()) return tableRows;
     const q = search.toLowerCase();
-    return tableRows.filter(r =>
-      String(r.template_name ?? "").toLowerCase().includes(q) ||
-      String(r.template_key ?? "").toLowerCase().includes(q) ||
-      String(r.description ?? "").toLowerCase().includes(q)
+    return tableRows.filter(
+      (r) =>
+        String(r.template_name ?? "").toLowerCase().includes(q) ||
+        String(r.template_key ?? "").toLowerCase().includes(q) ||
+        String(r.description ?? "").toLowerCase().includes(q),
     );
   }, [tableRows, search]);
+
+  const statusTabs = useMemo((): TabDef[] => {
+    const countOf = (st: string) => searchFilteredRows.filter((r) => r.status === st).length;
+    return [
+      { id: "all", label: "All", count: searchFilteredRows.length },
+      { id: "Published", label: "Published", count: countOf("Published") },
+      { id: "Draft", label: "Draft", count: countOf("Draft") },
+      { id: "Newer Draft", label: "Newer Draft", count: countOf("Newer Draft") },
+    ];
+  }, [searchFilteredRows]);
+
+  const visibleRows = useMemo(() => {
+    const tabbed =
+      statusTab === "all"
+        ? searchFilteredRows
+        : searchFilteredRows.filter((r) => r.status === statusTab);
+
+    if (!sortKey) return tabbed;
+    return [...tabbed].sort((a, b) => {
+      const av = String((a as Record<string, unknown>)[sortKey] ?? "").toLowerCase();
+      const bv = String((b as Record<string, unknown>)[sortKey] ?? "").toLowerCase();
+      return sortDir === "asc" ? av.localeCompare(bv) : bv.localeCompare(av);
+    });
+  }, [searchFilteredRows, statusTab, sortKey, sortDir]);
+
+  const viewingGlobalAsCompanyAdmin = isCompanyAdminOnly && activeTenantId === null;
+  const canEditCurrentScope =
+    canManageTemplates && (isSuperAdmin || activeTenantId !== null);
 
   const cols = [
     fc("template_name", "Template Name"),
     fc("template_key", "Template Key"),
-    fc("revision", "Revision"),
+    fc("revision_label", "Revision"),
     BADGE("status", "Status"),
     fc("updated_at", "Last Updated"),
   ];
 
-  const actions = [
-    { id: "view", label: "View Details", icon: Eye },
-    { id: "edit", label: "Edit Template", icon: Pencil },
-  ];
+  const actions = useMemo(() => {
+    const out = [{ id: "view", label: "View Details", icon: Eye }];
+    if (canEditCurrentScope) {
+      out.push({ id: "edit", label: "Edit Template", icon: Pencil });
+    }
+    if (viewingGlobalAsCompanyAdmin || (canManageTemplates && activeTenantId === null && writableScopeOptions.length > 0)) {
+      out.push({ id: "copy", label: "Copy Starter", icon: Copy });
+    }
+    return out;
+  }, [canEditCurrentScope, viewingGlobalAsCompanyAdmin, canManageTemplates, activeTenantId, writableScopeOptions.length]);
 
   return (
     <main className="table-page sub-page">
@@ -255,266 +301,127 @@ export function MeetingTemplatePage() {
         <div>
           <h1 className="table-page__title">Meeting Template</h1>
           <p className="table-page__desc">
-            Create and manage reusable meeting templates.
+            Create, customize, and publish reusable meeting workflow templates.
           </p>
         </div>
 
-        <div className="table-page__actions">
-          <Button
-            variant="primary"
-            size="md"
-            leadingIcon={Plus}
-            onClick={handleOpenCreate}
-          >
-            Create Meeting Template
-          </Button>
+        <div className="table-page__actions" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          {scopeOptions.length > 1 && (
+            <div style={{ minWidth: 230 }}>
+              <AppSelectField
+                id="template-directory-scope"
+                label="Template Workspace"
+                value={scopeValue}
+                onChange={(val) => {
+                  setScopeValue(val);
+                  setPage(1);
+                }}
+                options={scopeOptions}
+              />
+            </div>
+          )}
+          {canManageTemplates && (
+            <Button
+              variant="primary"
+              size="lg"
+              leadingIcon={Plus}
+              onClick={handleOpenCreate}
+            >
+              Create Meeting Template
+            </Button>
+          )}
         </div>
       </div>
+
+      {templates.length >= 100 && (
+        <div
+          role="status"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            marginBottom: 12,
+            padding: "10px 14px",
+            borderRadius: 10,
+            border: "1px solid var(--border)",
+            background: "var(--surface)",
+            fontSize: 12.5,
+            color: "var(--muted-foreground)",
+          }}
+        >
+          <Info size={15} style={{ color: "var(--primary)", flexShrink: 0 }} aria-hidden="true" />
+          <span>
+            Showing the latest 100 templates in this workspace. Narrow results using search or status filters.
+          </span>
+        </div>
+      )}
 
       <UnifiedDataTable
         title="Meeting Templates"
         countLabel="templates"
         singularLabel="template"
-        totalCount={filteredRows.length}
+        totalCount={visibleRows.length}
         cols={cols}
-        rows={filteredRows}
+        rows={visibleRows.slice((page - 1) * 10, page * 10)}
         actions={actions}
-        onViewRow={(row: TableRow) => void handleOpenEdit(row, true)}
+        onViewRow={(row: TableRow) => void handleOpenTemplate(row, "view")}
         onActionClick={(actionId: string, row: TableRow) => {
-          if (actionId === "edit") void handleOpenEdit(row, false);
-          else void handleOpenEdit(row, true);
+          if (actionId === "edit") void handleOpenTemplate(row, "edit");
+          else if (actionId === "copy") void handleOpenTemplate(row, "copy");
+          else void handleOpenTemplate(row, "view");
         }}
         search={search}
         searchPlaceholder="Search meeting templates…"
         onSearchChange={(v) => { setSearch(v); setPage(1); }}
+        tabs={statusTabs}
+        activeTab={statusTab}
+        onTabChange={(id) => { setStatusTab(id); setPage(1); }}
         page={page}
         perPage={10}
         onPageChange={setPage}
         loading={loading}
         error={error}
         onRetry={() => void loadTemplates()}
-        emptyLabel="No meeting templates found."
-        filteredEmptyLabel="No templates match the current search."
+        emptyLabel="No meeting templates found in this workspace."
+        filteredEmptyLabel="No templates match the current search or status filter."
         sortKey={sortKey}
         sortDir={sortDir}
         onSort={(key) => {
-          if (sortKey === key) setSortDir(p => p === "asc" ? "desc" : "asc");
+          if (sortKey === key) setSortDir((p) => (p === "asc" ? "desc" : "asc"));
           else { setSortKey(key); setSortDir("asc"); }
         }}
         mobileCardMapping={{
           primary: "template_name",
           identifier: "template_key",
-          meta: ["revision"],
+          meta: ["revision_label"],
           status: "status",
           date: "updated_at",
         }}
       />
 
-      {modalOpen && (
-        <AppModal
-          open={modalOpen}
-          title={modalMode === "create" ? "Create Meeting Template" : modalMode === "edit" ? "Edit Meeting Template" : "Meeting Template Details"}
-          onClose={() => {
-            if (hasUnsavedChanges) setConfirmDiscard(true);
-            else setModalOpen(false);
-          }}
-          size="lg"
-          footer={
-            <div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center" }}>
-              <div>
-                {activeTemplate && activeTemplate.state === "draft" && modalMode === "edit" && (
-                  <Button variant="secondary" size="sm" disabled={busy || hasUnsavedChanges} onClick={() => void handlePublish()}>
-                    Publish Revision
-                  </Button>
-                )}
-              </div>
-              <div style={{ display: "flex", gap: 8 }}>
-                <Button variant="secondary" size="sm" onClick={() => {
-                  if (hasUnsavedChanges) setConfirmDiscard(true);
-                  else setModalOpen(false);
-                }}>
-                  {modalMode === "view" ? "Close" : "Cancel"}
-                </Button>
-                {modalMode !== "view" && (
-                  <Button variant="primary" size="sm" disabled={busy} loading={busy} onClick={() => void handleSave()}>
-                    {modalMode === "create" ? "Create Template" : "Save Revision"}
-                  </Button>
-                )}
-              </div>
-            </div>
-          }
-        >
-          <div style={{ display: "grid", gap: 16, padding: 4 }}>
-            {formError && (
-              <p role="alert" style={{ color: "#b91c1c", fontSize: 13, background: "#fef2f2", padding: "8px 12px", borderRadius: 8 }}>
-                {formError}
-              </p>
-            )}
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-              <AppTextField
-                id="template-title"
-                label="Meeting type name"
-                required
-                value={draft.title}
-                disabled={modalMode === "view" || busy}
-                onChange={(title) => setDraft(prev => ({ ...prev, title }))}
-              />
-              <AppTextField
-                id="template-key"
-                label="Template key"
-                required
-                helper="Lowercase unique key, e.g. board_meeting"
-                value={draft.key}
-                disabled={modalMode !== "create" || busy}
-                onChange={(key) => setDraft(prev => ({ ...prev, key }))}
-              />
-            </div>
-
-            <AppTextField
-              id="template-desc"
-              label="Description"
-              value={draft.description}
-              disabled={modalMode === "view" || busy}
-              onChange={(description) => setDraft(prev => ({ ...prev, description }))}
-            />
-
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
-              <h3 style={{ fontWeight: 650, fontSize: 16 }}>Meeting creation steps ({draft.definition.steps.length})</h3>
-              {modalMode !== "view" && draft.definition.steps.length < 20 && (
-                <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
-                  setDraft(prev => ({
-                    ...prev,
-                    definition: {
-                      ...prev.definition,
-                      steps: [
-                        ...prev.definition.steps,
-                        { id: "step_" + crypto.randomUUID().slice(0, 8), title: "New step", fields: [] },
-                      ],
-                    },
-                  }));
-                }}>
-                  Add step
-                </Button>
-              )}
-            </div>
-
-            {draft.definition.steps.map((step, i) => (
-              <div key={step.id} style={{ border: "1px solid var(--border-color,#dce1e8)", borderRadius: 10, padding: 12, background: "var(--surface)" }}>
-                <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10 }}>
-                  <div style={{ flex: 1 }}>
-                    <AppTextField
-                      id={`step-title-${step.id}`}
-                      label={`Step ${i + 1} title`}
-                      required
-                      value={step.title}
-                      disabled={modalMode === "view" || busy}
-                      onChange={(title) => {
-                        const steps = [...draft.definition.steps];
-                        steps[i] = { ...step, title };
-                        setDraft(prev => ({ ...prev, definition: { ...prev.definition, steps } }));
-                      }}
-                    />
-                  </div>
-                  {modalMode !== "view" && draft.definition.steps.length > 1 && (
-                    <Button variant="tertiary" size="sm" disabled={busy} onClick={() => {
-                      const steps = draft.definition.steps.filter((_, idx) => idx !== i);
-                      setDraft(prev => ({ ...prev, definition: { ...prev.definition, steps } }));
-                    }}>
-                      Remove step
-                    </Button>
-                  )}
-                </div>
-
-                <div style={{ display: "grid", gap: 8, paddingLeft: 12, borderLeft: "2px solid var(--border-color,#dce1e8)" }}>
-                  {step.fields.map((field, j) => (
-                    <div key={field.id} style={{ display: "grid", gridTemplateColumns: "1fr 140px 120px auto", gap: 8, alignItems: "center" }}>
-                      <AppTextField
-                        id={`field-label-${field.id}`}
-                        label="Field label"
-                        value={field.label}
-                        disabled={modalMode === "view" || busy}
-                        onChange={(label) => {
-                          const steps = [...draft.definition.steps];
-                          const fields = [...step.fields];
-                          fields[j] = { ...field, label };
-                          steps[i] = { ...step, fields };
-                          setDraft(prev => ({ ...prev, definition: { ...prev.definition, steps } }));
-                        }}
-                      />
-                      <AppSelectField
-                        id={`field-type-${field.id}`}
-                        label="Field type"
-                        value={field.type}
-                        disabled={modalMode === "view" || busy}
-                        onChange={(type) => {
-                          const steps = [...draft.definition.steps];
-                          const fields = [...step.fields];
-                          fields[j] = { ...field, type: type as MeetingFieldType };
-                          steps[i] = { ...step, fields };
-                          setDraft(prev => ({ ...prev, definition: { ...prev.definition, steps } }));
-                        }}
-                        options={fieldTypes.map(t => ({ value: t, label: t.replace(/_/g, " ") }))}
-                      />
-                      <AppSelectField
-                        id={`field-req-${field.id}`}
-                        label="Required"
-                        value={field.required ? "yes" : "no"}
-                        disabled={modalMode === "view" || busy}
-                        onChange={(v) => {
-                          const steps = [...draft.definition.steps];
-                          const fields = [...step.fields];
-                          fields[j] = { ...field, required: v === "yes" };
-                          steps[i] = { ...step, fields };
-                          setDraft(prev => ({ ...prev, definition: { ...prev.definition, steps } }));
-                        }}
-                        options={[{ value: "yes", label: "Required" }, { value: "no", label: "Optional" }]}
-                      />
-                      {modalMode !== "view" && (
-                        <Button variant="tertiary" size="sm" disabled={busy} onClick={() => {
-                          const steps = [...draft.definition.steps];
-                          const fields = step.fields.filter((_, idx) => idx !== j);
-                          steps[i] = { ...step, fields };
-                          setDraft(prev => ({ ...prev, definition: { ...prev.definition, steps } }));
-                        }}>
-                          Remove
-                        </Button>
-                      )}
-                    </div>
-                  ))}
-                  {modalMode !== "view" && step.fields.length < 30 && (
-                    <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
-                      const steps = [...draft.definition.steps];
-                      const fields = [
-                        ...step.fields,
-                        { id: "field_" + crypto.randomUUID().slice(0, 8), label: "New field", type: "text" as MeetingFieldType, required: false },
-                      ];
-                      steps[i] = { ...step, fields };
-                      setDraft(prev => ({ ...prev, definition: { ...prev.definition, steps } }));
-                    }}>
-                      Add field
-                    </Button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </AppModal>
-      )}
-
-      {confirmDiscard && (
-        <SConfirmModal
-          title="Discard changes?"
-          message="Are you sure you want to close without saving your template changes?"
-          confirmLabel="Discard changes"
-          danger
-          onClose={() => setConfirmDiscard(false)}
-          onConfirm={() => {
-            setConfirmDiscard(false);
-            setModalOpen(false);
-          }}
-        />
-      )}
+      <TemplateBuilderModal
+        open={builderOpen}
+        mode={builderMode}
+        initialTemplate={selectedTemplate}
+        initialCopyStarter={copyStarter}
+        ownerScopeTenantId={defaultWriteTenantId}
+        scopeOptions={writableScopeOptions}
+        availableTemplates={templates}
+        returnToCreate={returnToCreate}
+        onClose={() => {
+          setBuilderOpen(false);
+          setSelectedTemplate(null);
+          setCopyStarter(null);
+        }}
+        onSaved={(saved) => {
+          setSelectedTemplate(saved);
+          void loadTemplates();
+        }}
+        onReturnToCreateMeeting={() => {
+          setBuilderOpen(false);
+          navigate("/meetings/all-meetings?resumeTemplateSelect=1");
+        }}
+      />
     </main>
   );
 }

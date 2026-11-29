@@ -8,6 +8,7 @@ import { configureStore } from "@reduxjs/toolkit";
 import "@testing-library/jest-dom/vitest";
 
 import { SubscribersPage } from "./SubscribersPage";
+import { SubscriberPlatformTools } from "./SubscriberPlatformTools";
 import { SubscriptionConfigPage } from "./SubscriptionConfigPage";
 import { QuotationDetailsPage } from "./QuotationDetailsPage";
 import type { ExtendedSubscriptionDirectory } from "../../services/saas/subscriptionManagement";
@@ -992,9 +993,12 @@ describe("Subscriptions Cycle 05 corrections", () => {
     });
 
     renderWithAppProviders(
-      <SubscribersPage initialDirectory={{ ...sampleDirectory, tenant_isolation_certified: true }} />,
+      <SubscriberPlatformTools
+        mode="companies"
+        directory={{ ...sampleDirectory, tenant_isolation_certified: true }}
+        onClose={vi.fn()}
+      />,
     );
-    await user.click(screen.getByRole("button", { name: "Companies" }));
     await user.click(await screen.findByRole("button", { name: "Meghna Bank PLC" }));
 
     expect(

@@ -40,11 +40,12 @@ vi.mock("../app/components/modals/SConfirmModal",()=>({
   SConfirmModal:({title,message,onClose,onConfirm,confirmLabel}:{title:string;message:string;onClose:()=>void;onConfirm:()=>void;confirmLabel:string})=>
     <section role="dialog" aria-label={title}>{message}<button onClick={onClose}>Cancel</button><button onClick={onConfirm}>{confirmLabel}</button></section>,
 }));
-import { SubscribersPage } from "../app/pages/subscribers/SubscribersPage";
+import { SubscriberPlatformTools } from "../app/pages/subscribers/SubscriberPlatformTools";
 const a="11111111-1111-4111-8111-111111111111",b="22222222-2222-4222-8222-222222222222";
 const company=(id:string)=>({id,display_name:id===a?"Alpha Company":"Beta Company",lifecycle_state:"provisioning",
   active_member_count:0,published_template_count:0,created_at:"2026-11-25",updated_at:"2026-11-25"});
 const flags={tenant_isolation_certified:false,workspace_activation_enabled:false};
+const directoryFixture={quotes:[],invoices:[],payment_provider_connected:false,usage_metering_activated:false,tenant_isolation_certified:false};
 const profile=(id:string)=>({company:company(id),members:[],templates:[],events:[],...flags,subscription_activated:false,subscription_note:"Inactive"});
 const invitation=(tenantId:string,email:string)=>({tenant_id:tenantId,email,user_id:"33333333-3333-4333-8333-333333333333",membership_role:"member",status:"pending",request_id:"44444444-4444-4444-8444-444444444444",requested_at:"2026-11-25",expires_at:"2026-12-01",claimed_at:null});
 const deferred=<T,>()=>{let resolve!:(v:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return{promise,resolve};};
@@ -56,12 +57,12 @@ beforeEach(()=>{
   hooks.read.mockImplementation(async(id:string)=>profile(id));
   hooks.invites.mockImplementation(async(id:string)=>id===a?[invitation(a,"alpha@example.com")]:[invitation(b,"beta@example.com")]);
 });
-function renderSubscribers() {
+function renderCompaniesDrawer(onClose: () => void = vi.fn()) {
   const store=configureStore({reducer:{ui:()=>({isDesktop:true,sidebarCollapsed:false,mobileDrawerOpen:false,theme:"light"})}});
-  return render(<Provider store={store}><MemoryRouter><SubscribersPage/></MemoryRouter></Provider>);
+  return render(<Provider store={store}><MemoryRouter><SubscriberPlatformTools mode="companies" directory={directoryFixture} onClose={onClose}/></MemoryRouter></Provider>);
 }
 async function openAlpha(){
-  renderSubscribers();fireEvent.click(screen.getByRole("button",{name:"Companies"}));
+  renderCompaniesDrawer();
   fireEvent.click(await screen.findByRole("button",{name:"Alpha Company"}));
   await screen.findByText("alpha@example.com");
 }
@@ -103,7 +104,7 @@ describe("TEN-02 / UAM-14 company onboarding selection scope",()=>{
   it("ignores a delayed invitation list after switching to another company",async()=>{
     const pending=deferred<ReturnType<typeof invitation>[]>();
     hooks.invites.mockImplementation((id:string)=>id===a?pending.promise:Promise.resolve([invitation(b,"beta@example.com")]));
-    renderSubscribers();fireEvent.click(screen.getByRole("button",{name:"Companies"}));
+    renderCompaniesDrawer();
     fireEvent.click(await screen.findByRole("button",{name:"Alpha Company"}));
     await waitFor(()=>expect(hooks.invites).toHaveBeenCalledWith(a));
     fireEvent.click(screen.getByRole("button",{name:"Beta Company"}));
@@ -146,8 +147,7 @@ describe("TEN-01/TEN-02 verified company writes with independent directory recov
     expect(hooks.enroll).toHaveBeenCalledTimes(1);
   });
   it("pins provisioning intent and does not repeat a verified create after directory failure",async()=>{
-    renderSubscribers();
-    fireEvent.click(screen.getByRole("button",{name:"Companies"}));
+    renderCompaniesDrawer();
     await screen.findByRole("button",{name:"Alpha Company"});
     const input=screen.getByLabelText("Company name");
     fireEvent.change(input,{target:{value:"Alpha Company"}});
@@ -165,13 +165,15 @@ describe("TEN-01/TEN-02 verified company writes with independent directory recov
     expect(screen.queryByRole("dialog",{name:"Create a provisioning company?"})).not.toBeInTheDocument();
   });
   it("does not clear profile loading when a concurrent directory request completes",async()=>{
-    await openAlpha();
-    fireEvent.click(screen.getByRole("button",{name:"Close panel"}));
+    const view=renderCompaniesDrawer();
+    fireEvent.click(await screen.findByRole("button",{name:"Alpha Company"}));
+    await screen.findByText("alpha@example.com");
     const pending=deferred<ReturnType<typeof profile>>();
     const directory=deferred<{companies:ReturnType<typeof company>[]} & typeof flags>();
     hooks.read.mockImplementationOnce(()=>pending.promise);
     hooks.list.mockImplementationOnce(()=>directory.promise);
-    fireEvent.click(screen.getByRole("button",{name:"Companies"}));
+    view.rerender(<Provider store={configureStore({reducer:{ui:()=>({isDesktop:true,sidebarCollapsed:false,mobileDrawerOpen:false,theme:"light"})}})}><MemoryRouter><SubscriberPlatformTools mode={null} directory={directoryFixture} onClose={vi.fn()}/></MemoryRouter></Provider>);
+    view.rerender(<Provider store={configureStore({reducer:{ui:()=>({isDesktop:true,sidebarCollapsed:false,mobileDrawerOpen:false,theme:"light"})}})}><MemoryRouter><SubscriberPlatformTools mode="companies" directory={directoryFixture} onClose={vi.fn()}/></MemoryRouter></Provider>);
     await waitFor(()=>expect(hooks.read).toHaveBeenCalledTimes(2));
     const section=screen.getByRole("region",{name:"Company directory and 360 profile"});
     await act(async()=>directory.resolve({companies:[company(a),company(b)],...flags}));

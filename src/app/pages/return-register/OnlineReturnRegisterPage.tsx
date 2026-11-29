@@ -1,5 +1,5 @@
 import { convayAuth } from "../../services/supabase/convayAuth";
-import { useState, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { GenPage } from "../../components/pages/GeneratedTablePage";
 import type { PageCfg, TableRow, StatusTabDef } from "../modulePageUtils";
@@ -44,6 +44,8 @@ import { ParticipantSelectorStep } from "../../components/forms/ParticipantSelec
 import type { DraftParticipantLink } from "../../components/forms/ParticipantSelectorStep";
 import { AgendaDocumentStep } from "../../components/forms/AgendaDocumentStep";
 import { QuorumAndAccessPanel } from "../../components/forms/QuorumAndAccessPanel";
+import type { EntryFormValue } from "../../components/forms/EntryForm";
+import { buildInitialValuesFromRow } from "../../components/forms/formInitialValues";
 import { liveMeetingInvitation, liveMeetingUrl } from "../../utils/liveMeetingLink";
 import { DocumentComposerModal } from "../../components/documents/DocumentComposerModal";
 import { AgendaFormModal } from "../../components/agenda/AgendaFormModal";
@@ -54,6 +56,11 @@ import { calculateMeetingQuorum, quorumStatusLabel } from "../../utils/quorumCal
 import { toast } from "sonner";
 import { Video, Copy, ExternalLink, RefreshCw, AlertTriangle } from "lucide-react";
 import { activeMeetingGovernanceOptions, meetingGovernanceSetupState } from "./meetingCreatePrerequisites";
+import { SelectMeetingTemplateModal, type SelectedMeetingTemplate } from "./SelectMeetingTemplateModal";
+import { DynamicMeetingWizard } from "./DynamicMeetingWizard";
+import { buildClassicBoardMeetingDefinition } from "../meetings/templateEngine/meetingStepCatalog";
+import { hydrateFromSqlDefinition, collectStepFields, type TemplateBuilderDefinition } from "../meetings/templateEngine/templateSchema";
+import { validateCustomFieldValue } from "../meetings/templateEngine/templateDependencies";
 
 // ─── Parse repeatable-group flat values (e.g. participants__0__user) ──────────
 function parseRepeatableGroup(
@@ -80,8 +87,36 @@ function parseRepeatableGroup(
 
 export function OnlineReturnRegisterPage() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const autoOpenCreate = searchParams.get("create") === "1";
+  const [searchParams, setSearchParams] = useSearchParams();
+  const autoOpenCreate =
+    searchParams.get("create") === "1" || searchParams.get("resumeTemplateSelect") === "1";
+
+  const [templateSelectOpen, setTemplateSelectOpen] = useState(false);
+  const autoOpenedSelectRef = useRef(false);
+  const [dynamicWizardState, setDynamicWizardState] = useState<{
+    open: boolean;
+    definition: TemplateBuilderDefinition;
+    templateMeta: {
+      templateId?: string;
+      templateKey?: string;
+      templateTitle: string;
+      templateRevision?: number;
+    };
+    initialValues?: Record<string, EntryFormValue>;
+    initialStep?: number;
+    draftId?: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (autoOpenCreate && !autoOpenedSelectRef.current) {
+      autoOpenedSelectRef.current = true;
+      setTemplateSelectOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete("create");
+      next.delete("resumeTemplateSelect");
+      setSearchParams(next, { replace: true });
+    }
+  }, [autoOpenCreate, searchParams, setSearchParams]);
 
   // ── Registries ──────────────────────────────────────────────────────────────
   const registry             = useMeetingRegistry();
@@ -781,8 +816,8 @@ export function OnlineReturnRegisterPage() {
     rows: tableRows,
     kpis,
     entryBtn:      "Create Meeting",
+    onEntryBtnClick: () => setTemplateSelectOpen(true),
     awaitCreateSave: true,
-    initialModal:  autoOpenCreate ? "entry" : undefined,
     fullPageModal:   true,
     formFields:      dynamicMeetingFields,
     formSteps:       MEETING_FORM_STEPS,
@@ -948,19 +983,78 @@ export function OnlineReturnRegisterPage() {
       return restoreMeetingDraftRow(snapshot, bmsUserRegistry.items, documentRegistry.items);
     },
 
+    onOpenDraft: (freshRow, stepIndex) => {
+      let hydratedDef: TemplateBuilderDefinition = buildClassicBoardMeetingDefinition();
+      let tplTitle = String(freshRow.template_title ?? "Board Meeting");
+      const rawSnap = freshRow.template_snapshot_json;
+      if (typeof rawSnap === "string" && rawSnap.trim()) {
+        try {
+          const parsed = JSON.parse(rawSnap) as TemplateBuilderDefinition;
+          if (parsed && Array.isArray(parsed.steps) && parsed.steps.length > 0) {
+            hydratedDef = parsed;
+          }
+        } catch {
+          // Legacy or malformed snapshot falls back to classic 5-step definition safely
+        }
+      }
+      let extraCustomValues: Record<string, EntryFormValue> = {};
+      if (typeof freshRow.custom_fields_json === "string" && freshRow.custom_fields_json.trim()) {
+        try {
+          extraCustomValues = JSON.parse(freshRow.custom_fields_json) as Record<string, EntryFormValue>;
+        } catch {
+          extraCustomValues = {};
+        }
+      }
+      const restoredBase = buildInitialValuesFromRow(freshRow, dynamicMeetingFields);
+      const draftId = String(freshRow.id ?? freshRow.meeting_id ?? "").trim();
+      setDynamicWizardState({
+        open: true,
+        definition: hydratedDef,
+        templateMeta: {
+          templateId: typeof freshRow.template_id === "string" ? freshRow.template_id : undefined,
+          templateKey: typeof freshRow.template_key === "string" ? freshRow.template_key : undefined,
+          templateTitle: tplTitle,
+          templateRevision: Number(freshRow.template_revision ?? 0) || undefined,
+        },
+        initialValues: { ...extraCustomValues, ...restoredBase },
+        initialStep: Math.min(Math.max(0, stepIndex), Math.max(0, hydratedDef.steps.length - 1)),
+        draftId,
+      });
+    },
+
     // ── Save Draft: upserts a meeting record with status "Draft" ─────────────────
     onSaveDraft: async (values, existingDraftId) => {
       const batch: Array<{ entity_key: string; action: "create" | "update" | "delete"; record_id?: string; payload?: { id?: string; [key: string]: unknown } }> = [];
       const now   = new Date().toISOString();
       const title = String(values.meeting_title ?? "Untitled Draft");
-      const savedStep = readDraftWizardStep(values._current_step, MEETING_FORM_STEPS.length);
+      const activeTemplateDef = (values._template_definition as TemplateBuilderDefinition | undefined);
+      const stepCount = activeTemplateDef?.steps.length ?? MEETING_FORM_STEPS.length;
+      const savedStep = readDraftWizardStep(values._current_step, stepCount);
       if (savedStep.recovered) throw new Error("The current wizard step is invalid. Reopen the draft and retry.");
       const leadership = resolveMeetingLeadership(values, bmsUserRegistry.items);
       const draftOrg = leadership.names.organizer;
-      // Validate all selections before assembling any destructive replacement batch.
       const relationships = normalizeDraftRelationships(values, !existingDraftId);
       const draftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
       const mid = draftTarget?.meetingId ?? generateId("MTG", registry.items.map(m => m.meeting_id));
+
+      const templatePayload: Record<string, unknown> = {};
+      if (values._template_context && typeof values._template_context === "object") {
+        const ctx = values._template_context as Record<string, unknown>;
+        if (ctx.template_id) templatePayload.template_id = ctx.template_id;
+        if (ctx.template_key) templatePayload.template_key = ctx.template_key;
+        if (ctx.template_revision) templatePayload.template_revision = ctx.template_revision;
+        if (ctx.template_title) templatePayload.template_title = ctx.template_title;
+        if (ctx.template_snapshot_json) templatePayload.template_snapshot_json = ctx.template_snapshot_json;
+      }
+      if (activeTemplateDef) {
+        const customAns: Record<string, unknown> = {};
+        for (const s of activeTemplateDef.steps) {
+          for (const f of collectStepFields(s)) {
+            if (values[f.key] !== undefined) customAns[f.key] = values[f.key];
+          }
+        }
+        templatePayload.custom_fields_json = JSON.stringify(customAns);
+      }
 
       const meetingPayload: Record<string, unknown> = {
         meeting_title:    title,
@@ -976,6 +1070,7 @@ export function OnlineReturnRegisterPage() {
         language:         "English",
         priority:         "Normal",
         ...meetingContextPayload(values, "Confidential"),
+        ...templatePayload,
         approval_status:  "Draft",
         quorum_forecast:  "Pending",
         readiness:        "In Preparation",
@@ -987,13 +1082,10 @@ export function OnlineReturnRegisterPage() {
       const savedSnapshot = draftTarget ? await readCurrentDraft(draftTarget.recordId,draftTarget.meetingId) : undefined;
       if (savedSnapshot) assertResumedDraftRevision(savedSnapshot,values.draft_revision);
       if (draftTarget && savedSnapshot) {
-        // Upsert — update existing draft record
         batch.push({ entity_key: "bms.meetings", action: "update", record_id: draftTarget.recordId, payload: meetingPayload });
-        // Remove old child links before re-adding (clean slate for participants/agendas)
         savedSnapshot.participants.forEach(l => batch.push({ entity_key: "bms.meetingParticipantLinks", action: "delete", record_id: l.id }));
         savedSnapshot.agendas.forEach(l => batch.push({ entity_key: "bms.meetingAgendaLinks", action: "delete", record_id: l.id }));
       } else {
-        // Insert — new draft
         batch.push({ entity_key: "bms.meetings", action: "create", payload: {
           id: mid, meeting_id: mid,
           ...meetingPayload,
@@ -1003,7 +1095,6 @@ export function OnlineReturnRegisterPage() {
         } as never });
       }
 
-      // Participants — synchronize canonical participant links
       const draftLinks = relationships.participants;
       draftLinks.forEach((link, idx) => {
         const primarySrc = link.selection_sources[0] ?? { type: "individual", source_id: link.user_id, source_label: "Individual" };
@@ -1024,7 +1115,6 @@ export function OnlineReturnRegisterPage() {
         } as never });
       });
 
-      // Agenda links
       const draftAgendas = relationships.agendas;
       draftAgendas.forEach((e, idx) => {
         batch.push({ entity_key: "bms.meetingAgendaLinks", action: "create", payload: {
@@ -1035,7 +1125,6 @@ export function OnlineReturnRegisterPage() {
         } as never });
       });
 
-      // Document links — sync additional docs (agenda docs will be computed at schedule time)
       (savedSnapshot?.documents ?? [])
         .filter(l => l.source === "additional")
         .forEach(l => batch.push({ entity_key: "bms.meetingDocumentLinks", action: "delete", record_id: l.id }));
@@ -1054,8 +1143,6 @@ export function OnlineReturnRegisterPage() {
       });
 
       await convayAuth.applyBatch(batch);
-      // SQL already acknowledged the transaction. If readback or refresh fails,
-      // keep the saved identity and warn, rather than offering a duplicate create.
       try {
         const verified = await readCurrentDraft(draftTarget?.recordId ?? mid,mid,false);
         assertDraftRelationshipReadback(verified,relationships,savedStep.index);
@@ -1083,6 +1170,7 @@ export function OnlineReturnRegisterPage() {
       const schedule = normalizeMeetingSchedule(values);
       const meetingTitle = identity.meeting_title || "Untitled Meeting";
       const committee = identity.committee;
+      const activeTemplateDef = values._template_definition as TemplateBuilderDefinition | undefined;
 
       const leadership = resolveMeetingLeadership(values, bmsUserRegistry.items);
       const chairpersonId = leadership.ids.chairperson;
@@ -1090,63 +1178,101 @@ export function OnlineReturnRegisterPage() {
       const organizerId = leadership.ids.organizer;
       const organizerName = leadership.names.organizer;
 
-      // Warn if same person holds multiple roles (allowed but flagged)
       const uniqueRoleHolders = new Set([chairpersonId, secretaryId, organizerId].filter(Boolean));
       if (uniqueRoleHolders.size < [chairpersonId, secretaryId, organizerId].filter(Boolean).length) {
         toast.warning("Warning: one person holds multiple meeting roles. Please verify with your governance policy.");
       }
 
-      // onRowCreate is always a "Schedule Meeting" action (Step 4 / publish_action removed)
       const approvalStatus = "Scheduled";
-
-      // Parse canonical participant/agenda/doc blobs for validation and persistence
       const relationships = normalizeDraftRelationships(values, !values._draft_meeting_id);
       const draftLinksRaw = relationships.participants;
       const agendaEntriesParsed = parseOptionalMeetingAgendas(JSON.stringify(relationships.agendas));
       const agendaEntriesRaw = relationships.agendas;
       const additionalDocsRaw = relationships.documents;
       const documentPlan = buildMeetingDocumentPlan(agendaEntriesRaw,additionalDocsRaw,agendaRegistry.items,agendaDocLinkRegistry.items,documentRegistry.items,documentVersionRegistry.items,draftLinksRaw);
-      // ── Schedule Meeting validation ─────────────────────────────────────────
+
       {
         const blockers: string[] = [];
-        blockers.push(...validateMeetingIdentity(identity));
-        blockers.push(...validateMeetingSchedule(schedule));
-        blockers.push(...leadership.missing.map(role => `${meetingLeadershipLabel(role)} must be selected from active registered users`));
+        const tplFieldKeys = activeTemplateDef
+          ? new Set(activeTemplateDef.steps.flatMap(s => collectStepFields(s).map(f => f.key)))
+          : null;
+        const hasCoreDetails = !tplFieldKeys || tplFieldKeys.has("meeting_title") || tplFieldKeys.has("meeting_date");
+        const hasLeadershipFields = !tplFieldKeys || tplFieldKeys.has("chairperson") || tplFieldKeys.has("secretary") || tplFieldKeys.has("organizer");
+        const hasParticipantStep = !activeTemplateDef || activeTemplateDef.steps.some(s => s.componentId === "participant_selector");
+        const hasAgendaStep = !activeTemplateDef || activeTemplateDef.steps.some(s => s.componentId === "agenda_document_selector");
+        const hasAccessStep = !activeTemplateDef || activeTemplateDef.steps.some(s => s.componentId === "mode_quorum_panel");
 
-        const body = govRegistry.items.find(b => b.id === committee || b.body_id === committee || b.body_name === committee);
-        if (body && (body as {status?: string}).status && (body as {status?: string}).status !== "Active")
-          blockers.push(`Governance body "${body.body_name}" is not active`);
+        if (hasCoreDetails) {
+          blockers.push(...validateMeetingIdentity(identity));
+          blockers.push(...validateMeetingSchedule(schedule));
+          const body = govRegistry.items.find(b => b.id === committee || b.body_id === committee || b.body_name === committee);
+          if (body && (body as {status?: string}).status && (body as {status?: string}).status !== "Active")
+            blockers.push(`Governance body "${body.body_name}" is not active`);
+        }
 
-        const quorumEligible = draftLinksRaw.filter(l => l.quorum_eligible).length;
-        const requiredParticipants = draftLinksRaw.filter(l => l.is_required).length;
-        blockers.push(...validateLeadershipRoster(draftLinksRaw, leadership));
-        if (hasInvalidAttendanceRequirement(draftLinksRaw)) blockers.push("Correct invalid attendance requirements");
-        if (draftLinksRaw.length === 0)  blockers.push("At least one participant is required");
-        if (requiredParticipants === 0)  blockers.push("At least one required participant must be assigned");
-        if (quorumEligible === 0)        blockers.push("At least one quorum-eligible participant is required");
+        if (hasLeadershipFields) {
+          blockers.push(...leadership.missing.map(role => `${meetingLeadershipLabel(role)} must be selected from active registered users`));
+        }
 
-        // No agenda is required; malformed or explicitly selected invalid agendas
-        // remain blocked in the final server-backed scheduling path.
-        blockers.push(...validateOptionalMeetingAgendas(agendaEntriesParsed, agendaRegistry.items));
-        blockers.push(...documentPlan.errors);
-        if (documentPlan.accessConflicts > 0) blockers.push("Resolve role-based document access conflicts before scheduling");
+        if (hasParticipantStep) {
+          const quorumEligible = draftLinksRaw.filter(l => l.quorum_eligible).length;
+          const requiredParticipants = draftLinksRaw.filter(l => l.is_required).length;
+          if (hasLeadershipFields) blockers.push(...validateLeadershipRoster(draftLinksRaw, leadership));
+          if (hasInvalidAttendanceRequirement(draftLinksRaw)) blockers.push("Correct invalid attendance requirements");
+          if (draftLinksRaw.length === 0)  blockers.push("At least one participant is required");
+          if (requiredParticipants === 0)  blockers.push("At least one required participant must be assigned");
+          if (quorumEligible === 0)        blockers.push("At least one quorum-eligible participant is required");
+        }
 
-        blockers.push(...meetingAccessBlockers(values));
+        if (hasAgendaStep) {
+          blockers.push(...validateOptionalMeetingAgendas(agendaEntriesParsed, agendaRegistry.items));
+          blockers.push(...documentPlan.errors);
+          if (documentPlan.accessConflicts > 0) blockers.push("Resolve role-based document access conflicts before scheduling");
+        }
 
-        // An absent policy remains "Not configured" in projections, but does
-        // not block SQL-backed scheduling. Governance rules are never invented.
+        if (hasAccessStep) {
+          blockers.push(...meetingAccessBlockers(values));
+        }
+
+        if (activeTemplateDef) {
+          for (const step of activeTemplateDef.steps) {
+            for (const field of collectStepFields(step)) {
+              const customErr = validateCustomFieldValue(field, values);
+              if (customErr) blockers.push(customErr);
+            }
+          }
+        }
+
         if (blockers.length > 0) {
           toast.error(`Cannot schedule: ${blockers[0]}${blockers.length > 1 ? ` (+${blockers.length - 1} more)` : ""}`);
           return false;
         }
       }
 
-      // Meeting record — upsert existing draft if _draft_meeting_id present, else create new
       const existingDraftId = String(values._draft_meeting_id ?? "");
       const draftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
       const savedSnapshot = draftTarget ? await readCurrentDraft(draftTarget.recordId,draftTarget.meetingId) : undefined;
       if (savedSnapshot) assertResumedDraftRevision(savedSnapshot,values.draft_revision);
       const newId = draftTarget?.meetingId ?? generateId("MTG", registry.items.map(m => m.meeting_id));
+
+      const templatePayload: Record<string, unknown> = {};
+      if (values._template_context && typeof values._template_context === "object") {
+        const ctx = values._template_context as Record<string, unknown>;
+        if (ctx.template_id) templatePayload.template_id = ctx.template_id;
+        if (ctx.template_key) templatePayload.template_key = ctx.template_key;
+        if (ctx.template_revision) templatePayload.template_revision = ctx.template_revision;
+        if (ctx.template_title) templatePayload.template_title = ctx.template_title;
+        if (ctx.template_snapshot_json) templatePayload.template_snapshot_json = ctx.template_snapshot_json;
+      }
+      if (activeTemplateDef) {
+        const customAns: Record<string, unknown> = {};
+        for (const s of activeTemplateDef.steps) {
+          for (const f of collectStepFields(s)) {
+            if (values[f.key] !== undefined) customAns[f.key] = values[f.key];
+          }
+        }
+        templatePayload.custom_fields_json = JSON.stringify(customAns);
+      }
 
       const meetingCorePayload = {
         ...identity,
@@ -1160,6 +1286,7 @@ export function OnlineReturnRegisterPage() {
         language:      "English",
         priority:      "Normal",
         ...meetingContextPayload(values, "Confidential"),
+        ...templatePayload,
         approval_status: approvalStatus,
         quorum_forecast: "Pending",
         readiness:       "In Preparation",
@@ -1328,6 +1455,76 @@ export function OnlineReturnRegisterPage() {
   return (
     <>
       <GenPage cfg={cfg} />
+      <SelectMeetingTemplateModal
+        open={templateSelectOpen}
+        onClose={() => setTemplateSelectOpen(false)}
+        onNavigateToTemplateBuilder={() => {
+          setTemplateSelectOpen(false);
+          navigate("/meetings/meeting-templates?create=1&returnToCreate=1");
+        }}
+        onSelectTemplate={(selected: SelectedMeetingTemplate) => {
+          const hydratedDef = hydrateFromSqlDefinition(selected.version.definition);
+          setTemplateSelectOpen(false);
+          setDynamicWizardState({
+            open: true,
+            definition: hydratedDef,
+            templateMeta: {
+              templateId: selected.version.id,
+              templateKey: selected.version.template_key,
+              templateTitle: selected.version.title,
+              templateRevision:
+                selected.version.published_revision ?? selected.version.revision,
+            },
+            initialValues: {},
+            initialStep: 0,
+            draftId: null,
+          });
+        }}
+      />
+      {dynamicWizardState?.open && (
+        <DynamicMeetingWizard
+          open={dynamicWizardState.open}
+          mode="create"
+          templateMeta={dynamicWizardState.templateMeta}
+          definition={dynamicWizardState.definition}
+          initialValues={dynamicWizardState.initialValues}
+          initialStep={dynamicWizardState.initialStep}
+          draftId={dynamicWizardState.draftId}
+          onClose={() => setDynamicWizardState(null)}
+          onSaveDraft={async (values, existingDraftId, tplCtx) =>
+            cfg.onSaveDraft?.(
+              {
+                ...values,
+                _template_context: tplCtx,
+                _template_definition: dynamicWizardState.definition,
+              },
+              existingDraftId,
+            )
+          }
+          onSubmitMeeting={async (values, tplCtx) =>
+            cfg.onRowCreate?.({
+              ...values,
+              _template_context: tplCtx,
+              _template_definition: dynamicWizardState.definition,
+            })
+          }
+          onRequestDocumentComposer={openDocumentComposer}
+          onRequestAgendaComposer={openAgendaComposer}
+          governanceBodies={govRegistry.items}
+          governanceLoading={govRegistry.loading}
+          governanceError={govRegistry.error}
+          onRefreshGovernance={() => govRegistry.refresh?.()}
+          bmsUsers={bmsUserRegistry.items}
+          orgUnits={orgUnitRegistry.items}
+          governanceMemberships={govMembershipRegistry.items}
+          allAgendas={agendaRegistry.items}
+          agendaDocLinks={agendaDocLinkRegistry.items}
+          allDocuments={documentRegistry.items}
+          documentVersions={documentVersionRegistry.items}
+          quorumRules={quorumRuleRegistry.items}
+          onRefreshQuorumRules={() => quorumRuleRegistry.refresh?.()}
+        />
+      )}
       {draftDeletion && (
         <SConfirmModal
           danger
