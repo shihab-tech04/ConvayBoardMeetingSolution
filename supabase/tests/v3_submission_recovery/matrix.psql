@@ -19,7 +19,7 @@ create function convay_private.tenant_member_active(uuid) returns boolean langua
 $$;
 create table public.convay_entity_records (
  entity_key text not null, record_id text not null, payload jsonb not null,
- tenant_id uuid, primary key(entity_key,record_id)
+ tenant_id uuid, created_at timestamptz not null default clock_timestamp(), primary key(entity_key,record_id)
 );
 alter table public.convay_entity_records enable row level security;
 grant select,insert,update,delete on public.convay_entity_records to authenticated;
@@ -65,6 +65,8 @@ begin
  insert into public.convay_entity_records values ('bms.meetings','LEGACY','{}',null);
  delete from public.convay_entity_records where record_id='M1';
  if public.convay_read_meeting_submission(r1)->>'state'<>'unavailable' then raise exception 'deleted record falsely confirmed'; end if;
+ insert into public.convay_entity_records values ('bms.meetings','M1',jsonb_build_object('request_id',gen_random_uuid()),null);
+ if public.convay_read_meeting_submission(r1)->>'state'<>'unavailable' then raise exception 'reused record ID falsely confirmed'; end if;
  begin
   insert into public.convay_entity_records values ('bms.meetings','AFTER_DELETE',jsonb_build_object('request_id',r1),null);
   raise exception 'deleted receipt reused';
