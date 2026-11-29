@@ -1,3 +1,14 @@
+/**
+ * Maintained Playwright CLI verification script for the Convay V3 Meeting Template
+ * Builder, Template Selector, Add Step (41-option catalog), and Dynamic Meeting Wizard.
+ *
+ * MOCKED NETWORK EVIDENCE ONLY:
+ * Intercepts Supabase RPC / Edge Function requests with deterministic mock responses
+ * to verify rendered layout, responsive reflow (Desktop 1440x900, Tablet 768x1024,
+ * Mobile 390x844), zero pageerrors, and DOM metrics via `playwright-cli run-code`.
+ * Excluded from jsdom Vitest runs (`vitest.config.ts`).
+ * Run via: playwright-cli run-code "$(cat src/test/e2e/v3-template-workflow.playwright.mjs)"
+ */
 async (page) => {
   const SUPABASE_BASE = "https://cnrueblhgvdonplirlhv.supabase.co";
   const USER_ID = "00000000-0000-4000-8000-000000000001";
@@ -186,17 +197,15 @@ async (page) => {
   const desktopMetrics = await page.evaluate(() => ({
     innerWidth: window.innerWidth,
     scrollWidth: document.documentElement.scrollWidth,
-    stepperCount: document.querySelectorAll(".tpl-builder__stepper-btn").length,
     fieldCards: document.querySelectorAll(".tpl-builder__field-card").length,
   }));
 
   // 2. Desktop Add Step modal (verify 41 options rendered)
   await page.getByRole("button", { name: "Add Step" }).click();
   await page.getByRole("heading", { name: "Add Meeting Step" }).waitFor({ state: "visible" });
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(300);
   const catalogCount = await page.locator('[data-testid^="catalog-option-"]').count();
   await page.screenshot({ path: ".aistudio/artifacts/computer_use/v3-desktop-add-step.png" });
-  // Close Add Step modal via Cancel/Close button inside top modal
   await page.locator('[aria-label="Close modal"]').last().click();
 
   // 3. Tablet (768x1024) — V3 Builder responsive check
@@ -217,7 +226,7 @@ async (page) => {
     scrollWidth: document.documentElement.scrollWidth,
   }));
 
-  // 5. Desktop (1440x900) — Template Selector modal on All Meetings
+  // 5. Desktop (1440x900) — Template Selector + Dynamic Meeting Wizard launch
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("http://localhost:3000/meetings/all-meetings", {
     waitUntil: "networkidle",
@@ -228,8 +237,16 @@ async (page) => {
   await createMtgBtn.click();
   await page.getByRole("heading", { name: "Select Meeting Template" }).waitFor({ state: "visible", timeout: 15000 });
   await page.getByText("Board Meeting Classic").first().waitFor({ state: "visible", timeout: 15000 });
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(300);
   await page.screenshot({ path: ".aistudio/artifacts/computer_use/v3-desktop-template-selector.png" });
+
+  await page.getByRole("button", { name: "Use template Board Meeting Classic" }).click();
+  await page.getByRole("heading", { name: /Create Meeting — Board Meeting Classic/i }).waitFor({
+    state: "visible",
+    timeout: 15000,
+  });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: ".aistudio/artifacts/computer_use/v3-desktop-dynamic-wizard.png" });
 
   return {
     desktopMetrics,

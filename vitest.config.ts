@@ -10,7 +10,8 @@ export default defineConfig({
       "**/node_modules/**",
       "**/dist/**",
       "**/.playwright-cli/**",
-      "src/app/pages/meetings/templateEngine/templateEngine.test.ts",
+      "**/e2e/**",
+      "**/*.playwright.*",
     ],
   },
 });

@@ -163,10 +163,19 @@ export function DynamicMeetingWizard({
   const [saving, setSaving] = useState(false);
   const [draftSaving, setDraftSaving] = useState(false);
   const submitLock = useRef(false);
+  const submitRequestIdRef = useRef<string>(crypto.randomUUID());
+  const initializedSessionRef = useRef<string | null>(null);
   const latestValuesRef = useRef<Record<string, EntryFormValue>>(stepValues);
 
+  const sessionInitKey = `${draftId ?? "new"}::${templateMeta?.templateId ?? ""}::${templateMeta?.templateRevision ?? ""}::${mode}::${initialStep}`;
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initializedSessionRef.current = null;
+      return;
+    }
+    if (initializedSessionRef.current === sessionInitKey) return;
+    initializedSessionRef.current = sessionInitKey;
     const clampedStep = Math.min(Math.max(0, initialStep), Math.max(0, definition.steps.length - 1));
     const defaults = buildTemplateDefaultValues(definition) as Record<string, EntryFormValue>;
     const mergedInit = { ...defaults, ...(initialValues ?? {}) };
@@ -177,7 +186,8 @@ export function DynamicMeetingWizard({
     setSaving(false);
     setDraftSaving(false);
     submitLock.current = false;
-  }, [open, draftId, initialStep, initialValues, definition]);
+    submitRequestIdRef.current = crypto.randomUUID();
+  }, [open, sessionInitKey, draftId, initialStep, initialValues, definition]);
 
   const govOptions = useMemo(
     () => activeMeetingGovernanceOptions(governanceBodies),
@@ -529,7 +539,9 @@ export function DynamicMeetingWizard({
   const isLastStep = currentStep >= Math.max(0, definition.steps.length - 1);
 
   const goToStep = (nextStep: number) => {
-    setStepValues((prev) => ({ ...prev, ...latestValuesRef.current }));
+    const merged = { ...stepValues, ...latestValuesRef.current };
+    latestValuesRef.current = merged;
+    setStepValues(merged);
     setCurrentStep(Math.min(Math.max(0, nextStep), Math.max(0, definition.steps.length - 1)));
   };
 
@@ -658,19 +670,37 @@ export function DynamicMeetingWizard({
       return;
     }
     if (!onSubmitMeeting || submitLock.current || saving || draftSaving) return;
-    const merged: Record<string, unknown> = { ...stepValues, ...values };
-    const stepErr = validateStepAt(currentStep, merged as Record<string, EntryFormValue>);
-    if (stepErr) {
-      toast.error(stepErr);
-      return;
+    const merged: Record<string, unknown> = {
+      ...stepValues,
+      ...latestValuesRef.current,
+      ...values,
+    };
+    for (let i = 0; i < definition.steps.length; i += 1) {
+      const stepErr = validateStepAt(i, merged as Record<string, EntryFormValue>);
+      if (stepErr) {
+        const preserved = merged as Record<string, EntryFormValue>;
+        latestValuesRef.current = preserved;
+        setStepValues(preserved);
+        if (i !== currentStep) setCurrentStep(i);
+        toast.error(stepErr);
+        return;
+      }
     }
     if (wizardDraftId) merged._draft_meeting_id = wizardDraftId;
+    merged._request_id = submitRequestIdRef.current;
+
+    const preserved = merged as Record<string, EntryFormValue>;
+    latestValuesRef.current = preserved;
+    setStepValues(preserved);
 
     submitLock.current = true;
     setSaving(true);
     try {
-      const ok = await onSubmitMeeting(merged, templateContext);
-      if (ok === false) throw new Error("The meeting could not be scheduled.");
+      const receipt = await onSubmitMeeting(merged, templateContext);
+      if (receipt !== true) {
+        throw new Error("The meeting was not confirmed by server readback. Review and retry scheduling.");
+      }
+      submitRequestIdRef.current = crypto.randomUUID();
       toast.success("Meeting scheduled.");
       onClose();
     } catch (error) {
@@ -791,7 +821,8 @@ export function DynamicMeetingWizard({
             latestValuesRef.current = vals;
           }}
           onNext={(vals) => {
-            const merged = { ...stepValues, ...vals };
+            const merged = { ...stepValues, ...latestValuesRef.current, ...vals };
+            latestValuesRef.current = merged;
             const stepErr = validateStepAt(currentStep, merged);
             if (stepErr) {
               toast.error(stepErr);

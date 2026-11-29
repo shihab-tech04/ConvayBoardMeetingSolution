@@ -336,6 +336,7 @@ export function OnlineReturnRegisterPage() {
     recordId: string;
   } | null>(null);
   const lifecycleTransitionsInFlight = useRef(new Set<string>());
+  const meetingCreateInFlight = useRef(false);
 
   const confirmLifecycleTransition = useCallback(async () => {
     const pending = lifecycleConfirmation;
@@ -1145,6 +1146,9 @@ export function OnlineReturnRegisterPage() {
         language:         "English",
         priority:         "Normal",
         ...meetingContextPayload(values, "Confidential"),
+        ...(values.invitation_date !== undefined ? { invitation_date: String(values.invitation_date ?? "") } : {}),
+        ...(values.rsvp_deadline !== undefined ? { rsvp_deadline: String(values.rsvp_deadline ?? "") } : {}),
+        ...(values.board_pack_date !== undefined ? { board_pack_date: String(values.board_pack_date ?? "") } : {}),
         ...templatePayload,
         approval_status:  "Draft",
         quorum_forecast:  "Pending",
@@ -1238,6 +1242,9 @@ export function OnlineReturnRegisterPage() {
 
     // ── Create: saves meeting + all child records ─────────────────────────────
     onRowCreate: async (values) => {
+      if (meetingCreateInFlight.current) return false;
+      meetingCreateInFlight.current = true;
+      try {
       values = { ...values, ...meetingWizardAccess(values,String(values.meeting_id ?? "")) };
       const batch: Array<{ entity_key: string; action: "create" | "update" | "delete"; record_id?: string; payload?: { id?: string; [key: string]: unknown } }> = [];
       const now  = new Date().toISOString();
@@ -1370,6 +1377,9 @@ export function OnlineReturnRegisterPage() {
         language:      "English",
         priority:      "Normal",
         ...meetingContextPayload(values, "Confidential"),
+        ...(values.invitation_date !== undefined ? { invitation_date: String(values.invitation_date ?? "") } : {}),
+        ...(values.rsvp_deadline !== undefined ? { rsvp_deadline: String(values.rsvp_deadline ?? "") } : {}),
+        ...(values.board_pack_date !== undefined ? { board_pack_date: String(values.board_pack_date ?? "") } : {}),
         ...templatePayload,
         approval_status: approvalStatus,
         quorum_forecast: "Pending",
@@ -1481,13 +1491,35 @@ export function OnlineReturnRegisterPage() {
 
       // (select_from_users and agenda_items free-text paths removed — handled by canonical registries)
       // One RLS-validated PostgreSQL transaction for the meeting and its linked records.
-      await convayAuth.applyBatch(batch);
-      await Promise.all([
-        registry.refresh?.(), participantLinkRegistry.refresh?.(),
-        participantRegistry.refresh?.(), rsvpRegistry.refresh?.(),
-        agendaLinkRegistry.refresh?.(), meetingDocLinkRegistry.refresh?.(),
-      ]);
+      const appliedCount = await convayAuth.applyBatch(batch);
+      if (appliedCount !== batch.length) {
+        throw new Error("The meeting transaction was not completely confirmed by SQL.");
+      }
+      try {
+        await Promise.all([
+          registry.refresh?.(), participantLinkRegistry.refresh?.(),
+          participantRegistry.refresh?.(), rsvpRegistry.refresh?.(),
+          agendaLinkRegistry.refresh?.(), meetingDocLinkRegistry.refresh?.(),
+        ]);
+      } catch {
+        throw new Error("Meeting write was acknowledged, but register refresh failed. Reload All Meetings before retrying.");
+      }
+      const verified = await readCurrentDraft(newId, newId, false);
+      const verifiedMeeting = verified.meeting as unknown as Record<string, unknown>;
+      if (
+        verifiedMeeting.meeting_id !== newId ||
+        verifiedMeeting.approval_status !== approvalStatus ||
+        (activeTemplateDef && (
+          verifiedMeeting.template_id !== templatePayload.template_id ||
+          Number(verifiedMeeting.template_revision) !== Number(templatePayload.template_revision)
+        ))
+      ) {
+        throw new Error("Meeting readback did not match the scheduled record and pinned template revision.");
+      }
       return true;
+      } finally {
+        meetingCreateInFlight.current = false;
+      }
     },
 
     // ── Update: syncs core meeting fields back to registry ────────────────────
