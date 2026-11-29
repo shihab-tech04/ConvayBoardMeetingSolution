@@ -108,15 +108,6 @@ export function SubscribersPage({ onAddNew, initialDirectory }: SubscribersPageP
         </div>
 
         <div className="table-page__actions">
-          <Button variant="ghost" size="sm" leadingIcon={Building2} onClick={() => setToolMode("companies")}>
-            Companies
-          </Button>
-          <Button variant="ghost" size="sm" leadingIcon={FileStack} onClick={() => setToolMode("templates")}>
-            Meeting Templates
-          </Button>
-          <Button variant="ghost" size="sm" leadingIcon={Settings2} onClick={() => setToolMode("usage")}>
-            Usage
-          </Button>
           <Button variant="secondary" size="md" leadingIcon={RefreshCw} disabled={loading || working} onClick={loadDirectory}>
             Refresh
           </Button>
