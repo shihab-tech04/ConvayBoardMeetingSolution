@@ -22,7 +22,7 @@ describe("SaaS SQL operational recovery and Meeting Types routing", () => {
 
   it("surfaces generic SQL failures safely when the error response is not JSON", async () => {
     request.mockResolvedValueOnce(new Response("Unavailable", { status: 503 }));
-    await expect(subscriptionAction("list")).rejects.toThrow("Subscription SQL request failed");
+    await expect(subscriptionAction("list")).rejects.toThrow("Subscription request failed. Retry after checking your permissions.");
   });
 
   it("returns successful SQL JSON objects without changing quote or invoice contracts", async () => {
@@ -36,9 +36,9 @@ describe("SaaS SQL operational recovery and Meeting Types routing", () => {
 
   it("rejects arrays and empty successful responses rather than misreporting success", async () => {
     request.mockResolvedValueOnce(apiResponse([]));
-    await expect(subscriptionAction("list")).rejects.toThrow("Invalid subscription SQL response");
+    await expect(subscriptionAction("list")).rejects.toThrow("Unexpected response from subscription service.");
     request.mockResolvedValueOnce(new Response("", { status: 200 }));
-    await expect(subscriptionAction("list")).rejects.toThrow("Invalid subscription SQL response");
+    await expect(subscriptionAction("list")).rejects.toThrow("Unexpected response from subscription service.");
   });
 
   it("reuses the working versioned SQL meeting-template builder only for the platform Super Admin", () => {

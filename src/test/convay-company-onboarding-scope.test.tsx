@@ -1,5 +1,8 @@
 import { beforeEach,describe,expect,it,vi } from "vitest";
 import { act,fireEvent,render,screen,waitFor,within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { Provider } from "react-redux";
+import { configureStore } from "@reduxjs/toolkit";
 
 const hooks=vi.hoisted(()=>({list:vi.fn(),read:vi.fn(),invites:vi.fn(),queue:vi.fn(),cancel:vi.fn(),enroll:vi.fn(),revoke:vi.fn(),provision:vi.fn()}));
 vi.mock("../app/services/saas/companyDirectory",()=>({
@@ -46,13 +49,19 @@ const profile=(id:string)=>({company:company(id),members:[],templates:[],events:
 const invitation=(tenantId:string,email:string)=>({tenant_id:tenantId,email,user_id:"33333333-3333-4333-8333-333333333333",membership_role:"member",status:"pending",request_id:"44444444-4444-4444-8444-444444444444",requested_at:"2026-11-25",expires_at:"2026-12-01",claimed_at:null});
 const deferred=<T,>()=>{let resolve!:(v:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return{promise,resolve};};
 beforeEach(()=>{
+  // jsdom does not implement browser element scrolling; keep real interaction assertions.
+  if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = vi.fn();
   Object.values(hooks).forEach(h=>h.mockReset());
   hooks.list.mockResolvedValue({companies:[company(a),company(b)],...flags});
   hooks.read.mockImplementation(async(id:string)=>profile(id));
   hooks.invites.mockImplementation(async(id:string)=>id===a?[invitation(a,"alpha@example.com")]:[invitation(b,"beta@example.com")]);
 });
+function renderSubscribers() {
+  const store=configureStore({reducer:{ui:()=>({isDesktop:true,sidebarCollapsed:false,mobileDrawerOpen:false,theme:"light"})}});
+  return render(<Provider store={store}><MemoryRouter><SubscribersPage/></MemoryRouter></Provider>);
+}
 async function openAlpha(){
-  render(<SubscribersPage/>);fireEvent.click(screen.getByRole("button",{name:"Companies"}));
+  renderSubscribers();fireEvent.click(screen.getByRole("button",{name:"Companies"}));
   fireEvent.click(await screen.findByRole("button",{name:"Alpha Company"}));
   await screen.findByText("alpha@example.com");
 }
@@ -79,7 +88,9 @@ describe("TEN-02 / UAM-14 company onboarding selection scope",()=>{
     fireEvent.click(screen.getByRole("button",{name:"Link pending invitation"}));
     const dialog=screen.getByRole("dialog",{name:"Link pending invitation to company?"});
     expect(screen.getByRole("button",{name:"Beta Company"})).toBeDisabled();
-    expect(screen.getByRole("button",{name:"Overview"})).toBeDisabled();
+    expect(screen.getByRole("button",{name:"Close panel"})).toBeDisabled();
+    fireEvent.keyDown(window,{key:"Escape"});
+    expect(screen.getByRole("dialog",{name:"Companies & Onboarding"})).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button",{name:"Link invitation"}));
     await waitFor(()=>expect(hooks.queue).toHaveBeenCalledWith(a,"new-alpha@example.com","member",expect.any(String)));
     expect(screen.getByRole("button",{name:"Beta Company"})).toBeDisabled();
@@ -92,7 +103,7 @@ describe("TEN-02 / UAM-14 company onboarding selection scope",()=>{
   it("ignores a delayed invitation list after switching to another company",async()=>{
     const pending=deferred<ReturnType<typeof invitation>[]>();
     hooks.invites.mockImplementation((id:string)=>id===a?pending.promise:Promise.resolve([invitation(b,"beta@example.com")]));
-    render(<SubscribersPage/>);fireEvent.click(screen.getByRole("button",{name:"Companies"}));
+    renderSubscribers();fireEvent.click(screen.getByRole("button",{name:"Companies"}));
     fireEvent.click(await screen.findByRole("button",{name:"Alpha Company"}));
     await waitFor(()=>expect(hooks.invites).toHaveBeenCalledWith(a));
     fireEvent.click(screen.getByRole("button",{name:"Beta Company"}));
@@ -129,13 +140,13 @@ describe("TEN-01/TEN-02 verified company writes with independent directory recov
     expect(screen.getByLabelText("Verified user email")).toHaveValue("");
     expect(screen.getByText("Verified Member")).toBeInTheDocument();
     expect(hooks.enroll).toHaveBeenCalledTimes(1);
-    const section=screen.getByRole("region",{name:"Verified company directory and 360 profile"});
-    fireEvent.click(within(section).getByRole("button",{name:"Refresh SQL"}));
+    const section=screen.getByRole("region",{name:"Company directory and 360 profile"});
+    fireEvent.click(within(section).getByRole("button",{name:"Refresh"}));
     await waitFor(()=>expect(screen.queryByText(/Company directory refresh failed/)).not.toBeInTheDocument());
     expect(hooks.enroll).toHaveBeenCalledTimes(1);
   });
   it("pins provisioning intent and does not repeat a verified create after directory failure",async()=>{
-    render(<SubscribersPage/>);
+    renderSubscribers();
     fireEvent.click(screen.getByRole("button",{name:"Companies"}));
     await screen.findByRole("button",{name:"Alpha Company"});
     const input=screen.getByLabelText("Company name");
@@ -155,18 +166,18 @@ describe("TEN-01/TEN-02 verified company writes with independent directory recov
   });
   it("does not clear profile loading when a concurrent directory request completes",async()=>{
     await openAlpha();
-    fireEvent.click(screen.getByRole("button",{name:"Overview"}));
+    fireEvent.click(screen.getByRole("button",{name:"Close panel"}));
     const pending=deferred<ReturnType<typeof profile>>();
     const directory=deferred<{companies:ReturnType<typeof company>[]} & typeof flags>();
     hooks.read.mockImplementationOnce(()=>pending.promise);
     hooks.list.mockImplementationOnce(()=>directory.promise);
     fireEvent.click(screen.getByRole("button",{name:"Companies"}));
     await waitFor(()=>expect(hooks.read).toHaveBeenCalledTimes(2));
-    const section=screen.getByRole("region",{name:"Verified company directory and 360 profile"});
+    const section=screen.getByRole("region",{name:"Company directory and 360 profile"});
     await act(async()=>directory.resolve({companies:[company(a),company(b)],...flags}));
-    expect(within(section).getByRole("button",{name:"Refresh SQL"})).toBeDisabled();
+    expect(within(section).getByRole("button",{name:"Refresh"})).toBeDisabled();
     await act(async()=>pending.resolve(profile(a)));
     await screen.findByText("Alpha Company · Company 360");
-    expect(within(section).getByRole("button",{name:"Refresh SQL"})).not.toBeDisabled();
+    expect(within(section).getByRole("button",{name:"Refresh"})).not.toBeDisabled();
   });
 });

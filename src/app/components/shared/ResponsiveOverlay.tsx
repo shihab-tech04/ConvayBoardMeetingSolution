@@ -21,6 +21,8 @@ interface ResponsiveOverlayProps {
   className?: string;
   /** Close button aria label */
   closeLabel?: string;
+  /** Prevent dismissal while a confirmed mutation is in flight. */
+  closeDisabled?: boolean;
   /** Accessible dialog label when the visible title is omitted */
   ariaLabel?: string;
   /** ID of element that describes the dialog content (aria-describedby) */
@@ -38,6 +40,7 @@ export function ResponsiveOverlay({
   showCloseButton = true,
   className = "",
   closeLabel = "Close",
+  closeDisabled = false,
   ariaLabel,
   describedBy,
 }: ResponsiveOverlayProps) {
@@ -78,12 +81,12 @@ export function ResponsiveOverlay({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        if (!closeDisabled) onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, closeDisabled]);
 
   if (!open) return null;
 
@@ -92,7 +95,7 @@ export function ResponsiveOverlay({
       {/* Backdrop */}
       <div
         className="responsive-overlay__backdrop"
-        onClick={onClose}
+        onClick={closeDisabled ? undefined : onClose}
         aria-hidden="true"
       />
 
@@ -123,6 +126,7 @@ export function ResponsiveOverlay({
               <button
                 ref={closeButtonRef}
                 onClick={onClose}
+                disabled={closeDisabled}
                 className="responsive-overlay__close"
                 aria-label={closeLabel}
                 type="button"
