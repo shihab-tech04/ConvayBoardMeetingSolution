@@ -1,3 +1,4 @@
+import React from "react";
 import { BarChart2, CheckCircle, AlertCircle, XCircle, Info } from "lucide-react";
 import { StatCard } from "./StatCard";
 import type { KpiDef, IconComponent } from "../../pages/modulePageUtils";

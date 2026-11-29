@@ -1,3 +1,4 @@
+import React from "react";
 import type { IconComponent } from "../../pages/modulePageUtils";
 
 interface StatCardProps {

@@ -1,3 +1,4 @@
+import React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, FilePlus2, Layers, RefreshCw } from "lucide-react";
 import { AppModal } from "../../components/modals/AppModal";

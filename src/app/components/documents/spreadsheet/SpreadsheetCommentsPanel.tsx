@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * Spreadsheet comments panel — uses the shared DocumentCommentThread registry.
  * Comments can be anchored to a cell, a range, or a sheet.

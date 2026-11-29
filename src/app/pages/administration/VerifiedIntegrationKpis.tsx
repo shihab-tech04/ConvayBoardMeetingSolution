@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * NI-15: display only server-verified integration connection counts.
  *

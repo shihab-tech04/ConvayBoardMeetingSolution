@@ -1,3 +1,4 @@
+import React from "react";
 import { createPortal } from "react-dom";
 import { Palette, X } from "lucide-react";
 import { ThemeOptionCard, type ThemeId, type ThemeConfig } from "./ThemeOptionCard";

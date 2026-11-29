@@ -1,3 +1,4 @@
+import React from "react";
 import { Shield } from "lucide-react";
 import { GenPage } from "../../components/pages/GeneratedTablePage";
 import type { PageCfg } from "../modulePageUtils";

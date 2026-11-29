@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * ManageHeadModal — manage formal leadership assignments for an org unit.
  *

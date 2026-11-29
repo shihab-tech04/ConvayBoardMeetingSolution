@@ -1,3 +1,4 @@
+import React from "react";
 import { Archive } from "lucide-react";
 import { GenPage } from "../../components/pages/GeneratedTablePage";
 import { ROW_VIEW, EDIT } from "../../data/modulePageConfigs";

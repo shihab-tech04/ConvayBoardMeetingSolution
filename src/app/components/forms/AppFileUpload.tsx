@@ -1,3 +1,4 @@
+import React from "react";
 import { useRef, useState, useCallback, useEffect } from "react";
 import { UploadCloud, FileText, X, CheckCircle, AlertCircle, Loader2 } from "lucide-react";
 

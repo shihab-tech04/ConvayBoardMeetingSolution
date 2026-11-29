@@ -1,3 +1,4 @@
+import React from "react";
 import { FontPreviewText } from "./FontPreviewText";
 import { SelectedCheckmark } from "./SelectedCheckmark";
 

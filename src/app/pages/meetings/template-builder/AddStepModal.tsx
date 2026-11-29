@@ -1,3 +1,4 @@
+import React from "react";
 import { useMemo, useState, useEffect } from "react";
 import { Plus, AlertCircle, CheckCircle2, Lock } from "lucide-react";
 import { AppModal } from "../../../components/modals/AppModal";

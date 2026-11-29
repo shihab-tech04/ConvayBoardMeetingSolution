@@ -1,3 +1,4 @@
+import React from "react";
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useNavigate } from "react-router";
 import { Plus, ChevronUp, ChevronDown, Pencil } from "lucide-react";

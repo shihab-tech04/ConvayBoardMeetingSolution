@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * Spreadsheet formatting toolbar.
  * Every button here has a working handler — no inactive stubs.

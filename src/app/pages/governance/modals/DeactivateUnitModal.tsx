@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * DeactivateUnitModal — guided deactivation flow for an org unit.
  *

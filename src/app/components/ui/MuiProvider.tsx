@@ -1,3 +1,4 @@
+import React from "react";
 import { useMemo, type ReactNode } from "react";
 import { createTheme, ThemeProvider } from "@mui/material/styles";
 import { useSettings } from "../../hooks/useSettings";

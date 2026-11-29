@@ -1,3 +1,4 @@
+import React from "react";
 import type { FilterDef } from "../../pages/modulePageUtils";
 import { AppTextField } from "../forms/AppTextField";
 import { AppSelectField } from "../forms/AppSelectField";

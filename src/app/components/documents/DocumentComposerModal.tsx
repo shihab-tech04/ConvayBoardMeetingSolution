@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * DocumentComposerModal — unified "Add Document" composer.
  * Sources: Upload File · Blank Document · Use Template (only when templates exist).

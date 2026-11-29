@@ -1,3 +1,4 @@
+import React from "react";
 import { KpiRow } from "./KpiRow";
 import type { KpiDef } from "../../pages/modulePageUtils";
 

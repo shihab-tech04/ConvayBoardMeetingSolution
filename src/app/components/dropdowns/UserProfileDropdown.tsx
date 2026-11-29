@@ -1,3 +1,4 @@
+import React from "react";
 import { User, Settings, History, Lock, Smartphone, ShieldCheck as ShieldCheckIcon, LogOut, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useDispatch } from "react-redux";

@@ -1,3 +1,4 @@
+import React from "react";
 import { useAccessSnapshot, reloadAccessSnapshot, mayVisitPath } from "../services/supabase/convayAccess";
 import { Suspense, startTransition, useEffect } from "react";
 import { Outlet, useNavigate, useLocation } from "react-router";

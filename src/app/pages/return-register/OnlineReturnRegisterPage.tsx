@@ -1,3 +1,4 @@
+import React from "react";
 import { convayAuth } from "../../services/supabase/convayAuth";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router";

@@ -1,3 +1,4 @@
+import React from "react";
 import { useState, useEffect, useRef } from "react";
 import { KeyRound } from "lucide-react";
 import { AppModal } from "../modals/AppModal";

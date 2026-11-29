@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * PdfViewerCore — shared PDF rendering core for all viewing surfaces.
  *

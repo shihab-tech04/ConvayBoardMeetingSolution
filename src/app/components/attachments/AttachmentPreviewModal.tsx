@@ -1,3 +1,4 @@
+import React from "react";
 import { FileText, ExternalLink, Download } from "lucide-react";
 import { AppModal } from "../modals/AppModal";
 import type { AttachmentItem } from "./attachmentTypes";

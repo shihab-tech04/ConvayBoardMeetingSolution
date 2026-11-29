@@ -1,3 +1,4 @@
+import React from "react";
 interface NCCBankBoardLogoProps {
   size?: number;
   className?: string;

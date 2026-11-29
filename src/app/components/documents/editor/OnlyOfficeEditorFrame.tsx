@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * ONLYOFFICE editor integration frame.
  *

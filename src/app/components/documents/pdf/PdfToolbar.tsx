@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * PDF toolbar — page nav, zoom, rotate, annotation tools, side panels.
  */

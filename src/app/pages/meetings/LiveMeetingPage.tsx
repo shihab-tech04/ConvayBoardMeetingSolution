@@ -1,3 +1,4 @@
+import React from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router";
 import { FullScreenWorkspaceShell } from "../../components/shared/FullScreenWorkspaceShell";
 import { LiveMeetingWorkspace } from "./LiveMeetingWorkspace";

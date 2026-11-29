@@ -1,3 +1,4 @@
+import React from "react";
 import { useAccessSnapshot } from "../../services/supabase/convayAccess";
 import { useState } from "react";
 import { ChevronRight, Palette } from "lucide-react";

@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * DocumentWorkspaceRouter — routes a document to the correct workspace component
  * based on its detected format.

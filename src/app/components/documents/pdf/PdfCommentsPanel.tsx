@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * PDF comments panel — reuses DocumentCommentThread registry.
  * Supports page-anchored, region-anchored, and general PDF comments.

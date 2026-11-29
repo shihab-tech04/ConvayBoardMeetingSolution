@@ -1,3 +1,4 @@
+import React from "react";
 import type { ButtonHTMLAttributes } from "react";
 
 export type VoteChoice = "for" | "against" | "abstain";

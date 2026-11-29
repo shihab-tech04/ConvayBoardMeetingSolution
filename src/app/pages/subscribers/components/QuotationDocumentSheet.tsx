@@ -1,3 +1,4 @@
+import React from "react";
 import { StatusBadge } from "../../../components/badges/StatusBadge";
 import {
   formatSubscriptionMoney,

@@ -1,3 +1,4 @@
+import React from "react";
 import { useState } from "react";
 import { FileText, Image, FileCheck, Eye, ExternalLink, Download, Paperclip } from "lucide-react";
 import type { AttachmentItem } from "./attachmentTypes";

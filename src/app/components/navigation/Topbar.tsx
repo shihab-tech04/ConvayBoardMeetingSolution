@@ -1,3 +1,4 @@
+import React from "react";
 import { useRef, useState, useEffect, startTransition } from "react";
 import { Menu, ChevronDown, Bell, CircleHelp } from "lucide-react";
 import { SearchField } from "../shared/SearchField";

@@ -1,3 +1,4 @@
+import React from "react";
 import { useState } from "react";
 import { recordListState } from "./recordListState";
 import { normalizeRecordedQuorum } from "./recordedQuorumStatus";

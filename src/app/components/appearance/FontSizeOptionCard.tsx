@@ -1,3 +1,4 @@
+import React from "react";
 import { Check } from "lucide-react";
 
 type FontSizeId = "compact" | "standard" | "large";

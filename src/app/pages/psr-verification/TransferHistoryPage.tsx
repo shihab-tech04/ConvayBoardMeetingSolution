@@ -1,3 +1,4 @@
+import React from "react";
 import { useRef } from "react";
 import { Briefcase } from "lucide-react";
 import { GenPage } from "../../components/pages/GeneratedTablePage";

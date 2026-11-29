@@ -1,3 +1,4 @@
+import React from "react";
 import { AppSearchField } from "../forms/AppSearchField";
 
 interface SearchFieldProps {
