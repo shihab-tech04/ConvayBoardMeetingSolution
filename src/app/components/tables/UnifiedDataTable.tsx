@@ -85,6 +85,11 @@ export interface UnifiedDataTableProps {
   /** "page" = full-page card (default). "compact" = no toolbar search/filter/export. */
   variant?: "page" | "compact";
 
+  // ── Sorting support (opt-in — default behavior unchanged) ────────────────
+  sortKey?: string | null;
+  sortDir?: "asc" | "desc";
+  onSort?: (key: string) => void;
+
   // ── Expandable row support (opt-in — default behavior unchanged) ──────────
   expandedRowIds?: Set<string>;
   onToggleRow?: (rowId: string) => void;
@@ -130,6 +135,9 @@ export function UnifiedDataTable({
   filteredEmptyLabel,
   mobileCardMapping,
   variant = "page",
+  sortKey,
+  sortDir,
+  onSort,
   expandedRowIds,
   onToggleRow,
   renderExpandedRow,
@@ -289,6 +297,9 @@ export function UnifiedDataTable({
                 ? (filteredEmptyLabel ?? "No matching records. Try adjusting your search or filters.")
                 : (emptyLabel ?? "No records found.")
             }
+            sortKey={sortKey}
+            sortDir={sortDir}
+            onSort={onSort}
             expandedRowIds={expandedRowIds}
             onToggleRow={onToggleRow}
             renderExpandedRow={renderExpandedRow}

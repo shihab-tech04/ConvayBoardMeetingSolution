@@ -9,10 +9,10 @@ const SUCCESS_STATUSES = new Set([
 ]);
 const ERROR_STATUSES = new Set([
   "rejected", "inactive", "invalid", "unpaid", "failed", "cancelled",
-  "mismatched", "suspended", "blocked", "withdrawn", "overdue",
+  "mismatched", "suspended", "blocked", "withdrawn", "overdue", "expired",
 ]);
 const WARNING_STATUSES = new Set([
-  "pending", "pending review", "dormant", "partially paid", "in progress", "selected",
+  "pending", "pending activation", "payment due", "pending review", "dormant", "partially paid", "in progress", "selected",
   "adjourned", "under review", "misfiled", "out of jurisdiction",
   "under preparation", "pending approval", "revision requested",
   "scheduled", "invitation sent", "paused", "awaiting minutes", "awaiting closure",
@@ -43,6 +43,7 @@ const STATUS_LABELS: Record<string, string> = {
   "acknowledged": "Acknowledged", "blocked": "Blocked", "deferred": "Deferred",
   "withdrawn": "Withdrawn", "open": "Open", "overdue": "Overdue",
   "processing": "Processing", "locked": "Locked", "unlocked": "Unlocked", "expired": "Expired",
+  "pending activation": "Pending Activation", "payment due": "Payment Due",
 };
 
 // kept for variant lookup only
@@ -86,6 +87,8 @@ const STATUS_KEYS: Record<string, string> = {
   "locked": "locked",
   "unlocked": "unlocked",
   "expired": "expired",
+  "pending activation": "pendingActivation",
+  "payment due": "paymentDue",
 };
 
 function getVariant(v: string): string {

@@ -1,5 +1,5 @@
 import { memo, useCallback, type ReactNode } from "react";
-import { CardTable } from "./CardTable";
+import { CardTable, type TableSortDir } from "./CardTable";
 import { UnifiedMobileCard } from "./UnifiedMobileCard";
 import type { ColDef, RowAction, TableRow, MobileCardMapping } from "../../pages/modulePageUtils";
 
@@ -13,6 +13,10 @@ interface ResponsiveTableProps {
   mobileCardMapping?: MobileCardMapping;
   "aria-label"?: string;
   emptyLabel?: string;
+  // ── Sorting support (opt-in) ──────────────────────────────────────────────
+  sortKey?: string | null;
+  sortDir?: TableSortDir;
+  onSort?: (key: string) => void;
   // ── Expandable row support (opt-in) ───────────────────────────────────────
   expandedRowIds?: Set<string>;
   onToggleRow?: (rowId: string) => void;
@@ -30,6 +34,9 @@ export const ResponsiveTable = memo(function ResponsiveTable({
   mobileCardMapping,
   "aria-label": ariaLabel,
   emptyLabel,
+  sortKey,
+  sortDir,
+  onSort,
   expandedRowIds,
   onToggleRow,
   renderExpandedRow,
@@ -70,6 +77,9 @@ export const ResponsiveTable = memo(function ResponsiveTable({
         noCard={noCard}
         aria-label={ariaLabel}
         emptyLabel={emptyLabel}
+        sortKey={sortKey}
+        sortDir={sortDir}
+        onSort={onSort}
         expandedRowIds={expandedRowIds}
         onToggleRow={onToggleRow}
         renderExpandedRow={renderExpandedRow}

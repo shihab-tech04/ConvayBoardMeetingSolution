@@ -1,4 +1,23 @@
-@import 'tailwindcss' source(none);
-@source '../**/*.{js,ts,jsx,tsx}';
+@import "tailwindcss";
 
-@import 'tw-animate-css';
+@theme inline {
+  --color-background: var(--color-background, #F8F7FC);
+  --color-foreground: var(--color-text-primary, #211D33);
+  --color-card: var(--color-surface, #FFFFFF);
+  --color-card-foreground: var(--color-text-primary, #211D33);
+  --color-popover: var(--color-surface, #FFFFFF);
+  --color-popover-foreground: var(--color-text-primary, #211D33);
+  --color-primary: var(--color-primary, #382C83);
+  --color-primary-foreground: var(--color-text-on-primary, #FFFFFF);
+  --color-secondary: var(--color-secondary, #7569B3);
+  --color-secondary-foreground: var(--color-text-primary, #211D33);
+  --color-muted: var(--color-surface-secondary, #F3F2F8);
+  --color-muted-foreground: var(--color-text-secondary, #625D73);
+  --color-accent: var(--color-accent, #F4C95D);
+  --color-accent-foreground: var(--color-text-primary, #211D33);
+  --color-destructive: var(--color-error, #C62828);
+  --color-destructive-foreground: #FFFFFF;
+  --color-border: var(--color-border, #E2DEF0);
+  --color-input: var(--color-input-border, #E2DEF0);
+  --color-ring: var(--color-primary, #382C83);
+}

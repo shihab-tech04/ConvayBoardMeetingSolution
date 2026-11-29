@@ -1,0 +1,282 @@
+// @vitest-environment jsdom
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
+import { Provider } from "react-redux";
+import { configureStore } from "@reduxjs/toolkit";
+import "@testing-library/jest-dom/vitest";
+
+import { SubscribersPage } from "./SubscribersPage";
+import { SubscriptionConfigPage } from "./SubscriptionConfigPage";
+import type { ExtendedSubscriptionDirectory } from "../../services/saas/subscriptionManagement";
+import { convayAuth } from "../../services/supabase/convayAuth";
+
+beforeAll(() => {
+  if (typeof Element !== "undefined" && !Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = vi.fn();
+  }
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const uiStubStore = configureStore({
+  reducer: {
+    ui: () => ({
+      isDesktop: true,
+      sidebarCollapsed: false,
+      mobileDrawerOpen: false,
+      theme: "light",
+    }),
+  },
+});
+
+function renderWithAppProviders(ui: React.ReactElement) {
+  return render(
+    <Provider store={uiStubStore}>
+      <MemoryRouter>{ui}</MemoryRouter>
+    </Provider>,
+  );
+}
+
+const sampleDirectory: ExtendedSubscriptionDirectory = {
+  payment_provider_connected: false,
+  usage_metering_activated: false,
+  tenant_isolation_certified: false,
+  quotes: [],
+  invoices: [],
+  subscriptions: [
+    {
+      id: "11111111-1111-4111-8111-111111111111",
+      subscription_code: "SUB-001",
+      company_name: "Dhaka Bank PLC",
+      number_of_users: 50,
+      currency: "BDT",
+      total_minor: 2_500_000,
+      billing_cycle: "annually",
+      start_date: "2026-01-10",
+      expiry_date: "2027-01-10",
+      payment_status: "Payment Due",
+      is_payment_due: true,
+      subscription_status: "Active",
+    },
+    {
+      id: "22222222-2222-4222-8222-222222222222",
+      subscription_code: "SUB-002",
+      company_name: "Apex Pharma Ltd.",
+      number_of_users: 12,
+      currency: "BDT",
+      total_minor: 600_000,
+      billing_cycle: "monthly",
+      start_date: "2025-02-01",
+      expiry_date: "2026-02-01",
+      payment_status: "Paid",
+      is_payment_due: false,
+      subscription_status: "Expired",
+    },
+  ],
+};
+
+describe("SubscribersPage (Cycle 01 listing)", () => {
+  it("renders Subscriptions heading, Add New Subscription CTA, ordered tabs, and all columns", () => {
+    const onAddNew = vi.fn();
+    renderWithAppProviders(
+      <SubscribersPage onAddNew={onAddNew} initialDirectory={sampleDirectory} />,
+    );
+
+    expect(screen.getByRole("heading", { level: 1, name: "Subscriptions" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Add New Subscription/i })).toBeInTheDocument();
+
+    const tablist = screen.getByRole("tablist");
+    const tabs = within(tablist).getAllByRole("tab");
+    expect(tabs.map((t) => t.textContent?.replace(/\d+$/, "").trim())).toEqual([
+      "All Subscriptions",
+      "Active",
+      "Inactive",
+      "Pending Activation",
+      "Payment Due",
+      "Expired",
+    ]);
+
+    const table = screen.getByRole("table");
+    const headers = within(table).getAllByRole("columnheader").map((h) => h.textContent?.trim());
+    expect(headers).toEqual([
+      "Subscription ID",
+      "Company Name",
+      "Number of Users",
+      "Subscription Amount",
+      "Start Date",
+      "Expiry Date",
+      "Payment Status",
+      "Subscription Status",
+      "Actions",
+    ]);
+  });
+
+  it("filters Payment Due tab independently, sorts columns, searches, and opens Details drawer", async () => {
+    const user = userEvent.setup();
+    renderWithAppProviders(<SubscribersPage initialDirectory={sampleDirectory} />);
+
+    const table = screen.getByRole("table");
+    expect(within(table).getByText("SUB-001")).toBeInTheDocument();
+    expect(within(table).getByText("SUB-002")).toBeInTheDocument();
+
+    // Sort by Number of Users ascending (12 before 50)
+    await user.click(screen.getByRole("button", { name: "Number of Users" }));
+    const bodyRows = within(table).getAllByRole("row").slice(1);
+    expect(bodyRows[0]).toHaveTextContent("SUB-002");
+    expect(bodyRows[1]).toHaveTextContent("SUB-001");
+
+    // Switch to Payment Due tab — Active subscription with Payment Due matches
+    await user.click(screen.getByRole("tab", { name: /Payment Due/i }));
+    expect(within(table).getByText("SUB-001")).toBeInTheDocument();
+    expect(within(table).queryByText("SUB-002")).not.toBeInTheDocument();
+
+    // Open Details drawer for SUB-001
+    await user.click(screen.getByRole("button", { name: /Details — 11111111/i }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Dhaka Bank PLC · SUB-001");
+    await user.click(screen.getByRole("button", { name: "Close details" }));
+
+    // Switch back to All and search
+    await user.click(screen.getByRole("tab", { name: /All Subscriptions/i }));
+    const searchInput = screen.getByPlaceholderText(/Search by Subscription ID/i);
+    await user.type(searchInput, "Apex");
+    expect(within(table).queryByText("SUB-001")).not.toBeInTheDocument();
+    expect(within(table).getByText("SUB-002")).toBeInTheDocument();
+  });
+});
+
+describe("SubscriptionConfigPage (Cycle 01 two-column configurator)", () => {
+  it("recalculates summary dynamically in ৳ when resources, toggles, discount, and VAT change", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(convayAuth, "authenticatedRequest").mockRejectedValue(new Error("offline"));
+    renderWithAppProviders(<SubscriptionConfigPage />);
+
+    const usersQty = screen.getByLabelText("Quantity (user)");
+    const usersPrice = screen.getByLabelText("Unit price (৳ / user)");
+    await user.clear(usersQty);
+    await user.type(usersQty, "10");
+    await user.clear(usersPrice);
+    await user.type(usersPrice, "500");
+
+    await user.click(screen.getByRole("switch", { name: "Meeting recording" }));
+    const featCharge = screen.getByLabelText("Charge (৳)");
+    await user.clear(featCharge);
+    await user.type(featCharge, "1000");
+
+    const discountField = screen.getByLabelText("Discount (%)");
+    const vatField = screen.getByLabelText("VAT (%)");
+    await user.clear(discountField);
+    await user.type(discountField, "10");
+    await user.clear(vatField);
+    await user.type(vatField, "15");
+
+    expect(screen.getByTestId("summary-subtotal")).toHaveTextContent("৳6,000.00");
+    expect(screen.getByTestId("summary-discount")).toHaveTextContent("-৳600.00");
+    expect(screen.getByTestId("summary-vat")).toHaveTextContent("৳810.00");
+    expect(screen.getByTestId("summary-total")).toHaveTextContent("৳6,210.00");
+  });
+
+  it("shows honest SQL contract boundary error when attempting to persist Quarterly cycle", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(convayAuth, "authenticatedRequest").mockRejectedValue(new Error("offline"));
+    renderWithAppProviders(<SubscriptionConfigPage />);
+
+    await user.type(screen.getByLabelText(/Company Name/i), "Prime Bank PLC");
+    await user.type(screen.getByLabelText(/Subscription Name/i), "Board Core");
+    await user.type(screen.getByLabelText(/Company Contact Email/i), "admin@primebank.example.com");
+
+    await user.click(screen.getByRole("combobox", { name: /Billing Cycle/i }));
+    await user.click(screen.getByRole("option", { name: "Quarterly" }));
+
+    await user.click(screen.getByRole("button", { name: "Generate Quotation" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/Quarterly billing cycle is not yet supported/i);
+  });
+
+  it("persists draft quote cleanly through verified SQL RPC readback", async () => {
+    const user = userEvent.setup();
+    const onSaved = vi.fn();
+    let savedQuoteRecord: Record<string, unknown> | null = null;
+
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
+      if (path.includes("convay_company_directory")) {
+        return new Response(JSON.stringify({ companies: [] }), { status: 200 });
+      }
+      if (path.includes("convay_subscription_manage")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          p_action: string;
+          p_payload?: Record<string, unknown>;
+        };
+        if (body.p_action === "create_quote") {
+          savedQuoteRecord = {
+            id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            organization_name: body.p_payload?.organization_name,
+            contact_email: body.p_payload?.contact_email,
+            currency: "BDT",
+            billing_cycle: "monthly",
+            quota_policy: "soft",
+            status: "draft",
+            revision: 1,
+            quote_input: body.p_payload ?? {},
+            quote_breakdown: {
+              lines: [
+                { key: "users", quantity: 5, rate_minor: 20000, total_minor: 100000 },
+                { key: "meeting_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+                { key: "recording_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+                { key: "storage_gb", quantity: 0, rate_minor: 0, total_minor: 0 },
+                { key: "participant_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+              ],
+              base_minor: 0,
+              subtotal_minor: 100000,
+              discount_minor: 0,
+              tax_minor: 0,
+              total_minor: 100000,
+            },
+            subtotal_minor: 100000,
+            discount_minor: 0,
+            tax_minor: 0,
+            total_minor: 100000,
+            created_at: "2026-11-28T10:00:00Z",
+            issued_at: null,
+          };
+          return new Response(JSON.stringify({ quote: savedQuoteRecord }), { status: 200 });
+        }
+        if (body.p_action === "list") {
+          return new Response(
+            JSON.stringify({
+              quotes: savedQuoteRecord ? [savedQuoteRecord] : [],
+              invoices: [],
+              payment_provider_connected: false,
+              usage_metering_activated: false,
+              tenant_isolation_certified: false,
+            }),
+            { status: 200 },
+          );
+        }
+      }
+      return new Response(JSON.stringify({ message: "Unexpected RPC" }), { status: 400 });
+    });
+
+    renderWithAppProviders(<SubscriptionConfigPage onSaved={onSaved} />);
+
+    await user.type(screen.getByLabelText(/Company Name/i), "BRAC Bank PLC");
+    await user.type(screen.getByLabelText(/Subscription Name/i), "Monthly Governance");
+    await user.type(screen.getByLabelText(/Company Contact Email/i), "ops@bracbank.example.com");
+
+    const usersQty = screen.getByLabelText("Quantity (user)");
+    const usersPrice = screen.getByLabelText("Unit price (৳ / user)");
+    await user.clear(usersQty);
+    await user.type(usersQty, "5");
+    await user.clear(usersPrice);
+    await user.type(usersPrice, "200");
+
+    await user.click(screen.getByRole("button", { name: "Save as Draft" }));
+
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved.mock.calls[0][0].total_minor).toBe(100000);
+  });
+});

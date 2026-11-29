@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { AppRoot } from "./layouts/AppRoot";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
 import { SubscribersPage } from "./pages/subscribers/SubscribersPage";
+import { SubscriptionConfigPage } from "./pages/subscribers/SubscriptionConfigPage";
 import { CompanyAdminWorkspacePage } from "./pages/company/CompanyAdminWorkspacePage";
 import { useAccessSnapshot } from "./services/supabase/convayAccess";
 
@@ -138,6 +139,7 @@ export const router = createBrowserRouter([
       { path: "company-management", Component: PlaceholderPage },
       { path: "company-management/overview", Component: CompanyAdminRoute },
       { path: "subscribers/overview", element: <AdminOnly><SubscribersPage /></AdminOnly> },
+      { path: "subscribers/overview/new", element: <AdminOnly><SubscriptionConfigPage /></AdminOnly> },
 
       // ── Home ──────────────────────────────────────────────────────────────
       { path: "home/overview",    Component: DashboardPage },

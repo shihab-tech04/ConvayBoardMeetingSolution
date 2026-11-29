@@ -1,8 +1,10 @@
 import { useState, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight } from "lucide-react";
 import { StatusBadge } from "../badges/StatusBadge";
 import type { ColDef, FlatCol, RowAction, TableRow } from "../../pages/modulePageUtils";
 import { isAttachmentArray } from "../attachments/attachmentTypes";
+
+export type TableSortDir = "asc" | "desc";
 
 interface CardTableProps {
   cols: ColDef[];
@@ -13,6 +15,10 @@ interface CardTableProps {
   noCard?: boolean;
   "aria-label"?: string;
   emptyLabel?: string;
+  // ── Sorting support (opt-in — all other tables unchanged) ───────────────
+  sortKey?: string | null;
+  sortDir?: TableSortDir;
+  onSort?: (key: string) => void;
   // ── Expandable row support (opt-in — all other tables unchanged) ──────────
   expandedRowIds?: Set<string>;
   onToggleRow?: (rowId: string) => void;
@@ -22,11 +28,11 @@ interface CardTableProps {
 // ── Resolve truncation class from column key or explicit override ─────────────
 const COMPACT_KEYS = new Set([
   "method", "status", "type", "typeLabel", "access", "accessLabel",
-  "active_status", "approval_status", "payment_status", "transfer_status",
+  "active_status", "approval_status", "payment_status", "subscription_status", "transfer_status",
   "dormant_status", "match_status", "refund_status", "verif_status", "resolution_status",
-  "count", "users", "users_count", "permissions_count",
+  "count", "users", "users_count", "number_of_users", "permissions_count",
   "zone", "circle", "ay", "date", "created_at", "updated_at",
-  "reg_date", "registration_date", "issue_date", "quantity", "qty",
+  "reg_date", "registration_date", "issue_date", "start_date", "expiry_date", "quantity", "qty",
 ]);
 const LONG_KEYS = new Set([
   "endpoint", "api_endpoint", "apiEndpoint", "url", "link",
@@ -47,6 +53,7 @@ function cellTextClass(col: FlatCol): string {
 export function CardTable({
   cols, rows, actions, onRowClick, onActionClick, noCard,
   "aria-label": ariaLabel, emptyLabel,
+  sortKey, sortDir = "asc", onSort,
   expandedRowIds, onToggleRow, renderExpandedRow,
 }: CardTableProps) {
   const [hovered, setHovered] = useState<number | null>(null);
@@ -111,13 +118,39 @@ export function CardTable({
                           </th>
                         ))
                   )
-                : flat.map((col, ci) => (
-                    <th key={ci} scope="col" className="card-table__th card-table__th--secondary">
-                      <span className="card-table__th-text" title={translateHeader(col.headerKey, col.label)}>
-                        {translateHeader(col.headerKey, col.label)}
-                      </span>
-                    </th>
-                  ))}
+                : flat.map((col, ci) => {
+                    const labelText = translateHeader(col.headerKey, col.label);
+                    const isSortable = !!(col.sortable && onSort);
+                    const isSorted = isSortable && sortKey === col.key;
+                    const ariaSort = isSortable
+                      ? (isSorted ? (sortDir === "asc" ? "ascending" : "descending") : "none")
+                      : undefined;
+                    const SortIcon = !isSorted ? ArrowUpDown : sortDir === "asc" ? ArrowUp : ArrowDown;
+                    return (
+                      <th
+                        key={ci}
+                        scope="col"
+                        aria-sort={ariaSort}
+                        className={`card-table__th card-table__th--secondary${isSorted ? " card-table__th--sorted" : ""}`}
+                      >
+                        {isSortable ? (
+                          <button
+                            type="button"
+                            className={`card-table__sort-btn${isSorted ? " card-table__sort-btn--active" : ""}`}
+                            onClick={() => onSort?.(col.key)}
+                            title={`Sort by ${labelText}`}
+                          >
+                            <span className="card-table__th-text">{labelText}</span>
+                            <SortIcon size={13} strokeWidth={2} aria-hidden="true" className="card-table__sort-icon" />
+                          </button>
+                        ) : (
+                          <span className="card-table__th-text" title={labelText}>
+                            {labelText}
+                          </span>
+                        )}
+                      </th>
+                    );
+                  })}
               {!hasGroups && actions && (
                 <th scope="col" className="card-table__th card-table__th--secondary" style={{ textAlign: "center" }}>
                   {"Actions"}

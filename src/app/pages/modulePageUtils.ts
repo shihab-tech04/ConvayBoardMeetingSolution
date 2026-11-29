@@ -15,7 +15,7 @@ export type TC = {
   success: string; warning: string; error: string;
 };
 
-export interface FlatCol { key: string; label: string; headerKey?: string; badge?: boolean; mono?: boolean; mobileCard?: boolean; truncate?: "compact" | "normal" | "long" | "none"; renderCell?: (value: TableCellValue, row: TableRow) => React.ReactNode; }
+export interface FlatCol { key: string; label: string; headerKey?: string; badge?: boolean; mono?: boolean; mobileCard?: boolean; sortable?: boolean; truncate?: "compact" | "normal" | "long" | "none"; renderCell?: (value: TableCellValue, row: TableRow) => React.ReactNode; }
 export interface ColGroup { label: string; groupKey?: string; cols: FlatCol[]; }
 export type ColDef = { type: "col"; col: FlatCol } | { type: "group"; group: ColGroup };
 
