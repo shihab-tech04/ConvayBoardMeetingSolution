@@ -278,7 +278,7 @@ function useLiveBmsUsers(): EntityRegistry<BmsUser> {
   };
 }
 export const useBmsUserRegistry: () => EntityRegistry<BmsUser> =
-  import.meta.env.MODE === "test" ? useTestBmsUsers : useLiveBmsUsers;
+  import.meta.env?.MODE === "test" ? useTestBmsUsers : useLiveBmsUsers;
 
 // ── User invitation ────────────────────────────────────────────────────────────
 

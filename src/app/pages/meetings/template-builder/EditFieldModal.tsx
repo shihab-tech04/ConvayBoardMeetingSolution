@@ -69,6 +69,11 @@ export function EditFieldModal({
   const [optionsText, setOptionsText] = useState("");
   const [condFieldKey, setCondFieldKey] = useState("");
   const [condValue, setCondValue] = useState("");
+  const [minLengthText, setMinLengthText] = useState("");
+  const [maxLengthText, setMaxLengthText] = useState("");
+  const [minNumText, setMinNumText] = useState("");
+  const [maxNumText, setMaxNumText] = useState("");
+  const [patternText, setPatternText] = useState("");
   const [targetStepId, setTargetStepId] = useState(sourceStepId);
   const [targetSectionId, setTargetSectionId] = useState(sourceSectionId);
   const [error, setError] = useState("");
@@ -97,6 +102,27 @@ export function EditFieldModal({
         ? initialField.condition.value.join(", ")
         : String(initialField?.condition?.value ?? ""),
     );
+    setMinLengthText(
+      initialField?.validation?.minLength !== undefined
+        ? String(initialField.validation.minLength)
+        : "",
+    );
+    setMaxLengthText(
+      initialField?.validation?.maxLength !== undefined
+        ? String(initialField.validation.maxLength)
+        : "",
+    );
+    setMinNumText(
+      initialField?.validation?.min !== undefined
+        ? String(initialField.validation.min)
+        : "",
+    );
+    setMaxNumText(
+      initialField?.validation?.max !== undefined
+        ? String(initialField.validation.max)
+        : "",
+    );
+    setPatternText(initialField?.validation?.pattern ?? "");
     setTargetStepId(sourceStepId);
     setTargetSectionId(sourceSectionId);
     setError("");
@@ -142,17 +168,82 @@ export function EditFieldModal({
       setError(`Another field already uses key "${cleanKey}". Choose a unique key.`);
       return;
     }
-    const parsedOptions = isChoiceWidget && !isDynamicOptions
+    const rawParsedOptions = isChoiceWidget && !isDynamicOptions
       ? optionsText
           .split(/\r?\n|,/)
           .map((o) => o.trim())
           .filter(Boolean)
-          .slice(0, 30)
       : undefined;
-    if (isChoiceWidget && !isDynamicOptions && (!parsedOptions || parsedOptions.length === 0)) {
-      setError("Provide at least one choice option for this field type.");
+    if (isChoiceWidget && !isDynamicOptions) {
+      if (!rawParsedOptions || rawParsedOptions.length === 0) {
+        setError("Provide at least one choice option for this field type.");
+        return;
+      }
+      if (rawParsedOptions.length > 30) {
+        setError(`Choice fields support at most 30 options (currently ${rawParsedOptions.length}).`);
+        return;
+      }
+    }
+
+    const validationRule: TemplateBuilderField["validation"] = {};
+    if (minLengthText.trim()) {
+      const n = Number(minLengthText.trim());
+      if (!Number.isInteger(n) || n < 0) {
+        setError("Minimum length must be a non-negative whole number.");
+        return;
+      }
+      validationRule.minLength = n;
+    }
+    if (maxLengthText.trim()) {
+      const n = Number(maxLengthText.trim());
+      if (!Number.isInteger(n) || n < 1) {
+        setError("Maximum length must be a positive whole number.");
+        return;
+      }
+      validationRule.maxLength = n;
+    }
+    if (
+      validationRule.minLength !== undefined &&
+      validationRule.maxLength !== undefined &&
+      validationRule.minLength > validationRule.maxLength
+    ) {
+      setError("Minimum length cannot exceed maximum length.");
       return;
     }
+    if (minNumText.trim()) {
+      const n = Number(minNumText.trim());
+      if (!Number.isFinite(n)) {
+        setError("Minimum value must be a valid number.");
+        return;
+      }
+      validationRule.min = n;
+    }
+    if (maxNumText.trim()) {
+      const n = Number(maxNumText.trim());
+      if (!Number.isFinite(n)) {
+        setError("Maximum value must be a valid number.");
+        return;
+      }
+      validationRule.max = n;
+    }
+    if (
+      validationRule.min !== undefined &&
+      validationRule.max !== undefined &&
+      validationRule.min > validationRule.max
+    ) {
+      setError("Minimum numeric value cannot exceed maximum value.");
+      return;
+    }
+    if (patternText.trim()) {
+      try {
+        new RegExp(patternText.trim());
+      } catch {
+        setError("Validation pattern must be a valid regular expression.");
+        return;
+      }
+      validationRule.pattern = patternText.trim();
+    }
+    const hasValidation = Object.keys(validationRule).length > 0;
 
     let parsedCondition: TemplateFieldCondition | undefined;
     if (condFieldKey.trim()) {
@@ -193,9 +284,10 @@ export function EditFieldModal({
         placeholder: placeholder.trim() || undefined,
         helper: helper.trim() || undefined,
         defaultValue: normalizedDefault,
-        options: parsedOptions ?? initialField?.options,
+        options: rawParsedOptions ?? initialField?.options,
         optionsSource: isDynamicOptions ? initialField.optionsSource : "static",
         condition: parsedCondition,
+        validation: hasValidation ? validationRule : undefined,
       },
       targetStepId,
       targetSectionId,
@@ -366,6 +458,51 @@ export function EditFieldModal({
             placeholder="e.g. Physical, Hybrid"
           />
         </div>
+
+        {(uiType === "text" || uiType === "textarea" || uiType === "email" || uiType === "phone") && (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1.4fr", gap: 12 }}>
+            <AppTextField
+              id="edit-field-min-length"
+              label="Min Length"
+              placeholder="e.g. 3"
+              value={minLengthText}
+              onChange={(val) => { setMinLengthText(val); setError(""); }}
+            />
+            <AppTextField
+              id="edit-field-max-length"
+              label="Max Length"
+              placeholder="e.g. 200"
+              value={maxLengthText}
+              onChange={(val) => { setMaxLengthText(val); setError(""); }}
+            />
+            <AppTextField
+              id="edit-field-pattern"
+              label="Regex Pattern (optional)"
+              placeholder="e.g. ^[A-Z]{2,}-[0-9]+$"
+              value={patternText}
+              onChange={(val) => { setPatternText(val); setError(""); }}
+            />
+          </div>
+        )}
+
+        {uiType === "number" && (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <AppTextField
+              id="edit-field-min-num"
+              label="Minimum Number"
+              placeholder="e.g. 0"
+              value={minNumText}
+              onChange={(val) => { setMinNumText(val); setError(""); }}
+            />
+            <AppTextField
+              id="edit-field-max-num"
+              label="Maximum Number"
+              placeholder="e.g. 100"
+              value={maxNumText}
+              onChange={(val) => { setMaxNumText(val); setError(""); }}
+            />
+          </div>
+        )}
       </div>
     </AppModal>
   );

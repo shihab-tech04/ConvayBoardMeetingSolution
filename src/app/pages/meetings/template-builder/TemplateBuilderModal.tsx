@@ -365,10 +365,15 @@ export function TemplateBuilderModal({
 
   const handleRemoveSection = (sectionId: string) => {
     if (!activeStep || isReadOnly) return;
+    const sec = activeStep.sections.find((s) => s.id === sectionId);
+    if (sec?.fields.some((f) => f.locked)) {
+      toast.error("Sections containing mandatory workflow bindings cannot be deleted.");
+      return;
+    }
     setBuilderDef((prev) => ({
       steps: prev.steps.map((step, idx) =>
         idx === activeStepIndex
-          ? { ...step, sections: step.sections.filter((sec) => sec.id !== sectionId) }
+          ? { ...step, sections: step.sections.filter((secItem) => secItem.id !== sectionId) }
           : step,
       ),
     }));
@@ -455,15 +460,21 @@ export function TemplateBuilderModal({
 
   const handleRemoveField = (sectionId: string, fieldId: string) => {
     if (!activeStep || isReadOnly) return;
+    const sec = activeStep.sections.find((s) => s.id === sectionId);
+    const targetField = sec?.fields.find((f) => f.id === fieldId);
+    if (targetField?.locked) {
+      toast.error("Mandatory workflow bindings cannot be removed.");
+      return;
+    }
     setBuilderDef((prev) => ({
       steps: prev.steps.map((step, sIdx) => {
         if (sIdx !== activeStepIndex) return step;
         return {
           ...step,
-          sections: step.sections.map((sec) =>
-            sec.id === sectionId
-              ? { ...sec, fields: sec.fields.filter((f) => f.id !== fieldId) }
-              : sec,
+          sections: step.sections.map((sectionItem) =>
+            sectionItem.id === sectionId
+              ? { ...sectionItem, fields: sectionItem.fields.filter((f) => f.id !== fieldId) }
+              : sectionItem,
           ),
         };
       }),
@@ -1062,6 +1073,12 @@ export function TemplateBuilderModal({
                               variant="tertiary"
                               size="sm"
                               aria-label={`Remove section ${section.title}`}
+                              disabled={section.fields.some((f) => f.locked)}
+                              title={
+                                section.fields.some((f) => f.locked)
+                                  ? "Contains mandatory workflow bindings"
+                                  : `Remove section ${section.title}`
+                              }
                               onClick={() => handleRemoveSection(section.id)}
                             >
                               <Trash2 size={13} aria-hidden="true" />
@@ -1157,6 +1174,12 @@ export function TemplateBuilderModal({
                                     variant="tertiary"
                                     size="sm"
                                     aria-label={`Remove field ${field.label}`}
+                                    disabled={Boolean(field.locked)}
+                                    title={
+                                      field.locked
+                                        ? "Mandatory workflow binding cannot be removed"
+                                        : `Remove field ${field.label}`
+                                    }
                                     onClick={() => handleRemoveField(section.id, field.id)}
                                   >
                                     <Trash2 size={12} aria-hidden="true" />

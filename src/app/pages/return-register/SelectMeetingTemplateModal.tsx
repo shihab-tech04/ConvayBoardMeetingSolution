@@ -40,11 +40,8 @@ export function SelectMeetingTemplateModal({
   const loadEpoch = useRef(0);
 
   const canManageTemplates = useMemo(() => {
-    const snap = readAccessSnapshot();
-    if (snap.is_super_admin || snap.company_admin_tenant_ids.length > 0) return true;
-    return snap.effective_permissions.some((p) =>
-      p === "mtg_create" || p === "settings_manage" || p === "saas_manage",
-    );
+    if (!access.loaded) return false;
+    return access.is_super_admin || (access.company_admin_tenant_ids?.length ?? 0) > 0;
   }, [access]);
 
   const loadPublishedTemplates = useCallback(async () => {
@@ -53,11 +50,10 @@ export function SelectMeetingTemplateModal({
     setError("");
     try {
       const snap = readAccessSnapshot();
+      const companyAdminIds = snap.company_admin_tenant_ids ?? [];
       const tenantIds: Array<string | null> = [];
-      if (snap.company_admin_tenant_ids.length > 0) {
-        for (const tid of snap.company_admin_tenant_ids) {
-          if (tid && !tenantIds.includes(tid)) tenantIds.push(tid);
-        }
+      for (const tid of companyAdminIds) {
+        if (tid && !tenantIds.includes(tid)) tenantIds.push(tid);
       }
       if (!tenantIds.includes(null)) {
         tenantIds.push(null);
@@ -306,6 +302,7 @@ export function SelectMeetingTemplateModal({
                       variant="primary"
                       size="sm"
                       trailingIcon={ArrowRight}
+                      aria-label={`Use template ${entry.title}`}
                       disabled={Boolean(selectingId)}
                       loading={isChoosing}
                       onClick={() => void handleChoose(entry)}

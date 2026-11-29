@@ -35,7 +35,7 @@ export interface AgendaDocumentStepProps {
   allDocuments: BoardDocument[];
   existingMeetingAgendaLinks: string[];   // already linked agenda IDs (for edit mode)
   canManage: boolean;
-  onRequestDocumentComposer: (onCreated: (docId: string) => void) => void;
+  onRequestDocumentComposer?: (onCreated: (docId: string) => void) => void;
   /** Optional callback to open the AgendaFormModal so users can create a new agenda inline. */
   onRequestAgendaComposer?: (onSaved: (result: { agendaId: string; status: string }) => void) => void;
 }
@@ -661,16 +661,18 @@ export function AgendaDocumentStep({
                 <BookOpen size={12} strokeWidth={2} />
                 {docPickerOpen ? "Close" : "From Library"}
               </button>
-              <button
-                type="button"
-                onClick={() => onRequestDocumentComposer(docId => {
-                  const doc = allDocuments.find(d => d.id === docId || d.doc_id === docId);
-                  if (doc) addAdditionalDoc(doc);
-                })}
-                className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-raised)] text-[var(--foreground)] transition-colors"
-              >
-                <Plus size={12} strokeWidth={2.5} />Upload New
-              </button>
+              {onRequestDocumentComposer && (
+                <button
+                  type="button"
+                  onClick={() => onRequestDocumentComposer(docId => {
+                    const doc = allDocuments.find(d => d.id === docId || d.doc_id === docId);
+                    if (doc) addAdditionalDoc(doc);
+                  })}
+                  className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-raised)] text-[var(--foreground)] transition-colors"
+                >
+                  <Plus size={12} strokeWidth={2.5} />Upload New
+                </button>
+              )}
             </div>
           )}
         </div>

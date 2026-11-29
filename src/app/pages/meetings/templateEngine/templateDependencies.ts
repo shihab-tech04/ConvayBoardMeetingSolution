@@ -97,7 +97,16 @@ export function validateTemplatePublishReadiness(
     errors.push("A meeting template can have at most 20 steps.");
   }
   const seenBindings = new Set<string>();
+  const seenStepIds = new Set<string>();
+  const globalFieldIds = new Set<string>();
+  const globalFieldKeys = new Set<string>();
+
   for (const step of definition.steps) {
+    if (!step.id.trim() || seenStepIds.has(step.id)) {
+      errors.push(`Step "${step.title || step.id}" has a duplicate or invalid step ID.`);
+    }
+    seenStepIds.add(step.id);
+
     if (step.capabilityStatus === "backend_required") {
       errors.push(
         `Step "${step.title}" requires backend integration and cannot be published yet.`,
@@ -116,24 +125,59 @@ export function validateTemplatePublishReadiness(
     if (fields.length > 30) {
       errors.push(`Step "${step.title}" exceeds the maximum of 30 fields.`);
     }
-    const seenKeys = new Set<string>();
     for (const field of fields) {
       if (field.label.trim().length < 2 || field.label.trim().length > 100) {
         errors.push(`Field "${field.label || field.key}" in "${step.title}" needs a 2–100 character label.`);
       }
-      if (!field.key.trim() || seenKeys.has(field.key)) {
-        errors.push(`Field "${field.label}" in "${step.title}" needs a unique field key.`);
+      if (!field.id.trim() || globalFieldIds.has(field.id)) {
+        errors.push(`Field "${field.label}" in "${step.title}" needs a globally unique field ID.`);
       }
-      seenKeys.add(field.key);
+      globalFieldIds.add(field.id);
+
+      if (!field.key.trim() || globalFieldKeys.has(field.key)) {
+        errors.push(`Field "${field.label}" in "${step.title}" duplicates key "${field.key}".`);
+      }
+      globalFieldKeys.add(field.key);
+
       if (
-        (field.uiType === "select" || field.uiType === "multiselect" || field.uiType === "radio") &&
-        (!field.optionsSource || field.optionsSource === "static") &&
-        (!field.options || field.options.length === 0)
+        (field.uiType === "select" ||
+          field.uiType === "multiselect" ||
+          field.uiType === "searchable-select" ||
+          field.uiType === "radio") &&
+        (!field.optionsSource || field.optionsSource === "static")
       ) {
-        errors.push(`Field "${field.label}" in "${step.title}" requires at least one choice option.`);
+        const cleanOpts = (field.options ?? []).map((o) => String(o).trim()).filter(Boolean);
+        if (cleanOpts.length === 0) {
+          errors.push(`Field "${field.label}" in "${step.title}" requires at least one choice option.`);
+        } else if (cleanOpts.length > 30) {
+          errors.push(`Field "${field.label}" in "${step.title}" exceeds the maximum of 30 options.`);
+        }
+      }
+
+      if (field.validation?.pattern) {
+        try {
+          new RegExp(field.validation.pattern);
+        } catch {
+          errors.push(`Field "${field.label}" in "${step.title}" has an invalid validation regex pattern.`);
+        }
       }
     }
   }
+
+  for (const step of definition.steps) {
+    for (const field of collectStepFields(step)) {
+      if (field.condition) {
+        if (field.condition.fieldKey === field.key) {
+          errors.push(`Field "${field.label}" cannot depend on itself.`);
+        } else if (!globalFieldKeys.has(field.condition.fieldKey)) {
+          errors.push(
+            `Field "${field.label}" references missing conditional field "${field.condition.fieldKey}".`,
+          );
+        }
+      }
+    }
+  }
+
   return errors;
 }
 
@@ -155,11 +199,21 @@ export function validateCustomFieldValue(
   if (raw === undefined || raw === null || raw === "") return null;
   const str = String(raw);
   const v = field.validation;
-  if (v?.minLength && str.trim().length < v.minLength) {
+  if (v?.minLength !== undefined && str.trim().length < v.minLength) {
     return `${field.label} must be at least ${v.minLength} characters.`;
   }
-  if (v?.maxLength && str.trim().length > v.maxLength) {
+  if (v?.maxLength !== undefined && str.trim().length > v.maxLength) {
     return `${field.label} must be ${v.maxLength} characters or fewer.`;
+  }
+  if (v?.pattern) {
+    try {
+      const re = new RegExp(v.pattern);
+      if (!re.test(str)) {
+        return `${field.label} does not match the required format.`;
+      }
+    } catch {
+      return `${field.label} has an invalid pattern configuration.`;
+    }
   }
   if (field.uiType === "number") {
     const num = Number(raw);

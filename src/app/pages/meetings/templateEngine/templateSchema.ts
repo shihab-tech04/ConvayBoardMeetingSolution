@@ -106,6 +106,7 @@ export interface TemplateBuilderStep {
   shortTitle: string;
   description: string;
   iconKey: string;
+  handler?: string;
   stepKind: StepKind;
   componentId: StepComponentId;
   canonicalBinding?: CanonicalStepBinding;
@@ -128,6 +129,7 @@ export interface TemplateCatalogOption {
   shortTitle: string;
   description: string;
   iconKey: string;
+  handler: string;
   stepKind: StepKind;
   componentId: StepComponentId;
   canonicalBinding?: CanonicalStepBinding;
@@ -137,23 +139,17 @@ export interface TemplateCatalogOption {
   prerequisites: string[];
   completionCondition: string;
   allowedRoles: string[];
-  sections: Omit<TemplateBuilderSection, "id" | "fields"> & {
-    idPrefix: string;
-    fields: Omit<TemplateBuilderField, "id">[];
-  } extends infer S
-    ? Array<
-        S & {
-          title: string;
-          description?: string;
-          iconKey?: string;
-        }
-      >
-    : never;
+  sections: Array<
+    Omit<TemplateBuilderSection, "id" | "fields"> & {
+      idPrefix: string;
+      fields: Array<Omit<TemplateBuilderField, "id">>;
+    }
+  >;
 }
 
 export const PHASE_LABELS: Record<StepPhaseId, string> = {
-  planning: "Planning & configuration",
-  invitations: "Invitations & preparation",
+  planning: "Planning",
+  invitations: "Pre-meeting",
   during_meeting: "During meeting",
   post_meeting: "Post-meeting",
 };
@@ -164,6 +160,43 @@ export const STEP_PHASES: StepPhaseId[] = [
   "during_meeting",
   "post_meeting",
 ];
+
+const SAFE_SQL_ID_RE = /^[a-z][a-z0-9_-]{1,63}$/;
+const ALLOWED_PHASES = new Set<string>(STEP_PHASES);
+const ALLOWED_STEP_KINDS = new Set<string>(["input", "action", "waiting"]);
+const ALLOWED_COMPONENT_IDS = new Set<string>([
+  "standard_sections",
+  "participant_selector",
+  "agenda_document_selector",
+  "mode_quorum_panel",
+  "review_schedule",
+]);
+const ALLOWED_CAPABILITIES = new Set<string>(["supported", "partial", "backend_required"]);
+const ALLOWED_WIDGETS = new Set<string>([
+  "text",
+  "textarea",
+  "number",
+  "date",
+  "time",
+  "datetime",
+  "email",
+  "phone",
+  "select",
+  "multiselect",
+  "searchable-select",
+  "radio",
+  "checkbox",
+  "toggle",
+  "file",
+]);
+const ALLOWED_OPTIONS_SOURCES = new Set<string>([
+  "static",
+  "governance_bodies",
+  "bms_users",
+  "approved_agendas",
+]);
+const ALLOWED_CONDITION_OPS = new Set<string>(["equals", "in", "truthy"]);
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 let uidCounter = 1;
 
@@ -298,22 +331,29 @@ export function moveFieldBetweenSections(
   if (sourceStepId === targetStepId && sourceSectionId === targetSectionId) {
     return definition;
   }
-  let movedField: TemplateBuilderField | null = null;
+  const sourceStep = definition.steps.find((s) => s.id === sourceStepId);
+  const sourceSection = sourceStep?.sections.find((sec) => sec.id === sourceSectionId);
+  const fieldToInsert = sourceSection?.fields.find((f) => f.id === fieldId) ?? null;
+  if (!fieldToInsert) return definition;
+
   const withoutField = definition.steps.map((step) => {
     if (step.id !== sourceStepId) return step;
     return {
       ...step,
       sections: step.sections.map((section) => {
         if (section.id !== sourceSectionId) return section;
-        const found = section.fields.find((f) => f.id === fieldId);
-        if (!found) return section;
-        movedField = found;
         return { ...section, fields: section.fields.filter((f) => f.id !== fieldId) };
       }),
     };
   });
-  if (!movedField) return definition;
-  const fieldToInsert = movedField;
+
+  const existingIds = new Set(
+    withoutField.flatMap((step) => collectStepFields(step).map((f) => f.id)),
+  );
+  const safeId = existingIds.has(fieldToInsert.id)
+    ? createUniqueId(fieldToInsert.key || "field", existingIds)
+    : fieldToInsert.id;
+
   return {
     steps: withoutField.map((step) => {
       if (step.id !== targetStepId) return step;
@@ -321,10 +361,6 @@ export function moveFieldBetweenSections(
         ...step,
         sections: step.sections.map((section) => {
           if (section.id !== targetSectionId) return section;
-          const existingIds = new Set(collectStepFields(step).map((f) => f.id));
-          const safeId = existingIds.has(fieldToInsert.id)
-            ? createUniqueId(fieldToInsert.key || "field", existingIds)
-            : fieldToInsert.id;
           return {
             ...section,
             fields: [...section.fields, { ...fieldToInsert, id: safeId }],
@@ -340,35 +376,331 @@ interface V3LayoutPayload {
   steps: TemplateBuilderStep[];
 }
 
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return typeof val === "object" && val !== null && !Array.isArray(val);
+}
+
+/**
+ * Strictly validates a V3 TemplateBuilderDefinition (used for both
+ * approvals.v3_layout hydration and resumed template_snapshot_json).
+ */
+export function validateBuilderDefinition(
+  raw: unknown,
+  options: { allowEmpty?: boolean } = {},
+): TemplateBuilderDefinition {
+  if (!isPlainObject(raw) || !Array.isArray(raw.steps)) {
+    throw new Error("Template layout validation failed: steps array is missing.");
+  }
+  if (!options.allowEmpty && raw.steps.length === 0) {
+    throw new Error("Template layout validation failed: at least one step is required.");
+  }
+  if (raw.steps.length > 20) {
+    throw new Error("Template layout validation failed: maximum 20 steps exceeded.");
+  }
+
+  const seenStepIds = new Set<string>();
+  const seenFieldIds = new Set<string>();
+  const seenFieldKeys = new Set<string>();
+  const seenBindings = new Set<string>();
+
+  const validatedSteps: TemplateBuilderStep[] = raw.steps.map((rawStep, stepIdx) => {
+    if (!isPlainObject(rawStep)) {
+      throw new Error(`Template layout validation failed: step ${stepIdx + 1} is invalid.`);
+    }
+    const id = typeof rawStep.id === "string" ? rawStep.id.trim() : "";
+    if (!SAFE_SQL_ID_RE.test(id) || seenStepIds.has(id)) {
+      throw new Error(`Template layout validation failed: invalid or duplicate step id "${id}".`);
+    }
+    seenStepIds.add(id);
+
+    const title = typeof rawStep.title === "string" ? rawStep.title.trim() : "";
+    if (title.length < 2 || title.length > 100) {
+      throw new Error(`Template layout validation failed: step "${id}" title must be 2–100 characters.`);
+    }
+
+    const phase = typeof rawStep.phase === "string" ? rawStep.phase : "";
+    if (!ALLOWED_PHASES.has(phase)) {
+      throw new Error(`Template layout validation failed: step "${title}" has invalid phase "${phase}".`);
+    }
+
+    const stepKind = typeof rawStep.stepKind === "string" ? rawStep.stepKind : "";
+    if (!ALLOWED_STEP_KINDS.has(stepKind)) {
+      throw new Error(`Template layout validation failed: step "${title}" has invalid type "${stepKind}".`);
+    }
+
+    const componentId = typeof rawStep.componentId === "string" ? rawStep.componentId : "";
+    if (!ALLOWED_COMPONENT_IDS.has(componentId)) {
+      throw new Error(`Template layout validation failed: disallowed component "${componentId}".`);
+    }
+
+    const capabilityStatus = typeof rawStep.capabilityStatus === "string" ? rawStep.capabilityStatus : "";
+    if (!ALLOWED_CAPABILITIES.has(capabilityStatus)) {
+      throw new Error(`Template layout validation failed: invalid capability status "${capabilityStatus}".`);
+    }
+
+    if (rawStep.canonicalBinding !== undefined) {
+      if (typeof rawStep.canonicalBinding !== "string" || seenBindings.has(rawStep.canonicalBinding)) {
+        throw new Error(`Template layout validation failed: duplicate workflow binding "${String(rawStep.canonicalBinding)}".`);
+      }
+      seenBindings.add(rawStep.canonicalBinding);
+    }
+
+    if (!Array.isArray(rawStep.sections)) {
+      throw new Error(`Template layout validation failed: step "${title}" must contain sections array.`);
+    }
+
+    let stepFieldCount = 0;
+    const seenSectionIds = new Set<string>();
+    const validatedSections: TemplateBuilderSection[] = rawStep.sections.map((rawSec, secIdx) => {
+      if (!isPlainObject(rawSec)) {
+        throw new Error(`Template layout validation failed: invalid section ${secIdx + 1} in "${title}".`);
+      }
+      const secId = typeof rawSec.id === "string" ? rawSec.id.trim() : "";
+      if (!secId || FORBIDDEN_KEYS.has(secId) || seenSectionIds.has(secId)) {
+        throw new Error(`Template layout validation failed: invalid or duplicate section id "${secId}".`);
+      }
+      seenSectionIds.add(secId);
+
+      const secTitle = typeof rawSec.title === "string" ? rawSec.title.trim() : "";
+      if (!secTitle) {
+        throw new Error(`Template layout validation failed: section "${secId}" requires a title.`);
+      }
+      if (!Array.isArray(rawSec.fields)) {
+        throw new Error(`Template layout validation failed: section "${secTitle}" fields must be an array.`);
+      }
+
+      const validatedFields: TemplateBuilderField[] = rawSec.fields.map((rawField, fIdx) => {
+        if (!isPlainObject(rawField)) {
+          throw new Error(`Template layout validation failed: invalid field ${fIdx + 1} in "${secTitle}".`);
+        }
+        stepFieldCount += 1;
+        if (stepFieldCount > 30) {
+          throw new Error(`Template layout validation failed: step "${title}" exceeds 30 fields.`);
+        }
+
+        const fId = typeof rawField.id === "string" ? rawField.id.trim() : "";
+        if (!SAFE_SQL_ID_RE.test(fId) || seenFieldIds.has(fId)) {
+          throw new Error(`Template layout validation failed: duplicate or invalid field id "${fId}".`);
+        }
+        seenFieldIds.add(fId);
+
+        const fKey = typeof rawField.key === "string" ? rawField.key.trim() : "";
+        if (!SAFE_SQL_ID_RE.test(fKey) || FORBIDDEN_KEYS.has(fKey) || seenFieldKeys.has(fKey)) {
+          throw new Error(`Template layout validation failed: duplicate or invalid field key "${fKey}".`);
+        }
+        seenFieldKeys.add(fKey);
+
+        const fLabel = typeof rawField.label === "string" ? rawField.label.trim() : "";
+        if (fLabel.length < 2 || fLabel.length > 100) {
+          throw new Error(`Template layout validation failed: field "${fKey}" label must be 2–100 characters.`);
+        }
+
+        const uiType = typeof rawField.uiType === "string" ? rawField.uiType : "";
+        if (!ALLOWED_WIDGETS.has(uiType)) {
+          throw new Error(`Template layout validation failed: unsupported widget "${uiType}".`);
+        }
+
+        const width = rawField.width === "full" || rawField.width === "half" ? rawField.width : null;
+        if (!width) {
+          throw new Error(`Template layout validation failed: field "${fLabel}" must specify width "full" or "half".`);
+        }
+
+        if (typeof rawField.required !== "boolean") {
+          throw new Error(`Template layout validation failed: field "${fLabel}" required flag must be boolean.`);
+        }
+
+        const optionsSource =
+          rawField.optionsSource === undefined ? undefined : String(rawField.optionsSource);
+        if (optionsSource !== undefined && !ALLOWED_OPTIONS_SOURCES.has(optionsSource)) {
+          throw new Error(`Template layout validation failed: invalid optionsSource "${optionsSource}".`);
+        }
+
+        let cleanOptions: string[] | undefined;
+        if (rawField.options !== undefined) {
+          if (!Array.isArray(rawField.options) || rawField.options.some((o) => typeof o !== "string")) {
+            throw new Error(`Template layout validation failed: field "${fLabel}" options must be strings.`);
+          }
+          cleanOptions = rawField.options.map((o) => o.trim()).filter(Boolean);
+          if (cleanOptions.length > 30) {
+            throw new Error(`Template layout validation failed: field "${fLabel}" exceeds 30 options.`);
+          }
+        }
+
+        const isChoice = ["select", "multiselect", "searchable-select", "radio"].includes(uiType);
+        const isStatic = !optionsSource || optionsSource === "static";
+        if (isChoice && isStatic && (!cleanOptions || cleanOptions.length === 0)) {
+          throw new Error(`Template layout validation failed: static choice field "${fLabel}" requires options.`);
+        }
+
+        let validatedCondition: TemplateFieldCondition | undefined;
+        if (rawField.condition !== undefined) {
+          if (
+            !isPlainObject(rawField.condition) ||
+            typeof rawField.condition.fieldKey !== "string" ||
+            !rawField.condition.fieldKey.trim() ||
+            typeof rawField.condition.operator !== "string" ||
+            !ALLOWED_CONDITION_OPS.has(rawField.condition.operator)
+          ) {
+            throw new Error(`Template layout validation failed: invalid condition on "${fLabel}".`);
+          }
+          validatedCondition = {
+            fieldKey: rawField.condition.fieldKey.trim(),
+            operator: rawField.condition.operator as TemplateFieldCondition["operator"],
+            value: rawField.condition.value as TemplateFieldCondition["value"],
+          };
+        }
+
+        let validatedValidation: TemplateFieldValidation | undefined;
+        if (rawField.validation !== undefined) {
+          if (!isPlainObject(rawField.validation)) {
+            throw new Error(`Template layout validation failed: invalid validation rules on "${fLabel}".`);
+          }
+          const valObj: TemplateFieldValidation = {};
+          for (const numKey of ["minLength", "maxLength", "min", "max"] as const) {
+            const v = rawField.validation[numKey];
+            if (v !== undefined) {
+              if (typeof v !== "number" || !Number.isFinite(v)) {
+                throw new Error(`Template layout validation failed: invalid ${numKey} on "${fLabel}".`);
+              }
+              valObj[numKey] = v;
+            }
+          }
+          if (rawField.validation.pattern !== undefined) {
+            if (typeof rawField.validation.pattern !== "string") {
+              throw new Error(`Template layout validation failed: pattern must be a string on "${fLabel}".`);
+            }
+            try {
+              // Validate regex syntax without compiling unbounded backtracking patterns on user data
+              new RegExp(rawField.validation.pattern);
+            } catch {
+              throw new Error(`Template layout validation failed: invalid regex pattern on "${fLabel}".`);
+            }
+            valObj.pattern = rawField.validation.pattern;
+          }
+          validatedValidation = valObj;
+        }
+
+        return {
+          ...(rawField as unknown as TemplateBuilderField),
+          id: fId,
+          key: fKey,
+          label: fLabel,
+          uiType: uiType as TemplateFieldWidget,
+          sqlType: mapWidgetToSqlType(uiType as TemplateFieldWidget),
+          width,
+          required: rawField.required,
+          options: cleanOptions,
+          optionsSource: (optionsSource as TemplateOptionsSource | undefined) ?? "static",
+          condition: validatedCondition,
+          validation: validatedValidation,
+        };
+      });
+
+      return {
+        id: secId,
+        title: secTitle,
+        description: typeof rawSec.description === "string" ? rawSec.description : undefined,
+        iconKey: typeof rawSec.iconKey === "string" ? rawSec.iconKey : undefined,
+        fields: validatedFields,
+      };
+    });
+
+    return {
+      ...(rawStep as unknown as TemplateBuilderStep),
+      id,
+      catalogId: typeof rawStep.catalogId === "string" ? rawStep.catalogId : "CUSTOM",
+      phase: phase as StepPhaseId,
+      title,
+      shortTitle:
+        typeof rawStep.shortTitle === "string" && rawStep.shortTitle.trim()
+          ? rawStep.shortTitle.trim()
+          : title.slice(0, 22),
+      description: typeof rawStep.description === "string" ? rawStep.description : "",
+      iconKey: typeof rawStep.iconKey === "string" ? rawStep.iconKey : "layers",
+      handler: typeof rawStep.handler === "string" ? rawStep.handler : undefined,
+      stepKind: stepKind as StepKind,
+      componentId: componentId as StepComponentId,
+      capabilityStatus: capabilityStatus as StepCapabilityStatus,
+      sections: validatedSections,
+    };
+  });
+
+  return { steps: validatedSteps };
+}
+
 /**
  * Serialize V3 builder definition into a validated SQL MeetingTemplateDefinition
  * while preserving full V3 sections, widgets, conditions, and component bindings
- * inside approvals.v3_layout so strict JSONB filtering never loses layout info.
+ * inside approvals.v3_layout. Rejects limit violations explicitly with zero silent truncation.
  */
 export function serializeToSqlDefinition(
   builder: TemplateBuilderDefinition,
   existingApprovals?: Record<string, unknown>,
 ): MeetingTemplateDefinition {
+  if (!builder || !Array.isArray(builder.steps) || builder.steps.length === 0) {
+    throw new Error("A meeting template needs 1–20 ordered steps.");
+  }
+  if (builder.steps.length > 20) {
+    throw new Error(`Template has ${builder.steps.length} steps, exceeding the 20-step maximum.`);
+  }
+
   const usedStepIds = new Set<string>();
+  const usedFieldIds = new Set<string>();
+  const usedFieldKeys = new Set<string>();
+
   const normalizedSteps: TemplateBuilderStep[] = builder.steps.map((step) => {
     const safeStepId =
-      /^[a-z][a-z0-9_-]{1,63}$/.test(step.id) && !usedStepIds.has(step.id)
+      SAFE_SQL_ID_RE.test(step.id) && !usedStepIds.has(step.id)
         ? step.id
         : createUniqueId(step.catalogId || "step", usedStepIds);
     usedStepIds.add(safeStepId);
 
-    const usedFieldIds = new Set<string>();
+    const stepFieldsTotal = collectStepFields(step);
+    if (stepFieldsTotal.length > 30) {
+      throw new Error(
+        `Step "${step.title}" has ${stepFieldsTotal.length} fields, exceeding the 30-field limit.`,
+      );
+    }
+
     const sections = step.sections.map((sec) => ({
       ...sec,
       fields: sec.fields.map((f) => {
+        const cleanKey = f.key.trim();
+        if (!SAFE_SQL_ID_RE.test(cleanKey) || FORBIDDEN_KEYS.has(cleanKey)) {
+          throw new Error(`Field "${f.label}" has an invalid key "${f.key}".`);
+        }
+        if (usedFieldKeys.has(cleanKey)) {
+          throw new Error(`Duplicate field key "${cleanKey}" across template steps.`);
+        }
+        usedFieldKeys.add(cleanKey);
+
         const safeFieldId =
-          /^[a-z][a-z0-9_-]{1,63}$/.test(f.id) && !usedFieldIds.has(f.id)
+          SAFE_SQL_ID_RE.test(f.id) && !usedFieldIds.has(f.id)
             ? f.id
-            : createUniqueId(f.key || "field", usedFieldIds);
+            : createUniqueId(cleanKey || "field", usedFieldIds);
         usedFieldIds.add(safeFieldId);
+
+        const isChoice = ["select", "multiselect", "searchable-select", "radio"].includes(f.uiType);
+        const isStatic = !f.optionsSource || f.optionsSource === "static";
+        let normalizedOptions: string[] | undefined = f.options;
+        if (isChoice && isStatic) {
+          const cleaned = (f.options ?? []).map((o) => String(o).trim()).filter(Boolean);
+          if (cleaned.length === 0) {
+            throw new Error(`Field "${f.label}" in "${step.title}" requires at least one choice option.`);
+          }
+          if (cleaned.length > 30) {
+            throw new Error(
+              `Field "${f.label}" has ${cleaned.length} options, exceeding the 30-option limit.`,
+            );
+          }
+          normalizedOptions = cleaned;
+        }
+
         return {
           ...f,
           id: safeFieldId,
+          key: cleanKey,
+          options: normalizedOptions,
           sqlType: mapWidgetToSqlType(f.uiType),
         };
       }),
@@ -382,32 +714,36 @@ export function serializeToSqlDefinition(
   });
 
   const sqlSteps: MeetingTemplateStep[] = normalizedSteps.map((step) => {
-    const stepFields: MeetingTemplateField[] = collectStepFields(step)
-      .slice(0, 30)
-      .map((field) => {
-        const sqlType = mapWidgetToSqlType(field.uiType);
-        const safeLabel = field.label.trim().slice(0, 100);
-        const out: MeetingTemplateField = {
-          id: field.id,
-          label: safeLabel,
-          type: sqlType,
-          required: Boolean(field.required),
-        };
-        if (sqlType === "select" || sqlType === "multiselect") {
-          const cleanOpts = (field.options ?? [])
-            .map((o) => String(o).trim())
-            .filter(Boolean)
-            .slice(0, 30);
-          out.options = cleanOpts.length > 0 ? cleanOpts : ["Configured at runtime"];
-        }
-        return out;
-      });
+    const stepFields: MeetingTemplateField[] = collectStepFields(step).map((field) => {
+      const safeLabel = field.label.trim();
+      if (safeLabel.length < 2 || safeLabel.length > 100) {
+        throw new Error(`Field "${field.key}" label must be 2–100 characters.`);
+      }
+      const isStatic = !field.optionsSource || field.optionsSource === "static";
+      const sqlType = mapWidgetToSqlType(field.uiType);
+      const isDynamicChoice =
+        !isStatic && (sqlType === "select" || sqlType === "multiselect");
 
-    // If a component-backed preset step has 0 standard fields (e.g. Participants or Review),
-    // SQL allows 0 fields per step (validateMeetingTemplateDefinition accepts 0..30).
+      const out: MeetingTemplateField = {
+        id: field.id,
+        label: safeLabel,
+        type: isDynamicChoice ? "text" : sqlType,
+        required: Boolean(field.required),
+      };
+      if (!isDynamicChoice && (sqlType === "select" || sqlType === "multiselect")) {
+        out.options = (field.options ?? []).map((o) => String(o).trim()).filter(Boolean);
+      }
+      return out;
+    });
+
+    const safeTitle = step.title.trim();
+    if (safeTitle.length < 2 || safeTitle.length > 100) {
+      throw new Error(`Step "${step.id}" title must be 2–100 characters.`);
+    }
+
     return {
       id: step.id,
-      title: step.title.trim().slice(0, 100),
+      title: safeTitle,
       fields: stepFields,
     };
   });
@@ -428,7 +764,8 @@ export function serializeToSqlDefinition(
 
 /**
  * Hydrate an authoritative SQL MeetingTemplateDefinition back into V3 Builder state.
- * Falls back cleanly for legacy/minimal SQL templates that lack v3_layout metadata.
+ * Strictly validates approvals.v3_layout when present and never falls back silently on corrupt V3 metadata.
+ * Legacy SQL-only templates lacking approvals.v3_layout map cleanly.
  */
 export function hydrateFromSqlDefinition(
   sqlDef: MeetingTemplateDefinition | null | undefined,
@@ -436,22 +773,22 @@ export function hydrateFromSqlDefinition(
   if (!sqlDef || !Array.isArray(sqlDef.steps)) {
     return { steps: [] };
   }
-  const maybeV3 = sqlDef.approvals?.v3_layout as Partial<V3LayoutPayload> | undefined;
-  if (maybeV3 && maybeV3.version === 3 && Array.isArray(maybeV3.steps)) {
-    return {
-      steps: maybeV3.steps.map((step) => ({
-        ...step,
-        sections: Array.isArray(step.sections)
-          ? step.sections.map((sec) => ({
-              ...sec,
-              fields: Array.isArray(sec.fields) ? sec.fields.map((f) => ({ ...f })) : [],
-            }))
-          : [],
-      })),
-    };
+  const hasV3Prop =
+    isPlainObject(sqlDef.approvals) &&
+    Object.prototype.hasOwnProperty.call(sqlDef.approvals, "v3_layout") &&
+    sqlDef.approvals.v3_layout !== undefined;
+
+  if (hasV3Prop) {
+    const rawV3 = sqlDef.approvals?.v3_layout;
+    if (!isPlainObject(rawV3) || rawV3.version !== 3) {
+      throw new Error("Template layout validation failed: unsupported v3_layout version.");
+    }
+    return validateBuilderDefinition(rawV3);
   }
 
-  // Fallback for legacy SQL templates without v3_layout metadata
+  // Fallback ONLY for legacy/minimal SQL templates that lack v3_layout metadata
+  const seenKeys = new Set<string>();
+  const seenIds = new Set<string>();
   return {
     steps: sqlDef.steps.map((step, index) => {
       const sqlFields = Array.isArray(step.fields) ? step.fields : [];
@@ -480,6 +817,7 @@ export function hydrateFromSqlDefinition(
         shortTitle: step.title.slice(0, 20),
         description: "Template step imported from saved configuration.",
         iconKey: "layers",
+        handler: "legacy_sql_step",
         stepKind: "input",
         componentId: inferredComponent,
         canonicalBinding,
@@ -489,17 +827,29 @@ export function hydrateFromSqlDefinition(
             id: `${step.id || `step_${index + 1}`}_main`,
             title: step.title,
             iconKey: "layers",
-            fields: sqlFields.map((f) => ({
-              id: f.id,
-              key: f.id,
-              label: f.label,
-              uiType: mapSqlTypeToWidget(f.type),
-              sqlType: f.type,
-              width: f.type === "textarea" || f.type === "file" ? "full" : "half",
-              required: Boolean(f.required),
-              options: Array.isArray(f.options) ? f.options : undefined,
-              optionsSource: "static",
-            })),
+            fields: sqlFields.map((f) => {
+              const safeId =
+                SAFE_SQL_ID_RE.test(f.id) && !seenIds.has(f.id)
+                  ? f.id
+                  : createUniqueId(f.id || "field", seenIds);
+              seenIds.add(safeId);
+              const safeKey =
+                SAFE_SQL_ID_RE.test(f.id) && !seenKeys.has(f.id)
+                  ? f.id
+                  : createUniqueId(f.id || "field", seenKeys);
+              seenKeys.add(safeKey);
+              return {
+                id: safeId,
+                key: safeKey,
+                label: f.label,
+                uiType: mapSqlTypeToWidget(f.type),
+                sqlType: f.type,
+                width: f.type === "textarea" || f.type === "file" ? "full" : "half",
+                required: Boolean(f.required),
+                options: Array.isArray(f.options) ? f.options : undefined,
+                optionsSource: "static",
+              };
+            }),
           },
         ],
       };

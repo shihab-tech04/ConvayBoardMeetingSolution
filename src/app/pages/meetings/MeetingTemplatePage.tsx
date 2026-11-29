@@ -47,18 +47,16 @@ export function MeetingTemplatePage() {
   const access = useAccessSnapshot();
 
   const isSuperAdmin = access.is_super_admin;
-  const companyAdminIds = access.company_admin_tenant_ids;
+  const companyAdminIds = useMemo(
+    () => access.company_admin_tenant_ids ?? [],
+    [access.company_admin_tenant_ids],
+  );
   const isCompanyAdminOnly = !isSuperAdmin && companyAdminIds.length > 0;
-  const canManageTemplates =
-    isSuperAdmin ||
-    companyAdminIds.length > 0 ||
-    access.effective_permissions.some((p) =>
-      p === "mtg_create" || p === "settings_manage" || p === "saas_manage",
-    );
+  const canManageTemplates = access.loaded && (isSuperAdmin || companyAdminIds.length > 0);
 
   const [companies, setCompanies] = useState<Array<Pick<CompanySummary, "id" | "display_name" | "lifecycle_state">>>([]);
   const [scopeValue, setScopeValue] = useState<string>(() =>
-    companyAdminIds[0] ?? "__global__",
+    (access.company_admin_tenant_ids ?? [])[0] ?? "__global__",
   );
 
   // Sync default scope when access loads
@@ -72,6 +70,7 @@ export function MeetingTemplatePage() {
   const activeTenantId = scopeValue === "__global__" ? null : scopeValue;
 
   const [templates, setTemplates] = useState<MeetingTemplateDirectoryEntry[]>([]);
+  const [stepCountsByKey, setStepCountsByKey] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
   const [search, setSearch] = useState("");
@@ -145,6 +144,13 @@ export function MeetingTemplatePage() {
   }, [activeTenantId, isCompanyAdminOnly, companyAdminIds]);
 
   const loadTemplates = useCallback(async () => {
+    if (!access.loaded || !canManageTemplates) {
+      setTemplates([]);
+      setStepCountsByKey({});
+      setError(undefined);
+      setLoading(!access.loaded);
+      return;
+    }
     const epoch = ++directoryEpoch.current;
     const accessAtStart = readAccessSnapshot();
     setLoading(true);
@@ -154,6 +160,38 @@ export function MeetingTemplatePage() {
       if (directoryEpoch.current !== epoch) return;
       if (accessAtStart.loaded && readAccessSnapshot() !== accessAtStart) return;
       setTemplates(items);
+
+      const inlineCounts: Record<string, number> = {};
+      const missingCountItems: MeetingTemplateDirectoryEntry[] = [];
+      for (const item of items) {
+        const key = `${item.id}:${item.revision}`;
+        if (typeof item.step_count === "number" && Number.isFinite(item.step_count) && item.step_count >= 0) {
+          inlineCounts[key] = item.step_count;
+        } else {
+          missingCountItems.push(item);
+        }
+      }
+      setStepCountsByKey(inlineCounts);
+
+      if (missingCountItems.length > 0) {
+        const hydratedEntries = await Promise.all(
+          missingCountItems.slice(0, 20).map(async (item) => {
+            try {
+              const detail = await readManagedTemplate(item.id, item.revision);
+              const count = hydrateFromSqlDefinition(detail.definition).steps.length;
+              return [`${item.id}:${item.revision}`, count] as const;
+            } catch {
+              return null;
+            }
+          }),
+        );
+        if (directoryEpoch.current !== epoch) return;
+        const resolved: Record<string, number> = { ...inlineCounts };
+        for (const pair of hydratedEntries) {
+          if (pair) resolved[pair[0]] = pair[1];
+        }
+        setStepCountsByKey(resolved);
+      }
     } catch (err) {
       if (directoryEpoch.current !== epoch) return;
       setError(err instanceof Error ? err.message : "Unable to load meeting templates.");
@@ -162,7 +200,7 @@ export function MeetingTemplatePage() {
         setLoading(false);
       }
     }
-  }, [activeTenantId]);
+  }, [access.loaded, canManageTemplates, activeTenantId]);
 
   useEffect(() => {
     void loadTemplates();
@@ -220,17 +258,27 @@ export function MeetingTemplatePage() {
 
   const tableRows = useMemo(
     () =>
-      templates.map((t) => ({
-        ...t,
-        id: t.id,
-        raw_revision: t.revision,
-        template_name: t.title,
-        template_key: t.template_key,
-        revision_label: formatRevisionDisplay(t),
-        status: deriveTemplateStatus(t),
-        updated_at: t.updated_at ? t.updated_at.slice(0, 10) : "—",
-      })),
-    [templates],
+      templates.map((t) => {
+        const count =
+          typeof t.step_count === "number" && Number.isFinite(t.step_count)
+            ? t.step_count
+            : stepCountsByKey[`${t.id}:${t.revision}`];
+        return {
+          ...t,
+          id: t.id,
+          raw_revision: t.revision,
+          template_name: t.title,
+          template_key: t.template_key,
+          revision_label: formatRevisionDisplay(t),
+          step_count_label:
+            typeof count === "number" && Number.isFinite(count)
+              ? `${count} step${count === 1 ? "" : "s"}`
+              : "—",
+          status: deriveTemplateStatus(t),
+          updated_at: t.updated_at ? t.updated_at.slice(0, 10) : "—",
+        };
+      }),
+    [templates, stepCountsByKey],
   );
 
   const searchFilteredRows = useMemo(() => {
@@ -276,6 +324,7 @@ export function MeetingTemplatePage() {
     fc("template_name", "Template Name"),
     fc("template_key", "Template Key"),
     fc("revision_label", "Revision"),
+    fc("step_count_label", "Steps"),
     BADGE("status", "Status"),
     fc("updated_at", "Last Updated"),
   ];
@@ -356,48 +405,71 @@ export function MeetingTemplatePage() {
         </div>
       )}
 
-      <UnifiedDataTable
-        title="Meeting Templates"
-        countLabel="templates"
-        singularLabel="template"
-        totalCount={visibleRows.length}
-        cols={cols}
-        rows={visibleRows.slice((page - 1) * 10, page * 10)}
-        actions={actions}
-        onViewRow={(row: TableRow) => void handleOpenTemplate(row, "view")}
-        onActionClick={(actionId: string, row: TableRow) => {
-          if (actionId === "edit") void handleOpenTemplate(row, "edit");
-          else if (actionId === "copy") void handleOpenTemplate(row, "copy");
-          else void handleOpenTemplate(row, "view");
-        }}
-        search={search}
-        searchPlaceholder="Search meeting templates…"
-        onSearchChange={(v) => { setSearch(v); setPage(1); }}
-        tabs={statusTabs}
-        activeTab={statusTab}
-        onTabChange={(id) => { setStatusTab(id); setPage(1); }}
-        page={page}
-        perPage={10}
-        onPageChange={setPage}
-        loading={loading}
-        error={error}
-        onRetry={() => void loadTemplates()}
-        emptyLabel="No meeting templates found in this workspace."
-        filteredEmptyLabel="No templates match the current search or status filter."
-        sortKey={sortKey}
-        sortDir={sortDir}
-        onSort={(key) => {
-          if (sortKey === key) setSortDir((p) => (p === "asc" ? "desc" : "asc"));
-          else { setSortKey(key); setSortDir("asc"); }
-        }}
-        mobileCardMapping={{
-          primary: "template_name",
-          identifier: "template_key",
-          meta: ["revision_label"],
-          status: "status",
-          date: "updated_at",
-        }}
-      />
+      {access.loaded && !canManageTemplates ? (
+        <div
+          role="alert"
+          style={{
+            padding: 28,
+            borderRadius: 12,
+            border: "1px solid var(--border)",
+            background: "var(--surface)",
+            textAlign: "center",
+            display: "grid",
+            gap: 8,
+            justifyItems: "center",
+          }}
+        >
+          <div style={{ fontSize: 15, fontWeight: 650, color: "var(--foreground)" }}>
+            Template Administration Required
+          </div>
+          <p style={{ margin: 0, maxWidth: 480, fontSize: 13, color: "var(--muted-foreground)" }}>
+            Meeting template management is restricted to platform Super Admins and authorized Company Admins.
+          </p>
+        </div>
+      ) : (
+        <UnifiedDataTable
+          title="Meeting Templates"
+          countLabel="templates"
+          singularLabel="template"
+          totalCount={visibleRows.length}
+          cols={cols}
+          rows={visibleRows.slice((page - 1) * 10, page * 10)}
+          actions={actions}
+          onViewRow={(row: TableRow) => void handleOpenTemplate(row, "view")}
+          onActionClick={(actionId: string, row: TableRow) => {
+            if (actionId === "edit") void handleOpenTemplate(row, "edit");
+            else if (actionId === "copy") void handleOpenTemplate(row, "copy");
+            else void handleOpenTemplate(row, "view");
+          }}
+          search={search}
+          searchPlaceholder="Search meeting templates…"
+          onSearchChange={(v) => { setSearch(v); setPage(1); }}
+          tabs={statusTabs}
+          activeTab={statusTab}
+          onTabChange={(id) => { setStatusTab(id); setPage(1); }}
+          page={page}
+          perPage={10}
+          onPageChange={setPage}
+          loading={loading}
+          error={error}
+          onRetry={() => void loadTemplates()}
+          emptyLabel="No meeting templates found in this workspace."
+          filteredEmptyLabel="No templates match the current search or status filter."
+          sortKey={sortKey}
+          sortDir={sortDir}
+          onSort={(key) => {
+            if (sortKey === key) setSortDir((p) => (p === "asc" ? "desc" : "asc"));
+            else { setSortKey(key); setSortDir("asc"); }
+          }}
+          mobileCardMapping={{
+            primary: "template_name",
+            identifier: "template_key",
+            meta: ["revision_label", "step_count_label"],
+            status: "status",
+            date: "updated_at",
+          }}
+        />
+      )}
 
       <TemplateBuilderModal
         open={builderOpen}

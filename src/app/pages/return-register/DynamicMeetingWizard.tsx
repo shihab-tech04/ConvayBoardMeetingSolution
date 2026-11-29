@@ -579,8 +579,8 @@ export function DynamicMeetingWizard({
           allDocuments={allDocuments}
           existingMeetingAgendaLinks={[]}
           canManage={!isPreview}
-          onRequestDocumentComposer={onRequestDocumentComposer}
-          onRequestAgendaComposer={onRequestAgendaComposer}
+          onRequestDocumentComposer={isPreview ? undefined : onRequestDocumentComposer}
+          onRequestAgendaComposer={isPreview ? undefined : onRequestAgendaComposer}
         />
       );
     }

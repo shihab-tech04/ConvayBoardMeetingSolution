@@ -141,7 +141,7 @@ export interface PageCfg {
   /** Read the current authorized draft and its relationships before opening the wizard. */
   onResumeDraft?: (row: TableRow) => Promise<TableRow>;
   /** Optional custom handler to open a resumed draft (used by template-driven DynamicMeetingWizard). */
-  onOpenDraft?: (freshRow: TableRow, stepIndex: number) => void;
+  onOpenDraft?: (freshRow: TableRow, stepIndex: number) => void | Promise<void>;
   /** Contextual search placeholder text (e.g. "Search meetings", "Search agenda items"). Falls back to "Search {entity}". */
   searchPlaceholder?: string;
   /** Explicit drawer title. If absent, GenPage auto-detects from row field names. */

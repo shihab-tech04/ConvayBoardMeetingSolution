@@ -531,7 +531,9 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
             setDrawer(null);
             setEditRow(null);
             if (cfg.onOpenDraft) {
-              cfg.onOpenDraft(fresh, step.index);
+              void Promise.resolve(cfg.onOpenDraft(fresh, step.index)).catch((error) => {
+                toast.error(error instanceof Error ? error.message : "Unable to resume draft. Retry.");
+              });
               return;
             }
             setStepValues(buildInitialValuesFromRow(fresh, entryFields));

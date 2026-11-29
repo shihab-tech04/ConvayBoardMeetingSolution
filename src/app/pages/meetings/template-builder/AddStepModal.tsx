@@ -1,8 +1,9 @@
 import { useMemo, useState, useEffect } from "react";
-import { Search, Plus, AlertCircle, CheckCircle2, Lock } from "lucide-react";
+import { Plus, AlertCircle, CheckCircle2, Lock } from "lucide-react";
 import { AppModal } from "../../../components/modals/AppModal";
 import { Button } from "../../../components/buttons/Button";
 import { AppTextField } from "../../../components/forms/AppTextField";
+import { AppSearchField } from "../../../components/forms/AppSearchField";
 import { AppSelectField } from "../../../components/forms/AppSelectField";
 import { AppTextArea } from "../../../components/forms/AppTextArea";
 import {
@@ -132,7 +133,7 @@ export function AddStepModal({
       subtitle={
         customConfigOpen
           ? "Define the custom step title, phase, and initial section."
-          : "Choose from the 41 lifecycle step options across all 4 meeting phases, or create a custom step."
+          : "Choose from 40 predefined lifecycle steps across 4 phases, or create a custom step (MT-41)."
       }
       size="lg"
       layer="top"
@@ -216,14 +217,18 @@ export function AddStepModal({
       ) : (
         <div style={{ display: "grid", gap: 14, padding: 4 }}>
           <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 12, alignItems: "end" }}>
-            <AppTextField
-              id="catalog-search"
-              label="Search step library"
-              placeholder="Search by code (MT-01), step name, or purpose..."
-              value={search}
-              onChange={setSearch}
-              leadingIcon={Search}
-            />
+            <div style={{ display: "grid", gap: 6 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--foreground)" }}>
+                Search step library
+              </span>
+              <AppSearchField
+                label="Search step library"
+                placeholder="Search by code (MT-01), step name, or purpose..."
+                value={search}
+                onChange={setSearch}
+                size="standard"
+              />
+            </div>
             <AppSelectField
               id="catalog-insert-pos"
               label="Insert Position"
@@ -324,7 +329,7 @@ export function AddStepModal({
                           )}
                           {isPartial && (
                             <span style={{ fontSize: 11, fontWeight: 600, color: "#b45309", background: "#fffbeb", padding: "2px 7px", borderRadius: 4 }}>
-                              Planning metadata only
+                              Planning config
                             </span>
                           )}
                           {isBackendRequired && (

@@ -58,8 +58,9 @@ import { Video, Copy, ExternalLink, RefreshCw, AlertTriangle } from "lucide-reac
 import { activeMeetingGovernanceOptions, meetingGovernanceSetupState } from "./meetingCreatePrerequisites";
 import { SelectMeetingTemplateModal, type SelectedMeetingTemplate } from "./SelectMeetingTemplateModal";
 import { DynamicMeetingWizard } from "./DynamicMeetingWizard";
+import { readManagedTemplate } from "../../services/saas/meetingTemplateControl";
 import { buildClassicBoardMeetingDefinition } from "../meetings/templateEngine/meetingStepCatalog";
-import { hydrateFromSqlDefinition, collectStepFields, type TemplateBuilderDefinition } from "../meetings/templateEngine/templateSchema";
+import { hydrateFromSqlDefinition, collectStepFields, validateBuilderDefinition, type TemplateBuilderDefinition } from "../meetings/templateEngine/templateSchema";
 import { validateCustomFieldValue } from "../meetings/templateEngine/templateDependencies";
 
 // ─── Parse repeatable-group flat values (e.g. participants__0__user) ──────────
@@ -983,38 +984,91 @@ export function OnlineReturnRegisterPage() {
       return restoreMeetingDraftRow(snapshot, bmsUserRegistry.items, documentRegistry.items);
     },
 
-    onOpenDraft: (freshRow, stepIndex) => {
-      let hydratedDef: TemplateBuilderDefinition = buildClassicBoardMeetingDefinition();
-      let tplTitle = String(freshRow.template_title ?? "Board Meeting");
-      const rawSnap = freshRow.template_snapshot_json;
-      if (typeof rawSnap === "string" && rawSnap.trim()) {
-        try {
-          const parsed = JSON.parse(rawSnap) as TemplateBuilderDefinition;
-          if (parsed && Array.isArray(parsed.steps) && parsed.steps.length > 0) {
-            hydratedDef = parsed;
-          }
-        } catch {
-          // Legacy or malformed snapshot falls back to classic 5-step definition safely
-        }
+    onOpenDraft: async (freshRow, stepIndex) => {
+      const draftId = String(freshRow.id ?? freshRow.meeting_id ?? "").trim();
+      if (!draftId) {
+        toast.error("This draft has no meeting ID. Refresh and try again.");
+        return;
       }
+
+      const rawSnap = typeof freshRow.template_snapshot_json === "string"
+        ? freshRow.template_snapshot_json.trim()
+        : "";
+      const templateId = typeof freshRow.template_id === "string"
+        ? freshRow.template_id.trim()
+        : "";
+      const rawRev = Number(freshRow.template_revision ?? 0);
+      const templateRevision = Number.isSafeInteger(rawRev) && rawRev >= 1 ? rawRev : undefined;
+      const isVerifiedLegacy = !rawSnap && !templateId && !templateRevision;
+
+      let hydratedDef: TemplateBuilderDefinition | null = null;
+      const tplTitle = String(freshRow.template_title ?? "Board Meeting");
+
+      if (rawSnap) {
+        try {
+          const parsed: unknown = JSON.parse(rawSnap);
+          hydratedDef = validateBuilderDefinition(parsed, { allowEmpty: false });
+        } catch {
+          if (templateId) {
+            try {
+              const pinned = await readManagedTemplate(templateId, templateRevision);
+              hydratedDef = hydrateFromSqlDefinition(pinned.definition);
+              toast.info("Restored the draft workflow from its pinned template version.");
+            } catch (recoverErr) {
+              toast.error(
+                recoverErr instanceof Error
+                  ? recoverErr.message
+                  : "Saved draft template snapshot is corrupted and could not be recovered.",
+              );
+              return;
+            }
+          } else {
+            toast.error("Saved draft template snapshot is invalid. Refresh or recreate the draft.");
+            return;
+          }
+        }
+      } else if (templateId) {
+        try {
+          const pinned = await readManagedTemplate(templateId, templateRevision);
+          hydratedDef = hydrateFromSqlDefinition(pinned.definition);
+        } catch (recoverErr) {
+          toast.error(
+            recoverErr instanceof Error
+              ? recoverErr.message
+              : "Could not load the pinned template version for this draft.",
+          );
+          return;
+        }
+      } else if (isVerifiedLegacy) {
+        hydratedDef = buildClassicBoardMeetingDefinition();
+      } else {
+        toast.error("This draft references an incomplete template revision and cannot be opened.");
+        return;
+      }
+
       let extraCustomValues: Record<string, EntryFormValue> = {};
       if (typeof freshRow.custom_fields_json === "string" && freshRow.custom_fields_json.trim()) {
         try {
-          extraCustomValues = JSON.parse(freshRow.custom_fields_json) as Record<string, EntryFormValue>;
+          const parsedCustom: unknown = JSON.parse(freshRow.custom_fields_json);
+          if (parsedCustom && typeof parsedCustom === "object" && !Array.isArray(parsedCustom)) {
+            extraCustomValues = parsedCustom as Record<string, EntryFormValue>;
+          } else {
+            toast.warning("Saved custom field values had an unexpected format and were skipped.");
+          }
         } catch {
-          extraCustomValues = {};
+          toast.warning("Saved custom field values could not be parsed.");
         }
       }
+
       const restoredBase = buildInitialValuesFromRow(freshRow, dynamicMeetingFields);
-      const draftId = String(freshRow.id ?? freshRow.meeting_id ?? "").trim();
       setDynamicWizardState({
         open: true,
         definition: hydratedDef,
         templateMeta: {
-          templateId: typeof freshRow.template_id === "string" ? freshRow.template_id : undefined,
+          templateId: templateId || undefined,
           templateKey: typeof freshRow.template_key === "string" ? freshRow.template_key : undefined,
           templateTitle: tplTitle,
-          templateRevision: Number(freshRow.template_revision ?? 0) || undefined,
+          templateRevision,
         },
         initialValues: { ...extraCustomValues, ...restoredBase },
         initialStep: Math.min(Math.max(0, stepIndex), Math.max(0, hydratedDef.steps.length - 1)),
@@ -1463,22 +1517,33 @@ export function OnlineReturnRegisterPage() {
           navigate("/meetings/meeting-templates?create=1&returnToCreate=1");
         }}
         onSelectTemplate={(selected: SelectedMeetingTemplate) => {
-          const hydratedDef = hydrateFromSqlDefinition(selected.version.definition);
-          setTemplateSelectOpen(false);
-          setDynamicWizardState({
-            open: true,
-            definition: hydratedDef,
-            templateMeta: {
-              templateId: selected.version.id,
-              templateKey: selected.version.template_key,
-              templateTitle: selected.version.title,
-              templateRevision:
-                selected.version.published_revision ?? selected.version.revision,
-            },
-            initialValues: {},
-            initialStep: 0,
-            draftId: null,
-          });
+          try {
+            const hydratedDef = hydrateFromSqlDefinition(selected.version.definition);
+            if (!hydratedDef.steps.length) {
+              throw new Error("The selected published template has no configured steps.");
+            }
+            setTemplateSelectOpen(false);
+            setDynamicWizardState({
+              open: true,
+              definition: hydratedDef,
+              templateMeta: {
+                templateId: selected.version.id,
+                templateKey: selected.version.template_key,
+                templateTitle: selected.version.title,
+                templateRevision:
+                  selected.version.published_revision ?? selected.version.revision,
+              },
+              initialValues: {},
+              initialStep: 0,
+              draftId: null,
+            });
+          } catch (err) {
+            toast.error(
+              err instanceof Error
+                ? err.message
+                : "Could not open the selected template revision.",
+            );
+          }
         }}
       />
       {dynamicWizardState?.open && (
@@ -1512,7 +1577,7 @@ export function OnlineReturnRegisterPage() {
           onRequestAgendaComposer={openAgendaComposer}
           governanceBodies={govRegistry.items}
           governanceLoading={govRegistry.loading}
-          governanceError={govRegistry.error}
+          governanceError={govRegistry.error ?? undefined}
           onRefreshGovernance={() => govRegistry.refresh?.()}
           bmsUsers={bmsUserRegistry.items}
           orgUnits={orgUnitRegistry.items}
