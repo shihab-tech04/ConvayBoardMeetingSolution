@@ -1,0 +1,51 @@
+name: Convay SQL-01 — isolated meeting submission recovery
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/sql/convay_meeting_submission_recovery.sql'
+      - 'supabase/tests/v3_submission_recovery/**'
+      - '.github/workflows/convay-v3-submission-recovery.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Launch disposable PostgreSQL 17
+        run: |
+          set -eu
+          docker run -d --name convay-sql01 -e POSTGRES_PASSWORD=synthetic-only -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for i in $(seq 1 45); do
+            if docker exec convay-sql01 pg_isready -U postgres >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Execute real candidate against isolated RLS fixture
+        run: |
+          docker exec convay-sql01 psql -X -v ON_ERROR_STOP=1 -U postgres -f /workspace/supabase/tests/v3_submission_recovery/matrix.psql
+      - name: Verify concurrent duplicate requests
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_insert() {
+            docker exec convay-sql01 psql -X -v ON_ERROR_STOP=1 -U postgres -c "set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',false); insert into public.convay_entity_records values ('bms.meetings','$1',jsonb_build_object('request_id','20000000-0000-4000-8000-000000000004'),null);" > "/tmp/$1.log" 2>&1
+          }
+          set +e
+          run_insert CONCURRENT-A & a=$!
+          run_insert CONCURRENT-B & b=$!
+          wait "$a"; ra=$?
+          wait "$b"; rb=$?
+          set -e
+          cat /tmp/CONCURRENT-A.log /tmp/CONCURRENT-B.log
+          if ! { [ "$ra" -eq 0 ] && [ "$rb" -ne 0 ]; } && ! { [ "$rb" -eq 0 ] && [ "$ra" -ne 0 ]; }; then exit 1; fi
+          docker exec convay-sql01 psql -X -At -v ON_ERROR_STOP=1 -U postgres -c "select count(*) from public.convay_entity_records where record_id in ('CONCURRENT-A','CONCURRENT-B');" | grep -Fx 1
+          docker exec convay-sql01 psql -X -At -v ON_ERROR_STOP=1 -U postgres -c "select count(*) from convay_private.meeting_submission_receipts where request_id='20000000-0000-4000-8000-000000000004';" | grep -Fx 1
+      - name: Destroy disposable database
+        if: always()
+        run: docker rm -f convay-sql01 || true
