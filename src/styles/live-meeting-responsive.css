@@ -1,6 +1,157 @@
-/* Responsive layout rules for LiveMeetingWorkspace */
+/* ============================================================================
+   LIVE MEETING WORKSPACE & RESPONSIVE OVERRIDES (.convay-live-*, .lm-*)
+   ============================================================================ */
+
+.lm-workspace {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--color-background, #f8f7fc);
+  color: var(--color-text-primary, #211d33);
+}
+
+.convay-live-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.convay-live-topbar {
+  flex-shrink: 0;
+}
+
+.convay-live-heading {
+  min-width: 0;
+}
+
+.convay-live-status {
+  flex-shrink: 0;
+}
+
+.convay-live-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.convay-live-stage-column {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.convay-live-viewbar {
+  flex-shrink: 0;
+}
+
+.convay-live-board-trigger {
+  white-space: nowrap;
+}
+
+.convay-live-stage {
+  flex: 1;
+  min-height: 0;
+}
+
+.convay-live-gallery,
+.convay-live-media,
+.convay-live-media-gallery {
+  min-height: 0;
+}
+
+.convay-live-document-split {
+  flex: 1;
+  min-height: 0;
+}
+
+.convay-live-document-body {
+  min-width: 0;
+}
+
+.convay-live-dock {
+  flex-shrink: 0;
+}
+
+.convay-live-dock-spacer {
+  flex: 1;
+}
+
+.convay-live-leave {
+  white-space: nowrap;
+}
+
+.convay-live-sidebar {
+  flex-shrink: 0;
+}
+
+.convay-live-mobile-sidebar-header {
+  display: none;
+}
+
+.convay-live-sidebar-tabs {
+  scrollbar-width: none;
+}
+
+.convay-live-sidebar-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.convay-live-sidebar-body {
+  flex: 1;
+  min-height: 0;
+}
+
+.convay-live-chat,
+.convay-live-reactions {
+  box-shadow: var(--shadow-lg);
+}
+
 @media (max-width: 1023px) {
-  .live-meeting-workspace {
+  .lm-workspace__split {
     flex-direction: column;
+  }
+
+  .convay-live-topbar {
+    padding: 0 10px !important;
+    gap: 8px !important;
+  }
+
+  .convay-live-sidebar {
+    position: fixed !important;
+    inset: 0 0 0 auto !important;
+    width: min(360px, 100vw) !important;
+    z-index: 120 !important;
+  }
+
+  .convay-live-mobile-sidebar-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border-bottom: 1px solid #334155;
+  }
+
+  .convay-live-dock {
+    padding: 0 8px !important;
+    gap: 6px !important;
+    overflow-x: auto;
+  }
+
+  .convay-live-dock-spacer {
+    display: none;
+  }
+
+  .convay-live-chat {
+    right: 12px !important;
+    left: 12px !important;
+    width: auto !important;
   }
 }
