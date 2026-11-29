@@ -12,6 +12,7 @@ interface SubscriptionSummaryCardProps {
   disabled: boolean;
   submitError: string;
   retainedDraftNumber?: string | null;
+  recoveryStatusMessage?: string;
   fieldError: (key: string) => string | undefined;
   onUpdate: (updater: (prev: SubscriptionConfigForm) => SubscriptionConfigForm) => void;
 }
@@ -22,6 +23,7 @@ export function SubscriptionSummaryCard({
   disabled,
   submitError,
   retainedDraftNumber,
+  recoveryStatusMessage,
   fieldError,
   onUpdate,
 }: SubscriptionSummaryCardProps) {
@@ -148,6 +150,12 @@ export function SubscriptionSummaryCard({
         {retainedDraftNumber && (
           <div className="sub-info-note" role="status">
             Draft {retainedDraftNumber} is saved on the server. Click Generate Quotation to retry issuing this saved draft without creating a duplicate.
+          </div>
+        )}
+
+        {recoveryStatusMessage && !retainedDraftNumber && (
+          <div className="sub-info-note" role="status">
+            {recoveryStatusMessage}
           </div>
         )}
 

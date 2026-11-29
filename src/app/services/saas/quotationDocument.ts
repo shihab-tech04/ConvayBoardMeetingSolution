@@ -48,7 +48,10 @@ export interface QuotationDocumentModel {
   invoiceStatus: SavedInvoice["status"] | null;
   paymentStatusLabel: string;
   subscriptionStatusLabel: string;
+  globalIsolationLabel: string;
   tenantAccessLabel: string;
+  directoryVerified: boolean;
+  officialBillingRecord: boolean;
   canIssueQuote: boolean;
   canGenerateInvoice: boolean;
   canIssueInvoice: boolean;
@@ -99,6 +102,8 @@ export function buildQuotationDocumentModel(
     subscriptionName?: string;
     companyId?: string | null;
     tenantIsolationCertified?: boolean;
+    directoryVerified?: boolean;
+    stale?: boolean;
   },
 ): QuotationDocumentModel {
   const lines = Array.isArray(quote.quote_breakdown?.lines) ? quote.quote_breakdown.lines : [];
@@ -173,7 +178,15 @@ export function buildQuotationDocumentModel(
     ? deriveInvoicePaymentCondition(invoice).paymentStatus
     : "Not billed";
   const subscriptionStatusLabel = quote.status === "void" ? "Inactive" : "Pending Activation";
-  const tenantAccessLabel = options?.tenantIsolationCertified ? "Certified" : "Not activated";
+  const globalIsolationLabel = options?.tenantIsolationCertified ? "Certified" : "Not certified";
+  // Tenant isolation certification alone never activates an individual tenant subscription.
+  const tenantAccessLabel = "Not activated";
+  const directoryVerified = options?.directoryVerified !== false;
+  const officialBillingRecord =
+    quote.status === "issued" &&
+    Boolean(quote.issued_at) &&
+    directoryVerified &&
+    !options?.stale;
 
   return {
     quoteId: quote.id,
@@ -206,15 +219,26 @@ export function buildQuotationDocumentModel(
     invoiceStatus: invoice?.status ?? null,
     paymentStatusLabel: paymentCondition,
     subscriptionStatusLabel,
+    globalIsolationLabel,
     tenantAccessLabel,
+    directoryVerified,
+    officialBillingRecord,
     canIssueQuote: quote.status === "draft",
     canGenerateInvoice: quote.status === "issued" && !invoice,
     canIssueInvoice: invoice?.status === "draft",
   };
 }
 
-/** Generates a structured, printable Quotation PDF binary using pdf-lib. */
+/** Generates a structured, printable Quotation PDF binary using pdf-lib.
+ * Never exports draft/void/unverified quotations or unpersisted session-only preview fields.
+ */
 export async function buildQuotationPdfBytes(model: QuotationDocumentModel): Promise<Uint8Array> {
+  if (model.statusLabel !== "Issued" || !model.officialBillingRecord) {
+    throw new Error(
+      "Draft, void, or unverified quotations cannot be exported as official billing PDFs.",
+    );
+  }
+
   const doc = await PDFDocument.create();
   const page = doc.addPage([595.28, 841.89]); // A4
   const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
@@ -260,7 +284,11 @@ export async function buildQuotationPdfBytes(model: QuotationDocumentModel): Pro
   y -= 15;
   drawText(`Usage Policy: ${model.quotaPolicyLabel}`, left, y);
   drawText(`Billing Cycle: ${model.billingCycleLabel}`, 330, y);
-  if (model.subscriptionName) {
+  if (model.companyLinkPersisted && model.companyId) {
+    y -= 15;
+    drawText(`Company ID: ${model.companyId}`, left, y);
+  }
+  if (model.subscriptionNamePersisted && model.subscriptionName) {
     y -= 15;
     drawText(`Plan: ${model.subscriptionName}`, left, y);
   }
@@ -283,11 +311,17 @@ export async function buildQuotationPdfBytes(model: QuotationDocumentModel): Pro
     y -= 18;
   }
 
-  if (model.configuredFeatures.length > 0) {
+  const officialFeatures: QuotationFeatureRow[] = model.featuresPersistedItemized
+    ? model.configuredFeatures
+    : model.additionalFeaturesMinor > 0
+      ? [{ label: "Additional features bundle", amountMinor: model.additionalFeaturesMinor }]
+      : [];
+
+  if (officialFeatures.length > 0) {
     y -= 10;
     drawText("Configured Additional Features", left, y, { bold: true, size: 10.5, color: accent });
     y -= 16;
-    for (const feat of model.configuredFeatures) {
+    for (const feat of officialFeatures) {
       drawText(`- ${feat.label}`, left + 6, y, { size: 9.5 });
       drawText(formatPdfMoney(feat.amountMinor, model.currency), 455, y, { bold: true, size: 9.5 });
       y -= 16;

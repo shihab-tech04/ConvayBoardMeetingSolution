@@ -138,4 +138,64 @@ test("buildQuotationDocumentModel distinguishes persisted readback from session 
   assert.equal(model.subscriptionStatusLabel, "Pending Activation");
   assert.equal(model.tenantAccessLabel, "Not activated");
   assert.equal(model.canIssueQuote, true);
+  assert.equal(model.officialBillingRecord, false);
 });
+
+test("buildQuotationPdfBytes rejects draft/unverified records and omits unpersisted session fields", async () => {
+  const { inflateSync } = await import("node:zlib");
+  const extractPdfTextStreams = (bytes: Uint8Array): string => {
+    const raw = Buffer.from(bytes);
+    const chunks: string[] = [raw.toString("latin1")];
+    let idx = 0;
+    while ((idx = raw.indexOf("stream", idx)) !== -1) {
+      let start = idx + 6;
+      if (raw[start] === 0x0d && raw[start + 1] === 0x0a) start += 2;
+      else if (raw[start] === 0x0a) start += 1;
+      const end = raw.indexOf("endstream", start);
+      if (end === -1) break;
+      try {
+        const inflated = inflateSync(raw.subarray(start, end)).toString("latin1");
+        chunks.push(inflated);
+        chunks.push(
+          inflated.replace(/<([0-9a-fA-F]+)>/g, (_, hex: string) => Buffer.from(hex, "hex").toString("latin1")),
+        );
+      } catch {
+        // Not deflate-compressed
+      }
+      idx = end + 9;
+    }
+    return chunks.join("\n");
+  };
+
+  const draftModel = buildQuotationDocumentModel(
+    { ...sampleQuote, status: "draft", revision: 1, issued_at: null },
+    null,
+  );
+  await assert.rejects(() => buildQuotationPdfBytes(draftModel), /cannot be exported as official billing PDFs/i);
+
+  const unverifiedIssued = buildQuotationDocumentModel(sampleQuote, null, { directoryVerified: false });
+  assert.equal(unverifiedIssued.officialBillingRecord, false);
+  await assert.rejects(() => buildQuotationPdfBytes(unverifiedIssued), /cannot be exported as official billing PDFs/i);
+
+  // When unpersisted session options are supplied alongside an issued persisted quote, PDF strips session-only names/features
+  const verifiedIssuedWithSession = buildQuotationDocumentModel(sampleQuote, null, {
+    directoryVerified: true,
+    companyId: "99999999-9999-4999-8999-999999999999",
+    subscriptionName: "Unpersisted Session Plan Name",
+    configuredFeatures: [
+      { key: "transcription", label: "Session Only Feature Label", enabled: true, priceMinor: 400_000, valid: true },
+    ],
+  });
+  assert.equal(verifiedIssuedWithSession.companyLinkPersisted, false);
+  assert.equal(verifiedIssuedWithSession.subscriptionNamePersisted, false);
+  assert.equal(verifiedIssuedWithSession.featuresPersistedItemized, false);
+  const officialPdf = await buildQuotationPdfBytes(verifiedIssuedWithSession);
+  const extractedText = extractPdfTextStreams(officialPdf);
+  assert.equal(extractedText.includes("SUBSCRIPTION QUOTATION"), true);
+  assert.equal(extractedText.includes("Additional features bundle"), true);
+  assert.equal(extractedText.includes("Unpersisted Session Plan Name"), false);
+  assert.equal(extractedText.includes("99999999-9999-4999-8999-999999999999"), false);
+  assert.equal(extractedText.includes("Session Only Feature Label"), false);
+});
+
+

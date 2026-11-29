@@ -39,6 +39,13 @@ export function useCompanyOnboarding(active: boolean) {
   const [companyDirectoryError, setCompanyDirectoryError] = useState("");
   const [companyDirectoryRevision, setCompanyDirectoryRevision] = useState(0);
   const companyMutationInFlight = useRef(false);
+  const mountedRef = useRef(true);
+  const directorySeqRef = useRef(0);
+  const profileSeqRef = useRef(0);
+  const inviteSeqRef = useRef(0);
+  const selectedCompanyIdRef = useRef<string | null>(null);
+  selectedCompanyIdRef.current = selectedCompanyId;
+
   const [companyWorking, setCompanyWorking] = useState(false);
   const [confirmProvision, setConfirmProvision] = useState<{ name: string; requestId: string } | null>(null);
   const [memberEmail, setMemberEmail] = useState("");
@@ -56,6 +63,16 @@ export function useCompanyOnboarding(active: boolean) {
   const [invitationWorking, setInvitationWorking] = useState(false);
   const [invitationError, setInvitationError] = useState("");
   const [invitationConfirmation, setInvitationConfirmation] = useState<PendingCompanyInvitationAction | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      directorySeqRef.current += 1;
+      profileSeqRef.current += 1;
+      inviteSeqRef.current += 1;
+    };
+  }, []);
 
   const companyLoading = companyDirectoryLoading || companyProfileLoading;
   const companyActionPending =
@@ -93,82 +110,122 @@ export function useCompanyOnboarding(active: boolean) {
 
   useEffect(() => {
     if (!active) {
+      directorySeqRef.current += 1;
       setCompanyDirectoryLoading(false);
       return;
     }
     let mounted = true;
+    const seq = ++directorySeqRef.current;
     setCompanyDirectoryLoading(true);
     setCompanyDirectoryError("");
     void listCompanies()
       .then((value) => {
-        if (mounted) setCompanies(value);
+        if (mounted && mountedRef.current && seq === directorySeqRef.current) setCompanies(value);
       })
       .catch((reason) => {
-        if (mounted) {
+        if (mounted && mountedRef.current && seq === directorySeqRef.current) {
           setCompanyDirectoryError(reason instanceof Error ? reason.message : "Unable to load companies");
         }
       })
       .finally(() => {
-        if (mounted) setCompanyDirectoryLoading(false);
+        if (mounted && mountedRef.current && seq === directorySeqRef.current) {
+          setCompanyDirectoryLoading(false);
+        }
       });
     return () => {
       mounted = false;
+      directorySeqRef.current += 1;
     };
   }, [active, companyDirectoryRevision]);
 
   useEffect(() => {
     if (!active || !selectedCompanyId) {
+      profileSeqRef.current += 1;
       setCompanyProfile(null);
       setCompanyProfileLoading(false);
       return;
     }
     let mounted = true;
+    const seq = ++profileSeqRef.current;
+    const tenantId = selectedCompanyId;
     setCompanyProfileLoading(true);
     setCompanyError("");
-    void readCompany(selectedCompanyId)
+    void readCompany(tenantId)
       .then((value) => {
-        if (mounted) setCompanyProfile(value);
+        if (
+          mounted &&
+          mountedRef.current &&
+          seq === profileSeqRef.current &&
+          selectedCompanyIdRef.current === tenantId
+        ) {
+          setCompanyProfile(value);
+        }
       })
       .catch((reason) => {
-        if (mounted) {
+        if (
+          mounted &&
+          mountedRef.current &&
+          seq === profileSeqRef.current &&
+          selectedCompanyIdRef.current === tenantId
+        ) {
           setCompanyProfile(null);
           setCompanyError(reason instanceof Error ? reason.message : "Unable to verify company details");
         }
       })
       .finally(() => {
-        if (mounted) setCompanyProfileLoading(false);
+        if (mounted && mountedRef.current && seq === profileSeqRef.current) {
+          setCompanyProfileLoading(false);
+        }
       });
     return () => {
       mounted = false;
+      profileSeqRef.current += 1;
     };
   }, [active, selectedCompanyId]);
 
   useEffect(() => {
     let mounted = true;
+    const seq = ++inviteSeqRef.current;
     setCompanyInviteReadback(null);
     setInvitationError("");
     if (!active || !selectedCompanyId) {
       setInvitationLoading(false);
       return () => {
         mounted = false;
+        inviteSeqRef.current += 1;
       };
     }
     const tenantId = selectedCompanyId;
     setInvitationLoading(true);
     void listPendingCompanyInvitations(tenantId)
       .then((records) => {
-        if (mounted) setCompanyInviteReadback({ tenantId, invites: records });
+        if (
+          mounted &&
+          mountedRef.current &&
+          seq === inviteSeqRef.current &&
+          selectedCompanyIdRef.current === tenantId
+        ) {
+          setCompanyInviteReadback({ tenantId, invites: records });
+        }
       })
       .catch((reason) => {
-        if (mounted) {
+        if (
+          mounted &&
+          mountedRef.current &&
+          seq === inviteSeqRef.current &&
+          selectedCompanyIdRef.current === tenantId
+        ) {
           setInvitationError(reason instanceof Error ? reason.message : "Unable to load pending company invitations");
         }
       })
       .finally(() => {
-        if (mounted) setInvitationLoading(false);
+        if (mounted && mountedRef.current && seq === inviteSeqRef.current) {
+          setInvitationLoading(false);
+        }
       });
     return () => {
       mounted = false;
+      inviteSeqRef.current += 1;
     };
   }, [active, selectedCompanyId]);
 
@@ -190,6 +247,7 @@ export function useCompanyOnboarding(active: boolean) {
         action.action === "queue"
           ? await queuePendingCompanyInvitation(action.tenantId, action.email, action.role, action.requestId)
           : await cancelPendingCompanyInvitation(action.tenantId, action.email, action.requestId);
+      if (!mountedRef.current || selectedCompanyIdRef.current !== action.tenantId) return;
       setCompanyInviteReadback({ tenantId: action.tenantId, invites: result.invites });
       if (action.action === "queue") {
         setInvitationEmail("");
@@ -203,10 +261,13 @@ export function useCompanyOnboarding(active: boolean) {
           : "Pending company invitation cancelled",
       );
     } catch (reason) {
+      if (!mountedRef.current) return;
       setInvitationError(reason instanceof Error ? reason.message : "Company invitation could not be confirmed");
     } finally {
       companyMutationInFlight.current = false;
-      setInvitationWorking(false);
+      if (mountedRef.current) {
+        setInvitationWorking(false);
+      }
     }
   };
 
@@ -228,6 +289,7 @@ export function useCompanyOnboarding(active: boolean) {
         pending.action === "enroll"
           ? await enrollVerifiedCompanyMember(pending.tenantId, pending.email, pending.role, pending.requestId)
           : await revokeCompanyMember(pending.tenantId, pending.userId, pending.requestId);
+      if (!mountedRef.current || selectedCompanyIdRef.current !== pending.tenantId) return;
       setCompanyProfile(result.profile);
       if (pending.action === "enroll") {
         setMemberEmail("");
@@ -238,10 +300,13 @@ export function useCompanyOnboarding(active: boolean) {
       setPendingMembership(null);
       reloadCompanyDirectory();
     } catch (reason) {
+      if (!mountedRef.current) return;
       setCompanyError(reason instanceof Error ? reason.message : "Unable to update company membership");
     } finally {
       companyMutationInFlight.current = false;
-      setCompanyWorking(false);
+      if (mountedRef.current) {
+        setCompanyWorking(false);
+      }
     }
   };
 
@@ -255,6 +320,7 @@ export function useCompanyOnboarding(active: boolean) {
     setCompanyError("");
     try {
       const verified = await createProvisioningCompany(action.name, action.requestId);
+      if (!mountedRef.current) return;
       resetCompanyOnboardingDrafts();
       setSelectedCompanyId(verified.company.id);
       setCompanyProfile(verified);
@@ -263,24 +329,58 @@ export function useCompanyOnboarding(active: boolean) {
       toast.success("Company provisioning record created");
       reloadCompanyDirectory();
     } catch (reason) {
+      if (!mountedRef.current) return;
       setCompanyError(reason instanceof Error ? reason.message : "Unable to create provisioning company");
     } finally {
       companyMutationInFlight.current = false;
-      setCompanyWorking(false);
-      setConfirmProvision(null);
+      if (mountedRef.current) {
+        setCompanyWorking(false);
+        setConfirmProvision(null);
+      }
     }
   };
 
   return {
-    companies, companyProfile, selectedCompanyId, companyName, setCompanyName,
-    companyRequestId, setCompanyRequestId, companyError, setCompanyError,
-    companyLoading, companyDirectoryError, companyWorking, companyActionPending,
-    confirmProvision, setConfirmProvision,
-    memberEmail, setMemberEmail, memberRole, setMemberRole, memberRequestId, setMemberRequestId,
-    pendingMembership, setPendingMembership,
-    companyInvites, invitationEmail, setInvitationEmail, invitationRole, setInvitationRole,
-    invitationRequestId, setInvitationRequestId, invitationLoading, invitationWorking,
-    invitationError, setInvitationError, invitationConfirmation, setInvitationConfirmation,
-    reloadCompanyDirectory, selectCompany, commitCompanyInvitation, saveCompanyMembership, provisionCompany,
+    companies,
+    companyProfile,
+    selectedCompanyId,
+    companyName,
+    setCompanyName,
+    companyRequestId,
+    setCompanyRequestId,
+    companyError,
+    setCompanyError,
+    companyLoading,
+    companyDirectoryError,
+    companyWorking,
+    companyActionPending,
+    confirmProvision,
+    setConfirmProvision,
+    memberEmail,
+    setMemberEmail,
+    memberRole,
+    setMemberRole,
+    memberRequestId,
+    setMemberRequestId,
+    pendingMembership,
+    setPendingMembership,
+    companyInvites,
+    invitationEmail,
+    setInvitationEmail,
+    invitationRole,
+    setInvitationRole,
+    invitationRequestId,
+    setInvitationRequestId,
+    invitationLoading,
+    invitationWorking,
+    invitationError,
+    setInvitationError,
+    invitationConfirmation,
+    setInvitationConfirmation,
+    reloadCompanyDirectory,
+    selectCompany,
+    commitCompanyInvitation,
+    saveCompanyMembership,
+    provisionCompany,
   };
 }

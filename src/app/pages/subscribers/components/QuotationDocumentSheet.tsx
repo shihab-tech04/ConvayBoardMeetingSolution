@@ -5,6 +5,11 @@ import {
 } from "../../../services/saas/quotationDocument";
 
 export function QuotationDocumentSheet({ model }: { model: QuotationDocumentModel }) {
+  const hasSessionOnlyPreview =
+    (!model.companyLinkPersisted && Boolean(model.companyId)) ||
+    (!model.subscriptionNamePersisted && Boolean(model.subscriptionName)) ||
+    (!model.featuresPersistedItemized && model.featuresItemized);
+
   return (
     <article className="sub-card sub-quote-sheet" aria-label={`Quotation ${model.quotationNumber}`}>
       <header className="sub-quote-sheet__head">
@@ -12,7 +17,10 @@ export function QuotationDocumentSheet({ model }: { model: QuotationDocumentMode
           <span className="sub-quote-brand">CONVAY ENTERPRISE SUBSCRIPTION</span>
           <h2 className="sub-quote-number">{model.quotationNumber}</h2>
           <p className="sub-card__subtitle">
-            Revision {model.revision} · {model.subscriptionName ?? model.billingCycleLabel}
+            Revision {model.revision} ·{" "}
+            {model.subscriptionNamePersisted && model.subscriptionName
+              ? model.subscriptionName
+              : model.billingCycleLabel}
           </p>
         </div>
         <div className="sub-quote-status-group">
@@ -37,10 +45,26 @@ export function QuotationDocumentSheet({ model }: { model: QuotationDocumentMode
           <div className="sub-quote-badge-row">
             <span className="sub-quote-meta-label">Subscription / Tenant</span>
             <StatusBadge value={model.subscriptionStatusLabel} />
-            <span className="sub-quote-meta-label">({model.tenantAccessLabel})</span>
+            <span className="sub-quote-meta-label">
+              ({model.tenantAccessLabel} · Isolation: {model.globalIsolationLabel})
+            </span>
           </div>
         </div>
       </header>
+
+      {!model.officialBillingRecord && (
+        <div className="sub-info-note sub-quote-no-print" role="status">
+          {model.statusLabel === "Issued"
+            ? "Server verification is pending for this record. Refresh to confirm before printing or exporting."
+            : "Proposal / non-official record — only issued, server-verified quotations may be printed or exported as official billing records."}
+        </div>
+      )}
+
+      {hasSessionOnlyPreview && (
+        <div className="sub-info-note sub-quote-no-print" role="status">
+          Session preview data is excluded from official printed and PDF billing exports.
+        </div>
+      )}
 
       <section className="sub-quote-meta-grid" aria-label="Company and schedule metadata">
         <div className="sub-quote-meta-box">
@@ -51,13 +75,13 @@ export function QuotationDocumentSheet({ model }: { model: QuotationDocumentMode
               <dd>{model.companyName}</dd>
             </div>
             {model.companyId && (
-              <div>
+              <div className={model.companyLinkPersisted ? undefined : "sub-quote-no-print"}>
                 <dt>Company ID{model.companyLinkPersisted ? "" : " (Session preview)"}</dt>
                 <dd>{model.companyId}</dd>
               </div>
             )}
             {model.subscriptionName && (
-              <div>
+              <div className={model.subscriptionNamePersisted ? undefined : "sub-quote-no-print"}>
                 <dt>Subscription Name{model.subscriptionNamePersisted ? "" : " (Session preview)"}</dt>
                 <dd>{model.subscriptionName}</dd>
               </div>
@@ -130,7 +154,7 @@ export function QuotationDocumentSheet({ model }: { model: QuotationDocumentMode
         </h3>
         {model.configuredFeatures.length === 0 ? (
           <p className="sub-card__subtitle">No optional additional features configured.</p>
-        ) : (
+        ) : model.featuresPersistedItemized || !model.featuresItemized ? (
           <div className="sub-quote-features">
             {model.configuredFeatures.map((feat) => (
               <div key={feat.label} className="sub-summary-line">
@@ -145,12 +169,33 @@ export function QuotationDocumentSheet({ model }: { model: QuotationDocumentMode
                 Aggregate additional feature charge recorded on server quotation.
               </p>
             )}
-            {model.featuresItemized && !model.featuresPersistedItemized && (
+          </div>
+        ) : (
+          <>
+            <div className="sub-quote-features sub-quote-no-print">
+              {model.configuredFeatures.map((feat) => (
+                <div key={feat.label} className="sub-summary-line">
+                  <span>{feat.label}</span>
+                  <span className="sub-summary-line__value">
+                    {formatSubscriptionMoney(feat.amountMinor, model.currency)}
+                  </span>
+                </div>
+              ))}
               <p className="sub-card__subtitle" style={{ marginTop: 6 }}>
                 Per-feature labels are shown from this configuration session; the server record currently stores the aggregate feature fee.
               </p>
+            </div>
+            {model.additionalFeaturesMinor > 0 && (
+              <div className="sub-quote-features sub-quote-print-only">
+                <div className="sub-summary-line">
+                  <span>Additional features bundle</span>
+                  <span className="sub-summary-line__value">
+                    {formatSubscriptionMoney(model.additionalFeaturesMinor, model.currency)}
+                  </span>
+                </div>
+              </div>
             )}
-          </div>
+          </>
         )}
       </section>
 

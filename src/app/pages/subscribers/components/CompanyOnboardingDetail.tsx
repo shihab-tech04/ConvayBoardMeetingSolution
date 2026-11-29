@@ -6,10 +6,13 @@ import type {
   CompanyProfile,
   PendingCompanyInvitation,
 } from "../../../services/saas/companyDirectory";
+import type { SubscriptionDirectory } from "../../../services/saas/subscriptionQuotes";
+import { deriveTenantAuthorizationSummary } from "../../../services/saas/subscriptionDirectory";
 import type { PendingCompanyInvitationAction, PendingCompanyMembership } from "../hooks/useCompanyOnboarding";
 
 interface CompanyOnboardingDetailProps {
   profile: CompanyProfile;
+  directory?: SubscriptionDirectory;
   companyActionPending: boolean;
   companyLoading: boolean;
   memberEmail: string;
@@ -43,10 +46,19 @@ const noteStyle: React.CSSProperties = {
 };
 
 export function CompanyOnboardingDetail(props: CompanyOnboardingDetailProps) {
-  const { profile, companyActionPending, companyLoading, invitationLoading } = props;
+  const { profile, directory, companyActionPending, companyLoading, invitationLoading } = props;
   const activeAdmins = profile.members.filter(
     (m) => m.membership_role === "tenant_admin" && m.membership_state === "active",
   ).length;
+  const authSummary = deriveTenantAuthorizationSummary({
+    directory: directory ?? null,
+    company: {
+      lifecycle_state: profile.company.lifecycle_state,
+      workspace_activation_enabled: profile.workspace_activation_enabled,
+      subscription_activated: profile.subscription_activated,
+      tenant_isolation_certified: profile.tenant_isolation_certified,
+    },
+  });
 
   return (
     <section
@@ -58,6 +70,12 @@ export function CompanyOnboardingDetail(props: CompanyOnboardingDetailProps) {
       </h3>
       <p style={noteStyle}>
         Tenant ID: {profile.company.id} · Status: {profile.company.lifecycle_state}
+      </p>
+      <p style={noteStyle} role="status">
+        Global isolation: {authSummary.globalIsolationCertified ? "Certified" : "Not certified"} · Company authorization:{" "}
+        {authSummary.companyAuthorized ? "Authorized" : "Not authorized"} · Subscription:{" "}
+        {authSummary.subscriptionActivated ? "Active" : "Not activated"} · Active tenant access:{" "}
+        {authSummary.activeTenantAccess ? "Enabled" : "Disabled"}
       </p>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>

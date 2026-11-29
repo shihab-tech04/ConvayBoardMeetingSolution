@@ -798,4 +798,210 @@ describe("Subscriptions Cycle 05 corrections", () => {
     );
     expect(await screen.findByRole("alert")).toHaveTextContent(/latest 100 subscription records/i);
   });
+
+  it("recovers from failed post-create readback without duplicating create_quote and blocks draft print/PDF export", async () => {
+    const user = userEvent.setup();
+    const createRequests: Array<Record<string, unknown>> = [];
+    let quoteRecord: Record<string, unknown> | null = null;
+    let failListAfterCreate = true;
+
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
+      if (path.includes("convay_company_directory")) {
+        return new Response(JSON.stringify({ companies: [] }), { status: 200 });
+      }
+      if (path.includes("convay_subscription_manage")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          p_action: string;
+          p_payload?: Record<string, unknown>;
+        };
+        if (body.p_action === "create_quote") {
+          createRequests.push(body.p_payload ?? {});
+          quoteRecord = {
+            id: "50505050-5050-4050-8050-505050505050",
+            request_id: body.p_payload?.request_id,
+            organization_name: body.p_payload?.organization_name,
+            contact_email: body.p_payload?.contact_email,
+            currency: "BDT",
+            billing_cycle: "monthly",
+            quota_policy: "soft",
+            status: "draft",
+            revision: 1,
+            quote_input: body.p_payload ?? {},
+            quote_breakdown: {
+              lines: [
+                { key: "users", quantity: 0, rate_minor: 0, total_minor: 0 },
+                { key: "meeting_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+                { key: "recording_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+                { key: "storage_gb", quantity: 0, rate_minor: 0, total_minor: 0 },
+                { key: "participant_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+              ],
+              base_minor: 0,
+              subtotal_minor: 0,
+              discount_minor: 0,
+              tax_minor: 0,
+              total_minor: 0,
+            },
+            subtotal_minor: 0,
+            discount_minor: 0,
+            tax_minor: 0,
+            total_minor: 0,
+            created_at: "2026-11-29T01:00:00Z",
+            issued_at: null,
+          };
+          return new Response(JSON.stringify({ quote: quoteRecord }), { status: 200 });
+        }
+        if (body.p_action === "list") {
+          if (failListAfterCreate) {
+            failListAfterCreate = false;
+            return new Response(JSON.stringify({ message: "Readback network interruption" }), { status: 503 });
+          }
+          return new Response(
+            JSON.stringify({
+              quotes: quoteRecord ? [quoteRecord] : [],
+              invoices: [],
+              payment_provider_connected: false,
+              usage_metering_activated: false,
+              tenant_isolation_certified: true,
+            }),
+            { status: 200 },
+          );
+        }
+      }
+      return new Response(JSON.stringify({ message: "Unexpected RPC" }), { status: 400 });
+    });
+
+    const configRender = renderWithAppProviders(
+      <Routes>
+        <Route path="/subscribers/overview/new" element={<SubscriptionConfigPage />} />
+        <Route path="/subscribers/overview" element={<div>Subscriptions Listing</div>} />
+      </Routes>,
+      ["/subscribers/overview/new"],
+    );
+
+    await user.type(screen.getByLabelText(/Company Name/i), "Mutual Trust Bank");
+    await user.type(screen.getByLabelText(/Subscription Name/i), "Board Plus");
+    await user.type(screen.getByLabelText(/Company Contact Email/i), "admin@mtb.example.com");
+
+    await user.click(screen.getByRole("button", { name: "Save as Draft" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/verification readback failed/i);
+    expect(screen.getByRole("status")).toHaveTextContent(/readback verification pending/i);
+    expect(createRequests).toHaveLength(1);
+
+    // Retrying recovers existing draft via list readback and never fires a second create_quote
+    await user.click(screen.getByRole("button", { name: "Save as Draft" }));
+    expect(await screen.findByText("Subscriptions Listing")).toBeInTheDocument();
+    expect(createRequests).toHaveLength(1);
+    configRender.unmount();
+
+    // Verify Draft QuotationDetailsPage locks Print & Download PDF and surfaces stale revision recovery without false success
+    const draftQuote = quoteRecord as unknown as Record<string, unknown>;
+    expect(draftQuote).toBeTruthy();
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
+      if (path.includes("convay_subscription_manage")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { p_action: string };
+        if (body.p_action === "list") {
+          return new Response(
+            JSON.stringify({
+              quotes: [draftQuote],
+              invoices: [],
+              payment_provider_connected: false,
+              usage_metering_activated: false,
+              tenant_isolation_certified: true,
+            }),
+            { status: 200 },
+          );
+        }
+        if (body.p_action === "issue_quote") {
+          return new Response(JSON.stringify({ message: "Quote changed. Reload before retrying" }), { status: 409 });
+        }
+      }
+      return new Response(JSON.stringify({ message: "Unexpected RPC" }), { status: 400 });
+    });
+
+    renderWithAppProviders(
+      <Routes>
+        <Route path="/subscribers/overview/quotations/:quoteId" element={<QuotationDetailsPage />} />
+      </Routes>,
+      [`/subscribers/overview/quotations/${String(draftQuote.id)}`],
+    );
+
+    expect(await screen.findByText("QTE-50505050")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Print" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Download PDF" })).toBeDisabled();
+    // Isolation Certified must still never show Tenant Access as activated
+    expect(screen.getByText(/Isolation: Certified/i)).toBeInTheDocument();
+    expect(screen.getByText(/Not activated/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Issue Quotation" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Issue Quotation" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/remains in draft status/i);
+  });
+
+  it("separates global tenant isolation from company authorization, activation, and active tenant access", async () => {
+    const user = userEvent.setup();
+    const companyUuid = "60606060-6060-4060-8060-606060606060";
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
+      if (path.includes("convay_company_directory")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { p_action?: string };
+        if (body.p_action === "read") {
+          return new Response(
+            JSON.stringify({
+              tenant_isolation_certified: false,
+              workspace_activation_enabled: false,
+              subscription_activated: false,
+              subscription_note: "Inactive",
+              company: {
+                id: companyUuid,
+                display_name: "Meghna Bank PLC",
+                lifecycle_state: "provisioning",
+                created_at: "2026-11-29T00:00:00Z",
+                updated_at: "2026-11-29T00:00:00Z",
+                active_member_count: 0,
+                published_template_count: 0,
+              },
+              members: [],
+              templates: [],
+              events: [],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            tenant_isolation_certified: false,
+            workspace_activation_enabled: false,
+            companies: [
+              {
+                id: companyUuid,
+                display_name: "Meghna Bank PLC",
+                lifecycle_state: "provisioning",
+                created_at: "2026-11-29T00:00:00Z",
+                updated_at: "2026-11-29T00:00:00Z",
+                active_member_count: 0,
+                published_template_count: 0,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (path.includes("convay_company_invitation")) {
+        return new Response(JSON.stringify({ tenant_id: companyUuid, invites: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ message: "Unexpected RPC" }), { status: 400 });
+    });
+
+    renderWithAppProviders(
+      <SubscribersPage initialDirectory={{ ...sampleDirectory, tenant_isolation_certified: true }} />,
+    );
+    await user.click(screen.getByRole("button", { name: "Companies" }));
+    await user.click(await screen.findByRole("button", { name: "Meghna Bank PLC" }));
+
+    expect(
+      await screen.findByText(
+        /Global isolation: Certified · Company authorization: Not authorized · Subscription: Not activated · Active tenant access: Disabled/i,
+      ),
+    ).toBeInTheDocument();
+  });
 });
+

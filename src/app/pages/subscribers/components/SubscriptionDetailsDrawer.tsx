@@ -124,9 +124,15 @@ export function SubscriptionDetailsDrawer({
                   <StatusBadge value={selectedRow.subscription_status} />
                 </div>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                  <span style={{ fontSize: 13, color: "var(--color-text-secondary)" }}>Global Isolation</span>
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>
+                    {tenantIsolationCertified ? "Certified" : "Not certified"}
+                  </span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
                   <span style={{ fontSize: 13, color: "var(--color-text-secondary)" }}>Tenant Access</span>
                   <span style={{ fontSize: 13, fontWeight: 600 }}>
-                    {tenantIsolationCertified ? "Certified" : "Not activated"}
+                    {selectedRow.subscription_status === "Active" ? "Authorized" : "Not activated"}
                   </span>
                 </div>
               </div>

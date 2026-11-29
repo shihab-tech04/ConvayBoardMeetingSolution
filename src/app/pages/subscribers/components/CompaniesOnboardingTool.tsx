@@ -2,6 +2,7 @@ import { Button } from "../../../components/buttons/Button";
 import { AppTextField } from "../../../components/forms/AppTextField";
 import { SConfirmModal } from "../../../components/modals/SConfirmModal";
 import type { SubscriptionDirectory } from "../../../services/saas/subscriptionQuotes";
+import { deriveTenantAuthorizationSummary } from "../../../services/saas/subscriptionDirectory";
 import { useCompanyOnboarding } from "../hooks/useCompanyOnboarding";
 import { CompanyOnboardingDetail } from "./CompanyOnboardingDetail";
 
@@ -25,6 +26,7 @@ export function CompaniesOnboardingTool({
   onboarding: ReturnType<typeof useCompanyOnboarding>;
   directory: SubscriptionDirectory;
 }) {
+  const globalStatus = deriveTenantAuthorizationSummary({ directory });
 
   return (
     <>
@@ -33,7 +35,8 @@ export function CompaniesOnboardingTool({
           Manage company onboarding records, memberships, template versions, and administration history. Creating a provisioning record does not activate a workspace or subscription.
         </p>
         <p role="status" style={noteStyle}>
-          Tenant activation: {directory.tenant_isolation_certified ? "Verified" : "Not certified"} · Workspace access, subscription activation, and live meeting tenant isolation remain disabled until certified.
+          Global isolation: {globalStatus.globalIsolationCertified ? "Certified" : "Not certified"} · Payment gateway:{" "}
+          {directory.payment_provider_connected ? "Connected" : "Not connected"} · Individual company authorization, subscription activation, and live meeting access remain disabled until authorized per tenant.
         </p>
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 14 }}>
@@ -123,6 +126,7 @@ export function CompaniesOnboardingTool({
           onboarding.companyProfile.company.id === onboarding.selectedCompanyId && (
             <CompanyOnboardingDetail
               profile={onboarding.companyProfile}
+              directory={directory}
               companyActionPending={onboarding.companyActionPending}
               companyLoading={onboarding.companyLoading}
               memberEmail={onboarding.memberEmail}

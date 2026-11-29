@@ -14,8 +14,12 @@ import {
   type SubscriptionConfigForm,
 } from "../../services/saas/subscriptionManagement";
 import {
-  assertIssuedQuote,
+  assertQuoteTransitionAckAndReadback,
   assertSavedQuote,
+  inspectTransitionRecovery,
+  isDeterministicRejectionError,
+  isStaleRevisionError,
+  recoverSavedQuoteFromDirectory,
   subscriptionAction,
   type SavedQuote,
   type SubscriptionDirectory,
@@ -31,6 +35,13 @@ interface SubscriptionConfigPageProps {
   onSaved?: (quote: SavedQuote) => void;
 }
 
+interface PendingCreateRecovery {
+  requestId: string;
+  inputKey: string;
+  ackQuote: SavedQuote | null;
+  message: string;
+}
+
 export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfigPageProps) {
   const navigate = useNavigate();
   const [form, setForm] = useState<SubscriptionConfigForm>(createEmptySubscriptionConfigForm);
@@ -42,13 +53,16 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
   const [persistedDraftQuote, setPersistedDraftQuote] = useState<SavedQuote | null>(null);
   const [persistedDraftKey, setPersistedDraftKey] = useState<string | null>(null);
+  const [pendingCreateRecovery, setPendingCreateRecovery] = useState<PendingCreateRecovery | null>(null);
   const submitInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     let active = true;
     void listCompanies()
       .then((directory) => {
-        if (active && Array.isArray(directory.companies)) {
+        if (active && mountedRef.current && Array.isArray(directory.companies)) {
           setCompanies(directory.companies);
         }
       })
@@ -57,12 +71,14 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
       });
     return () => {
       active = false;
+      mountedRef.current = false;
     };
   }, []);
 
   const summary = useMemo(() => calculateSubscriptionSummary(form), [form]);
 
   const updateForm = (updater: (prev: SubscriptionConfigForm) => SubscriptionConfigForm) => {
+    if (savingMode || submitInFlightRef.current) return;
     setForm(updater);
     setTouched(true);
     setRequestId(crypto.randomUUID());
@@ -70,6 +86,9 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
     if (persistedDraftQuote) {
       setPersistedDraftQuote(null);
       setPersistedDraftKey(null);
+    }
+    if (pendingCreateRecovery) {
+      setPendingCreateRecovery(null);
     }
   };
 
@@ -125,9 +144,11 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
   };
 
   const finishWithIssuedQuote = (issuedQuote: SavedQuote) => {
+    if (!mountedRef.current) return;
     toast.success("Quotation generated and issued");
     setPersistedDraftQuote(null);
     setPersistedDraftKey(null);
+    setPendingCreateRecovery(null);
     if (onSaved) {
       onSaved(issuedQuote);
     } else {
@@ -148,7 +169,17 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
     setTouched(true);
     setSubmitError("");
 
-    const prep = prepareSubscriptionQuotePayload(form, requestId);
+    const activeRequestId =
+      pendingCreateRecovery?.requestId &&
+      pendingCreateRecovery.inputKey ===
+        (() => {
+          const checkPrep = prepareSubscriptionQuotePayload(form, pendingCreateRecovery.requestId);
+          return checkPrep.ok ? serializeVerifiedQuoteInput(checkPrep.payload) : "";
+        })()
+        ? pendingCreateRecovery.requestId
+        : requestId;
+
+    const prep = prepareSubscriptionQuotePayload(form, activeRequestId);
     if (!prep.ok) {
       setSubmitError(prep.error);
       return;
@@ -162,16 +193,95 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
         persistedDraftQuote && persistedDraftKey === inputKey ? persistedDraftQuote : null;
 
       if (!draftToPersist) {
-        const created = await subscriptionAction<{ quote?: SavedQuote }>(
-          "create_quote",
-          prep.payload as unknown as Record<string, unknown>,
-        );
-        const afterCreate = await subscriptionAction<SubscriptionDirectory>("list");
-        draftToPersist = assertSavedQuote(created, prep.payload, afterCreate);
-        setPersistedDraftQuote(draftToPersist);
-        setPersistedDraftKey(inputKey);
+        let ackQuote: SavedQuote | null =
+          pendingCreateRecovery && pendingCreateRecovery.inputKey === inputKey
+            ? pendingCreateRecovery.ackQuote
+            : null;
+
+        // If a previous create attempt either returned an ack with failed readback
+        // OR timed out with an unknown server outcome, check authoritative readback
+        // before risking another create_quote RPC.
+        if (pendingCreateRecovery && pendingCreateRecovery.inputKey === inputKey) {
+          const recoveryDirectory = await subscriptionAction<SubscriptionDirectory>("list");
+          if (!mountedRef.current) return;
+          const recovered = recoverSavedQuoteFromDirectory(ackQuote, prep.payload, recoveryDirectory);
+          if (recovered) {
+            if (recovered.status === "issued" && recovered.issued_at) {
+              if (mode === "quotation") {
+                finishWithIssuedQuote(recovered);
+                return;
+              }
+              throw new Error(
+                `Quotation QTE-${recovered.id.slice(0, 8).toUpperCase()} is already issued on the server.`,
+              );
+            }
+            if (recovered.status === "draft") {
+              draftToPersist = recovered;
+              setPersistedDraftQuote(recovered);
+              setPersistedDraftKey(inputKey);
+              setPendingCreateRecovery(null);
+            }
+          } else if (ackQuote) {
+            throw new Error(
+              "Draft quote was acknowledged earlier, but still cannot be verified in server readback. Retry verification or refresh Subscriptions.",
+            );
+          }
+        }
+
+        if (!draftToPersist) {
+          let created: { quote?: SavedQuote };
+          try {
+            created = await subscriptionAction<{ quote?: SavedQuote }>(
+              "create_quote",
+              prep.payload as unknown as Record<string, unknown>,
+            );
+          } catch (createErr) {
+            if (!mountedRef.current) return;
+            if (isDeterministicRejectionError(createErr)) {
+              setPendingCreateRecovery(null);
+              setRequestId(crypto.randomUUID());
+            } else {
+              setPendingCreateRecovery({
+                requestId: activeRequestId,
+                inputKey,
+                ackQuote: null,
+                message:
+                  "Interrupted draft creation — request identity preserved. Retry to verify or complete without creating duplicates.",
+              });
+            }
+            throw createErr;
+          }
+
+          if (!mountedRef.current) return;
+          ackQuote = created.quote ?? null;
+          let afterCreate: SubscriptionDirectory;
+          try {
+            afterCreate = await subscriptionAction<SubscriptionDirectory>("list");
+          } catch (readErr) {
+            if (!mountedRef.current) return;
+            setPendingCreateRecovery({
+              requestId: activeRequestId,
+              inputKey,
+              ackQuote,
+              message:
+                "Draft quote acknowledged by server — readback verification pending. Click Save as Draft or Generate Quotation to verify without creating a duplicate.",
+            });
+            throw new Error(
+              readErr instanceof Error
+                ? `Draft quote acknowledged by server, but verification readback failed: ${readErr.message}`
+                : "Draft quote acknowledged by server, but verification readback failed.",
+            );
+          }
+
+          if (!mountedRef.current) return;
+          draftToPersist = assertSavedQuote(created, prep.payload, afterCreate);
+          setPersistedDraftQuote(draftToPersist);
+          setPersistedDraftKey(inputKey);
+          setPendingCreateRecovery(null);
+        }
       } else if (mode === "draft") {
         const check = await subscriptionAction<SubscriptionDirectory>("list");
+        if (!mountedRef.current) return;
         const matched = check.quotes?.find((q) => q.id === draftToPersist!.id && q.status === "draft");
         if (!matched) {
           throw new Error("Retained subscription draft could not be verified on the server. Refresh and try again.");
@@ -186,44 +296,83 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
       }
 
       if (mode === "quotation") {
+        let issueAck: { quote?: SavedQuote } | null = null;
+        let issueAckReceived = false;
         try {
-          await subscriptionAction("issue_quote", {
+          issueAck = await subscriptionAction<{ quote?: SavedQuote }>("issue_quote", {
             quote_id: draftToPersist.id,
             expected_revision: draftToPersist.revision,
           });
+          issueAckReceived = true;
         } catch (issueErr) {
+          if (!mountedRef.current) return;
           const fallbackRead = await subscriptionAction<SubscriptionDirectory>("list").catch(() => null);
-          const refreshed = fallbackRead?.quotes?.find((q) => q.id === draftToPersist!.id);
-          if (refreshed?.status === "issued" && refreshed.issued_at) {
-            finishWithIssuedQuote(refreshed);
-            return;
-          }
-          if (refreshed && refreshed.status === "draft") {
-            setPersistedDraftQuote(refreshed);
-            setPersistedDraftKey(inputKey);
+          if (!mountedRef.current) return;
+          if (fallbackRead) {
+            const recovery = inspectTransitionRecovery(
+              "issue_quote",
+              draftToPersist,
+              null,
+              false,
+              fallbackRead,
+            );
+            if (recovery.quote) {
+              if (recovery.quote.status === "draft") {
+                setPersistedDraftQuote(recovery.quote);
+                setPersistedDraftKey(inputKey);
+              } else {
+                setPersistedDraftQuote(null);
+                setPersistedDraftKey(null);
+              }
+            }
+            if (recovery.outcome === "stale_revision") {
+              if (isStaleRevisionError(issueErr) || recovery.quote?.status !== "draft") {
+                throw new Error(recovery.message);
+              }
+            }
           }
           throw issueErr;
         }
 
-        const afterIssue = await subscriptionAction<SubscriptionDirectory>("list");
-        const issuedQuote = assertIssuedQuote(
-          draftToPersist.id,
-          draftToPersist.revision + 1,
+        if (!mountedRef.current) return;
+        let afterIssue: SubscriptionDirectory;
+        try {
+          afterIssue = await subscriptionAction<SubscriptionDirectory>("list");
+        } catch (readAfterIssueErr) {
+          if (!mountedRef.current) return;
+          throw new Error(
+            readAfterIssueErr instanceof Error
+              ? `Quotation issue was acknowledged, but readback failed: ${readAfterIssueErr.message}`
+              : "Quotation issue was acknowledged, but readback verification failed. Refresh before retrying.",
+          );
+        }
+
+        if (!mountedRef.current) return;
+        const { quote: issuedQuote } = assertQuoteTransitionAckAndReadback(
+          "issue_quote",
+          issueAck,
           afterIssue,
+          draftToPersist,
         );
+        if (!issueAckReceived || issuedQuote.status !== "issued") {
+          throw new Error("Quotation issuance could not be confirmed.");
+        }
         finishWithIssuedQuote(issuedQuote);
         return;
       }
 
+      if (!mountedRef.current) return;
       toast.success("Subscription draft saved");
       setPersistedDraftQuote(null);
       setPersistedDraftKey(null);
+      setPendingCreateRecovery(null);
       if (onSaved) {
         onSaved(draftToPersist);
       } else {
         navigate("/subscribers/overview");
       }
     } catch (reason) {
+      if (!mountedRef.current) return;
       setSubmitError(
         reason instanceof Error
           ? reason.message
@@ -233,7 +382,9 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
       );
     } finally {
       submitInFlightRef.current = false;
-      setSavingMode(null);
+      if (mountedRef.current) {
+        setSavingMode(null);
+      }
     }
   };
 
@@ -296,6 +447,7 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
           disabled={savingMode !== null}
           submitError={submitError}
           retainedDraftNumber={retainedDraftNumber}
+          recoveryStatusMessage={pendingCreateRecovery?.message}
           fieldError={fieldError}
           onUpdate={updateForm}
         />

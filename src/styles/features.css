@@ -1444,6 +1444,10 @@
   }
 }
 
+.sub-quote-print-only {
+  display: none;
+}
+
 @media print {
   .app-sidebar,
   .secondary-sidebar,
@@ -1451,6 +1455,9 @@
   .mobile-topbar,
   .sub-quote-no-print {
     display: none !important;
+  }
+  .sub-quote-print-only {
+    display: block !important;
   }
   .app-shell,
   .app-main,
