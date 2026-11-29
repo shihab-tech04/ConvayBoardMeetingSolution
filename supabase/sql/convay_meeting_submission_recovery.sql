@@ -2,6 +2,7 @@
 create table convay_private.meeting_submission_receipts (
  actor_id uuid not null, request_id uuid not null, tenant_id uuid,
  record_id text not null check (length(record_id) between 1 and 180),
+ record_created_at timestamptz not null,
  operation text not null check (operation in ('create','update')),
  recorded_at timestamptz not null default pg_catalog.clock_timestamp(),
  primary key(actor_id,request_id)
@@ -35,8 +36,8 @@ begin
  or convay_private.tenant_member_active(new.tenant_id)) then
   raise exception 'Meeting request scope denied' using errcode='42501';
  end if;
- insert into convay_private.meeting_submission_receipts(actor_id,request_id,tenant_id,record_id,operation)
- values(v_actor,v_request_text::uuid,new.tenant_id,new.record_id,
+ insert into convay_private.meeting_submission_receipts(actor_id,request_id,tenant_id,record_id,record_created_at,operation)
+ values(v_actor,v_request_text::uuid,new.tenant_id,new.record_id,new.created_at,
  case when tg_op='INSERT' then 'create' else 'update' end)
  on conflict(actor_id,request_id) do nothing;
  if not found then raise exception 'Meeting request already committed; recover its original record' using errcode='23505'; end if;
@@ -62,7 +63,8 @@ begin
  where actor_id=v_actor and request_id=p_request_id;
  if not found then return pg_catalog.jsonb_build_object('request_id',p_request_id,'state','not_found'); end if;
  if not exists(select 1 from public.convay_entity_records r where r.entity_key='bms.meetings'
- and r.record_id=v_receipt.record_id and r.tenant_id is not distinct from v_receipt.tenant_id) then
+ and r.record_id=v_receipt.record_id and r.created_at=v_receipt.record_created_at
+ and r.tenant_id is not distinct from v_receipt.tenant_id) then
   return pg_catalog.jsonb_build_object('request_id',p_request_id,'state','unavailable');
  end if;
  return pg_catalog.jsonb_build_object('request_id',p_request_id,'state','committed',
