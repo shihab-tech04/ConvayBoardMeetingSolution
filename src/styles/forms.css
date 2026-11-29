@@ -891,11 +891,18 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px 12px;
+}
+
+.tpl-builder__rail {
+  flex: 1 1 280px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .tpl-builder__stepper-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
@@ -914,10 +921,12 @@
 .tpl-builder__step-title-wrap {
   flex: 1 1 260px;
   max-width: 480px;
+  min-width: 0;
 }
 
 .tpl-builder__step-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
@@ -959,12 +968,14 @@
   font-weight: 600;
   color: var(--color-text-primary);
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .tpl-builder__field-meta {
   font-size: 12px;
   color: var(--color-text-secondary);
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .tpl-builder__field-actions {
@@ -985,6 +996,48 @@
   justify-items: center;
 }
 
+.tpl-builder__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px 12px;
+}
+
+.tpl-builder__footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.tpl-builder__starter-list {
+  display: grid;
+  gap: 8px;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.tpl-builder__starter-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  padding: 11px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.tpl-builder__starter-item--featured {
+  border-color: color-mix(in srgb, var(--color-primary) 35%, transparent);
+  background: var(--color-primary-alpha-6);
+}
+
 @media (max-width: 767px) {
   .tpl-builder__advanced-grid {
     grid-template-columns: 1fr;
@@ -998,5 +1051,9 @@
   .tpl-builder__header,
   .tpl-builder__panel {
     padding-inline: 16px;
+  }
+  .tpl-builder__footer-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 }

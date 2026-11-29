@@ -23,6 +23,7 @@ import { SConfirmModal } from "../../../components/modals/SConfirmModal";
 import { Button } from "../../../components/buttons/Button";
 import { AppTextField } from "../../../components/forms/AppTextField";
 import { AppSelectField } from "../../../components/forms/AppSelectField";
+import { AppSearchField } from "../../../components/forms/AppSearchField";
 import {
   readManagedTemplate,
   saveTemplateVersion,
@@ -72,6 +73,8 @@ export interface TemplateBuilderModalProps {
   ownerScopeTenantId: string | null;
   scopeOptions: Array<{ value: string; label: string }>;
   availableTemplates: readonly MeetingTemplateDirectoryEntry[];
+  templatesLoading?: boolean;
+  templateScopeLabels?: Record<string, string>;
   returnToCreate?: boolean;
   onClose: () => void;
   onSaved: (saved: MeetingTemplateVersion, action: "create" | "revise" | "copy" | "publish") => void;
@@ -125,6 +128,8 @@ export function TemplateBuilderModal({
   ownerScopeTenantId,
   scopeOptions,
   availableTemplates,
+  templatesLoading = false,
+  templateScopeLabels,
   returnToCreate = false,
   onClose,
   onSaved,
@@ -153,6 +158,7 @@ export function TemplateBuilderModal({
   const [reorderOpen, setReorderOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [templatesTrayOpen, setTemplatesTrayOpen] = useState(false);
+  const [templateSearch, setTemplateSearch] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [stepOptionsOpen, setStepOptionsOpen] = useState(false);
   const [keyTouched, setKeyTouched] = useState(false);
@@ -178,6 +184,7 @@ export function TemplateBuilderModal({
     setActiveVersion(initialTemplate);
     setFormError("");
     setTemplatesTrayOpen(false);
+    setTemplateSearch("");
     setAdvancedOpen(false);
     setStepOptionsOpen(false);
     setPreviewOpen(false);
@@ -278,6 +285,21 @@ export function TemplateBuilderModal({
     () => validateTemplatePublishReadiness(builderDef),
     [builderDef],
   );
+
+  const filteredStarterTemplates = useMemo(() => {
+    const q = templateSearch.trim().toLowerCase();
+    if (!q) return availableTemplates;
+    return availableTemplates.filter((tpl) => {
+      const scopeKey = tpl.tenant_id ?? "__global__";
+      const scopeName = (templateScopeLabels?.[scopeKey] ?? (tpl.tenant_id ? "Company Workspace" : "Global Starter")).toLowerCase();
+      return (
+        tpl.title.toLowerCase().includes(q) ||
+        tpl.template_key.toLowerCase().includes(q) ||
+        (tpl.description ?? "").toLowerCase().includes(q) ||
+        scopeName.includes(q)
+      );
+    });
+  }, [availableTemplates, templateSearch, templateScopeLabels]);
 
   const requestClose = useCallback(() => {
     if (hasUnsavedChanges) {
@@ -689,13 +711,13 @@ export function TemplateBuilderModal({
         fullPage
         onClose={requestClose}
         footer={
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", gap: 12 }}>
+          <div className="tpl-builder__footer">
             <Button variant="secondary" size="md" disabled={busy} onClick={requestClose}>
               {editorMode === "view" ? "Close" : "Cancel"}
             </Button>
 
             {editorMode !== "view" && (
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <div className="tpl-builder__footer-actions">
                 <Button
                   variant="secondary"
                   size="md"
@@ -754,9 +776,13 @@ export function TemplateBuilderModal({
                   variant={templatesTrayOpen ? "primary" : "secondary"}
                   size="md"
                   leadingIcon={LayoutTemplate}
+                  aria-haspopup="dialog"
                   aria-expanded={templatesTrayOpen}
                   disabled={busy}
-                  onClick={() => setTemplatesTrayOpen((o) => !o)}
+                  onClick={() => {
+                    setTemplateSearch("");
+                    setTemplatesTrayOpen(true);
+                  }}
                 >
                   Templates
                 </Button>
@@ -781,33 +807,6 @@ export function TemplateBuilderModal({
               </Button>
             </div>
           </div>
-
-          {/* Starter Templates Tray */}
-          {templatesTrayOpen && editorMode !== "view" && (
-            <div className="tpl-builder__panel">
-              <div className="tpl-builder__panel-head">
-                <span className="tpl-builder__panel-title">Apply a Starter Template Layout</span>
-                <Button variant="ghost" size="sm" onClick={() => setTemplatesTrayOpen(false)}>
-                  Close
-                </Button>
-              </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                <Button variant="primary" size="sm" onClick={handleApplyClassicStarter}>
-                  Board Meeting (5-Step Classic)
-                </Button>
-                {availableTemplates.slice(0, 6).map((tpl) => (
-                  <Button
-                    key={tpl.id}
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => void handleApplyExistingStarter(tpl)}
-                  >
-                    {tpl.title} (v{tpl.published_revision ?? tpl.revision})
-                  </Button>
-                ))}
-              </div>
-            </div>
-          )}
 
           {/* Collapsible Advanced Configuration (technical metadata preserved cleanly) */}
           {advancedOpen && (
@@ -861,7 +860,7 @@ export function TemplateBuilderModal({
             aria-label="Template steps"
           >
             <div className="tpl-builder__stepper-row">
-              <ol className="wiz-stepper__rail" style={{ flex: "1 1 320px", minWidth: 0 }}>
+              <ol className="wiz-stepper__rail tpl-builder__rail">
                 {builderDef.steps.length === 0 ? (
                   <li style={{ fontSize: 12.5, color: "var(--color-text-secondary)", padding: "6px 2px" }}>
                     No steps added yet
@@ -870,6 +869,7 @@ export function TemplateBuilderModal({
                   builderDef.steps.map((step, idx) => {
                     const isActive = idx === activeStepIndex;
                     const StepIcon = resolveTemplateIcon(step.iconKey);
+                    const stepperLabel = step.shortTitle.trim() || step.title;
                     return (
                       <li key={step.id} className="wiz-stepper__item">
                         {idx > 0 && (
@@ -895,7 +895,7 @@ export function TemplateBuilderModal({
                           </span>
                           <span className="wiz-stepper__body">
                             <span className="wiz-stepper__step-num">Step {idx + 1}</span>
-                            <span className="wiz-stepper__title">{step.title || step.shortTitle}</span>
+                            <span className="wiz-stepper__title">{stepperLabel}</span>
                           </span>
                         </button>
                       </li>
@@ -1017,6 +1017,7 @@ export function TemplateBuilderModal({
                     <AppTextField
                       id={`builder-step-short-${activeStep.id}`}
                       label="Short Stepper Label"
+                      helper="Shown inside the horizontal step bar (defaults to step title if blank)"
                       value={activeStep.shortTitle}
                       disabled={isReadOnly}
                       onChange={(v) => handleUpdateActiveStepMeta({ shortTitle: v })}
@@ -1289,6 +1290,110 @@ export function TemplateBuilderModal({
         onClose={() => setFieldModalState((prev) => ({ ...prev, open: false }))}
         onSave={handleSaveField}
       />
+
+      <AppModal
+        open={templatesTrayOpen && editorMode !== "view"}
+        title="Starter Templates"
+        subtitle="Load the built-in 5-step board preset or copy the structure of any authorized template."
+        size="md"
+        layer="top"
+        onClose={() => setTemplatesTrayOpen(false)}
+        footer={
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%" }}>
+            <span style={{ fontSize: 12, color: "var(--color-text-secondary)" }}>
+              {templatesLoading
+                ? "Loading authorized templates…"
+                : `${availableTemplates.length} authorized template${availableTemplates.length === 1 ? "" : "s"}`}
+            </span>
+            <Button variant="secondary" size="sm" onClick={() => setTemplatesTrayOpen(false)}>
+              Close
+            </Button>
+          </div>
+        }
+      >
+        <div style={{ display: "grid", gap: 12, padding: 2 }}>
+          <div className="tpl-builder__starter-item tpl-builder__starter-item--featured">
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--color-text-primary)" }}>
+                Standard 5-Step Board Workflow
+              </div>
+              <div style={{ fontSize: 12, color: "var(--color-text-secondary)", marginTop: 2 }}>
+                Details, Participants, Agendas, Mode &amp; Quorum, and Review.
+              </div>
+            </div>
+            <Button variant="primary" size="sm" disabled={busy} onClick={handleApplyClassicStarter}>
+              Board Meeting (5-Step Classic)
+            </Button>
+          </div>
+
+          <AppSearchField
+            label="Search authorized templates"
+            placeholder="Search by template name, key, or workspace…"
+            value={templateSearch}
+            onChange={setTemplateSearch}
+            size="standard"
+          />
+
+          <div className="tpl-builder__starter-list">
+            {templatesLoading && availableTemplates.length === 0 ? (
+              <div style={{ padding: 20, textAlign: "center", fontSize: 13, color: "var(--color-text-secondary)" }}>
+                Loading authorized templates…
+              </div>
+            ) : filteredStarterTemplates.length === 0 ? (
+              <div
+                style={{
+                  padding: 20,
+                  textAlign: "center",
+                  fontSize: 13,
+                  color: "var(--color-text-secondary)",
+                  border: "1px dashed var(--color-border)",
+                  borderRadius: "var(--radius-sm)",
+                }}
+              >
+                {availableTemplates.length === 0
+                  ? "No saved templates available in your authorized scopes yet."
+                  : "No authorized templates match your search."}
+              </div>
+            ) : (
+              filteredStarterTemplates.map((tpl) => {
+                const scopeKey = tpl.tenant_id ?? "__global__";
+                const scopeLabel =
+                  templateScopeLabels?.[scopeKey] ??
+                  (tpl.tenant_id ? "Company Workspace" : "Global Starter");
+                const verNum = tpl.published_revision ?? tpl.revision;
+                const statusLabel = tpl.published_revision !== null ? `Published v${verNum}` : `Draft v${verNum}`;
+                return (
+                  <div key={tpl.id} className="tpl-builder__starter-item">
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--color-text-primary)" }}>
+                        {tpl.title}
+                      </div>
+                      <div style={{ fontSize: 12, color: "var(--color-text-secondary)", marginTop: 2 }}>
+                        {scopeLabel} · {statusLabel}
+                        {typeof tpl.step_count === "number" ? ` · ${tpl.step_count} step${tpl.step_count === 1 ? "" : "s"}` : ""}
+                      </div>
+                      {tpl.description && (
+                        <div style={{ fontSize: 12, color: "var(--color-text-muted)", marginTop: 3 }}>
+                          {tpl.description}
+                        </div>
+                      )}
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={busy}
+                      aria-label={`Use template ${tpl.title}`}
+                      onClick={() => void handleApplyExistingStarter(tpl)}
+                    >
+                      Use Template
+                    </Button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </AppModal>
 
       {previewOpen && (
         <DynamicMeetingWizard

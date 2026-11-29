@@ -70,6 +70,8 @@ export function MeetingTemplatePage() {
   const activeTenantId = scopeValue === "__global__" ? null : scopeValue;
 
   const [templates, setTemplates] = useState<MeetingTemplateDirectoryEntry[]>([]);
+  const [authorizedTemplates, setAuthorizedTemplates] = useState<MeetingTemplateDirectoryEntry[]>([]);
+  const [authorizedTemplatesLoading, setAuthorizedTemplatesLoading] = useState(false);
   const [stepCountsByKey, setStepCountsByKey] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -87,6 +89,7 @@ export function MeetingTemplatePage() {
   const [loadingDetail, setLoadingDetail] = useState(false);
 
   const directoryEpoch = useRef(0);
+  const authorizedEpoch = useRef(0);
   const autoOpenedCreate = useRef(false);
   const returnToCreate = searchParams.get("returnToCreate") === "1";
 
@@ -205,6 +208,79 @@ export function MeetingTemplatePage() {
   useEffect(() => {
     void loadTemplates();
   }, [loadTemplates]);
+
+  const templateScopeLabels = useMemo(() => {
+    const map: Record<string, string> = { __global__: "Global Starter" };
+    for (const opt of scopeOptions) {
+      map[opt.value] = opt.value === "__global__" ? "Global Starter" : opt.label;
+    }
+    return map;
+  }, [scopeOptions]);
+
+  // Ensure the Templates selector inside TemplateBuilderModal can access ALL authorized templates
+  // (both the active workspace, all authorized company scopes, and published global starters).
+  const loadAllAuthorizedTemplates = useCallback(async () => {
+    if (!access.loaded || !canManageTemplates) {
+      setAuthorizedTemplates([]);
+      return;
+    }
+    const epoch = ++authorizedEpoch.current;
+    setAuthorizedTemplatesLoading(true);
+    try {
+      const targetScopes: Array<string | null> = [];
+      if (activeTenantId !== null) targetScopes.push(activeTenantId);
+      if (isSuperAdmin) {
+        if (!targetScopes.includes(null)) targetScopes.push(null);
+        for (const company of companies) {
+          if (company.id && !targetScopes.includes(company.id)) targetScopes.push(company.id);
+        }
+      } else {
+        for (const cid of companyAdminIds) {
+          if (cid && !targetScopes.includes(cid)) targetScopes.push(cid);
+        }
+        if (!targetScopes.includes(null)) targetScopes.push(null);
+      }
+
+      const settled = await Promise.allSettled(
+        targetScopes.map((tid) => listManagedTemplates(tid)),
+      );
+      if (authorizedEpoch.current !== epoch) return;
+
+      const merged: MeetingTemplateDirectoryEntry[] = [];
+      const seenIds = new Set<string>();
+      for (const entry of templates) {
+        if (isCompanyAdminOnly && entry.tenant_id === null && entry.published_revision === null) {
+          continue;
+        }
+        if (!seenIds.has(entry.id)) {
+          seenIds.add(entry.id);
+          merged.push(entry);
+        }
+      }
+      for (const res of settled) {
+        if (res.status !== "fulfilled") continue;
+        for (const entry of res.value) {
+          if (isCompanyAdminOnly && entry.tenant_id === null && entry.published_revision === null) {
+            continue;
+          }
+          if (!seenIds.has(entry.id)) {
+            seenIds.add(entry.id);
+            merged.push(entry);
+          }
+        }
+      }
+      setAuthorizedTemplates(merged);
+    } finally {
+      if (authorizedEpoch.current === epoch) {
+        setAuthorizedTemplatesLoading(false);
+      }
+    }
+  }, [access.loaded, canManageTemplates, activeTenantId, isSuperAdmin, isCompanyAdminOnly, companies, companyAdminIds, templates]);
+
+  useEffect(() => {
+    if (!builderOpen) return;
+    void loadAllAuthorizedTemplates();
+  }, [builderOpen, loadAllAuthorizedTemplates]);
 
   const handleOpenCreate = useCallback(() => {
     setSelectedTemplate(null);
@@ -478,7 +554,9 @@ export function MeetingTemplatePage() {
         initialCopyStarter={copyStarter}
         ownerScopeTenantId={defaultWriteTenantId}
         scopeOptions={writableScopeOptions}
-        availableTemplates={templates}
+        availableTemplates={authorizedTemplates.length > 0 ? authorizedTemplates : templates}
+        templatesLoading={authorizedTemplatesLoading}
+        templateScopeLabels={templateScopeLabels}
         returnToCreate={returnToCreate}
         onClose={() => {
           setBuilderOpen(false);

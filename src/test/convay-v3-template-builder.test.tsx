@@ -151,4 +151,116 @@ describe("V3 Meeting Template Builder restored UI & shared journeys", () => {
     expect(screen.getByRole("heading", { name: "Reorder Meeting Steps" })).toBeInTheDocument();
     expect(catalogButtons.length).toBeGreaterThan(0);
   });
+
+  it("applies Short Stepper Label immediately in the stepper rail and persists it in SQL v3_layout", async () => {
+    apiMocks.saveTemplateVersion.mockResolvedValue({
+      id: "11111111-1111-4111-8111-111111111111",
+      tenant_id: null,
+      template_key: "board_meeting",
+      title: "Board Meeting",
+      description: "",
+      source_template_id: null,
+      revision: 1,
+      current_revision: 1,
+      published_revision: null,
+      published_at: null,
+      state: "draft",
+      definition: { steps: [{ id: "mt_01", title: "Details", fields: [] }] },
+    });
+
+    render(
+      <TemplateBuilderModal
+        open
+        mode="create"
+        initialTemplate={null}
+        ownerScopeTenantId={null}
+        scopeOptions={[{ value: "__global__", label: "Global Starter Templates" }]}
+        availableTemplates={[]}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Templates" }));
+    fireEvent.click(screen.getByRole("button", { name: "Board Meeting (5-Step Classic)" }));
+
+    // Open Step Options and customize Short Stepper Label
+    fireEvent.click(screen.getByRole("button", { name: "Step Options" }));
+    const shortInput = screen.getByLabelText(/Short Stepper Label/i);
+    expect(shortInput).toHaveValue("Details");
+    fireEvent.change(shortInput, { target: { value: "Overview" } });
+
+    const step1Button = screen.getByRole("button", { name: "Step 1: Details" });
+    expect(step1Button).toHaveTextContent("Overview");
+    expect(screen.getByLabelText(/Step 1 Title/i)).toHaveValue("Details");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Draft" }));
+    await waitFor(() => expect(apiMocks.saveTemplateVersion).toHaveBeenCalledOnce());
+    const payload = apiMocks.saveTemplateVersion.mock.calls[0][1];
+    expect(payload.definition.approvals.v3_layout.steps[0].shortTitle).toBe("Overview");
+  });
+
+  it("renders all authorized templates in Starter Templates modal without 6-item truncation and searches them", async () => {
+    const companyId = "22222222-2222-4222-8222-222222222222";
+    const tenTemplates = Array.from({ length: 10 }, (_, idx) => ({
+      id: `aaaaaaaa-aaaa-4aaa-8aaa-00000000000${idx}`,
+      tenant_id: idx % 2 === 0 ? null : companyId,
+      template_key: `starter_${idx + 1}`,
+      title: `Authorized Template ${idx + 1}`,
+      description: `Workflow preset ${idx + 1}`,
+      source_template_id: null,
+      revision: 1,
+      published_revision: 1,
+      step_count: 5,
+      updated_at: "2026-11-29T00:00:00Z",
+    }));
+
+    apiMocks.readManagedTemplate.mockResolvedValue({
+      id: tenTemplates[8].id,
+      tenant_id: null,
+      template_key: tenTemplates[8].template_key,
+      title: tenTemplates[8].title,
+      description: tenTemplates[8].description,
+      source_template_id: null,
+      revision: 1,
+      current_revision: 1,
+      published_revision: 1,
+      published_at: "2026-11-29T00:00:00Z",
+      state: "published",
+      definition: {
+        steps: [{ id: "step_one", title: "Step Nine Title", fields: [] }],
+      },
+    });
+
+    render(
+      <TemplateBuilderModal
+        open
+        mode="create"
+        initialTemplate={null}
+        ownerScopeTenantId={companyId}
+        scopeOptions={[{ value: companyId, label: "Acme Corp" }]}
+        availableTemplates={tenTemplates}
+        templateScopeLabels={{ __global__: "Global Starter", [companyId]: "Acme Corp" }}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Templates" }));
+    expect(screen.getByRole("heading", { name: "Starter Templates" })).toBeInTheDocument();
+
+    // All 10 templates are accessible (previously capped at 6)
+    expect(screen.getByText("Authorized Template 10")).toBeInTheDocument();
+    expect(screen.getByText("10 authorized templates")).toBeInTheDocument();
+
+    // Search narrows down to the 9th template and loads it cleanly
+    fireEvent.change(screen.getByPlaceholderText(/Search by template name/i), {
+      target: { value: "Template 9" },
+    });
+    expect(screen.queryByText("Authorized Template 1")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Use template Authorized Template 9" }));
+
+    await waitFor(() => expect(apiMocks.readManagedTemplate).toHaveBeenCalledWith(tenTemplates[8].id, 1));
+    await waitFor(() => expect(screen.getByLabelText(/Step 1 Title/i)).toHaveValue("Step Nine Title"));
+  });
 });
