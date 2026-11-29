@@ -659,6 +659,11 @@ export function DynamicMeetingWizard({
     }
     if (!onSubmitMeeting || submitLock.current || saving || draftSaving) return;
     const merged: Record<string, unknown> = { ...stepValues, ...values };
+    const stepErr = validateStepAt(currentStep, merged as Record<string, EntryFormValue>);
+    if (stepErr) {
+      toast.error(stepErr);
+      return;
+    }
     if (wizardDraftId) merged._draft_meeting_id = wizardDraftId;
 
     submitLock.current = true;

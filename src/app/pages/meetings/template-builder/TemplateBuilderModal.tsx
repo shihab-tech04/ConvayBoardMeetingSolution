@@ -13,6 +13,7 @@ import {
   LayoutTemplate,
   Pencil,
   Plus,
+  RefreshCw,
   Send,
   Settings2,
   Trash2,
@@ -74,6 +75,8 @@ export interface TemplateBuilderModalProps {
   scopeOptions: Array<{ value: string; label: string }>;
   availableTemplates: readonly MeetingTemplateDirectoryEntry[];
   templatesLoading?: boolean;
+  templatesError?: string;
+  onRetryTemplates?: () => void;
   templateScopeLabels?: Record<string, string>;
   returnToCreate?: boolean;
   onClose: () => void;
@@ -129,6 +132,8 @@ export function TemplateBuilderModal({
   scopeOptions,
   availableTemplates,
   templatesLoading = false,
+  templatesError,
+  onRetryTemplates,
   templateScopeLabels,
   returnToCreate = false,
   onClose,
@@ -255,6 +260,13 @@ export function TemplateBuilderModal({
       );
     }
   }, [open, mode, initialTemplate, initialCopyStarter, ownerScopeTenantId]);
+
+  useEffect(() => {
+    if (!open || activeVersion) return;
+    if (scopeOptions.length > 0 && !scopeOptions.some((o) => o.value === scopeValue)) {
+      setScopeValue(ownerScopeTenantId ?? scopeOptions[0].value);
+    }
+  }, [open, activeVersion, scopeOptions, scopeValue, ownerScopeTenantId]);
 
   const currentSnapshot = useMemo(
     () =>
@@ -1303,7 +1315,9 @@ export function TemplateBuilderModal({
             <span style={{ fontSize: 12, color: "var(--color-text-secondary)" }}>
               {templatesLoading
                 ? "Loading authorized templates…"
-                : `${availableTemplates.length} authorized template${availableTemplates.length === 1 ? "" : "s"}`}
+                : templatesError && availableTemplates.length === 0
+                  ? "Unable to load authorized templates"
+                  : `${availableTemplates.length} authorized template${availableTemplates.length === 1 ? "" : "s"}`}
             </span>
             <Button variant="secondary" size="sm" onClick={() => setTemplatesTrayOpen(false)}>
               Close
@@ -1334,26 +1348,59 @@ export function TemplateBuilderModal({
             size="standard"
           />
 
+          {templatesError && (
+            <div
+              role="alert"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                padding: "10px 12px",
+                borderRadius: "var(--radius-sm)",
+                background: "var(--color-error-bg)",
+                color: "var(--color-error)",
+                border: "1px solid var(--color-error)",
+                fontSize: 12.5,
+              }}
+            >
+              <span>{templatesError}</span>
+              {onRetryTemplates && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  leadingIcon={RefreshCw}
+                  disabled={templatesLoading}
+                  onClick={onRetryTemplates}
+                >
+                  Retry
+                </Button>
+              )}
+            </div>
+          )}
+
           <div className="tpl-builder__starter-list">
             {templatesLoading && availableTemplates.length === 0 ? (
               <div style={{ padding: 20, textAlign: "center", fontSize: 13, color: "var(--color-text-secondary)" }}>
                 Loading authorized templates…
               </div>
             ) : filteredStarterTemplates.length === 0 ? (
-              <div
-                style={{
-                  padding: 20,
-                  textAlign: "center",
-                  fontSize: 13,
-                  color: "var(--color-text-secondary)",
-                  border: "1px dashed var(--color-border)",
-                  borderRadius: "var(--radius-sm)",
-                }}
-              >
-                {availableTemplates.length === 0
-                  ? "No saved templates available in your authorized scopes yet."
-                  : "No authorized templates match your search."}
-              </div>
+              templatesError && availableTemplates.length === 0 ? null : (
+                <div
+                  style={{
+                    padding: 20,
+                    textAlign: "center",
+                    fontSize: 13,
+                    color: "var(--color-text-secondary)",
+                    border: "1px dashed var(--color-border)",
+                    borderRadius: "var(--radius-sm)",
+                  }}
+                >
+                  {availableTemplates.length === 0
+                    ? "No saved templates available in your authorized scopes yet."
+                    : "No authorized templates match your search."}
+                </div>
+              )
             ) : (
               filteredStarterTemplates.map((tpl) => {
                 const scopeKey = tpl.tenant_id ?? "__global__";

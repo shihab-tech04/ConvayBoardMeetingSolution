@@ -12,6 +12,7 @@ import {
   type TemplateBuilderStep,
   type TemplateFieldCondition,
   type TemplateFieldWidget,
+  type TemplateOptionsSource,
 } from "../templateEngine/templateSchema";
 
 export interface EditFieldModalProps {
@@ -66,6 +67,7 @@ export function EditFieldModal({
   const [placeholder, setPlaceholder] = useState("");
   const [helper, setHelper] = useState("");
   const [defaultValue, setDefaultValue] = useState("");
+  const [optionsSource, setOptionsSource] = useState<TemplateOptionsSource>("static");
   const [optionsText, setOptionsText] = useState("");
   const [condFieldKey, setCondFieldKey] = useState("");
   const [condValue, setCondValue] = useState("");
@@ -95,6 +97,7 @@ export function EditFieldModal({
           ? initialField.defaultValue.join(", ")
           : String(initialField?.defaultValue ?? ""),
     );
+    setOptionsSource(initialField?.optionsSource ?? "static");
     setOptionsText((initialField?.options ?? []).join("\n"));
     setCondFieldKey(initialField?.condition?.fieldKey ?? "");
     setCondValue(
@@ -147,8 +150,10 @@ export function EditFieldModal({
   );
 
   const isChoiceWidget = ["select", "multiselect", "searchable-select", "radio"].includes(uiType);
-  const isDynamicOptions =
-    initialField?.optionsSource && initialField.optionsSource !== "static";
+  const effectiveOptionsSource: TemplateOptionsSource = initialField?.locked
+    ? (initialField.optionsSource ?? "static")
+    : optionsSource;
+  const isDynamicOptions = effectiveOptionsSource !== "static";
 
   const handleSave = () => {
     const cleanLabel = label.trim();
@@ -321,8 +326,12 @@ export function EditFieldModal({
         placeholder: placeholder.trim() || undefined,
         helper: helper.trim() || undefined,
         defaultValue: normalizedDefault,
-        options: isChoiceWidget ? (rawParsedOptions ?? initialField?.options) : undefined,
-        optionsSource: isDynamicOptions ? initialField.optionsSource : "static",
+        options: isChoiceWidget
+          ? isDynamicOptions
+            ? undefined
+            : (rawParsedOptions ?? initialField?.options)
+          : undefined,
+        optionsSource: isChoiceWidget ? effectiveOptionsSource : "static",
         condition: parsedCondition,
         validation: hasValidation ? validationRule : undefined,
       },
@@ -462,6 +471,24 @@ export function EditFieldModal({
           />
         </div>
 
+        {isChoiceWidget && !initialField?.locked && (
+          <AppSelectField
+            id="edit-field-options-source"
+            label="Options Data Source"
+            value={effectiveOptionsSource}
+            onChange={(val) => {
+              setOptionsSource(val as TemplateOptionsSource);
+              setError("");
+            }}
+            options={[
+              { value: "static", label: "Custom Static Options" },
+              { value: "governance_bodies", label: "Active Boards / Committees" },
+              { value: "bms_users", label: "Active Registered Users" },
+              { value: "approved_agendas", label: "Approved Agendas" },
+            ]}
+          />
+        )}
+
         {isChoiceWidget && !isDynamicOptions && (
           <AppTextArea
             id="edit-field-options"
@@ -472,6 +499,30 @@ export function EditFieldModal({
             onChange={(val) => { setOptionsText(val); setError(""); }}
             placeholder={"Option 1\nOption 2\nOption 3"}
           />
+        )}
+
+        {isChoiceWidget && isDynamicOptions && (
+          <p
+            style={{
+              margin: 0,
+              fontSize: 12,
+              color: "var(--muted-foreground)",
+              background: "var(--surface)",
+              padding: "8px 10px",
+              borderRadius: 8,
+              border: "1px solid var(--border)",
+            }}
+          >
+            Choices are populated dynamically from{" "}
+            <strong>
+              {effectiveOptionsSource === "governance_bodies"
+                ? "Active Boards / Committees"
+                : effectiveOptionsSource === "bms_users"
+                  ? "Active Registered Users"
+                  : "Approved Agendas"}
+            </strong>{" "}
+            at runtime.
+          </p>
         )}
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>

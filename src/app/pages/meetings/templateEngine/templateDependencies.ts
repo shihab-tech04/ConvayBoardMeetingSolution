@@ -63,9 +63,14 @@ export function isFieldConditionMet(
   if (!condition) return true;
   const current = values[condition.fieldKey];
   if (condition.operator === "truthy") {
+    if (Array.isArray(current)) return current.length > 0;
+    if (typeof current === "string") return current.trim().length > 0 && current !== "false";
     return Boolean(current);
   }
   if (condition.operator === "in" && Array.isArray(condition.value)) {
+    if (Array.isArray(current)) {
+      return current.some((v) => condition.value !== undefined && Array.isArray(condition.value) && condition.value.includes(String(v)));
+    }
     return condition.value.includes(String(current ?? ""));
   }
   return current === condition.value;

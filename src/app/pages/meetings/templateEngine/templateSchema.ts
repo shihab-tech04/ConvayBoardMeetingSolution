@@ -546,7 +546,9 @@ export function validateBuilderDefinition(
           validatedCondition = {
             fieldKey: rawField.condition.fieldKey.trim(),
             operator: rawField.condition.operator as TemplateFieldCondition["operator"],
-            value: rawField.condition.value as TemplateFieldCondition["value"],
+            ...(rawField.condition.value !== undefined
+              ? { value: rawField.condition.value as TemplateFieldCondition["value"] }
+              : {}),
           };
         }
 

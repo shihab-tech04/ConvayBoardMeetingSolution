@@ -138,7 +138,12 @@ function initStrValues(
     const id = fieldId(f, i);
     if (f.type === "file" || f.type === "multiselect" || f.type === "toggle" || f.type === "checkbox" || f.type === "repeatable-group" || f.type === "conditional-group") return;
     const existing = initial?.[id] ?? initial?.[f.key ?? ""];
-    out[id] = (existing as string | undefined) ?? (f.defaultValue as string | undefined) ?? "";
+    out[id] =
+      existing !== undefined && existing !== null
+        ? String(existing)
+        : f.defaultValue !== undefined && f.defaultValue !== null
+          ? String(f.defaultValue)
+          : "";
     if (f.subFields) {
       Object.assign(out, initStrValues(f.subFields, initial));
     }
@@ -169,7 +174,11 @@ function initMultiValues(
     if (f.type !== "multiselect") return;
     const id = fieldId(f, i);
     const existing = initial?.[id] ?? initial?.[f.key ?? ""];
-    out[id] = (existing as string[] | undefined) ?? (f.defaultValue as string[] | undefined) ?? [];
+    out[id] = Array.isArray(existing)
+      ? existing.map(String)
+      : Array.isArray(f.defaultValue)
+        ? f.defaultValue.map(String)
+        : [];
   });
   return out;
 }
@@ -235,11 +244,15 @@ export function EntryForm({
     setErrors(p => { const n = { ...p }; delete n[id]; return n; });
   }, []);
 
-  const setBool = useCallback((id: string, v: boolean) =>
-    setBoolValues(p => ({ ...p, [id]: v })), []);
+  const setBool = useCallback((id: string, v: boolean) => {
+    setBoolValues(p => ({ ...p, [id]: v }));
+    setErrors(p => { const n = { ...p }; delete n[id]; return n; });
+  }, []);
 
-  const setMulti = useCallback((id: string, v: string[]) =>
-    setMultiValues(p => ({ ...p, [id]: v })), []);
+  const setMulti = useCallback((id: string, v: string[]) => {
+    setMultiValues(p => ({ ...p, [id]: v }));
+    setErrors(p => { const n = { ...p }; delete n[id]; return n; });
+  }, []);
 
   const allValues = useMemo((): Record<string, EntryFormValue> => {
     const out: Record<string, EntryFormValue> = { ...strValues };
@@ -260,7 +273,15 @@ export function EntryForm({
     if (!f.condition) return true;
     const srcVal = allValues[f.condition.field];
     const cond = f.condition.value;
-    if (Array.isArray(cond)) return cond.includes(srcVal as string);
+    if (Array.isArray(cond)) {
+      if (Array.isArray(srcVal)) return srcVal.some((v) => cond.includes(String(v)));
+      return cond.includes(String(srcVal ?? ""));
+    }
+    if (cond === true) {
+      if (Array.isArray(srcVal)) return srcVal.length > 0;
+      if (typeof srcVal === "string") return srcVal.trim().length > 0 && srcVal !== "false";
+      return Boolean(srcVal);
+    }
     return srcVal === cond;
   }, [allValues]);
 

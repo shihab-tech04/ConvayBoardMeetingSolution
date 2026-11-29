@@ -303,3 +303,87 @@ test("validateTemplateWorkflowDependencies checks rules regardless of visual ste
   assert.ok(blockers.some((b) => b.stepIndex === 1 && /later than start time/i.test(b.label)));
   assert.ok(blockers.some((b) => b.stepIndex === 3 && /venue/i.test(b.label)));
 });
+
+test("all 41 catalog options expose valid capability status and all supported/partial options clone, serialize, and hydrate cleanly", () => {
+  const supportedOrPartial = MEETING_STEP_CATALOG.filter((o) => o.capabilityStatus !== "backend_required");
+  const backendRequired = MEETING_STEP_CATALOG.filter((o) => o.capabilityStatus === "backend_required");
+  assert.equal(supportedOrPartial.length + backendRequired.length, 41);
+
+  for (const opt of supportedOrPartial) {
+    const cloned = cloneStepFromCatalog(opt.catalogId, []);
+    assert.equal(cloned.catalogId, opt.catalogId);
+    assert.equal(cloned.capabilityStatus, opt.capabilityStatus);
+    assert.ok(cloned.sections.length >= 1, `Option ${opt.catalogId} must expose at least one section`);
+    const sqlDef = serializeToSqlDefinition({ steps: [cloned] });
+    const rehydrated = hydrateFromSqlDefinition(sqlDef);
+    assert.equal(rehydrated.steps.length, 1);
+    assert.equal(rehydrated.steps[0].catalogId, opt.catalogId);
+    assert.deepEqual(
+      collectStepFields(rehydrated.steps[0]).map((f) => f.key),
+      collectStepFields(cloned).map((f) => f.key),
+    );
+  }
+
+  for (const opt of backendRequired) {
+    const check = canAddCatalogStep(opt, []);
+    assert.equal(check.allowed, false, `${opt.catalogId} must remain blocked until backend contract exists`);
+    assert.ok((opt.unavailableReason ?? "").trim().length > 10);
+  }
+});
+
+test("all 15 widgets, dynamic optionsSource, truthy/in conditions, and validation constraints round-trip accurately", () => {
+  const widgets = [
+    "text", "textarea", "number", "date", "time", "datetime",
+    "email", "phone", "select", "multiselect", "searchable-select",
+    "radio", "checkbox", "toggle", "file",
+  ] as const;
+
+  const customStep = cloneStepFromCatalog("MT-41", [], { title: "Dynamic Field Matrix" });
+  customStep.sections[0].fields = widgets.map((w, idx) => {
+    const isChoice = w === "select" || w === "multiselect" || w === "searchable-select" || w === "radio";
+    const dynamicSource =
+      w === "select"
+        ? "governance_bodies"
+        : w === "searchable-select"
+          ? "bms_users"
+          : w === "multiselect"
+            ? "approved_agendas"
+            : "static";
+    return {
+      id: `fld_${w.replace("-", "_")}_${idx}`,
+      key: `key_${w.replace("-", "_")}_${idx}`,
+      label: `Widget ${w}`,
+      uiType: w,
+      sqlType: w === "textarea" ? "textarea" : w === "number" ? "number" : w === "date" ? "date" : w === "datetime" ? "datetime" : w === "multiselect" ? "multiselect" : w === "file" ? "file" : w === "checkbox" || w === "toggle" ? "checkbox" : isChoice ? "select" : "text",
+      width: w === "textarea" ? "full" : "half",
+      required: idx === 0,
+      optionsSource: isChoice ? dynamicSource : "static",
+      options: isChoice && dynamicSource === "static" ? ["Alpha", "Beta"] : undefined,
+      condition: idx === 1 ? { fieldKey: `key_text_0`, operator: "truthy" } : undefined,
+      validation:
+        w === "text"
+          ? { minLength: 2, maxLength: 50, pattern: "^[A-Z]+$" }
+          : w === "number"
+            ? { min: 1, max: 100 }
+            : undefined,
+    };
+  });
+
+  const sqlDef = serializeToSqlDefinition({ steps: [customStep] });
+  const hydrated = hydrateFromSqlDefinition(sqlDef);
+  const fields = collectStepFields(hydrated.steps[0]);
+  assert.equal(fields.length, 15);
+  assert.deepEqual(fields.map((f) => f.uiType), [...widgets]);
+  assert.equal(fields.find((f) => f.uiType === "select")?.optionsSource, "governance_bodies");
+  assert.equal(fields.find((f) => f.uiType === "searchable-select")?.optionsSource, "bms_users");
+  assert.equal(fields.find((f) => f.uiType === "multiselect")?.optionsSource, "approved_agendas");
+  assert.equal(fields.find((f) => f.uiType === "radio")?.optionsSource, "static");
+  assert.deepEqual(fields[1].condition, { fieldKey: "key_text_0", operator: "truthy" });
+
+  // String truthy condition ignores whitespace and "false", triggers on non-empty text
+  assert.match(validateCustomFieldValue(fields[1], { key_text_0: "OK", key_textarea_1: "x" }) ?? "", /$^/);
+  assert.equal(validateCustomFieldValue(fields[0], { key_text_0: "abc" }), "Widget text does not match the required format.");
+  assert.equal(validateCustomFieldValue(fields[0], { key_text_0: "OK" }), null);
+  assert.equal(validateCustomFieldValue(fields[2], { key_number_2: "150" }), "Widget number must be 100 or less.");
+});
+

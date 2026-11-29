@@ -44,13 +44,19 @@ export function SelectMeetingTemplateModal({
     return access.is_super_admin || (access.company_admin_tenant_ids?.length ?? 0) > 0;
   }, [access]);
 
+  const accessScopeKey = useMemo(
+    () =>
+      `${access.loaded}:${access.is_super_admin}:${(access.company_admin_tenant_ids ?? []).join(",")}`,
+    [access.loaded, access.is_super_admin, access.company_admin_tenant_ids],
+  );
+
   const loadPublishedTemplates = useCallback(async () => {
     const epoch = ++loadEpoch.current;
+    const accessAtStart = readAccessSnapshot();
     setLoading(true);
     setError("");
     try {
-      const snap = readAccessSnapshot();
-      const companyAdminIds = snap.company_admin_tenant_ids ?? [];
+      const companyAdminIds = accessAtStart.company_admin_tenant_ids ?? [];
       const tenantIds: Array<string | null> = [];
       for (const tid of companyAdminIds) {
         if (tid && !tenantIds.includes(tid)) tenantIds.push(tid);
@@ -63,9 +69,11 @@ export function SelectMeetingTemplateModal({
         tenantIds.map((tid) => listManagedTemplates(tid)),
       );
       if (loadEpoch.current !== epoch) return;
+      if (accessAtStart.loaded && readAccessSnapshot() !== accessAtStart) return;
 
       const allEntries: MeetingTemplateDirectoryEntry[] = [];
       const seenIds = new Set<string>();
+      let rejectedCount = 0;
       let firstError = "";
 
       for (const res of settled) {
@@ -76,19 +84,31 @@ export function SelectMeetingTemplateModal({
               allEntries.push(entry);
             }
           }
-        } else if (!firstError) {
-          firstError =
-            res.reason instanceof Error
-              ? res.reason.message
-              : "Unable to load published meeting templates.";
+        } else {
+          rejectedCount += 1;
+          if (!firstError) {
+            firstError =
+              res.reason instanceof Error
+                ? res.reason.message
+                : "Unable to load published meeting templates.";
+          }
         }
       }
 
-      if (allEntries.length === 0 && settled.every((r) => r.status === "rejected")) {
+      if (rejectedCount > 0 && allEntries.length === 0) {
+        setTemplates([]);
+        setHydratedSteps({});
         throw new Error(firstError || "Unable to load meeting templates.");
       }
 
       setTemplates(allEntries);
+      if (rejectedCount > 0) {
+        setError(
+          firstError
+            ? `Some template workspaces could not be loaded: ${firstError}`
+            : "Some template workspaces could not be loaded.",
+        );
+      }
 
       // Prefetch published definitions so the step sequence shows accurately on cards
       const stepMap: Record<string, string[]> = {};
@@ -104,11 +124,12 @@ export function SelectMeetingTemplateModal({
           }
         }),
       );
-      if (loadEpoch.current === epoch) {
-        setHydratedSteps(stepMap);
-      }
+      if (loadEpoch.current !== epoch) return;
+      if (accessAtStart.loaded && readAccessSnapshot() !== accessAtStart) return;
+      setHydratedSteps(stepMap);
     } catch (err) {
       if (loadEpoch.current !== epoch) return;
+      if (accessAtStart.loaded && readAccessSnapshot() !== accessAtStart) return;
       setError(
         err instanceof Error ? err.message : "Unable to load published meeting templates.",
       );
@@ -117,14 +138,21 @@ export function SelectMeetingTemplateModal({
         setLoading(false);
       }
     }
-  }, []);
+  }, [accessScopeKey]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      loadEpoch.current += 1;
+      setTemplates([]);
+      setHydratedSteps({});
+      setError("");
+      setSelectingId(null);
+      return;
+    }
     setSearch("");
     setSelectingId(null);
     void loadPublishedTemplates();
-  }, [open, loadPublishedTemplates]);
+  }, [open, accessScopeKey, loadPublishedTemplates]);
 
   const filteredTemplates = useMemo(() => {
     const q = search.trim().toLowerCase();

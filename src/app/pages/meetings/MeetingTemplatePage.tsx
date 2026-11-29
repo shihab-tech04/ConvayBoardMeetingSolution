@@ -59,19 +59,19 @@ export function MeetingTemplatePage() {
     (access.company_admin_tenant_ids ?? [])[0] ?? "__global__",
   );
 
-  // Sync default scope when access loads
-  useEffect(() => {
-    if (!access.loaded) return;
-    if (isCompanyAdminOnly && scopeValue === "__global__" && companyAdminIds[0]) {
-      setScopeValue(companyAdminIds[0]);
-    }
-  }, [access.loaded, isCompanyAdminOnly, companyAdminIds, scopeValue]);
+  const accessScopeKey = useMemo(
+    () =>
+      `${access.loaded}:${access.is_super_admin}:${companyAdminIds.join(",")}`,
+    [access.loaded, access.is_super_admin, companyAdminIds],
+  );
 
   const activeTenantId = scopeValue === "__global__" ? null : scopeValue;
 
   const [templates, setTemplates] = useState<MeetingTemplateDirectoryEntry[]>([]);
   const [authorizedTemplates, setAuthorizedTemplates] = useState<MeetingTemplateDirectoryEntry[]>([]);
   const [authorizedTemplatesLoading, setAuthorizedTemplatesLoading] = useState(false);
+  const [authorizedTemplatesError, setAuthorizedTemplatesError] = useState<string | undefined>(undefined);
+  const [authorizedTemplatesLoaded, setAuthorizedTemplatesLoaded] = useState(false);
   const [stepCountsByKey, setStepCountsByKey] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -93,10 +93,57 @@ export function MeetingTemplatePage() {
   const autoOpenedCreate = useRef(false);
   const returnToCreate = searchParams.get("returnToCreate") === "1";
 
-  // Load authorized company directory for owner scoping
+  // Sync default scope and clear unauthorized state whenever permissions change
   useEffect(() => {
     if (!access.loaded) return;
+    if (!canManageTemplates) {
+      setBuilderOpen(false);
+      setSelectedTemplate(null);
+      setCopyStarter(null);
+      setTemplates([]);
+      setAuthorizedTemplates([]);
+      setAuthorizedTemplatesError(undefined);
+      setAuthorizedTemplatesLoaded(false);
+      setStepCountsByKey({});
+      setCompanies([]);
+      setScopeValue("__global__");
+      return;
+    }
+    if (isCompanyAdminOnly) {
+      if (!companyAdminIds.includes(scopeValue) && companyAdminIds[0]) {
+        setScopeValue(companyAdminIds[0]);
+        setPage(1);
+      }
+      if (
+        builderOpen &&
+        selectedTemplate &&
+        selectedTemplate.tenant_id !== null &&
+        !companyAdminIds.includes(selectedTemplate.tenant_id)
+      ) {
+        setBuilderOpen(false);
+        setSelectedTemplate(null);
+        setCopyStarter(null);
+        toast.error("Template workspace access changed. Reloaded your authorized workspaces.");
+      }
+    }
+  }, [
+    access.loaded,
+    canManageTemplates,
+    isCompanyAdminOnly,
+    companyAdminIds,
+    scopeValue,
+    builderOpen,
+    selectedTemplate,
+  ]);
+
+  // Load authorized company directory for owner scoping
+  useEffect(() => {
+    if (!access.loaded || !canManageTemplates) {
+      setCompanies([]);
+      return;
+    }
     let cancelled = false;
+    const accessAtStart = readAccessSnapshot();
     const loadScope = isSuperAdmin
       ? listCompanies().then((dir) => dir.companies)
       : companyAdminIds.length > 0
@@ -105,15 +152,19 @@ export function MeetingTemplatePage() {
 
     void loadScope
       .then((list) => {
-        if (!cancelled) setCompanies(list);
+        if (cancelled) return;
+        if (accessAtStart.loaded && readAccessSnapshot() !== accessAtStart) return;
+        setCompanies(list);
       })
       .catch(() => {
-        if (!cancelled) setCompanies([]);
+        if (cancelled) return;
+        if (accessAtStart.loaded && readAccessSnapshot() !== accessAtStart) return;
+        setCompanies([]);
       });
     return () => {
       cancelled = true;
     };
-  }, [access.loaded, isSuperAdmin, companyAdminIds]);
+  }, [access.loaded, canManageTemplates, accessScopeKey, isSuperAdmin, companyAdminIds]);
 
   const scopeOptions = useMemo(() => {
     const opts: Array<{ value: string; label: string }> = [];
@@ -189,6 +240,7 @@ export function MeetingTemplatePage() {
           }),
         );
         if (directoryEpoch.current !== epoch) return;
+        if (accessAtStart.loaded && readAccessSnapshot() !== accessAtStart) return;
         const resolved: Record<string, number> = { ...inlineCounts };
         for (const pair of hydratedEntries) {
           if (pair) resolved[pair[0]] = pair[1];
@@ -197,13 +249,14 @@ export function MeetingTemplatePage() {
       }
     } catch (err) {
       if (directoryEpoch.current !== epoch) return;
+      if (accessAtStart.loaded && readAccessSnapshot() !== accessAtStart) return;
       setError(err instanceof Error ? err.message : "Unable to load meeting templates.");
     } finally {
       if (directoryEpoch.current === epoch) {
         setLoading(false);
       }
     }
-  }, [access.loaded, canManageTemplates, activeTenantId]);
+  }, [access.loaded, canManageTemplates, activeTenantId, accessScopeKey]);
 
   useEffect(() => {
     void loadTemplates();
@@ -222,10 +275,15 @@ export function MeetingTemplatePage() {
   const loadAllAuthorizedTemplates = useCallback(async () => {
     if (!access.loaded || !canManageTemplates) {
       setAuthorizedTemplates([]);
+      setAuthorizedTemplatesError(undefined);
+      setAuthorizedTemplatesLoaded(false);
+      setAuthorizedTemplatesLoading(false);
       return;
     }
     const epoch = ++authorizedEpoch.current;
+    const accessAtStart = readAccessSnapshot();
     setAuthorizedTemplatesLoading(true);
+    setAuthorizedTemplatesError(undefined);
     try {
       const targetScopes: Array<string | null> = [];
       if (activeTenantId !== null) targetScopes.push(activeTenantId);
@@ -245,20 +303,24 @@ export function MeetingTemplatePage() {
         targetScopes.map((tid) => listManagedTemplates(tid)),
       );
       if (authorizedEpoch.current !== epoch) return;
+      if (accessAtStart.loaded && readAccessSnapshot() !== accessAtStart) return;
 
       const merged: MeetingTemplateDirectoryEntry[] = [];
       const seenIds = new Set<string>();
-      for (const entry of templates) {
-        if (isCompanyAdminOnly && entry.tenant_id === null && entry.published_revision === null) {
+      let rejectedCount = 0;
+      let firstErrorMsg = "";
+
+      for (const res of settled) {
+        if (res.status !== "fulfilled") {
+          rejectedCount += 1;
+          if (!firstErrorMsg) {
+            firstErrorMsg =
+              res.reason instanceof Error
+                ? res.reason.message
+                : "Unable to load authorized templates.";
+          }
           continue;
         }
-        if (!seenIds.has(entry.id)) {
-          seenIds.add(entry.id);
-          merged.push(entry);
-        }
-      }
-      for (const res of settled) {
-        if (res.status !== "fulfilled") continue;
         for (const entry of res.value) {
           if (isCompanyAdminOnly && entry.tenant_id === null && entry.published_revision === null) {
             continue;
@@ -269,13 +331,45 @@ export function MeetingTemplatePage() {
           }
         }
       }
+
       setAuthorizedTemplates(merged);
+      setAuthorizedTemplatesLoaded(true);
+      if (rejectedCount > 0) {
+        if (rejectedCount === targetScopes.length) {
+          setAuthorizedTemplatesError(
+            firstErrorMsg || "Unable to load authorized templates. Retry to try again.",
+          );
+        } else {
+          setAuthorizedTemplatesError(
+            `Some template workspaces could not be loaded (${firstErrorMsg || "request failed"}). Retry to load all authorized templates.`,
+          );
+        }
+      } else {
+        setAuthorizedTemplatesError(undefined);
+      }
+    } catch (err) {
+      if (authorizedEpoch.current !== epoch) return;
+      if (accessAtStart.loaded && readAccessSnapshot() !== accessAtStart) return;
+      setAuthorizedTemplates([]);
+      setAuthorizedTemplatesLoaded(true);
+      setAuthorizedTemplatesError(
+        err instanceof Error ? err.message : "Unable to load authorized templates.",
+      );
     } finally {
       if (authorizedEpoch.current === epoch) {
         setAuthorizedTemplatesLoading(false);
       }
     }
-  }, [access.loaded, canManageTemplates, activeTenantId, isSuperAdmin, isCompanyAdminOnly, companies, companyAdminIds, templates]);
+  }, [
+    access.loaded,
+    canManageTemplates,
+    accessScopeKey,
+    activeTenantId,
+    isSuperAdmin,
+    isCompanyAdminOnly,
+    companies,
+    companyAdminIds,
+  ]);
 
   useEffect(() => {
     if (!builderOpen) return;
@@ -554,8 +648,16 @@ export function MeetingTemplatePage() {
         initialCopyStarter={copyStarter}
         ownerScopeTenantId={defaultWriteTenantId}
         scopeOptions={writableScopeOptions}
-        availableTemplates={authorizedTemplates.length > 0 ? authorizedTemplates : templates}
+        availableTemplates={
+          authorizedTemplatesLoaded
+            ? authorizedTemplates
+            : authorizedTemplatesError
+              ? []
+              : templates
+        }
         templatesLoading={authorizedTemplatesLoading}
+        templatesError={authorizedTemplatesError}
+        onRetryTemplates={() => void loadAllAuthorizedTemplates()}
         templateScopeLabels={templateScopeLabels}
         returnToCreate={returnToCreate}
         onClose={() => {
