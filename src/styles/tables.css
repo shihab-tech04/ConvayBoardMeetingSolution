@@ -714,3 +714,53 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+.pagination__page {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  border-radius: 0.5rem;
+  font-size: var(--text-caption-size);
+  border: 1px solid var(--color-border);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms, color 120ms, border-color 120ms;
+  outline: none;
+}
+
+.pagination__page:hover:not(.pagination__page--active) {
+  background-color: var(--color-primary-alpha-6);
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.pagination__page--active {
+  background-color: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-text-on-primary);
+  font-weight: 600;
+}
+
+.card-table__header-group,
+.card-table__header-standard {
+  background-color: var(--color-background-subtle);
+}
+
+.card-table__th--secondary {
+  color: var(--color-text-secondary);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.due-cell__urgency {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.due-cell__urgency--overdue {
+  color: var(--color-error, #dc2626);
+}
+

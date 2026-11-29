@@ -728,3 +728,90 @@
   color: var(--color-text-muted);
   font-size: 13px;
 }
+
+.wiz-stepper__card--upcoming {
+  opacity: 0.5;
+}
+
+.wiz-stepper__card--upcoming .wiz-stepper__title {
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+.wiz-stepper__num {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.seg-radio__btn {
+  padding: 6px 12px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+
+.seg-radio__btn--active {
+  background: var(--color-surface);
+  color: var(--color-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.file-upload__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.app-country-value__flag,
+.app-country-option__flag,
+.app-country-sheet__flag {
+  font-size: 16px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.app-country-search-icon {
+  color: var(--color-text-secondary);
+}
+
+.app-country-option__name,
+.app-country-sheet__name {
+  flex: 1;
+}
+
+.app-country-sheet__search-wrap {
+  margin-bottom: 12px;
+}
+
+.app-country-sheet__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+}
+
+.app-country-sheet__item--selected {
+  background: var(--color-primary-light);
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.app-country-sheet__check {
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.app-date-picker__sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+

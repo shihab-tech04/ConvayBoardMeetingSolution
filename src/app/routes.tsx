@@ -8,6 +8,7 @@ import { AppRoot } from "./layouts/AppRoot";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
 import { SubscribersPage } from "./pages/subscribers/SubscribersPage";
 import { SubscriptionConfigPage } from "./pages/subscribers/SubscriptionConfigPage";
+import { QuotationDetailsPage } from "./pages/subscribers/QuotationDetailsPage";
 import { CompanyAdminWorkspacePage } from "./pages/company/CompanyAdminWorkspacePage";
 import { useAccessSnapshot } from "./services/supabase/convayAccess";
 
@@ -140,6 +141,7 @@ export const router = createBrowserRouter([
       { path: "company-management/overview", Component: CompanyAdminRoute },
       { path: "subscribers/overview", element: <AdminOnly><SubscribersPage /></AdminOnly> },
       { path: "subscribers/overview/new", element: <AdminOnly><SubscriptionConfigPage /></AdminOnly> },
+      { path: "subscribers/overview/quotations/:quoteId", element: <AdminOnly><QuotationDetailsPage /></AdminOnly> },
 
       // ── Home ──────────────────────────────────────────────────────────────
       { path: "home/overview",    Component: DashboardPage },

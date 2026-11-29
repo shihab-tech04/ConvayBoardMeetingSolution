@@ -27,6 +27,12 @@
   cursor: not-allowed;
 }
 
+.app-btn--loading {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 /* Sizes */
 .app-btn--sm,
 .btn--sm {

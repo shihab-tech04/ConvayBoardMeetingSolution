@@ -459,9 +459,32 @@
   overflow-x: auto;
 }
 
+.user-drawer__tab {
+  padding: 6px 12px;
+  border-radius: var(--radius-xs);
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
 .user-drawer__tab--active {
   color: var(--color-primary);
   font-weight: 600;
+}
+
+.user-detail-drawer__content {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.user-drawer-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
 }
 
 .user-drawer-footer__grid {
@@ -475,3 +498,13 @@
   background: var(--color-border-subtle);
   margin: 6px 0;
 }
+
+.drawer-summary__status {
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.dynamic-drawer {
+  /* Positioning handled by ResponsiveOverlay */
+}
+

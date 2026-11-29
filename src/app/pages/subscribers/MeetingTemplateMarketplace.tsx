@@ -121,7 +121,7 @@ export function MeetingTemplateMarketplace({
       if(!active)return;
       setTemplates(result.own);setStarters(result.starters);setCompanies(result.owners);
       setLoadedScope(scopeKey);
-    }).catch(reason=>{if(active)setError(reason instanceof Error?reason.message:"Unable to verify SQL meeting templates");})
+    }).catch(reason=>{if(active)setError(reason instanceof Error?reason.message:"Unable to load meeting templates");})
       .finally(()=>{if(active)setLoading(false);});
     return ()=>{active=false;};
   },[scopeKey,companyOnly]);
@@ -164,13 +164,13 @@ export function MeetingTemplateMarketplace({
              title:draft.title.trim(),description:draft.description,definition:draft.definition};
       mutationLock.current=true;setBusy(true);setPendingSave(action);
       const after=await saveTemplateVersion(action,data);
-      if(after.tenant_id!==tenantId)throw new Error("SQL template save scope mismatch");
+      if(after.tenant_id!==tenantId)throw new Error("Template save tenant scope mismatch");
       setSelected(after);setSourceId("");
       setDraft({key:after.template_key,title:after.title,description:after.description,
         definition:after.definition});
       setPendingSave(null);setRequestId(crypto.randomUUID());
-      toast.success(action==="copy"?"Starter copied into company SQL":"Meeting template draft verified in SQL");
-      try{await reload();}catch{setError("Template saved and verified in SQL. Directory refresh failed; use Refresh SQL.");}
+      toast.success(action==="copy"?"Starter copied into company templates":"Meeting template draft saved");
+      try{await reload();}catch{setError("Template saved. Directory refresh failed; use Refresh.");}
     }catch(reason){
       const message=reason instanceof Error?reason.message:"Unable to save meeting template";
       if(mutationLock.current&&(pendingSave!==null||!(reason instanceof Error&&reason.name==="TemplateMutationRejected"))){
@@ -192,12 +192,12 @@ export function MeetingTemplateMarketplace({
       });
       setSelected(after);setConfirmPublish(null);setPendingPublish(false);setRequestId(crypto.randomUUID());
       setDraft({key:after.template_key,title:after.title,description:after.description,definition:after.definition});
-      toast.success("Published template revision verified in SQL");
-      try{await reload();}catch{setError("Template published and verified in SQL. Directory refresh failed; use Refresh SQL.");}
+      toast.success("Template revision published");
+      try{await reload();}catch{setError("Template published. Directory refresh failed; use Refresh.");}
     }catch(reason){
       const message=reason instanceof Error?reason.message:"Template publishing failed";
       if(pendingPublish||!(reason instanceof Error&&reason.name==="TemplateMutationRejected")){
-        setError(message+" Retry this exact publication to recover its SQL receipt.");
+        setError(message+" Retry this exact publication to confirm the update.");
       }else{setPendingPublish(false);setError(message);}
     }finally{mutationLock.current=false;setBusy(false);}
   };
@@ -206,7 +206,7 @@ export function MeetingTemplateMarketplace({
     <h2 style={{fontWeight:650,fontSize:19,marginBottom:12}}>Meeting types & template marketplace</h2>
     <p style={note}>Create or revise meeting types with any number of configured steps and fields, publish immutable versions, and copy published Convay starters to a company. These are administrative configurations only; meeting activation awaits tenant isolation and runtime wizard certification.</p>
     {error&&<p role="alert" style={{...note,color:"#b91c1c",marginTop:12}}>{error}</p>}
-    {loading&&<p role="status" style={{...note,marginTop:12}}>Loading published and draft templates from Supabase SQL…</p>}
+    {loading&&<p role="status" style={{...note,marginTop:12}}>Loading published and draft templates…</p>}
     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(280px,1fr))",gap:14,marginTop:16}}>
       <section style={panel}>
         <AppSelectField id="saas-template-scope" label="Template owner" value={tenantId??"global"}
@@ -217,8 +217,8 @@ export function MeetingTemplateMarketplace({
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginTop:14}}>
           <h3 style={{fontWeight:650}}>Stored templates ({loadedScope===scopeKey?templates.length:0})</h3>
           <Button variant="secondary" size="sm" disabled={busy||loading||pendingSave!==null||confirmPublish!==null}
-            onClick={()=>{setLoading(true);setError("");void reload().catch(e=>setError(e instanceof Error?e.message:"SQL refresh failed"))
-              .finally(()=>setLoading(false));}}>Refresh SQL</Button>
+            onClick={()=>{setLoading(true);setError("");void reload().catch(e=>setError(e instanceof Error?e.message:"Refresh failed"))
+              .finally(()=>setLoading(false));}}>Refresh</Button>
         </div>
         {scopeReady&&templates.length===0&&<p style={note}>No templates saved for this owner.</p>}
         {loadedScope===scopeKey&&templates.map(item=><div key={item.id} style={{borderTop:"1px solid var(--border-color,#dce1e8)",padding:"10px 0"}}>

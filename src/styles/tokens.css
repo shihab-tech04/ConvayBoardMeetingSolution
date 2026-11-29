@@ -27,4 +27,51 @@
 
   /* Default font family */
   --font-family-base: Inter, "Noto Sans Bengali", "Noto Sans", sans-serif;
+
+  /* Radii & Layering extensions */
+  --radius-2xl: 16px;
+  --radius-full: 9999px;
+  --motion-fast: var(--duration-fast);
+  --motion-normal: var(--duration-normal);
+  --z-dropdown: 100;
+  --z-modal: 220;
+
+  /* Backward-compatible semantic aliases */
+  --background: var(--color-background);
+  --foreground: var(--color-text-primary);
+  --card: var(--color-surface);
+  --card-bg: var(--color-surface);
+  --card-foreground: var(--color-text-primary);
+  --surface: var(--color-surface);
+  --surface-raised: var(--color-surface-raised);
+  --muted: var(--color-surface-secondary);
+  --muted-foreground: var(--color-text-secondary);
+  --border: var(--color-border);
+  --border-color: var(--color-border);
+  --text-secondary: var(--color-text-secondary);
+  --color-bg: var(--color-background);
+  --color-text: var(--color-text-primary);
+  --color-text-subtle: var(--color-text-muted);
+  --color-danger: var(--color-error);
+  --color-primary-50: var(--color-primary-light);
+  --color-primary-alpha-25: rgba(56, 44, 131, 0.25);
+  --color-success-50: #f0fdf4;
+  --color-success-200: #bbf7d0;
+  --color-success-subtle: var(--color-success-bg);
+  --color-error-50: #fef2f2;
+  --color-error-200: #fecaca;
+  --backdrop: var(--color-scrim);
+  --fs-h3: var(--text-h3-size);
+  --fs-body-sm: var(--text-body-sm-size);
+  --fs-caption: var(--text-caption-size);
 }
+
+:root.theme-dark,
+[data-theme="dark-mode"] {
+  --color-primary-alpha-25: rgba(168, 179, 255, 0.25);
+  --color-success-50: rgba(22, 163, 74, 0.14);
+  --color-success-200: rgba(22, 163, 74, 0.36);
+  --color-error-50: rgba(220, 38, 38, 0.14);
+  --color-error-200: rgba(220, 38, 38, 0.36);
+}
+

@@ -129,7 +129,6 @@ export function AppModal({
       className={backdropClass}
       onClick={fullPage ? undefined : handleClose}
       role="presentation"
-      aria-hidden="true"
     >
       <div
         ref={panelRef}

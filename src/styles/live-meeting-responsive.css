@@ -137,6 +137,20 @@
   flex: 1 1 auto;
 }
 
+.convay-live-board-trigger,
+.convay-live-leave {
+  white-space: nowrap;
+}
+
+.convay-live-media {
+  min-height: 0;
+}
+
+.convay-live-chat,
+.convay-live-reactions {
+  box-shadow: var(--shadow-lg);
+}
+
 @media (max-width: 1023px) {
   .convay-live-sidebar {
     position: fixed;
@@ -153,4 +167,11 @@
     padding: 12px 16px;
     border-bottom: 1px solid var(--color-border);
   }
+
+  .convay-live-chat {
+    right: 12px !important;
+    left: 12px !important;
+    width: auto !important;
+  }
 }
+

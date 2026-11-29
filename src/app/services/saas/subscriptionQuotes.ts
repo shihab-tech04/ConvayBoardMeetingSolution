@@ -136,14 +136,14 @@ export async function subscriptionAction<T>(action:string,payload:Record<string,
   const body: unknown = await res.json().catch(() => null);
   // A PostgREST error object is JSON too. Never treat a rejected financial
   // mutation as an accepted quote, invoice, or subscription read.
-  if (!res.ok) {
+    if (!res.ok) {
     const message = body && typeof body === "object" && !Array.isArray(body)
       && "message" in body && typeof body.message === "string"
-      ? body.message : "Subscription SQL request failed. Retry after checking your permissions.";
+      ? body.message : "Subscription request failed. Retry after checking your permissions.";
     throw new Error(message);
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) {
-    throw new Error("Invalid subscription SQL response");
+    throw new Error("Unexpected response from subscription service.");
   }
   return body as T;
 }
@@ -156,11 +156,11 @@ export function assertSavedQuote(
   if (!quote?.id || quote.status!=="draft" || quote.contact_email!==expected.contact_email
       || quote.organization_name!==expected.organization_name
       || quote.currency!==expected.currency || quote.billing_cycle!==expected.billing_cycle
-      || quote.quota_policy!==expected.quota_policy) throw new Error("SQL did not confirm the proposed quote");
+      || quote.quota_policy!==expected.quota_policy) throw new Error("Unable to confirm saved quotation.");
   const estimated = estimateQuote(expected);
   if (quote.total_minor!==estimated.total_minor
       || !list.quotes.some(q=>q.id===quote.id && q.total_minor===estimated.total_minor)) {
-    throw new Error("Saved quote does not match SQL readback; refresh before retrying");
+    throw new Error("Saved quotation could not be verified. Refresh before retrying.");
   }
   return quote;
 }
@@ -178,13 +178,13 @@ export function assertSubscriptionAuditReadback(
 ): SubscriptionAuditEvent[] {
   if (!payload || payload.quote_id !== quoteId || payload.quote_revision !== revision
     || !Array.isArray(payload.events)) {
-    throw new Error("SQL audit readback did not match this quote. Refresh before retrying.");
+    throw new Error("Billing history could not be matched to this quotation. Refresh before retrying.");
   }
   let previousId = Number.POSITIVE_INFINITY;
   for (const event of payload.events) {
     if (!Number.isSafeInteger(event.id) || event.id <= 0 || event.id >= previousId
       || event.quote_id !== quoteId || !event.operation || !event.created_at) {
-      throw new Error("SQL returned an invalid billing audit event.");
+      throw new Error("Billing history returned an invalid event record.");
     }
     previousId = event.id;
   }
@@ -201,7 +201,7 @@ export async function subscriptionAuditRead(quoteId: string): Promise<Subscripti
   });
   const data = await response.json();
   if (!response.ok) {
-    throw new Error(typeof data?.message === "string" ? data.message : "Unable to verify billing history in SQL");
+    throw new Error(typeof data?.message === "string" ? data.message : "Unable to load billing history.");
   }
   return data as SubscriptionAuditReadback;
 }

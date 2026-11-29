@@ -148,6 +148,16 @@
   margin-top: 14px;
 }
 
+.kpi-section__panel {
+  max-height: 0;
+  overflow: hidden;
+  transition: max-height 280ms var(--ease-standard);
+}
+
+.kpi-section__panel--open {
+  max-height: 800px;
+}
+
 .dash-section {
   background: var(--color-surface);
   border: 1px solid var(--color-border);
@@ -244,6 +254,30 @@
   border-radius: var(--radius-md);
   border: 1px solid var(--color-border-subtle);
   background: var(--color-surface-raised);
+}
+
+.dash-compact-row--last {
+  border-bottom: none;
+}
+
+.dash-compact-row--agenda {
+  min-height: 76px;
+  align-items: flex-start;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+.dash-compact-row__due {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.dash-compact-row__due--overdue {
+  color: var(--color-error);
+  font-weight: 600;
 }
 
 .dash-compact-row__date {

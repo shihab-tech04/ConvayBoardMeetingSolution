@@ -1,0 +1,152 @@
+import { StatusBadge } from "../../../components/badges/StatusBadge";
+import {
+  formatSubscriptionMoney,
+  type QuotationDocumentModel,
+} from "../../../services/saas/quotationDocument";
+
+export function QuotationDocumentSheet({ model }: { model: QuotationDocumentModel }) {
+  return (
+    <article className="sub-card sub-quote-sheet" aria-label={`Quotation ${model.quotationNumber}`}>
+      <header className="sub-quote-sheet__head">
+        <div>
+          <span className="sub-quote-brand">CONVAY ENTERPRISE SUBSCRIPTION</span>
+          <h2 className="sub-quote-number">{model.quotationNumber}</h2>
+          <p className="sub-card__subtitle">
+            Revision {model.revision} · {model.subscriptionName}
+          </p>
+        </div>
+        <div className="sub-quote-status-group">
+          <div className="sub-quote-badge-row">
+            <span className="sub-quote-meta-label">Quotation Status</span>
+            <StatusBadge value={model.statusLabel} />
+          </div>
+          {model.invoiceNumber && model.invoiceStatus && (
+            <div className="sub-quote-badge-row">
+              <span className="sub-quote-meta-label">Linked Invoice ({model.invoiceNumber})</span>
+              <StatusBadge value={model.invoiceStatus} />
+            </div>
+          )}
+        </div>
+      </header>
+
+      <section className="sub-quote-meta-grid" aria-label="Company and schedule metadata">
+        <div className="sub-quote-meta-box">
+          <span className="sub-summary-section__label">Company & Contact</span>
+          <dl className="sub-quote-dl">
+            <div>
+              <dt>Company Name</dt>
+              <dd>{model.companyName}</dd>
+            </div>
+            <div>
+              <dt>Contact Email</dt>
+              <dd>{model.contactEmail}</dd>
+            </div>
+            <div>
+              <dt>Usage Policy</dt>
+              <dd>{model.quotaPolicyLabel}</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div className="sub-quote-meta-box">
+          <span className="sub-summary-section__label">Quotation Schedule</span>
+          <dl className="sub-quote-dl">
+            <div>
+              <dt>Billing Cycle</dt>
+              <dd>{model.billingCycleLabel}</dd>
+            </div>
+            <div>
+              <dt>Created Date</dt>
+              <dd>{model.createdDateLabel}</dd>
+            </div>
+            <div>
+              <dt>Issued Date</dt>
+              <dd>{model.issuedDateLabel}</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <section aria-label="Resource pricing breakdown">
+        <h3 className="sub-summary-section__label" style={{ marginBottom: 10 }}>
+          Resource Quantities & Pricing
+        </h3>
+        <div className="sub-quote-table-wrap">
+          <table className="sub-quote-table">
+            <thead>
+              <tr>
+                <th scope="col">Resource</th>
+                <th scope="col">Quantity</th>
+                <th scope="col">Unit Price</th>
+                <th scope="col" className="sub-quote-table__num">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {model.resourceRows.map((row) => (
+                <tr key={row.key}>
+                  <td>{row.label}</td>
+                  <td>
+                    {row.quantity.toLocaleString()} {row.unitLabel}
+                  </td>
+                  <td>{formatSubscriptionMoney(row.unitPriceMinor, model.currency)}</td>
+                  <td className="sub-quote-table__num">
+                    {formatSubscriptionMoney(row.totalMinor, model.currency)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section aria-label="Configured additional features">
+        <h3 className="sub-summary-section__label" style={{ marginBottom: 10 }}>
+          Configured Additional Features
+        </h3>
+        {model.configuredFeatures.length === 0 ? (
+          <p className="sub-card__subtitle">No optional additional features configured.</p>
+        ) : (
+          <div className="sub-quote-features">
+            {model.configuredFeatures.map((feat) => (
+              <div key={feat.label} className="sub-summary-line">
+                <span>{feat.label}</span>
+                <span className="sub-summary-line__value">
+                  {formatSubscriptionMoney(feat.amountMinor, model.currency)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="sub-quote-totals" aria-label="Quotation totals">
+        <div className="sub-quote-totals__card">
+          <div className="sub-summary-line">
+            <span>Subtotal</span>
+            <span className="sub-summary-line__value">
+              {formatSubscriptionMoney(model.subtotalMinor, model.currency)}
+            </span>
+          </div>
+          <div className="sub-summary-line">
+            <span>Discount ({model.discountPercentLabel})</span>
+            <span className="sub-summary-line__value">
+              -{formatSubscriptionMoney(model.discountMinor, model.currency)}
+            </span>
+          </div>
+          <div className="sub-summary-line">
+            <span>VAT ({model.vatPercentLabel})</span>
+            <span className="sub-summary-line__value">
+              {formatSubscriptionMoney(model.vatMinor, model.currency)}
+            </span>
+          </div>
+          <div className="sub-summary-total-box" style={{ marginTop: 8 }}>
+            <span className="sub-summary-total-box__label">Total Quotation Amount</span>
+            <strong className="sub-summary-total-box__value">
+              {formatSubscriptionMoney(model.totalMinor, model.currency)}
+            </strong>
+          </div>
+        </div>
+      </section>
+    </article>
+  );
+}

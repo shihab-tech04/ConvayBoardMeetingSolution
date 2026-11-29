@@ -2,13 +2,14 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
 import "@testing-library/jest-dom/vitest";
 
 import { SubscribersPage } from "./SubscribersPage";
 import { SubscriptionConfigPage } from "./SubscriptionConfigPage";
+import { QuotationDetailsPage } from "./QuotationDetailsPage";
 import type { ExtendedSubscriptionDirectory } from "../../services/saas/subscriptionManagement";
 import { convayAuth } from "../../services/supabase/convayAuth";
 
@@ -34,10 +35,10 @@ const uiStubStore = configureStore({
   },
 });
 
-function renderWithAppProviders(ui: React.ReactElement) {
+function renderWithAppProviders(ui: React.ReactElement, initialEntries: string[] = ["/"]) {
   return render(
     <Provider store={uiStubStore}>
-      <MemoryRouter>{ui}</MemoryRouter>
+      <MemoryRouter initialEntries={initialEntries}>{ui}</MemoryRouter>
     </Provider>,
   );
 }
@@ -80,7 +81,7 @@ const sampleDirectory: ExtendedSubscriptionDirectory = {
   ],
 };
 
-describe("SubscribersPage (Cycle 01 listing)", () => {
+describe("SubscribersPage (Cycle 01/02 listing)", () => {
   it("renders Subscriptions heading, Add New Subscription CTA, ordered tabs, and all columns", () => {
     const onAddNew = vi.fn();
     renderWithAppProviders(
@@ -124,23 +125,19 @@ describe("SubscribersPage (Cycle 01 listing)", () => {
     expect(within(table).getByText("SUB-001")).toBeInTheDocument();
     expect(within(table).getByText("SUB-002")).toBeInTheDocument();
 
-    // Sort by Number of Users ascending (12 before 50)
     await user.click(screen.getByRole("button", { name: "Number of Users" }));
     const bodyRows = within(table).getAllByRole("row").slice(1);
     expect(bodyRows[0]).toHaveTextContent("SUB-002");
     expect(bodyRows[1]).toHaveTextContent("SUB-001");
 
-    // Switch to Payment Due tab — Active subscription with Payment Due matches
     await user.click(screen.getByRole("tab", { name: /Payment Due/i }));
     expect(within(table).getByText("SUB-001")).toBeInTheDocument();
     expect(within(table).queryByText("SUB-002")).not.toBeInTheDocument();
 
-    // Open Details drawer for SUB-001
     await user.click(screen.getByRole("button", { name: /Details — 11111111/i }));
     expect(screen.getByRole("dialog")).toHaveTextContent("Dhaka Bank PLC · SUB-001");
     await user.click(screen.getByRole("button", { name: "Close details" }));
 
-    // Switch back to All and search
     await user.click(screen.getByRole("tab", { name: /All Subscriptions/i }));
     const searchInput = screen.getByPlaceholderText(/Search by Subscription ID/i);
     await user.type(searchInput, "Apex");
@@ -149,11 +146,13 @@ describe("SubscribersPage (Cycle 01 listing)", () => {
   });
 });
 
-describe("SubscriptionConfigPage (Cycle 01 two-column configurator)", () => {
-  it("recalculates summary dynamically in ৳ when resources, toggles, discount, and VAT change", async () => {
+describe("SubscriptionConfigPage & QuotationDetailsPage (Cycle 02)", () => {
+  it("recalculates summary dynamically in ৳ without exposing developer wording", async () => {
     const user = userEvent.setup();
     vi.spyOn(convayAuth, "authenticatedRequest").mockRejectedValue(new Error("offline"));
-    renderWithAppProviders(<SubscriptionConfigPage />);
+    const { container } = renderWithAppProviders(<SubscriptionConfigPage />);
+
+    expect(container.textContent).not.toMatch(/\bSQL\b|Supabase/i);
 
     const usersQty = screen.getByLabelText("Quantity (user)");
     const usersPrice = screen.getByLabelText("Unit price (৳ / user)");
@@ -180,7 +179,7 @@ describe("SubscriptionConfigPage (Cycle 01 two-column configurator)", () => {
     expect(screen.getByTestId("summary-total")).toHaveTextContent("৳6,210.00");
   });
 
-  it("shows honest SQL contract boundary error when attempting to persist Quarterly cycle", async () => {
+  it("shows honest contract boundary error when attempting to persist Quarterly cycle", async () => {
     const user = userEvent.setup();
     vi.spyOn(convayAuth, "authenticatedRequest").mockRejectedValue(new Error("offline"));
     renderWithAppProviders(<SubscriptionConfigPage />);
@@ -197,10 +196,10 @@ describe("SubscriptionConfigPage (Cycle 01 two-column configurator)", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/Quarterly billing cycle is not yet supported/i);
   });
 
-  it("persists draft quote cleanly through verified SQL RPC readback", async () => {
+  it("generates quotation, opens Quotation Details, and generates invoice after readback validation", async () => {
     const user = userEvent.setup();
-    const onSaved = vi.fn();
-    let savedQuoteRecord: Record<string, unknown> | null = null;
+    let quoteRecord: Record<string, unknown> | null = null;
+    let invoiceRecord: Record<string, unknown> | null = null;
 
     vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
       if (path.includes("convay_company_directory")) {
@@ -212,7 +211,7 @@ describe("SubscriptionConfigPage (Cycle 01 two-column configurator)", () => {
           p_payload?: Record<string, unknown>;
         };
         if (body.p_action === "create_quote") {
-          savedQuoteRecord = {
+          quoteRecord = {
             id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             organization_name: body.p_payload?.organization_name,
             contact_email: body.p_payload?.contact_email,
@@ -230,26 +229,48 @@ describe("SubscriptionConfigPage (Cycle 01 two-column configurator)", () => {
                 { key: "storage_gb", quantity: 0, rate_minor: 0, total_minor: 0 },
                 { key: "participant_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
               ],
-              base_minor: 0,
-              subtotal_minor: 100000,
+              base_minor: 50000,
+              subtotal_minor: 150000,
               discount_minor: 0,
               tax_minor: 0,
-              total_minor: 100000,
+              total_minor: 150000,
             },
-            subtotal_minor: 100000,
+            subtotal_minor: 150000,
             discount_minor: 0,
             tax_minor: 0,
-            total_minor: 100000,
+            total_minor: 150000,
             created_at: "2026-11-28T10:00:00Z",
             issued_at: null,
           };
-          return new Response(JSON.stringify({ quote: savedQuoteRecord }), { status: 200 });
+          return new Response(JSON.stringify({ quote: quoteRecord }), { status: 200 });
+        }
+        if (body.p_action === "issue_quote" && quoteRecord) {
+          quoteRecord = {
+            ...quoteRecord,
+            status: "issued",
+            revision: 2,
+            issued_at: "2026-11-28T10:05:00Z",
+          };
+          return new Response(JSON.stringify({ quote: quoteRecord }), { status: 200 });
+        }
+        if (body.p_action === "create_invoice" && quoteRecord) {
+          invoiceRecord = {
+            id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+            quote_id: quoteRecord.id,
+            status: "draft",
+            currency: "BDT",
+            total_minor: 150000,
+            amount_paid_minor: 0,
+            created_at: "2026-11-28T10:06:00Z",
+            issued_at: null,
+          };
+          return new Response(JSON.stringify({ invoice: invoiceRecord }), { status: 200 });
         }
         if (body.p_action === "list") {
           return new Response(
             JSON.stringify({
-              quotes: savedQuoteRecord ? [savedQuoteRecord] : [],
-              invoices: [],
+              quotes: quoteRecord ? [quoteRecord] : [],
+              invoices: invoiceRecord ? [invoiceRecord] : [],
               payment_provider_connected: false,
               usage_metering_activated: false,
               tenant_isolation_certified: false,
@@ -261,7 +282,14 @@ describe("SubscriptionConfigPage (Cycle 01 two-column configurator)", () => {
       return new Response(JSON.stringify({ message: "Unexpected RPC" }), { status: 400 });
     });
 
-    renderWithAppProviders(<SubscriptionConfigPage onSaved={onSaved} />);
+    const { container } = renderWithAppProviders(
+      <Routes>
+        <Route path="/subscribers/overview/new" element={<SubscriptionConfigPage />} />
+        <Route path="/subscribers/overview/quotations/:quoteId" element={<QuotationDetailsPage />} />
+        <Route path="/subscribers/overview" element={<div>Subscriptions Home</div>} />
+      </Routes>,
+      ["/subscribers/overview/new"],
+    );
 
     await user.type(screen.getByLabelText(/Company Name/i), "BRAC Bank PLC");
     await user.type(screen.getByLabelText(/Subscription Name/i), "Monthly Governance");
@@ -274,9 +302,30 @@ describe("SubscriptionConfigPage (Cycle 01 two-column configurator)", () => {
     await user.clear(usersPrice);
     await user.type(usersPrice, "200");
 
-    await user.click(screen.getByRole("button", { name: "Save as Draft" }));
+    await user.click(screen.getByRole("switch", { name: "Transcription" }));
+    const featCharge = screen.getByLabelText("Charge (৳)");
+    await user.clear(featCharge);
+    await user.type(featCharge, "500");
 
-    expect(onSaved).toHaveBeenCalledTimes(1);
-    expect(onSaved.mock.calls[0][0].total_minor).toBe(100000);
+    await user.click(screen.getByRole("button", { name: "Generate Quotation" }));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Quotation Details" })).toBeInTheDocument();
+    expect(screen.getByText("QTE-AAAAAAAA")).toBeInTheDocument();
+    expect(screen.getByText("BRAC Bank PLC")).toBeInTheDocument();
+    expect(screen.getByText("ops@bracbank.example.com")).toBeInTheDocument();
+    expect(screen.getByText("Transcription")).toBeInTheDocument();
+    expect(screen.getAllByText("৳1,500.00").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole("button", { name: "Download PDF" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Print" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to Subscriptions" })).toBeInTheDocument();
+
+    // Generate Invoice from issued Quotation Details
+    await user.click(screen.getByRole("button", { name: "Generate Invoice" }));
+    const modal = screen.getByRole("dialog");
+    await user.click(within(modal).getByRole("button", { name: "Generate Invoice" }));
+
+    expect(await screen.findByText(/INV-DDDDDDDD/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Issue Invoice" })).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/\bSQL\b|Supabase/i);
   });
 });

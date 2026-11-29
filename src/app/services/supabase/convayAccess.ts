@@ -213,6 +213,7 @@ export function permissionForPath(path: string): string | null {
 }
 function permissionForCanonicalPath(clean: string): string | null {
   if (direct[clean]) return direct[clean];
+  if (/^subscribers\/overview\/(new|quotations\/[^/]+)$/.test(clean)) return "admin_users";
   if (/^meetings\/quick-meeting\/[^/]+$/.test(clean)) return "mtg_create";
   if (/^meetings\/[^/]+\/(live|record)$/.test(clean))
     return clean.endsWith("/live") ? "mtg_join" : "mtg_view";
