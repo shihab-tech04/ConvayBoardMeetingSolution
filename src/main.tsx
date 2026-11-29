@@ -83,19 +83,12 @@ function removeBrokenPrototypeState() {
   }
 }
 
-if (!sessionStorage.getItem(RECOVERY_KEY)) {
-  removeBrokenPrototypeState();
-  sessionStorage.setItem(RECOVERY_KEY, "done");
+removeBrokenPrototypeState();
 
-  // Force a complete document and stylesheet reload rather than another
-  // hot-module replacement.
-  window.location.reload();
-} else {
-  const rootElement = document.getElementById("root");
+const rootElement = document.getElementById("root");
 
-  if (!rootElement) {
-    throw new Error("Application root element was not found.");
-  }
-
-  createRoot(rootElement).render(<App />);
+if (!rootElement) {
+  throw new Error("Application root element was not found.");
 }
+
+createRoot(rootElement).render(<App />);
