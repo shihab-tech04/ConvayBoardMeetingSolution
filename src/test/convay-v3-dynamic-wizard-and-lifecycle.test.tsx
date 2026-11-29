@@ -311,6 +311,32 @@ describe("DynamicMeetingWizard confirmation, retry, validation, and preview guar
       "Preview completed — no meeting records were saved or invitations sent.",
     );
   });
+
+  it("consumes and passes _request_id through to onSubmitMeeting for atomic deduplication", async () => {
+    const def = makeTwoStepCustomDefinition();
+    def.steps = [def.steps[0]];
+    const onSubmitMeeting = vi.fn().mockResolvedValue(true);
+
+    render(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        definition={def}
+        onClose={vi.fn()}
+        onSubmitMeeting={onSubmitMeeting}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Sponsor Code/i), {
+      target: { value: "BD-777" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Schedule Meeting" }));
+
+    await waitFor(() => expect(onSubmitMeeting).toHaveBeenCalledOnce());
+    const submittedPayload = onSubmitMeeting.mock.calls[0][0] as Record<string, unknown>;
+    expect(typeof submittedPayload._request_id).toBe("string");
+    expect((submittedPayload._request_id as string).length).toBeGreaterThan(5);
+  });
 });
 
 describe("Gate 4 planning and lifecycle catalog readiness", () => {

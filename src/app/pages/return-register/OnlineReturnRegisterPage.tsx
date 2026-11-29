@@ -1155,6 +1155,7 @@ export function OnlineReturnRegisterPage() {
         readiness:        "In Preparation",
         participant_count: "0", agenda_count: "0", document_count: "0",
         draft_current_step: String(savedStep.index),
+        request_id:       String(values._request_id ?? crypto.randomUUID()),
         updated_at: now,
       };
 
@@ -1387,6 +1388,7 @@ export function OnlineReturnRegisterPage() {
         participant_count: "0",
         agenda_count:    "0",
         document_count:  "0",
+        request_id:      String(values._request_id ?? crypto.randomUUID()),
         updated_at:      now,
       };
 
