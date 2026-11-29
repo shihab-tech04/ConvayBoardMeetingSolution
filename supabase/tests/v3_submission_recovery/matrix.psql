@@ -1,0 +1,99 @@
+\set ON_ERROR_STOP on
+-- Disposable PostgreSQL fixture only. No real Supabase credentials/data.
+create role anon nologin;
+create role authenticated nologin;
+create schema auth;
+create schema convay_private;
+grant usage on schema auth,convay_private to authenticated;
+create function auth.uid() returns uuid language sql stable as $$
+ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid
+$$;
+create function convay_private.registry_authorized(text,text) returns boolean language sql stable as $$
+ select auth.uid() in ('00000000-0000-4000-8000-000000000001'::uuid,'00000000-0000-4000-8000-000000000002'::uuid)
+$$;
+create function convay_private.legacy_unscoped_authorized() returns boolean language sql stable as $$
+ select coalesce(auth.uid() in ('00000000-0000-4000-8000-000000000001'::uuid,'00000000-0000-4000-8000-000000000002'::uuid),false)
+$$;
+create function convay_private.tenant_member_active(uuid) returns boolean language sql stable as $$
+ select coalesce(auth.uid()='00000000-0000-4000-8000-000000000001'::uuid and $1='10000000-0000-4000-8000-000000000001'::uuid,false)
+$$;
+create table public.convay_entity_records (
+ entity_key text not null, record_id text not null, payload jsonb not null,
+ tenant_id uuid, primary key(entity_key,record_id)
+);
+alter table public.convay_entity_records enable row level security;
+grant select,insert,update,delete on public.convay_entity_records to authenticated;
+create policy fixture_access on public.convay_entity_records for all to authenticated
+ using (convay_private.registry_authorized(entity_key,'read') and
+ ((tenant_id is null and convay_private.legacy_unscoped_authorized()) or convay_private.tenant_member_active(tenant_id)))
+ with check (convay_private.registry_authorized(entity_key,'create') and
+ ((tenant_id is null and convay_private.legacy_unscoped_authorized()) or convay_private.tenant_member_active(tenant_id)));
+\ir ../../sql/convay_meeting_submission_recovery.sql
+
+set role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',false);
+do $test$
+declare
+ r1 uuid:='20000000-0000-4000-8000-000000000001';
+ r2 uuid:='20000000-0000-4000-8000-000000000002';
+ r3 uuid:='20000000-0000-4000-8000-000000000003';
+begin
+ if public.convay_read_meeting_submission(r1)->>'state'<>'not_found' then raise exception 'initial missing receipt'; end if;
+ insert into public.convay_entity_records values ('bms.meetings','M1',jsonb_build_object('request_id',r1),null);
+ if public.convay_read_meeting_submission(r1)->>'record_id'<>'M1' then raise exception 'receipt readback'; end if;
+ begin
+  insert into public.convay_entity_records values ('bms.meetings','DUP',jsonb_build_object('request_id',r1),null);
+  raise exception 'duplicate unexpectedly succeeded';
+ exception when unique_violation then null; end;
+ if exists(select 1 from public.convay_entity_records where record_id='DUP') then raise exception 'duplicate record persisted'; end if;
+ update public.convay_entity_records set payload=payload||jsonb_build_object('request_id',r2) where record_id='M1';
+ if public.convay_read_meeting_submission(r1)->>'record_id'<>'M1' or public.convay_read_meeting_submission(r2)->>'operation'<>'update' then raise exception 'receipt history lost'; end if;
+ update public.convay_entity_records set payload=payload||'{"title":"Updated"}'::jsonb where record_id='M1';
+ begin
+  insert into public.convay_entity_records values ('bms.meetings','ROLLBACK',jsonb_build_object('request_id',r3),null);
+  insert into public.convay_entity_records values ('bms.meetings','M1','{}',null);
+ exception when unique_violation then null; end;
+ if public.convay_read_meeting_submission(r3)->>'state'<>'not_found' or exists(select 1 from public.convay_entity_records where record_id='ROLLBACK') then raise exception 'atomic rollback failed'; end if;
+ begin
+  insert into public.convay_entity_records values ('bms.meetings','BAD','{"request_id":"bad"}',null);
+  raise exception 'invalid ID allowed';
+ exception when invalid_parameter_value then null; end;
+ begin
+  insert into convay_private.meeting_submission_receipts(actor_id,request_id,record_id,operation) values(auth.uid(),r3,'FAKE','create');
+  raise exception 'forged receipt allowed';
+ exception when insufficient_privilege then null; end;
+ insert into public.convay_entity_records values ('bms.meetings','LEGACY','{}',null);
+ delete from public.convay_entity_records where record_id='M1';
+ if public.convay_read_meeting_submission(r1)->>'state'<>'unavailable' then raise exception 'deleted record falsely confirmed'; end if;
+ begin
+  insert into public.convay_entity_records values ('bms.meetings','AFTER_DELETE',jsonb_build_object('request_id',r1),null);
+  raise exception 'deleted receipt reused';
+ exception when unique_violation then null; end;
+end $test$;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000002',false);
+do $test$
+declare r1 uuid:='20000000-0000-4000-8000-000000000001';
+begin
+ if public.convay_read_meeting_submission(r1)->>'state'<>'not_found' then raise exception 'other actor receipt leaked'; end if;
+ insert into public.convay_entity_records values ('bms.meetings','M2',jsonb_build_object('request_id',r1),null);
+ if public.convay_read_meeting_submission(r1)->>'record_id'<>'M2' then raise exception 'independent actor receipt failed'; end if;
+ begin
+  insert into public.convay_entity_records values ('bms.meetings','TENANT_DENIED',jsonb_build_object('request_id',gen_random_uuid()),'10000000-0000-4000-8000-000000000001');
+  raise exception 'tenant boundary bypassed';
+ exception when insufficient_privilege then null; end;
+end $test$;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000003',false);
+do $test$
+begin
+ begin
+  perform public.convay_read_meeting_submission('20000000-0000-4000-8000-000000000001');
+  raise exception 'unpermitted read allowed';
+ exception when insufficient_privilege then null; end;
+end $test$;
+reset role;
+do $test$
+begin
+ if has_function_privilege('anon','public.convay_read_meeting_submission(uuid)','EXECUTE') then raise exception 'anonymous grant'; end if;
+ if has_table_privilege('authenticated','convay_private.meeting_submission_receipts','INSERT') or has_table_privilege('authenticated','convay_private.meeting_submission_receipts','UPDATE') or has_table_privilege('authenticated','convay_private.meeting_submission_receipts','DELETE') then raise exception 'receipt writable'; end if;
+end $test$;
+select 'SQL-01 isolated guard, rollback, readback, actor and privilege checks PASS' as result;
