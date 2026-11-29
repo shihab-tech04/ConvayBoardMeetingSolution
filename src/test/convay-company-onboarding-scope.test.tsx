@@ -49,6 +49,8 @@ const profile=(id:string)=>({company:company(id),members:[],templates:[],events:
 const invitation=(tenantId:string,email:string)=>({tenant_id:tenantId,email,user_id:"33333333-3333-4333-8333-333333333333",membership_role:"member",status:"pending",request_id:"44444444-4444-4444-8444-444444444444",requested_at:"2026-11-25",expires_at:"2026-12-01",claimed_at:null});
 const deferred=<T,>()=>{let resolve!:(v:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return{promise,resolve};};
 beforeEach(()=>{
+  // jsdom does not implement browser element scrolling; keep real interaction assertions.
+  if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = vi.fn();
   Object.values(hooks).forEach(h=>h.mockReset());
   hooks.list.mockResolvedValue({companies:[company(a),company(b)],...flags});
   hooks.read.mockImplementation(async(id:string)=>profile(id));
