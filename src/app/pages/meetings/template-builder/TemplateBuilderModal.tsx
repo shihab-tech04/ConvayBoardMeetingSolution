@@ -260,10 +260,10 @@ export function TemplateBuilderModal({
   // ── Builder step/section/field mutators ─────────────────────────────────────
 
   const handleAddStep = (newStep: TemplateBuilderStep, insertIndex: number) => {
-    setBuilderDef((prev) => {
-      const steps = insertArrayItemAt(prev.steps, newStep, insertIndex);
-      return { steps };
-    });
+    setBuilderDef((prev) => ({
+      ...prev,
+      steps: insertArrayItemAt(prev.steps, newStep, insertIndex),
+    }));
     const clampedIdx = Math.min(Math.max(0, insertIndex), builderDef.steps.length);
     setActiveStepIndex(clampedIdx);
     setFormError("");
@@ -306,6 +306,7 @@ export function TemplateBuilderModal({
   const handleUpdateActiveStepMeta = (patch: Partial<TemplateBuilderStep>) => {
     if (!activeStep || isReadOnly) return;
     setBuilderDef((prev) => ({
+      ...prev,
       steps: prev.steps.map((step, i) => (i === activeStepIndex ? { ...step, ...patch } : step)),
     }));
   };
@@ -313,6 +314,7 @@ export function TemplateBuilderModal({
   const handleRemoveActiveStep = () => {
     if (!activeStep || isReadOnly) return;
     setBuilderDef((prev) => ({
+      ...prev,
       steps: prev.steps.filter((_, i) => i !== activeStepIndex),
     }));
     setActiveStepIndex((prevIdx) => Math.max(0, prevIdx - 1));
@@ -321,6 +323,7 @@ export function TemplateBuilderModal({
   const handleSaveSection = (values: { title: string; description: string; iconKey: string }) => {
     if (!activeStep || isReadOnly) return;
     setBuilderDef((prev) => ({
+      ...prev,
       steps: prev.steps.map((step) => {
         if (step.id !== sectionModalState.stepId) return step;
         if (sectionModalState.mode === "create") {
@@ -355,6 +358,7 @@ export function TemplateBuilderModal({
   const handleMoveSection = (sectionIndex: number, direction: -1 | 1) => {
     if (!activeStep || isReadOnly) return;
     setBuilderDef((prev) => ({
+      ...prev,
       steps: prev.steps.map((step, idx) =>
         idx === activeStepIndex
           ? { ...step, sections: reorderArrayItem(step.sections, sectionIndex, sectionIndex + direction) }
@@ -371,6 +375,7 @@ export function TemplateBuilderModal({
       return;
     }
     setBuilderDef((prev) => ({
+      ...prev,
       steps: prev.steps.map((step, idx) =>
         idx === activeStepIndex
           ? { ...step, sections: step.sections.filter((secItem) => secItem.id !== sectionId) }
@@ -399,6 +404,7 @@ export function TemplateBuilderModal({
           id: createUniqueId(field.key || "field", allFieldIds),
         };
         return {
+          ...prev,
           steps: prev.steps.map((step) => {
             if (step.id !== targetStepId) return step;
             return {
@@ -416,6 +422,7 @@ export function TemplateBuilderModal({
       const existingId = field.id ?? fieldModalState.field?.id;
       if (!existingId) return prev;
       const updatedSteps = {
+        ...prev,
         steps: prev.steps.map((step) => ({
           ...step,
           sections: step.sections.map((sec) => ({
@@ -444,6 +451,7 @@ export function TemplateBuilderModal({
   const handleMoveFieldInSection = (sectionId: string, fieldIdx: number, direction: -1 | 1) => {
     if (!activeStep || isReadOnly) return;
     setBuilderDef((prev) => ({
+      ...prev,
       steps: prev.steps.map((step, sIdx) => {
         if (sIdx !== activeStepIndex) return step;
         return {
@@ -467,6 +475,7 @@ export function TemplateBuilderModal({
       return;
     }
     setBuilderDef((prev) => ({
+      ...prev,
       steps: prev.steps.map((step, sIdx) => {
         if (sIdx !== activeStepIndex) return step;
         return {
@@ -844,12 +853,12 @@ export function TemplateBuilderModal({
 
           {/* Horizontal V3 Stepper + Step Management Row */}
           <nav
-            className="wiz-stepper"
+            className="wiz-stepper wiz-stepper--scrollable"
             aria-label="Template steps"
             style={{ borderRadius: 12, border: "1px solid var(--border)" }}
           >
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-              <ol className="wiz-stepper__rail" style={{ flex: 1, minWidth: 0 }}>
+              <ol className="wiz-stepper__rail" style={{ flex: "1 1 320px", minWidth: 0, width: "100%" }}>
                 {builderDef.steps.length === 0 ? (
                   <li style={{ fontSize: 12.5, color: "var(--muted-foreground)", padding: "6px 4px" }}>
                     Meeting Steps (0 configured)
@@ -868,8 +877,11 @@ export function TemplateBuilderModal({
                         <button
                           type="button"
                           className={`wiz-stepper__card ${isActive ? "wiz-stepper__card--active" : "wiz-stepper__card--completed"}`}
+                          style={{ flexShrink: 0 }}
                           onClick={() => setActiveStepIndex(idx)}
                           aria-current={isActive ? "step" : undefined}
+                          aria-label={`Step ${idx + 1}: ${step.title}`}
+                          title={step.title}
                         >
                           <span className="wiz-stepper__icon" aria-hidden="true">
                             <StepIcon size={13} strokeWidth={2} />
@@ -1253,8 +1265,10 @@ export function TemplateBuilderModal({
         steps={builderDef.steps}
         onClose={() => setReorderOpen(false)}
         onApply={(reordered) => {
-          setBuilderDef({ steps: reordered });
-          setActiveStepIndex(0);
+          const activeId = activeStep?.id;
+          setBuilderDef((prev) => ({ ...prev, steps: reordered }));
+          const nextIdx = activeId ? reordered.findIndex((s) => s.id === activeId) : 0;
+          setActiveStepIndex(nextIdx >= 0 ? nextIdx : 0);
         }}
       />
 

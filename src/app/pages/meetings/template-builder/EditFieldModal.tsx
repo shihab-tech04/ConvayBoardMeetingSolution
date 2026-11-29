@@ -142,8 +142,8 @@ export function EditFieldModal({
     () =>
       steps
         .flatMap((s) => collectStepFields(s))
-        .filter((f) => f.key !== (initialField?.key ?? key)),
-    [steps, initialField?.key, key],
+        .filter((f) => (initialField?.id ? f.id !== initialField.id : f.key !== key)),
+    [steps, initialField?.id, key],
   );
 
   const isChoiceWidget = ["select", "multiselect", "searchable-select", "radio"].includes(uiType);
@@ -185,65 +185,89 @@ export function EditFieldModal({
       }
     }
 
+    const destinationStep = steps.find((s) => s.id === targetStepId);
+    if (!destinationStep || !destinationStep.sections.some((sec) => sec.id === targetSectionId)) {
+      setError("Select a valid target step and section for this field.");
+      return;
+    }
+    const isMovingIntoNewStep =
+      mode === "create" || (mode === "edit" && targetStepId !== sourceStepId);
+    if (isMovingIntoNewStep && collectStepFields(destinationStep).length >= 30) {
+      setError(`Step "${destinationStep.title}" already has the maximum of 30 fields.`);
+      return;
+    }
+
+    const isTextValidationType = ["text", "textarea", "email", "phone"].includes(uiType);
+    const isNumericValidationType = uiType === "number";
     const validationRule: TemplateBuilderField["validation"] = {};
-    if (minLengthText.trim()) {
-      const n = Number(minLengthText.trim());
-      if (!Number.isInteger(n) || n < 0) {
-        setError("Minimum length must be a non-negative whole number.");
+    if (isTextValidationType) {
+      if (minLengthText.trim()) {
+        const n = Number(minLengthText.trim());
+        if (!Number.isInteger(n) || n < 0) {
+          setError("Minimum length must be a non-negative whole number.");
+          return;
+        }
+        validationRule.minLength = n;
+      }
+      if (maxLengthText.trim()) {
+        const n = Number(maxLengthText.trim());
+        if (!Number.isInteger(n) || n < 1) {
+          setError("Maximum length must be a positive whole number.");
+          return;
+        }
+        validationRule.maxLength = n;
+      }
+      if (
+        validationRule.minLength !== undefined &&
+        validationRule.maxLength !== undefined &&
+        validationRule.minLength > validationRule.maxLength
+      ) {
+        setError("Minimum length cannot exceed maximum length.");
         return;
       }
-      validationRule.minLength = n;
+      if (patternText.trim()) {
+        try {
+          new RegExp(patternText.trim());
+        } catch {
+          setError("Validation pattern must be a valid regular expression.");
+          return;
+        }
+        validationRule.pattern = patternText.trim();
+      }
     }
-    if (maxLengthText.trim()) {
-      const n = Number(maxLengthText.trim());
-      if (!Number.isInteger(n) || n < 1) {
-        setError("Maximum length must be a positive whole number.");
+    if (isNumericValidationType) {
+      if (minNumText.trim()) {
+        const n = Number(minNumText.trim());
+        if (!Number.isFinite(n)) {
+          setError("Minimum value must be a valid number.");
+          return;
+        }
+        validationRule.min = n;
+      }
+      if (maxNumText.trim()) {
+        const n = Number(maxNumText.trim());
+        if (!Number.isFinite(n)) {
+          setError("Maximum value must be a valid number.");
+          return;
+        }
+        validationRule.max = n;
+      }
+      if (
+        validationRule.min !== undefined &&
+        validationRule.max !== undefined &&
+        validationRule.min > validationRule.max
+      ) {
+        setError("Minimum numeric value cannot exceed maximum value.");
         return;
       }
-      validationRule.maxLength = n;
-    }
-    if (
-      validationRule.minLength !== undefined &&
-      validationRule.maxLength !== undefined &&
-      validationRule.minLength > validationRule.maxLength
-    ) {
-      setError("Minimum length cannot exceed maximum length.");
-      return;
-    }
-    if (minNumText.trim()) {
-      const n = Number(minNumText.trim());
-      if (!Number.isFinite(n)) {
-        setError("Minimum value must be a valid number.");
-        return;
-      }
-      validationRule.min = n;
-    }
-    if (maxNumText.trim()) {
-      const n = Number(maxNumText.trim());
-      if (!Number.isFinite(n)) {
-        setError("Maximum value must be a valid number.");
-        return;
-      }
-      validationRule.max = n;
-    }
-    if (
-      validationRule.min !== undefined &&
-      validationRule.max !== undefined &&
-      validationRule.min > validationRule.max
-    ) {
-      setError("Minimum numeric value cannot exceed maximum value.");
-      return;
-    }
-    if (patternText.trim()) {
-      try {
-        new RegExp(patternText.trim());
-      } catch {
-        setError("Validation pattern must be a valid regular expression.");
-        return;
-      }
-      validationRule.pattern = patternText.trim();
     }
     const hasValidation = Object.keys(validationRule).length > 0;
+
+    const effectiveKey = initialField?.locked ? initialField.key : cleanKey;
+    if (condFieldKey.trim() === effectiveKey) {
+      setError("A field condition cannot reference the field itself.");
+      return;
+    }
 
     let parsedCondition: TemplateFieldCondition | undefined;
     if (condFieldKey.trim()) {
@@ -267,6 +291,19 @@ export function EditFieldModal({
     let normalizedDefault: TemplateBuilderField["defaultValue"];
     if (uiType === "checkbox" || uiType === "toggle") {
       normalizedDefault = defaultValue === "true";
+    } else if (uiType === "multiselect") {
+      const items = defaultValue
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (items.length > 0) normalizedDefault = items;
+    } else if (uiType === "number" && defaultValue.trim()) {
+      const numDefault = Number(defaultValue.trim());
+      if (!Number.isFinite(numDefault)) {
+        setError("Default value for a number field must be a valid number.");
+        return;
+      }
+      normalizedDefault = String(numDefault);
     } else if (defaultValue.trim()) {
       normalizedDefault = defaultValue.trim();
     }
@@ -275,7 +312,7 @@ export function EditFieldModal({
       field: {
         ...(initialField ?? {}),
         id: initialField?.id,
-        key: initialField?.locked ? initialField.key : cleanKey,
+        key: effectiveKey,
         label: cleanLabel,
         uiType,
         sqlType: mapWidgetToSqlType(uiType),
@@ -284,7 +321,7 @@ export function EditFieldModal({
         placeholder: placeholder.trim() || undefined,
         helper: helper.trim() || undefined,
         defaultValue: normalizedDefault,
-        options: rawParsedOptions ?? initialField?.options,
+        options: isChoiceWidget ? (rawParsedOptions ?? initialField?.options) : undefined,
         optionsSource: isDynamicOptions ? initialField.optionsSource : "static",
         condition: parsedCondition,
         validation: hasValidation ? validationRule : undefined,

@@ -138,11 +138,15 @@ export function SelectMeetingTemplateModal({
   }, [templates, search]);
 
   const handleChoose = async (entry: MeetingTemplateDirectoryEntry) => {
-    if (entry.published_revision === null || selectingId) return;
+    const rev = entry.published_revision;
+    if (rev === null || !Number.isSafeInteger(rev) || rev < 1 || selectingId) return;
     setSelectingId(entry.id);
     setError("");
     try {
-      const version = await readManagedTemplate(entry.id, entry.published_revision);
+      const version = await readManagedTemplate(entry.id, rev);
+      if (version.revision !== rev) {
+        throw new Error("Template revision readback did not match the selected published version.");
+      }
       onSelectTemplate({ directoryEntry: entry, version });
     } catch (err) {
       setError(

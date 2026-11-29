@@ -997,53 +997,67 @@ export function OnlineReturnRegisterPage() {
       const templateId = typeof freshRow.template_id === "string"
         ? freshRow.template_id.trim()
         : "";
-      const rawRev = Number(freshRow.template_revision ?? 0);
-      const templateRevision = Number.isSafeInteger(rawRev) && rawRev >= 1 ? rawRev : undefined;
-      const isVerifiedLegacy = !rawSnap && !templateId && !templateRevision;
+      const templateKey = typeof freshRow.template_key === "string"
+        ? freshRow.template_key.trim()
+        : "";
+      const hasRawRev =
+        freshRow.template_revision !== undefined &&
+        freshRow.template_revision !== null &&
+        String(freshRow.template_revision).trim() !== "";
+      const rawRev = Number(freshRow.template_revision);
+      const templateRevision = Number.isSafeInteger(rawRev) && rawRev >= 1 ? rawRev : null;
+      const isVerifiedLegacy = !rawSnap && !templateId && !hasRawRev && !templateKey;
 
-      let hydratedDef: TemplateBuilderDefinition | null = null;
+      let hydratedDef: TemplateBuilderDefinition;
       const tplTitle = String(freshRow.template_title ?? "Board Meeting");
 
-      if (rawSnap) {
-        try {
-          const parsed: unknown = JSON.parse(rawSnap);
-          hydratedDef = validateBuilderDefinition(parsed, { allowEmpty: false });
-        } catch {
-          if (templateId) {
-            try {
-              const pinned = await readManagedTemplate(templateId, templateRevision);
-              hydratedDef = hydrateFromSqlDefinition(pinned.definition);
-              toast.info("Restored the draft workflow from its pinned template version.");
-            } catch (recoverErr) {
-              toast.error(
-                recoverErr instanceof Error
-                  ? recoverErr.message
-                  : "Saved draft template snapshot is corrupted and could not be recovered.",
-              );
-              return;
-            }
-          } else {
-            toast.error("Saved draft template snapshot is invalid. Refresh or recreate the draft.");
-            return;
-          }
+      if (isVerifiedLegacy) {
+        hydratedDef = buildClassicBoardMeetingDefinition();
+      } else {
+        if (!templateId || templateRevision === null) {
+          toast.error(
+            "This dynamic draft does not specify an immutable template ID and revision and cannot be opened.",
+          );
+          return;
         }
-      } else if (templateId) {
         try {
           const pinned = await readManagedTemplate(templateId, templateRevision);
+          if (pinned.id !== templateId || pinned.revision !== templateRevision) {
+            throw new Error("Immutable template revision mismatch during draft resume.");
+          }
           hydratedDef = hydrateFromSqlDefinition(pinned.definition);
         } catch (recoverErr) {
           toast.error(
             recoverErr instanceof Error
               ? recoverErr.message
-              : "Could not load the pinned template version for this draft.",
+              : "Could not load the pinned immutable template version for this draft.",
           );
           return;
         }
-      } else if (isVerifiedLegacy) {
-        hydratedDef = buildClassicBoardMeetingDefinition();
-      } else {
-        toast.error("This draft references an incomplete template revision and cannot be opened.");
-        return;
+
+        if (rawSnap) {
+          try {
+            const parsed: unknown = JSON.parse(rawSnap);
+            const validatedSnap = validateBuilderDefinition(parsed, { allowEmpty: false });
+            const authKeys = hydratedDef.steps.flatMap((s) => [
+              s.id,
+              ...collectStepFields(s).map((f) => f.key),
+            ]);
+            const snapKeys = validatedSnap.steps.flatMap((s) => [
+              s.id,
+              ...collectStepFields(s).map((f) => f.key),
+            ]);
+            if (JSON.stringify(authKeys) !== JSON.stringify(snapKeys)) {
+              toast.info(
+                `Draft layout differed from pinned template v${templateRevision}; loaded verified SQL revision v${templateRevision}.`,
+              );
+            }
+          } catch {
+            toast.info(
+              `Saved snapshot was invalid; loaded verified SQL template revision v${templateRevision}.`,
+            );
+          }
+        }
       }
 
       let extraCustomValues: Record<string, EntryFormValue> = {};
@@ -1066,9 +1080,9 @@ export function OnlineReturnRegisterPage() {
         definition: hydratedDef,
         templateMeta: {
           templateId: templateId || undefined,
-          templateKey: typeof freshRow.template_key === "string" ? freshRow.template_key : undefined,
+          templateKey: templateKey || undefined,
           templateTitle: tplTitle,
-          templateRevision,
+          templateRevision: templateRevision ?? undefined,
         },
         initialValues: { ...extraCustomValues, ...restoredBase },
         initialStep: Math.min(Math.max(0, stepIndex), Math.max(0, hydratedDef.steps.length - 1)),
@@ -1094,11 +1108,18 @@ export function OnlineReturnRegisterPage() {
       const templatePayload: Record<string, unknown> = {};
       if (values._template_context && typeof values._template_context === "object") {
         const ctx = values._template_context as Record<string, unknown>;
-        if (ctx.template_id) templatePayload.template_id = ctx.template_id;
+        const ctxId = typeof ctx.template_id === "string" ? ctx.template_id.trim() : "";
+        const ctxRev = Number(ctx.template_revision);
+        if (activeTemplateDef && (!ctxId || !Number.isSafeInteger(ctxRev) || ctxRev < 1)) {
+          throw new Error("Dynamic drafts require an immutable template ID and revision.");
+        }
+        if (ctxId) templatePayload.template_id = ctxId;
         if (ctx.template_key) templatePayload.template_key = ctx.template_key;
-        if (ctx.template_revision) templatePayload.template_revision = ctx.template_revision;
+        if (Number.isSafeInteger(ctxRev) && ctxRev >= 1) templatePayload.template_revision = ctxRev;
         if (ctx.template_title) templatePayload.template_title = ctx.template_title;
         if (ctx.template_snapshot_json) templatePayload.template_snapshot_json = ctx.template_snapshot_json;
+      } else if (activeTemplateDef) {
+        throw new Error("Dynamic drafts require explicit template metadata and revision.");
       }
       if (activeTemplateDef) {
         const customAns: Record<string, unknown> = {};
@@ -1312,11 +1333,20 @@ export function OnlineReturnRegisterPage() {
       const templatePayload: Record<string, unknown> = {};
       if (values._template_context && typeof values._template_context === "object") {
         const ctx = values._template_context as Record<string, unknown>;
-        if (ctx.template_id) templatePayload.template_id = ctx.template_id;
+        const ctxId = typeof ctx.template_id === "string" ? ctx.template_id.trim() : "";
+        const ctxRev = Number(ctx.template_revision);
+        if (activeTemplateDef && (!ctxId || !Number.isSafeInteger(ctxRev) || ctxRev < 1)) {
+          toast.error("Meetings scheduled from a template require an immutable template ID and revision.");
+          return false;
+        }
+        if (ctxId) templatePayload.template_id = ctxId;
         if (ctx.template_key) templatePayload.template_key = ctx.template_key;
-        if (ctx.template_revision) templatePayload.template_revision = ctx.template_revision;
+        if (Number.isSafeInteger(ctxRev) && ctxRev >= 1) templatePayload.template_revision = ctxRev;
         if (ctx.template_title) templatePayload.template_title = ctx.template_title;
         if (ctx.template_snapshot_json) templatePayload.template_snapshot_json = ctx.template_snapshot_json;
+      } else if (activeTemplateDef) {
+        toast.error("Meetings scheduled from a template require explicit template metadata and revision.");
+        return false;
       }
       if (activeTemplateDef) {
         const customAns: Record<string, unknown> = {};
@@ -1518,6 +1548,10 @@ export function OnlineReturnRegisterPage() {
         }}
         onSelectTemplate={(selected: SelectedMeetingTemplate) => {
           try {
+            const explicitRev = selected.version.published_revision ?? selected.version.revision;
+            if (!selected.version.id || !Number.isSafeInteger(explicitRev) || explicitRev < 1) {
+              throw new Error("The selected template does not have a valid immutable published revision.");
+            }
             const hydratedDef = hydrateFromSqlDefinition(selected.version.definition);
             if (!hydratedDef.steps.length) {
               throw new Error("The selected published template has no configured steps.");
@@ -1530,8 +1564,7 @@ export function OnlineReturnRegisterPage() {
                 templateId: selected.version.id,
                 templateKey: selected.version.template_key,
                 templateTitle: selected.version.title,
-                templateRevision:
-                  selected.version.published_revision ?? selected.version.revision,
+                templateRevision: explicitRev,
               },
               initialValues: {},
               initialStep: 0,

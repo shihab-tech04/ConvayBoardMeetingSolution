@@ -358,30 +358,30 @@
 
 .wiz-stepper__rail {
   margin: 0;
-  padding: 0;
+  padding: 0 0 4px;
   list-style: none;
   display: flex;
   align-items: center;
   gap: 8px;
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
 }
 
 .wiz-stepper__item {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  flex: 1;
-  min-width: 0;
-}
-
-.wiz-stepper__item:first-child {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
 }
 
 .wiz-stepper__card {
   display: inline-flex;
   align-items: center;
   gap: 9px;
+  min-width: max-content;
+  flex-shrink: 0;
   padding: 8px 12px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--color-border);
@@ -1343,6 +1343,9 @@
 @media (max-width: 767px) {
   .wiz-stepper__rail {
     display: none;
+  }
+  .wiz-stepper--scrollable .wiz-stepper__rail {
+    display: flex;
   }
   .wiz-stepper__mobile {
     display: flex;
