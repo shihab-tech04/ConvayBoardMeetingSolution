@@ -58,7 +58,7 @@ test("buildQuotationDocumentModel builds accurate metadata, features, and invoic
   assert.equal(model.canIssueInvoice, false);
 });
 
-test("buildQuotationDocumentModel switches eligibility flags when draft invoice exists", () => {
+test("buildQuotationDocumentModel switches eligibility flags when draft invoice exists without inventing subscriptionName", () => {
   const draftInvoice: SavedInvoice = {
     id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
     quote_id: sampleQuote.id,
@@ -70,6 +70,8 @@ test("buildQuotationDocumentModel switches eligibility flags when draft invoice 
     issued_at: null,
   };
   const model = buildQuotationDocumentModel(sampleQuote, draftInvoice);
+  assert.equal(model.subscriptionName, null);
+  assert.equal(model.featuresItemized, false);
   assert.equal(model.invoiceNumber, "INV-CCCCCCCC");
   assert.equal(model.invoiceStatus, "draft");
   assert.equal(model.configuredFeatures[0]?.label, "Additional features bundle");
@@ -77,14 +79,20 @@ test("buildQuotationDocumentModel switches eligibility flags when draft invoice 
   assert.equal(model.canIssueInvoice, true);
 });
 
-test("buildQuotationPdfBytes produces valid WinAnsi-safe PDF binary bytes for BDT quotes", async () => {
-  const model = buildQuotationDocumentModel(sampleQuote, null, {
+test("buildQuotationPdfBytes produces valid WinAnsi-safe PDF binary bytes with and without subscriptionName", async () => {
+  const modelWithOptions = buildQuotationDocumentModel(sampleQuote, null, {
+    subscriptionName: "Enterprise Board Suite",
     configuredFeatures: [
       { key: "meeting_recording", label: "Meeting recording", enabled: true, priceMinor: 400_000, valid: true },
     ],
   });
-  const pdf = await buildQuotationPdfBytes(model);
-  assert.ok(pdf.length > 500);
-  const header = new TextDecoder().decode(pdf.slice(0, 5));
-  assert.equal(header, "%PDF-");
+  assert.equal(modelWithOptions.featuresItemized, true);
+  const pdf1 = await buildQuotationPdfBytes(modelWithOptions);
+  assert.ok(pdf1.length > 500);
+  assert.equal(new TextDecoder().decode(pdf1.slice(0, 5)), "%PDF-");
+
+  const directModel = buildQuotationDocumentModel(sampleQuote, null);
+  const pdf2 = await buildQuotationPdfBytes(directModel);
+  assert.ok(pdf2.length > 500);
+  assert.equal(new TextDecoder().decode(pdf2.slice(0, 5)), "%PDF-");
 });

@@ -153,7 +153,7 @@ export function mapDirectoryToSubscriptions(directory: ExtendedSubscriptionDirec
       id: sub.id,
       subscription_id: sub.subscription_code || `SUB-${sub.id.slice(0, 8).toUpperCase()}`,
       company_name: sub.company_name || sub.organization_name || linkedQuote?.organization_name || "—",
-      subscription_name: sub.subscription_name || `${formatBillingCycleLabel(sub.billing_cycle)} Plan`,
+      subscription_name: sub.subscription_name?.trim() || "—",
       number_of_users: usersCount,
       subscription_amount: formatSubscriptionMoney(amountMinor, currency),
       amount_minor: amountMinor,
@@ -199,7 +199,10 @@ export function mapDirectoryToSubscriptions(directory: ExtendedSubscriptionDirec
       id: quote.id,
       subscription_id: `QTE-${quote.id.slice(0, 8).toUpperCase()}`,
       company_name: quote.organization_name,
-      subscription_name: `${formatBillingCycleLabel(quote.billing_cycle)} Proposal`,
+      subscription_name:
+        typeof (quote.quote_input as { subscription_name?: unknown })?.subscription_name === "string"
+          ? ((quote.quote_input as { subscription_name: string }).subscription_name.trim() || "—")
+          : "—",
       number_of_users: extractUserCountFromQuote(quote),
       subscription_amount: formatSubscriptionMoney(quote.total_minor, currency),
       amount_minor: quote.total_minor,

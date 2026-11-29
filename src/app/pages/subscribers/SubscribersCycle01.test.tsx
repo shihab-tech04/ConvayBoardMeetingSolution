@@ -328,4 +328,141 @@ describe("SubscriptionConfigPage & QuotationDetailsPage (Cycle 02)", () => {
     expect(screen.getByRole("button", { name: "Issue Invoice" })).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/\bSQL\b|Supabase/i);
   });
+
+  it("issues draft invoice with quote_id payload, confirms readback, and supports direct-link load, failure recovery, and PDF export", async () => {
+    const user = userEvent.setup();
+    const quoteId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const invoiceId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    const issuePayloads: Array<Record<string, unknown>> = [];
+    let listAttempts = 0;
+    let failIssueOnce = true;
+
+    const directQuote = {
+      id: quoteId,
+      organization_name: "City Bank PLC",
+      contact_email: "treasury@citybank.example.com",
+      currency: "BDT",
+      billing_cycle: "annually",
+      quota_policy: "soft",
+      status: "issued",
+      revision: 2,
+      quote_input: {},
+      quote_breakdown: {
+        lines: [
+          { key: "users", quantity: 10, rate_minor: 50_000, total_minor: 500_000 },
+          { key: "meeting_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+          { key: "recording_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+          { key: "storage_gb", quantity: 0, rate_minor: 0, total_minor: 0 },
+          { key: "participant_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+        ],
+        base_minor: 25_000,
+        subtotal_minor: 525_000,
+        discount_minor: 0,
+        tax_minor: 0,
+        total_minor: 525_000,
+      },
+      subtotal_minor: 525_000,
+      discount_minor: 0,
+      tax_minor: 0,
+      total_minor: 525_000,
+      created_at: "2026-11-28T08:00:00Z",
+      issued_at: "2026-11-28T08:10:00Z",
+    };
+
+    let currentInvoice = {
+      id: invoiceId,
+      quote_id: quoteId,
+      status: "draft",
+      currency: "BDT",
+      total_minor: 525_000,
+      amount_paid_minor: 0,
+      created_at: "2026-11-28T08:15:00Z",
+      issued_at: null as string | null,
+    };
+
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
+      if (path.includes("convay_subscription_manage")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          p_action: string;
+          p_payload?: Record<string, unknown>;
+        };
+        if (body.p_action === "list") {
+          listAttempts += 1;
+          if (listAttempts === 1) {
+            return new Response(JSON.stringify({ message: "Temporary directory outage" }), { status: 503 });
+          }
+          return new Response(
+            JSON.stringify({
+              quotes: [directQuote],
+              invoices: [currentInvoice],
+              payment_provider_connected: false,
+              usage_metering_activated: false,
+              tenant_isolation_certified: false,
+            }),
+            { status: 200 },
+          );
+        }
+        if (body.p_action === "issue_invoice") {
+          issuePayloads.push(body.p_payload ?? {});
+          if (failIssueOnce) {
+            failIssueOnce = false;
+            return new Response(JSON.stringify({ message: "Invoice gateway busy" }), { status: 503 });
+          }
+          currentInvoice = {
+            ...currentInvoice,
+            status: "issued",
+            issued_at: "2026-11-28T08:20:00Z",
+          };
+          return new Response(JSON.stringify({ invoice: currentInvoice }), { status: 200 });
+        }
+      }
+      return new Response(JSON.stringify({ message: "Unexpected RPC" }), { status: 400 });
+    });
+
+    const createObjectUrlSpy = vi.fn(() => "blob:quotation-test");
+    const revokeObjectUrlSpy = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: createObjectUrlSpy });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revokeObjectUrlSpy });
+
+    renderWithAppProviders(
+      <Routes>
+        <Route path="/subscribers/overview/quotations/:quoteId" element={<QuotationDetailsPage />} />
+        <Route path="/subscribers/overview" element={<div>Subscriptions Home</div>} />
+      </Routes>,
+      [`/subscribers/overview/quotations/${quoteId}`],
+    );
+
+    // First direct-link load fails; alert and Retry recover cleanly
+    expect(await screen.findByRole("alert")).toHaveTextContent("Temporary directory outage");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText("QTE-EEEEEEEE")).toBeInTheDocument();
+    expect(screen.getByText("City Bank PLC")).toBeInTheDocument();
+    // Never invent a plan name when unpersisted
+    expect(screen.queryByText(/Yearly Plan/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Monthly Plan/i)).not.toBeInTheDocument();
+    expect(screen.getByText("Additional features bundle")).toBeInTheDocument();
+
+    // First issue_invoice attempt fails cleanly, then retry succeeds with quote_id payload
+    await user.click(screen.getByRole("button", { name: "Issue Invoice" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Issue Invoice" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invoice gateway busy");
+
+    await user.click(screen.getByRole("button", { name: "Issue Invoice" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Issue Invoice" }));
+
+    expect(issuePayloads).toEqual([{ quote_id: quoteId }, { quote_id: quoteId }]);
+    expect(await screen.findByText(/INV-FFFFFFFF/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Issue Invoice" })).not.toBeInTheDocument();
+
+    // PDF download works without error
+    await user.click(screen.getByRole("button", { name: "Download PDF" }));
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+
+    // Refresh updates cleanly and Back to Subscriptions navigates home
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("QTE-EEEEEEEE")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Back to Subscriptions" }));
+    expect(await screen.findByText("Subscriptions Home")).toBeInTheDocument();
+  });
 });

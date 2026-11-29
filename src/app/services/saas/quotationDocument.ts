@@ -24,7 +24,7 @@ export interface QuotationDocumentModel {
   statusLabel: string;
   companyName: string;
   contactEmail: string;
-  subscriptionName: string;
+  subscriptionName: string | null;
   billingCycleLabel: string;
   quotaPolicyLabel: string;
   currency: BillingCurrency;
@@ -32,6 +32,7 @@ export interface QuotationDocumentModel {
   issuedDateLabel: string;
   resourceRows: QuotationResourceRow[];
   configuredFeatures: QuotationFeatureRow[];
+  featuresItemized: boolean;
   additionalFeaturesMinor: number;
   subtotalMinor: number;
   discountMinor: number;
@@ -91,12 +92,18 @@ export function buildQuotationDocumentModel(
   }
 
   const baseMinor = quote.quote_breakdown?.base_minor ?? 0;
-  const configuredFeatures: QuotationFeatureRow[] =
-    options?.configuredFeatures && options.configuredFeatures.length > 0
-      ? options.configuredFeatures.map((f) => ({ label: f.label, amountMinor: f.priceMinor }))
-      : baseMinor > 0
-        ? [{ label: "Additional features bundle", amountMinor: baseMinor }]
-        : [];
+  const hasItemizedFeatures = Boolean(options?.configuredFeatures && options.configuredFeatures.length > 0);
+  const configuredFeatures: QuotationFeatureRow[] = hasItemizedFeatures
+    ? options!.configuredFeatures!.map((f) => ({ label: f.label, amountMinor: f.priceMinor }))
+    : baseMinor > 0
+      ? [{ label: "Additional features bundle", amountMinor: baseMinor }]
+      : [];
+
+  const persistedSubscriptionName =
+    typeof (quote.quote_input as { subscription_name?: unknown })?.subscription_name === "string"
+      ? (quote.quote_input as { subscription_name: string }).subscription_name.trim()
+      : "";
+  const subscriptionName = options?.subscriptionName?.trim() || persistedSubscriptionName || null;
 
   const cycleLabel = formatBillingCycleLabel(quote.billing_cycle);
   const taxableMinor = Math.max(0, quote.subtotal_minor - quote.discount_minor);
@@ -108,7 +115,7 @@ export function buildQuotationDocumentModel(
     statusLabel: quote.status === "issued" ? "Issued" : quote.status === "void" ? "Void" : "Draft",
     companyName: quote.organization_name,
     contactEmail: quote.contact_email,
-    subscriptionName: options?.subscriptionName?.trim() || `${cycleLabel} Plan`,
+    subscriptionName,
     billingCycleLabel: cycleLabel,
     quotaPolicyLabel: quote.quota_policy === "hard" ? "Hard limit" : "Soft limit / alert",
     currency: quote.currency,
@@ -116,6 +123,7 @@ export function buildQuotationDocumentModel(
     issuedDateLabel: formatQuoteDate(quote.issued_at),
     resourceRows,
     configuredFeatures,
+    featuresItemized: hasItemizedFeatures,
     additionalFeaturesMinor: baseMinor,
     subtotalMinor: quote.subtotal_minor,
     discountMinor: quote.discount_minor,
@@ -174,7 +182,11 @@ export async function buildQuotationPdfBytes(model: QuotationDocumentModel): Pro
   drawText(`Contact Email: ${model.contactEmail}`, left, y);
   drawText(`Issued Date: ${model.issuedDateLabel}`, 330, y);
   y -= 15;
-  drawText(`Plan: ${model.subscriptionName}`, left, y);
+  drawText(
+    model.subscriptionName ? `Plan: ${model.subscriptionName}` : `Usage Policy: ${model.quotaPolicyLabel}`,
+    left,
+    y,
+  );
   drawText(`Billing Cycle: ${model.billingCycleLabel}`, 330, y);
   y -= 28;
 

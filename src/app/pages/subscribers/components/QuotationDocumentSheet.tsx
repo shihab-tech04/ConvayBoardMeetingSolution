@@ -12,7 +12,7 @@ export function QuotationDocumentSheet({ model }: { model: QuotationDocumentMode
           <span className="sub-quote-brand">CONVAY ENTERPRISE SUBSCRIPTION</span>
           <h2 className="sub-quote-number">{model.quotationNumber}</h2>
           <p className="sub-card__subtitle">
-            Revision {model.revision} · {model.subscriptionName}
+            Revision {model.revision} · {model.subscriptionName ?? model.billingCycleLabel}
           </p>
         </div>
         <div className="sub-quote-status-group">
@@ -115,6 +115,11 @@ export function QuotationDocumentSheet({ model }: { model: QuotationDocumentMode
                 </span>
               </div>
             ))}
+            {!model.featuresItemized && (
+              <p className="sub-card__subtitle" style={{ marginTop: 6 }}>
+                Aggregate additional feature charge recorded on quotation.
+              </p>
+            )}
           </div>
         )}
       </section>
