@@ -51,6 +51,7 @@ export function SubscribersPage({ onAddNew, initialDirectory }: SubscribersPageP
     setPendingAction,
     loadDirectory,
     confirmBillingTransition,
+    isDirectoryWindowFull,
   } = useSubscriptionDirectory(initialDirectory);
 
   const allRows = useMemo(() => mapDirectoryToSubscriptions(directory), [directory]);
@@ -130,6 +131,12 @@ export function SubscribersPage({ onAddNew, initialDirectory }: SubscribersPageP
         </div>
       </div>
 
+      {isDirectoryWindowFull && (
+        <p className="sub-info-note" role="status">
+          Showing the latest 100 quotation records returned by the billing directory. Older records outside this window require server-side pagination support.
+        </p>
+      )}
+
       <UnifiedDataTable
         title="Subscriptions"
         countLabel="subscriptions"
@@ -188,6 +195,7 @@ export function SubscribersPage({ onAddNew, initialDirectory }: SubscribersPageP
         selectedRow={selectedRow}
         selectedQuote={selectedQuote}
         selectedInvoice={selectedInvoice}
+        tenantIsolationCertified={Boolean(directory.tenant_isolation_certified)}
         auditEvents={auditEvents}
         auditLoading={auditLoading}
         auditError={auditError}

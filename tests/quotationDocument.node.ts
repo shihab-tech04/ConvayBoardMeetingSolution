@@ -96,3 +96,46 @@ test("buildQuotationPdfBytes produces valid WinAnsi-safe PDF binary bytes with a
   assert.ok(pdf2.length > 500);
   assert.equal(new TextDecoder().decode(pdf2.slice(0, 5)), "%PDF-");
 });
+
+test("buildQuotationDocumentModel distinguishes persisted readback from session preview and separates lifecycles", () => {
+  const quoteWithPersistedContract: SavedQuote = {
+    ...sampleQuote,
+    company_id: "12345678-1234-4123-8123-123456789012",
+    subscription_name: "Persisted Governance Suite",
+    billing_cycle: "custom",
+    custom_cycle_days: 45,
+    status: "draft",
+    revision: 1,
+    issued_at: null,
+    quote_input: {
+      discount_bps: 1000,
+      tax_bps: 1500,
+      features: [
+        { key: "transcription", label: "Transcription", enabled: true, price_minor: 250_000 },
+      ],
+    },
+  };
+  const zeroIssuedInvoice: SavedInvoice = {
+    id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    quote_id: sampleQuote.id,
+    status: "issued",
+    currency: "BDT",
+    total_minor: 0,
+    amount_paid_minor: 0,
+    created_at: "2026-11-28T10:00:00Z",
+    issued_at: "2026-11-28T10:05:00Z",
+  };
+  const model = buildQuotationDocumentModel(quoteWithPersistedContract, zeroIssuedInvoice, {
+    tenantIsolationCertified: false,
+  });
+  assert.equal(model.companyLinkPersisted, true);
+  assert.equal(model.subscriptionNamePersisted, true);
+  assert.equal(model.featuresPersistedItemized, true);
+  assert.equal(model.billingCycleLabel, "Custom (45 days)");
+  assert.equal(model.discountPercentLabel, "10%");
+  assert.equal(model.vatPercentLabel, "15%");
+  assert.equal(model.paymentStatusLabel, "Unpaid");
+  assert.equal(model.subscriptionStatusLabel, "Pending Activation");
+  assert.equal(model.tenantAccessLabel, "Not activated");
+  assert.equal(model.canIssueQuote, true);
+});

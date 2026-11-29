@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   SUBSCRIPTION_TABS,
+  buildProposedDurableQuotePayload,
   calculateSubscriptionSummary,
   computeSubscriptionTabCounts,
   createEmptySubscriptionConfigForm,
+  deriveInvoicePaymentCondition,
   filterAndSortSubscriptions,
   formatBdtMinor,
   mapDirectoryToSubscriptions,
@@ -87,10 +89,15 @@ test("calculateSubscriptionSummary flags negative values, over-100% rates, and m
   assert.ok(summary.fieldErrors["resource.users.unitPrice"]);
   assert.ok(summary.fieldErrors.discountPercent);
   assert.ok(summary.fieldErrors.vatPercent);
+
+  form.customCycleDays = "3651";
+  const overMaxSummary = calculateSubscriptionSummary(form);
+  assert.ok(overMaxSummary.fieldErrors.customCycleDays);
 });
 
-test("prepareSubscriptionQuotePayload enforces SQL RPC boundary for Quarterly/Custom cycles", () => {
+test("prepareSubscriptionQuotePayload enforces SQL RPC boundary for Quarterly/Custom cycles and omits unsupported keys", () => {
   const form = createEmptySubscriptionConfigForm();
+  form.companyId = "12345678-1234-4123-8123-123456789012";
   form.companyName = "Apex Holdings PLC";
   form.contactEmail = "finance@apex.example.com";
   form.subscriptionName = "Quarterly Governance";
@@ -103,6 +110,24 @@ test("prepareSubscriptionQuotePayload enforces SQL RPC boundary for Quarterly/Cu
     assert.match(quarterlyPrep.error, /Quarterly billing cycle/i);
   }
 
+  form.billingCycle = "Custom";
+  form.customCycleDays = "45";
+  const customPrep = prepareSubscriptionQuotePayload(form, "req-custom");
+  assert.equal(customPrep.ok, false);
+  if (!customPrep.ok) {
+    assert.match(customPrep.error, /Custom billing cycle/i);
+  }
+
+  const proposedCustom = buildProposedDurableQuotePayload(form, "req-custom");
+  assert.equal(proposedCustom.ok, true);
+  if (proposedCustom.ok) {
+    assert.equal(proposedCustom.payload.company_id, "12345678-1234-4123-8123-123456789012");
+    assert.equal(proposedCustom.payload.subscription_name, "Quarterly Governance");
+    assert.equal(proposedCustom.payload.billing_cycle, "custom");
+    assert.equal(proposedCustom.payload.custom_cycle_days, 45);
+    assert.equal(proposedCustom.payload.features.length, 5);
+  }
+
   form.billingCycle = "Yearly";
   form.features.ai_action_items = { enabled: true, price: "1000" };
   const yearlyPrep = prepareSubscriptionQuotePayload(form, "req-2");
@@ -112,6 +137,14 @@ test("prepareSubscriptionQuotePayload enforces SQL RPC boundary for Quarterly/Cu
     assert.equal(yearlyPrep.payload.base_minor, 100_000);
     assert.equal(yearlyPrep.payload.quantities.users, 10);
     assert.equal(yearlyPrep.payload.rates_minor.users, 50_000);
+    assert.equal("company_id" in yearlyPrep.payload, false);
+    assert.equal("subscription_name" in yearlyPrep.payload, false);
+    assert.equal("features" in yearlyPrep.payload, false);
+    assert.deepEqual(yearlyPrep.unpersistedFields, [
+      "company_id",
+      "subscription_name",
+      "itemized_features",
+    ]);
   }
 });
 
@@ -158,7 +191,8 @@ test("Payment Due tab acts as an independent billing condition across lifecycle 
         number_of_users: 100,
         currency: "BDT",
         total_minor: 1_200_000,
-        billing_cycle: "annually",
+        billing_cycle: "custom",
+        custom_cycle_days: 45,
         start_date: "2026-03-01",
         expiry_date: "2027-03-01",
         payment_status: "Paid",
@@ -176,6 +210,20 @@ test("Payment Due tab acts as an independent billing condition across lifecycle 
   assert.equal(counts.expired, 1);
   assert.equal(counts.payment_due, 1);
 
+  // Custom cycle displays day duration and matches Custom filter
+  assert.equal(rows[2].billing_cycle, "Custom (45 days)");
+  const customFiltered = filterAndSortSubscriptions(rows, {
+    tab: "all",
+    search: "",
+    filters: { billing_cycle: "Custom" },
+    sortKey: null,
+    sortDir: "asc",
+  });
+  assert.deepEqual(
+    customFiltered.map((r) => r.subscription_id),
+    ["SUB-103"],
+  );
+
   // Alpha Corp is BOTH Active AND Payment Due (independent billing condition)
   assert.equal(matchesSubscriptionTab(rows[0], "active"), true);
   assert.equal(matchesSubscriptionTab(rows[0], "payment_due"), true);
@@ -192,4 +240,32 @@ test("Payment Due tab acts as an independent billing condition across lifecycle 
     sortedByAmountDesc.map((r) => r.subscription_id),
     ["SUB-103", "SUB-101", "SUB-102"],
   );
+});
+
+test("deriveInvoicePaymentCondition never treats issued zero-payment invoices as Paid", () => {
+  const issuedZero = deriveInvoicePaymentCondition({
+    id: "inv-zero",
+    quote_id: "q-zero",
+    status: "issued",
+    currency: "BDT",
+    total_minor: 0,
+    amount_paid_minor: 0,
+    created_at: "2026-11-28T00:00:00Z",
+    issued_at: "2026-11-28T00:01:00Z",
+  });
+  assert.equal(issuedZero.paymentStatus, "Unpaid");
+  assert.equal(issuedZero.isPaymentDue, false);
+
+  const issuedDue = deriveInvoicePaymentCondition({
+    id: "inv-due",
+    quote_id: "q-due",
+    status: "issued",
+    currency: "BDT",
+    total_minor: 50_000,
+    amount_paid_minor: 0,
+    created_at: "2026-11-28T00:00:00Z",
+    issued_at: "2026-11-28T00:01:00Z",
+  });
+  assert.equal(issuedDue.paymentStatus, "Payment Due");
+  assert.equal(issuedDue.isPaymentDue, true);
 });

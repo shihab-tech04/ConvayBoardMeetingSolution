@@ -1219,6 +1219,13 @@
   color: var(--color-primary);
 }
 
+.sub-company-pick-btn--selected {
+  border-color: var(--color-primary);
+  background: var(--color-primary-alpha-10);
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
 /* Subscriptions 9-column table fit across 1024px–1440px desktop widths */
 .sub-page .card-table__th {
   padding: 9px 8px;

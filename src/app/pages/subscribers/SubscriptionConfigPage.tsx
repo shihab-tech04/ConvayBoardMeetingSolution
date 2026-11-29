@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { ArrowLeft, FileText, Save } from "lucide-react";
 import { toast } from "sonner";
@@ -8,11 +8,13 @@ import {
   calculateSubscriptionSummary,
   createEmptySubscriptionConfigForm,
   prepareSubscriptionQuotePayload,
+  serializeVerifiedQuoteInput,
   type AdditionalFeatureKey,
   type ConfigResourceKey,
   type SubscriptionConfigForm,
 } from "../../services/saas/subscriptionManagement";
 import {
+  assertIssuedQuote,
   assertSavedQuote,
   subscriptionAction,
   type SavedQuote,
@@ -38,6 +40,9 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
   const [savingMode, setSavingMode] = useState<"draft" | "quotation" | null>(null);
   const [submitError, setSubmitError] = useState("");
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
+  const [persistedDraftQuote, setPersistedDraftQuote] = useState<SavedQuote | null>(null);
+  const [persistedDraftKey, setPersistedDraftKey] = useState<string | null>(null);
+  const submitInFlightRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -62,6 +67,10 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
     setTouched(true);
     setRequestId(crypto.randomUUID());
     setSubmitError("");
+    if (persistedDraftQuote) {
+      setPersistedDraftQuote(null);
+      setPersistedDraftKey(null);
+    }
   };
 
   const setResourceField = (
@@ -107,7 +116,7 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
   };
 
   const handleCancelClick = () => {
-    if (savingMode) return;
+    if (savingMode || submitInFlightRef.current) return;
     if (touched) {
       setConfirmCancelOpen(true);
       return;
@@ -115,8 +124,27 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
     goBackToListing();
   };
 
+  const finishWithIssuedQuote = (issuedQuote: SavedQuote) => {
+    toast.success("Quotation generated and issued");
+    setPersistedDraftQuote(null);
+    setPersistedDraftKey(null);
+    if (onSaved) {
+      onSaved(issuedQuote);
+    } else {
+      navigate(`/subscribers/overview/quotations/${issuedQuote.id}`, {
+        state: {
+          quote: issuedQuote,
+          invoice: null,
+          configuredFeatures: summary.configuredFeatures,
+          subscriptionName: form.subscriptionName.trim(),
+          companyId: form.companyId,
+        },
+      });
+    }
+  };
+
   const handlePersist = async (mode: "draft" | "quotation") => {
-    if (savingMode) return;
+    if (savingMode || submitInFlightRef.current) return;
     setTouched(true);
     setSubmitError("");
 
@@ -126,46 +154,72 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
       return;
     }
 
+    const inputKey = serializeVerifiedQuoteInput(prep.payload);
+    submitInFlightRef.current = true;
     setSavingMode(mode);
     try {
-      const created = await subscriptionAction<{ quote?: SavedQuote }>(
-        "create_quote",
-        prep.payload as unknown as Record<string, unknown>,
-      );
-      const afterCreate = await subscriptionAction<SubscriptionDirectory>("list");
-      const savedQuote = assertSavedQuote(created, prep.payload, afterCreate);
+      let draftToPersist: SavedQuote | null =
+        persistedDraftQuote && persistedDraftKey === inputKey ? persistedDraftQuote : null;
 
-      if (mode === "quotation") {
-        await subscriptionAction("issue_quote", {
-          quote_id: savedQuote.id,
-          expected_revision: savedQuote.revision,
-        });
-        const afterIssue = await subscriptionAction<SubscriptionDirectory>("list");
-        const issuedQuote = afterIssue.quotes.find((q) => q.id === savedQuote.id);
-        if (!issuedQuote || issuedQuote.status !== "issued") {
-          throw new Error(
-            "Subscription draft was saved, but quotation issuance was not confirmed. Review the record in Subscriptions.",
-          );
+      if (!draftToPersist) {
+        const created = await subscriptionAction<{ quote?: SavedQuote }>(
+          "create_quote",
+          prep.payload as unknown as Record<string, unknown>,
+        );
+        const afterCreate = await subscriptionAction<SubscriptionDirectory>("list");
+        draftToPersist = assertSavedQuote(created, prep.payload, afterCreate);
+        setPersistedDraftQuote(draftToPersist);
+        setPersistedDraftKey(inputKey);
+      } else if (mode === "draft") {
+        const check = await subscriptionAction<SubscriptionDirectory>("list");
+        const matched = check.quotes?.find((q) => q.id === draftToPersist!.id && q.status === "draft");
+        if (!matched) {
+          throw new Error("Retained subscription draft could not be verified on the server. Refresh and try again.");
         }
-        toast.success("Quotation generated and issued");
+        toast.success("Subscription draft already saved");
         if (onSaved) {
-          onSaved(issuedQuote);
+          onSaved(matched);
         } else {
-          navigate(`/subscribers/overview/quotations/${issuedQuote.id}`, {
-            state: {
-              quote: issuedQuote,
-              invoice: null,
-              configuredFeatures: summary.configuredFeatures,
-              subscriptionName: form.subscriptionName.trim(),
-            },
-          });
+          navigate("/subscribers/overview");
         }
         return;
       }
 
+      if (mode === "quotation") {
+        try {
+          await subscriptionAction("issue_quote", {
+            quote_id: draftToPersist.id,
+            expected_revision: draftToPersist.revision,
+          });
+        } catch (issueErr) {
+          const fallbackRead = await subscriptionAction<SubscriptionDirectory>("list").catch(() => null);
+          const refreshed = fallbackRead?.quotes?.find((q) => q.id === draftToPersist!.id);
+          if (refreshed?.status === "issued" && refreshed.issued_at) {
+            finishWithIssuedQuote(refreshed);
+            return;
+          }
+          if (refreshed && refreshed.status === "draft") {
+            setPersistedDraftQuote(refreshed);
+            setPersistedDraftKey(inputKey);
+          }
+          throw issueErr;
+        }
+
+        const afterIssue = await subscriptionAction<SubscriptionDirectory>("list");
+        const issuedQuote = assertIssuedQuote(
+          draftToPersist.id,
+          draftToPersist.revision + 1,
+          afterIssue,
+        );
+        finishWithIssuedQuote(issuedQuote);
+        return;
+      }
+
       toast.success("Subscription draft saved");
+      setPersistedDraftQuote(null);
+      setPersistedDraftKey(null);
       if (onSaved) {
-        onSaved(savedQuote);
+        onSaved(draftToPersist);
       } else {
         navigate("/subscribers/overview");
       }
@@ -178,12 +232,17 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
             : "Unable to save subscription draft",
       );
     } finally {
+      submitInFlightRef.current = false;
       setSavingMode(null);
     }
   };
 
   const fieldError = (key: string): string | undefined =>
     touched || form.companyName || form.subscriptionName ? summary.fieldErrors[key] : undefined;
+
+  const retainedDraftNumber = persistedDraftQuote
+    ? `QTE-${persistedDraftQuote.id.slice(0, 8).toUpperCase()}`
+    : null;
 
   return (
     <main className="sub-config-page">
@@ -236,6 +295,7 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
           summary={summary}
           disabled={savingMode !== null}
           submitError={submitError}
+          retainedDraftNumber={retainedDraftNumber}
           fieldError={fieldError}
           onUpdate={updateForm}
         />

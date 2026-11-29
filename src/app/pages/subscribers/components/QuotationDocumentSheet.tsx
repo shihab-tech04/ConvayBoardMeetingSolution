@@ -20,12 +20,25 @@ export function QuotationDocumentSheet({ model }: { model: QuotationDocumentMode
             <span className="sub-quote-meta-label">Quotation Status</span>
             <StatusBadge value={model.statusLabel} />
           </div>
-          {model.invoiceNumber && model.invoiceStatus && (
-            <div className="sub-quote-badge-row">
-              <span className="sub-quote-meta-label">Linked Invoice ({model.invoiceNumber})</span>
+          <div className="sub-quote-badge-row">
+            <span className="sub-quote-meta-label">
+              {model.invoiceNumber ? `Invoice (${model.invoiceNumber})` : "Invoice Status"}
+            </span>
+            {model.invoiceStatus ? (
               <StatusBadge value={model.invoiceStatus} />
-            </div>
-          )}
+            ) : (
+              <span className="sub-quote-meta-label" style={{ fontWeight: 600 }}>Not generated</span>
+            )}
+          </div>
+          <div className="sub-quote-badge-row">
+            <span className="sub-quote-meta-label">Payment Status</span>
+            <StatusBadge value={model.paymentStatusLabel} />
+          </div>
+          <div className="sub-quote-badge-row">
+            <span className="sub-quote-meta-label">Subscription / Tenant</span>
+            <StatusBadge value={model.subscriptionStatusLabel} />
+            <span className="sub-quote-meta-label">({model.tenantAccessLabel})</span>
+          </div>
         </div>
       </header>
 
@@ -37,6 +50,18 @@ export function QuotationDocumentSheet({ model }: { model: QuotationDocumentMode
               <dt>Company Name</dt>
               <dd>{model.companyName}</dd>
             </div>
+            {model.companyId && (
+              <div>
+                <dt>Company ID{model.companyLinkPersisted ? "" : " (Session preview)"}</dt>
+                <dd>{model.companyId}</dd>
+              </div>
+            )}
+            {model.subscriptionName && (
+              <div>
+                <dt>Subscription Name{model.subscriptionNamePersisted ? "" : " (Session preview)"}</dt>
+                <dd>{model.subscriptionName}</dd>
+              </div>
+            )}
             <div>
               <dt>Contact Email</dt>
               <dd>{model.contactEmail}</dd>
@@ -117,7 +142,12 @@ export function QuotationDocumentSheet({ model }: { model: QuotationDocumentMode
             ))}
             {!model.featuresItemized && (
               <p className="sub-card__subtitle" style={{ marginTop: 6 }}>
-                Aggregate additional feature charge recorded on quotation.
+                Aggregate additional feature charge recorded on server quotation.
+              </p>
+            )}
+            {model.featuresItemized && !model.featuresPersistedItemized && (
+              <p className="sub-card__subtitle" style={{ marginTop: 6 }}>
+                Per-feature labels are shown from this configuration session; the server record currently stores the aggregate feature fee.
               </p>
             )}
           </div>

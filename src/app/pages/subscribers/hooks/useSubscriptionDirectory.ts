@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   assertSubscriptionAuditReadback,
+  SUBSCRIPTION_DIRECTORY_WINDOW_LIMIT,
   subscriptionAction,
   subscriptionAuditRead,
   type SavedInvoice,
@@ -33,14 +34,19 @@ export function useSubscriptionDirectory(initialDirectory?: ExtendedSubscription
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingBillingAction | null>(null);
+  const listSeqRef = useRef(0);
+  const workingRef = useRef(false);
 
   const refresh = useCallback(async () => {
+    const seq = ++listSeqRef.current;
     const result = await subscriptionAction<ExtendedSubscriptionDirectory>("list");
     if (!Array.isArray(result.quotes) || !Array.isArray(result.invoices)) {
       throw new Error("Unable to verify subscription records from the server.");
     }
-    setDirectory(result);
-    setError("");
+    if (seq === listSeqRef.current) {
+      setDirectory(result);
+      setError("");
+    }
     return result;
   }, []);
 
@@ -59,10 +65,11 @@ export function useSubscriptionDirectory(initialDirectory?: ExtendedSubscription
   useEffect(() => {
     if (initialDirectory) return;
     let active = true;
+    const seq = ++listSeqRef.current;
     setLoading(true);
     void subscriptionAction<ExtendedSubscriptionDirectory>("list")
       .then((result) => {
-        if (!active) return;
+        if (!active || seq !== listSeqRef.current) return;
         if (!Array.isArray(result.quotes) || !Array.isArray(result.invoices)) {
           throw new Error("Invalid subscription directory");
         }
@@ -70,18 +77,22 @@ export function useSubscriptionDirectory(initialDirectory?: ExtendedSubscription
         setError("");
       })
       .catch((reason) => {
-        if (active) setError(reason instanceof Error ? reason.message : "Unable to load subscriptions");
+        if (active && seq === listSeqRef.current) {
+          setError(reason instanceof Error ? reason.message : "Unable to load subscriptions");
+        }
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active && seq === listSeqRef.current) setLoading(false);
       });
     return () => {
       active = false;
+      listSeqRef.current += 1;
     };
   }, [initialDirectory]);
 
   const confirmBillingTransition = useCallback(async () => {
-    if (!pendingAction || working) return;
+    if (!pendingAction || working || workingRef.current) return;
+    workingRef.current = true;
     setWorking(true);
     const { quote, action } = pendingAction;
     try {
@@ -105,10 +116,15 @@ export function useSubscriptionDirectory(initialDirectory?: ExtendedSubscription
       toast.success("Billing status updated");
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : "Unable to update billing status");
+      setPendingAction(null);
+      void refresh().catch(() => {});
     } finally {
+      workingRef.current = false;
       setWorking(false);
     }
   }, [pendingAction, working, refresh]);
+
+  const isDirectoryWindowFull = directory.quotes.length >= SUBSCRIPTION_DIRECTORY_WINDOW_LIMIT;
 
   return {
     directory,
@@ -119,6 +135,7 @@ export function useSubscriptionDirectory(initialDirectory?: ExtendedSubscription
     setPendingAction,
     loadDirectory,
     confirmBillingTransition,
+    isDirectoryWindowFull,
   };
 }
 

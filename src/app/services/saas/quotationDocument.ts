@@ -1,7 +1,7 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import type { BillingCurrency, SavedInvoice, SavedQuote } from "./subscriptionQuotes";
 import { CONFIG_RESOURCES, formatPdfMoney, formatSubscriptionMoney, type FeatureCostLine } from "./subscriptionPricing";
-import { formatBillingCycleLabel } from "./subscriptionDirectory";
+import { deriveInvoicePaymentCondition, formatBillingCycleLabel } from "./subscriptionDirectory";
 
 export interface QuotationResourceRow {
   key: string;
@@ -22,9 +22,12 @@ export interface QuotationDocumentModel {
   quotationNumber: string;
   revision: number;
   statusLabel: string;
+  companyId: string | null;
+  companyLinkPersisted: boolean;
   companyName: string;
   contactEmail: string;
   subscriptionName: string | null;
+  subscriptionNamePersisted: boolean;
   billingCycleLabel: string;
   quotaPolicyLabel: string;
   currency: BillingCurrency;
@@ -33,6 +36,7 @@ export interface QuotationDocumentModel {
   resourceRows: QuotationResourceRow[];
   configuredFeatures: QuotationFeatureRow[];
   featuresItemized: boolean;
+  featuresPersistedItemized: boolean;
   additionalFeaturesMinor: number;
   subtotalMinor: number;
   discountMinor: number;
@@ -42,6 +46,10 @@ export interface QuotationDocumentModel {
   totalMinor: number;
   invoiceNumber: string | null;
   invoiceStatus: SavedInvoice["status"] | null;
+  paymentStatusLabel: string;
+  subscriptionStatusLabel: string;
+  tenantAccessLabel: string;
+  canIssueQuote: boolean;
   canGenerateInvoice: boolean;
   canIssueInvoice: boolean;
 }
@@ -59,10 +67,39 @@ function deriveRateLabel(numerator: number, denominator: number): string {
   return `${pct.toFixed(2).replace(/\.?0+$/, "")}%`;
 }
 
+function formatBpsLabel(rawBps: unknown, numerator: number, denominator: number): string {
+  if (typeof rawBps === "number" && Number.isSafeInteger(rawBps) && rawBps >= 0 && rawBps <= 10_000) {
+    return `${(rawBps / 100).toFixed(2).replace(/\.?0+$/, "")}%`;
+  }
+  return deriveRateLabel(numerator, denominator);
+}
+
+function readPersistedFeatures(quote: SavedQuote): QuotationFeatureRow[] | null {
+  const rawFeatures = (quote.quote_input as { features?: unknown } | undefined)?.features;
+  if (!Array.isArray(rawFeatures)) return null;
+  const rows: QuotationFeatureRow[] = [];
+  for (const item of rawFeatures) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (rec.enabled !== true || typeof rec.label !== "string" || !rec.label.trim()) continue;
+    const minor = Number(rec.price_minor ?? 0);
+    rows.push({
+      label: rec.label.trim(),
+      amountMinor: Number.isFinite(minor) && minor >= 0 ? Math.round(minor) : 0,
+    });
+  }
+  return rows.length > 0 ? rows : null;
+}
+
 export function buildQuotationDocumentModel(
   quote: SavedQuote,
   invoice: SavedInvoice | null,
-  options?: { configuredFeatures?: FeatureCostLine[]; subscriptionName?: string },
+  options?: {
+    configuredFeatures?: FeatureCostLine[];
+    subscriptionName?: string;
+    companyId?: string | null;
+    tenantIsolationCertified?: boolean;
+  },
 ): QuotationDocumentModel {
   const lines = Array.isArray(quote.quote_breakdown?.lines) ? quote.quote_breakdown.lines : [];
   const lineMap = new Map(lines.map((l) => [l.key, l]));
@@ -92,30 +129,63 @@ export function buildQuotationDocumentModel(
   }
 
   const baseMinor = quote.quote_breakdown?.base_minor ?? 0;
-  const hasItemizedFeatures = Boolean(options?.configuredFeatures && options.configuredFeatures.length > 0);
-  const configuredFeatures: QuotationFeatureRow[] = hasItemizedFeatures
-    ? options!.configuredFeatures!.map((f) => ({ label: f.label, amountMinor: f.priceMinor }))
-    : baseMinor > 0
-      ? [{ label: "Additional features bundle", amountMinor: baseMinor }]
-      : [];
+  const persistedFeatures = readPersistedFeatures(quote);
+  const hasSessionFeatures = Boolean(options?.configuredFeatures && options.configuredFeatures.length > 0);
+  const featuresItemized = Boolean(persistedFeatures && persistedFeatures.length > 0) || hasSessionFeatures;
+  const featuresPersistedItemized = Boolean(persistedFeatures && persistedFeatures.length > 0);
+  const configuredFeatures: QuotationFeatureRow[] = featuresPersistedItemized
+    ? persistedFeatures!
+    : hasSessionFeatures
+      ? options!.configuredFeatures!.map((f) => ({ label: f.label, amountMinor: f.priceMinor }))
+      : baseMinor > 0
+        ? [{ label: "Additional features bundle", amountMinor: baseMinor }]
+        : [];
 
+  const quoteInput = quote.quote_input as Record<string, unknown> | undefined;
   const persistedSubscriptionName =
-    typeof (quote.quote_input as { subscription_name?: unknown })?.subscription_name === "string"
-      ? (quote.quote_input as { subscription_name: string }).subscription_name.trim()
-      : "";
-  const subscriptionName = options?.subscriptionName?.trim() || persistedSubscriptionName || null;
+    typeof quote.subscription_name === "string" && quote.subscription_name.trim()
+      ? quote.subscription_name.trim()
+      : typeof quoteInput?.subscription_name === "string"
+        ? quoteInput.subscription_name.trim()
+        : "";
+  const subscriptionNamePersisted = Boolean(persistedSubscriptionName);
+  const subscriptionName = persistedSubscriptionName || options?.subscriptionName?.trim() || null;
 
-  const cycleLabel = formatBillingCycleLabel(quote.billing_cycle);
+  const persistedCompanyId =
+    typeof quote.company_id === "string" && quote.company_id.trim()
+      ? quote.company_id.trim()
+      : typeof quoteInput?.company_id === "string" && quoteInput.company_id.trim()
+        ? quoteInput.company_id.trim()
+        : null;
+  const companyLinkPersisted = Boolean(persistedCompanyId);
+  const companyId = persistedCompanyId ?? options?.companyId ?? null;
+
+  const customCycleDays =
+    typeof quote.custom_cycle_days === "number"
+      ? quote.custom_cycle_days
+      : typeof quoteInput?.custom_cycle_days === "number"
+        ? quoteInput.custom_cycle_days
+        : null;
+  const cycleLabel = formatBillingCycleLabel(quote.billing_cycle, customCycleDays);
   const taxableMinor = Math.max(0, quote.subtotal_minor - quote.discount_minor);
+
+  const paymentCondition = invoice
+    ? deriveInvoicePaymentCondition(invoice).paymentStatus
+    : "Not billed";
+  const subscriptionStatusLabel = quote.status === "void" ? "Inactive" : "Pending Activation";
+  const tenantAccessLabel = options?.tenantIsolationCertified ? "Certified" : "Not activated";
 
   return {
     quoteId: quote.id,
     quotationNumber: `QTE-${quote.id.slice(0, 8).toUpperCase()}`,
     revision: quote.revision,
     statusLabel: quote.status === "issued" ? "Issued" : quote.status === "void" ? "Void" : "Draft",
+    companyId,
+    companyLinkPersisted,
     companyName: quote.organization_name,
     contactEmail: quote.contact_email,
     subscriptionName,
+    subscriptionNamePersisted,
     billingCycleLabel: cycleLabel,
     quotaPolicyLabel: quote.quota_policy === "hard" ? "Hard limit" : "Soft limit / alert",
     currency: quote.currency,
@@ -123,16 +193,21 @@ export function buildQuotationDocumentModel(
     issuedDateLabel: formatQuoteDate(quote.issued_at),
     resourceRows,
     configuredFeatures,
-    featuresItemized: hasItemizedFeatures,
+    featuresItemized,
+    featuresPersistedItemized,
     additionalFeaturesMinor: baseMinor,
     subtotalMinor: quote.subtotal_minor,
     discountMinor: quote.discount_minor,
-    discountPercentLabel: deriveRateLabel(quote.discount_minor, quote.subtotal_minor),
+    discountPercentLabel: formatBpsLabel(quoteInput?.discount_bps, quote.discount_minor, quote.subtotal_minor),
     vatMinor: quote.tax_minor,
-    vatPercentLabel: deriveRateLabel(quote.tax_minor, taxableMinor),
+    vatPercentLabel: formatBpsLabel(quoteInput?.tax_bps, quote.tax_minor, taxableMinor),
     totalMinor: quote.total_minor,
     invoiceNumber: invoice ? `INV-${invoice.id.slice(0, 8).toUpperCase()}` : null,
     invoiceStatus: invoice?.status ?? null,
+    paymentStatusLabel: paymentCondition,
+    subscriptionStatusLabel,
+    tenantAccessLabel,
+    canIssueQuote: quote.status === "draft",
     canGenerateInvoice: quote.status === "issued" && !invoice,
     canIssueInvoice: invoice?.status === "draft",
   };
@@ -166,9 +241,10 @@ export async function buildQuotationPdfBytes(model: QuotationDocumentModel): Pro
 
   drawText("CONVAY", left, y, { bold: true, size: 12, color: accent });
   drawText("SUBSCRIPTION QUOTATION", left, y - 22, { bold: true, size: 18, color: ink });
-  drawText(model.quotationNumber, right - 120, y, { bold: true, size: 12, color: accent });
-  drawText(`Status: ${model.statusLabel} (Rev ${model.revision})`, right - 120, y - 16, { size: 9.5, color: muted });
-  y -= 44;
+  drawText(model.quotationNumber, right - 150, y, { bold: true, size: 12, color: accent });
+  drawText(`Quote: ${model.statusLabel} (Rev ${model.revision})`, right - 150, y - 16, { size: 9.5, color: muted });
+  drawText(`Payment: ${model.paymentStatusLabel} · Sub: ${model.subscriptionStatusLabel}`, right - 220, y - 30, { size: 8.5, color: muted });
+  y -= 50;
 
   page.drawLine({ start: { x: left, y }, end: { x: right, y }, thickness: 1, color: lineColor });
   y -= 20;
@@ -182,12 +258,12 @@ export async function buildQuotationPdfBytes(model: QuotationDocumentModel): Pro
   drawText(`Contact Email: ${model.contactEmail}`, left, y);
   drawText(`Issued Date: ${model.issuedDateLabel}`, 330, y);
   y -= 15;
-  drawText(
-    model.subscriptionName ? `Plan: ${model.subscriptionName}` : `Usage Policy: ${model.quotaPolicyLabel}`,
-    left,
-    y,
-  );
+  drawText(`Usage Policy: ${model.quotaPolicyLabel}`, left, y);
   drawText(`Billing Cycle: ${model.billingCycleLabel}`, 330, y);
+  if (model.subscriptionName) {
+    y -= 15;
+    drawText(`Plan: ${model.subscriptionName}`, left, y);
+  }
   y -= 28;
 
   drawText("Resource Allocation", left, y, { bold: true, size: 10.5, color: accent });

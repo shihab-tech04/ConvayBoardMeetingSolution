@@ -2,7 +2,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
 import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
 import "@testing-library/jest-dom/vitest";
@@ -464,5 +464,338 @@ describe("SubscriptionConfigPage & QuotationDetailsPage (Cycle 02)", () => {
     expect(await screen.findByText("QTE-EEEEEEEE")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Back to Subscriptions" }));
     expect(await screen.findByText("Subscriptions Home")).toBeInTheDocument();
+  });
+});
+
+describe("Subscriptions Cycle 05 corrections", () => {
+  it("binds registered companyId on pill selection, unlinks on manual edit, and validates Custom cycle duration", async () => {
+    const user = userEvent.setup();
+    const companyUuid = "12121212-1212-4121-8121-121212121212";
+    const createdPayloads: Array<Record<string, unknown>> = [];
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
+      if (path.includes("convay_company_directory")) {
+        return new Response(
+          JSON.stringify({
+            tenant_isolation_certified: false,
+            workspace_activation_enabled: false,
+            companies: [
+              {
+                id: companyUuid,
+                display_name: "Islami Bank PLC",
+                lifecycle_state: "provisioning",
+                created_at: "2026-11-29T00:00:00Z",
+                updated_at: "2026-11-29T00:00:00Z",
+                active_member_count: 0,
+                published_template_count: 0,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (path.includes("convay_subscription_manage")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          p_action: string;
+          p_payload?: Record<string, unknown>;
+        };
+        if (body.p_action === "create_quote") {
+          createdPayloads.push(body.p_payload ?? {});
+        }
+      }
+      return new Response(JSON.stringify({ message: "Unexpected RPC" }), { status: 400 });
+    });
+
+    const { container } = renderWithAppProviders(<SubscriptionConfigPage />);
+    const companyPill = await screen.findByRole("button", { name: "Islami Bank PLC" });
+    await user.click(companyPill);
+    expect(companyPill).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/Linked to registered company \(12121212\)/i)).toBeInTheDocument();
+
+    // Editing Company Name clears the registered companyId link rather than guessing by name
+    const companyInput = screen.getByLabelText(/Company Name/i);
+    await user.type(companyInput, " Prospective");
+    expect(companyPill).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByText(/enter an unregistered organization name/i)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/Subscription Name/i), "Custom Term Plan");
+    await user.type(screen.getByLabelText(/Company Contact Email/i), "billing@islami.example.com");
+
+    await user.click(screen.getByRole("combobox", { name: /Billing Cycle/i }));
+    await user.click(screen.getByRole("option", { name: "Custom" }));
+
+    const daysInput = screen.getByLabelText(/Custom Cycle Duration/i);
+    await user.clear(daysInput);
+    await user.type(daysInput, "0");
+    expect(screen.getByText(/1–3650 days/i)).toBeInTheDocument();
+
+    await user.clear(daysInput);
+    await user.type(daysInput, "45");
+    expect(screen.getByText(/Custom \(45 days\) billing/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save as Draft" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/Custom billing cycle is not yet supported/i);
+    expect(createdPayloads).toHaveLength(0);
+    expect(container.textContent).not.toMatch(/\bSQL\b|Supabase/i);
+  });
+
+  it("retains saved draft ID after partial issue failure and retries issue_quote without creating a duplicate quotation", async () => {
+    const user = userEvent.setup();
+    const createPayloads: Array<Record<string, unknown>> = [];
+    const issuePayloads: Array<Record<string, unknown>> = [];
+    let quoteRecord: Record<string, unknown> | null = null;
+    let failIssueOnce = true;
+
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
+      if (path.includes("convay_company_directory")) {
+        return new Response(JSON.stringify({ companies: [] }), { status: 200 });
+      }
+      if (path.includes("convay_subscription_manage")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          p_action: string;
+          p_payload?: Record<string, unknown>;
+        };
+        if (body.p_action === "create_quote") {
+          createPayloads.push(body.p_payload ?? {});
+          quoteRecord = {
+            id: "10101010-1010-4010-8010-101010101010",
+            organization_name: body.p_payload?.organization_name,
+            contact_email: body.p_payload?.contact_email,
+            currency: "BDT",
+            billing_cycle: "monthly",
+            quota_policy: "soft",
+            status: "draft",
+            revision: 1,
+            quote_input: body.p_payload ?? {},
+            quote_breakdown: {
+              lines: [
+                { key: "users", quantity: 0, rate_minor: 0, total_minor: 0 },
+                { key: "meeting_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+                { key: "recording_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+                { key: "storage_gb", quantity: 0, rate_minor: 0, total_minor: 0 },
+                { key: "participant_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+              ],
+              base_minor: 0,
+              subtotal_minor: 0,
+              discount_minor: 0,
+              tax_minor: 0,
+              total_minor: 0,
+            },
+            subtotal_minor: 0,
+            discount_minor: 0,
+            tax_minor: 0,
+            total_minor: 0,
+            created_at: "2026-11-29T00:00:00Z",
+            issued_at: null,
+          };
+          return new Response(JSON.stringify({ quote: quoteRecord }), { status: 200 });
+        }
+        if (body.p_action === "issue_quote" && quoteRecord) {
+          issuePayloads.push(body.p_payload ?? {});
+          if (failIssueOnce) {
+            failIssueOnce = false;
+            return new Response(JSON.stringify({ message: "Transient quotation issue timeout" }), { status: 503 });
+          }
+          quoteRecord = {
+            ...quoteRecord,
+            status: "issued",
+            revision: 2,
+            issued_at: "2026-11-29T00:01:00Z",
+          };
+          return new Response(JSON.stringify({ quote: quoteRecord }), { status: 200 });
+        }
+        if (body.p_action === "list") {
+          return new Response(
+            JSON.stringify({
+              quotes: quoteRecord ? [quoteRecord] : [],
+              invoices: [],
+              payment_provider_connected: false,
+              usage_metering_activated: false,
+              tenant_isolation_certified: false,
+            }),
+            { status: 200 },
+          );
+        }
+      }
+      return new Response(JSON.stringify({ message: "Unexpected RPC" }), { status: 400 });
+    });
+
+    const { container } = renderWithAppProviders(
+      <Routes>
+        <Route path="/subscribers/overview/new" element={<SubscriptionConfigPage />} />
+        <Route path="/subscribers/overview/quotations/:quoteId" element={<QuotationDetailsPage />} />
+      </Routes>,
+      ["/subscribers/overview/new"],
+    );
+
+    await user.type(screen.getByLabelText(/Company Name/i), "Pubali Bank PLC");
+    await user.type(screen.getByLabelText(/Subscription Name/i), "Starter Governance");
+    await user.type(screen.getByLabelText(/Company Contact Email/i), "admin@pubalibank.example.com");
+
+    await user.click(screen.getByRole("button", { name: "Generate Quotation" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Transient quotation issue timeout");
+    expect(screen.getByRole("status")).toHaveTextContent(/Draft QTE-10101010 is saved/i);
+    expect(createPayloads).toHaveLength(1);
+    expect(issuePayloads).toEqual([{ quote_id: "10101010-1010-4010-8010-101010101010", expected_revision: 1 }]);
+
+    // Retrying Generate Quotation reuses the saved draft ID without calling create_quote again
+    await user.click(screen.getByRole("button", { name: "Generate Quotation" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Quotation Details" })).toBeInTheDocument();
+    expect(createPayloads).toHaveLength(1);
+    expect(issuePayloads).toEqual([
+      { quote_id: "10101010-1010-4010-8010-101010101010", expected_revision: 1 },
+      { quote_id: "10101010-1010-4010-8010-101010101010", expected_revision: 1 },
+    ]);
+    expect(container.textContent).not.toMatch(/\bSQL\b|Supabase/i);
+  });
+
+  it("ignores stale directory list responses, handles 100-record window boundaries, and keeps zero-paid issued invoices unpaid", async () => {
+    const user = userEvent.setup();
+    const quoteId = "20202020-2020-4020-8020-202020202020";
+    const missingQuoteId = "30303030-3030-4030-8030-303030303030";
+
+    const quoteRev2 = {
+      id: quoteId,
+      organization_name: "Trust Bank PLC",
+      contact_email: "board@trustbank.example.com",
+      currency: "BDT",
+      billing_cycle: "monthly",
+      quota_policy: "hard",
+      status: "issued",
+      revision: 2,
+      quote_input: {},
+      quote_breakdown: {
+        lines: [
+          { key: "users", quantity: 0, rate_minor: 0, total_minor: 0 },
+          { key: "meeting_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+          { key: "recording_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+          { key: "storage_gb", quantity: 0, rate_minor: 0, total_minor: 0 },
+          { key: "participant_minutes", quantity: 0, rate_minor: 0, total_minor: 0 },
+        ],
+        base_minor: 0,
+        subtotal_minor: 0,
+        discount_minor: 0,
+        tax_minor: 0,
+        total_minor: 0,
+      },
+      subtotal_minor: 0,
+      discount_minor: 0,
+      tax_minor: 0,
+      total_minor: 0,
+      created_at: "2026-11-29T00:00:00Z",
+      issued_at: "2026-11-29T00:02:00Z",
+    };
+
+    const zeroIssuedInvoice = {
+      id: "40404040-4040-4040-8040-404040404040",
+      quote_id: quoteId,
+      status: "issued",
+      currency: "BDT",
+      total_minor: 0,
+      amount_paid_minor: 0,
+      created_at: "2026-11-29T00:03:00Z",
+      issued_at: "2026-11-29T00:04:00Z",
+    };
+
+    const staleQuoteId = "15151515-1515-4151-8151-151515151515";
+    let resolveFirstList!: (value: Response) => void;
+    let callCount = 0;
+
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
+      if (path.includes("convay_subscription_manage")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { p_action: string };
+        if (body.p_action === "list") {
+          callCount += 1;
+          if (callCount === 1) {
+            return new Promise<Response>((resolve) => {
+              resolveFirstList = resolve;
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              quotes: [{ ...quoteRev2, revision: 3 }],
+              invoices: [zeroIssuedInvoice],
+              payment_provider_connected: false,
+              usage_metering_activated: false,
+              tenant_isolation_certified: false,
+            }),
+            { status: 200 },
+          );
+        }
+      }
+      return new Response(JSON.stringify({ message: "Unexpected RPC" }), { status: 400 });
+    });
+
+    function SwitchQuoteHarness() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button type="button" onClick={() => navigate(`/subscribers/overview/quotations/${quoteId}`)}>
+            Switch Quote
+          </button>
+          <QuotationDetailsPage />
+        </>
+      );
+    }
+
+    const { unmount } = renderWithAppProviders(
+      <Routes>
+        <Route path="/subscribers/overview/quotations/:quoteId" element={<SwitchQuoteHarness />} />
+      </Routes>,
+      [`/subscribers/overview/quotations/${staleQuoteId}`],
+    );
+
+    // Navigate to quoteId while staleQuoteId list call is still in flight
+    await user.click(screen.getByRole("button", { name: "Switch Quote" }));
+    expect(await screen.findByText(/Revision 3/)).toBeInTheDocument();
+
+    // Now resolve the older in-flight list response with Revision 1 — must be ignored!
+    resolveFirstList(
+      new Response(
+        JSON.stringify({
+          quotes: [{ ...quoteRev2, id: staleQuoteId, revision: 1 }],
+          invoices: [],
+          payment_provider_connected: false,
+          usage_metering_activated: false,
+          tenant_isolation_certified: false,
+        }),
+        { status: 200 },
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText(/Revision 3/)).toBeInTheDocument();
+    expect(screen.queryByText(/Revision 1/)).not.toBeInTheDocument();
+
+    // Zero-amount issued invoice MUST show Unpaid, NOT Paid, and Tenant remains Not activated
+    expect(screen.getByText("Unpaid")).toBeInTheDocument();
+    expect(screen.queryByText("Paid")).not.toBeInTheDocument();
+    expect(screen.getByText("Pending Activation")).toBeInTheDocument();
+    expect(screen.getByText(/Not activated/i)).toBeInTheDocument();
+    unmount();
+
+    // Verify 100-record directory window boundary message when target quoteId is absent
+    const hundredQuotes = Array.from({ length: 100 }, (_, i) => ({
+      ...quoteRev2,
+      id: `99999999-9999-4999-8999-${String(i).padStart(12, "0")}`,
+    }));
+    vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          quotes: hundredQuotes,
+          invoices: [],
+          payment_provider_connected: false,
+          usage_metering_activated: false,
+          tenant_isolation_certified: false,
+        }),
+        { status: 200 },
+      ),
+    );
+    renderWithAppProviders(
+      <Routes>
+        <Route path="/subscribers/overview/quotations/:quoteId" element={<QuotationDetailsPage />} />
+      </Routes>,
+      [`/subscribers/overview/quotations/${missingQuoteId}`],
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(/latest 100 subscription records/i);
   });
 });

@@ -11,6 +11,7 @@ interface SubscriptionSummaryCardProps {
   summary: SubscriptionSummary;
   disabled: boolean;
   submitError: string;
+  retainedDraftNumber?: string | null;
   fieldError: (key: string) => string | undefined;
   onUpdate: (updater: (prev: SubscriptionConfigForm) => SubscriptionConfigForm) => void;
 }
@@ -20,9 +21,15 @@ export function SubscriptionSummaryCard({
   summary,
   disabled,
   submitError,
+  retainedDraftNumber,
   fieldError,
   onUpdate,
 }: SubscriptionSummaryCardProps) {
+  const hasSessionOnlyFields =
+    Boolean(form.companyId) ||
+    Boolean(form.subscriptionName.trim()) ||
+    summary.configuredFeatures.length > 0;
+
   return (
     <aside className="sub-config-right" aria-label="Dynamic subscription summary">
       <div className="sub-card">
@@ -130,6 +137,18 @@ export function SubscriptionSummaryCard({
           <p className="sub-info-note">
             Live pricing preview is shown for {form.billingCycle} cycles. Saving and issuing quotations currently supports Monthly and Yearly billing cycles.
           </p>
+        )}
+
+        {hasSessionOnlyFields && (
+          <p className="sub-info-note">
+            Company name, resource breakdown, total feature fee, discount, and VAT are saved to the billing record. Registered company link, Subscription Name, and per-feature itemization remain session-preview only until backend persistence is expanded.
+          </p>
+        )}
+
+        {retainedDraftNumber && (
+          <div className="sub-info-note" role="status">
+            Draft {retainedDraftNumber} is saved on the server. Click Generate Quotation to retry issuing this saved draft without creating a duplicate.
+          </div>
         )}
 
         {submitError && (

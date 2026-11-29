@@ -44,27 +44,61 @@ export function SubscriptionInfoCard({
             id="sub-company-name"
             label="Company Name"
             value={form.companyName}
-            onChange={(v) => onUpdate((prev) => ({ ...prev, companyName: v }))}
-            placeholder="Enter registered company name"
+            onChange={(v) =>
+              onUpdate((prev) => ({
+                ...prev,
+                companyId: null,
+                companyName: v,
+              }))
+            }
+            placeholder="Enter registered or prospective organization name"
             required
             disabled={disabled}
             error={touched ? summary.fieldErrors.companyName : undefined}
+            helper={
+              form.companyId
+                ? `Linked to registered company (${form.companyId.slice(0, 8).toUpperCase()}). Editing the name unlinks the selection.`
+                : "Select a registered company below or enter an unregistered organization name."
+            }
           />
           {companies.length > 0 && (
             <div className="sub-company-pills" style={{ marginTop: 8 }} aria-label="Registered companies">
-              {companies.slice(0, 6).map((company) => (
+              {companies.map((company) => {
+                const selected = form.companyId === company.id;
+                return (
+                  <button
+                    key={company.id}
+                    type="button"
+                    aria-pressed={selected}
+                    className={`sub-company-pick-btn${selected ? " sub-company-pick-btn--selected" : ""}`}
+                    disabled={disabled}
+                    onClick={() =>
+                      onUpdate((prev) => ({
+                        ...prev,
+                        companyId: company.id,
+                        companyName: company.display_name,
+                      }))
+                    }
+                  >
+                    {company.display_name}
+                  </button>
+                );
+              })}
+              {form.companyId && (
                 <button
-                  key={company.id}
                   type="button"
                   className="sub-company-pick-btn"
                   disabled={disabled}
                   onClick={() =>
-                    onUpdate((prev) => ({ ...prev, companyName: company.display_name }))
+                    onUpdate((prev) => ({
+                      ...prev,
+                      companyId: null,
+                    }))
                   }
                 >
-                  {company.display_name}
+                  Clear company link
                 </button>
-              ))}
+              )}
             </div>
           )}
         </div>

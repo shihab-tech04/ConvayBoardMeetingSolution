@@ -38,7 +38,12 @@ export interface FeatureInputState {
   price: string;
 }
 
+export const SUPPORTED_PERSISTED_BILLING_CYCLES = ["Monthly", "Yearly"] as const;
+export const CUSTOM_CYCLE_MIN_DAYS = 1;
+export const CUSTOM_CYCLE_MAX_DAYS = 3650;
+
 export interface SubscriptionConfigForm {
+  companyId: string | null;
   companyName: string;
   contactEmail: string;
   subscriptionName: string;
@@ -172,6 +177,12 @@ export function parsePercentInputBps(raw: string): { bps: number | null; percent
 
 export function calculateSubscriptionSummary(form: SubscriptionConfigForm): SubscriptionSummary {
   const fieldErrors: Record<string, string> = {};
+  if (
+    form.companyId !== null &&
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(form.companyId)
+  ) {
+    fieldErrors.companyId = "Selected registered company identifier is invalid";
+  }
   const companyTrim = form.companyName.trim();
   if (!companyTrim) fieldErrors.companyName = "Company name is required";
   else if (companyTrim.length < 3 || companyTrim.length > 160) fieldErrors.companyName = "Company name must be 3–160 characters";
@@ -185,8 +196,10 @@ export function calculateSubscriptionSummary(form: SubscriptionConfigForm): Subs
     fieldErrors.contactEmail = "Enter a valid company contact email";
   }
   if (form.billingCycle === "Custom") {
-    const daysParsed = parseQuantityInput(form.customCycleDays || "0", 3650);
-    if (daysParsed.error || (daysParsed.value ?? 0) < 1) fieldErrors.customCycleDays = "Enter custom cycle duration (1–3650 days)";
+    const daysParsed = parseQuantityInput(form.customCycleDays || "0", CUSTOM_CYCLE_MAX_DAYS);
+    if (daysParsed.error || (daysParsed.value ?? 0) < CUSTOM_CYCLE_MIN_DAYS) {
+      fieldErrors.customCycleDays = `Enter custom cycle duration (${CUSTOM_CYCLE_MIN_DAYS}–${CUSTOM_CYCLE_MAX_DAYS} days)`;
+    }
   }
 
   const resourceLines: ResourceCostLine[] = CONFIG_RESOURCES.map((meta) => {

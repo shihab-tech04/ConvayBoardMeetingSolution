@@ -52,6 +52,9 @@ export interface RawSqlSubscription {
   status?: string | null;
   quote_id?: string | null;
   invoice_id?: string | null;
+  company_id?: string | null;
+  custom_cycle_days?: number | null;
+  quota_policy?: "soft" | "hard" | null;
 }
 
 export interface ExtendedSubscriptionDirectory extends SubscriptionDirectory {
@@ -61,6 +64,7 @@ export interface ExtendedSubscriptionDirectory extends SubscriptionDirectory {
 export interface SubscriptionListRow {
   id: string;
   subscription_id: string;
+  company_id: string | null;
   company_name: string;
   subscription_name: string;
   number_of_users: number;
@@ -68,6 +72,9 @@ export interface SubscriptionListRow {
   amount_minor: number;
   currency: BillingCurrency;
   billing_cycle: string;
+  custom_cycle_days: number | null;
+  quota_policy: "soft" | "hard" | null;
+  quota_policy_label: string;
   start_date: string;
   expiry_date: string;
   payment_status: SubscriptionPaymentStatus;
@@ -77,8 +84,11 @@ export interface SubscriptionListRow {
   created_at: string;
   quote_id: string | null;
   invoice_id: string | null;
+  invoice_number: string | null;
   quote_status: SavedQuote["status"] | null;
+  quote_status_label: string;
   invoice_status: SavedInvoice["status"] | null;
+  invoice_status_label: string;
   quote_revision: number | null;
   quote_breakdown: QuoteBreakdown | null;
 }
@@ -120,13 +130,66 @@ function extractUserCountFromQuote(quote: SavedQuote): number {
   return Number.isFinite(fromBreakdown) ? fromBreakdown : 0;
 }
 
-export function formatBillingCycleLabel(cycle: string | null | undefined): string {
+export function formatBillingCycleLabel(
+  cycle: string | null | undefined,
+  customCycleDays?: number | null,
+): string {
   const v = (cycle ?? "").toLowerCase();
   if (v === "monthly") return "Monthly";
   if (v === "quarterly") return "Quarterly";
   if (v === "annually" || v === "yearly") return "Yearly";
-  if (v === "custom") return "Custom";
+  if (v === "custom") {
+    return typeof customCycleDays === "number" && Number.isFinite(customCycleDays) && customCycleDays > 0
+      ? `Custom (${customCycleDays} days)`
+      : "Custom";
+  }
   return cycle || "—";
+}
+
+function formatQuotaPolicyLabel(policy: "soft" | "hard" | null | undefined): string {
+  if (policy === "hard") return "Hard limit";
+  if (policy === "soft") return "Soft limit / alert";
+  return "—";
+}
+
+function formatLifecycleDocStatus(status: SavedQuote["status"] | SavedInvoice["status"] | null | undefined, fallback: string): string {
+  if (status === "draft") return "Draft";
+  if (status === "issued") return "Issued";
+  if (status === "void") return "Void";
+  return fallback;
+}
+
+function readSubscriptionNameFromQuote(quote: SavedQuote | undefined): string {
+  if (!quote) return "—";
+  if (typeof quote.subscription_name === "string" && quote.subscription_name.trim()) {
+    return quote.subscription_name.trim();
+  }
+  const raw = (quote.quote_input as { subscription_name?: unknown } | undefined)?.subscription_name;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : "—";
+}
+
+export function deriveInvoicePaymentCondition(
+  invoice: SavedInvoice | null | undefined,
+): { paymentStatus: SubscriptionPaymentStatus; isPaymentDue: boolean } {
+  if (!invoice) {
+    return { paymentStatus: "Draft", isPaymentDue: false };
+  }
+  if (invoice.status === "void") {
+    return { paymentStatus: "Unpaid", isPaymentDue: false };
+  }
+  if (invoice.status === "draft") {
+    return { paymentStatus: "Unpaid", isPaymentDue: false };
+  }
+  if (invoice.total_minor > 0 && invoice.amount_paid_minor >= invoice.total_minor) {
+    return { paymentStatus: "Paid", isPaymentDue: false };
+  }
+  if (invoice.amount_paid_minor > 0) {
+    return { paymentStatus: "Partially Paid", isPaymentDue: true };
+  }
+  if (invoice.total_minor > 0) {
+    return { paymentStatus: "Payment Due", isPaymentDue: true };
+  }
+  return { paymentStatus: "Unpaid", isPaymentDue: false };
 }
 
 export function mapDirectoryToSubscriptions(directory: ExtendedSubscriptionDirectory): SubscriptionListRow[] {
@@ -148,17 +211,23 @@ export function mapDirectoryToSubscriptions(directory: ExtendedSubscriptionDirec
     const amountMinor = Number(sub.total_minor ?? sub.amount_minor ?? linkedQuote?.total_minor ?? 0);
     const usersCount = Number(sub.number_of_users ?? (linkedQuote ? extractUserCountFromQuote(linkedQuote) : 0));
     const payment = normalizePaymentStatus(sub.payment_status, sub.is_payment_due);
+    const quotaPolicy = sub.quota_policy ?? linkedQuote?.quota_policy ?? null;
+    const customCycleDays = sub.custom_cycle_days ?? linkedQuote?.custom_cycle_days ?? null;
 
     rows.push({
       id: sub.id,
       subscription_id: sub.subscription_code || `SUB-${sub.id.slice(0, 8).toUpperCase()}`,
+      company_id: sub.company_id ?? linkedQuote?.company_id ?? null,
       company_name: sub.company_name || sub.organization_name || linkedQuote?.organization_name || "—",
-      subscription_name: sub.subscription_name?.trim() || "—",
+      subscription_name: sub.subscription_name?.trim() || readSubscriptionNameFromQuote(linkedQuote),
       number_of_users: usersCount,
       subscription_amount: formatSubscriptionMoney(amountMinor, currency),
       amount_minor: amountMinor,
       currency,
-      billing_cycle: formatBillingCycleLabel(sub.billing_cycle ?? linkedQuote?.billing_cycle),
+      billing_cycle: formatBillingCycleLabel(sub.billing_cycle ?? linkedQuote?.billing_cycle, customCycleDays),
+      custom_cycle_days: customCycleDays,
+      quota_policy: quotaPolicy,
+      quota_policy_label: formatQuotaPolicyLabel(quotaPolicy),
       start_date: formatDateOnly(sub.start_date),
       expiry_date: formatDateOnly(sub.expiry_date),
       payment_status: payment.status,
@@ -168,8 +237,13 @@ export function mapDirectoryToSubscriptions(directory: ExtendedSubscriptionDirec
       created_at: linkedQuote?.created_at ?? sub.start_date ?? "",
       quote_id: sub.quote_id ?? null,
       invoice_id: sub.invoice_id ?? linkedInvoice?.id ?? null,
+      invoice_number: (sub.invoice_id ?? linkedInvoice?.id)
+        ? `INV-${(sub.invoice_id ?? linkedInvoice!.id).slice(0, 8).toUpperCase()}`
+        : null,
       quote_status: linkedQuote?.status ?? null,
+      quote_status_label: formatLifecycleDocStatus(linkedQuote?.status, "—"),
       invoice_status: linkedInvoice?.status ?? null,
+      invoice_status_label: formatLifecycleDocStatus(linkedInvoice?.status, "Not generated"),
       quote_revision: linkedQuote?.revision ?? null,
       quote_breakdown: linkedQuote?.quote_breakdown ?? null,
     });
@@ -179,35 +253,28 @@ export function mapDirectoryToSubscriptions(directory: ExtendedSubscriptionDirec
     if (coveredQuoteIds.has(quote.id)) continue;
     const invoice = invoiceByQuote.get(quote.id);
     const currency: BillingCurrency = quote.currency ?? "BDT";
-    let paymentStatus: SubscriptionPaymentStatus = "Draft";
-    let isPaymentDue = false;
-    if (invoice?.status === "issued") {
-      if (invoice.total_minor === 0 || invoice.amount_paid_minor >= invoice.total_minor) {
-        paymentStatus = "Paid";
-      } else if (invoice.amount_paid_minor > 0) {
-        paymentStatus = "Partially Paid";
-        isPaymentDue = true;
-      } else {
-        paymentStatus = "Payment Due";
-        isPaymentDue = true;
-      }
-    } else if (invoice?.status === "draft") {
-      paymentStatus = "Unpaid";
-    }
+    const { paymentStatus, isPaymentDue } = deriveInvoicePaymentCondition(invoice);
+    const customCycleDays =
+      typeof quote.custom_cycle_days === "number"
+        ? quote.custom_cycle_days
+        : typeof (quote.quote_input as { custom_cycle_days?: unknown })?.custom_cycle_days === "number"
+          ? ((quote.quote_input as { custom_cycle_days: number }).custom_cycle_days)
+          : null;
 
     rows.push({
       id: quote.id,
       subscription_id: `QTE-${quote.id.slice(0, 8).toUpperCase()}`,
+      company_id: quote.company_id ?? null,
       company_name: quote.organization_name,
-      subscription_name:
-        typeof (quote.quote_input as { subscription_name?: unknown })?.subscription_name === "string"
-          ? ((quote.quote_input as { subscription_name: string }).subscription_name.trim() || "—")
-          : "—",
+      subscription_name: readSubscriptionNameFromQuote(quote),
       number_of_users: extractUserCountFromQuote(quote),
       subscription_amount: formatSubscriptionMoney(quote.total_minor, currency),
       amount_minor: quote.total_minor,
       currency,
-      billing_cycle: formatBillingCycleLabel(quote.billing_cycle),
+      billing_cycle: formatBillingCycleLabel(quote.billing_cycle, customCycleDays),
+      custom_cycle_days: customCycleDays,
+      quota_policy: quote.quota_policy ?? null,
+      quota_policy_label: formatQuotaPolicyLabel(quote.quota_policy),
       start_date: "—",
       expiry_date: "—",
       payment_status: paymentStatus,
@@ -217,8 +284,11 @@ export function mapDirectoryToSubscriptions(directory: ExtendedSubscriptionDirec
       created_at: quote.created_at,
       quote_id: quote.id,
       invoice_id: invoice?.id ?? null,
+      invoice_number: invoice ? `INV-${invoice.id.slice(0, 8).toUpperCase()}` : null,
       quote_status: quote.status,
+      quote_status_label: formatLifecycleDocStatus(quote.status, "—"),
       invoice_status: invoice?.status ?? null,
+      invoice_status_label: formatLifecycleDocStatus(invoice?.status, "Not generated"),
       quote_revision: quote.revision,
       quote_breakdown: quote.quote_breakdown,
     });
@@ -269,7 +339,14 @@ export function filterAndSortSubscriptions(rows: SubscriptionListRow[], options:
     if (!matchesSubscriptionTab(row, options.tab)) return false;
     if (fSub && fSub !== "All" && row.subscription_status !== fSub) return false;
     if (fPay && fPay !== "All" && row.payment_status !== fPay) return false;
-    if (fCycle && fCycle !== "All" && row.billing_cycle !== fCycle) return false;
+    if (
+      fCycle &&
+      fCycle !== "All" &&
+      row.billing_cycle !== fCycle &&
+      !(fCycle === "Custom" && row.billing_cycle.startsWith("Custom"))
+    ) {
+      return false;
+    }
     if (fFrom && (row.start_date === "—" || row.start_date < fFrom)) return false;
     if (fTo && (row.start_date === "—" || row.start_date > fTo)) return false;
     if (!q) return true;

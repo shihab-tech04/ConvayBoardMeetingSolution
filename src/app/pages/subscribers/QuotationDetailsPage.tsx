@@ -10,6 +10,8 @@ import {
 } from "../../services/saas/quotationDocument";
 import type { FeatureCostLine } from "../../services/saas/subscriptionPricing";
 import {
+  SUBSCRIPTION_DIRECTORY_WINDOW_LIMIT,
+  assertIssuedQuote,
   subscriptionAction,
   type SavedInvoice,
   type SavedQuote,
@@ -22,6 +24,7 @@ interface QuotationRouteState {
   invoice?: SavedInvoice | null;
   configuredFeatures?: FeatureCostLine[];
   subscriptionName?: string;
+  companyId?: string | null;
 }
 
 export function QuotationDetailsPage({
@@ -44,14 +47,18 @@ export function QuotationDetailsPage({
   const [invoice, setInvoice] = useState<SavedInvoice | null>(
     () => initialInvoice ?? routeState?.invoice ?? null,
   );
+  const [tenantCertified, setTenantCertified] = useState(false);
   const hasQuoteRef = useRef(Boolean(initialQuote ?? routeState?.quote));
   hasQuoteRef.current = Boolean(quote);
+
+  const loadSeqRef = useRef(0);
+  const workingActionRef = useRef(false);
 
   const [loading, setLoading] = useState(() => !(initialQuote ?? routeState?.quote));
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [downloadingPdf, setDownloadingPdf] = useState(false);
-  const [confirmAction, setConfirmAction] = useState<"create_invoice" | "issue_invoice" | null>(null);
+  const [confirmAction, setConfirmAction] = useState<"issue_quote" | "create_invoice" | "issue_invoice" | null>(null);
   const [workingAction, setWorkingAction] = useState(false);
 
   const targetQuoteId = quoteId ?? quote?.id ?? "";
@@ -63,12 +70,14 @@ export function QuotationDetailsPage({
     if (quote && quote.id !== quoteId) {
       setQuote(stateQuote);
       setInvoice(stateInvoice);
+      setError("");
       hasQuoteRef.current = Boolean(stateQuote);
       setLoading(!stateQuote);
     }
   }, [quoteId, quote, routeState?.quote, routeState?.invoice]);
 
   const loadQuotation = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     if (!targetQuoteId) {
       setLoading(false);
       setRefreshing(false);
@@ -80,30 +89,42 @@ export function QuotationDetailsPage({
     setError("");
     try {
       const directory = await subscriptionAction<SubscriptionDirectory>("list");
+      if (seq !== loadSeqRef.current) return;
       const quotes = Array.isArray(directory.quotes) ? directory.quotes : [];
       const invoices = Array.isArray(directory.invoices) ? directory.invoices : [];
+      setTenantCertified(Boolean(directory.tenant_isolation_certified));
       const foundQuote = quotes.find((q) => q.id === targetQuoteId) ?? null;
       if (!foundQuote) {
         if (!initialQuote) {
           setQuote(null);
           setInvoice(null);
         }
-        setError("Quotation record could not be found.");
+        setError(
+          quotes.length >= SUBSCRIPTION_DIRECTORY_WINDOW_LIMIT
+            ? `This quotation was not found within the latest ${SUBSCRIPTION_DIRECTORY_WINDOW_LIMIT} subscription records currently returned by the billing directory.`
+            : "Quotation record could not be found.",
+        );
         return;
       }
       const foundInvoice = invoices.find((inv) => inv.quote_id === foundQuote.id) ?? null;
       setQuote(foundQuote);
       setInvoice(foundInvoice);
     } catch (reason) {
+      if (seq !== loadSeqRef.current) return;
       setError(reason instanceof Error ? reason.message : "Unable to load quotation details.");
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [targetQuoteId, initialQuote]);
 
   useEffect(() => {
     void loadQuotation();
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [loadQuotation]);
 
   const scopedFeatures =
@@ -114,6 +135,10 @@ export function QuotationDetailsPage({
     routeState?.quote?.id && quote?.id === routeState.quote.id
       ? routeState.subscriptionName
       : undefined;
+  const scopedCompanyId =
+    routeState?.quote?.id && quote?.id === routeState.quote.id
+      ? routeState.companyId
+      : undefined;
 
   const model = useMemo(
     () =>
@@ -121,9 +146,11 @@ export function QuotationDetailsPage({
         ? buildQuotationDocumentModel(quote, invoice, {
             configuredFeatures: scopedFeatures,
             subscriptionName: scopedSubscriptionName,
+            companyId: scopedCompanyId,
+            tenantIsolationCertified: tenantCertified,
           })
         : null,
-    [quote, invoice, scopedFeatures, scopedSubscriptionName],
+    [quote, invoice, scopedFeatures, scopedSubscriptionName, scopedCompanyId, tenantCertified],
   );
 
   const handleBack = () => {
@@ -155,14 +182,28 @@ export function QuotationDetailsPage({
     }
   };
 
-  const handleConfirmInvoiceAction = async () => {
-    if (!quote || !confirmAction || workingAction) return;
+  const handleConfirmBillingAction = async () => {
+    if (!quote || !confirmAction || workingAction || workingActionRef.current) return;
+    workingActionRef.current = true;
     setWorkingAction(true);
     setError("");
     try {
-      if (confirmAction === "create_invoice") {
+      if (confirmAction === "issue_quote") {
+        await subscriptionAction("issue_quote", {
+          quote_id: quote.id,
+          expected_revision: quote.revision,
+        });
+        const afterIssue = await subscriptionAction<SubscriptionDirectory>("list");
+        setTenantCertified(Boolean(afterIssue.tenant_isolation_certified));
+        const issuedQuote = assertIssuedQuote(quote.id, quote.revision + 1, afterIssue);
+        const invoices = Array.isArray(afterIssue.invoices) ? afterIssue.invoices : [];
+        setQuote(issuedQuote);
+        setInvoice(invoices.find((inv) => inv.quote_id === issuedQuote.id) ?? null);
+        toast.success(`Quotation QTE-${issuedQuote.id.slice(0, 8).toUpperCase()} issued`);
+      } else if (confirmAction === "create_invoice") {
         await subscriptionAction("create_invoice", { quote_id: quote.id });
         const afterCreate = await subscriptionAction<SubscriptionDirectory>("list");
+        setTenantCertified(Boolean(afterCreate.tenant_isolation_certified));
         const invoices = Array.isArray(afterCreate.invoices) ? afterCreate.invoices : [];
         const quotes = Array.isArray(afterCreate.quotes) ? afterCreate.quotes : [];
         const createdInvoice = invoices.find((inv) => inv.quote_id === quote.id) ?? null;
@@ -175,6 +216,7 @@ export function QuotationDetailsPage({
       } else if (invoice) {
         await subscriptionAction("issue_invoice", { quote_id: quote.id });
         const afterIssue = await subscriptionAction<SubscriptionDirectory>("list");
+        setTenantCertified(Boolean(afterIssue.tenant_isolation_certified));
         const invoices = Array.isArray(afterIssue.invoices) ? afterIssue.invoices : [];
         const quotes = Array.isArray(afterIssue.quotes) ? afterIssue.quotes : [];
         const issuedInvoice =
@@ -190,9 +232,29 @@ export function QuotationDetailsPage({
       }
       setConfirmAction(null);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Billing action could not be completed");
+      const message = reason instanceof Error ? reason.message : "Billing action could not be completed";
+      setError(message);
       setConfirmAction(null);
+      if (/changed|revision|already/i.test(message)) {
+        const seq = ++loadSeqRef.current;
+        void subscriptionAction<SubscriptionDirectory>("list")
+          .then((directory) => {
+            if (seq !== loadSeqRef.current) return;
+            const quotes = Array.isArray(directory.quotes) ? directory.quotes : [];
+            const invoices = Array.isArray(directory.invoices) ? directory.invoices : [];
+            const refreshedQuote = quotes.find((q) => q.id === quote.id);
+            if (refreshedQuote) {
+              setQuote(refreshedQuote);
+              setInvoice(invoices.find((inv) => inv.quote_id === refreshedQuote.id) ?? null);
+              setTenantCertified(Boolean(directory.tenant_isolation_certified));
+            }
+          })
+          .catch(() => {
+            // Keep original error visible when refresh is unavailable.
+          });
+      }
     } finally {
+      workingActionRef.current = false;
       setWorkingAction(false);
     }
   };
@@ -201,7 +263,12 @@ export function QuotationDetailsPage({
     <main className="sub-quote-page">
       <div className="sub-config-header sub-quote-no-print">
         <div className="sub-config-header__left">
-          <button type="button" className="sub-config-back" onClick={handleBack}>
+          <button
+            type="button"
+            className="sub-config-back"
+            onClick={handleBack}
+            disabled={workingAction}
+          >
             <ArrowLeft size={15} aria-hidden="true" />
             <span>Back to Subscriptions</span>
           </button>
@@ -236,12 +303,25 @@ export function QuotationDetailsPage({
               >
                 Download PDF
               </Button>
+              {model.canIssueQuote && (
+                <Button
+                  variant="primary"
+                  size="md"
+                  leadingIcon={FileCheck2}
+                  loading={workingAction}
+                  disabled={loading || refreshing}
+                  onClick={() => setConfirmAction("issue_quote")}
+                >
+                  Issue Quotation
+                </Button>
+              )}
               {model.canGenerateInvoice && (
                 <Button
                   variant="primary"
                   size="md"
                   leadingIcon={FileCheck2}
                   loading={workingAction}
+                  disabled={loading || refreshing}
                   onClick={() => setConfirmAction("create_invoice")}
                 >
                   Generate Invoice
@@ -253,6 +333,7 @@ export function QuotationDetailsPage({
                   size="md"
                   leadingIcon={FileCheck2}
                   loading={workingAction}
+                  disabled={loading || refreshing}
                   onClick={() => setConfirmAction("issue_invoice")}
                 >
                   Issue Invoice
@@ -294,17 +375,31 @@ export function QuotationDetailsPage({
 
       {confirmAction && (
         <SConfirmModal
-          title={confirmAction === "create_invoice" ? "Generate invoice?" : "Issue invoice?"}
-          message={
-            confirmAction === "create_invoice"
-              ? "Generate an invoice from this issued quotation?"
-              : "Issue this invoice to finalize the billing document?"
+          title={
+            confirmAction === "issue_quote"
+              ? "Issue quotation?"
+              : confirmAction === "create_invoice"
+                ? "Generate invoice?"
+                : "Issue invoice?"
           }
-          confirmLabel={confirmAction === "create_invoice" ? "Generate Invoice" : "Issue Invoice"}
+          message={
+            confirmAction === "issue_quote"
+              ? "Issue this quotation? Once issued, pricing terms cannot be edited."
+              : confirmAction === "create_invoice"
+                ? "Generate an invoice from this issued quotation?"
+                : "Issue this invoice to finalize the billing document?"
+          }
+          confirmLabel={
+            confirmAction === "issue_quote"
+              ? "Issue Quotation"
+              : confirmAction === "create_invoice"
+                ? "Generate Invoice"
+                : "Issue Invoice"
+          }
           onClose={() => {
-            if (!workingAction) setConfirmAction(null);
+            if (!workingAction && !workingActionRef.current) setConfirmAction(null);
           }}
-          onConfirm={() => void handleConfirmInvoiceAction()}
+          onConfirm={() => void handleConfirmBillingAction()}
         />
       )}
     </main>

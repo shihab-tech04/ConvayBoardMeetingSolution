@@ -34,12 +34,17 @@ export interface QuoteBreakdown {
   tax_minor: number;
   total_minor: number;
 }
+export const SUBSCRIPTION_DIRECTORY_WINDOW_LIMIT = 100;
+
 export interface SavedQuote {
   id: string;
+  company_id?: string | null;
   organization_name: string;
+  subscription_name?: string | null;
   contact_email: string;
   currency: BillingCurrency;
-  billing_cycle: QuoteForm["billing_cycle"];
+  billing_cycle: QuoteForm["billing_cycle"] | "quarterly" | "custom";
+  custom_cycle_days?: number | null;
   quota_policy: QuoteForm["quota_policy"];
   status: QuoteStatus;
   revision: number;
@@ -158,11 +163,53 @@ export function assertSavedQuote(
       || quote.currency!==expected.currency || quote.billing_cycle!==expected.billing_cycle
       || quote.quota_policy!==expected.quota_policy) throw new Error("Unable to confirm saved quotation.");
   const estimated = estimateQuote(expected);
+  if (typeof quote.subtotal_minor === "number" && quote.subtotal_minor !== estimated.subtotal_minor) {
+    throw new Error("Saved quotation subtotal did not match server readback.");
+  }
+  if (typeof quote.discount_minor === "number" && quote.discount_minor !== estimated.discount_minor) {
+    throw new Error("Saved quotation discount did not match server readback.");
+  }
+  if (typeof quote.tax_minor === "number" && quote.tax_minor !== estimated.tax_minor) {
+    throw new Error("Saved quotation tax did not match server readback.");
+  }
+  if (quote.quote_breakdown && typeof quote.quote_breakdown === "object") {
+    if (typeof quote.quote_breakdown.base_minor === "number"
+        && quote.quote_breakdown.base_minor !== expected.base_minor) {
+      throw new Error("Saved quotation feature total did not match server readback.");
+    }
+    if (Array.isArray(quote.quote_breakdown.lines)) {
+      const lineMap = new Map(quote.quote_breakdown.lines.map((l) => [l.key, l]));
+      for (const expectedLine of estimated.lines) {
+        const actualLine = lineMap.get(expectedLine.key);
+        if (!actualLine || actualLine.quantity !== expectedLine.quantity
+            || actualLine.rate_minor !== expectedLine.rate_minor
+            || actualLine.total_minor !== expectedLine.total_minor) {
+          throw new Error("Saved quotation resource breakdown did not match server readback.");
+        }
+      }
+    }
+  }
+  const listed = list.quotes.find(q=>q.id===quote.id);
   if (quote.total_minor!==estimated.total_minor
-      || !list.quotes.some(q=>q.id===quote.id && q.total_minor===estimated.total_minor)) {
+      || !listed || listed.total_minor!==estimated.total_minor
+      || listed.status!=="draft") {
     throw new Error("Saved quotation could not be verified. Refresh before retrying.");
   }
-  return quote;
+  return listed;
+}
+
+export function assertIssuedQuote(
+  quoteId: string,
+  expectedMinRevision: number,
+  list: SubscriptionDirectory,
+): SavedQuote {
+  const listed = list.quotes.find((q) => q.id === quoteId);
+  if (!listed || listed.status !== "issued" || !listed.issued_at || listed.revision < expectedMinRevision) {
+    throw new Error(
+      "Subscription draft was saved, but quotation issuance was not confirmed. Review the record in Subscriptions.",
+    );
+  }
+  return listed;
 }
 
 /** Only immutable database events count as verified billing administration history. */

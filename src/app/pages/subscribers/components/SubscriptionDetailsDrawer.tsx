@@ -20,6 +20,7 @@ interface SubscriptionDetailsDrawerProps {
   selectedRow: SubscriptionListRow | null;
   selectedQuote: SavedQuote | null;
   selectedInvoice: SavedInvoice | null;
+  tenantIsolationCertified?: boolean;
   auditEvents: SubscriptionAuditEvent[] | null;
   auditLoading: boolean;
   auditError: string;
@@ -32,6 +33,7 @@ export function SubscriptionDetailsDrawer({
   selectedRow,
   selectedQuote,
   selectedInvoice,
+  tenantIsolationCertified = false,
   auditEvents,
   auditLoading,
   auditError,
@@ -92,19 +94,43 @@ export function SubscriptionDetailsDrawer({
       extraBodyContent={
         selectedRow ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            {selectedRow.is_payment_due && (
-              <div className="detail-section">
-                <h3 className="detail-section__head detail-section__head--static">Billing Condition</h3>
-                <div className="detail-section__body">
+            <div className="detail-section">
+              <h3 className="detail-section__head detail-section__head--static">
+                Quotation, Invoice &amp; Tenant Lifecycle
+              </h3>
+              <div className="detail-section__body" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {selectedQuote && (
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-                    <span style={{ fontSize: 13, color: "var(--color-text-secondary)" }}>
-                      Independent payment condition
-                    </span>
-                    <StatusBadge value={selectedRow.payment_status} />
+                    <span style={{ fontSize: 13, color: "var(--color-text-secondary)" }}>Quotation Status</span>
+                    <StatusBadge value={selectedRow.quote_status_label} />
                   </div>
+                )}
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                  <span style={{ fontSize: 13, color: "var(--color-text-secondary)" }}>
+                    {selectedRow.invoice_number ? `Invoice (${selectedRow.invoice_number})` : "Invoice Status"}
+                  </span>
+                  {selectedInvoice ? (
+                    <StatusBadge value={selectedInvoice.status} />
+                  ) : (
+                    <span style={{ fontSize: 13, fontWeight: 600 }}>Not generated</span>
+                  )}
+                </div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                  <span style={{ fontSize: 13, color: "var(--color-text-secondary)" }}>Payment Status</span>
+                  <StatusBadge value={selectedRow.payment_status} />
+                </div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                  <span style={{ fontSize: 13, color: "var(--color-text-secondary)" }}>Subscription Status</span>
+                  <StatusBadge value={selectedRow.subscription_status} />
+                </div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                  <span style={{ fontSize: 13, color: "var(--color-text-secondary)" }}>Tenant Access</span>
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>
+                    {tenantIsolationCertified ? "Certified" : "Not activated"}
+                  </span>
                 </div>
               </div>
-            )}
+            </div>
 
             {selectedQuote && (
               <div className="detail-section">
