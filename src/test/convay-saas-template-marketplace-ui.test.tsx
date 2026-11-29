@@ -182,10 +182,10 @@ describe("AD-05/10 complete authoring and verified publication recovery",()=>{
   const first=state.save.mock.calls[0];
   state.list.mockRejectedValueOnce(new Error("Directory offline"));
   fireEvent.click(screen.getByRole("button",{name:"Retry template save"}));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Template saved and verified in SQL");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Template saved. Directory refresh failed; use Refresh.");
   expect(state.save.mock.calls[1]).toEqual(first);
   expect(screen.getByRole("button",{name:"Save new revision"})).toBeEnabled();
-  expect(state.toast).toHaveBeenCalledWith("Meeting template draft verified in SQL");
+  expect(state.toast).toHaveBeenCalledWith("Meeting template draft saved");
  });
  it("prevents publishing an old revision after edits and preserves exact publish retry intent",async()=>{
   const item={id:ids.template,tenant_id:null,title:"Board Custom",template_key:"board_custom",description:"",revision:1,published_revision:null,source_template_id:null,updated_at:"2026-11-23T00:00:00Z"};

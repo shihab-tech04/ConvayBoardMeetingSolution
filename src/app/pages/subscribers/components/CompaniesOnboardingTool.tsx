@@ -19,13 +19,12 @@ const noteStyle: React.CSSProperties = {
 };
 
 export function CompaniesOnboardingTool({
-  active,
+  onboarding,
   directory,
 }: {
-  active: boolean;
+  onboarding: ReturnType<typeof useCompanyOnboarding>;
   directory: SubscriptionDirectory;
 }) {
-  const onboarding = useCompanyOnboarding(active);
 
   return (
     <>

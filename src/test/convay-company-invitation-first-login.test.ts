@@ -123,11 +123,12 @@ describe("TEN-ONB-03: pending company invitation to verified SQL membership",()=
     expect(final).toBeGreaterThan(claim);
     expect(edge).toContain("p_user_id: auth.user.id");
     expect(edge).toContain("companyClaim.meeting_access_activated !== false");
-    const ui=readFileSync("src/app/pages/subscribers/SubscribersPage.tsx","utf8");
-    expect(ui).toContain("Pending invitation company enrollment");
+    const ui=readFileSync("src/app/pages/subscribers/components/CompanyOnboardingDetail.tsx","utf8");
+    const hook=readFileSync("src/app/pages/subscribers/hooks/useCompanyOnboarding.ts","utf8");
+    expect(ui).toContain("Link a pending user invitation");
     expect(ui).toContain("Cancel pending assignment");
-    expect(ui).toContain("queuePendingCompanyInvitation");
-    expect(ui).toContain("listPendingCompanyInvitations");
+    expect(hook).toContain("await queuePendingCompanyInvitation(action.tenantId, action.email, action.role, action.requestId)");
+    expect(hook).toContain("listPendingCompanyInvitations(tenantId)");
   });
   it("keeps deletion and prior roles safe when a user has company membership history",()=>{
     const cleanup=readFileSync("supabase/migrations/20261124094000_convay_pending_company_invites_user_cleanup.sql","utf8");

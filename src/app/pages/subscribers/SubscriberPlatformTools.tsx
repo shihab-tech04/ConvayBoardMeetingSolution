@@ -1,5 +1,6 @@
 import { ResponsiveOverlay } from "../../components/shared/ResponsiveOverlay";
 import type { SubscriptionDirectory } from "../../services/saas/subscriptionQuotes";
+import { useCompanyOnboarding } from "./hooks/useCompanyOnboarding";
 import { CompaniesOnboardingTool } from "./components/CompaniesOnboardingTool";
 import { PlatformUsageTool } from "./components/PlatformUsageTool";
 import { MeetingTemplateMarketplace } from "./MeetingTemplateMarketplace";
@@ -13,6 +14,7 @@ interface SubscriberPlatformToolsProps {
 }
 
 export function SubscriberPlatformTools({ mode, directory, onClose }: SubscriberPlatformToolsProps) {
+  const onboarding = useCompanyOnboarding(mode === "companies");
   const drawerTitle =
     mode === "companies"
       ? "Companies & Onboarding"
@@ -27,9 +29,10 @@ export function SubscriberPlatformTools({ mode, directory, onClose }: Subscriber
       title={drawerTitle}
       desktopWidth="760px"
       closeLabel="Close panel"
+      closeDisabled={mode === "companies" && onboarding.companyActionPending}
     >
       {mode === "companies" && (
-        <CompaniesOnboardingTool active={mode === "companies"} directory={directory} />
+        <CompaniesOnboardingTool onboarding={onboarding} directory={directory} />
       )}
       {mode === "templates" && <MeetingTemplateMarketplace />}
       {mode === "usage" && <PlatformUsageTool directory={directory} />}
