@@ -317,10 +317,11 @@ VALUES
 COMMIT;
 """)
 
-def linked_option_template(source,field_id,key,label,ui_type,template_key):
-    base={"id":field_id,"type":"text","label":label,"required":True}
-    meta={**layout_field(field_id,key),"label":label,"required":True,
+def linked_option_template(source,field_id,key,label,ui_type,template_key,required=True,validation=None):
+    base={"id":field_id,"type":"text","label":label,"required":required}
+    meta={**layout_field(field_id,key),"label":label,"required":required,
           "uiType":ui_type,"sqlType":"text","optionsSource":source}
+    if validation is not None: meta["validation"]=validation
     definition={"steps":[step("step_one",[base])],"approvals":{"v3_layout":{"version":3,"steps":[{"id":"step_one","title":"Details","sections":[{"id":"main","title":"Details","fields":[meta]}]}]}}}
     record=manage("create",{"tenant_id":tenant_id,"template_key":template_key,"title":label,"definition":definition})
     manage("publish",{"template_id":record["template_id"],"expected_revision":1})
@@ -345,3 +346,49 @@ for unavailable in [["agenda-102 — Draft Local Agenda"],
 assert stage_agendas([approved_option,approved_option],(400,))["code"]=="22023"
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
 print("SQL03_TENANT_SCOPED_GOVERNANCE_AND_APPROVED_AGENDA_OPTIONS_PASS",flush=True)
+
+# Cleared selection parity with EntryForm; check authoritative draft readback,
+# complete required validation and malformed inputs, not only HTTP success.
+def stage_choice(template_id,field_id,value,expected=(200,),partial=False):
+    payload={"request_id":rid(),"template_id":template_id,"template_revision":1,
+             "meeting_title":"Optional selection draft","values":{field_id:value}}
+    if partial: payload.update({"wizard_step_id":"step_one","partial_save":True})
+    return rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,"p_payload":payload},expected)
+def assert_choice_readback(receipt,field_id,value):
+    stored=rpc("convay_company_draft_lifecycle",lt,{"p_action":"read","p_tenant_id":tenant_id,"p_payload":{"draft_id":receipt["draft_id"]}})["draft"]
+    assert stored["values"]=={field_id:value}
+    assert receipt["meeting_activation_enabled"] is False
+
+optional_member=linked_option_template("bms_users","optional_id","optional_member","Optional member","searchable-select","sql03-optional-member",required=False)
+for value in ["",legacy["id"]]:
+    assert_choice_readback(stage_choice(optional_member,"optional_id",value),"optional_id",value)
+for malformed in [[],False,123,{}]:
+    assert stage_choice(optional_member,"optional_id",malformed,(400,))["code"]=="22023"
+assert stage_choice(optional_member,"optional_id",outsider["id"],(401,403))["code"]=="42501"
+assert stage_choice(linked_tid,"member_id","",(400,))["code"]=="23514"
+assert_choice_readback(stage_choice(linked_tid,"member_id","",partial=True),"member_id","")
+
+optional_governance=linked_option_template("governance_bodies","optional_id","optional_governance","Optional board","select","sql03-optional-governance",required=False)
+assert_choice_readback(stage_choice(optional_governance,"optional_id",""),"optional_id","")
+assert stage_choice(optional_governance,"optional_id",[],(400,))["code"]=="22023"
+assert stage_choice(optional_governance,"optional_id","sql03-gov-other",(401,403))["code"]=="42501"
+optional_agendas=linked_option_template("approved_agendas","optional_id","optional_agendas","Optional agendas","multiselect","sql03-optional-agendas",required=False)
+assert_choice_readback(stage_choice(optional_agendas,"optional_id",[]),"optional_id",[])
+assert stage_choice(optional_agendas,"optional_id","",(400,))["code"]=="22023"
+assert stage_choice(agenda_tid,"agenda_options",[],(400,))["code"]=="23514"
+
+static_definition={"steps":[step("step_one",[{"id":"choice_id","type":"select","label":"Optional choice","required":False,"options":["A","B"]}])]}
+static_template=manage("create",{"tenant_id":tenant_id,"template_key":"sql03-optional-static","title":"Optional static choice","definition":static_definition})
+static_id=static_template["template_id"]
+manage("publish",{"template_id":static_id,"expected_revision":1})
+assert_choice_readback(stage_choice(static_id,"choice_id",""),"choice_id","")
+assert stage_choice(static_id,"choice_id","C",(400,))["code"]=="22023"
+assert stage_choice(static_id,"choice_id",[],(400,))["code"]=="22023"
+
+# A linked choice must not skip the existing uncertified-regex safety gate.
+pattern_member=linked_option_template("bms_users","pattern_id","pattern_member","Pattern member","searchable-select","sql03-pattern-member",validation={"pattern":"^impossible$"})
+assert stage_choice(pattern_member,"pattern_id",legacy["id"],(400,))["code"]=="23514"
+pattern_board=linked_option_template("governance_bodies","pattern_id","pattern_board","Pattern board","select","sql03-pattern-board",validation={"pattern":"^impossible$"})
+assert stage_choice(pattern_board,"pattern_id","sql03-gov-active",(400,))["code"]=="23514"
+assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
+print("SQL03_OPTIONAL_CHOICE_CLEAR_AND_SHAPE_PASS",flush=True)

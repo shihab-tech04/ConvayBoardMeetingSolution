@@ -125,14 +125,22 @@ begin
    -- This private function is called only after the RPC locks the actor's current
    -- tenant-admin authorization. Lock target membership/profile against revocation.
    if source='bms_users' then
+     -- EntryForm clears single selections to an empty string. A partial or
+     -- optional draft may retain that value, but malformed scalar/array shapes
+     -- must still fail and the full required check above remains authoritative.
      if ui='multiselect' then
        if pg_catalog.jsonb_typeof(x) is distinct from 'array' or pg_catalog.jsonb_array_length(x)>30 then
          raise exception 'Invalid company user selection' using errcode='22023';
        end if;
        member_values:=x;
-     elsif ui in ('select','searchable-select','radio') then
+     elsif ui in ('select','searchable-select','radio')
+       and pg_catalog.jsonb_typeof(x)='string' then
+       if missing then continue; end if;
        member_values:=pg_catalog.jsonb_build_array(x);
      else raise exception 'Invalid dynamic user widget' using errcode='22023';
+     end if;
+     if active and not missing and coalesce(rules->>'pattern','')<>'' then
+       raise exception 'Custom regex requires certified cross-runtime validation' using errcode='23514';
      end if;
      if (select count(distinct a.value) from pg_catalog.jsonb_array_elements(member_values) a)<>pg_catalog.jsonb_array_length(member_values) then
        raise exception 'Duplicate company user selection' using errcode='22023';
@@ -156,7 +164,6 @@ begin
    -- Validate every selected dynamic option against the exact tenant-owned
    -- registry row. The frontend's choice list is not an authorization boundary.
    if source in ('governance_bodies','approved_agendas') then
-     if missing then continue; end if;
      if ui='multiselect' then
        if pg_catalog.jsonb_typeof(x) is distinct from 'array'
           or pg_catalog.jsonb_array_length(x)>30 then
@@ -165,9 +172,13 @@ begin
        option_values:=x;
      elsif ui in ('select','searchable-select','radio')
        and pg_catalog.jsonb_typeof(x)='string' then
+       if missing then continue; end if;
        option_values:=pg_catalog.jsonb_build_array(x);
      else
        raise exception 'Invalid linked option widget' using errcode='22023';
+     end if;
+     if active and not missing and coalesce(rules->>'pattern','')<>'' then
+       raise exception 'Custom regex requires certified cross-runtime validation' using errcode='23514';
      end if;
      if exists(
        select 1 from pg_catalog.jsonb_array_elements(option_values) a
@@ -198,7 +209,7 @@ begin
        raise exception 'Invalid text field: %',field_id using errcode='22023';
      end if;
      value_text:=x#>>'{}';
-     if typ='select' and not coalesce((f->'options') ? value_text,false) then
+     if typ='select' and not missing and not coalesce((f->'options') ? value_text,false) then
        raise exception 'Invalid selected option: %',field_id using errcode='22023';
      end if;
      if not missing then
