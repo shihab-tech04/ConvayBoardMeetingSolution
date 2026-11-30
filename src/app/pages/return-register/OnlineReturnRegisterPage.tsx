@@ -1368,7 +1368,18 @@ export function OnlineReturnRegisterPage() {
         toast.warning("Warning: one person holds multiple meeting roles. Please verify with your governance policy.");
       }
 
-      const approvalStatus = "Scheduled";
+      const requireSignoff =
+        values.require_pre_schedule_signoff === true ||
+        values.require_pre_schedule_signoff === "true" ||
+        String(values.require_pre_schedule_signoff ?? "").toLowerCase() === "yes";
+
+      const existingDraftId = String(values._draft_meeting_id ?? "");
+      const currentDraftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
+      const existingMeetingStatus = currentDraftTarget ? String(currentDraftTarget.approval_status ?? "").trim() : "";
+      const approvalStatus =
+        requireSignoff && (!existingMeetingStatus || existingMeetingStatus === "Draft")
+          ? "Pending Approval"
+          : (existingMeetingStatus || "Scheduled");
       const relationships = normalizeDraftRelationships(values, !values._draft_meeting_id);
       const draftLinksRaw = relationships.participants;
       const agendaEntriesParsed = parseOptionalMeetingAgendas(JSON.stringify(relationships.agendas));
