@@ -3,14 +3,15 @@
 -- V3 conditions reference the builder key; resolve via the immutable projection.
 -- Linked sources and arbitrary JS regex are deliberately not certified here.
 create function convay_private.validate_meeting_template_values(
- p_definition jsonb,p_values jsonb,p_partial boolean default false
-) returns void language plpgsql immutable security invoker set search_path='' as $fn$
+ p_definition jsonb,p_values jsonb,p_partial boolean,p_tenant_id uuid
+) returns void language plpgsql volatile security invoker set search_path='' as $fn$
 declare
  f jsonb; s jsonb; o jsonb; x jsonb; meta jsonb; cond jsonb; other jsonb;
  map jsonb:='{}'; ids jsonb:='{}'; rules jsonb; value_text text; field_id text;
  typ text; ui text; source text; active boolean; missing boolean; k text; dep text;
- n numeric; lim numeric;
+ n numeric; lim numeric; member_id uuid; member_value jsonb; member_values jsonb;
 begin
+ if p_tenant_id is null then raise exception 'Company context required' using errcode='42501'; end if;
  perform convay_private.validate_meeting_template_definition(p_definition);
  if p_partial is null or pg_catalog.jsonb_typeof(p_values) is distinct from 'object'
  or pg_catalog.octet_length(p_values::text)>65536
@@ -58,7 +59,39 @@ begin
      raise exception 'Required template field not supplied: %',field_id using errcode='23514';
    end if;
    if x is null or x='null'::jsonb then continue; end if;
-   -- Even inactive supplied values must be well typed. Never accept a fake linked ID.
+   -- Resolve dynamic company users by exact authoritative membership, never display label.
+   -- This private function is called only after the RPC locks the actor's current
+   -- tenant-admin authorization. Lock target membership/profile against revocation.
+   if source='bms_users' then
+     if ui='multiselect' then
+       if pg_catalog.jsonb_typeof(x) is distinct from 'array' or pg_catalog.jsonb_array_length(x)>30 then
+         raise exception 'Invalid company user selection' using errcode='22023';
+       end if;
+       member_values:=x;
+     elsif ui in ('select','searchable-select','radio') then
+       member_values:=pg_catalog.jsonb_build_array(x);
+     else raise exception 'Invalid dynamic user widget' using errcode='22023';
+     end if;
+     if (select count(distinct a.value) from pg_catalog.jsonb_array_elements(member_values) a)<>pg_catalog.jsonb_array_length(member_values) then
+       raise exception 'Duplicate company user selection' using errcode='22023';
+     end if;
+     -- Deterministic row locking prevents reversed multi-selection lock order.
+     for member_value in select value from pg_catalog.jsonb_array_elements(member_values) order by value loop
+       if pg_catalog.jsonb_typeof(member_value) is distinct from 'string' or
+         (member_value#>>'{}') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+         raise exception 'Canonical company user ID required' using errcode='22023';
+       end if;
+       member_id:=(member_value#>>'{}')::uuid;
+       perform 1 from convay_private.tenant_memberships m
+         join public.user_profiles p on p.user_id=m.user_id
+         where m.tenant_id=p_tenant_id and m.user_id=member_id
+           and m.membership_state='active' and m.revoked_at is null and p.account_status='active'
+         for share of m,p nowait;
+       if not found then raise exception 'Company user selection unavailable' using errcode='42501'; end if;
+     end loop;
+     continue;
+   end if;
+   -- Never accept a fake linked record for an uncertified source.
    if source<>'static' or typ in ('file','participants','agenda') then
      raise exception 'Linked field type requires certified integration: %',field_id using errcode='23514';
    end if;
@@ -113,7 +146,7 @@ begin
    end if;
  end loop;
 end $fn$;
-revoke all on function convay_private.validate_meeting_template_values(jsonb,jsonb,boolean) from public,anon,authenticated;
+revoke all on function convay_private.validate_meeting_template_values(jsonb,jsonb,boolean,uuid) from public,anon,authenticated;
 
 
 -- Composed SQL-only reconciliation of PR #312 at 77616b52aad1ab931659a1b733d2d617c6af9d4f.
@@ -273,7 +306,7 @@ BEGIN
     RAISE EXCEPTION 'Wizard step is not in the immutable template' USING ERRCODE='22023';
   END IF;
 
-  PERFORM convay_private.validate_meeting_template_values(v_definition,v_values,v_partial);
+  PERFORM convay_private.validate_meeting_template_values(v_definition,v_values,v_partial,p_tenant_id);
 
   v_record_id:='DRAFT-'||pg_catalog.upper(pg_catalog.left(
     pg_catalog.replace(pg_catalog.gen_random_uuid()::text,'-',''),20));
@@ -458,7 +491,7 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'Wizard step is not in the immutable template' USING ERRCODE='22023';
   END IF;
-   PERFORM convay_private.validate_meeting_template_values(v_draft.definition,v_values,v_partial);
+   PERFORM convay_private.validate_meeting_template_values(v_draft.definition,v_values,v_partial,p_tenant_id);
    UPDATE convay_private.company_meeting_draft_staging d
       SET title=v_title,values_json=v_values,edit_revision=d.edit_revision+1,
           updated_at=pg_catalog.clock_timestamp(),

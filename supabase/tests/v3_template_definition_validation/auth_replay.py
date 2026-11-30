@@ -236,3 +236,18 @@ assert resume()["values"]=={"mode_id":"Virtual","date_id":"2026-12-01"}
 assert rpc("convay_company_draft_lifecycle",lt,{"p_action":"list","p_tenant_id":tenant_id,"p_payload":{}})["draft_progress_supported"] is True
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
 print("SQL03_PR312_CREATE_PARTIAL_RESUME_COMPOSED_PASS",flush=True)
+
+# Scoped dynamic user choice is an actual active membership, not a display label.
+linked_fields=[{"id":"member_id","type":"text","label":"Company member","required":True}]
+linked_meta={**layout_field("member_id","selected_member"),"label":"Company member","required":True,"uiType":"searchable-select","sqlType":"select","optionsSource":"bms_users"}
+linked_definition={"steps":[step("step_one",linked_fields)],"approvals":{"v3_layout":{"version":3,"steps":[{"id":"step_one","title":"Details","sections":[{"id":"main","title":"Details","fields":[linked_meta]}]}]}}}
+linked=manage("create",{"tenant_id":tenant_id,"template_key":"sql03-member","title":"Scoped member template","definition":linked_definition})
+linked_tid=linked["template_id"]
+manage("publish",{"template_id":linked_tid,"expected_revision":1})
+def stage_member(member,expected=(200,)):
+    return rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,"p_payload":{"request_id":rid(),"template_id":linked_tid,"template_revision":1,"meeting_title":"Scoped member draft","values":{"member_id":member}}},expected)
+assert stage_member(legacy["id"])["meeting_activation_enabled"] is False
+assert stage_member(root["id"],(401,403))["code"]=="42501"
+assert stage_member("Display name",(400,))["code"]=="22023"
+assert stage_member(rid(),(401,403))["code"]=="42501"
+print("SQL03_LINKED_COMPANY_MEMBER_SCOPE_PASS",flush=True)
