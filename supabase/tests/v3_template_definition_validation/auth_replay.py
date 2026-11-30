@@ -455,7 +455,7 @@ assert_choice_readback(stage_roster([],partial=True),"participant_id","[]",roste
 observer=roster_link(root["id"],member_category="general",participant_type="Observer",
     is_required=False,attendance_requirement="Optional",voting_eligible=False,quorum_eligible=False)
 assert_choice_readback(stage_roster([member,observer]),"participant_id",roster_value([member,observer]),roster_values([member,observer]))
-proxy=roster_link(legacy["id"],allow_proxy=True)
+proxy=roster_link(legacy["id"],allow_proxy=True,selection_sources=[{"type":"quorum","source_id":"sql03-gov-active","source_label":"Board"}])
 assert stage_roster([proxy],(400,))["code"]=="23514"
 assert stage_roster([proxy],context={"allow_proxy_attendance":True,"proxy_cutoff_hours":24})["meeting_activation_enabled"] is False
 assert stage_roster([member],(400,),context={"allow_proxy_attendance":"true"})["code"]=="23514"
