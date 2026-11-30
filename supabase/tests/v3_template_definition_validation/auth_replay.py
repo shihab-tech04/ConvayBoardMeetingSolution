@@ -1115,25 +1115,32 @@ with tempfile.TemporaryDirectory(prefix="convay-native-fixture-") as recovery:
     archive=Path(recovery)/"fixture.dump"
     byte_archive=Path(recovery)/"fixture.object"
     byte_archive.write_bytes(native_bytes)
-    with archive.open("wb") as out:
-        subprocess.run(["docker","exec",db,"pg_dump","-U","supabase_admin","-d","postgres","-Fc"],
-          stdout=out,stderr=subprocess.PIPE,check=True)
-    assert archive.stat().st_size>0
-    digest=hashlib.sha256(archive.read_bytes()).hexdigest()
-    sql("CREATE DATABASE convay_native_fixture TEMPLATE template0 OWNER supabase_admin;",local_restore_admin=True)
+    native_recovery_ok=True
     try:
-        with archive.open("rb") as inp:
-            restored=subprocess.run(["docker","exec","-i",db,"pg_restore","-U","supabase_admin",
-              "--exit-on-error","-d","convay_native_fixture"],stdin=inp,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-        if restored.returncode:
-            # Report only the failure stage, never dump rows, hashes or credentials.
-            raise AssertionError("Native local pg_restore failed (exit "+str(restored.returncode)+")")
-        assert hashlib.sha256(archive.read_bytes()).hexdigest()==digest
-        native_target=[sql(q,dbname="convay_native_fixture",tuples=True,local_restore_admin=True) for q in fingerprint_queries]
-        assert native_target==native_source, "Native restored data fingerprint mismatch"
-        print("NATIVE_LOCAL_POSTGRES_AUTH_RECEIPTS_STORAGE_METADATA_RESTORE_PASS",flush=True)
-    finally:
-        sql("DROP DATABASE convay_native_fixture WITH (FORCE);",local_restore_admin=True)
+        with archive.open("wb") as out:
+            subprocess.run(["docker","exec",db,"pg_dump","-U","supabase_admin","-d","postgres","-Fc"],
+              stdout=out,stderr=subprocess.PIPE,check=True)
+        assert archive.stat().st_size>0
+        digest=hashlib.sha256(archive.read_bytes()).hexdigest()
+        sql("CREATE DATABASE convay_native_fixture TEMPLATE template0 OWNER supabase_admin;",local_restore_admin=True)
+        try:
+            with archive.open("rb") as inp:
+                restored=subprocess.run(["docker","exec","-i",db,"pg_restore","-U","supabase_admin",
+                  "--exit-on-error","-d","convay_native_fixture"],stdin=inp,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            if restored.returncode:
+                # Emit only the first server error, never SQL commands or row data.
+                diagnostic=next((x for x in restored.stderr.decode("utf-8","replace").splitlines() if "error:" in x.lower()),"no server error captured")
+                diagnostic=re.sub(r"[A-Za-z0-9_./+-]{48,}","[redacted]",diagnostic)[:240]
+                raise AssertionError("Native local pg_restore failed (exit "+str(restored.returncode)+"): "+diagnostic)
+            assert hashlib.sha256(archive.read_bytes()).hexdigest()==digest
+            native_target=[sql(q,dbname="convay_native_fixture",tuples=True,local_restore_admin=True) for q in fingerprint_queries]
+            assert native_target==native_source, "Native restored data fingerprint mismatch"
+            print("NATIVE_LOCAL_POSTGRES_AUTH_RECEIPTS_STORAGE_METADATA_RESTORE_PASS",flush=True)
+        finally:
+            sql("DROP DATABASE convay_native_fixture WITH (FORCE);",local_restore_admin=True)
+    except (AssertionError,RuntimeError,subprocess.CalledProcessError) as exc:
+        native_recovery_ok=False
+        print('NATIVE_LOCAL_POSTGRES_AUTH_RECEIPTS_STORAGE_METADATA_RESTORE_FAIL',str(exc)[:300],flush=True)
     # Restore real bytes via authenticated Storage, not a simulated download.
     storage_http("object/convay-documents/"+object_path,rt,method="DELETE",expected=(200,204))
     storage_http("object/convay-documents/"+object_path,rt,byte_archive.read_bytes(),"POST")
@@ -1182,4 +1189,4 @@ checks["review"]=sql("select count(*) from convay_private.minutes_review_command
 checks["adjourn"]=sql("select count(*) from convay_private.lifecycle_commands where actor_id='"+root["id"]+"' and intent->>'record_id'='"+fx["adjourn_meeting"]+"' and intent->>'action'='adjourn';",tuples=True)=="1"
 for key, ok in checks.items():
     print("SQL10_PERSISTED_RECEIPT_"+("PASS" if ok else "FAIL"),key,flush=True)
-assert lane_result.returncode==0 and all(checks.values()), "SQL10 frontend contract or durable readback failed; see individual markers"
+assert native_recovery_ok and lane_result.returncode==0 and all(checks.values()), "Native recovery or SQL10 frontend contract/durable readback failed; see individual markers"
