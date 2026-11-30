@@ -428,15 +428,54 @@ def stage_roster(rows,expected=(200,),partial=False):
 member=roster_link(legacy["id"])
 assert_choice_readback(stage_roster([member]),"participant_id",roster_value([member]))
 assert_choice_readback(stage_roster([],partial=True),"participant_id","[]")
-for rows in [[member,member],[{**member,"is_required":False}],
-             [{**member,"participant_type":"Observer"}],[{**member,"member_category":"general"}],
+observer=roster_link(root["id"],member_category="general",participant_type="Observer",
+    is_required=False,attendance_requirement="Optional",voting_eligible=False,quorum_eligible=False)
+assert_choice_readback(stage_roster([member,observer]),"participant_id",roster_value([member,observer]))
+proxy=roster_link(legacy["id"],allow_proxy=True)
+assert_choice_readback(stage_roster([proxy]),"participant_id",roster_value([proxy]))
+for rows in [[member,member],
+             [{**member,"is_required":False,"attendance_requirement":"Optional"}],
+             [member,{**observer,"voting_eligible":True}],
+             [{**member,"member_category":"general"}],
              [{**member,"allow_proxy":"true"}],[{**member,"quorum_eligible":"true"}],
+             [{**member,"selection_sources":[{"type":"individual","source_id":root["id"],"source_label":"Forged identity"}]}],
+             [{**member,"selection_sources":[{"type":"invented","source_id":legacy["id"],"source_label":"Unknown source"}]}],
+             [{**member,"selection_sources":[*member["selection_sources"],*member["selection_sources"]]}],
              [{**member,"participant_type":"Unknown"}]]:
     assert stage_roster(rows,(400,))["code"]=="23514"
 assert stage_roster([roster_link(outsider["id"])],(401,403))["code"]=="42501"
 assert stage_roster([roster_link(rid())],(401,403))["code"]=="42501"
+rpc("convay_tenant_admin",rt,{"p_action":"revoke_member","p_request_id":rid(),"p_tenant_id":tenant_id,"p_member_user_id":outsider["id"]})
+assert stage_roster([roster_link(outsider["id"])],(401,403))["code"]=="42501"
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
-print("SQL04_STAGED_ROSTER_IDENTITY_ATTENDANCE_AND_SCOPE_PASS",flush=True)
+print("SQL04_STAGED_ROSTER_IDENTITY_ATTENDANCE_PROXY_REVOCATION_PASS",flush=True)
+
+# Concurrent staged roster edits use the existing per-draft revision boundary:
+# exactly one writer may advance revision 1, and readback must equal its payload.
+concurrent_create=rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,
+    "p_payload":{"request_id":rid(),"template_id":participant_template["template_id"],
+      "template_revision":1,"meeting_title":"Concurrent roster fixture",
+      "values":{"participant_id":roster_value([member])}}})
+concurrent_id=concurrent_create["draft_id"]
+winner_a=[member]
+winner_b=[member,observer]
+def update_roster_concurrently(rows):
+    return rpc("convay_company_draft_lifecycle",lt,{"p_action":"update","p_tenant_id":tenant_id,
+        "p_payload":{"request_id":rid(),"draft_id":concurrent_id,"expected_revision":1,
+          "meeting_title":"Concurrent roster fixture","values":{"participant_id":roster_value(rows)}}},
+        expected=(200,400,409))
+with ThreadPoolExecutor(max_workers=2) as pool:
+    concurrent_results=list(pool.map(update_roster_concurrently,[winner_a,winner_b]))
+successes=[r for r in concurrent_results if r.get("action")=="update" and r.get("edit_revision")==2]
+conflicts=[r for r in concurrent_results if r.get("code")=="40001"]
+assert len(successes)==1 and len(conflicts)==1, concurrent_results
+stored=rpc("convay_company_draft_lifecycle",lt,{"p_action":"read","p_tenant_id":tenant_id,
+    "p_payload":{"draft_id":concurrent_id}})["draft"]
+assert stored["edit_revision"]==2
+assert stored["values"] in [{"participant_id":roster_value(winner_a)},
+                             {"participant_id":roster_value(winner_b)}]
+assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
+print("SQL04_CONCURRENT_ROSTER_REVISION_AND_EXACT_READBACK_PASS",flush=True)
 
 # SQL03 file integration: a pre-existing ACTIVE synthetic tenant snapshot in
 # the isolated replay database only; never activate the provisioning fixture.

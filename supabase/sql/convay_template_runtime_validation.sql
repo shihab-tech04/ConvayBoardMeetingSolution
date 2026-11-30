@@ -110,11 +110,25 @@ BEGIN
      SELECT 1 FROM pg_catalog.jsonb_array_elements(item->'selection_sources') a
       WHERE pg_catalog.jsonb_typeof(a.value) IS DISTINCT FROM 'object'
        OR pg_catalog.jsonb_typeof(a.value->'type') IS DISTINCT FROM 'string'
+       OR a.value->>'type' NOT IN ('individual','quorum','general','division','department')
        OR pg_catalog.jsonb_typeof(a.value->'source_id') IS DISTINCT FROM 'string'
-       OR length(btrim(a.value->>'source_id')) NOT BETWEEN 1 AND 180
+       OR length(a.value->>'source_id') NOT BETWEEN 1 AND 180
+       OR a.value->>'source_id'<>btrim(a.value->>'source_id')
        OR pg_catalog.jsonb_typeof(a.value->'source_label') IS DISTINCT FROM 'string'
        OR length(a.value->>'source_label')>500
-   ) THEN RAISE EXCEPTION 'Invalid roster source metadata' USING ERRCODE='23514'; END IF;
+   ) OR (SELECT count(DISTINCT pg_catalog.jsonb_build_array(a.value->>'type',a.value->>'source_id'))
+           FROM pg_catalog.jsonb_array_elements(item->'selection_sources') a)
+        <>pg_catalog.jsonb_array_length(item->'selection_sources') THEN
+     RAISE EXCEPTION 'Invalid or duplicate roster source metadata' USING ERRCODE='23514';
+   END IF;
+   -- Individual provenance is an identity echo, never a grant. Other source
+   -- labels/IDs remain descriptive until their tenant-owned authority contract
+   -- is certified; this staged path cannot activate a meeting.
+   IF EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(item->'selection_sources') a
+       WHERE a.value->>'type'='individual'
+         AND pg_catalog.lower(a.value->>'source_id')<>pg_catalog.lower(item->>'user_id')) THEN
+     RAISE EXCEPTION 'Individual source does not match participant identity' USING ERRCODE='23514';
+   END IF;
    attendance:=coalesce(nullif(item->>'attendance_requirement',''),
      CASE WHEN item->'is_required'='true'::jsonb THEN 'Mandatory' ELSE 'Optional' END);
    IF attendance NOT IN ('Mandatory','Optional','By Invitation')
