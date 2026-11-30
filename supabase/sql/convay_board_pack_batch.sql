@@ -158,10 +158,17 @@ BEGIN
   AND x.tenant_id=p_tenant_id AND x.payload->>'meeting_id'=mid FOR UPDATE NOWAIT;
  IF NOT FOUND THEN RAISE EXCEPTION 'Pack changed concurrently' USING ERRCODE='40001'; END IF;
  roster:=convay_private.premeeting_roster(m);
+ IF (convay_private.active_roster_finalization(m)).action IS DISTINCT FROM 'finalize'
+   OR NOT EXISTS(SELECT 1 FROM convay_private.meeting_roster_confirmations c
+     WHERE c.id=(convay_private.active_roster_finalization(m)).confirmation_id
+      AND c.tenant_id=p_tenant_id AND c.meeting_record_id=m.record_id AND c.meeting_revision=m.revision
+      AND c.roster_hash=encode(sha256(convert_to(roster::text,'UTF8')),'hex')
+      AND c.policy_hash=encode(sha256(convert_to(convay_private.premeeting_quorum_forecast(m,roster)::text,'UTF8')),'hex'))
+ THEN RAISE EXCEPTION 'Current finalized participant confirmation required' USING ERRCODE='23514'; END IF;
  IF p_action='freeze' THEN
    PERFORM convay_private.premeeting_manager(m);
  ELSE
-   IF NOT EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(roster) x WHERE x.value->>'user_id'=actor::text) THEN
+   IF NOT EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(roster) x WHERE x.value->>'user_id'=actor::text AND x.value->>'response'='Accepted') THEN
     RAISE EXCEPTION 'Only current assigned participants may access pack' USING ERRCODE='42501'; END IF;
  END IF;
  pins:=convay_private.pack_pins(p);
@@ -251,4 +258,36 @@ $api$;
 REVOKE ALL ON FUNCTION convay_private.pack_pins(public.convay_entity_records) FROM PUBLIC,anon,authenticated,service_role;
 REVOKE ALL ON FUNCTION convay_private.manage_meeting_pack(text,uuid,text,uuid,jsonb),public.convay_manage_meeting_pack(text,uuid,text,uuid,jsonb) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION convay_private.manage_meeting_pack(text,uuid,text,uuid,jsonb),public.convay_manage_meeting_pack(text,uuid,text,uuid,jsonb) TO authenticated;
+
+-- Scoped publication cannot bypass the transactionally persisted frozen pins.
+CREATE OR REPLACE FUNCTION convay_private.guard_scoped_frozen_pack()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $guard$
+DECLARE row_data public.convay_entity_records%ROWTYPE;
+BEGIN
+ IF TG_OP='INSERT' THEN row_data:=new; ELSE row_data:=old; END IF;
+ IF row_data.tenant_id IS NULL THEN IF TG_OP='DELETE' THEN RETURN old; ELSE RETURN new; END IF; END IF;
+ IF row_data.entity_key='bms.boardpacks' AND TG_OP<>'DELETE' AND new.payload->>'approval_status'='Published' THEN
+   IF TG_OP='UPDATE' AND old.payload->>'approval_status'='Published' THEN
+     IF EXISTS(SELECT 1 FROM convay_private.meeting_pack_freezes f WHERE f.pack_record_id=old.record_id AND f.tenant_id=old.tenant_id)
+       AND new.payload IS DISTINCT FROM old.payload THEN RAISE EXCEPTION 'Published frozen pack requires a new controlled version' USING ERRCODE='23514'; END IF;
+   ELSE
+     IF TG_OP<>'UPDATE' OR old.payload->>'approval_status' IS DISTINCT FROM 'Approved'
+       OR NOT EXISTS(SELECT 1 FROM convay_private.meeting_pack_freezes f WHERE f.pack_record_id=old.record_id AND f.tenant_id=old.tenant_id
+         AND f.pack_revision=old.revision+1 AND f.frozen_by=auth.uid() AND f.id::text=new.payload->>'frozen_pack_id'
+         AND f.pack_revision::text=new.payload->>'frozen_revision')
+     THEN RAISE EXCEPTION 'Use the authorized frozen board pack publication RPC' USING ERRCODE='23514'; END IF;
+   END IF;
+ ELSIF row_data.entity_key='bms.doc.pack_links' THEN
+   IF EXISTS(SELECT 1 FROM public.convay_entity_records p JOIN convay_private.meeting_pack_freezes f
+     ON f.pack_record_id=p.record_id AND f.tenant_id=p.tenant_id AND f.pack_revision=p.revision
+     WHERE p.entity_key='bms.boardpacks' AND p.tenant_id=row_data.tenant_id AND p.payload->>'approval_status'='Published'
+       AND row_data.payload->>'board_pack_id' IN (p.record_id,p.payload->>'pack_id'))
+   THEN RAISE EXCEPTION 'Frozen board pack links require a new controlled version' USING ERRCODE='23514'; END IF;
+ END IF;
+ IF TG_OP='DELETE' THEN RETURN old; ELSE RETURN new; END IF;
+END $guard$;
+CREATE TRIGGER convay_a9_frozen_pack BEFORE INSERT OR UPDATE OR DELETE ON public.convay_entity_records
+ FOR EACH ROW EXECUTE FUNCTION convay_private.guard_scoped_frozen_pack();
+REVOKE ALL ON FUNCTION convay_private.guard_scoped_frozen_pack() FROM PUBLIC,anon,authenticated,service_role;
+
 COMMIT;

@@ -923,6 +923,51 @@ assert pre("respond",{"meeting_revision":bulk_revision,"rsvp_revision":4,"respon
 assert confirm()["state"]=="stale"
 print("BATCH_B_SQL07_QUORUM_FORECAST_CONFIRMATION_AND_STALE_EVIDENCE_PASS",flush=True)
 
+
+# SQL07 distinct audited finalization, explicit reopen and direct bypass denial.
+def finalize(action,tenant,record,revision=None,confirmation=None,request=None,reason=None,token=rt,expected=(200,)):
+    return rpc("convay_finalize_premeeting_roster",token,{"p_action":action,"p_tenant_id":tenant,"p_record_id":record,
+      "p_request_id":request,"p_expected_revision":revision,"p_confirmation_id":confirmation,"p_reason":reason},expected)
+assert pre("respond",{"meeting_revision":bulk_revision,"rsvp_revision":5,"response":"Accepted"},rid())["response"]=="Accepted"
+view=confirm()
+final_conf=confirm(True,rid(),view["meeting_revision"],view["roster_hash"])
+lock_req=rid()
+locked=finalize("finalize",None,bulk_id,bulk_revision,final_conf["confirmation_id"],lock_req)
+assert locked["state"]=="finalized"
+assert finalize("finalize",None,bulk_id,bulk_revision,final_conf["confirmation_id"],lock_req)["replayed"] is True
+assert pre("respond",{"meeting_revision":bulk_revision,"rsvp_revision":6,"response":"Tentative"},rid(),expected=(400,))["code"]=="23514"
+assert finalize("reopen",None,bulk_id,bulk_revision,final_conf["confirmation_id"],rid(),expected=(400,))["code"]=="22023"
+assert finalize("reopen",None,bulk_id,bulk_revision,final_conf["confirmation_id"],rid(),"Correct roster",token=lt,expected=(401,403))["code"]=="42501"
+assert finalize("reopen",None,bulk_id,bulk_revision,final_conf["confirmation_id"],rid(),"Authorized correction")["state"]=="open"
+assert pre("respond",{"meeting_revision":bulk_revision,"rsvp_revision":6,"response":"Tentative"},rid())["response"]=="Tentative"
+assert confirm()["state"]=="stale"
+print("BATCH_B_SQL07_EXPLICIT_FINALIZE_LOCK_REOPEN_AUDIT_PASS",flush=True)
+# Finalize the existing restored tenant fixture through real Auth/REST,
+# including adapter-only test delivery evidence and self RSVP.
+def tenant_pre(action,payload=None,request=None,expected=(200,)):
+    return rpc("convay_premeeting_manage",rt,{"p_action":action,"p_tenant_id":file_tenant,"p_record_id":tenant_meeting,
+      "p_request_id":request,"p_payload":payload or {}},expected)
+trev=tenant_snapshot["revision"]
+tqueue=tenant_pre("queue",{"meeting_revision":trev,"user_ids":[bulk_user]},rid())
+tid=tqueue["items"][0]["id"]
+sql("insert into convay_private.meeting_invitation_adapters(provider_key,enabled) values ('isolated-adapter',true);")
+tc=worker("claim",{})
+assert tc["id"]==tid
+assert worker("settle",{"id":tid,"lease_id":tc["lease_id"],"state":"sent","provider_message_id":"isolated-tenant-message"})["state"]=="sent"
+sql("delete from convay_private.meeting_invitation_adapters where provider_key='isolated-adapter';")
+assert tenant_pre("respond",{"meeting_revision":trev,"rsvp_revision":1,"response":"Accepted"},rid())["response"]=="Accepted"
+tenant_quorum="sql-bulk-tenant-rule-"+rid()
+fixture_insert([("bms.quorumrules",tenant_quorum,{"id":tenant_quorum,"rule_id":tenant_quorum,"meeting_id":tenant_meeting,
+ "status":"Active","rule_type":"fixed_number","minimum_members_count":1,"minimum_percentage":0,"required_roles":["Chairperson"]})],"'"+file_tenant+"'")
+def tenant_confirm(write=False,request=None,revision=None,roster_hash=None):
+    return rpc("convay_confirm_premeeting_roster",rt,{"p_tenant_id":file_tenant,"p_record_id":tenant_meeting,
+      "p_request_id":request,"p_expected_revision":revision,"p_expected_roster_hash":roster_hash,"p_write":write})
+tv=tenant_confirm()
+assert tv["quorum"]["state"]=="expected"
+tc=tenant_confirm(True,rid(),tv["meeting_revision"],tv["roster_hash"])
+assert finalize("finalize",file_tenant,tenant_meeting,trev,tc["confirmation_id"],rid())["state"]=="finalized"
+print("BATCH_B_SQL07_EXISTING_TENANT_FINALIZATION_AUTH_REST_PASS",flush=True)
+
 # SQL08: existing active-tenant approved material and pack snapshot only;
 # actual authenticated HTTP Storage reupload, not a claimed provider delivery.
 sql((ROOT/"supabase/sql/convay_board_pack_batch.sql").read_text())
@@ -944,6 +989,10 @@ fixture_insert([
 def pack_action(action,payload=None,request=None,token=rt,tenant=file_tenant,expected=(200,)):
     return rpc("convay_manage_meeting_pack",token,{"p_action":action,"p_tenant_id":tenant,"p_pack_id":pack_id,
        "p_request_id":request,"p_payload":payload or {}},expected)
+bad_pack_payload={"id":pack_id,"pack_id":pack_id,"meeting_id":tenant_meeting,"related_meeting":tenant_meeting,
+    "pack_title":"Isolated approved pack","approval_status":"Published","version":"V1","ack_required":True,"review_deadline":future_day}
+assert call("/rest/v1/convay_entity_records?entity_key=eq.bms.boardpacks&record_id=eq."+pack_id,rt,
+    {"payload":bad_pack_payload},method="PATCH",expected=(400,))["code"]=="23514"
 freeze_req=rid()
 frozen=pack_action("freeze",{"expected_revision":1},freeze_req)
 assert frozen["approvalStatus"]=="Published" and frozen["frozenRevision"]==2

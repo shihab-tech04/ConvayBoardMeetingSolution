@@ -648,4 +648,114 @@ REVOKE ALL ON FUNCTION convay_private.confirm_premeeting_roster(uuid,text,uuid,b
 GRANT EXECUTE ON FUNCTION convay_private.confirm_premeeting_roster(uuid,text,uuid,bigint,text,boolean),
  public.convay_confirm_premeeting_roster(uuid,text,uuid,bigint,text,boolean) TO authenticated;
 
+
+-- SQL07 finalization is distinct from provisional forecast confirmation.
+-- The meeting revision scopes the lock; an authorized explicit reopen with
+-- reason is append-only, and a changed meeting revision needs fresh evidence.
+CREATE TABLE convay_private.meeting_roster_finalization_events (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ tenant_id uuid, meeting_record_id text NOT NULL, meeting_revision bigint NOT NULL,
+ confirmation_id uuid NOT NULL REFERENCES convay_private.meeting_roster_confirmations(id),
+ action text NOT NULL CHECK(action IN ('finalize','reopen')),
+ actor_id uuid NOT NULL, request_id uuid NOT NULL, reason text,
+ occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(), UNIQUE(actor_id,request_id)
+);
+CREATE INDEX meeting_roster_finalization_lookup ON convay_private.meeting_roster_finalization_events(meeting_record_id,meeting_revision,id DESC);
+ALTER TABLE convay_private.meeting_roster_finalization_events ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON convay_private.meeting_roster_finalization_events FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE OR REPLACE FUNCTION convay_private.active_roster_finalization(m public.convay_entity_records)
+RETURNS convay_private.meeting_roster_finalization_events LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' AS $lock$
+ SELECT x FROM convay_private.meeting_roster_finalization_events x
+ WHERE x.tenant_id IS NOT DISTINCT FROM m.tenant_id AND x.meeting_record_id=m.record_id AND x.meeting_revision=m.revision
+ ORDER BY id DESC LIMIT 1
+$lock$;
+CREATE OR REPLACE FUNCTION convay_private.finalize_premeeting_roster(
+ p_action text,p_tenant_id uuid,p_record_id text,p_request_id uuid,p_expected_revision bigint,p_confirmation_id uuid,p_reason text
+) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $final$
+DECLARE m public.convay_entity_records%ROWTYPE; e convay_private.meeting_roster_finalization_events%ROWTYPE;
+ old_e convay_private.meeting_roster_finalization_events%ROWTYPE; conf jsonb; a uuid:=auth.uid(); reason text:=nullif(btrim(p_reason),'');
+BEGIN
+ IF p_action NOT IN ('read','finalize','reopen') THEN RAISE EXCEPTION 'Unknown roster lock operation' USING ERRCODE='22023'; END IF;
+ m:=convay_private.premeeting_root(p_tenant_id,p_record_id,'mtg_view');
+ PERFORM convay_private.premeeting_manager(m);
+ e:=convay_private.active_roster_finalization(m);
+ IF p_action='read' THEN
+  RETURN pg_catalog.jsonb_build_object('meeting_revision',m.revision,'state',CASE WHEN e.action='finalize' THEN 'finalized' ELSE 'open' END,
+    'event_id',e.id,'confirmation_id',e.confirmation_id,'actor_id',e.actor_id,'occurred_at',e.occurred_at);
+ END IF;
+ IF p_request_id IS NULL OR p_confirmation_id IS NULL OR p_expected_revision IS NULL OR length(coalesce(reason,''))>1000
+ OR (p_action='reopen' AND reason IS NULL) OR (p_action='finalize' AND reason IS NOT NULL)
+ THEN RAISE EXCEPTION 'Exact confirmation, request, revision and applicable reason required' USING ERRCODE='22023'; END IF;
+ PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(a::text||':roster-lock:'||p_request_id::text,0));
+ SELECT * INTO old_e FROM convay_private.meeting_roster_finalization_events WHERE actor_id=a AND request_id=p_request_id;
+ IF FOUND THEN
+   IF old_e.tenant_id IS DISTINCT FROM p_tenant_id OR old_e.meeting_record_id<>m.record_id
+   OR old_e.meeting_revision<>p_expected_revision OR old_e.confirmation_id<>p_confirmation_id
+   OR old_e.action<>p_action OR old_e.reason IS DISTINCT FROM reason THEN RAISE EXCEPTION 'Roster lock intent differs' USING ERRCODE='22023'; END IF;
+   RETURN pg_catalog.jsonb_build_object('meeting_revision',old_e.meeting_revision,'state',CASE WHEN old_e.action='finalize' THEN 'finalized' ELSE 'open' END,
+    'event_id',old_e.id,'confirmation_id',old_e.confirmation_id,'actor_id',old_e.actor_id,'occurred_at',old_e.occurred_at,'replayed',true);
+ END IF;
+ IF m.revision<>p_expected_revision THEN RAISE EXCEPTION 'Stale meeting revision' USING ERRCODE='40001'; END IF;
+ IF coalesce(m.payload->>'approval_status','') NOT IN ('Scheduled','Published') THEN
+   RAISE EXCEPTION 'Premeeting roster may only change before start' USING ERRCODE='23514'; END IF;
+ IF p_action='finalize' THEN
+  IF e.action='finalize' THEN RAISE EXCEPTION 'Roster is already finalized' USING ERRCODE='23514'; END IF;
+  conf:=convay_private.confirm_premeeting_roster(p_tenant_id,p_record_id,NULL,NULL,NULL,false);
+  IF conf->>'state'<>'confirmed' OR conf->>'confirmation_id' IS DISTINCT FROM p_confirmation_id::text THEN
+   RAISE EXCEPTION 'Current exact roster confirmation required' USING ERRCODE='23514'; END IF;
+  -- No approved alternate-assignment contract is evidenced; do not convert
+  -- permission to nominate a proxy into proof that an alternate is verified.
+  IF EXISTS(SELECT 1 FROM public.convay_entity_records x WHERE x.entity_key='bms.rsvp'
+    AND x.tenant_id IS NOT DISTINCT FROM p_tenant_id AND x.payload->>'meeting_id'=m.payload->>'meeting_id'
+    AND nullif(btrim(coalesce(x.payload->>'proxy_nominee','')),'') IS NOT NULL)
+  THEN RAISE EXCEPTION 'Proxy alternate verification unavailable' USING ERRCODE='23514'; END IF;
+ ELSE
+  IF e.action IS DISTINCT FROM 'finalize' OR e.confirmation_id IS DISTINCT FROM p_confirmation_id THEN
+   RAISE EXCEPTION 'Only the current finalized roster can reopen' USING ERRCODE='23514'; END IF;
+ END IF;
+ INSERT INTO convay_private.meeting_roster_finalization_events(tenant_id,meeting_record_id,meeting_revision,confirmation_id,
+  action,actor_id,request_id,reason) VALUES(p_tenant_id,m.record_id,m.revision,p_confirmation_id,p_action,a,p_request_id,reason) RETURNING * INTO e;
+ RETURN pg_catalog.jsonb_build_object('meeting_revision',m.revision,'state',CASE WHEN p_action='finalize' THEN 'finalized' ELSE 'open' END,
+  'event_id',e.id,'confirmation_id',e.confirmation_id,'actor_id',e.actor_id,'occurred_at',e.occurred_at,'replayed',false);
+END $final$;
+CREATE OR REPLACE FUNCTION public.convay_finalize_premeeting_roster(
+ p_action text,p_tenant_id uuid,p_record_id text,p_request_id uuid,p_expected_revision bigint,p_confirmation_id uuid,p_reason text
+) RETURNS jsonb LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path='' AS $api$
+ SELECT convay_private.finalize_premeeting_roster(p_action,p_tenant_id,p_record_id,p_request_id,p_expected_revision,p_confirmation_id,p_reason)
+$api$;
+
+CREATE OR REPLACE FUNCTION convay_private.guard_finalized_premeeting_roster()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $guard$
+DECLARE row_data public.convay_entity_records%ROWTYPE; m public.convay_entity_records%ROWTYPE;
+ e convay_private.meeting_roster_finalization_events%ROWTYPE;
+BEGIN
+ IF TG_OP='INSERT' THEN row_data:=new; ELSE row_data:=old; END IF;
+ IF row_data.entity_key NOT IN ('bms.meetingParticipantLinks','bms.participants','bms.rsvp') THEN
+   IF TG_OP='DELETE' THEN RETURN old; ELSE RETURN new; END IF;
+ END IF;
+ -- Parent row locking also serializes finalization with roster updates.
+ SELECT * INTO m FROM public.convay_entity_records x WHERE x.entity_key='bms.meetings'
+  AND x.tenant_id IS NOT DISTINCT FROM row_data.tenant_id AND x.payload->>'meeting_id'=row_data.payload->>'meeting_id'
+  FOR UPDATE NOWAIT;
+ IF FOUND AND m.payload->>'approval_status' IN ('Scheduled','Published') THEN
+   e:=convay_private.active_roster_finalization(m);
+   IF e.action='finalize' THEN
+     IF TG_OP='UPDATE' AND row_data.entity_key='bms.participants'
+       AND (old.payload-'attendance_status') IS NOT DISTINCT FROM (new.payload-'attendance_status')
+       AND old.tenant_id IS NOT DISTINCT FROM new.tenant_id AND old.record_id=new.record_id
+     THEN RETURN new; END IF;
+     RAISE EXCEPTION 'Finalized participant roster requires explicit authorized reopen' USING ERRCODE='23514';
+   END IF;
+ END IF;
+ IF TG_OP='DELETE' THEN RETURN old; ELSE RETURN new; END IF;
+END $guard$;
+CREATE TRIGGER convay_a9_finalized_roster BEFORE INSERT OR UPDATE OR DELETE ON public.convay_entity_records
+ FOR EACH ROW EXECUTE FUNCTION convay_private.guard_finalized_premeeting_roster();
+REVOKE ALL ON FUNCTION convay_private.active_roster_finalization(public.convay_entity_records),convay_private.guard_finalized_premeeting_roster() FROM PUBLIC,anon,authenticated,service_role;
+REVOKE ALL ON FUNCTION convay_private.finalize_premeeting_roster(text,uuid,text,uuid,bigint,uuid,text),
+ public.convay_finalize_premeeting_roster(text,uuid,text,uuid,bigint,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION convay_private.finalize_premeeting_roster(text,uuid,text,uuid,bigint,uuid,text),
+ public.convay_finalize_premeeting_roster(text,uuid,text,uuid,bigint,uuid,text) TO authenticated;
+
 COMMIT;

@@ -112,6 +112,7 @@ BEGIN
  conf:=convay_private.confirm_premeeting_roster(p_tenant_id,p_record_id,NULL,NULL,NULL,false);
  IF m.payload->>'approval_status' NOT IN ('Scheduled','Published') THEN blockers:=array_append(blockers,'meeting_not_scheduled'); END IF;
  IF conf->>'state'<>'confirmed' THEN blockers:=array_append(blockers,'roster_not_confirmed'); END IF;
+ IF (convay_private.active_roster_finalization(m)).action IS DISTINCT FROM 'finalize' THEN blockers:=array_append(blockers,'roster_not_finalized'); END IF;
  IF conf->'quorum'->>'state'<>'expected' THEN blockers:=array_append(blockers,'quorum_forecast_not_met'); END IF;
  SELECT count(*) FILTER(WHERE value->'is_required'='true'::jsonb),count(*) FILTER(WHERE value->'is_required'='true'::jsonb AND EXISTS(
   SELECT 1 FROM convay_private.meeting_invitation_outbox o WHERE o.tenant_id IS NOT DISTINCT FROM p_tenant_id AND o.meeting_record_id=m.record_id
