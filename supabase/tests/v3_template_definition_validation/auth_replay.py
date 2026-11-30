@@ -208,3 +208,31 @@ def legacy_update(values,expected=(200,)):
 assert legacy_update({},(400,))["code"]=="23514"
 assert legacy_update({"checkbox_id":False})["edit_revision"]==2
 print("SQL03_LEGACY_REQUIRED_CHECKBOX_PASS",flush=True)
+
+# PR312 compatibility: create, partial save, exact step resume, complete update.
+def stage(values, expected=(200,), progress=None, request=None):
+    payload={"request_id":request or rid(),"template_id":tid,"template_revision":1,"meeting_title":"Composed draft","values":values}
+    if progress is not None: payload.update(progress)
+    return rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,"p_payload":payload},expected)
+assert stage({"mode_id":"Virtual","date_id":"2026-02-30"},(400,))["code"]=="22023"
+assert stage({"mode_id":"Physical","date_id":"2026-12-01"},(400,))["code"]=="23514"
+assert stage({"mode_id":"Virtual","date_id":"2026-12-01"})["meeting_activation_enabled"] is False
+progress={"wizard_step_id":"step_one","partial_save":True}
+request=rid()
+partial=stage({"mode_id":"Physical"},progress=progress,request=request)
+assert partial["wizard_step_id"]=="step_one" and stage({"mode_id":"Physical"},progress=progress,request=request)==partial
+pdid=partial["draft_id"]
+def resume():
+    return rpc("convay_company_draft_lifecycle",lt,{"p_action":"read","p_tenant_id":tenant_id,"p_payload":{"draft_id":pdid}})["draft"]
+assert resume()["wizard_step_id"]=="step_one" and resume()["values"]=={"mode_id":"Physical"}
+def partial_update(values,revision,partial_save,expected=(200,)):
+    return rpc("convay_company_draft_lifecycle",lt,{"p_action":"update","p_tenant_id":tenant_id,"p_payload":{"request_id":rid(),"draft_id":pdid,"expected_revision":revision,"meeting_title":"Composed draft","values":values,"wizard_step_id":"step_one","partial_save":partial_save}},expected)
+assert partial_update({"mode_id":"Physical","date_id":"2026-02-30"},1,True,(400,))["code"]=="22023"
+assert resume()["edit_revision"]==1
+assert partial_update({"mode_id":"Physical","date_id":"2026-12-01"},1,False,(400,))["code"]=="23514"
+assert partial_update({"mode_id":"Virtual"},1,True)["edit_revision"]==2
+assert partial_update({"mode_id":"Virtual","date_id":"2026-12-01"},2,False)["edit_revision"]==3
+assert resume()["values"]=={"mode_id":"Virtual","date_id":"2026-12-01"}
+assert rpc("convay_company_draft_lifecycle",lt,{"p_action":"list","p_tenant_id":tenant_id,"p_payload":{}})["draft_progress_supported"] is True
+assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
+print("SQL03_PR312_CREATE_PARTIAL_RESUME_COMPOSED_PASS",flush=True)
