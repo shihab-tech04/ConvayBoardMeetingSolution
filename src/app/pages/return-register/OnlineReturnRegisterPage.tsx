@@ -16,6 +16,7 @@ import { normalizeDraftRelationships } from "./draftRelationshipPayload";
 import { buildMeetingDocumentPlan } from "./meetingDocumentPlan";
 import { readDraftWizardStep } from "../../components/forms/draftWizardStep";
 import { readAccessSnapshot } from "../../services/supabase/convayAccess";
+import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { deleteDraftMeeting, loadDraftDeletionSnapshot } from "./meetingDraftDeletion";
 import {
   prepareSubmissionIntent,
@@ -67,7 +68,7 @@ import { DynamicMeetingWizard } from "./DynamicMeetingWizard";
 import { readManagedTemplate } from "../../services/saas/meetingTemplateControl";
 import { buildClassicBoardMeetingDefinition } from "../meetings/templateEngine/meetingStepCatalog";
 import { hydrateFromSqlDefinition, collectStepFields, validateBuilderDefinition, type TemplateBuilderDefinition } from "../meetings/templateEngine/templateSchema";
-import { validateCustomFieldValue } from "../meetings/templateEngine/templateDependencies";
+import { validateCustomFieldValue, validateTemplateWorkflowDependencies } from "../meetings/templateEngine/templateDependencies";
 
 // ─── Parse repeatable-group flat values (e.g. participants__0__user) ──────────
 function parseRepeatableGroup(
@@ -94,6 +95,7 @@ function parseRepeatableGroup(
 
 export function OnlineReturnRegisterPage() {
   const navigate = useNavigate();
+  const currentUser = useCurrentUser();
   const [searchParams, setSearchParams] = useSearchParams();
   const autoOpenCreate =
     searchParams.get("create") === "1" || searchParams.get("resumeTemplateSelect") === "1";
@@ -108,6 +110,7 @@ export function OnlineReturnRegisterPage() {
       templateKey?: string;
       templateTitle: string;
       templateRevision?: number;
+      tenantId?: string | null;
     };
     initialValues?: Record<string, EntryFormValue>;
     initialStep?: number;
@@ -991,7 +994,7 @@ export function OnlineReturnRegisterPage() {
       return restoreMeetingDraftRow(snapshot, bmsUserRegistry.items, documentRegistry.items);
     },
 
-    onOpenDraft: async (freshRow, stepIndex) => {
+    onOpenDraft: async (freshRow, _stepIndex) => {
       const draftId = String(freshRow.id ?? freshRow.meeting_id ?? "").trim();
       if (!draftId) {
         toast.error("This draft has no meeting ID. Refresh and try again.");
@@ -1067,6 +1070,11 @@ export function OnlineReturnRegisterPage() {
         }
       }
 
+      const step = readDraftWizardStep(freshRow.draft_current_step, hydratedDef.steps.length);
+      if (step.recovered) {
+        toast.info("The saved step is invalid. Review Meeting Details before continuing.");
+      }
+
       let extraCustomValues: Record<string, EntryFormValue> = {};
       if (typeof freshRow.custom_fields_json === "string" && freshRow.custom_fields_json.trim()) {
         try {
@@ -1082,6 +1090,17 @@ export function OnlineReturnRegisterPage() {
       }
 
       const restoredBase = buildInitialValuesFromRow(freshRow, dynamicMeetingFields);
+      const explicitTimelineValues: Record<string, EntryFormValue> = {};
+      for (const k of ["invitation_date", "rsvp_deadline", "board_pack_date"] as const) {
+        if (freshRow[k] !== undefined && freshRow[k] !== null) {
+          explicitTimelineValues[k] = String(freshRow[k]);
+        }
+      }
+      const restoredTenantId =
+        typeof freshRow.tenant_id === "string" && freshRow.tenant_id.trim()
+          ? freshRow.tenant_id.trim()
+          : null;
+
       setDynamicWizardState({
         open: true,
         definition: hydratedDef,
@@ -1090,9 +1109,15 @@ export function OnlineReturnRegisterPage() {
           templateKey: templateKey || undefined,
           templateTitle: tplTitle,
           templateRevision: templateRevision ?? undefined,
+          tenantId: restoredTenantId,
         },
-        initialValues: { ...extraCustomValues, ...restoredBase },
-        initialStep: Math.min(Math.max(0, stepIndex), Math.max(0, hydratedDef.steps.length - 1)),
+        initialValues: {
+          ...extraCustomValues,
+          ...restoredBase,
+          ...explicitTimelineValues,
+          ...(restoredTenantId ? { tenant_id: restoredTenantId } : {}),
+        },
+        initialStep: step.index,
         draftId,
       });
     },
@@ -1195,6 +1220,7 @@ export function OnlineReturnRegisterPage() {
           quorum_eligible: link.quorum_eligible,
           voting_eligible: link.voting_eligible,
           is_required: link.is_required,
+          ...(typeof link.allow_proxy === "boolean" ? { allow_proxy: link.allow_proxy } : {}),
           attendance_requirement: readAttendanceRequirement(link),
           invitation_status: "pending",
           created_at: now,
@@ -1324,10 +1350,29 @@ export function OnlineReturnRegisterPage() {
         }
 
         if (activeTemplateDef) {
+          const seenBlockers = new Set(blockers);
+          const depBlockers = validateTemplateWorkflowDependencies(activeTemplateDef, values, {
+            activeGovernanceIds: new Set(
+              govRegistry.items
+                .filter(g => !g.status || g.status === "Active")
+                .flatMap(g => [g.id, g.body_id, g.body_name].filter(Boolean) as string[]),
+            ),
+            activeUserIds: new Set(bmsUserRegistry.items.map(u => u.id)),
+            participantLinks: draftLinksRaw,
+          });
+          for (const dep of depBlockers) {
+            if (!seenBlockers.has(dep.label)) {
+              seenBlockers.add(dep.label);
+              blockers.push(dep.label);
+            }
+          }
           for (const step of activeTemplateDef.steps) {
             for (const field of collectStepFields(step)) {
               const customErr = validateCustomFieldValue(field, values);
-              if (customErr) blockers.push(customErr);
+              if (customErr && !seenBlockers.has(customErr)) {
+                seenBlockers.add(customErr);
+                blockers.push(customErr);
+              }
             }
           }
         }
@@ -1372,6 +1417,11 @@ export function OnlineReturnRegisterPage() {
         templatePayload.custom_fields_json = JSON.stringify(customAns);
       }
 
+      const resolvedRequestId =
+        typeof values._request_id === "string" && values._request_id.trim()
+          ? values._request_id.trim()
+          : crypto.randomUUID();
+
       const meetingCorePayload = {
         ...identity,
         ...schedule,
@@ -1394,7 +1444,7 @@ export function OnlineReturnRegisterPage() {
         participant_count: "0",
         agenda_count:    "0",
         document_count:  "0",
-        request_id:      String(values._request_id ?? crypto.randomUUID()),
+        request_id:      resolvedRequestId,
         updated_at:      now,
       };
 
@@ -1446,6 +1496,7 @@ export function OnlineReturnRegisterPage() {
           quorum_eligible: link.quorum_eligible,
           voting_eligible: link.voting_eligible,
           is_required: link.is_required,
+          ...(typeof link.allow_proxy === "boolean" ? { allow_proxy: link.allow_proxy } : {}),
           attendance_requirement: readAttendanceRequirement(link),
           invitation_status: "pending",
           created_at: now,
@@ -1512,11 +1563,27 @@ export function OnlineReturnRegisterPage() {
       });
 
       // Durable actor-scoped submission intent & capability-gated execution (SQL-01 Integration)
+      const actorUserId = typeof currentUser?.id === "string" ? currentUser.id.trim() : "";
+      if (!actorUserId) {
+        toast.error("Verify your authenticated user session before scheduling.");
+        return false;
+      }
+      const tplCtxObj =
+        values._template_context && typeof values._template_context === "object"
+          ? (values._template_context as Record<string, unknown>)
+          : undefined;
+      const explicitTenantId: string | null =
+        typeof values.tenant_id === "string" && values.tenant_id.trim()
+          ? values.tenant_id.trim()
+          : typeof tplCtxObj?.tenant_id === "string" && tplCtxObj.tenant_id.trim()
+            ? tplCtxObj.tenant_id.trim()
+            : null;
+
       const intent = prepareSubmissionIntent({
         meetingId: newId,
-        tenantId: "default_tenant",
-        actorUserId: "current_user",
-        requestId: typeof values._request_id === "string" && values._request_id ? values._request_id : undefined,
+        tenantId: explicitTenantId,
+        actorUserId,
+        requestId: resolvedRequestId,
         operations: batch,
         childIds: deterministicChildIds,
         rawValues: values,
@@ -1538,13 +1605,64 @@ export function OnlineReturnRegisterPage() {
           if (
             verifiedMeeting.meeting_id !== frozenIntent.meetingId ||
             verifiedMeeting.approval_status !== approvalStatus ||
+            (verifiedMeeting.request_id !== undefined &&
+              verifiedMeeting.request_id !== frozenIntent.requestId) ||
             (activeTemplateDef && (
               verifiedMeeting.template_id !== templatePayload.template_id ||
+              (templatePayload.template_key &&
+                verifiedMeeting.template_key !== templatePayload.template_key) ||
               Number(verifiedMeeting.template_revision) !== Number(templatePayload.template_revision)
             ))
           ) {
             return false;
           }
+
+          const sameIdSet = (actual: string[], expected: string[]) =>
+            actual.length === expected.length &&
+            JSON.stringify([...actual].sort()) === JSON.stringify([...expected].sort());
+
+          if (
+            !sameIdSet(verified.participants.map(p => p.id), frozenIntent.childIds.participantLinkIds) ||
+            !sameIdSet(verified.agendas.map(a => a.id), frozenIntent.childIds.agendaLinkIds) ||
+            !sameIdSet(verified.documents.map(d => d.id), frozenIntent.childIds.documentLinkIds)
+          ) {
+            return false;
+          }
+
+          if (
+            frozenIntent.childIds.participantIds.length > 0 ||
+            frozenIntent.childIds.rsvpIds.length > 0
+          ) {
+            const tenantFilter =
+              verified.tenantId === null ? "is.null" : "eq." + verified.tenantId;
+            const readLegacyIds = async (entityKey: string) => {
+              const params = new URLSearchParams({
+                select: "record_id,payload",
+                entity_key: "eq." + entityKey,
+                "payload->>meeting_id": "eq." + frozenIntent.meetingId,
+                tenant_id: tenantFilter,
+                order: "record_id.asc",
+              });
+              const res = await convayAuth.authenticatedRequest("/rest/v1/convay_entity_records?" + params.toString());
+              if (!res.ok) return null;
+              const rows: unknown = await res.json().catch(() => null);
+              if (!Array.isArray(rows)) return null;
+              return rows.map((r: { record_id?: unknown }) => String(r.record_id ?? ""));
+            };
+            const [persistedPIds, persistedRIds] = await Promise.all([
+              readLegacyIds("bms.participants"),
+              readLegacyIds("bms.rsvp"),
+            ]);
+            if (
+              !persistedPIds ||
+              !persistedRIds ||
+              !sameIdSet(persistedPIds, frozenIntent.childIds.participantIds) ||
+              !sameIdSet(persistedRIds, frozenIntent.childIds.rsvpIds)
+            ) {
+              return false;
+            }
+          }
+
           return true;
         },
       });
@@ -1630,6 +1748,7 @@ export function OnlineReturnRegisterPage() {
                 templateKey: selected.version.template_key,
                 templateTitle: selected.version.title,
                 templateRevision: explicitRev,
+                tenantId: selected.version.tenant_id ?? null,
               },
               initialValues: {},
               initialStep: 0,

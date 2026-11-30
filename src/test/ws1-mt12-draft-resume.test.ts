@@ -100,4 +100,25 @@ describe("MT-13 stale write and SQL readback comparison",()=>{
     expect(()=>assertDraftRelationshipReadback(snapshot,expected,4)).toThrow(/did not match/);
     expect(()=>assertDraftRelationshipReadback(snapshot,{...expected,documents:[{...expected.documents[0],version:"99"}]},3)).toThrow(/did not match/);
   });
+
+  it("supports >5-step V3 templates, preserves tenantId, and round-trips per-participant allow_proxy",async()=>{
+    const twelveStepDraft={...meeting,draft_current_step:"7"};
+    const parentStep8={...parent,payload:twelveStepDraft};
+    const proxyParticipant=child({
+      ...participant.payload,
+      allow_proxy:false,
+    });
+    const {read}=fixture({parents:[[parentStep8]],participants:[proxyParticipant]});
+    const snapshot=await read();
+    expect(snapshot.tenantId).toBe("tenant-a");
+    expect(readDraftWizardStep(snapshot.meeting.draft_current_step,12)).toEqual({index:7,recovered:false});
+    const row=restoreMeetingDraftRow(snapshot,[{id:"user-1",name:"Member"}],[]);
+    expect(row.tenant_id).toBe("tenant-a");
+    expect(JSON.parse(row.participant_links_json)[0].allow_proxy).toBe(false);
+
+    const expected=normalizeDraftRelationships(row);
+    expect(()=>assertDraftRelationshipReadback(snapshot,expected,7)).not.toThrow();
+    const altered={...expected,participants:[{...expected.participants[0],allow_proxy:true}]};
+    expect(()=>assertDraftRelationshipReadback(snapshot,altered,7)).toThrow(/did not match/);
+  });
 });

@@ -27,6 +27,7 @@ import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "../
 import {
   resolveReviewStepMapping,
   validateCustomFieldValue,
+  validateTemplateWorkflowDependencies,
 } from "../../pages/meetings/templateEngine/templateDependencies";
 import { collectStepFields, type TemplateBuilderDefinition } from "../../pages/meetings/templateEngine/templateSchema";
 
@@ -172,6 +173,14 @@ export function MeetingReviewPanel({
         participantsStep: 1,
         agendasStep: 2,
         modeQuorumStep: 3,
+        purposeStep: 0,
+        confidentialityStep: 0,
+        rolesStep: null,
+        documentsStep: null,
+        boardPackStep: null,
+        votingConfigStep: null,
+        approvalConfigStep: null,
+        timelineStep: null,
       };
     }
     return resolveReviewStepMapping(template);
@@ -351,12 +360,33 @@ export function MeetingReviewPanel({
     }
 
     if (template) {
+      const seenLabels = new Set(out.map(b => `${b.step}:${b.label}`));
+      const depBlockers = validateTemplateWorkflowDependencies(template, values, {
+        activeGovernanceIds: new Set(
+          governanceBodies
+            .filter(g => !g.status || g.status === "Active")
+            .flatMap(g => [g.id, g.body_id, g.body_name].filter(Boolean) as string[]),
+        ),
+        activeUserIds: new Set(bmsUsers.map(u => u.id)),
+        participantLinks: participants,
+      });
+      for (const dep of depBlockers) {
+        const key = `${dep.stepIndex}:${dep.label}`;
+        if (!seenLabels.has(key)) {
+          seenLabels.add(key);
+          out.push({ label: dep.label, step: dep.stepIndex });
+        }
+      }
       template.steps.forEach((step, idx) => {
         if (step.componentId === "review_schedule") return;
         for (const field of collectStepFields(step)) {
           if (CORE_REVIEW_FIELD_KEYS.has(field.key)) continue;
           const err = validateCustomFieldValue(field, values);
-          if (err) out.push({ label: err, step: idx });
+          const key = `${idx}:${err ?? ""}`;
+          if (err && !seenLabels.has(key)) {
+            seenLabels.add(key);
+            out.push({ label: err, step: idx });
+          }
         }
       });
     }
@@ -366,7 +396,7 @@ export function MeetingReviewPanel({
     stepMapping, hasDetails, hasLeadership, hasParticipants, hasAgendas, hasModeQuorum,
     identity, schedule, governanceBodies, leadership, relationshipState, participants,
     participantStats, documentPlan, values, agendaEntries, allAgendas, docStats.missingAccess,
-    access, template,
+    access, template, bmsUsers,
   ]);
 
   const isReady = blockers.length === 0;
@@ -468,7 +498,7 @@ export function MeetingReviewPanel({
                 <Row label="Voting Eligible" value={String(participantStats.voting)} />
                 <Row label="Quorum Eligible" value={String(participantStats.quorum)} />
                 {participantStats.presenters > 0 && <Row label="Presenters" value={String(participantStats.presenters)} />}
-                {participants.map(p=><MultilineRow key={p.user_id} label={p.user_name || p.user_id} value={[p.participant_type,readAttendanceRequirement(p),p.voting_eligible?"Voting eligible":"Not voting eligible",p.quorum_eligible?"Quorum eligible":"Not quorum eligible",p.user_id].join(" · ")} />)}
+                {participants.map(p=><MultilineRow key={p.user_id} label={p.user_name || p.user_id} value={[p.participant_type,readAttendanceRequirement(p),p.voting_eligible?"Voting eligible":"Not voting eligible",p.quorum_eligible?"Quorum eligible":"Not quorum eligible",...(p.allow_proxy !== undefined ? [p.allow_proxy ? "Proxy allowed" : "No proxy"] : []),p.user_id].join(" · ")} />)}
                 {hasLeadership && !participants.some(p=>p.user_id===leadership.ids.chairperson) && <div className="text-[10px] text-amber-600">Chairperson not in participant list</div>}
                 {hasLeadership && !participants.some(p=>p.user_id===leadership.ids.secretary) && <div className="text-[10px] text-amber-600">Meeting Secretary not in participant list</div>}
               </>
@@ -531,6 +561,7 @@ export function MeetingReviewPanel({
             {(mode === "Virtual"  || mode === "Hybrid") && <Row label="Platform"       value="LiveKit" />}
             {(mode === "Virtual" || mode === "Hybrid") && <Row label="LiveKit Join Link" value={access.virtual_link || "Assigned when saved"} />}
             {v(values, "invitation_date")  && <Row label="Invitation Date" value={v(values, "invitation_date")} />}
+            {v(values, "rsvp_deadline")    && <Row label="RSVP Deadline"   value={v(values, "rsvp_deadline")} />}
             {v(values, "board_pack_date")  && <Row label="Board Pack Date" value={v(values, "board_pack_date")} />}
           </SummaryCard>
         )}

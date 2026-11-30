@@ -259,12 +259,17 @@ export const convayAuth = {
     if (!res.ok) {
       const body = await responseBody(res);
       // Preserve structured failure metadata for callers that distinguish a
-      // rejected SQL mutation from an ambiguous transport failure. No response
-      // body, credentials, or request headers are retained.
-      const sqlState = typeof body?.code === "string" && /^[A-Z0-9]{5}$/.test(body.code)
-        ? body.code : undefined;
+      // rejected SQL mutation or missing PostgREST RPC (PGRST202) from an
+      // ambiguous transport failure. No response body, credentials, or
+      // request headers are retained.
+      const rawCode = typeof body?.code === "string" ? body.code.trim() : undefined;
+      const sqlState = rawCode && /^[A-Z0-9]{5}$/.test(rawCode) ? rawCode : undefined;
+      const structuredCode =
+        rawCode && (/^PGRST[0-9]{3}$/.test(rawCode) || sqlState) ? rawCode : undefined;
       throw Object.assign(new Error(errorMessage(body, "Request failed (" + res.status + ")")), {
-        httpStatus: res.status, sqlState,
+        httpStatus: res.status,
+        sqlState,
+        ...(structuredCode ? { code: structuredCode } : {}),
       });
     }
     return res;

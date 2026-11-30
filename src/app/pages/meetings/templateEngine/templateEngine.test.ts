@@ -387,3 +387,67 @@ test("all 15 widgets, dynamic optionsSource, truthy/in conditions, and validatio
   assert.equal(validateCustomFieldValue(fields[2], { key_number_2: "150" }), "Widget number must be 100 or less.");
 });
 
+test("cross-field validation enforces MT-18 timeline ordering, MT-13 ack deadline, MT-11 lead days, MT-07 proxy hours, and MT-14 voting eligibility", () => {
+  const details = cloneStepFromCatalog("MT-01", []);
+  const participants = cloneStepFromCatalog("MT-06", [details]);
+  const roles = cloneStepFromCatalog("MT-07", [details, participants]);
+  const docs = cloneStepFromCatalog("MT-11", [details, participants, roles]);
+  const pack = cloneStepFromCatalog("MT-13", [details, participants, roles, docs]);
+  const voting = cloneStepFromCatalog("MT-14", [details, participants, roles, docs, pack]);
+  const approval = cloneStepFromCatalog("MT-15", [details, participants, roles, docs, pack, voting]);
+  const timeline = cloneStepFromCatalog("MT-18", [details, participants, roles, docs, pack, voting, approval]);
+  const review = cloneStepFromCatalog("MT-16", [details, participants, roles, docs, pack, voting, approval, timeline]);
+
+  const def = { steps: [details, participants, roles, docs, pack, voting, approval, timeline, review] };
+  const mapping = resolveReviewStepMapping(def);
+  assert.equal(mapping.rolesStep, 2);
+  assert.equal(mapping.documentsStep, 3);
+  assert.equal(mapping.boardPackStep, 4);
+  assert.equal(mapping.votingConfigStep, 5);
+  assert.equal(mapping.approvalConfigStep, 6);
+  assert.equal(mapping.timelineStep, 7);
+
+  const blockers = validateTemplateWorkflowDependencies(
+    def,
+    {
+      meeting_title: "Board Review",
+      meeting_type: "Regular",
+      committee: "BOD-1",
+      meeting_date: "2026-12-10",
+      start_time: "10:00",
+      end_time: "11:00",
+      chairperson: "u1",
+      secretary: "u2",
+      organizer: "u3",
+      confidentiality: "Confidential",
+      allow_proxy_attendance: true,
+      proxy_cutoff_hours: 200,
+      doc_distribution_lead_days: 120,
+      pack_ack_required: true,
+      pack_ack_deadline: "2026-12-15",
+      require_pre_schedule_signoff: true,
+      approver_guidance: "",
+      invitation_date: "2026-12-08",
+      rsvp_deadline: "2026-12-05",
+      board_pack_date: "2026-12-12",
+    },
+    {
+      activeGovernanceIds: new Set(["BOD-1"]),
+      activeUserIds: new Set(["u1", "u2", "u3"]),
+      participantLinks: [
+        { user_id: "u1", participant_type: "Chairperson", is_required: true, quorum_eligible: true, voting_eligible: false },
+        { user_id: "u2", participant_type: "Meeting Secretary", is_required: true, quorum_eligible: true, voting_eligible: false },
+        { user_id: "u3", participant_type: "Organizer", is_required: true, quorum_eligible: false, voting_eligible: false },
+      ],
+    },
+  );
+
+  assert.ok(blockers.some((b) => b.stepIndex === 2 && /0 and 168 hours/i.test(b.label)));
+  assert.ok(blockers.some((b) => b.stepIndex === 2 && /voting-eligible/i.test(b.label)));
+  assert.ok(blockers.some((b) => b.stepIndex === 3 && /90/i.test(b.label)));
+  assert.ok(blockers.some((b) => b.stepIndex === 4 && /acknowledgement deadline cannot be after/i.test(b.label)));
+  assert.ok(blockers.some((b) => b.stepIndex === 6 && /Designated Reviewer Route is required/i.test(b.label)));
+  assert.ok(blockers.some((b) => b.stepIndex === 7 && /on or before the RSVP deadline/i.test(b.label)));
+  assert.ok(blockers.some((b) => b.stepIndex === 7 && /Board pack release date must be on or before/i.test(b.label)));
+});
+

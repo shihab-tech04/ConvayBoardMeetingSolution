@@ -1,0 +1,118 @@
+name: Convay SQL-01 — isolated meeting submission recovery
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/sql/convay_meeting_submission_recovery.sql'
+      - 'supabase/tests/v3_submission_recovery/**'
+      - '.github/workflows/convay-v3-submission-recovery.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Launch disposable PostgreSQL 17
+        run: |
+          set -eu
+          docker run -d --name convay-sql01 -e POSTGRES_PASSWORD=synthetic-only -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for i in $(seq 1 45); do
+            if docker exec convay-sql01 pg_isready -U postgres >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Execute real candidate against isolated RLS fixture
+        run: |
+          docker exec convay-sql01 psql -X -v ON_ERROR_STOP=1 -U postgres -f /workspace/supabase/tests/v3_submission_recovery/matrix.psql
+      - name: Verify concurrent duplicate requests
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_insert() {
+            docker exec convay-sql01 psql -X -v ON_ERROR_STOP=1 -U postgres -c "set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',false); insert into public.convay_entity_records values ('bms.meetings','$1',jsonb_build_object('request_id','20000000-0000-4000-8000-000000000004'),null);" > "/tmp/$1.log" 2>&1
+          }
+          set +e
+          run_insert CONCURRENT-A & a=$!
+          run_insert CONCURRENT-B & b=$!
+          wait "$a"; ra=$?
+          wait "$b"; rb=$?
+          set -e
+          cat /tmp/CONCURRENT-A.log /tmp/CONCURRENT-B.log
+          if ! { [ "$ra" -eq 0 ] && [ "$rb" -ne 0 ]; } && ! { [ "$rb" -eq 0 ] && [ "$ra" -ne 0 ]; }; then exit 1; fi
+          docker exec convay-sql01 psql -X -At -v ON_ERROR_STOP=1 -U postgres -c "select count(*) from public.convay_entity_records where record_id in ('CONCURRENT-A','CONCURRENT-B');" | grep -Fx 1
+          docker exec convay-sql01 psql -X -At -v ON_ERROR_STOP=1 -U postgres -c "select count(*) from convay_private.meeting_submission_receipts where request_id='20000000-0000-4000-8000-000000000004';" | grep -Fx 1
+      - name: Verify concurrent exact-batch replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          submit() {
+            docker exec -i convay-sql01 psql -X -At -v ON_ERROR_STOP=1 -U postgres <<'SQL'
+          set role authenticated;
+          select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',false);
+          select public.convay_apply_meeting_submission(
+            '30000000-0000-4000-8000-000000000009',null,
+            '[{"entity_key":"bms.meetings","action":"create","payload":{"id":"EXACT-RACE","meeting_id":"EXACT-RACE","request_id":"30000000-0000-4000-8000-000000000009"}},{"entity_key":"bms.meetingParticipantLinks","action":"create","payload":{"id":"EXACT-RACE-L","meeting_id":"EXACT-RACE","user_id":"U1"}}]'::jsonb
+          )->>'replayed';
+          SQL
+          }
+          submit > /tmp/exact-a.log & a=$!
+          submit > /tmp/exact-b.log & b=$!
+          wait "$a"
+          wait "$b"
+          cat /tmp/exact-a.log /tmp/exact-b.log
+          cat /tmp/exact-a.log /tmp/exact-b.log | grep -Ex 'true|false' | sort | diff -u <(printf 'false\ntrue\n') -
+          docker exec convay-sql01 psql -X -At -v ON_ERROR_STOP=1 -U postgres -c "select count(*) from public.convay_entity_records where record_id in ('EXACT-RACE','EXACT-RACE-L');" | grep -Fx 2
+          docker exec convay-sql01 psql -X -At -v ON_ERROR_STOP=1 -U postgres -c "select count(*) from convay_private.meeting_submission_receipts where request_id='30000000-0000-4000-8000-000000000009' and child_events=1;" | grep -Fx 1
+      - name: Destroy disposable database
+        if: always()
+        run: docker rm -f convay-sql01 || true
+  real-schema-auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: supabase/setup-cli@v2
+        with:
+          version: 2.122.1
+      - name: Start unlinked disposable Supabase PostgreSQL 17 and Auth
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_REF DATABASE_URL
+          mkdir -p "$RUNNER_TEMP/convay-sql01-auth"
+          cd "$RUNNER_TEMP/convay-sql01-auth"
+          supabase init
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path("supabase/config.toml")
+          s=p.read_text()
+          s,n=re.subn(r'(?m)^project_id\s*=.*$', 'project_id = "convay-sql01-auth"',s)
+          assert n==1
+          s,n=re.subn(r'(?m)^major_version\s*=\s*\d+\s*$', 'major_version = 17',s)
+          assert n==1
+          p.write_text(s)
+          PY
+          supabase start > "$RUNNER_TEMP/convay-local-start.log" 2>&1
+          supabase status -o env > "$RUNNER_TEMP/convay-local.env"
+          chmod 600 "$RUNNER_TEMP/convay-local.env"
+      - name: Replay checked-in migrations and SQL-01 using genuine local Auth REST
+        run: python3 supabase/tests/v3_submission_recovery/auth_replay.py "$RUNNER_TEMP/convay-local.env"
+      - name: Stop isolated services and remove ephemeral credentials
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/convay-sql01-auth/supabase/config.toml" ]; then
+            cd "$RUNNER_TEMP/convay-sql01-auth"
+            supabase stop --no-backup >/dev/null 2>&1 || true
+          fi
+          rm -f "$RUNNER_TEMP/convay-local.env" "$RUNNER_TEMP/convay-local-start.log"

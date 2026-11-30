@@ -141,7 +141,7 @@ export function ParticipantRolesPanel({
   const quorumCount = participants.filter((p) => p.quorum_eligible).length;
   const votingCount = participants.filter((p) => p.voting_eligible).length;
   const requiredCount = participants.filter((p) => p.is_required).length;
-  const proxyAllowedCount = participants.filter((p) => (p as unknown as { allow_proxy?: boolean }).allow_proxy ?? p.voting_eligible).length;
+  const proxyAllowedCount = participants.filter((p) => p.allow_proxy ?? p.voting_eligible).length;
 
   const filteredParticipants = useMemo(() => {
     return participants.filter((p) => {
@@ -635,16 +635,12 @@ export function ParticipantRolesPanel({
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input
                               type="checkbox"
-                              checked={
-                                (link as unknown as { allow_proxy?: boolean }).allow_proxy ??
-                                link.voting_eligible
-                              }
+                              checked={link.allow_proxy ?? link.voting_eligible}
                               disabled={disabled}
                               onChange={(e) =>
                                 handleParticipantChange(link.id, {
-                                  ...link,
                                   allow_proxy: e.target.checked,
-                                } as unknown as Partial<DraftParticipantLink>)
+                                })
                               }
                               className="rounded accent-[var(--primary)]"
                             />
