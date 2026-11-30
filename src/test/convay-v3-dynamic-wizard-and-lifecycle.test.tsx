@@ -564,7 +564,10 @@ describe("DynamicMeetingWizard actor/tenant session scoping and new unsaved meet
       />,
     );
 
-    const firstPending = getPendingNewMeetingIdentity("tenant-1", "user-alpha");
+    const firstPending = getPendingNewMeetingIdentity("tenant-1", "user-alpha", {
+      templateId: "tpl-scope",
+      templateRevision: 1,
+    });
     expect(firstPending?.meetingId).toBe("MTG-TEN1-A");
 
     fireEvent.change(screen.getByLabelText(/Sponsor Code/i), {
@@ -594,7 +597,10 @@ describe("DynamicMeetingWizard actor/tenant session scoping and new unsaved meet
     await waitFor(() => {
       expect(screen.getByLabelText(/Sponsor Code/i)).toHaveValue("");
     });
-    const secondPending = getPendingNewMeetingIdentity("tenant-2", "user-alpha");
+    const secondPending = getPendingNewMeetingIdentity("tenant-2", "user-alpha", {
+      templateId: "tpl-scope",
+      templateRevision: 1,
+    });
     expect(secondPending?.meetingId).toBe("MTG-TEN2-B");
     expect(secondPending?.requestId).not.toBe(firstPending?.requestId);
 
@@ -623,7 +629,10 @@ describe("DynamicMeetingWizard actor/tenant session scoping and new unsaved meet
     await waitFor(() => {
       expect(screen.getByLabelText(/Sponsor Code/i)).toHaveValue("");
     });
-    const thirdPending = getPendingNewMeetingIdentity("tenant-2", "user-beta");
+    const thirdPending = getPendingNewMeetingIdentity("tenant-2", "user-beta", {
+      templateId: "tpl-scope",
+      templateRevision: 1,
+    });
     expect(thirdPending?.meetingId).toBe("MTG-BETA-C");
     expect(thirdPending?.requestId).not.toBe(secondPending?.requestId);
 

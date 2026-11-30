@@ -307,7 +307,10 @@ describe("Actual SQL-01 integration against PR #331 RPCs, triggers, RLS, and rec
     // Simulate browser reload where registry now ALREADY contains MTG-003!
     firstRender.unmount();
     existingMeetingIdsInServerRegistry = ["MTG-001", "MTG-002", "MTG-003"];
-    const firstPending = getPendingNewMeetingIdentity(TENANT_ID, ACTOR_USER_ID);
+    const firstPending = getPendingNewMeetingIdentity(TENANT_ID, ACTOR_USER_ID, {
+      templateId: "aaaaaaaa-aaaa-4aaa-8aaa-000000000001",
+      templateRevision: 3,
+    });
     expect(firstPending?.meetingId).toBe("MTG-003");
 
     const onCloseAfterRefresh = vi.fn();

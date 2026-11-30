@@ -1038,7 +1038,7 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
         intent,
         onVerifyReadback: vi.fn().mockResolvedValue(true),
       }),
-    ).rejects.toThrow(/storage/i);
+    ).rejects.toThrow(/storage|lease/i);
 
     expect(authReqSpy).not.toHaveBeenCalled();
     expect(intent.status).toBe("frozen");
