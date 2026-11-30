@@ -4,9 +4,6 @@ import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  optimizeDeps: {
-    exclude: ["pdfjs-dist"],
-  },
   server: {
     host: "0.0.0.0",
     port: 3000,

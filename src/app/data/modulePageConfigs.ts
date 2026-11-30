@@ -3,8 +3,8 @@ import type { ColDef, FlatCol, RowAction, FilterDef, TableRow } from "../pages/m
 import { fc, BADGE, ZONES, CIRCLES, AY_OPTS, CIRCLES_DATA, NAMES } from "../pages/modulePageUtils";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
-export const ST_OPTS = ["All Status", "Pending", "Approved", "Rejected"];
-export const MTG_IDS = [
+const ST_OPTS = ["All Status", "Pending", "Approved", "Rejected"];
+const MTG_IDS = [
   "MTG-2026-001", "MTG-2026-002", "MTG-2026-003", "MTG-2026-004", "MTG-2026-005",
   "MTG-2026-006", "MTG-2026-007", "MTG-2026-008", "MTG-2026-009", "MTG-2026-010",
 ];
@@ -23,7 +23,7 @@ export function gen(n: number, extra: (i: number) => TableRow = () => ({})): Tab
   }));
 }
 
-export function mkReportRow(i: number, extra: TableRow = {}): TableRow {
+function mkReportRow(i: number, extra: TableRow = {}): TableRow {
   return {
     committee: CIRCLES_DATA[i % 8],
     t_pending: String(5 + i),
@@ -46,25 +46,6 @@ export const ROW_VIEW: RowAction[] = [{ id: "view", label: "View Details", label
 /** Single shared View action for table rows. Table rows must contain only this action; workflow actions belong in the detail drawer. */
 export const TABLE_VIEW_ACTION: RowAction = { id: "view", label: "View", icon: Eye };
 
-export const MEETING_ACTIONS: RowAction[] = [
-  { id: "view",  label: "View Details",  labelKey: "actions.viewDetails",   icon: Eye },
-  { id: "start", label: "Start Meeting", labelKey: "actions.startMeeting",  icon: Play, color: "#22c55e" },
-];
-
-export const MEETING_DRAWER_ACTIONS: RowAction[] = [
-  { id: "edit",    label: "Edit",            labelKey: "Edit",                  icon: Pencil },
-  { id: "start",   label: "Start Meeting",   labelKey: "actions.startMeeting",  icon: Play,         color: "#22c55e" },
-  { id: "approve", label: "Approve",         labelKey: "Approve",               icon: CheckCircle,  color: "#22c55e" },
-  { id: "reject",  label: "Reject",          labelKey: "Reject",                icon: XCircle,      color: "#ef4444" },
-];
-
-export const STD: RowAction[] = [
-  { id: "download", label: "Download Record", labelKey: "Download", icon: Download },
-  { id: "print", label: "Print Record", labelKey: "Print", icon: Printer },
-  { id: "approve", label: "Approve Record", labelKey: "Approve", icon: CheckCircle, color: "#22c55e" },
-  { id: "reject", label: "Reject Record", labelKey: "Reject", icon: XCircle, color: "#ef4444" },
-];
-
 export const VIEW: RowAction[] = [
   { id: "download", label: "Download Record", labelKey: "Download", icon: Download },
   { id: "print", label: "Print Record", labelKey: "Print", icon: Printer },
@@ -75,34 +56,6 @@ export const EDIT: RowAction[] = [
   { id: "download", label: "Download Record", labelKey: "Download", icon: Download },
   { id: "approve", label: "Approve Record", labelKey: "Approve", icon: CheckCircle, color: "#22c55e" },
   { id: "reject", label: "Reject Record", labelKey: "Reject", icon: XCircle, color: "#ef4444" },
-];
-
-export const VERIFY: RowAction[] = [
-  { id: "verify", label: "Verify Record", labelKey: "actions.verifyRecord", icon: CheckCircle },
-  { id: "download", label: "Download Record", labelKey: "Download", icon: Download },
-  { id: "print", label: "Print Record", labelKey: "Print", icon: Printer },
-];
-
-export const RESOLVE_TRANSFER: RowAction[] = [
-  { id: "resolve", label: "Resolve", labelKey: "actions.resolve", icon: CheckCircle },
-  { id: "transfer", label: "Transfer", labelKey: "actions.transfer", icon: Send },
-  { id: "download", label: "Download Record", labelKey: "Download", icon: Download },
-];
-
-export const RESOLVE: RowAction[] = [
-  { id: "resolve", label: "Resolve", labelKey: "actions.resolve", icon: RotateCcw },
-  { id: "download", label: "Download Record", labelKey: "Download", icon: Download },
-];
-
-export const TRANSFER: RowAction[] = [
-  { id: "transfer", label: "Transfer", labelKey: "actions.transfer", icon: Send },
-  { id: "download", label: "Download Record", labelKey: "Download", icon: Download },
-];
-
-export const ASSIGN: RowAction[] = [
-  { id: "download", label: "Download Record", labelKey: "Download", icon: Download },
-  { id: "print", label: "Print Record", labelKey: "Print", icon: Printer },
-  { id: "assign", label: "Assign Officer", labelKey: "Assign Officer", icon: UserCheck },
 ];
 
 export const MEETING_FULL_ACTIONS: RowAction[] = [
@@ -136,17 +89,8 @@ export const MEETING_FULL_ACTIONS: RowAction[] = [
   { id: "prepare_minutes",          label: "Prepare Minutes",         icon: BookOpen,       color: "#22c55e" },
 ];
 
-export const DOCUMENT_ACTIONS: RowAction[] = [
-  { id: "edit",             label: "Edit",              labelKey: "Edit",                          icon: Pencil },
-  { id: "approve",          label: "Approve",           labelKey: "Approve",                       icon: CheckCircle,  color: "#22c55e" },
-  { id: "reject",           label: "Reject",            labelKey: "Reject",                        icon: XCircle,      color: "#ef4444" },
-  { id: "publish",          label: "Publish",           labelKey: "actions.publish",               icon: Play,         color: "#22c55e" },
-  { id: "archive",          label: "Archive",           labelKey: "actions.archive",               icon: Download,     color: "#6b7280" },
-  { id: "request_revision", label: "Request Revision",  labelKey: "actions.requestRevision",       icon: RefreshCw,    color: "#f59e0b" },
-];
-
 // ─── Filter Definitions ───────────────────────────────────────────────────────
-export const REPORT_FILTERS: FilterDef[] = [
+const REPORT_FILTERS: FilterDef[] = [
   { key: "meeting_year", label: "Meeting Year", labelKey: "labels.meetingYear", type: "select", options: AY_OPTS },
   { key: "meeting_type", label: "Meeting Type", labelKey: "labels.meetingType", type: "select", options: ZONES },
   { key: "committee",    label: "Committee",    labelKey: "labels.committee",   type: "select", options: CIRCLES },
@@ -154,7 +98,7 @@ export const REPORT_FILTERS: FilterDef[] = [
   { key: "to",           label: "To Date",      labelKey: "labels.toDate",      type: "date" },
 ];
 
-export const REPORT_FILTERS_STATUS: FilterDef[] = [
+const REPORT_FILTERS_STATUS: FilterDef[] = [
   ...REPORT_FILTERS,
   { key: "status", label: "Status", labelKey: "labels.status", type: "select", options: ST_OPTS },
 ];

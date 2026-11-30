@@ -1,6 +1,17 @@
 import React from "react";
+import "@testing-library/jest-dom/vitest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Provider } from "react-redux";
+import { store } from "../app/store/store";
+
+const renderWithStore = (ui: React.ReactElement) => {
+  const result = render(<Provider store={store}>{ui}</Provider>);
+  return {
+    ...result,
+    rerender: (nextUi: React.ReactElement) => result.rerender(<Provider store={store}>{nextUi}</Provider>),
+  };
+};
 
 const toastMock = vi.hoisted(() => ({
   success: vi.fn(),
@@ -71,7 +82,7 @@ describe("DynamicMeetingWizard confirmation, retry, validation, and preview guar
       .mockRejectedValueOnce(new Error("SQL readback timed out"))
       .mockResolvedValueOnce(true);
 
-    render(
+    renderWithStore(
       <DynamicMeetingWizard
         open
         mode="create"
@@ -143,7 +154,7 @@ describe("DynamicMeetingWizard confirmation, retry, validation, and preview guar
     );
     const onClose = vi.fn();
 
-    render(
+    renderWithStore(
       <DynamicMeetingWizard
         open
         mode="create"
@@ -171,7 +182,7 @@ describe("DynamicMeetingWizard confirmation, retry, validation, and preview guar
     const def = makeTwoStepCustomDefinition();
     const onSubmitMeeting = vi.fn().mockResolvedValue(true);
 
-    render(
+    renderWithStore(
       <DynamicMeetingWizard
         open
         mode="create"
@@ -215,7 +226,7 @@ describe("DynamicMeetingWizard confirmation, retry, validation, and preview guar
     const onSaveDraft = vi.fn().mockResolvedValue("MTG-DRAFT-100");
     const onClose = vi.fn();
 
-    const { rerender } = render(
+    const { rerender } = renderWithStore(
       <DynamicMeetingWizard
         open
         mode="create"
@@ -281,7 +292,7 @@ describe("DynamicMeetingWizard confirmation, retry, validation, and preview guar
     const onSaveDraft = vi.fn();
     const onClose = vi.fn();
 
-    render(
+    renderWithStore(
       <DynamicMeetingWizard
         open
         mode="preview"
@@ -318,7 +329,7 @@ describe("DynamicMeetingWizard confirmation, retry, validation, and preview guar
     def.steps = [def.steps[0]];
     const onSubmitMeeting = vi.fn().mockResolvedValue(true);
 
-    render(
+    renderWithStore(
       <DynamicMeetingWizard
         open
         mode="create"
@@ -343,7 +354,7 @@ describe("DynamicMeetingWizard confirmation, retry, validation, and preview guar
 describe("Gate 4 planning and lifecycle catalog readiness", () => {
   it("distinguishes partial planning metadata steps from backend actions cleanly in the wizard", () => {
     const scheduleStep = cloneStepFromCatalog("MT-18", []);
-    render(
+    renderWithStore(
       <DynamicMeetingWizard
         open
         mode="create"

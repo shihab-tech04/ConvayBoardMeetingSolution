@@ -23,9 +23,13 @@ import {
   type SectionDef,
 } from "../../components/forms/EntryForm";
 import { ParticipantSelectorStep, type DraftParticipantLink } from "../../components/forms/ParticipantSelectorStep";
+import { ParticipantRolesPanel } from "../../components/forms/ParticipantRolesPanel";
 import { AgendaDocumentStep } from "../../components/forms/AgendaDocumentStep";
 import { QuorumAndAccessPanel } from "../../components/forms/QuorumAndAccessPanel";
 import { MeetingReviewPanel } from "../../components/forms/MeetingReviewPanel";
+import { getSubmissionIntent, findPendingSubmissionIntent } from "../../services/meetings/submissionIntentRecovery";
+import { readAccessSnapshot } from "../../services/supabase/convayAccess";
+import { useCurrentUser } from "../../hooks/useCurrentUser";
 import type {
   AgendaDocumentLink,
   AgendaSubmission,
@@ -166,6 +170,9 @@ export function DynamicMeetingWizard({
   const submitLock = useRef(false);
   const submitRequestIdRef = useRef<string>(crypto.randomUUID());
   const initializedSessionRef = useRef<string | null>(null);
+  const currentUser = useCurrentUser();
+  const currentTenant = (initialValues?.tenant_id as string) || readAccessSnapshot().company_admin_tenant_ids?.[0] || "legacy_null";
+  const currentActorId = currentUser?.id || "anonymous_actor";
   const latestValuesRef = useRef<Record<string, EntryFormValue>>(stepValues);
 
   const sessionInitKey = `${draftId ?? "new"}::${templateMeta?.templateId ?? ""}::${templateMeta?.templateRevision ?? ""}::${mode}::${initialStep}`;
@@ -187,8 +194,15 @@ export function DynamicMeetingWizard({
     setSaving(false);
     setDraftSaving(false);
     submitLock.current = false;
-    submitRequestIdRef.current = crypto.randomUUID();
-  }, [open, sessionInitKey, draftId, initialStep, initialValues, definition]);
+    const meetingKey = draftId || String(initialValues?.meeting_id ?? "");
+    const pendingIntent = meetingKey
+      ? (getSubmissionIntent(currentTenant, currentActorId, meetingKey) || findPendingSubmissionIntent(currentTenant, currentActorId))
+      : findPendingSubmissionIntent(currentTenant, currentActorId);
+    submitRequestIdRef.current = pendingIntent?.requestId || crypto.randomUUID();
+    if (pendingIntent && pendingIntent.status === "failed") {
+      toast.info(`Recovered submission attempt for ${pendingIntent.meetingId}. You can retry scheduling.`);
+    }
+  }, [open, sessionInitKey, draftId, initialStep, initialValues, definition, currentTenant, currentActorId]);
 
   const govOptions = useMemo(
     () => activeMeetingGovernanceOptions(governanceBodies),
@@ -495,6 +509,50 @@ export function DynamicMeetingWizard({
         }
       }
 
+      if (
+        (step.componentId as string) === "participant_roles_panel" ||
+        step.handler === "participant_roles_step" ||
+        step.catalogId === "MT-07"
+      ) {
+        if (merged.allow_proxy_attendance) {
+          const leadStr = String(merged.proxy_cutoff_hours ?? "").trim();
+          if (leadStr !== "") {
+            const hours = Number(leadStr);
+            if (isNaN(hours) || hours < 0 || hours > 168) {
+              return "Proxy notice lead time must be between 0 and 168 hours.";
+            }
+          }
+        }
+        let participants: DraftParticipantLink[] = [];
+        try {
+          participants = JSON.parse(String(merged.participant_links_json ?? "[]")) as DraftParticipantLink[];
+        } catch {
+          return "Participant selection is invalid. Reopen the Participants step.";
+        }
+        if (Array.isArray(participants) && participants.length > 0) {
+          const leadership = resolveMeetingLeadership(merged, bmsUsers);
+          const templateHasLeadership = definition.steps.some((s) =>
+            collectStepFields(s).some((f) => f.key === "chairperson" || f.key === "secretary"),
+          );
+          if (templateHasLeadership) {
+            const leadershipErr = validateLeadershipRoster(participants, leadership)[0];
+            if (leadershipErr) return leadershipErr;
+          }
+          if (hasInvalidAttendanceRequirement(participants)) {
+            return "Correct invalid attendance requirements before continuing.";
+          }
+          if (!participants.some((p) => p.is_required)) {
+            return "Mark at least one participant as required.";
+          }
+          if (!participants.some((p) => p.quorum_eligible)) {
+            return "Mark at least one participant as quorum-eligible.";
+          }
+          if (!participants.some((p) => p.voting_eligible)) {
+            return "Mark at least one participant as voting-eligible.";
+          }
+        }
+      }
+
       if (step.componentId === "agenda_document_selector") {
         const selected = parseOptionalMeetingAgendas(merged.selected_agenda_ids_json);
         const agendaError = validateOptionalMeetingAgendas(selected, allAgendas)[0];
@@ -609,6 +667,26 @@ export function DynamicMeetingWizard({
           quorumRules={quorumRules}
           allDocuments={allDocuments}
           onRefreshQuorumRules={onRefreshQuorumRules}
+        />
+      );
+    }
+    if (
+      (currentTemplateStep.componentId as string) === "participant_roles_panel" ||
+      currentTemplateStep.handler === "participant_roles_step" ||
+      currentTemplateStep.catalogId === "MT-07"
+    ) {
+      return (
+        values: Record<string, EntryFormValue>,
+        onValuesChange: (patch: Record<string, EntryFormValue>) => void,
+      ) => (
+        <ParticipantRolesPanel
+          values={values}
+          onValuesChange={onValuesChange}
+          bmsUsers={bmsUsers}
+          orgUnits={orgUnits}
+          governanceBodies={governanceBodies}
+          governanceMemberships={governanceMemberships}
+          disabled={isPreview}
         />
       );
     }
