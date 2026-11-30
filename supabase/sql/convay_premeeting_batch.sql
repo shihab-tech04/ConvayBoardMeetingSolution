@@ -178,11 +178,13 @@ CREATE TABLE convay_private.meeting_invitation_outbox (
  user_id uuid NOT NULL, link_id text NOT NULL, link_revision bigint NOT NULL CHECK(link_revision>0),
  queued_by uuid NOT NULL, queued_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','dispatching','sent','delivered','failed','unknown','cancelled')),
+ message_kind text NOT NULL DEFAULT 'invitation' CHECK(message_kind IN ('invitation','reminder')),
+ not_before timestamptz NOT NULL DEFAULT '-infinity',
  attempt integer NOT NULL DEFAULT 0 CHECK(attempt BETWEEN 0 AND 5),
  revision bigint NOT NULL DEFAULT 1 CHECK(revision>0),
  provider_key text, provider_message_id text, lease_id uuid, lease_until timestamptz,
  failure_code text, updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
- UNIQUE(meeting_record_id,meeting_revision,user_id)
+ UNIQUE(meeting_record_id,meeting_revision,user_id,message_kind,not_before)
 );
 CREATE TABLE convay_private.meeting_premeeting_requests (
  actor_id uuid NOT NULL, request_id uuid NOT NULL, tenant_id uuid, meeting_record_id text NOT NULL,
@@ -246,7 +248,7 @@ BEGIN
       'id',o.id,'user_id',o.user_id,'state',o.state,'revision',o.revision,'attempt',o.attempt,
       'meeting_revision',o.meeting_revision,'provider_message_id',o.provider_message_id,'failure_code',o.failure_code)
       ORDER BY o.queued_at,o.id) FROM convay_private.meeting_invitation_outbox o
-      WHERE o.meeting_record_id=m.record_id AND o.tenant_id IS NOT DISTINCT FROM p_tenant_id),'[]'::jsonb));
+      WHERE o.meeting_record_id=m.record_id AND o.tenant_id IS NOT DISTINCT FROM p_tenant_id AND o.message_kind='invitation'),'[]'::jsonb));
  END IF;
  IF p_request_id IS NULL OR coalesce(p_payload->>'meeting_revision','') !~ '^[1-9][0-9]{0,17}$' THEN
    RAISE EXCEPTION 'Request and meeting revision required' USING ERRCODE='22023'; END IF;
@@ -278,9 +280,9 @@ BEGIN
        AND nullif(u.email,'') IS NOT NULL) THEN RAISE EXCEPTION 'Verified recipient contact required' USING ERRCODE='23514'; END IF;
      INSERT INTO convay_private.meeting_invitation_outbox(tenant_id,meeting_record_id,meeting_revision,user_id,link_id,link_revision,queued_by)
        VALUES(p_tenant_id,m.record_id,m.revision,user_text::uuid,item->>'link_id',(item->>'link_revision')::bigint,a)
-       ON CONFLICT(meeting_record_id,meeting_revision,user_id) DO NOTHING;
+       ON CONFLICT(meeting_record_id,meeting_revision,user_id,message_kind,not_before) DO NOTHING;
      SELECT * INTO STRICT outrow FROM convay_private.meeting_invitation_outbox WHERE meeting_record_id=m.record_id
-        AND meeting_revision=m.revision AND user_id=user_text::uuid;
+        AND meeting_revision=m.revision AND user_id=user_text::uuid AND message_kind='invitation';
      IF outrow.link_id IS DISTINCT FROM item->>'link_id' OR outrow.link_revision<>(item->>'link_revision')::bigint THEN
        RAISE EXCEPTION 'Recipient roster changed' USING ERRCODE='40001'; END IF;
      result:=result||pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('id',outrow.id,'user_id',outrow.user_id,'state',outrow.state,'revision',outrow.revision));
@@ -290,7 +292,7 @@ BEGIN
    IF coalesce(p_payload->>'outbox_id','') !~ '^[0-9a-f-]{36}$' OR coalesce(p_payload->>'revision','') !~ '^[1-9][0-9]{0,17}$' THEN
      RAISE EXCEPTION 'Outbox identity and revision required' USING ERRCODE='22023'; END IF;
    SELECT * INTO outrow FROM convay_private.meeting_invitation_outbox WHERE id=(p_payload->>'outbox_id')::uuid
-     AND meeting_record_id=m.record_id AND meeting_revision=m.revision AND tenant_id IS NOT DISTINCT FROM p_tenant_id FOR UPDATE;
+     AND meeting_record_id=m.record_id AND meeting_revision=m.revision AND tenant_id IS NOT DISTINCT FROM p_tenant_id AND message_kind='invitation' FOR UPDATE;
    IF NOT FOUND THEN RAISE EXCEPTION 'Invitation unavailable' USING ERRCODE='42501'; END IF;
    IF outrow.revision<>(p_payload->>'revision')::bigint THEN RAISE EXCEPTION 'Stale invitation revision' USING ERRCODE='40001'; END IF;
    IF outrow.state<>'failed' OR outrow.attempt>=5 OR outrow.provider_message_id IS NOT NULL THEN
@@ -316,7 +318,7 @@ BEGIN
    IF NOT EXISTS(SELECT 1 FROM convay_private.meeting_invitation_outbox o WHERE o.meeting_record_id=m.record_id
       AND o.tenant_id IS NOT DISTINCT FROM p_tenant_id AND o.meeting_revision=m.revision AND o.user_id=a
       AND o.link_id=item->>'link_id' AND o.link_revision=(item->>'link_revision')::bigint
-      AND o.state IN ('sent','delivered')) THEN
+      AND o.message_kind='invitation' AND o.state IN ('sent','delivered')) THEN
      RAISE EXCEPTION 'No verified invitation for this roster revision' USING ERRCODE='42501'; END IF;
    deadline:=nullif(m.payload->>'rsvp_deadline','');zone:=split_part(coalesce(m.payload->>'time_zone',''),' (',1);
    IF deadline IS NOT NULL THEN
@@ -369,12 +371,14 @@ BEGIN
    -- Expired leases are UNKNOWN, never automatically resent after ambiguity.
    UPDATE convay_private.meeting_invitation_outbox SET state='unknown',revision=revision+1,updated_at=clock_timestamp()
       WHERE state='dispatching' AND lease_until<clock_timestamp() AND provider_key=p_provider;
-   SELECT * INTO o FROM convay_private.meeting_invitation_outbox WHERE state='queued' AND attempt<5
+   SELECT * INTO o FROM convay_private.meeting_invitation_outbox WHERE state='queued' AND attempt<5 AND not_before<=clock_timestamp()
       ORDER BY queued_at,id LIMIT 1 FOR UPDATE SKIP LOCKED;
    IF NOT FOUND THEN RETURN '{"state":"empty"}'::jsonb; END IF;
    SELECT * INTO m FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND record_id=o.meeting_record_id
       AND tenant_id IS NOT DISTINCT FROM o.tenant_id AND revision=o.meeting_revision FOR SHARE NOWAIT;
    IF NOT FOUND OR coalesce(m.payload->>'approval_status','') NOT IN ('Scheduled','Published')
+     OR (o.message_kind='reminder' AND (convay_private.meeting_window(m.payload->>'meeting_date',m.payload->>'start_time',m.payload->>'end_time',m.payload->>'time_zone') IS NULL
+       OR lower(convay_private.meeting_window(m.payload->>'meeting_date',m.payload->>'start_time',m.payload->>'end_time',m.payload->>'time_zone'))<=clock_timestamp()))
      OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records l WHERE l.entity_key='bms.meetingParticipantLinks'
        AND l.record_id=o.link_id AND l.revision=o.link_revision AND l.tenant_id IS NOT DISTINCT FROM o.tenant_id
        AND l.payload->>'user_id'=o.user_id::text AND l.payload->>'meeting_id'=m.payload->>'meeting_id')
@@ -396,6 +400,7 @@ BEGIN
    RETURN pg_catalog.jsonb_build_object('state','dispatching','id',o.id,'lease_id',lease,'recipient_email',email,
      'meeting_record_id',o.meeting_record_id,'meeting_id',m.payload->>'meeting_id','meeting_title',m.payload->>'meeting_title',
      'meeting_date',m.payload->>'meeting_date','start_time',m.payload->>'start_time','time_zone',m.payload->>'time_zone',
+     'message_kind',o.message_kind,'scheduled_for',CASE WHEN o.message_kind='reminder' THEN o.not_before ELSE NULL END,
      'provider_idempotency_key',o.id::text||':'||(o.attempt+1)::text);
  END IF;
  IF coalesce(p_payload->>'id','') !~ '^[0-9a-f-]{36}$' THEN RAISE EXCEPTION 'Invalid delivery ID' USING ERRCODE='22023'; END IF;

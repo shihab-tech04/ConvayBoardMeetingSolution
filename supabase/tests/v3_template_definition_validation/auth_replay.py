@@ -966,3 +966,34 @@ storage_http("object/convay-documents/"+object_path,rt,method="DELETE",expected=
 assert pack_action("manifest",{},rid(),expected=(401,403))["code"]=="42501"
 assert pack_action("receipt",{"manifest_id":manifest["manifestId"]},expected=(401,403))["code"]=="42501"
 print("BATCH_B_SQL08_FROZEN_MATERIALS_ACK_AUTH_STORAGE_PASS",flush=True)
+
+# Batch C: durable, future-due reminders on the same controlled worker.
+# No approved hosted scheduler, transport or real delivery is claimed.
+sql((ROOT/"supabase/sql/convay_readiness_batch.sql").read_text())
+sql("NOTIFY pgrst,'reload schema';")
+for attempt in range(30):
+    if "/rpc/convay_manage_meeting_reminders" in call("/rest/v1/",rt).get("paths",{}): break
+    if attempt==29: raise AssertionError("Reminder RPC schema cache not ready")
+    time.sleep(1)
+remind_day=sql("select (current_date+1)::text;",tuples=True)+"T10:00:00Z"
+def remind(action,payload=None,request=None,token=rt,expected=(200,)):
+    return rpc("convay_manage_meeting_reminders",token,{"p_action":action,"p_tenant_id":None,"p_record_id":bulk_id,
+       "p_request_id":request,"p_payload":payload or {}},expected)
+intent={"meeting_revision":bulk_revision,"user_ids":[bulk_user],"scheduled_for":remind_day}
+reminder_req=rid()
+reminder=remind("queue",intent,reminder_req)
+assert reminder["provider_configured"] is False and reminder["items"][0]["state"]=="queued"
+assert remind("queue",intent,reminder_req)["replayed"] is True
+assert remind("queue",intent,rid())["items"][0]["id"]==reminder["items"][0]["id"]
+assert remind("read")["items"][0]["state"]=="queued"
+assert len(pre("read_invitations")["items"])==1
+assert remind("queue",{**intent,"scheduled_for":future_day+"T23:00:00Z"},rid(),expected=(400,))["code"]=="23514"
+assert remind("queue",intent,rid(),token=lt,expected=(401,403))["code"]=="42501"
+sql("insert into convay_private.meeting_invitation_adapters(provider_key,enabled) values ('isolated-adapter',true);")
+assert worker("claim",{})["state"]=="empty"
+sql("delete from convay_private.meeting_invitation_adapters where provider_key='isolated-adapter';")
+ready=rpc("convay_read_meeting_readiness",rt,{"p_tenant_id":None,"p_record_id":bulk_id})
+assert ready["state"]=="unverified" and ready["host_unlock_verified"] is False and ready["live_quorum_verified"] is False
+assert "roster_not_confirmed" in ready["blockers"] and ready["verified_invitation_count"]==1
+assert rpc("convay_read_meeting_readiness",lt,{"p_tenant_id":None,"p_record_id":bulk_id},(401,403))["code"]=="42501"
+print("BATCH_C_SQL09_REMINDER_DUE_IDEMPOTENCY_AND_READINESS_EVIDENCE_PASS",flush=True)
