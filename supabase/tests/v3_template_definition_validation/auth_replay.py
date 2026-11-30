@@ -445,7 +445,9 @@ for rows in [[member,member],
     assert stage_roster(rows,(400,))["code"]=="23514"
 assert stage_roster([roster_link(outsider["id"])],(401,403))["code"]=="42501"
 assert stage_roster([roster_link(rid())],(401,403))["code"]=="42501"
-rpc("convay_tenant_admin",rt,{"p_action":"revoke_member","p_request_id":rid(),"p_tenant_id":tenant_id,"p_member_user_id":outsider["id"]})
+# This exact actor was revoked by the real RPC in the earlier linked-member test.
+# Preserve the denial and verify the durable state rather than revoking twice.
+assert sql(f"select membership_state from convay_private.tenant_memberships where tenant_id='{tenant_id}' and user_id='{outsider['id']}';",tuples=True)=="revoked"
 assert stage_roster([roster_link(outsider["id"])],(401,403))["code"]=="42501"
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
 print("SQL04_STAGED_ROSTER_IDENTITY_ATTENDANCE_PROXY_REVOCATION_PASS",flush=True)
