@@ -405,4 +405,178 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
     expect(persisted?.status).toBe("failed");
     expect(persisted?.errorMessage).toBe("Network connection dropped");
   });
+
+  it("never falls back to applyBatch on Postgres SQLSTATE errors or HTTP 401/403/409/422/500", async () => {
+    const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockResolvedValue(dummyOps.length);
+
+    for (const errCase of [
+      { status: 400, body: { code: "23514", message: "check_violation" } },
+      { status: 409, body: { code: "23505", message: "duplicate key" } },
+      { status: 403, body: { code: "42501", message: "permission denied" } },
+      { status: 404, body: { code: "P0002", message: "no_data_found" } },
+      { status: 400, body: { code: "40001", message: "serialization_failure" } },
+      { status: 500, body: { message: "Internal Server Error" } },
+    ]) {
+      resetSubmissionCapabilityCache();
+      clearSubmissionIntent("tenant-1", "user-100", "MTG-99");
+      const intent = prepareSubmissionIntent({
+        meetingId: "MTG-99",
+        tenantId: "tenant-1",
+        actorUserId: "user-100",
+        operations: dummyOps,
+        childIds: dummyChildIds,
+        rawValues: { meeting_title: "Audit" },
+      });
+
+      vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValueOnce(
+        new Response(JSON.stringify(errCase.body), { status: errCase.status }),
+      );
+
+      await expect(
+        executeDurableMeetingSubmission({
+          intent,
+          onVerifyReadback: vi.fn().mockResolvedValue(true),
+        }),
+      ).rejects.toThrow();
+
+      expect(applyBatchSpy).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rejects guessed default_tenant / current_user and prevents cross-tenant or cross-meeting recovery", () => {
+    expect(() =>
+      prepareSubmissionIntent({
+        meetingId: "MTG-99",
+        tenantId: "default_tenant",
+        actorUserId: "user-100",
+        operations: dummyOps,
+        childIds: dummyChildIds,
+        rawValues: { meeting_title: "Audit" },
+      }),
+    ).toThrow(/guessed tenant/i);
+
+    expect(() =>
+      prepareSubmissionIntent({
+        meetingId: "MTG-99",
+        tenantId: "tenant-1",
+        actorUserId: "current_user",
+        operations: dummyOps,
+        childIds: dummyChildIds,
+        rawValues: { meeting_title: "Audit" },
+      }),
+    ).toThrow(/Authenticated actor/i);
+
+    const intentA = prepareSubmissionIntent({
+      meetingId: "MTG-99",
+      tenantId: "tenant-a",
+      actorUserId: "user-100",
+      operations: dummyOps,
+      childIds: dummyChildIds,
+      rawValues: { meeting_title: "Audit" },
+    });
+
+    // Tenant B must not see Tenant A intent, and MTG-100 must not see MTG-99 intent
+    expect(getSubmissionIntent("tenant-b", "user-100", "MTG-99")).toBeNull();
+    expect(getSubmissionIntent("tenant-a", "user-100", "MTG-100")).toBeNull();
+    expect(getSubmissionIntent("tenant-a", "user-100", "MTG-99")?.requestId).toBe(intentA.requestId);
+  });
+
+  it("validates committed SQL receipt fields (request_id, tenant_id, meeting_id, batch count, child_refs) before clearing intent", async () => {
+    const intent = prepareSubmissionIntent({
+      meetingId: "MTG-99",
+      tenantId: "tenant-1",
+      actorUserId: "user-100",
+      operations: dummyOps,
+      childIds: dummyChildIds,
+      rawValues: { meeting_title: "Audit" },
+    });
+
+    // Mismatched request_id in committed receipt must reject and preserve durable intent
+    vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          status: "committed",
+          request_id: "wrong-req-id",
+          tenant_id: "tenant-1",
+          meeting_id: "MTG-99",
+          applied_count: dummyOps.length,
+        }),
+        { status: 200 },
+      ),
+    );
+
+    await expect(
+      executeDurableMeetingSubmission({
+        intent,
+        onVerifyReadback: vi.fn().mockResolvedValue(true),
+      }),
+    ).rejects.toThrow(/request_id mismatch/i);
+    expect(getSubmissionIntent("tenant-1", "user-100", "MTG-99")?.status).toBe("failed");
+
+    // Matching apply + read RPC with exact child_refs confirms and clears durable intent without extra readback
+    const readbackSpy = vi.fn().mockResolvedValue(true);
+    vi.spyOn(convayAuth, "authenticatedRequest")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "committed",
+            request_id: intent.requestId,
+            tenant_id: "tenant-1",
+            meeting_id: "MTG-99",
+            record_id: "MTG-99",
+            applied_count: dummyOps.length,
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "committed",
+            request_id: intent.requestId,
+            tenant_id: "tenant-1",
+            meeting_id: "MTG-99",
+            applied_count: dummyOps.length,
+            child_refs: {
+              participantLinkIds: ["LNK-01"],
+              participantIds: ["P-01"],
+              rsvpIds: ["RSV-01"],
+              agendaLinkIds: [],
+              documentLinkIds: [],
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const receipt = await executeDurableMeetingSubmission({
+      intent,
+      onVerifyReadback: readbackSpy,
+    });
+    expect(receipt.confirmedViaRpc).toBe(true);
+    expect(readbackSpy).not.toHaveBeenCalled();
+    expect(getSubmissionIntent("tenant-1", "user-100", "MTG-99")).toBeNull();
+  });
+
+  it("persists per-participant allow_proxy toggle inside ParticipantRolesPanel", () => {
+    const onValuesChange = vi.fn();
+    render(
+      <ParticipantRolesPanel
+        values={{
+          chairperson: "user-1",
+          secretary: "user-2",
+          participant_links_json: JSON.stringify(mockRoster),
+          allow_proxy_attendance: true,
+        }}
+        onValuesChange={onValuesChange}
+        bmsUsers={mockUsers}
+      />,
+    );
+
+    fireEvent.click(screen.getByLabelText("Configure roles for Charlie Member"));
+    const proxyCheckbox = screen.getByLabelText(/Proxy Nomination Allowed/i);
+    fireEvent.click(proxyCheckbox);
+    const updated = JSON.parse(onValuesChange.mock.calls.at(-1)![0].participant_links_json);
+    expect(updated.find((p: any) => p.user_id === "user-3").allow_proxy).toBe(false);
+  });
 });

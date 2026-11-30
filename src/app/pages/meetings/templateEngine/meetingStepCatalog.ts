@@ -688,7 +688,7 @@ export const MEETING_STEP_CATALOG: readonly TemplateCatalogOption[] = [
     title: "Supporting Documents",
     shortTitle: "Documents",
     description:
-      "Configure supporting paper distribution timing and secretariat access remarks.",
+      "Configure supporting paper distribution lead time, confidentiality watermark guidance, and secretariat access remarks.",
     iconKey: "file_text",
     handler: "supporting_documents_step",
     stepKind: "input",
@@ -698,7 +698,7 @@ export const MEETING_STEP_CATALOG: readonly TemplateCatalogOption[] = [
     unavailableReason:
       "Distribution guidance saves on meeting metadata; file attachments and library linking run in the Agendas step.",
     prerequisites: [],
-    completionCondition: "Supporting paper distribution notes recorded.",
+    completionCondition: "Supporting paper distribution lead time and access notes recorded.",
     allowedRoles: ALL_PLANNING_ROLES,
     sections: [
       {
@@ -706,6 +706,26 @@ export const MEETING_STEP_CATALOG: readonly TemplateCatalogOption[] = [
         title: "Document Handling Guidance",
         iconKey: "file_text",
         fields: [
+          {
+            key: "doc_distribution_lead_days",
+            label: "Paper Distribution Lead (Days)",
+            uiType: "number",
+            sqlType: "number",
+            width: "half",
+            required: false,
+            placeholder: "e.g. 7",
+            helper: "Minimum calendar days before the meeting to circulate board papers (0–90).",
+            validation: { min: 0, max: 90 },
+          },
+          {
+            key: "doc_require_confidential_watermark",
+            label: "Watermark Confidential Papers",
+            uiType: "toggle",
+            sqlType: "checkbox",
+            width: "half",
+            required: false,
+            defaultValue: false,
+          },
           {
             key: "doc_access_note",
             label: "Document Access Remarks",
@@ -745,7 +765,7 @@ export const MEETING_STEP_CATALOG: readonly TemplateCatalogOption[] = [
     title: "Board Pack",
     shortTitle: "Board Pack",
     description:
-      "Configure notice, previous minutes, and acknowledgement options for compiled board packs.",
+      "Configure notice, previous minutes, change summary, and acknowledgement deadline options for compiled board packs.",
     iconKey: "package",
     handler: "board_pack_config_step",
     stepKind: "input",
@@ -755,7 +775,7 @@ export const MEETING_STEP_CATALOG: readonly TemplateCatalogOption[] = [
     unavailableReason:
       "Pack options save on meeting metadata; automated PDF binder assembly requires backend document assembly.",
     prerequisites: ["agendas_documents"],
-    completionCondition: "Board pack compilation options selected.",
+    completionCondition: "Board pack compilation and acknowledgement options selected.",
     allowedRoles: ALL_PLANNING_ROLES,
     sections: [
       {
@@ -786,9 +806,33 @@ export const MEETING_STEP_CATALOG: readonly TemplateCatalogOption[] = [
             label: "Acknowledgement Required",
             uiType: "toggle",
             sqlType: "checkbox",
-            width: "full",
+            width: "half",
             required: false,
             defaultValue: false,
+          },
+          {
+            key: "pack_ack_deadline",
+            label: "Acknowledgement Deadline",
+            uiType: "date",
+            sqlType: "date",
+            width: "half",
+            required: false,
+            helper: "Due date for director acknowledgement (on or before meeting date).",
+            condition: {
+              fieldKey: "pack_ack_required",
+              operator: "equals",
+              value: true,
+            },
+          },
+          {
+            key: "pack_change_summary",
+            label: "Board Pack Change Summary",
+            uiType: "textarea",
+            sqlType: "textarea",
+            width: "full",
+            required: false,
+            rows: 2,
+            placeholder: "Summarize key updates or newly added papers in this board pack.",
           },
         ],
       },
@@ -800,7 +844,7 @@ export const MEETING_STEP_CATALOG: readonly TemplateCatalogOption[] = [
     title: "Voting Configuration",
     shortTitle: "Voting Config",
     description:
-      "Define default voting method and approval threshold preferences for motions.",
+      "Define default voting method, approval threshold, abstention policy, and chair casting vote preferences for motions.",
     iconKey: "vote",
     handler: "voting_configuration_step",
     stepKind: "input",
@@ -840,6 +884,25 @@ export const MEETING_STEP_CATALOG: readonly TemplateCatalogOption[] = [
             optionsSource: "static",
             defaultValue: "Simple Majority (>50%)",
           },
+          {
+            key: "allow_abstentions",
+            label: "Allow Abstentions",
+            uiType: "toggle",
+            sqlType: "checkbox",
+            width: "half",
+            required: false,
+            defaultValue: true,
+          },
+          {
+            key: "casting_vote_chair",
+            label: "Chair Casting Vote on Tie",
+            uiType: "toggle",
+            sqlType: "checkbox",
+            width: "half",
+            required: false,
+            defaultValue: false,
+            helper: "Chairperson may cast a deciding vote on tied motions.",
+          },
         ],
       },
     ],
@@ -850,7 +913,7 @@ export const MEETING_STEP_CATALOG: readonly TemplateCatalogOption[] = [
     title: "Approval Configuration",
     shortTitle: "Approval Config",
     description:
-      "Record pre-schedule approval remarks and internal governance sign-off preferences.",
+      "Record pre-schedule approval sign-off requirement, designated reviewer route, and submission remarks.",
     iconKey: "check_circle",
     handler: "approval_configuration_step",
     stepKind: "input",
@@ -868,6 +931,36 @@ export const MEETING_STEP_CATALOG: readonly TemplateCatalogOption[] = [
         title: "Approval Preferences",
         iconKey: "check_circle",
         fields: [
+          {
+            key: "require_pre_schedule_signoff",
+            label: "Require Pre-Schedule Sign-off",
+            uiType: "toggle",
+            sqlType: "checkbox",
+            width: "half",
+            required: false,
+            defaultValue: false,
+          },
+          {
+            key: "approver_guidance",
+            label: "Designated Reviewer Route",
+            uiType: "select",
+            sqlType: "select",
+            width: "half",
+            required: true,
+            options: [
+              "Chairperson & Secretary",
+              "Chairperson Only",
+              "Committee Chair",
+              "Board Secretariat",
+            ],
+            optionsSource: "static",
+            defaultValue: "Chairperson & Secretary",
+            condition: {
+              fieldKey: "require_pre_schedule_signoff",
+              operator: "equals",
+              value: true,
+            },
+          },
           {
             key: "approval_submission_note",
             label: "Submission Remarks",

@@ -6,7 +6,7 @@ export type DraftRosterEntry = {
   member_category: "quorum" | "general";
   participant_type: "Chairperson" | "Meeting Secretary" | "Member" | "Presenter" | "Invitee" | "Observer" | "Organizer";
   is_required: boolean; attendance_requirement?: "Mandatory" | "Optional" | "By Invitation";
-  voting_eligible: boolean; quorum_eligible: boolean; selection_sources: SelectionSource[];
+  voting_eligible: boolean; quorum_eligible: boolean; allow_proxy?: boolean; selection_sources: SelectionSource[];
 };
 export type DraftAgendaEntry = { agenda_id: string; display_order: number };
 export type DraftDocumentEntry = { doc_id: string; version: string; source_label: string };
@@ -44,7 +44,8 @@ export function normalizeDraftRelationships(values: Record<string, unknown>, new
   for (const row of array(values.participant_links_json,"participant",newDraft)) {
     if (!object(row) || !identity(row.id) || !identity(row.user_id) || !text(row.user_name) || !text(row.user_designation) || !text(row.org_path)
       || !["quorum","general"].includes(String(row.member_category)) || !roles.has(String(row.participant_type))
-      || typeof row.is_required !== "boolean" || typeof row.voting_eligible !== "boolean" || typeof row.quorum_eligible !== "boolean") return invalid("participant");
+      || typeof row.is_required !== "boolean" || typeof row.voting_eligible !== "boolean" || typeof row.quorum_eligible !== "boolean"
+      || (row.allow_proxy !== undefined && typeof row.allow_proxy !== "boolean")) return invalid("participant");
     if (row.attendance_requirement !== undefined && (!['Mandatory','Optional','By Invitation'].includes(String(row.attendance_requirement))
       || (row.attendance_requirement === 'Mandatory') !== row.is_required)) return invalid("participant attendance");
     const entry = {...row,selection_sources:sources(row.selection_sources)} as DraftRosterEntry;
@@ -53,7 +54,9 @@ export function normalizeDraftRelationships(values: Record<string, unknown>, new
     if (!previous) { byUser.set(entry.user_id,entry); continue; }
     if (previous.participant_type !== entry.participant_type || previous.member_category !== entry.member_category
       || previous.is_required !== entry.is_required || previous.voting_eligible !== entry.voting_eligible || previous.quorum_eligible !== entry.quorum_eligible
+      || (previous.allow_proxy !== undefined && entry.allow_proxy !== undefined && previous.allow_proxy !== entry.allow_proxy)
       || attendance(previous) !== attendance(entry)) throw new Error("Conflicting participant roles or eligibility. Resolve the duplicate before saving; no links were changed.");
+    if (previous.allow_proxy === undefined && entry.allow_proxy !== undefined) previous.allow_proxy = entry.allow_proxy;
     previous.selection_sources = sources([...previous.selection_sources,...entry.selection_sources]);
   }
   const byAgenda = new Map<string,DraftAgendaEntry>();

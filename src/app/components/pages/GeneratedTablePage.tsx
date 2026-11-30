@@ -527,16 +527,21 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
           if (resumeInFlight.current) break;
           const openDraft = (fresh: TableRow) => {
             if (String(fresh.id ?? fresh.meeting_id ?? "").trim() !== draftId) throw new Error("The saved draft identity changed. Refresh and retry.");
-            const step = readDraftWizardStep(fresh.draft_current_step, cfg.formSteps?.length ?? 1);
-            if (step.recovered) toast.info("The saved step is invalid. Review Meeting Details before continuing.");
             setDrawer(null);
             setEditRow(null);
             if (cfg.onOpenDraft) {
-              void Promise.resolve(cfg.onOpenDraft(fresh, step.index)).catch((error) => {
+              const rawStep = typeof fresh.draft_current_step === "number"
+                ? fresh.draft_current_step
+                : typeof fresh.draft_current_step === "string" && /^\d+$/.test(fresh.draft_current_step)
+                  ? Number(fresh.draft_current_step)
+                  : 0;
+              void Promise.resolve(cfg.onOpenDraft(fresh, rawStep)).catch((error) => {
                 toast.error(error instanceof Error ? error.message : "Unable to resume draft. Retry.");
               });
               return;
             }
+            const step = readDraftWizardStep(fresh.draft_current_step, cfg.formSteps?.length ?? 1);
+            if (step.recovered) toast.info("The saved step is invalid. Review Meeting Details before continuing.");
             setStepValues(buildInitialValuesFromRow(fresh, entryFields));
             setEntryStep(step.index);
             setWizardDraftId(draftId);

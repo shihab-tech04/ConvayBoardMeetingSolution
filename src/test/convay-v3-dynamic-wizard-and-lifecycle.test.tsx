@@ -349,6 +349,67 @@ describe("DynamicMeetingWizard confirmation, retry, validation, and preview guar
     expect(typeof submittedPayload._request_id).toBe("string");
     expect((submittedPayload._request_id as string).length).toBeGreaterThan(5);
   });
+
+  it("resumes on step >5 without clamping and preserves cleared optional selections instead of reverting to defaults", async () => {
+    const details = cloneStepFromCatalog("MT-01", []);
+    const participants = cloneStepFromCatalog("MT-06", [details]);
+    const roles = cloneStepFromCatalog("MT-07", [details, participants]);
+    const docs = cloneStepFromCatalog("MT-11", [details, participants, roles]);
+    const pack = cloneStepFromCatalog("MT-13", [details, participants, roles, docs]);
+    const voting = cloneStepFromCatalog("MT-14", [details, participants, roles, docs, pack]);
+    const approval = cloneStepFromCatalog("MT-15", [details, participants, roles, docs, pack, voting]);
+    const review = cloneStepFromCatalog("MT-16", [details, participants, roles, docs, pack, voting, approval]);
+    const eightStepDef = { steps: [details, participants, roles, docs, pack, voting, approval, review] };
+    const onSaveDraft = vi.fn().mockResolvedValue("MTG-88");
+
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        draftId="MTG-88"
+        templateMeta={{
+          templateId: "aaaaaaaa-aaaa-4aaa-8aaa-000000000001",
+          templateKey: "board_v3_eight",
+          templateTitle: "Eight-Step Board Flow",
+          templateRevision: 3,
+          tenantId: "tenant-alpha",
+        }}
+        definition={eightStepDef}
+        initialStep={5}
+        initialValues={{
+          meeting_id: "MTG-88",
+          tenant_id: "tenant-alpha",
+          allow_abstentions: false,
+          pack_include_notice: false,
+          purpose: "",
+        }}
+        onClose={vi.fn()}
+        onSaveDraft={onSaveDraft}
+      />,
+    );
+
+    // Step index 5 is MT-14 Voting Configuration (> 5 classic steps)
+    expect(screen.getByLabelText("Default Voting Method")).toBeInTheDocument();
+    const abstainCheckbox = screen.getByLabelText("Allow Abstentions") as HTMLInputElement;
+    expect(abstainCheckbox.checked).toBe(false);
+
+    // Navigate forward to step index 6 (Approval Configuration) and Save Draft
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getByLabelText("Submission Remarks")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Draft" }));
+    await waitFor(() => expect(onSaveDraft).toHaveBeenCalledOnce());
+    expect(onSaveDraft.mock.calls[0][0]).toMatchObject({
+      _current_step: 6,
+      allow_abstentions: false,
+      pack_include_notice: false,
+      purpose: "",
+    });
+    expect(onSaveDraft.mock.calls[0][2]).toMatchObject({
+      tenant_id: "tenant-alpha",
+      template_revision: 3,
+    });
+  });
 });
 
 describe("Gate 4 planning and lifecycle catalog readiness", () => {

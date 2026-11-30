@@ -27,8 +27,7 @@ import { ParticipantRolesPanel } from "../../components/forms/ParticipantRolesPa
 import { AgendaDocumentStep } from "../../components/forms/AgendaDocumentStep";
 import { QuorumAndAccessPanel } from "../../components/forms/QuorumAndAccessPanel";
 import { MeetingReviewPanel } from "../../components/forms/MeetingReviewPanel";
-import { getSubmissionIntent, findPendingSubmissionIntent } from "../../services/meetings/submissionIntentRecovery";
-import { readAccessSnapshot } from "../../services/supabase/convayAccess";
+import { getSubmissionIntent } from "../../services/meetings/submissionIntentRecovery";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import type {
   AgendaDocumentLink,
@@ -71,6 +70,7 @@ export interface DynamicMeetingWizardProps {
     templateKey?: string;
     templateTitle: string;
     templateRevision?: number;
+    tenantId?: string | null;
   };
   definition: TemplateBuilderDefinition;
   initialValues?: Record<string, EntryFormValue>;
@@ -86,6 +86,7 @@ export interface DynamicMeetingWizardProps {
       template_revision?: number;
       template_title: string;
       template_snapshot_json: string;
+      tenant_id?: string | null;
     },
   ) => Promise<string | void>;
   onSubmitMeeting?: (
@@ -96,6 +97,7 @@ export interface DynamicMeetingWizardProps {
       template_revision?: number;
       template_title: string;
       template_snapshot_json: string;
+      tenant_id?: string | null;
     },
   ) => Promise<boolean | void>;
   onRequestDocumentComposer?: (cb: (docId: string) => void) => void;
@@ -171,8 +173,13 @@ export function DynamicMeetingWizard({
   const submitRequestIdRef = useRef<string>(crypto.randomUUID());
   const initializedSessionRef = useRef<string | null>(null);
   const currentUser = useCurrentUser();
-  const currentTenant = (initialValues?.tenant_id as string) || readAccessSnapshot().company_admin_tenant_ids?.[0] || "legacy_null";
-  const currentActorId = currentUser?.id || "anonymous_actor";
+  const currentTenant: string | null =
+    initialValues?.tenant_id !== undefined
+      ? (typeof initialValues.tenant_id === "string" && initialValues.tenant_id.trim()
+          ? initialValues.tenant_id.trim()
+          : null)
+      : (templateMeta?.tenantId ?? null);
+  const currentActorId = typeof currentUser?.id === "string" ? currentUser.id.trim() : "";
   const latestValuesRef = useRef<Record<string, EntryFormValue>>(stepValues);
 
   const sessionInitKey = `${draftId ?? "new"}::${templateMeta?.templateId ?? ""}::${templateMeta?.templateRevision ?? ""}::${mode}::${initialStep}`;
@@ -194,10 +201,16 @@ export function DynamicMeetingWizard({
     setSaving(false);
     setDraftSaving(false);
     submitLock.current = false;
-    const meetingKey = draftId || String(initialValues?.meeting_id ?? "");
-    const pendingIntent = meetingKey
-      ? (getSubmissionIntent(currentTenant, currentActorId, meetingKey) || findPendingSubmissionIntent(currentTenant, currentActorId))
-      : findPendingSubmissionIntent(currentTenant, currentActorId);
+    const meetingKey = (draftId || String(initialValues?.meeting_id ?? "")).trim();
+    const hasAuthenticatedActor =
+      Boolean(currentActorId) &&
+      currentActorId !== "current_user" &&
+      currentActorId !== "anonymous_actor" &&
+      currentActorId !== "anonymous";
+    const pendingIntent =
+      meetingKey && hasAuthenticatedActor
+        ? getSubmissionIntent(currentTenant, currentActorId, meetingKey)
+        : null;
     submitRequestIdRef.current = pendingIntent?.requestId || crypto.randomUUID();
     if (pendingIntent && pendingIntent.status === "failed") {
       toast.info(`Recovered submission attempt for ${pendingIntent.meetingId}. You can retry scheduling.`);
@@ -572,9 +585,20 @@ export function DynamicMeetingWizard({
 
       const activeGovIds = new Set(govOptions.map((g) => g.value));
       const activeUsers = new Set(bmsUsers.map((u) => u.id));
+      let parsedParticipantsForDeps: DraftParticipantLink[] | undefined;
+      try {
+        const raw = merged.participant_links_json;
+        if (typeof raw === "string" && raw.trim()) {
+          const candidate = JSON.parse(raw);
+          if (Array.isArray(candidate)) parsedParticipantsForDeps = candidate as DraftParticipantLink[];
+        }
+      } catch {
+        // Invalid JSON handled above on participant steps
+      }
       const depErr = validateSingleTemplateStep(step, stepIndex, definition, merged, {
         activeGovernanceIds: activeGovIds,
         activeUserIds: activeUsers,
+        participantLinks: parsedParticipantsForDeps,
       });
       if (depErr) return depErr;
 
@@ -590,8 +614,9 @@ export function DynamicMeetingWizard({
       template_revision: templateMeta?.templateRevision,
       template_title: templateMeta?.templateTitle ?? "Meeting Template",
       template_snapshot_json: JSON.stringify(definition),
+      tenant_id: currentTenant,
     }),
-    [templateMeta, definition],
+    [templateMeta, definition, currentTenant],
   );
 
   const currentTemplateStep = definition.steps[currentStep];

@@ -14,6 +14,14 @@ export interface ReviewStepMapping {
   participantsStep: number | null;
   agendasStep: number | null;
   modeQuorumStep: number | null;
+  purposeStep: number | null;
+  confidentialityStep: number | null;
+  rolesStep: number | null;
+  documentsStep: number | null;
+  boardPackStep: number | null;
+  votingConfigStep: number | null;
+  approvalConfigStep: number | null;
+  timelineStep: number | null;
 }
 
 export function findStepIndexByBinding(
@@ -31,6 +39,14 @@ export function findStepIndexByFieldKey(
   const idx = definition.steps.findIndex((step) =>
     collectStepFields(step).some((f) => f.key === fieldKey),
   );
+  return idx >= 0 ? idx : null;
+}
+
+function findStepIndexByCatalogId(
+  definition: TemplateBuilderDefinition,
+  catalogId: string,
+): number | null {
+  const idx = definition.steps.findIndex((step) => step.catalogId === catalogId);
   return idx >= 0 ? idx : null;
 }
 
@@ -53,6 +69,14 @@ export function resolveReviewStepMapping(
     participantsStep: participantsIdx,
     agendasStep: agendasIdx,
     modeQuorumStep: modeQuorumIdx,
+    purposeStep: findStepIndexByCatalogId(definition, "MT-02") ?? findStepIndexByFieldKey(definition, "purpose"),
+    confidentialityStep: findStepIndexByCatalogId(definition, "MT-09") ?? findStepIndexByFieldKey(definition, "confidentiality"),
+    rolesStep: findStepIndexByCatalogId(definition, "MT-07"),
+    documentsStep: findStepIndexByCatalogId(definition, "MT-11") ?? findStepIndexByFieldKey(definition, "doc_distribution_lead_days"),
+    boardPackStep: findStepIndexByCatalogId(definition, "MT-13") ?? findStepIndexByFieldKey(definition, "pack_ack_required"),
+    votingConfigStep: findStepIndexByCatalogId(definition, "MT-14") ?? findStepIndexByFieldKey(definition, "default_voting_method"),
+    approvalConfigStep: findStepIndexByCatalogId(definition, "MT-15") ?? findStepIndexByFieldKey(definition, "approval_submission_note"),
+    timelineStep: findStepIndexByCatalogId(definition, "MT-18") ?? findStepIndexByFieldKey(definition, "invitation_date"),
   };
 }
 
@@ -73,6 +97,13 @@ export function isFieldConditionMet(
     }
     return condition.value.includes(String(current ?? ""));
   }
+  if (typeof condition.value === "boolean") {
+    if (typeof current === "string") {
+      if (current === "true") return condition.value === true;
+      if (current === "false") return condition.value === false;
+    }
+    return current === condition.value;
+  }
   return current === condition.value;
 }
 
@@ -88,6 +119,12 @@ export function buildTemplateDefaultValues(
     }
   }
   return out;
+}
+
+export function isValidIsoDateString(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value + "T00:00:00.000Z");
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
 export function validateTemplatePublishReadiness(
@@ -240,6 +277,7 @@ export interface DependencyCheckContext {
     participant_type: string;
     is_required: boolean;
     quorum_eligible: boolean;
+    voting_eligible?: boolean;
     attendance_requirement?: string;
   }>;
   agendaErrors?: string[];
@@ -253,8 +291,8 @@ export interface StepDependencyBlocker {
 
 /**
  * Pure, order-independent functional validation across template steps.
- * Validates governance, schedule, leadership, participant roster, optional
- * agendas, access/venue, and custom fields regardless of step order.
+ * Validates governance, schedule, leadership, participant roster, roles/proxy,
+ * optional agendas, access/venue, document/pack rules, timeline dates, and custom fields.
  */
 export function validateTemplateWorkflowDependencies(
   definition: TemplateBuilderDefinition,
@@ -263,6 +301,8 @@ export function validateTemplateWorkflowDependencies(
 ): StepDependencyBlocker[] {
   const blockers: StepDependencyBlocker[] = [];
   const mapping = resolveReviewStepMapping(definition);
+  const rawMeetingDate = String(values.meeting_date ?? "").trim();
+  const validMeetingDate = isValidIsoDateString(rawMeetingDate) ? rawMeetingDate : "";
 
   definition.steps.forEach((step, stepIndex) => {
     const stepFields = collectStepFields(step);
@@ -294,11 +334,8 @@ export function validateTemplateWorkflowDependencies(
       const sTime = String(values.start_time ?? "").trim();
       const eTime = String(values.end_time ?? "").trim();
       const tz = String(values.time_zone ?? "Asia/Dhaka (GMT+6)").trim();
-      if (mDate) {
-        const parsed = /^\d{4}-\d{2}-\d{2}$/.test(mDate) ? new Date(mDate + "T00:00:00.000Z") : new Date(Number.NaN);
-        if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== mDate) {
-          blockers.push({ label: "Enter a valid meeting date.", stepIndex });
-        }
+      if (mDate && !isValidIsoDateString(mDate)) {
+        blockers.push({ label: "Enter a valid meeting date.", stepIndex });
       }
       if (sTime && eTime) {
         const validClock = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -320,6 +357,103 @@ export function validateTemplateWorkflowDependencies(
         blockers.push({ label: "Select a valid meeting mode.", stepIndex });
       } else if ((mode === "Physical" || mode === "Hybrid") && !venue) {
         blockers.push({ label: `${mode} meeting requires a venue address.`, stepIndex });
+      }
+    }
+
+    // MT-07 Proxy Lead Hours & Roles
+    if (
+      step.catalogId === "MT-07" ||
+      step.handler === "participant_roles_step" ||
+      keys.has("allow_proxy_attendance")
+    ) {
+      if (values.allow_proxy_attendance === true || values.allow_proxy_attendance === "true") {
+        const rawHours = String(values.proxy_cutoff_hours ?? "").trim();
+        if (rawHours !== "") {
+          const hrs = Number(rawHours);
+          if (!Number.isFinite(hrs) || hrs < 0 || hrs > 168) {
+            blockers.push({ label: "Proxy notice lead time must be between 0 and 168 hours.", stepIndex });
+          }
+        }
+      }
+      if (ctx.participantLinks && ctx.participantLinks.length > 0) {
+        if (!ctx.participantLinks.some((l) => l.voting_eligible === true)) {
+          blockers.push({ label: "Mark at least one participant as voting-eligible.", stepIndex });
+        }
+      }
+    }
+
+    // MT-11 Supporting Documents distribution lead days
+    if (keys.has("doc_distribution_lead_days")) {
+      const rawDays = String(values.doc_distribution_lead_days ?? "").trim();
+      if (rawDays !== "") {
+        const days = Number(rawDays);
+        if (!Number.isFinite(days) || days < 0 || days > 90) {
+          blockers.push({ label: "Paper distribution lead days must be between 0 and 90.", stepIndex });
+        }
+      }
+    }
+
+    // MT-13 Board Pack acknowledgement deadline
+    if (keys.has("pack_ack_deadline")) {
+      const ackReq = values.pack_ack_required === true || values.pack_ack_required === "true";
+      const ackDate = String(values.pack_ack_deadline ?? "").trim();
+      if (ackReq && ackDate) {
+        if (!isValidIsoDateString(ackDate)) {
+          blockers.push({ label: "Enter a valid board pack acknowledgement deadline.", stepIndex });
+        } else if (validMeetingDate && ackDate > validMeetingDate) {
+          blockers.push({
+            label: "Board pack acknowledgement deadline cannot be after the meeting date.",
+            stepIndex,
+          });
+        }
+      }
+    }
+
+    // MT-14 Voting Config requires at least one voting-eligible participant when roster exists
+    if (
+      step.catalogId === "MT-14" ||
+      step.handler === "voting_configuration_step" ||
+      keys.has("default_voting_method")
+    ) {
+      if (ctx.participantLinks && ctx.participantLinks.length > 0) {
+        if (!ctx.participantLinks.some((l) => l.voting_eligible === true)) {
+          blockers.push({
+            label: "Voting configuration requires at least one voting-eligible participant.",
+            stepIndex: mapping.rolesStep ?? mapping.participantsStep ?? stepIndex,
+          });
+        }
+      }
+    }
+
+    // MT-18 Timeline Dates (invitation_date, rsvp_deadline, board_pack_date)
+    if (
+      keys.has("invitation_date") ||
+      keys.has("rsvp_deadline") ||
+      keys.has("board_pack_date")
+    ) {
+      const invDate = String(values.invitation_date ?? "").trim();
+      const rsvpDate = String(values.rsvp_deadline ?? "").trim();
+      const packDate = String(values.board_pack_date ?? "").trim();
+
+      const validInv = !invDate || isValidIsoDateString(invDate);
+      const validRsvp = !rsvpDate || isValidIsoDateString(rsvpDate);
+      const validPack = !packDate || isValidIsoDateString(packDate);
+
+      if (!validInv) blockers.push({ label: "Enter a valid invitation date.", stepIndex });
+      if (!validRsvp) blockers.push({ label: "Enter a valid RSVP deadline.", stepIndex });
+      if (!validPack) blockers.push({ label: "Enter a valid board pack release date.", stepIndex });
+
+      if (invDate && validInv && rsvpDate && validRsvp && invDate > rsvpDate) {
+        blockers.push({ label: "Invitation date must be on or before the RSVP deadline.", stepIndex });
+      }
+      if (invDate && validInv && validMeetingDate && invDate > validMeetingDate) {
+        blockers.push({ label: "Invitation date must be on or before the meeting date.", stepIndex });
+      }
+      if (rsvpDate && validRsvp && validMeetingDate && rsvpDate > validMeetingDate) {
+        blockers.push({ label: "RSVP deadline must be on or before the meeting date.", stepIndex });
+      }
+      if (packDate && validPack && validMeetingDate && packDate > validMeetingDate) {
+        blockers.push({ label: "Board pack release date must be on or before the meeting date.", stepIndex });
       }
     }
 
