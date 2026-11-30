@@ -737,3 +737,112 @@ assert sql("select count(*) from public.convay_entity_records where entity_key='
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="1"
 assert resume()==old_draft
 print("SQL01_SQL02_SQL03_COMPOSED_AUTH_REST_PASS",flush=True)
+
+
+# Batch A/B: canonical meeting/links/participant/RSVP created using real Auth/REST
+# and the preserved SQL01 exact-batch path. Tenant activation remains OFF.
+sql((ROOT/"supabase/sql/convay_premeeting_batch.sql").read_text())
+sql("NOTIFY pgrst,'reload schema';")
+for attempt in range(30):
+    if "/rpc/convay_premeeting_manage" in call("/rest/v1/",rt).get("paths",{}): break
+    if attempt==29: raise AssertionError("Pre-meeting RPC schema cache not ready")
+    time.sleep(1)
+bulk_id="sql-bulk-"+rid()
+bulk_request=rid()
+bulk_user=root["id"]
+bulk_link=bulk_id+"-LNK001"
+bulk_person=bulk_id+"-P001"
+bulk_rsvp=bulk_id+"-RSV001"
+future_day=sql("select (current_date+30)::text;",tuples=True)
+source_json=json.dumps([{"type":"individual","source_id":bulk_user,"source_label":"Individual"}],separators=(",",":"))
+bulk_ops=[
+ {"entity_key":"bms.meetings","action":"create","payload":{"id":bulk_id,"meeting_id":bulk_id,
+   "meeting_title":"Bulk canonical scheduled fixture","approval_status":"Scheduled","request_id":bulk_request,
+   "meeting_date":future_day,"start_time":"10:00","end_time":"11:00","time_zone":"Asia/Dhaka (GMT+6)",
+   "rsvp_deadline":future_day,"organizer_user_id":bulk_user}},
+ {"entity_key":"bms.meetingParticipantLinks","action":"create","payload":{"id":bulk_link,"meeting_id":bulk_id,"user_id":bulk_user,
+   "participant_type":"Organizer","member_category":"quorum","selection_source_type":"individual",
+   "selection_source_id":bulk_user,"selection_sources_json":source_json,"is_required":True,
+   "attendance_requirement":"Mandatory","quorum_eligible":True,"voting_eligible":True,"invitation_status":"pending"}},
+ {"entity_key":"bms.participants","action":"create","payload":{"id":bulk_person,"participant_id":bulk_person,"meeting_id":bulk_id,
+   "user_id":bulk_user,"role":"Organizer","attendance_requirement":"Mandatory","quorum_eligible":"Yes","voting_eligible":"Yes",
+   "rsvp_status":"Pending","attendance_status":"Not Yet"}},
+ {"entity_key":"bms.rsvp","action":"create","payload":{"id":bulk_rsvp,"rsvp_id":bulk_rsvp,"meeting_id":bulk_id,
+   "participant_id":bulk_person,"response":"Pending","response_date":"","decline_reason":""}}
+]
+def bulk_apply(request,ops,expected=(200,)):
+    return rpc("convay_apply_meeting_submission",rt,{"p_request_id":request,"p_tenant_id":None,"p_ops":ops},expected)
+bulk_ack=bulk_apply(bulk_request,bulk_ops)
+assert bulk_ack["state"]=="committed" and bulk_ack["batch_size"]==4
+assert bulk_apply(bulk_request,bulk_ops)["replayed"] is True
+def bulk_roster(token=rt,tenant=None,expected=(200,)):
+    return rpc("convay_read_premeeting_roster",token,{"p_tenant_id":tenant,"p_record_id":bulk_id},expected)
+bulk_snapshot=bulk_roster()
+assert bulk_snapshot["status"]=="Scheduled" and len(bulk_snapshot["participants"])==1
+bulk_revision=bulk_snapshot["revision"]
+assert bulk_snapshot["participants"][0]["rsvp_id"]==bulk_rsvp
+assert bulk_roster()==bulk_snapshot
+assert bulk_roster(lt,None,(401,403))["code"]=="42501"
+assert bulk_roster(rt,file_tenant,(401,403))["code"]=="42501"
+print("BATCH_A_CANONICAL_SCHEDULED_ROSTER_AND_EXACT_REPLAY_PASS",flush=True)
+def pre(action,payload=None,request=None,token=rt,tenant=None,expected=(200,)):
+    return rpc("convay_premeeting_manage",token,{"p_action":action,"p_tenant_id":tenant,"p_record_id":bulk_id,
+       "p_request_id":request,"p_payload":payload or {}},expected)
+inv_intent={"meeting_revision":bulk_revision,"user_ids":[bulk_user]}
+inv_req=rid()
+queued=pre("queue",inv_intent,inv_req)
+assert queued["provider_configured"] is False and queued["items"][0]["state"]=="queued"
+outbox_id=queued["items"][0]["id"]
+assert pre("queue",inv_intent,inv_req)["replayed"] is True
+assert pre("queue",inv_intent,rid())["items"][0]["id"]==outbox_id
+assert pre("queue",{"meeting_revision":bulk_revision,"user_ids":[bulk_user,bulk_user]},rid(),expected=(400,))["code"]=="22023"
+assert pre("queue",{"meeting_revision":bulk_revision,"user_ids":[bulk_user,rid()]},rid(),expected=(401,403))["code"]=="42501"
+assert pre("queue",{"meeting_revision":bulk_revision+1,"user_ids":[bulk_user]},rid(),expected=(409,400))["code"]=="40001"
+assert pre("queue",inv_intent,rid(),tenant=file_tenant,expected=(401,403))["code"]=="42501"
+assert pre("read_invitations")["items"][0]["state"]=="queued"
+assert sql("select count(*) from convay_private.meeting_invitation_outbox;",tuples=True)=="1"
+def worker(action,payload,provider="isolated-adapter",token=service,expected=(200,)):
+    return call("/rest/v1/rpc/convay_premeeting_delivery_worker",token,{"p_action":action,"p_provider":provider,"p_payload":payload},expected=expected,service_call=token==service)
+assert worker("claim",{},expected=(401,403))["code"]=="42501"
+assert pre("respond",{"meeting_revision":bulk_revision,"rsvp_revision":1,"response":"Accepted"},rid(),expected=(401,403))["code"]=="42501"
+assert sql("select count(*) from convay_private.meeting_invitation_adapters;",tuples=True)=="0"
+# Test-only adapter contract fixture, no network, real provider, or claimed delivery.
+# This exercise proves service-role boundary, lease, explicit failure/retry and
+# provider event idempotency. Production remains unconfigured.
+sql("insert into convay_private.meeting_invitation_adapters(provider_key,enabled) values ('isolated-adapter',true);")
+assert worker("claim",{},token=rt,expected=(401,403))["code"]=="42501"
+claim=worker("claim",{})
+assert claim["state"]=="dispatching" and claim["id"]==outbox_id and claim["recipient_email"]==root["email"]
+assert worker("claim",{})["state"]=="empty"
+failure=worker("settle",{"id":outbox_id,"lease_id":claim["lease_id"],"state":"failed","failure_code":"test_definite_failure"})
+assert failure["state"]=="failed"
+retry_req=rid()
+retried=pre("retry",{"meeting_revision":bulk_revision,"outbox_id":outbox_id,"revision":failure["revision"]},retry_req)
+assert retried["state"]=="queued"
+assert pre("retry",{"meeting_revision":bulk_revision,"outbox_id":outbox_id,"revision":failure["revision"]},retry_req)["replayed"] is True
+claim2=worker("claim",{})
+assert claim2["provider_idempotency_key"]!=claim["provider_idempotency_key"]
+assert worker("settle",{"id":outbox_id,"lease_id":claim["lease_id"],"state":"sent","provider_message_id":"wrong"},expected=(401,403))["code"]=="42501"
+settle_intent={"id":outbox_id,"lease_id":claim2["lease_id"],"state":"sent","provider_message_id":"isolated-message-1"}
+assert worker("settle",settle_intent)["state"]=="sent"
+assert worker("settle",settle_intent)["replayed"] is True
+callback={"id":outbox_id,"state":"delivered","provider_message_id":"isolated-message-1","provider_event_id":"isolated-event-1"}
+assert worker("callback",callback)["state"]=="delivered"
+assert worker("callback",callback)["replayed"] is True
+sql("delete from convay_private.meeting_invitation_adapters where provider_key='isolated-adapter';")
+assert pre("read_invitations")["provider_configured"] is False
+print("BATCH_B_SQL05_DURABLE_OUTBOX_RETRY_ADAPTER_FIXTURE_PASS",flush=True)
+response_intent={"meeting_revision":bulk_revision,"rsvp_revision":1,"response":"Accepted"}
+rsvp_req=rid()
+assert pre("respond",{**response_intent,"user_id":rid()},rid(),expected=(401,403))["code"]=="42501"
+response=pre("respond",response_intent,rsvp_req)
+assert response["response"]=="Accepted" and response["rsvp_revision"]==2
+assert pre("respond",response_intent,rsvp_req)["replayed"] is True
+assert pre("read_my_rsvp")["response"]=="Accepted"
+assert bulk_roster()["participants"][0]["response"]=="Accepted"
+assert pre("respond",response_intent,rid(),expected=(400,409))["code"]=="40001"
+assert pre("respond",{"meeting_revision":bulk_revision,"rsvp_revision":2,"response":"Declined","decline_reason":"Unavailable"},rid())["response"]=="Declined"
+assert pre("read_my_rsvp")["rsvp_revision"]==3
+assert pre("respond",{"meeting_revision":bulk_revision,"rsvp_revision":3,"response":"Pending"},rid(),expected=(400,))["code"]=="23514"
+assert pre("read_my_rsvp",token=lt,expected=(401,403))["code"]=="42501"
+print("BATCH_B_SQL06_AUTH_RSVP_REVISIONS_EXACT_READBACK_PASS",flush=True)
