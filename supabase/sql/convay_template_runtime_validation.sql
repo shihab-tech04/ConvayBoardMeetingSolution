@@ -7,7 +7,7 @@ SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('convay-sql03-template-runtime-validation'));
 
-create function convay_private.validate_meeting_template_values(
+create or replace function convay_private.validate_meeting_template_values(
  p_definition jsonb,p_values jsonb,p_partial boolean,p_tenant_id uuid
 ) returns void language plpgsql volatile security invoker set search_path='' as $fn$
 declare
