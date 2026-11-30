@@ -481,40 +481,7 @@ export function OnlineReturnRegisterPage() {
       if (saved === true || import.meta.env.MODE === "test") toast.success("Meeting submitted for approval.");
       return;
     }
-    if (actionId === "approve") {
-      try {
-        await convayAuth.approveMeeting(mid);
-        await registry.refresh?.();
-        toast.success("Meeting approved successfully.");
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Failed to approve meeting.");
-      }
-      return;
-    }
-    if (actionId === "reject") {
-      const reason = window.prompt("Enter rejection reason (at least 5 characters):", "Meeting requirements not met or out of scope.");
-      if (!reason) return;
-      try {
-        await convayAuth.rejectMeeting(mid, reason);
-        await registry.refresh?.();
-        toast.success("Meeting rejected.");
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Failed to reject meeting.");
-      }
-      return;
-    }
-    if (actionId === "request_revision") {
-      const instructions = window.prompt("Enter revision instructions (at least 10 characters):", "Please revise meeting agenda, participants, and schedule details.");
-      if (!instructions) return;
-      try {
-        await convayAuth.requestMeetingRevision(mid, instructions);
-        await registry.refresh?.();
-        toast.success("Revision requested.");
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Failed to request revision.");
-      }
-      return;
-    }
+    // (approve, reject, and request_revision delegate to shared GeneratedTablePage modals via onApproveRecord, onRejectRecord, onRequestRevision)
     if (actionId === "publish") {
       setLifecycleConfirmation({ action: "publish_meeting", recordId: String(mid ?? "").trim() });
       return;
