@@ -1375,7 +1375,8 @@ export function OnlineReturnRegisterPage() {
 
       const existingDraftId = String(values._draft_meeting_id ?? "");
       const currentDraftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
-      const existingMeetingStatus = currentDraftTarget ? String(currentDraftTarget.approval_status ?? "").trim() : "";
+      const matchingMeeting = existingDraftId ? registry.items.find(item => item.id === existingDraftId || item.meeting_id === existingDraftId) : null;
+      const existingMeetingStatus = matchingMeeting ? String((matchingMeeting as { approval_status?: string; status?: string }).approval_status ?? (matchingMeeting as { status?: string }).status ?? "").trim() : "";
       const approvalStatus =
         requireSignoff && (!existingMeetingStatus || existingMeetingStatus === "Draft")
           ? "Pending Approval"
@@ -1464,8 +1465,7 @@ export function OnlineReturnRegisterPage() {
         }
       }
 
-      const existingDraftId = String(values._draft_meeting_id ?? "");
-      const draftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
+      const draftTarget = currentDraftTarget;
       const savedSnapshot = draftTarget ? await readCurrentDraft(draftTarget.recordId,draftTarget.meetingId) : undefined;
       if (savedSnapshot) assertResumedDraftRevision(savedSnapshot,values.draft_revision);
       const pendingNewMeetingId =
