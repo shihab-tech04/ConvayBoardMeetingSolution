@@ -17,6 +17,11 @@ import { buildMeetingDocumentPlan } from "./meetingDocumentPlan";
 import { readDraftWizardStep } from "../../components/forms/draftWizardStep";
 import { readAccessSnapshot } from "../../services/supabase/convayAccess";
 import { deleteDraftMeeting, loadDraftDeletionSnapshot } from "./meetingDraftDeletion";
+import {
+  prepareSubmissionIntent,
+  executeDurableMeetingSubmission,
+  type DeterministicChildIds,
+} from "../../services/meetings/submissionIntentRecovery";
 import { DRAFT_DELETION_UNAVAILABLE_REASON, guardMeetingDrawerAction } from "./meetingDeletionReleaseGate";
 import { meetingLeadershipLabel, meetingLeadershipPayload, resolveMeetingLeadership } from "./meetingLeadership";
 import { validateLeadershipRoster } from "./leadershipRoster";
@@ -1411,6 +1416,14 @@ export function OnlineReturnRegisterPage() {
         } as never });
       }
 
+      const deterministicChildIds: DeterministicChildIds = {
+        participantLinkIds: [],
+        participantIds: [],
+        rsvpIds: [],
+        agendaLinkIds: [],
+        documentLinkIds: [],
+      };
+
       // Participants — canonical via participant_links_json (already parsed above)
       const seenUserIds = new Set<string>();
       draftLinksRaw.forEach((link, idx) => {
@@ -1419,6 +1432,7 @@ export function OnlineReturnRegisterPage() {
 
         // Canonical link record
         const linkId = `${newId}-LNK${String(idx + 1).padStart(3, "0")}`;
+        deterministicChildIds.participantLinkIds.push(linkId);
         const primarySource = link.selection_sources[0] ?? { type: "individual", source_id: link.user_id, source_label: "Individual" };
         batch.push({ entity_key: "bms.meetingParticipantLinks", action: "create", payload: {
           id: linkId,
@@ -1439,6 +1453,7 @@ export function OnlineReturnRegisterPage() {
 
         // Adapter: legacy MeetingParticipant for RSVP / Live Meeting compatibility
         const pId = `${newId}-P${String(idx + 1).padStart(3, "0")}`;
+        deterministicChildIds.participantIds.push(pId);
         batch.push({ entity_key: "bms.participants", action: "create", payload: {
           id: pId, participant_id: pId,
           meeting_id: newId, meeting_title: meetingTitle,
@@ -1457,6 +1472,7 @@ export function OnlineReturnRegisterPage() {
 
         // RSVP record
         const rId = `${newId}-RSV${String(idx + 1).padStart(3, "0")}`;
+        deterministicChildIds.rsvpIds.push(rId);
         batch.push({ entity_key: "bms.rsvp", action: "create", payload: {
           id: rId, rsvp_id: rId,
           meeting_id: newId, meeting_title: meetingTitle,
@@ -1474,6 +1490,7 @@ export function OnlineReturnRegisterPage() {
         if (seenAgendaIds.has(entry.agenda_id)) return;
         seenAgendaIds.add(entry.agenda_id);
         const linkId = `${newId}-MAL${String(idx + 1).padStart(2, "0")}`;
+        deterministicChildIds.agendaLinkIds.push(linkId);
         batch.push({ entity_key: "bms.meetingAgendaLinks", action: "create", payload: {
           id: linkId,
           meeting_id: newId,
@@ -1486,39 +1503,52 @@ export function OnlineReturnRegisterPage() {
 
       // ── Document links: exactly the same plan shown in Review ──────────────────
       documentPlan.documents.forEach(({document_name,confidentiality,...link}) => {
+        const docLinkId = `${newId}-MDL${String(link.display_order).padStart(3,"0")}`;
+        deterministicChildIds.documentLinkIds.push(docLinkId);
         batch.push({ entity_key: "bms.meetingDocumentLinks", action: "create", payload: {
-          id: `${newId}-MDL${String(link.display_order).padStart(3,"0")}`,
+          id: docLinkId,
           meeting_id:newId, ...link, added_by:organizerName || "Current User", added_at:now,
         } as never });
       });
 
-      // (select_from_users and agenda_items free-text paths removed — handled by canonical registries)
-      // One RLS-validated PostgreSQL transaction for the meeting and its linked records.
-      const appliedCount = await convayAuth.applyBatch(batch);
-      if (appliedCount !== batch.length) {
-        throw new Error("The meeting transaction was not completely confirmed by SQL.");
-      }
-      try {
-        await Promise.all([
-          registry.refresh?.(), participantLinkRegistry.refresh?.(),
-          participantRegistry.refresh?.(), rsvpRegistry.refresh?.(),
-          agendaLinkRegistry.refresh?.(), meetingDocLinkRegistry.refresh?.(),
-        ]);
-      } catch {
-        throw new Error("Meeting write was acknowledged, but register refresh failed. Reload All Meetings before retrying.");
-      }
-      const verified = await readCurrentDraft(newId, newId, false);
-      const verifiedMeeting = verified.meeting as unknown as Record<string, unknown>;
-      if (
-        verifiedMeeting.meeting_id !== newId ||
-        verifiedMeeting.approval_status !== approvalStatus ||
-        (activeTemplateDef && (
-          verifiedMeeting.template_id !== templatePayload.template_id ||
-          Number(verifiedMeeting.template_revision) !== Number(templatePayload.template_revision)
-        ))
-      ) {
-        throw new Error("Meeting readback did not match the scheduled record and pinned template revision.");
-      }
+      // Durable actor-scoped submission intent & capability-gated execution (SQL-01 Integration)
+      const intent = prepareSubmissionIntent({
+        meetingId: newId,
+        tenantId: "default_tenant",
+        actorUserId: "current_user",
+        requestId: typeof values._request_id === "string" && values._request_id ? values._request_id : undefined,
+        operations: batch,
+        childIds: deterministicChildIds,
+        rawValues: values,
+        templateMetadata: templatePayload,
+      });
+
+      await executeDurableMeetingSubmission({
+        intent,
+        onRefreshRegistries: async () => {
+          await Promise.all([
+            registry.refresh?.(), participantLinkRegistry.refresh?.(),
+            participantRegistry.refresh?.(), rsvpRegistry.refresh?.(),
+            agendaLinkRegistry.refresh?.(), meetingDocLinkRegistry.refresh?.(),
+          ]);
+        },
+        onVerifyReadback: async (frozenIntent) => {
+          const verified = await readCurrentDraft(frozenIntent.meetingId, frozenIntent.meetingId, false);
+          const verifiedMeeting = verified.meeting as unknown as Record<string, unknown>;
+          if (
+            verifiedMeeting.meeting_id !== frozenIntent.meetingId ||
+            verifiedMeeting.approval_status !== approvalStatus ||
+            (activeTemplateDef && (
+              verifiedMeeting.template_id !== templatePayload.template_id ||
+              Number(verifiedMeeting.template_revision) !== Number(templatePayload.template_revision)
+            ))
+          ) {
+            return false;
+          }
+          return true;
+        },
+      });
+
       return true;
       } finally {
         meetingCreateInFlight.current = false;

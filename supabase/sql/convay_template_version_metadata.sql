@@ -1,10 +1,37 @@
 -- SQL-02 independent candidate; no hosted activation until recovery and release gates.
 -- Existing installations with history need verified per-revision metadata recovery.
 -- Never fabricate old metadata from the current mutable catalogue.
+-- Run as one reviewed transaction: the table locks must span the history guard,
+-- metadata columns, trigger, and RPC replacement.
+begin;
+set local lock_timeout='5s';
+set local statement_timeout='60s';
+select pg_catalog.pg_advisory_xact_lock(
+ pg_catalog.hashtextextended('convay:sql-02:template-version-metadata:v1',0));
+do $prerequisite$
+begin
+ if pg_catalog.to_regclass('convay_private.meeting_template_catalog') is null
+   or pg_catalog.to_regclass('convay_private.meeting_template_versions') is null
+   or pg_catalog.to_regprocedure('public.convay_meeting_template_manage(text,jsonb)') is null
+   or pg_catalog.to_regprocedure('convay_private.validate_meeting_template_definition(jsonb)') is null then
+  raise exception 'SQL-02 prerequisite schema or exact RPC signature is unavailable' using errcode='55000';
+ end if;
+ if exists(select 1 from information_schema.columns
+   where table_schema='convay_private' and table_name='meeting_template_versions'
+    and column_name in ('version_title','version_description'))
+   or exists(select 1 from pg_catalog.pg_trigger
+    where tgrelid=pg_catalog.to_regclass('convay_private.meeting_template_versions')
+      and not tgisinternal and tgname='convay_template_version_metadata')
+   or pg_catalog.to_regprocedure('convay_private.snapshot_template_version_metadata()') is not null then
+  raise exception 'SQL-02 metadata objects are partially installed; inspect before proceeding' using errcode='55000';
+ end if;
+end $prerequisite$;
 lock table convay_private.meeting_template_catalog, convay_private.meeting_template_versions in access exclusive mode;
 do $guard$ begin
- if exists(select 1 from convay_private.meeting_template_versions) then
-  raise exception 'Existing version history requires verified metadata migration' using errcode='55000';
+ if exists(select 1 from convay_private.meeting_template_versions)
+   or exists(select 1 from convay_private.meeting_template_catalog
+     where current_revision>0 or published_revision is not null) then
+  raise exception 'Existing template revision data requires verified metadata migration' using errcode='55000';
  end if;
 end $guard$;
 alter table convay_private.meeting_template_versions
@@ -250,3 +277,4 @@ revoke all on function public.convay_meeting_template_manage(text,jsonb) from pu
 grant execute on function public.convay_meeting_template_manage(text,jsonb) to authenticated;
 comment on function public.convay_meeting_template_manage(text,jsonb) is
 'Admin-only company meeting template drafts, revisions, publish and Convay marketplace copy. Not a meeting creation or tenant-isolation grant.';
+commit;

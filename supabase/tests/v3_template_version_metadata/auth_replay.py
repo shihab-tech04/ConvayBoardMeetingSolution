@@ -127,7 +127,8 @@ print("SOURCE_MIGRATION_REPLAY_PASS", len(migrations), flush=True)
 
 
 # Use the exact source migration stack; no hosted or seeded success data.
-sql("BEGIN;\n"+(ROOT/"supabase/sql/convay_template_version_metadata.sql").read_text()+"\nCOMMIT;")
+# The candidate owns its transaction so the lock spans the guard and every DDL change.
+sql((ROOT/"supabase/sql/convay_template_version_metadata.sql").read_text())
 role=rid()
 sql(f"""
 INSERT INTO public.user_profiles(user_id,username,display_name,account_role,account_status,email)
