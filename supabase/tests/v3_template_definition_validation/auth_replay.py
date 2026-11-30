@@ -1051,6 +1051,9 @@ print("BATCH_C_SQL09_REMINDER_DUE_IDEMPOTENCY_AND_READINESS_EVIDENCE_PASS",flush
 # SQL09 minutes transaction; reuse the already provisioned real local actors.
 exec(compile((ROOT/"supabase/tests/v3_template_definition_validation/minutes_review_replay.py").read_text(),"minutes_review_replay.py","exec"),globals())
 
+# SQL09 remaining lifecycle candidates.
+exec(compile((ROOT/"supabase/tests/v3_template_definition_validation/lifecycle_replay.py").read_text(),"lifecycle_replay.py","exec"),globals())
+
 # SQL10: actual unmocked frontend request serialization; no credentials on command line.
 import os
 lane_env={**os.environ,"CONVAY_DISPOSABLE_SUPABASE_URL":"http://127.0.0.1:54321",
