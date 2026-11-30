@@ -91,10 +91,7 @@ begin
      v_key:=v_layout_field->>'key'; v_ui:=v_layout_field->>'uiType';
      v_source:=coalesce(v_layout_field->>'optionsSource','static');
      v_sql_type:=case v_ui when 'radio' then 'select' when 'searchable-select' then 'select' when 'toggle' then 'checkbox' when 'time' then 'text' when 'email' then 'text' when 'phone' then 'text' else v_ui end;
-     if coalesce(v_key,'') !~ '^[a-z][a-z0-9_-]{1,63}
-revoke all on function convay_private.validate_meeting_template_definition(jsonb) from public,anon,authenticated;
-
- or v_key in ('constructor','prototype','__proto__') or v_field_map ? v_key
+     if coalesce(v_key,'') !~ '^[a-z][a-z0-9_-]{1,63}$' or v_key in ('constructor','prototype','__proto__') or v_field_map ? v_key
      or coalesce(v_ui,'') not in ('text','textarea','number','date','time','datetime','email','phone','select','multiselect','searchable-select','radio','checkbox','toggle','file')
      or v_source not in ('static','governance_bodies','bms_users','approved_agendas')
      or v_layout_field->>'id' is distinct from v_field->>'id'
