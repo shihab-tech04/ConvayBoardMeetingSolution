@@ -1,0 +1,270 @@
+
+-- SQL-03 runtime candidate: shared validator for flat field-ID values.
+-- V3 conditions reference the builder key; resolve via the immutable projection.
+-- Linked sources and arbitrary JS regex are deliberately not certified here.
+create function convay_private.validate_meeting_template_values(
+ p_definition jsonb,p_values jsonb,p_partial boolean default false
+) returns void language plpgsql immutable security invoker set search_path='' as $fn$
+declare
+ f jsonb; s jsonb; o jsonb; x jsonb; meta jsonb; cond jsonb; other jsonb;
+ map jsonb:='{}'; ids jsonb:='{}'; rules jsonb; value_text text; field_id text;
+ typ text; ui text; source text; active boolean; missing boolean; k text; dep text;
+ n numeric; lim numeric;
+begin
+ perform convay_private.validate_meeting_template_definition(p_definition);
+ if p_partial is null or pg_catalog.jsonb_typeof(p_values) is distinct from 'object'
+ or pg_catalog.octet_length(p_values::text)>65536
+ or (select count(*) from pg_catalog.jsonb_object_keys(p_values))>600 then
+   raise exception 'Invalid template values' using errcode='22023';
+ end if;
+ if p_definition->'approvals' ? 'v3_layout' then
+   for meta in select f0.value from pg_catalog.jsonb_array_elements(p_definition->'approvals'->'v3_layout'->'steps') s0
+     cross join lateral pg_catalog.jsonb_array_elements(s0.value->'sections') z
+     cross join lateral pg_catalog.jsonb_array_elements(z.value->'fields') f0 loop
+     map:=map||pg_catalog.jsonb_build_object(meta->>'key',meta->>'id');
+     ids:=ids||pg_catalog.jsonb_build_object(meta->>'id',meta);
+   end loop;
+ end if;
+ for s in select value from pg_catalog.jsonb_array_elements(p_definition->'steps') loop
+  for f in select value from pg_catalog.jsonb_array_elements(s->'fields') loop
+   field_id:=f->>'id'; typ:=f->>'type'; x:=p_values->field_id;
+   meta:=ids->field_id; cond:=meta->'condition'; rules:=meta->'validation';
+   ui:=coalesce(meta->>'uiType',typ); source:=coalesce(meta->>'optionsSource','static');
+   active:=true;
+   if cond is not null then
+     dep:=map->>(cond->>'fieldKey'); other:=p_values->dep;
+     case cond->>'operator'
+      when 'equals' then active:=coalesce(other=cond->'value',false);
+      when 'in' then
+       if pg_catalog.jsonb_typeof(other)='array' then
+        active:=exists(select 1 from pg_catalog.jsonb_array_elements(other) a
+           where (cond->'value') ? (a.value#>>'{}'));
+       else active:=coalesce((cond->'value') ? coalesce(other#>>'{}',''),false);
+       end if;
+      when 'truthy' then
+       active:=case pg_catalog.jsonb_typeof(other)
+        when 'array' then pg_catalog.jsonb_array_length(other)>0
+        when 'boolean' then other='true'::jsonb
+        when 'number' then other<>'0'::jsonb
+        when 'string' then btrim(other#>>'{}')<>'' and other#>>'{}'<>'false'
+        else false end;
+      else raise exception 'Invalid field condition' using errcode='22023';
+     end case;
+   end if;
+   missing:=x is null or x='null'::jsonb or x='[]'::jsonb
+       or (pg_catalog.jsonb_typeof(x)='string' and btrim(x#>>'{}')='');
+   if active and not p_partial and coalesce((f->>'required')::boolean,false) and missing
+     and ui not in ('checkbox','toggle') then
+     raise exception 'Required template field not supplied: %',field_id using errcode='23514';
+   end if;
+   if x is null or x='null'::jsonb then continue; end if;
+   -- Even inactive supplied values must be well typed. Never accept a fake linked ID.
+   if source<>'static' or typ in ('file','participants','agenda') then
+     raise exception 'Linked field type requires certified integration: %',field_id using errcode='23514';
+   end if;
+   if typ in ('text','textarea','date','datetime','meeting_room','resolution','select') then
+     if pg_catalog.jsonb_typeof(x) is distinct from 'string' or length(x#>>'{}')>5000 then
+       raise exception 'Invalid text field: %',field_id using errcode='22023';
+     end if;
+     value_text:=x#>>'{}';
+     if typ='select' and not coalesce((f->'options') ? value_text,false) then
+       raise exception 'Invalid selected option: %',field_id using errcode='22023';
+     end if;
+     if not missing then
+       if typ='date' then
+        if value_text !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then raise exception 'Invalid date' using errcode='22023'; end if;
+        begin perform value_text::date; exception when datetime_field_overflow or invalid_datetime_format then raise exception 'Invalid date' using errcode='22023'; end;
+       elsif typ='datetime' then
+        if value_text !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$' then raise exception 'Invalid local datetime' using errcode='22023'; end if;
+        begin perform value_text::timestamp; exception when datetime_field_overflow or invalid_datetime_format then raise exception 'Invalid datetime' using errcode='22023'; end;
+       elsif ui='time' and value_text !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' then raise exception 'Invalid clock time' using errcode='22023';
+       elsif ui='email' and btrim(value_text) !~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$' then raise exception 'Invalid email' using errcode='22023';
+       end if;
+     end if;
+     if active and not missing then
+       if rules ? 'minLength' and length(btrim(value_text))<(rules->>'minLength')::numeric
+       or rules ? 'maxLength' and length(btrim(value_text))>(rules->>'maxLength')::numeric then
+         raise exception 'Invalid text length: %',field_id using errcode='22023';
+       end if;
+     end if;
+   elsif typ in ('number','duration','quorum') then
+     if pg_catalog.jsonb_typeof(x) is distinct from 'number' then raise exception 'Invalid numeric field: %',field_id using errcode='22023'; end if;
+     n:=(x#>>'{}')::numeric;
+     if abs(n)>1000000000000 or (active and ((rules ? 'min' and n<(rules->>'min')::numeric) or (rules ? 'max' and n>(rules->>'max')::numeric))) then
+       raise exception 'Numeric field out of range: %',field_id using errcode='22023';
+     end if;
+   elsif typ='multiselect' then
+     if pg_catalog.jsonb_typeof(x) is distinct from 'array' or pg_catalog.jsonb_array_length(x)>30 then raise exception 'Invalid multiselect' using errcode='22023'; end if;
+     if exists(select 1 from pg_catalog.jsonb_array_elements(x) a where pg_catalog.jsonb_typeof(a.value) is distinct from 'string' or not coalesce((f->'options') ? (a.value#>>'{}'),false))
+       or (select count(distinct a.value) from pg_catalog.jsonb_array_elements(x) a)<>pg_catalog.jsonb_array_length(x) then raise exception 'Invalid multiselect option' using errcode='22023'; end if;
+   elsif typ='checkbox' then
+     if pg_catalog.jsonb_typeof(x) is distinct from 'boolean' then raise exception 'Invalid checkbox' using errcode='22023'; end if;
+   else raise exception 'Uncertified field type' using errcode='23514';
+   end if;
+   if active and not missing and coalesce(rules->>'pattern','')<>'' then
+      raise exception 'Custom regex requires certified cross-runtime validation' using errcode='23514';
+   end if;
+  end loop;
+ end loop;
+ for k in select key from pg_catalog.jsonb_each(p_values) loop
+   if not exists(select 1 from pg_catalog.jsonb_array_elements(p_definition->'steps') a
+     cross join lateral pg_catalog.jsonb_array_elements(a.value->'fields') b where b.value->>'id'=k) then
+      raise exception 'Unknown template field: %',k using errcode='22023';
+   end if;
+ end loop;
+end $fn$;
+revoke all on function convay_private.validate_meeting_template_values(jsonb,jsonb,boolean) from public,anon,authenticated;
+
+CREATE OR REPLACE FUNCTION public.convay_company_draft_lifecycle(
+ p_action text, p_tenant_id uuid, p_payload jsonb DEFAULT '{}'::jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''
+AS $fn$
+DECLARE
+ v_actor uuid := auth.uid();
+ v_draft convay_private.company_meeting_draft_staging%ROWTYPE;
+ v_prior convay_private.tenant_meeting_draft_receipts%ROWTYPE;
+ v_id text;
+ v_expected integer;
+ v_request uuid;
+ v_title text;
+ v_values jsonb;
+ v_intent jsonb;
+ v_receipt jsonb;
+ v_field jsonb;
+ v_step jsonb;
+ v_value jsonb;
+ v_option jsonb;
+ v_field_id text;
+ v_type text;
+ v_key text;
+ v_fields integer := 0;
+ v_audit_id bigint;
+ v_found boolean;
+BEGIN
+ IF v_actor IS NULL OR p_tenant_id IS NULL OR
+    coalesce(p_action,'') NOT IN ('list','read','update','discard') THEN
+   RAISE EXCEPTION 'A verified company draft action is required' USING ERRCODE='42501';
+ END IF;
+ -- Never accept a client-declared company role. A platform root user must
+ -- also have explicit current membership in the exact company.
+ IF NOT EXISTS(
+   SELECT 1 FROM convay_private.tenant_memberships m
+   JOIN convay_private.tenants t ON t.id=m.tenant_id
+   JOIN public.user_profiles p ON p.user_id=m.user_id
+   WHERE m.user_id=v_actor AND m.tenant_id=p_tenant_id
+     AND m.membership_role='tenant_admin'
+     AND m.membership_state='active' AND m.revoked_at IS NULL
+     AND p.account_status='active'
+     AND t.lifecycle_state IN ('provisioning','active')
+ ) THEN
+   RAISE EXCEPTION 'Active company Super Admin membership required' USING ERRCODE='42501';
+ END IF;
+ IF p_action='list' THEN
+   RETURN pg_catalog.jsonb_build_object(
+     'tenant_id',p_tenant_id,'meeting_activation_enabled',false,
+     'drafts',COALESCE((
+       SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+         'draft_id',q.draft_id,'title',q.title,'template_id',q.template_id,
+         'template_revision',q.template_revision,'status','Staged Draft',
+         'created_at',q.created_at,'updated_at',q.updated_at,
+         'edit_revision',q.edit_revision
+       ) ORDER BY q.updated_at DESC) FROM (
+         SELECT * FROM convay_private.company_meeting_draft_staging d
+         WHERE d.tenant_id=p_tenant_id ORDER BY d.updated_at DESC LIMIT 100
+       ) q
+     ),'[]'::jsonb)
+   );
+ END IF;
+ IF p_payload IS NULL OR pg_catalog.jsonb_typeof(p_payload)<>'object' THEN
+   RAISE EXCEPTION 'A valid staged draft request is required' USING ERRCODE='22023';
+ END IF;
+ v_id:=p_payload->>'draft_id';
+ IF v_id IS NULL OR v_id !~ '^DRAFT-[A-F0-9]{20}$' THEN
+   RAISE EXCEPTION 'A valid SQL staged draft ID is required' USING ERRCODE='22023';
+ END IF;
+ IF p_action='read' THEN
+   SELECT * INTO v_draft FROM convay_private.company_meeting_draft_staging d
+     WHERE d.tenant_id=p_tenant_id AND d.draft_id=v_id;
+   IF NOT FOUND THEN RAISE EXCEPTION 'Staged company draft not found' USING ERRCODE='P0002'; END IF;
+   RETURN pg_catalog.jsonb_build_object('tenant_id',p_tenant_id,
+     'meeting_activation_enabled',false,'draft',pg_catalog.jsonb_build_object(
+       'draft_id',v_draft.draft_id,'title',v_draft.title,
+       'template_id',v_draft.template_id,'template_revision',v_draft.template_revision,
+       'definition',v_draft.definition,'values',v_draft.values_json,
+       'created_at',v_draft.created_at,'updated_at',v_draft.updated_at,
+       'edit_revision',v_draft.edit_revision,'status','Staged Draft'));
+ END IF;
+ v_request:=(p_payload->>'request_id')::uuid;
+ v_expected:=(p_payload->>'expected_revision')::integer;
+ IF v_request IS NULL OR v_expected IS NULL OR v_expected < 1 THEN
+   RAISE EXCEPTION 'Draft request ID and revision are required' USING ERRCODE='22023';
+ END IF;
+ v_title:=pg_catalog.btrim(COALESCE(p_payload->>'meeting_title',''));
+ v_values:=p_payload->'values';
+ IF p_action='update' AND (
+   pg_catalog.length(v_title) NOT BETWEEN 3 AND 160
+   OR pg_catalog.jsonb_typeof(v_values) IS DISTINCT FROM 'object'
+   OR pg_catalog.octet_length(v_values::text)>65536
+   OR (SELECT count(*) FROM pg_catalog.jsonb_object_keys(v_values))>600
+ ) THEN
+   RAISE EXCEPTION 'Invalid revised company draft data' USING ERRCODE='22023';
+ END IF;
+ v_intent:=pg_catalog.jsonb_build_object(
+   'action',p_action,'draft_id',v_id,'expected_revision',v_expected,
+   'title',CASE WHEN p_action='update' THEN v_title ELSE NULL END,
+   'values',CASE WHEN p_action='update' THEN v_values ELSE NULL END
+ );
+ PERFORM pg_catalog.pg_advisory_xact_lock(
+   pg_catalog.hashtext('convay-company-draft-transition:'||v_actor||':'||v_request));
+ SELECT * INTO v_prior FROM convay_private.tenant_meeting_draft_receipts r
+   WHERE r.tenant_id=p_tenant_id AND r.actor_id=v_actor
+      AND r.request_id=v_request FOR UPDATE;
+ IF FOUND THEN
+   IF v_prior.intent IS DISTINCT FROM v_intent THEN
+     RAISE EXCEPTION 'Draft request ID reused with different intent'
+       USING ERRCODE='23505';
+   END IF;
+   RETURN v_prior.receipt;
+ END IF;
+ SELECT * INTO v_draft FROM convay_private.company_meeting_draft_staging d
+   WHERE d.tenant_id=p_tenant_id AND d.draft_id=v_id FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Staged company draft not found' USING ERRCODE='P0002'; END IF;
+ IF v_draft.edit_revision<>v_expected THEN
+   RAISE EXCEPTION 'Draft changed since you opened it. Reload the SQL snapshot.'
+     USING ERRCODE='40001';
+ END IF;
+ IF p_action='update' THEN
+   PERFORM convay_private.validate_meeting_template_values(v_draft.definition,v_values,false);
+   UPDATE convay_private.company_meeting_draft_staging d
+      SET title=v_title,values_json=v_values,edit_revision=d.edit_revision+1,
+          updated_at=pg_catalog.clock_timestamp()
+     WHERE d.tenant_id=p_tenant_id AND d.draft_id=v_id
+     RETURNING * INTO v_draft;
+ ELSE
+   DELETE FROM convay_private.company_meeting_draft_staging d
+     WHERE d.tenant_id=p_tenant_id AND d.draft_id=v_id;
+ END IF;
+ INSERT INTO convay_private.tenant_control_events(
+   tenant_id,actor_id,request_id,action,target_user_id,details
+ ) VALUES(p_tenant_id,v_actor,v_request,
+   CASE WHEN p_action='update' THEN 'company_meeting_draft_updated'
+        ELSE 'company_meeting_draft_discarded' END,NULL,
+   pg_catalog.jsonb_build_object('draft_id',v_id,'template_id',v_draft.template_id,
+     'template_revision',v_draft.template_revision,'revision',v_expected))
+ RETURNING id INTO v_audit_id;
+ v_receipt:=pg_catalog.jsonb_build_object('tenant_id',p_tenant_id,
+   'draft_id',v_id,'template_id',v_draft.template_id,
+   'template_revision',v_draft.template_revision,'request_id',v_request,
+   'action',p_action,'audit_event_id',v_audit_id,
+   'edit_revision',CASE WHEN p_action='update' THEN v_expected+1 ELSE v_expected END,
+   'status',CASE WHEN p_action='update' THEN 'Staged Draft' ELSE 'Discarded' END,
+   'meeting_activation_enabled',false);
+ INSERT INTO convay_private.tenant_meeting_draft_receipts(
+   tenant_id,actor_id,request_id,intent,receipt
+ ) VALUES(p_tenant_id,v_actor,v_request,v_intent,v_receipt);
+ RETURN v_receipt;
+END $fn$;
+REVOKE ALL ON FUNCTION public.convay_company_draft_lifecycle(text,uuid,jsonb)
+  FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.convay_company_draft_lifecycle(text,uuid,jsonb)
+  TO authenticated;

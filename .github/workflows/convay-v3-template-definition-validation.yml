@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'supabase/sql/convay_template_definition_validation.sql'
+      - 'supabase/sql/convay_template_runtime_validation.sql'
       - 'supabase/tests/v3_template_definition_validation/**'
       - '.github/workflows/convay-v3-template-definition-validation.yml'
   workflow_dispatch:

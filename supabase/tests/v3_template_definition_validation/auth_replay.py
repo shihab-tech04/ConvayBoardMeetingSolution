@@ -154,3 +154,44 @@ assert create(v3({**a,"condition":{"fieldKey":"key_two","operator":"truthy"}},b)
 assert create(v3(a,{**b,"key":"key_one"}),(400,))["code"]=="22023"
 assert sql("select count(*) from convay_private.meeting_template_catalog;",tuples=True)=="2"
 print("SQL03_DEFINITION_PROJECTION_AND_DEPENDENCY_PASS",flush=True)
+
+# Runtime: real provisioning-only tenant, exact immutable published snapshot.
+sql((ROOT/"supabase/sql/convay_template_runtime_validation.sql").read_text())
+tenant=rpc("convay_tenant_admin",rt,{"p_action":"create","p_request_id":rid(),"p_display_name":"SQL03 local tenant"})
+assert tenant["tenant_active"] is False
+tenant_id=str(uuid.UUID(tenant["tenant_id"]))
+sql(f"""
+INSERT INTO public.user_profiles(user_id,username,display_name,account_role,account_status,email)
+VALUES ('{legacy['id']}','fixture-sql03-admin','SQL03 Admin','user','active','{legacy['email']}');
+INSERT INTO convay_private.tenant_memberships(tenant_id,user_id,membership_role,membership_state)
+VALUES ('{tenant_id}','{legacy['id']}','tenant_admin','active');
+""")
+lt=login(legacy)
+def manage(action,payload):
+    return rpc("convay_meeting_template_manage",lt,{"p_action":action,"p_payload":{"request_id":rid(),**payload}})
+fields=[{"id":"mode_id","type":"select","label":"Mode","required":True,"options":["Physical","Virtual"]},{"id":"venue_id","type":"text","label":"Venue","required":True},{"id":"date_id","type":"date","label":"Date","required":True}]
+layout=[{**layout_field("mode_id","mode"),"uiType":"select","sqlType":"select","required":True,"options":["Physical","Virtual"]},
+        {**layout_field("venue_id","venue",{"fieldKey":"mode","operator":"equals","value":"Physical"}),"required":True,"label":"Venue","validation":{"minLength":3}},
+        {**layout_field("date_id","meeting_date"),"uiType":"date","sqlType":"date","label":"Date","required":True}]
+layout[0]["label"]="Mode"
+definition={"steps":[step("step_one",fields)],"approvals":{"v3_layout":{"version":3,"steps":[{"id":"step_one","title":"Details","sections":[{"id":"main","title":"Details","fields":layout}]}]}}}
+t=manage("create",{"tenant_id":tenant_id,"template_key":"sql03-runtime","title":"Runtime template","definition":definition})
+tid=t["template_id"]
+manage("publish",{"template_id":tid,"expected_revision":1})
+initial={"mode_id":"Physical","venue_id":"Room 1","date_id":"2026-12-01"}
+draft=rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,"p_payload":{"request_id":rid(),"template_id":tid,"template_revision":1,"meeting_title":"Runtime meeting","values":initial}})
+did=draft["draft_id"]
+def update(values,expected=(200,),request=None,revision=1):
+    return rpc("convay_company_draft_lifecycle",lt,{"p_action":"update","p_tenant_id":tenant_id,"p_payload":{"request_id":request or rid(),"draft_id":did,"expected_revision":revision,"meeting_title":"Runtime meeting","values":values}},expected)
+def read_draft():
+    return rpc("convay_company_draft_lifecycle",lt,{"p_action":"read","p_tenant_id":tenant_id,"p_payload":{"draft_id":did}})["draft"]
+for bad in [{"mode_id":"Physical","date_id":"2026-12-01"},{"mode_id":"Physical","date_id":"2026-12-01","venue_id":"X"},{"mode_id":"Virtual","date_id":"2026-02-30"},{"mode_id":"Virtual","date_id":"2026-12-01","unknown":"x"}]:
+    update(bad,(400,))
+    assert read_draft()["edit_revision"]==1 and read_draft()["values"]==initial
+req=rid(); valid={"mode_id":"Virtual","date_id":"2026-12-01"}
+ack=update(valid,request=req)
+assert ack["edit_revision"]==2 and ack["meeting_activation_enabled"] is False
+assert update(valid,request=req)==ack
+assert read_draft()["values"]==valid and read_draft()["definition"]==definition
+assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
+print("SQL03_RUNTIME_STAGED_UPDATE_PASS",flush=True)
