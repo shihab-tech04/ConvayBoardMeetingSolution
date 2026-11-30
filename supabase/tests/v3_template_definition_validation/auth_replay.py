@@ -247,7 +247,25 @@ manage("publish",{"template_id":linked_tid,"expected_revision":1})
 def stage_member(member,expected=(200,)):
     return rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,"p_payload":{"request_id":rid(),"template_id":linked_tid,"template_revision":1,"meeting_title":"Scoped member draft","values":{"member_id":member}}},expected)
 assert stage_member(legacy["id"])["meeting_activation_enabled"] is False
-assert stage_member(root["id"],(401,403))["code"]=="42501"
+# Tenant create legitimately installs root as an active tenant admin.
+assert stage_member(root["id"])["meeting_activation_enabled"] is False
+outsider=principal("other-company-member")
+second=rpc("convay_tenant_admin",rt,{"p_action":"create","p_request_id":rid(),"p_display_name":"SQL03 other company"})
+second_id=str(uuid.UUID(second["tenant_id"]))
+assert second["tenant_active"] is False
+sql(f"""
+INSERT INTO public.user_profiles(user_id,username,display_name,account_role,account_status,email)
+VALUES ('{outsider['id']}','fixture-sql03-other-member','Other Member','user','active','{outsider['email']}');
+INSERT INTO convay_private.tenant_memberships(tenant_id,user_id,membership_role,membership_state)
+VALUES ('{second_id}','{outsider['id']}','member','active');
+""")
+assert stage_member(outsider["id"],(401,403))["code"]=="42501"
+# Establish a same-company fixture then revoke via the actual hosted-contract RPC.
+sql(f"""INSERT INTO convay_private.tenant_memberships(tenant_id,user_id,membership_role,membership_state)
+VALUES ('{tenant_id}','{outsider['id']}','member','active');""")
+assert stage_member(outsider["id"])["meeting_activation_enabled"] is False
+rpc("convay_tenant_admin",rt,{"p_action":"revoke_member","p_request_id":rid(),"p_tenant_id":tenant_id,"p_member_user_id":outsider["id"]})
+assert stage_member(outsider["id"],(401,403))["code"]=="42501"
 assert stage_member("Display name",(400,))["code"]=="22023"
 assert stage_member(rid(),(401,403))["code"]=="42501"
 print("SQL03_LINKED_COMPANY_MEMBER_SCOPE_PASS",flush=True)
