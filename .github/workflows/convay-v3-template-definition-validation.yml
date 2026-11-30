@@ -46,8 +46,21 @@ jobs:
           supabase start > "$RUNNER_TEMP/convay-local-start.log" 2>&1
           supabase status -o env > "$RUNNER_TEMP/convay-local.env"
           chmod 600 "$RUNNER_TEMP/convay-local.env"
-      - name: Replay checked-in migrations and SQL-03 using genuine local Auth REST
+      - name: Replay SQL-01, SQL-02 and SQL-03 together with genuine local Auth REST
         run: python3 supabase/tests/v3_template_definition_validation/auth_replay.py "$RUNNER_TEMP/convay-local.env"
+      - name: Fetch exact SQL-01 and SQL-02 candidates
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin +refs/pull/331/head:refs/remotes/convay/sql01
+          git fetch --no-tags --depth=1 origin +refs/pull/332/head:refs/remotes/convay/sql02
+          test "$(git rev-parse refs/remotes/convay/sql01)" = "6869426f06d0ae921f5b6b4b175c7354f0a16975"
+          test "$(git rev-parse refs/remotes/convay/sql02)" = "465859e6ba8d0024f6995442f36bbdd4b72cd050"
+          mkdir -p "$RUNNER_TEMP/convay-candidates"
+          git show refs/remotes/convay/sql01:supabase/sql/convay_meeting_submission_recovery.sql > "$RUNNER_TEMP/convay-candidates/sql01.sql"
+          git show refs/remotes/convay/sql02:supabase/sql/convay_template_version_metadata.sql > "$RUNNER_TEMP/convay-candidates/sql02.sql"
+          printf 'CONVAY_SQL01_SQL=%s\n' "$RUNNER_TEMP/convay-candidates/sql01.sql" >> "$GITHUB_ENV"
+          printf 'CONVAY_SQL02_SQL=%s\n' "$RUNNER_TEMP/convay-candidates/sql02.sql" >> "$GITHUB_ENV"
       - name: Stop isolated services and remove ephemeral credentials
         if: always()
         run: |
