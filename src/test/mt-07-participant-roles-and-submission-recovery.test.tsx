@@ -19,10 +19,10 @@ import { cloneStepFromCatalog } from "../app/pages/meetings/templateEngine/meeti
 import { DynamicMeetingWizard } from "../app/pages/return-register/DynamicMeetingWizard";
 
 const mockUsers: BmsUser[] = [
-  { id: "user-1", name: "Alice Chair", designation: "Chairperson", status: "Active" },
-  { id: "user-2", name: "Bob Secretary", designation: "Company Secretary", status: "Active" },
-  { id: "user-3", name: "Charlie Member", designation: "Director", status: "Active" },
-  { id: "user-4", name: "David Observer", designation: "Observer", status: "Active" },
+  { id: "user-1", name: "Alice Chair", employee_id: "EMP-001", email: "alice@example.com", designation: "Chairperson", status: "Active" },
+  { id: "user-2", name: "Bob Secretary", employee_id: "EMP-002", email: "bob@example.com", designation: "Company Secretary", status: "Active" },
+  { id: "user-3", name: "Charlie Member", employee_id: "EMP-003", email: "charlie@example.com", designation: "Director", status: "Active" },
+  { id: "user-4", name: "David Observer", employee_id: "EMP-004", email: "david@example.com", designation: "Observer", status: "Active" },
 ];
 
 const mockRoster: DraftParticipantLink[] = [
