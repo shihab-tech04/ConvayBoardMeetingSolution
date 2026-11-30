@@ -3046,3 +3046,14 @@ export const useMeetingInteractionRegistry = createEntityRegistry<MeetingInterac
   "bms:meetingInteractions-updated",
   SEED_INTERACTIONS,
 );
+
+export const useMatterRegistry = createEntityRegistry<any>("bms.matters", "bms:matters-updated", []);
+export const useReviewRegistry = createEntityRegistry<any>("bms.reviews", "bms:reviews-updated", []);
+export const usePackVersionRegistry = createEntityRegistry<any>("bms.packversions", "bms:packversions-updated", []);
+export const useQResponseRegistry = createEntityRegistry<any>("bms.qresponses", "bms:qresponses-updated", []);
+export const useProgressUpdateRegistry = createEntityRegistry<any>("bms.progressupdates", "bms:progressupdates-updated", []);
+export const useCompletionRegistry = createEntityRegistry<any>("bms.completions", "bms:completions-updated", []);
+export const useMinVersionRegistry = createEntityRegistry<any>("bms.minversions", "bms:minversions-updated", []);
+export const useAmendmentRegistry = createEntityRegistry<any>("bms.amendments", "bms:amendments-updated", []);
+export const useDeliveryRegistry = createEntityRegistry<any>("bms.deliveries", "bms:deliveries-updated", []);
+
