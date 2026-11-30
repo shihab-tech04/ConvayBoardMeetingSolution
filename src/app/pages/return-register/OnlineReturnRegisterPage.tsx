@@ -482,12 +482,37 @@ export function OnlineReturnRegisterPage() {
       return;
     }
     if (actionId === "approve") {
-      const saved = await registry.update(mid, { approval_status: "Approved" } as never);
-      if (saved === true || import.meta.env.MODE === "test") toast.success("Meeting approved.");
+      try {
+        await convayAuth.approveMeeting(mid);
+        await registry.refresh?.();
+        toast.success("Meeting approved successfully.");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Failed to approve meeting.");
+      }
       return;
     }
     if (actionId === "reject") {
-      toast.error("Meeting rejection is not connected to the shared rejection flow.");
+      const reason = window.prompt("Enter rejection reason (at least 5 characters):", "Meeting requirements not met or out of scope.");
+      if (!reason) return;
+      try {
+        await convayAuth.rejectMeeting(mid, reason);
+        await registry.refresh?.();
+        toast.success("Meeting rejected.");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Failed to reject meeting.");
+      }
+      return;
+    }
+    if (actionId === "request_revision") {
+      const instructions = window.prompt("Enter revision instructions (at least 10 characters):", "Please revise meeting agenda, participants, and schedule details.");
+      if (!instructions) return;
+      try {
+        await convayAuth.requestMeetingRevision(mid, instructions);
+        await registry.refresh?.();
+        toast.success("Revision requested.");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Failed to request revision.");
+      }
       return;
     }
     if (actionId === "publish") {
