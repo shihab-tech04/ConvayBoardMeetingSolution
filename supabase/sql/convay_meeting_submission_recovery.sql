@@ -1,4 +1,10 @@
 -- SQL-01 candidate; deploy only after recovery and acceptance gates.
+
+-- Keep the one-time object installation atomic; a failed precondition rolls back every object.
+BEGIN;
+SET LOCAL lock_timeout='5s';
+SET LOCAL statement_timeout='60s';
+SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('convay-sql01-meeting-submission-recovery'));
 create table convay_private.meeting_submission_receipts (
  actor_id uuid not null, request_id uuid not null, tenant_id uuid,
  record_id text not null check (length(record_id) between 1 and 180),
@@ -286,3 +292,5 @@ create constraint trigger convay_complete_meeting_submission
 after insert on convay_private.meeting_submission_receipts
 deferrable initially deferred for each row
 execute function convay_private.require_complete_meeting_submission();
+
+COMMIT;
