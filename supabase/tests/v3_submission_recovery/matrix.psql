@@ -266,3 +266,24 @@ begin
 end $test$;
 reset role;
 select 'SQL-01 frozen context mutation and superseded root-only replay regression PASS' as result;
+
+-- Regression: an authorized generic update must not import another meeting's
+-- existing child into a frozen submission. Preserve original and rollback root.
+set role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',false);
+do $test$
+declare req uuid:='30000000-0000-4000-8000-000000000031';
+begin
+ begin
+  perform public.convay_apply_meeting_submission(req,null,jsonb_build_array(
+   jsonb_build_object('entity_key','bms.meetings','action','create','payload',jsonb_build_object('id','REASSIGN-M','meeting_id','REASSIGN-M','request_id',req)),
+   jsonb_build_object('entity_key','bms.meetingParticipantLinks','action','update','record_id','EXACT-L','payload',jsonb_build_object('meeting_id','REASSIGN-M'))));
+  raise exception 'foreign original child accepted';
+ exception when insufficient_privilege then null; end;
+ if public.convay_read_meeting_submission_batch(req)->>'state' is distinct from 'not_found'
+ or exists(select 1 from public.convay_entity_records where record_id='REASSIGN-M')
+ or not exists(select 1 from public.convay_entity_records where entity_key='bms.meetingParticipantLinks' and record_id='EXACT-L' and payload->>'meeting_id'='EXACT-M' and payload->>'user_id'='U2')
+ then raise exception 'cross meeting reassignment rollback failed'; end if;
+end $test$;
+reset role;
+select 'SQL-01 original child scope regression PASS' as result;

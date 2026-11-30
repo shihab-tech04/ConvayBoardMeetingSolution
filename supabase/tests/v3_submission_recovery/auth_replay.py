@@ -207,6 +207,16 @@ bad_ops=[{"entity_key":"bms.meetings","action":"create","payload":{"id":bad_id,"
 submit(rt,bad_req,bad_ops,expected=(401,403))
 assert recover(rt,bad_req)["state"]=="not_found"
 assert call("/rest/v1/convay_entity_records?entity_key=eq.bms.meetings&record_id=eq."+bad_id,rt)==[]
+# An existing child from another meeting cannot be reassigned by a submission.
+move_req=rid(); move_id="sql01-move-"+rid()
+move_ops=[{"entity_key":"bms.meetings","action":"create","payload":{"id":move_id,"meeting_id":move_id,"meeting_title":"Forbidden child move","approval_status":"Draft","request_id":move_req}},
+          {"entity_key":"bms.meetingParticipantLinks","action":"update","record_id":child_id,"payload":{"meeting_id":move_id}}]
+original_child=row(rt,"bms.meetingParticipantLinks",child_id)
+submit(rt,move_req,move_ops,expected=(401,403))
+assert recover(rt,move_req)["state"]=="not_found"
+assert call("/rest/v1/convay_entity_records?entity_key=eq.bms.meetings&record_id=eq."+move_id,rt)==[]
+assert row(rt,"bms.meetingParticipantLinks",child_id)==original_child
+print("SQL01_ORIGINAL_CHILD_SCOPE_PASS",flush=True)
 # Revoke actual permission then verify server denial with a still-valid token.
 sql(f"DELETE FROM public.convay_role_permissions WHERE role_id='{role}' AND permission_id='mtg_view';")
 recover(lt,req2,expected=(401,403))

@@ -129,6 +129,14 @@ begin
  or v_row.payload->>'meeting_id' is distinct from v_receipt.meeting_id then
    raise exception 'Submission child scope mismatch' using errcode='42501';
  end if;
+ -- Both sides of an update must belong to the frozen submission; checking
+ -- only NEW permits an existing child to be moved from another meeting.
+ if tg_op='UPDATE' then
+   if old.tenant_id is distinct from v_receipt.tenant_id
+      or old.payload->>'meeting_id' is distinct from v_receipt.meeting_id then
+     raise exception 'Submission child original scope mismatch' using errcode='42501';
+   end if;
+ end if;
  v_op:=v_context->'ops'->(v_receipt.child_events+1);
  if v_op->>'entity_key' is distinct from v_row.entity_key
  or v_op->>'action' is distinct from v_action
