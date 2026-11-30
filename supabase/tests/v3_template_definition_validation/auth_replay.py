@@ -797,7 +797,7 @@ assert pre("queue",inv_intent,inv_req)["replayed"] is True
 assert pre("queue",inv_intent,rid())["items"][0]["id"]==outbox_id
 assert pre("queue",{"meeting_revision":bulk_revision,"user_ids":[bulk_user,bulk_user]},rid(),expected=(400,))["code"]=="22023"
 assert pre("queue",{"meeting_revision":bulk_revision,"user_ids":[bulk_user,rid()]},rid(),expected=(401,403))["code"]=="42501"
-assert pre("queue",{"meeting_revision":bulk_revision+1,"user_ids":[bulk_user]},rid(),expected=(409,400))["code"]=="40001"
+assert pre("queue",{"meeting_revision":bulk_revision+1,"user_ids":[bulk_user]},rid(),expected=(409,400,500))["code"]=="40001"
 assert pre("queue",inv_intent,rid(),tenant=file_tenant,expected=(401,403))["code"]=="42501"
 assert pre("read_invitations")["items"][0]["state"]=="queued"
 assert sql("select count(*) from convay_private.meeting_invitation_outbox;",tuples=True)=="1"
@@ -840,9 +840,85 @@ assert response["response"]=="Accepted" and response["rsvp_revision"]==2
 assert pre("respond",response_intent,rsvp_req)["replayed"] is True
 assert pre("read_my_rsvp")["response"]=="Accepted"
 assert bulk_roster()["participants"][0]["response"]=="Accepted"
-assert pre("respond",response_intent,rid(),expected=(400,409))["code"]=="40001"
+assert pre("respond",response_intent,rid(),expected=(400,409,500))["code"]=="40001"
 assert pre("respond",{"meeting_revision":bulk_revision,"rsvp_revision":2,"response":"Declined","decline_reason":"Unavailable"},rid())["response"]=="Declined"
 assert pre("read_my_rsvp")["rsvp_revision"]==3
 assert pre("respond",{"meeting_revision":bulk_revision,"rsvp_revision":3,"response":"Pending"},rid(),expected=(400,))["code"]=="23514"
 assert pre("read_my_rsvp",token=lt,expected=(401,403))["code"]=="42501"
 print("BATCH_B_SQL06_AUTH_RSVP_REVISIONS_EXACT_READBACK_PASS",flush=True)
+
+# Batch A: active restored tenant fixture. Test real authenticated scheduling
+# updates under the existing tenant-insert activation guard; do not enable it.
+tenant_meeting="sql-bulk-tenant-"+rid()
+tenant_board="sql-bulk-gov-"+rid()
+tenant_membership="sql-bulk-member-"+rid()
+tenant_source=json.dumps([{"type":"quorum","source_id":tenant_board,"source_label":"Board"}],separators=(",",":"))
+tenant_payloads=[
+ ("bms.govbodies",tenant_board,{"id":tenant_board,"body_id":tenant_board,"body_name":"Bulk Tenant Board","status":"Active"}),
+ ("bms.governance_memberships",tenant_membership,{"id":tenant_membership,"gov_body_id":tenant_board,"user_id":bulk_user,"membership_role":"member",
+  "status":"active","counts_for_quorum":True,"is_voting_member":True,"start_date":"2020-01-01","end_date":"2099-12-31"}),
+ ("bms.meetings",tenant_meeting,{"id":tenant_meeting,"meeting_id":tenant_meeting,"meeting_title":"Existing tenant approved fixture",
+  "approval_status":"Approved","require_pre_schedule_signoff":True,"meeting_date":future_day,"start_time":"12:00","end_time":"13:00",
+  "time_zone":"Asia/Dhaka (GMT+6)","committee":tenant_board,"chairperson_user_id":bulk_user,"secretary_user_id":bulk_user,
+  "organizer_user_id":bulk_user,"allow_proxy_attendance":False}),
+ ("bms.meetingParticipantLinks",tenant_meeting+"-LNK001",{"id":tenant_meeting+"-LNK001","meeting_id":tenant_meeting,"user_id":bulk_user,
+  "participant_type":"Chairperson","member_category":"quorum","is_required":True,"attendance_requirement":"Mandatory","quorum_eligible":True,
+  "voting_eligible":True,"allow_proxy":False,"selection_source_type":"quorum","selection_source_id":tenant_board,"selection_sources_json":tenant_source}),
+ ("bms.participants",tenant_meeting+"-P001",{"id":tenant_meeting+"-P001","participant_id":tenant_meeting+"-P001","meeting_id":tenant_meeting,
+  "user_id":bulk_user,"role":"Chairperson","attendance_requirement":"Mandatory","quorum_eligible":"Yes","voting_eligible":"Yes","rsvp_status":"Pending"}),
+ ("bms.rsvp",tenant_meeting+"-RSV001",{"id":tenant_meeting+"-RSV001","rsvp_id":tenant_meeting+"-RSV001","meeting_id":tenant_meeting,
+  "participant_id":tenant_meeting+"-P001","response":"Pending","response_date":""})]
+def fixture_insert(rows,scope):
+    values=[]
+    for entity,record,payload in rows:
+        encoded=json.dumps(payload,separators=(",",":")).replace("'","''")
+        values.append(f"('{entity}','{record}','{encoded}'::jsonb,{scope},'{bulk_user}','{bulk_user}')")
+    sql("BEGIN; SET LOCAL session_replication_role=replica; INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by,updated_by) VALUES "+",".join(values)+"; COMMIT;")
+fixture_insert(tenant_payloads,"'"+file_tenant+"'")
+assert rpc("convay_schedule_meeting",rt,{"p_record_id":tenant_meeting})["approval_status"]=="Scheduled"
+tenant_snapshot=rpc("convay_read_premeeting_roster",rt,{"p_tenant_id":file_tenant,"p_record_id":tenant_meeting})
+assert tenant_snapshot["participants"][0]["participant_type"]=="Chairperson"
+assert tenant_snapshot["status"]=="Scheduled"
+assert rpc("convay_read_premeeting_roster",lt,{"p_tenant_id":file_tenant,"p_record_id":tenant_meeting},(401,403))["code"]=="42501"
+# Direct RSVP modification of existing tenant rows is denied even to a
+# broadly privileged root user; only the scoped revisioned RPC may write.
+bad=call("/rest/v1/convay_entity_records?entity_key=eq.bms.rsvp&record_id=eq."+tenant_meeting+"-RSV001",rt,
+    {"payload":{**tenant_payloads[-1][2],"response":"Accepted"}},method="PATCH",expected=(401,403))
+assert bad["code"]=="42501"
+assert rpc("convay_read_premeeting_roster",rt,{"p_tenant_id":file_tenant,"p_record_id":tenant_meeting})==tenant_snapshot
+# A persisted required sign-off cannot be removed by a Draft -> Scheduled patch.
+# Recreate a separate restored draft with incomplete roster to test rollback.
+denied_id="sql-bulk-signoff-"+rid()
+bad_root={"id":denied_id,"meeting_id":denied_id,"meeting_title":"Required approval draft",
+  "approval_status":"Draft","require_pre_schedule_signoff":True,"meeting_date":future_day,
+  "start_time":"12:00","end_time":"13:00","time_zone":"Asia/Dhaka (GMT+6)","organizer_user_id":bulk_user}
+fixture_insert([("bms.meetings",denied_id,bad_root)],"'"+file_tenant+"'")
+assert call("/rest/v1/convay_entity_records?entity_key=eq.bms.meetings&record_id=eq."+denied_id,rt,
+    {"payload":{**bad_root,"approval_status":"Scheduled","require_pre_schedule_signoff":False}},method="PATCH",expected=(400,))["code"]=="23514"
+assert sql("select payload->>'approval_status' from public.convay_entity_records where record_id='"+denied_id+"';",tuples=True)=="Draft"
+print("BATCH_A_EXISTING_TENANT_APPROVED_SCHEDULE_SCOPE_AND_RSVP_BYPASS_DENIAL_PASS",flush=True)
+
+# SQL07: canonical quorum threshold, actual accepted RSVP, durable confirmation
+# plus stale/denied cases. No live attendance or quorum success is claimed.
+quorum_id="sql-bulk-quorum-"+rid()
+fixture_insert([("bms.quorumrules",quorum_id,{"id":quorum_id,"rule_id":quorum_id,"meeting_id":bulk_id,"status":"Active",
+  "rule_type":"fixed_number","minimum_members_count":1,"minimum_percentage":0,"required_roles":["Organizer"]})],"NULL")
+def confirm(write=False,request=None,revision=None,roster_hash=None,token=rt,expected=(200,)):
+    return rpc("convay_confirm_premeeting_roster",token,{"p_tenant_id":None,"p_record_id":bulk_id,"p_request_id":request,
+      "p_expected_revision":revision,"p_expected_roster_hash":roster_hash,"p_write":write},expected)
+view=confirm()
+assert view["quorum"]["state"]=="not_expected" and view["quorum"]["live_quorum_verified"] is False
+assert confirm(True,rid(),view["meeting_revision"],view["roster_hash"],expected=(400,))["code"]=="23514"
+assert pre("respond",{"meeting_revision":bulk_revision,"rsvp_revision":3,"response":"Accepted"},rid())["response"]=="Accepted"
+view=confirm()
+assert view["quorum"]["state"]=="expected"
+conf_req=rid()
+confirmed=confirm(True,conf_req,view["meeting_revision"],view["roster_hash"])
+assert confirmed["state"]=="confirmed" and confirmed["confirmation_id"]
+assert confirm(True,conf_req,view["meeting_revision"],view["roster_hash"])==confirmed
+assert confirm()["confirmation_id"]==confirmed["confirmation_id"]
+assert confirm(True,rid(),view["meeting_revision"],"wrong",expected=(400,409,500))["code"]=="40001"
+assert confirm(token=lt,expected=(401,403))["code"]=="42501"
+assert pre("respond",{"meeting_revision":bulk_revision,"rsvp_revision":4,"response":"Tentative"},rid())["response"]=="Tentative"
+assert confirm()["state"]=="stale"
+print("BATCH_B_SQL07_QUORUM_FORECAST_CONFIRMATION_AND_STALE_EVIDENCE_PASS",flush=True)

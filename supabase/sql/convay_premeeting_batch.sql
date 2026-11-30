@@ -330,7 +330,7 @@ BEGIN
    old_response:=item->>'response';
    IF old_response=response THEN RAISE EXCEPTION 'RSVP response already recorded' USING ERRCODE='23514'; END IF;
    UPDATE public.convay_entity_records SET payload=payload||pg_catalog.jsonb_build_object(
-     'response',response,'response_date',clock_timestamp(),'decline_reason',note,'response_actor_id',a::text)
+     'response',response,'response_date',CASE WHEN EXISTS(SELECT 1 FROM pg_catalog.pg_timezone_names WHERE name=zone) THEN (clock_timestamp() AT TIME ZONE zone)::date ELSE (clock_timestamp() AT TIME ZONE 'UTC')::date END,'response_at',clock_timestamp(),'decline_reason',note,'response_actor_id',a::text)
      WHERE entity_key='bms.rsvp' AND record_id=item->>'rsvp_id' AND tenant_id IS NOT DISTINCT FROM p_tenant_id
        AND revision=(item->>'rsvp_revision')::bigint;
    IF NOT FOUND THEN RAISE EXCEPTION 'RSVP changed concurrently' USING ERRCODE='40001'; END IF;
@@ -440,4 +440,207 @@ GRANT EXECUTE ON FUNCTION convay_private.read_premeeting_roster(uuid,text),publi
  convay_private.premeeting_manage(text,uuid,text,uuid,jsonb),public.convay_premeeting_manage(text,uuid,text,uuid,jsonb) TO authenticated;
 REVOKE ALL ON FUNCTION public.convay_premeeting_delivery_worker(text,text,jsonb) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.convay_premeeting_delivery_worker(text,text,jsonb) TO service_role;
+-- Scoped scheduling guard: tenant activation is still enforced by the existing
+-- BEFORE trigger. A restored existing tenant record can be scheduled only with
+-- current membership, permission, and its original approval requirement.
+CREATE OR REPLACE FUNCTION convay_private.guard_scoped_premeeting_schedule()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $
+DECLARE old_status text; required_before text; required_after text;
+BEGIN
+ IF new.entity_key<>'bms.meetings' OR new.tenant_id IS NULL
+   OR coalesce(new.payload->>'approval_status','') NOT IN ('Scheduled','Published') THEN RETURN new; END IF;
+ IF TG_OP='UPDATE' THEN
+   old_status:=old.payload->>'approval_status';
+   required_before:=lower(btrim(coalesce(old.payload->>'require_pre_schedule_signoff','')));
+   IF old_status=new.payload->>'approval_status' THEN RETURN new; END IF;
+ ELSE old_status:='';required_before:=''; END IF;
+ required_after:=lower(btrim(coalesce(new.payload->>'require_pre_schedule_signoff','')));
+ PERFORM convay_private.premeeting_actor(new.tenant_id,'mtg_update');
+ PERFORM convay_private.premeeting_manager(new);
+ IF new.payload->>'approval_status'='Scheduled' AND old_status IS DISTINCT FROM 'Approved'
+   AND (required_before IN ('true','yes','1','required','on') OR required_after IN ('true','yes','1','required','on')) THEN
+   RAISE EXCEPTION 'Persisted sign-off requires approval before scheduling' USING ERRCODE='23514'; END IF;
+ IF convay_private.meeting_window(new.payload->>'meeting_date',new.payload->>'start_time',new.payload->>'end_time',new.payload->>'time_zone') IS NULL THEN
+   RAISE EXCEPTION 'Valid canonical meeting window required' USING ERRCODE='23514'; END IF;
+ RETURN new;
+END $;
+CREATE TRIGGER convay_a8_scoped_premeeting_schedule BEFORE INSERT OR UPDATE OF payload ON public.convay_entity_records
+ FOR EACH ROW EXECUTE FUNCTION convay_private.guard_scoped_premeeting_schedule();
+
+-- Final-state validation is deferred so the existing atomic parent-first
+-- submission can complete all its children before checking the invariant.
+CREATE OR REPLACE FUNCTION convay_private.check_scoped_scheduled_roster()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $
+DECLARE m public.convay_entity_records%ROWTYPE; tenant uuid; mid text; key text;
+BEGIN
+ IF TG_OP='DELETE' THEN tenant:=old.tenant_id;mid:=old.payload->>'meeting_id';key:=old.entity_key;
+ ELSE tenant:=new.tenant_id;mid:=new.payload->>'meeting_id';key:=new.entity_key; END IF;
+ IF tenant IS NULL OR key NOT IN ('bms.meetings','bms.meetingParticipantLinks','bms.participants','bms.rsvp') THEN RETURN NULL; END IF;
+ IF TG_OP='UPDATE' AND key='bms.meetings' AND old.payload->>'approval_status'=new.payload->>'approval_status'
+   AND old.payload->'meeting_date' IS NOT DISTINCT FROM new.payload->'meeting_date'
+   AND old.payload->'start_time' IS NOT DISTINCT FROM new.payload->'start_time'
+   AND old.payload->'end_time' IS NOT DISTINCT FROM new.payload->'end_time'
+   AND old.payload->'time_zone' IS NOT DISTINCT FROM new.payload->'time_zone'
+   AND old.payload->'committee' IS NOT DISTINCT FROM new.payload->'committee'
+   AND old.payload->'chairperson_user_id' IS NOT DISTINCT FROM new.payload->'chairperson_user_id'
+   AND old.payload->'secretary_user_id' IS NOT DISTINCT FROM new.payload->'secretary_user_id'
+   AND old.payload->'organizer_user_id' IS NOT DISTINCT FROM new.payload->'organizer_user_id'
+   AND old.payload->'allow_proxy_attendance' IS NOT DISTINCT FROM new.payload->'allow_proxy_attendance'
+   AND old.payload->'proxy_cutoff_hours' IS NOT DISTINCT FROM new.payload->'proxy_cutoff_hours'
+ THEN RETURN NULL; END IF;
+ IF TG_OP='UPDATE' AND key<>'bms.meetings' AND old.payload->>'meeting_id' IS DISTINCT FROM new.payload->>'meeting_id' THEN
+   RAISE EXCEPTION 'Canonical scheduled child cannot change meeting identity' USING ERRCODE='23514'; END IF;
+ SELECT * INTO m FROM public.convay_entity_records x WHERE x.entity_key='bms.meetings'
+   AND x.tenant_id=tenant AND x.payload->>'meeting_id'=mid FOR UPDATE NOWAIT;
+ IF NOT FOUND OR m.payload->>'approval_status' NOT IN ('Scheduled','Published') THEN RETURN NULL; END IF;
+ PERFORM convay_private.premeeting_actor(tenant,'mtg_view');
+ PERFORM convay_private.premeeting_roster(m);
+ RETURN NULL;
+END $;
+CREATE CONSTRAINT TRIGGER convay_z9_scoped_scheduled_roster
+ AFTER INSERT OR UPDATE OR DELETE ON public.convay_entity_records
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION convay_private.check_scoped_scheduled_roster();
+
+-- Prevent a direct tenant registry PATCH from bypassing the revisioned
+-- participant-response contract. Do not rewrite legacy unscoped admin paths.
+-- Only the exact SECURITY DEFINER owner of premeeting_manage may execute a
+-- protected RSVP mutation, and the request still binds auth.uid() to self.
+CREATE OR REPLACE FUNCTION convay_private.guard_scoped_rsvp_response()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $
+DECLARE owner_name name; user_text text; mid text;
+BEGIN
+ IF new.tenant_id IS NULL OR new.entity_key NOT IN ('bms.rsvp','bms.participants') THEN RETURN new; END IF;
+ IF new.entity_key='bms.rsvp' THEN
+   IF old.payload->'response' IS NOT DISTINCT FROM new.payload->'response'
+    AND old.payload->'response_date' IS NOT DISTINCT FROM new.payload->'response_date'
+    AND old.payload->'response_at' IS NOT DISTINCT FROM new.payload->'response_at'
+    AND old.payload->'decline_reason' IS NOT DISTINCT FROM new.payload->'decline_reason'
+    AND old.payload->'response_actor_id' IS NOT DISTINCT FROM new.payload->'response_actor_id'
+    AND old.payload->'proxy_nominee' IS NOT DISTINCT FROM new.payload->'proxy_nominee' THEN RETURN new; END IF;
+ ELSE
+   IF old.payload->'rsvp_status' IS NOT DISTINCT FROM new.payload->'rsvp_status' THEN RETURN new; END IF;
+ END IF;
+ SELECT pg_catalog.pg_get_userbyid(p.proowner) INTO owner_name FROM pg_catalog.pg_proc p
+  WHERE p.oid='convay_private.premeeting_manage(text,uuid,text,uuid,jsonb)'::regprocedure;
+ IF current_user IS DISTINCT FROM owner_name OR auth.uid() IS NULL
+    OR NOT convay_private.tenant_member_active(new.tenant_id)
+ THEN RAISE EXCEPTION 'Use the revisioned RSVP response RPC' USING ERRCODE='42501'; END IF;
+ IF new.entity_key='bms.rsvp' THEN
+   SELECT p.payload->>'user_id' INTO user_text FROM public.convay_entity_records p
+    WHERE p.entity_key='bms.participants' AND p.tenant_id=new.tenant_id AND p.record_id=new.payload->>'participant_id'
+    AND p.payload->>'meeting_id'=new.payload->>'meeting_id';
+ ELSE user_text:=new.payload->>'user_id'; END IF;
+ IF user_text IS DISTINCT FROM auth.uid()::text THEN RAISE EXCEPTION 'RSVP actor mismatch' USING ERRCODE='42501'; END IF;
+ RETURN new;
+END $;
+CREATE TRIGGER convay_a8_scoped_rsvp_response BEFORE UPDATE OF payload ON public.convay_entity_records
+ FOR EACH ROW EXECUTE FUNCTION convay_private.guard_scoped_rsvp_response();
+
+-- SQL07 immutable confirmation evidence, bound to canonical meeting and all
+-- three roster row revisions. Does not set attendance/live quorum or invent a
+-- status transition. A changed schedule, roster, response or rule is stale.
+CREATE TABLE convay_private.meeting_roster_confirmations (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),tenant_id uuid,meeting_record_id text NOT NULL,
+ meeting_revision bigint NOT NULL,roster_hash text NOT NULL,policy_hash text NOT NULL,
+ roster jsonb NOT NULL,quorum jsonb NOT NULL,confirmed_by uuid NOT NULL,request_id uuid NOT NULL,
+ confirmed_at timestamptz NOT NULL DEFAULT clock_timestamp(),UNIQUE(confirmed_by,request_id),
+ UNIQUE(meeting_record_id,meeting_revision,roster_hash,policy_hash)
+);
+ALTER TABLE convay_private.meeting_roster_confirmations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON convay_private.meeting_roster_confirmations FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE OR REPLACE FUNCTION convay_private.premeeting_quorum_forecast(m public.convay_entity_records,roster jsonb)
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $
+DECLARE q public.convay_entity_records%ROWTYPE; chosen public.convay_entity_records%ROWTYPE;
+ n int:=0; eligible int; accepted int; required int; minimum int; pct numeric; roles text[];
+ role_name text; missing_roles text[]:='{}'; required_unaccepted int; mid text:=m.payload->>'meeting_id';
+BEGIN
+ SELECT count(*) FILTER(WHERE value->'quorum_eligible'='true'::jsonb),
+        count(*) FILTER(WHERE value->'quorum_eligible'='true'::jsonb AND value->>'response'='Accepted'),
+        count(*) FILTER(WHERE value->'is_required'='true'::jsonb AND value->>'response'<>'Accepted')
+ INTO eligible,accepted,required_unaccepted FROM pg_catalog.jsonb_array_elements(roster);
+ FOR q IN SELECT * FROM public.convay_entity_records r WHERE r.entity_key='bms.quorumrules'
+    AND r.tenant_id IS NOT DISTINCT FROM m.tenant_id AND r.payload->>'status'='Active'
+    AND r.payload->>'meeting_id'=mid ORDER BY r.record_id FOR SHARE NOWAIT LOOP
+   chosen:=q;n:=n+1;
+ END LOOP;
+ IF n=0 THEN
+   FOR q IN SELECT * FROM public.convay_entity_records r WHERE r.entity_key='bms.quorumrules'
+     AND r.tenant_id IS NOT DISTINCT FROM m.tenant_id AND r.payload->>'status'='Active'
+     AND nullif(r.payload->>'meeting_id','') IS NULL
+     AND r.payload->>'governance_body_id'=m.payload->>'committee'
+     ORDER BY r.record_id FOR SHARE NOWAIT LOOP chosen:=q;n:=n+1; END LOOP;
+ END IF;
+ IF n=0 THEN RETURN pg_catalog.jsonb_build_object('state','not_configured','eligible',eligible,
+    'accepted',accepted,'required_unaccepted',required_unaccepted,'live_quorum_verified',false); END IF;
+ IF n<>1 OR coalesce(chosen.payload->>'rule_type','') NOT IN ('fixed_number','percentage')
+    OR coalesce(chosen.payload->>'minimum_members_count','') !~ '^[0-9]{1,6}
+    OR coalesce(chosen.payload->>'minimum_percentage','') !~ '^[0-9]{1,3}(\.[0-9]{1,2})? THEN
+   RAISE EXCEPTION 'Canonical quorum policy is ambiguous or unsupported' USING ERRCODE='23514'; END IF;
+ minimum:=(chosen.payload->>'minimum_members_count')::int;pct:=(chosen.payload->>'minimum_percentage')::numeric;
+ IF minimum>100000 OR pct>100 THEN RAISE EXCEPTION 'Invalid quorum thresholds' USING ERRCODE='23514'; END IF;
+ required:=greatest(minimum,ceil(eligible*pct/100)::int);
+ IF required<1 THEN RAISE EXCEPTION 'Positive quorum threshold required' USING ERRCODE='23514'; END IF;
+ IF pg_catalog.jsonb_typeof(chosen.payload->'required_roles')='array' THEN
+   SELECT array_agg(value) INTO roles FROM pg_catalog.jsonb_array_elements_text(chosen.payload->'required_roles');
+ ELSIF pg_catalog.jsonb_typeof(chosen.payload->'required_roles')='string' THEN roles:=string_to_array(chosen.payload->>'required_roles',',');
+ ELSE roles:='{}'; END IF;
+ FOREACH role_name IN ARRAY coalesce(roles,'{}') LOOP
+   role_name:=btrim(role_name);
+   IF role_name<>'' AND NOT EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(roster) a
+      WHERE a.value->>'participant_type'=role_name AND a.value->>'response'='Accepted')
+   THEN missing_roles:=array_append(missing_roles,role_name); END IF;
+ END LOOP;
+ RETURN pg_catalog.jsonb_build_object('state',CASE WHEN accepted>=required AND required_unaccepted=0 AND cardinality(missing_roles)=0 THEN 'expected' ELSE 'not_expected' END,
+  'eligible',eligible,'accepted',accepted,'required',required,'required_unaccepted',required_unaccepted,
+  'missing_roles',to_jsonb(missing_roles),'rule_id',chosen.record_id,'rule_revision',chosen.revision,'live_quorum_verified',false);
+END $;
+
+CREATE OR REPLACE FUNCTION convay_private.confirm_premeeting_roster(p_tenant_id uuid,p_record_id text,p_request_id uuid,p_expected_revision bigint,p_expected_roster_hash text,p_write boolean)
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $
+DECLARE m public.convay_entity_records%ROWTYPE; r jsonb; q jsonb; rh text; qh text;
+ old_row convay_private.meeting_roster_confirmations%ROWTYPE; current_row convay_private.meeting_roster_confirmations%ROWTYPE;
+BEGIN
+ m:=convay_private.premeeting_root(p_tenant_id,p_record_id,'mtg_view');
+ PERFORM convay_private.premeeting_manager(m);
+ r:=convay_private.premeeting_roster(m);q:=convay_private.premeeting_quorum_forecast(m,r);
+ rh:=encode(sha256(convert_to(r::text,'UTF8')),'hex');qh:=encode(sha256(convert_to(q::text,'UTF8')),'hex');
+ SELECT * INTO current_row FROM convay_private.meeting_roster_confirmations WHERE meeting_record_id=m.record_id
+   AND tenant_id IS NOT DISTINCT FROM p_tenant_id AND meeting_revision=m.revision AND roster_hash=rh AND policy_hash=qh;
+ IF NOT coalesce(p_write,false) THEN
+   RETURN pg_catalog.jsonb_build_object('meeting_revision',m.revision,'roster_hash',rh,'quorum',q,
+     'state',CASE WHEN current_row.id IS NOT NULL THEN 'confirmed'
+        WHEN EXISTS(SELECT 1 FROM convay_private.meeting_roster_confirmations c WHERE c.meeting_record_id=m.record_id AND c.tenant_id IS NOT DISTINCT FROM p_tenant_id)
+        THEN 'stale' ELSE 'not_confirmed' END,'confirmation_id',current_row.id);
+ END IF;
+ IF p_request_id IS NULL OR p_expected_revision IS DISTINCT FROM m.revision OR p_expected_roster_hash IS DISTINCT FROM rh THEN
+   RAISE EXCEPTION 'Meeting roster revision is stale' USING ERRCODE='40001'; END IF;
+ IF m.payload->>'approval_status' NOT IN ('Scheduled','Published') OR q->>'state'<>'expected' THEN
+   RAISE EXCEPTION 'Required participant and configured quorum forecast must pass' USING ERRCODE='23514'; END IF;
+ IF EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(r) a
+    WHERE a.value->'is_required'='true'::jsonb AND a.value->>'response'<>'Accepted') THEN
+   RAISE EXCEPTION 'Required RSVP not accepted' USING ERRCODE='23514'; END IF;
+ SELECT * INTO old_row FROM convay_private.meeting_roster_confirmations WHERE confirmed_by=auth.uid() AND request_id=p_request_id;
+ IF FOUND AND (old_row.meeting_record_id<>m.record_id OR old_row.tenant_id IS DISTINCT FROM p_tenant_id
+   OR old_row.meeting_revision<>m.revision OR old_row.roster_hash<>rh OR old_row.policy_hash<>qh) THEN
+   RAISE EXCEPTION 'Confirmation intent differs' USING ERRCODE='22023'; END IF;
+ IF current_row.id IS NULL THEN
+   INSERT INTO convay_private.meeting_roster_confirmations(tenant_id,meeting_record_id,meeting_revision,roster_hash,policy_hash,roster,quorum,confirmed_by,request_id)
+     VALUES(p_tenant_id,m.record_id,m.revision,rh,qh,r,q,auth.uid(),p_request_id) RETURNING * INTO current_row;
+ END IF;
+ RETURN pg_catalog.jsonb_build_object('meeting_revision',m.revision,'roster_hash',rh,'quorum',q,'state','confirmed',
+    'confirmation_id',current_row.id,'confirmed_by',current_row.confirmed_by,'confirmed_at',current_row.confirmed_at);
+END $;
+CREATE OR REPLACE FUNCTION public.convay_confirm_premeeting_roster(p_tenant_id uuid,p_record_id text,p_request_id uuid,p_expected_revision bigint,p_expected_roster_hash text,p_write boolean)
+RETURNS jsonb LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path='' AS $
+ SELECT convay_private.confirm_premeeting_roster(p_tenant_id,p_record_id,p_request_id,p_expected_revision,p_expected_roster_hash,p_write)
+$;
+REVOKE ALL ON FUNCTION convay_private.guard_scoped_premeeting_schedule(),convay_private.check_scoped_scheduled_roster(),
+ convay_private.guard_scoped_rsvp_response(),convay_private.premeeting_quorum_forecast(public.convay_entity_records,jsonb)
+ FROM PUBLIC,anon,authenticated,service_role;
+REVOKE ALL ON FUNCTION convay_private.confirm_premeeting_roster(uuid,text,uuid,bigint,text,boolean),
+ public.convay_confirm_premeeting_roster(uuid,text,uuid,bigint,text,boolean) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION convay_private.confirm_premeeting_roster(uuid,text,uuid,bigint,text,boolean),
+ public.convay_confirm_premeeting_roster(uuid,text,uuid,bigint,text,boolean) TO authenticated;
+
 COMMIT;
