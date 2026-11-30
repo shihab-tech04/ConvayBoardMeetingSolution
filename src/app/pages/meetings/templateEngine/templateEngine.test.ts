@@ -127,10 +127,15 @@ test("cloning is immutable, prevents duplicate canonical system bindings across 
   assert.equal(dupCheck.allowed, false);
   assert.match(dupCheck.reason ?? "", /already provides/i);
 
-  // Backend-required options remain unavailable
-  const unsupported = getCatalogOption("MT-24");
-  assert.equal(unsupported?.capabilityStatus, "backend_required");
-  const backendCheck = canAddCatalogStep(unsupported!, []);
+  // Batch B & C (MT-26..40) are unlocked; synthetic backend_required options remain blocked
+  const mt26 = getCatalogOption("MT-26");
+  assert.equal(mt26?.capabilityStatus, "supported");
+  const syntheticBackend = {
+    ...mt26!,
+    capabilityStatus: "backend_required" as const,
+    unavailableReason: "Requires unreleased backend RPC.",
+  };
+  const backendCheck = canAddCatalogStep(syntheticBackend, []);
   assert.equal(backendCheck.allowed, false);
   assert.ok((backendCheck.reason ?? "").length > 10);
 

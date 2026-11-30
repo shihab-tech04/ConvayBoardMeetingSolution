@@ -1,4 +1,4 @@
-import { Eye, Download, Printer, CheckCircle, XCircle, Pencil, Send, RotateCcw, UserCheck, Play, RefreshCw, Ban, Users, UserPlus, AlertTriangle, Calendar, Clock, BarChart2, ListChecks, FileText, Package, Upload, UploadCloud, Scale, FileCheck2, ClipboardList, BookOpen } from "lucide-react";
+import { Eye, Download, Printer, CheckCircle, XCircle, Pencil, Send, RotateCcw, UserCheck, Play, RefreshCw, Ban, Users, UserPlus, AlertTriangle, Calendar, Clock, BarChart2, ListChecks, FileText, Package, Upload, UploadCloud, Scale, FileCheck2, ClipboardList, BookOpen, ShieldCheck, DoorClosed, MessageSquare, Archive } from "lucide-react";
 import type { ColDef, FlatCol, RowAction, FilterDef, TableRow } from "../pages/modulePageUtils";
 import { fc, BADGE, ZONES, CIRCLES, AY_OPTS, CIRCLES_DATA, NAMES } from "../pages/modulePageUtils";
 
@@ -82,11 +82,21 @@ export const MEETING_FULL_ACTIONS: RowAction[] = [
   { id: "create_board_pack",        label: "Create Board Pack",       icon: Package,        color: "#8b5cf6" },
   { id: "publish_board_pack",       label: "Publish Board Pack",      icon: Upload,         color: "#22c55e" },
   { id: "upload_new_version",       label: "Upload New Version",      icon: UploadCloud,    color: "#3b82f6" },
-  // ── Outcomes ─────────────────────────────────────────────────────────────
+  // ── Live Session (Batch B: MT-26..33) ────────────────────────────────────
+  { id: "record_attendance",        label: "Record Attendance",       icon: UserCheck,      color: "#0ea5e9" },
+  { id: "verify_quorum",            label: "Verify Quorum",           icon: ShieldCheck,    color: "#6366f1" },
+  { id: "assign_action_item",       label: "Assign Action Item",      icon: ClipboardList,  color: "#0284c7" },
+  { id: "end_meeting",              label: "End Meeting",             icon: DoorClosed,     color: "#dc2626" },
+  // ── Outcomes & Post-Meeting (Batch C: MT-34..40) ─────────────────────────
   { id: "view_decisions",           label: "View Decisions",          icon: Scale,          color: "#6366f1" },
   { id: "view_resolutions",         label: "View Resolutions",        icon: FileCheck2,     color: "#8b5cf6" },
   { id: "view_actions",             label: "View Actions",            icon: ClipboardList,  color: "#f59e0b" },
   { id: "prepare_minutes",          label: "Prepare Minutes",         icon: BookOpen,       color: "#22c55e" },
+  { id: "review_minutes",           label: "Review & Approve Minutes",icon: CheckCircle,    color: "#10b981" },
+  { id: "publish_minutes",          label: "Publish Minutes",         icon: Send,           color: "#2563eb" },
+  { id: "action_followup",          label: "Action Follow-up",        icon: ListChecks,     color: "#0284c7" },
+  { id: "meeting_feedback",         label: "Meeting Feedback",        icon: MessageSquare,  color: "#8b5cf6" },
+  { id: "archive_meeting",          label: "Archive Meeting",         icon: Archive,        color: "#64748b" },
 ];
 
 // ─── Filter Definitions ───────────────────────────────────────────────────────

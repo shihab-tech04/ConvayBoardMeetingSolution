@@ -471,6 +471,165 @@ export function validateTemplateWorkflowDependencies(
       }
     }
 
+    // MT-05 Availability Check dates & candidate slots
+    if (keys.has("availability_deadline") || keys.has("create_availability_poll_on_save")) {
+      const deadline = String(values.availability_deadline ?? "").trim();
+      if (deadline) {
+        if (!isValidIsoDateString(deadline)) {
+          blockers.push({ label: "Enter a valid availability response deadline.", stepIndex });
+        } else if (validMeetingDate && deadline > validMeetingDate) {
+          blockers.push({ label: "Availability deadline cannot be after the meeting date.", stepIndex });
+        }
+      }
+      const openPoll =
+        values.create_availability_poll_on_save === true ||
+        values.create_availability_poll_on_save === "true";
+      const hasSlot = [values.candidate_slot_1, values.candidate_slot_2, values.candidate_slot_3].some(
+        (s) => String(s ?? "").trim().length > 0,
+      );
+      if (openPoll && !hasSlot) {
+        blockers.push({ label: "Add at least one candidate slot when opening an availability poll.", stepIndex });
+      }
+    }
+
+    // MT-12 Previous Meeting Review validation
+    if (keys.has("previous_meeting_id")) {
+      const prevId = String(values.previous_meeting_id ?? "").trim();
+      const currentMid = String(values.meeting_id ?? values._draft_meeting_id ?? "").trim();
+      if (prevId && currentMid && prevId === currentMid) {
+        blockers.push({ label: "A meeting cannot reference itself as the previous meeting.", stepIndex });
+      }
+    }
+
+    // MT-20 RSVP cutoff hours
+    if (keys.has("rsvp_cutoff_hours")) {
+      const rawCutoff = String(values.rsvp_cutoff_hours ?? "").trim();
+      if (rawCutoff !== "") {
+        const hrs = Number(rawCutoff);
+        if (!Number.isFinite(hrs) || hrs < 0 || hrs > 720) {
+          blockers.push({ label: "RSVP cutoff lead time must be between 0 and 720 hours.", stepIndex });
+        }
+      }
+    }
+
+    // MT-21 Proxy cutover hours
+    if (keys.has("confirm_proxy_cutover_hours")) {
+      const rawCutover = String(values.confirm_proxy_cutover_hours ?? "").trim();
+      if (rawCutover !== "") {
+        const hrs = Number(rawCutover);
+        if (!Number.isFinite(hrs) || hrs < 0 || hrs > 168) {
+          blockers.push({ label: "Alternate cutover lead time must be between 0 and 168 hours.", stepIndex });
+        }
+      }
+    }
+
+    // MT-24 Meeting Reminders validation
+    if (keys.has("reminder_hours_before")) {
+      const enabled = values.reminder_enabled === true || values.reminder_enabled === "true";
+      const rawLead = String(values.reminder_hours_before ?? "").trim();
+      if (enabled && rawLead !== "") {
+        const hrs = Number(rawLead);
+        if (!Number.isFinite(hrs) || hrs < 1 || hrs > 720) {
+          blockers.push({ label: "Reminder lead time must be between 1 and 720 hours.", stepIndex });
+        }
+      }
+    }
+
+    // Batch B (MT-26..33) During-Meeting policy validations
+    if (keys.has("early_join_minutes")) {
+      const raw = String(values.early_join_minutes ?? "").trim();
+      if (raw !== "") {
+        const mins = Number(raw);
+        if (!Number.isFinite(mins) || mins < 0 || mins > 120) {
+          blockers.push({ label: "Early join window must be between 0 and 120 minutes.", stepIndex });
+        }
+      }
+    }
+    if (keys.has("late_arrival_threshold_mins")) {
+      const raw = String(values.late_arrival_threshold_mins ?? "").trim();
+      if (raw !== "") {
+        const mins = Number(raw);
+        if (!Number.isFinite(mins) || mins < 1 || mins > 120) {
+          blockers.push({ label: "Late arrival threshold must be between 1 and 120 minutes.", stepIndex });
+        }
+      }
+    }
+    if (keys.has("default_speaker_limit_mins")) {
+      const raw = String(values.default_speaker_limit_mins ?? "").trim();
+      if (raw !== "") {
+        const mins = Number(raw);
+        if (!Number.isFinite(mins) || mins < 1 || mins > 60) {
+          blockers.push({ label: "Default speaker time limit must be between 1 and 60 minutes.", stepIndex });
+        }
+      }
+    }
+    if (keys.has("resolution_code_prefix")) {
+      const prefix = String(values.resolution_code_prefix ?? "").trim();
+      if (prefix && !/^[A-Z0-9-]{2,12}$/.test(prefix)) {
+        blockers.push({
+          label: "Resolution reference prefix must be 2–12 uppercase letters, numbers, or hyphens.",
+          stepIndex,
+        });
+      }
+    }
+    if (keys.has("action_default_due_days")) {
+      const raw = String(values.action_default_due_days ?? "").trim();
+      if (raw !== "") {
+        const days = Number(raw);
+        if (!Number.isFinite(days) || days < 1 || days > 365) {
+          blockers.push({ label: "Default action due window must be between 1 and 365 days.", stepIndex });
+        }
+      }
+    }
+
+    // Batch C (MT-34..40) Post-Meeting policy validations
+    if (keys.has("minutes_draft_due_days")) {
+      const raw = String(values.minutes_draft_due_days ?? "").trim();
+      if (raw !== "") {
+        const days = Number(raw);
+        if (!Number.isFinite(days) || days < 1 || days > 60) {
+          blockers.push({ label: "Minutes draft turnaround SLA must be between 1 and 60 days.", stepIndex });
+        }
+      }
+    }
+    if (keys.has("minutes_review_window_days")) {
+      const raw = String(values.minutes_review_window_days ?? "").trim();
+      if (raw !== "") {
+        const days = Number(raw);
+        if (!Number.isFinite(days) || days < 1 || days > 60) {
+          blockers.push({ label: "Minutes review window must be between 1 and 60 days.", stepIndex });
+        }
+      }
+    }
+    if (keys.has("followup_overdue_escalation_days")) {
+      const raw = String(values.followup_overdue_escalation_days ?? "").trim();
+      if (raw !== "") {
+        const days = Number(raw);
+        if (!Number.isFinite(days) || days < 1 || days > 90) {
+          blockers.push({ label: "Overdue action escalation threshold must be between 1 and 90 days.", stepIndex });
+        }
+      }
+    }
+    if (keys.has("feedback_window_days")) {
+      const enabled = values.feedback_enabled === true || values.feedback_enabled === "true";
+      const raw = String(values.feedback_window_days ?? "").trim();
+      if (enabled && raw !== "") {
+        const days = Number(raw);
+        if (!Number.isFinite(days) || days < 1 || days > 90) {
+          blockers.push({ label: "Feedback collection window must be between 1 and 90 days.", stepIndex });
+        }
+      }
+    }
+    if (keys.has("archive_retention_years")) {
+      const raw = String(values.archive_retention_years ?? "").trim();
+      if (raw !== "") {
+        const yrs = Number(raw);
+        if (!Number.isFinite(yrs) || yrs < 1 || yrs > 99) {
+          blockers.push({ label: "Archival retention period must be between 1 and 99 years.", stepIndex });
+        }
+      }
+    }
+
     // 2. Validate component-specific prerequisites
     if (step.componentId === "participant_selector") {
       const links = ctx.participantLinks ?? [];
