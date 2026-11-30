@@ -224,3 +224,45 @@ begin
  if has_function_privilege('anon','public.convay_apply_meeting_submission(uuid,uuid,jsonb)','EXECUTE') or has_function_privilege('anon','public.convay_read_meeting_submission_batch(uuid)','EXECUTE') then raise exception 'anonymous batch grant'; end if;
 end $test$;
 select 'SQL-01 exact-batch fixture: replay, changed intent, repeat scheduling, child identities, rollback and scope PASS' as result;
+
+-- Regression: a caller must not swap child operations after the root sealed
+-- the original context hash, even inside a raw authenticated SQL transaction.
+set role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',false);
+do $test$
+declare
+ req uuid:='30000000-0000-4000-8000-000000000020';
+ req2 uuid:='30000000-0000-4000-8000-000000000021';
+ req3 uuid:='30000000-0000-4000-8000-000000000022';
+ ops jsonb; ctx jsonb; altered jsonb;
+begin
+ ops:=jsonb_build_array(
+ jsonb_build_object('entity_key','bms.meetings','action','create','payload',jsonb_build_object('id','SWAP-M','meeting_id','SWAP-M','request_id',req)),
+ jsonb_build_object('entity_key','bms.meetingParticipantLinks','action','create','payload',jsonb_build_object('id','SWAP-L','meeting_id','SWAP-M','user_id','U1')));
+ ctx:=jsonb_build_object('actor_id',auth.uid(),'request_id',req,'tenant_id',null,'record_id','SWAP-M',
+ 'batch_hash',encode(sha256(convert_to(ops::text,'UTF8')),'hex'),'batch_size',2,'ops',ops);
+ begin
+  perform set_config('convay.submission_context',ctx::text,true);
+  perform public.convay_apply_entity_batch(jsonb_build_array(ops->0));
+  altered:=jsonb_set(ctx,'{ops,1,payload,user_id}','"U2"');
+  perform set_config('convay.submission_context',altered::text,true);
+  perform public.convay_apply_entity_batch(jsonb_build_array(altered->'ops'->1));
+  raise exception 'swapped intent unexpectedly accepted';
+ exception when insufficient_privilege then null; end;
+ if exists(select 1 from public.convay_entity_records where record_id in ('SWAP-M','SWAP-L'))
+ or public.convay_read_meeting_submission(req)->>'state'<>'not_found' then raise exception 'swapped batch did not roll back'; end if;
+ ops:=jsonb_build_array(jsonb_build_object('entity_key','bms.meetings','action','create',
+ 'payload',jsonb_build_object('id','ROOT-ONLY','meeting_id','ROOT-ONLY','request_id',req2)));
+ if public.convay_apply_meeting_submission(req2,null,ops)->>'state'<>'committed' then raise exception 'root-only initial write'; end if;
+ if public.convay_apply_meeting_submission(req3,null,jsonb_build_array(jsonb_build_object(
+ 'entity_key','bms.meetings','action','update','record_id','ROOT-ONLY',
+ 'payload',jsonb_build_object('request_id',req3,'meeting_id','ROOT-ONLY','title','Scheduled'))))->>'state'<>'committed' then raise exception 'root-only new schedule'; end if;
+ if public.convay_read_meeting_submission_batch(req2)->>'state'<>'unavailable'
+ or public.convay_read_meeting_submission(req2)->>'state'<>'committed' then raise exception 'old root-only receipt confused with current submission'; end if;
+ begin
+  perform public.convay_apply_meeting_submission(req2,null,ops);
+  raise exception 'superseded root replay accepted';
+ exception when object_not_in_prerequisite_state then null; end;
+end $test$;
+reset role;
+select 'SQL-01 frozen context mutation and superseded root-only replay regression PASS' as result;

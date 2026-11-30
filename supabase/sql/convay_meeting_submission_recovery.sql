@@ -39,8 +39,8 @@ begin
  if v_request_text !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
   raise exception 'Invalid meeting request ID' using errcode='22023';
  end if;
- if not ((new.tenant_id is null and convay_private.legacy_unscoped_authorized())
- or convay_private.tenant_member_active(new.tenant_id)) then
+ if not coalesce(((new.tenant_id is null and convay_private.legacy_unscoped_authorized())
+ or convay_private.tenant_member_active(new.tenant_id)),false) then
   raise exception 'Meeting request scope denied' using errcode='42501';
  end if;
  if v_context is not null and (
@@ -76,7 +76,7 @@ declare
  v_actor uuid:=auth.uid();
  v_receipt convay_private.meeting_submission_receipts%rowtype;
 begin
- if v_actor is null or not convay_private.registry_authorized('bms.meetings','read') then
+ if v_actor is null or not coalesce(convay_private.registry_authorized('bms.meetings','read'),false) then
   raise exception 'Meeting read permission required' using errcode='42501';
  end if;
  if p_request_id is null then raise exception 'Request ID required' using errcode='22023'; end if;
@@ -120,6 +120,11 @@ begin
  where actor_id=auth.uid() and request_id=(v_context->>'request_id')::uuid
  and recorded_xid=pg_catalog.pg_current_xact_id() for update;
  if not found or v_receipt.batch_hash is distinct from v_context->>'batch_hash'
+ or v_context->>'actor_id' is distinct from auth.uid()::text
+ or v_context->>'record_id' is distinct from v_receipt.record_id
+ or (v_context->>'tenant_id')::uuid is distinct from v_receipt.tenant_id
+ or (v_context->>'batch_size')::integer is distinct from v_receipt.batch_size
+ or v_receipt.batch_hash is distinct from pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((v_context->'ops')::text,'UTF8')),'hex')
  or v_row.tenant_id is distinct from v_receipt.tenant_id
  or v_row.payload->>'meeting_id' is distinct from v_receipt.meeting_id then
    raise exception 'Submission child scope mismatch' using errcode='42501';
@@ -157,6 +162,16 @@ begin
  select * into strict v_receipt from convay_private.meeting_submission_receipts
  where actor_id=auth.uid() and request_id=p_request_id;
  if v_receipt.batch_hash is null then return v_base||'{"state":"legacy_receipt"}'::jsonb; end if;
+ -- The historical receipt remains recoverable; this exact endpoint must not
+ -- acknowledge a superseded draft/schedule as the current submission.
+ if not exists(select 1 from public.convay_entity_records r
+   where r.entity_key='bms.meetings' and r.record_id=v_receipt.record_id
+   and r.created_at=v_receipt.record_created_at
+   and r.tenant_id is not distinct from v_receipt.tenant_id
+   and r.payload->>'meeting_id'=v_receipt.meeting_id
+   and r.payload->>'request_id'=p_request_id::text) then
+   return v_base||'{"state":"unavailable"}'::jsonb;
+ end if;
  if v_receipt.child_events<>v_receipt.batch_size-1 then
    return v_base||'{"state":"unavailable"}'::jsonb;
  end if;
