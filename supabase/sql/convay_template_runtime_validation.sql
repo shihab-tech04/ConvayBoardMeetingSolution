@@ -63,6 +63,81 @@ END $fn$;
 REVOKE ALL ON FUNCTION convay_private.validate_meeting_template_linked_option(text,text,uuid)
   FROM PUBLIC,anon,authenticated;
 
+-- SQL-04 candidate: validate the existing participant_links_json shape for a
+-- staged participant field. This does not authorize canonical meeting creation.
+CREATE OR REPLACE FUNCTION convay_private.validate_staged_participant_roster(
+ p_value jsonb,p_tenant_id uuid,p_require_roster boolean
+) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $roster$
+DECLARE
+ rows_json jsonb; item jsonb; uid uuid; attendance text;
+ required_count int:=0; quorum_count int:=0;
+BEGIN
+ IF p_tenant_id IS NULL OR p_require_roster IS NULL OR
+    pg_catalog.jsonb_typeof(p_value) IS DISTINCT FROM 'string' THEN
+   RAISE EXCEPTION 'Canonical participant roster JSON text required' USING ERRCODE='23514';
+ END IF;
+ BEGIN
+   rows_json:=(p_value#>>'{}')::jsonb;
+ EXCEPTION WHEN invalid_text_representation THEN
+   RAISE EXCEPTION 'Invalid roster JSON' USING ERRCODE='23514';
+ END;
+ IF pg_catalog.jsonb_typeof(rows_json) IS DISTINCT FROM 'array' THEN
+   RAISE EXCEPTION 'Invalid roster shape' USING ERRCODE='23514';
+ END IF;
+ IF pg_catalog.jsonb_array_length(rows_json)>200 OR
+    (p_require_roster AND pg_catalog.jsonb_array_length(rows_json)=0) THEN
+   RAISE EXCEPTION 'Invalid roster size' USING ERRCODE='23514';
+ END IF;
+ IF EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(rows_json) a
+   WHERE pg_catalog.jsonb_typeof(a.value) IS DISTINCT FROM 'object'
+      OR pg_catalog.jsonb_typeof(a.value->'user_id') IS DISTINCT FROM 'string'
+      OR coalesce(a.value->>'user_id','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+ OR (SELECT count(DISTINCT a.value->>'user_id') FROM pg_catalog.jsonb_array_elements(rows_json) a)
+    <>pg_catalog.jsonb_array_length(rows_json) THEN
+   RAISE EXCEPTION 'Invalid or repeated participant identity' USING ERRCODE='23514';
+ END IF;
+ FOR item IN SELECT a.value FROM pg_catalog.jsonb_array_elements(rows_json) a ORDER BY a.value->>'user_id' LOOP
+   IF coalesce(item->>'participant_type','') NOT IN ('Chairperson','Meeting Secretary','Member','Presenter','Invitee','Observer','Organizer')
+      OR coalesce(item->>'member_category','') NOT IN ('quorum','general')
+      OR pg_catalog.jsonb_typeof(item->'is_required') IS DISTINCT FROM 'boolean'
+      OR pg_catalog.jsonb_typeof(item->'voting_eligible') IS DISTINCT FROM 'boolean'
+      OR pg_catalog.jsonb_typeof(item->'quorum_eligible') IS DISTINCT FROM 'boolean'
+      OR (item ? 'allow_proxy' AND pg_catalog.jsonb_typeof(item->'allow_proxy') IS DISTINCT FROM 'boolean')
+      OR pg_catalog.jsonb_typeof(item->'selection_sources') IS DISTINCT FROM 'array' THEN
+     RAISE EXCEPTION 'Invalid roster role or eligibility' USING ERRCODE='23514';
+   END IF;
+   IF pg_catalog.jsonb_array_length(item->'selection_sources')>30 OR EXISTS(
+     SELECT 1 FROM pg_catalog.jsonb_array_elements(item->'selection_sources') a
+      WHERE pg_catalog.jsonb_typeof(a.value) IS DISTINCT FROM 'object'
+       OR pg_catalog.jsonb_typeof(a.value->'type') IS DISTINCT FROM 'string'
+       OR pg_catalog.jsonb_typeof(a.value->'source_id') IS DISTINCT FROM 'string'
+       OR length(btrim(a.value->>'source_id')) NOT BETWEEN 1 AND 180
+       OR pg_catalog.jsonb_typeof(a.value->'source_label') IS DISTINCT FROM 'string'
+       OR length(a.value->>'source_label')>500
+   ) THEN RAISE EXCEPTION 'Invalid roster source metadata' USING ERRCODE='23514'; END IF;
+   attendance:=coalesce(nullif(item->>'attendance_requirement',''),
+     CASE WHEN item->'is_required'='true'::jsonb THEN 'Mandatory' ELSE 'Optional' END);
+   IF attendance NOT IN ('Mandatory','Optional','By Invitation')
+      OR (attendance='Mandatory') IS DISTINCT FROM (item->'is_required'='true'::jsonb)
+      OR (item->>'member_category'='general' AND item->'quorum_eligible'='true'::jsonb)
+      OR (item->>'participant_type'='Observer' AND
+        (item->>'member_category'<>'general' OR item->'quorum_eligible'='true'::jsonb OR item->'voting_eligible'='true'::jsonb))
+     THEN RAISE EXCEPTION 'Inconsistent roster attendance or eligibility' USING ERRCODE='23514'; END IF;
+   uid:=(item->>'user_id')::uuid;
+   PERFORM 1 FROM convay_private.tenant_memberships m JOIN public.user_profiles p ON p.user_id=m.user_id
+    WHERE m.tenant_id=p_tenant_id AND m.user_id=uid AND m.membership_state='active'
+      AND m.revoked_at IS NULL AND p.account_status='active'
+    FOR SHARE OF m,p NOWAIT;
+   IF NOT FOUND THEN RAISE EXCEPTION 'Company participant unavailable' USING ERRCODE='42501'; END IF;
+   IF item->'is_required'='true'::jsonb THEN required_count:=required_count+1; END IF;
+   IF item->'quorum_eligible'='true'::jsonb THEN quorum_count:=quorum_count+1; END IF;
+ END LOOP;
+ IF p_require_roster AND (required_count=0 OR quorum_count=0) THEN
+   RAISE EXCEPTION 'Required and quorum-eligible participants needed' USING ERRCODE='23514';
+ END IF;
+END $roster$;
+REVOKE ALL ON FUNCTION convay_private.validate_staged_participant_roster(jsonb,uuid,boolean) FROM PUBLIC,anon,authenticated;
+
 create or replace function convay_private.validate_meeting_template_values(
  p_definition jsonb,p_values jsonb,p_partial boolean,p_tenant_id uuid
 ) returns void language plpgsql volatile security invoker set search_path='' as $fn$
@@ -198,6 +273,13 @@ begin
        perform convay_private.validate_meeting_template_linked_option(
          source,option_value#>>'{}',p_tenant_id);
      end loop;
+     continue;
+   end if;
+   -- The staged roster retains the existing serialized selector shape. Labels
+   -- and source metadata do not grant authority; membership is checked above.
+   if source='static' and typ='participants' then
+     perform convay_private.validate_staged_participant_roster(x,p_tenant_id,
+       active and not p_partial and (coalesce((f->>'required')::boolean,false) or not missing));
      continue;
    end if;
    -- Never accept a fake linked record for an uncertified source.

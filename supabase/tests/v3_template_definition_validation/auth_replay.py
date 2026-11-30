@@ -414,6 +414,30 @@ manage("publish",{"template_id":participant_template["template_id"],"expected_re
 assert stage_choice(participant_template["template_id"],"participant_id",'[{"user_id":"00000000-0000-4000-8000-000000000001","user_name":"Unverified label"}]',(400,))["code"]=="23514"
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
 print("SQL03_UNSUPPORTED_FILE_AND_PARTICIPANT_VALUES_FAIL_CLOSED_PASS",flush=True)
+# SQL04: exercise the real staged RPC with an authenticated company actor.
+def roster_link(uid, **patch):
+    return {"id":"draft-"+uid,"user_id":uid,"user_name":"Display only",
+            "user_designation":"","org_path":"","member_category":"quorum",
+            "participant_type":"Member","is_required":True,"attendance_requirement":"Mandatory",
+            "voting_eligible":True,"quorum_eligible":True,"allow_proxy":False,
+            "selection_sources":[{"type":"individual","source_id":uid,"source_label":"Individual"}],**patch}
+def roster_value(rows):
+    return json.dumps(rows,separators=(",",":"))
+def stage_roster(rows,expected=(200,),partial=False):
+    return stage_choice(participant_template["template_id"],"participant_id",roster_value(rows),expected,partial)
+member=roster_link(legacy["id"])
+assert_choice_readback(stage_roster([member]),"participant_id",roster_value([member]))
+assert_choice_readback(stage_roster([],partial=True),"participant_id","[]")
+for rows in [[member,member],[{**member,"is_required":False}],
+             [{**member,"participant_type":"Observer"}],[{**member,"member_category":"general"}],
+             [{**member,"allow_proxy":"true"}],[{**member,"quorum_eligible":"true"}],
+             [{**member,"participant_type":"Unknown"}]]:
+    assert stage_roster(rows,(400,))["code"]=="23514"
+assert stage_roster([roster_link(outsider["id"])],(401,403))["code"]=="42501"
+assert stage_roster([roster_link(rid())],(401,403))["code"]=="42501"
+assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
+print("SQL04_STAGED_ROSTER_IDENTITY_ATTENDANCE_AND_SCOPE_PASS",flush=True)
+
 
 
 # SQL-01 is independent of template metadata; install it only after SQL-03
