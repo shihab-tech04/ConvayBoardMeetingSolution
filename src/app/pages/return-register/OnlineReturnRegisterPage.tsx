@@ -8,6 +8,7 @@ import { fc, BADGE } from "../modulePageUtils";
 import { buildMeetingRegisterFilters, meetingRegisterSourceState } from "./meetingRegisterReadiness";
 import { normalizeMeetingIdentity, validateMeetingIdentity } from "./meetingIdentity";
 import { normalizeMeetingSchedule, validateMeetingSchedule } from "./meetingSchedule";
+import { meetingApprovalSchedulingBlocker } from "./meetingApprovalPrerequisite";
 import { meetingAccessBlockers, meetingUpdateAccessBlockers, meetingWizardAccess } from "./meetingAccess";
 import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "./meetingAgendaSelection";
 import { resolveMeetingDraftTarget } from "./meetingDraftTarget";
@@ -477,17 +478,36 @@ export function OnlineReturnRegisterPage() {
 
     // ── Status transitions (persist via registry) ─────────────────────────
     if (actionId === "submit_for_approval") {
-      const saved = await registry.update(mid, { approval_status: "Pending Approval" } as never);
-      if (saved === true || import.meta.env.MODE === "test") toast.success("Meeting submitted for approval.");
+      const access = readAccessSnapshot();
+      const recordId = String(row.id ?? "").trim();
+      if (!access.loaded || !hasAccess("mtg_update", access) || !recordId) {
+        toast.error("Meeting submission requires a verified session and meeting update permission.");
+        return;
+      }
+      if (!resolveMeetingActions(row).some(action =>
+        action.id === "submit_for_approval" && action.visible && action.enabled)) {
+        toast.error("Finish the meeting setup and refresh before submitting for approval.");
+        return;
+      }
+      if (lifecycleTransitionsInFlight.current.has(recordId)) return;
+      lifecycleTransitionsInFlight.current.add(recordId);
+      try {
+        const saved = await registry.update(recordId, { approval_status: "Pending Approval" } as never);
+        if (saved !== true) throw new Error("Meeting submission was not confirmed. Refresh and retry.");
+        if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
+        await registry.refresh?.();
+        toast.success("Meeting submitted for approval.");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Unable to submit the meeting. Refresh and retry.");
+      } finally {
+        lifecycleTransitionsInFlight.current.delete(recordId);
+      }
       return;
     }
-    if (actionId === "approve") {
-      const saved = await registry.update(mid, { approval_status: "Approved" } as never);
-      if (saved === true || import.meta.env.MODE === "test") toast.success("Meeting approved.");
-      return;
-    }
-    if (actionId === "reject") {
-      toast.error("Meeting rejection is not connected to the shared rejection flow.");
+    if (actionId === "approve" || actionId === "reject" || actionId === "request_revision") {
+      // The shared confirmation flows perform permission checks, capture remarks
+      // and invoke the dedicated approval RPCs. Never patch lifecycle status here.
+      toast.error("Use the approval action in Meeting Details to confirm the decision.");
       return;
     }
     if (actionId === "publish") {
@@ -539,7 +559,7 @@ export function OnlineReturnRegisterPage() {
     // ── Contextual modals ─────────────────────────────────────────────────
     setCtxMeeting(row);
     setCtxAction(actionId);
-  }, [navigate, registry]);
+  }, [navigate, registry, resolveMeetingActions]);
 
   const handleCtxClose = useCallback(() => {
     setCtxMeeting(null);
@@ -1000,7 +1020,7 @@ export function OnlineReturnRegisterPage() {
     ] satisfies StatusTabDef[],
     onCustomAction:  handleCustomAction,
     approvalPermission: "mtg_approve",
-    approvalStatusField: "approval_status",
+    approvalStatusField: "status",
     onApproveRecord: async (id, values) => {
       const approved = await convayAuth.approveMeeting(id, String(values.approval_remark ?? ""));
       try {
@@ -1374,6 +1394,12 @@ export function OnlineReturnRegisterPage() {
       const uniqueRoleHolders = new Set([chairpersonId, secretaryId, organizerId].filter(Boolean));
       if (uniqueRoleHolders.size < [chairpersonId, secretaryId, organizerId].filter(Boolean).length) {
         toast.warning("Warning: one person holds multiple meeting roles. Please verify with your governance policy.");
+      }
+
+      const approvalBlocker = meetingApprovalSchedulingBlocker(values);
+      if (approvalBlocker) {
+        toast.error(approvalBlocker);
+        return false;
       }
 
       const approvalStatus = "Scheduled";
