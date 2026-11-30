@@ -127,12 +127,14 @@ print("SOURCE_MIGRATION_REPLAY_PASS", len(migrations), flush=True)
 
 
 
-sql((ROOT / "supabase/sql/convay_meeting_submission_recovery.sql").read_text())
-sql((ROOT / "supabase/sql/convay_template_version_metadata.sql").read_text())
 definition_validation_sql=(ROOT/"supabase/sql/convay_template_definition_validation.sql").read_text()
+# SQL-02 depends on this validator; apply the validator twice, then metadata
+# before any acceptance case creates template catalog/version rows.
 sql(definition_validation_sql)
 # Candidate scripts are intended to be rerunnable on the isolated database.
 sql(definition_validation_sql)
+sql((ROOT/"supabase/sql/convay_template_version_metadata.sql").read_text())
+sql("NOTIFY pgrst,'reload schema';")
 rt=login(root)
 def create(definition,expected=(200,)):
     return rpc("convay_meeting_template_manage",rt,{"p_action":"create","p_payload":{"request_id":rid(),"template_key":"sql03-"+rid(),"title":"SQL03 validation","definition":definition}},expected)
@@ -414,6 +416,17 @@ assert sql("select count(*) from public.convay_entity_records where entity_key='
 print("SQL03_UNSUPPORTED_FILE_AND_PARTICIPANT_VALUES_FAIL_CLOSED_PASS",flush=True)
 
 
+# SQL-01 is independent of template metadata; install it only after SQL-03
+# staged-draft checks finish, then verify the RPC against the same local database.
+sql((ROOT/"supabase/sql/convay_meeting_submission_recovery.sql").read_text())
+sql("NOTIFY pgrst,'reload schema';")
+for attempt in range(30):
+    if "/rpc/convay_apply_meeting_submission" in call("/rest/v1/",rt).get("paths",{}):
+        break
+    if attempt==29:
+        raise AssertionError("Composed SQL-01 RPC schema cache not ready")
+    time.sleep(1)
+
 # Combined SQL-01/02/03 boundary: published revision metadata and exact staged
 # values survive newer template revisions. A provisioning-only tenant must not
 # be activated through the submission RPC; denied write leaves no receipt/root.
@@ -432,6 +445,25 @@ rejected=stage_choice(file_template["template_id"],"file_id",[{}],(400,))
 assert rejected["code"]=="23514", rejected.get("code")
 assert sql("select count(*) from convay_private.company_meeting_draft_staging;",tuples=True)==staging_before
 assert sql("select count(*) from convay_private.tenant_meeting_draft_receipts;",tuples=True)==receipts_before
+valid_request_id=rid()
+valid_meeting_id="sql01-combined-"+rid()
+valid_child_id=valid_meeting_id+"-LNK001"
+valid_ops=[
+    {"entity_key":"bms.meetings","action":"create","payload":{"id":valid_meeting_id,"meeting_id":valid_meeting_id,"meeting_title":"Combined SQL01 meeting","approval_status":"Draft","request_id":valid_request_id}},
+    {"entity_key":"bms.meetingParticipantLinks","action":"create","payload":{"id":valid_child_id,"meeting_id":valid_meeting_id,"user_id":root["id"],"participant_type":"Organizer"}}
+]
+assert rpc("convay_read_meeting_submission_batch",rt,{"p_request_id":valid_request_id})["state"]=="not_found"
+accepted=rpc("convay_apply_meeting_submission",rt,{"p_request_id":valid_request_id,"p_tenant_id":None,"p_ops":valid_ops})
+assert accepted["state"]=="committed" and accepted["replayed"] is False
+assert accepted["record_id"]==valid_meeting_id and accepted["batch_size"]==2
+assert accepted["meeting_id"]==valid_meeting_id
+replayed=rpc("convay_apply_meeting_submission",rt,{"p_request_id":valid_request_id,"p_tenant_id":None,"p_ops":valid_ops})
+assert replayed["state"]=="committed" and replayed["replayed"] is True
+recovered=rpc("convay_read_meeting_submission_batch",rt,{"p_request_id":valid_request_id})
+assert recovered["state"]=="committed" and recovered["child_refs"]==accepted["child_refs"]
+assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings' and record_id='"+valid_meeting_id+"';",tuples=True)=="1"
+assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetingParticipantLinks' and record_id='"+valid_child_id+"';",tuples=True)=="1"
+
 request_id=rid()
 meeting_id="sql-combined-"+rid()
 ops=[{"entity_key":"bms.meetings","action":"create","payload":{"id":meeting_id,"meeting_id":meeting_id,"meeting_title":"Combined provisioned tenant","approval_status":"Draft","request_id":request_id}}]
@@ -439,6 +471,7 @@ assert rpc("convay_read_meeting_submission_batch",rt,{"p_request_id":request_id}
 denied=rpc("convay_apply_meeting_submission",rt,{"p_request_id":request_id,"p_tenant_id":tenant_id,"p_ops":ops},(401,403))
 assert denied["code"]=="42501", denied.get("code")
 assert rpc("convay_read_meeting_submission_batch",rt,{"p_request_id":request_id})["state"]=="not_found"
-assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
+assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings' and record_id='"+meeting_id+"';",tuples=True)=="0"
+assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="1"
 assert resume()==old_draft
-print("SQL01_03_COMBINED_REVISION_DRAFT_AND_DENIAL_PASS",flush=True)
+print("SQL01_SQL02_SQL03_COMPOSED_AUTH_REST_PASS",flush=True)
