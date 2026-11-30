@@ -28,15 +28,6 @@ export function generateId(prefix: string, existingIds: string[]): string {
   return `${prefix}-${year}-${padded(next)}`;
 }
 
-/** Same but for sub-items like agenda items (AGD-2026-0001-01). */
-export function generateSubId(prefix: string, parentSeq: string, existingIds: string[]): string {
-  const pattern = new RegExp(`^${prefix}-${year}-${parentSeq}-(\\d+)$`);
-  const seqs = existingIds
-    .map(id => { const m = id.match(pattern); return m ? parseInt(m[1], 10) : 0; })
-    .filter(n => n > 0);
-  const next = seqs.length > 0 ? Math.max(...seqs) + 1 : 1;
-  return `${prefix}-${year}-${parentSeq}-${padded(next, 2)}`;
-}
 
 // ─── Shared Constants ──────────────────────────────────────────────────────────
 
@@ -79,7 +70,7 @@ export const MEETING_ROLES = [
   "Delegate",
 ];
 
-export const ATTENDANCE_REQUIREMENTS = ["Mandatory", "Optional", "By Invitation"];
+const ATTENDANCE_REQUIREMENTS = ["Mandatory", "Optional", "By Invitation"];
 
 export const DOCUMENT_TYPES = [
   "Meeting Notice",
@@ -881,24 +872,6 @@ export interface BoardDocument {
   content_body?: string;
 }
 
-// ─── MatterArising Interface ───────────────────────────────────────────────────
-
-export interface MatterArising {
-  id: string;
-  matter_id: string;
-  matter_title: string;
-  source_meeting: string;
-  source_agenda: string;
-  source_decision: string;
-  owner: string;
-  due_date: string;
-  current_status: string;
-  progress: string;
-  delay_reason: string;
-  next_review_date: string;
-  target_meeting: string;
-  created_at: string;
-}
 
 // ─── Mock Data ─────────────────────────────────────────────────────────────────
 
@@ -1302,31 +1275,6 @@ export const MOCK_DOCUMENTS: BoardDocument[] = [
   })),
 ];
 
-export const MOCK_MATTERS_ARISING: MatterArising[] = Array.from({ length: 15 }, (_, i) => ({
-  id: String(i + 1),
-  matter_id: `MAT-${year}-${padded(i + 1)}`,
-  matter_title: [
-    "Follow up on budget implementation report",
-    "Update to risk register pending",
-    "Policy circulation overdue",
-    "Regulatory filing deadline approaching",
-    "Branch opening checklist incomplete",
-    "Auditor onboarding delayed",
-    "Loan procedure update pending",
-    "Strategic plan document outstanding",
-  ][i % 8],
-  source_meeting: `MTG-${year}-${padded((i % 12) + 1)}`,
-  source_agenda: `AGD-${year}-${padded((i % 20) + 1)}`,
-  source_decision: `DEC-${year}-${padded((i % 20) + 1)}`,
-  owner: ["Company Secretary", "CFO", "CRO", "Head of IT", "HR Manager"][i % 5],
-  due_date: `${year}-${String((i % 9) + 3).padStart(2, "0")}-${String((i % 28) + 1).padStart(2, "0")}`,
-  current_status: ["Open", "In Progress", "Overdue", "Carried Forward"][i % 4],
-  progress: `${i * 10 % 80}%`,
-  delay_reason: i % 3 === 2 ? "Awaiting external data" : "",
-  next_review_date: `${year}-${String((i % 9) + 4).padStart(2, "0")}-01`,
-  target_meeting: `MTG-${year}-${padded((i % 12) + 3)}`,
-  created_at: NOW,
-}));
 
 // ─── Participant / RSVP / Conflict / Attendance / Vote interfaces ─────────────
 
@@ -1665,26 +1613,7 @@ export interface PrivateNote {
   created_at: string;
 }
 
-export interface MeetingEffectivenessReview {
-  id: string;
-  review_id: string;
-  related_meeting: string;
-  meeting_title: string;
-  reviewer_name: string;
-  anonymous: string;
-  preparation_rating: string;
-  board_pack_quality: string;
-  agenda_relevance: string;
-  time_management: string;
-  discussion_quality: string;
-  decision_clarity: string;
-  technology_performance: string;
-  overall_rating: string;
-  comments: string;
-  created_at: string;
-}
-
-// ─── Mock data for Questions, Notes, Effectiveness Reviews ────────────────────
+// ─── Mock data for Questions, Notes ───────────────────────────────────────────
 
 export const MOCK_QUESTIONS: BoardQuestion[] = Array.from({ length: 12 }, (_, i) => ({
   id: String(i + 1),
@@ -1735,24 +1664,6 @@ export const MOCK_PRIVATE_NOTES: PrivateNote[] = Array.from({ length: 10 }, (_, 
   created_at: NOW,
 }));
 
-export const MOCK_EFFECTIVENESS_REVIEWS: MeetingEffectivenessReview[] = Array.from({ length: 8 }, (_, i) => ({
-  id: String(i + 1),
-  review_id: `REV-${year}-${padded(i + 1)}`,
-  related_meeting: `MTG-${year}-${padded((i % 12) + 1)}`,
-  meeting_title: MOCK_MEETINGS[i % 12].meeting_title,
-  reviewer_name: i % 3 === 0 ? "Anonymous" : ["Board Member A", "Board Member B", "Independent Director"][i % 3],
-  anonymous: i % 3 === 0 ? "Yes" : "No",
-  preparation_rating: String(3 + i % 3),
-  board_pack_quality: String(3 + i % 2),
-  agenda_relevance: String(4),
-  time_management: String(3 + i % 2),
-  discussion_quality: String(4 + i % 2),
-  decision_clarity: String(4),
-  technology_performance: String(4 + i % 2),
-  overall_rating: String(4 + i % 2),
-  comments: i % 2 === 0 ? "Well-organized meeting with clear agenda and timely decisions." : "",
-  created_at: NOW,
-}));
 
 // ─── Seed data for Special Board Meeting MTG-2026-0010 ───────────────────────
 
@@ -2083,7 +1994,6 @@ export const useMotionRegistry      = createEntityRegistry<Motion>           ("b
 export const useMinutesRegistry     = createEntityRegistry<Minutes>          ("bms.minutes",       "bms:minutes-updated",        MOCK_MINUTES);
 export const useBoardPackRegistry   = createEntityRegistry<BoardPack>        ("bms.boardpacks",    "bms:boardpacks-updated",     MOCK_BOARD_PACKS);
 export const useDocumentRegistry    = createEntityRegistry<BoardDocument>    ("bms.documents",     "bms:documents-updated",      [...MOCK_DOCUMENTS, ...MEETING_DOCS_MTG_0010, ...MEETING_DOCS_MTG_0013, ...MEETING_DOCS_MTG_0014, ...MEETING_DOCS_MTG_0015]);
-export const useMatterArisingRegistry = createEntityRegistry<MatterArising>  ("bms.matters",       "bms:matters-updated",        MOCK_MATTERS_ARISING);
 export const useParticipantRegistry   = createEntityRegistry<MeetingParticipant>("bms.participants","bms:participants-updated",  MOCK_PARTICIPANTS);
 export const useRSVPRegistry          = createEntityRegistry<RSVPRecord>     ("bms.rsvp",          "bms:rsvp-updated",           MOCK_RSVP_RECORDS);
 export const useConflictRegistry      = createEntityRegistry<ConflictDeclaration>("bms.conflicts", "bms:conflicts-updated",      MOCK_CONFLICT_DECLARATIONS);
@@ -2092,7 +2002,6 @@ export const useVoteRegistry          = createEntityRegistry<VoteRecord>     ("b
 export const useQuorumEventRegistry   = createEntityRegistry<QuorumEvent>    ("bms.quorum",        "bms:quorum-updated",         MOCK_QUORUM_EVENTS);
 export const useQuestionRegistry            = createEntityRegistry<BoardQuestion>            ("bms.questions",     "bms:questions-updated",      MOCK_QUESTIONS);
 export const usePrivateNoteRegistry         = createEntityRegistry<PrivateNote>              ("bms.notes",         "bms:notes-updated",          MOCK_PRIVATE_NOTES);
-export const useEffectivenessReviewRegistry = createEntityRegistry<MeetingEffectivenessReview>("bms.reviews",     "bms:reviews-updated",        MOCK_EFFECTIVENESS_REVIEWS);
 
 // ─── AvailabilityPoll ─────────────────────────────────────────────────────────
 
@@ -2482,84 +2391,6 @@ export const MOCK_DOCUMENT_VERSIONS: DocumentVersion[] = Array.from({ length: 12
   approval_status: ["Draft", "Approved", "Superseded"][i % 3],
 }));
 
-// ─── BoardPackVersion ─────────────────────────────────────────────────────────
-
-export interface BoardPackVersion extends EntityRecord {
-  version_id: string;
-  pack_id: string;
-  pack_title: string;
-  version_number: string;
-  change_summary: string;
-  created_by: string;
-  created_at: string;
-  approval_status: string;
-}
-
-export const MOCK_BOARD_PACK_VERSIONS: BoardPackVersion[] = Array.from({ length: 8 }, (_, i) => ({
-  id: String(i + 1),
-  version_id: `BPV-${year}-${padded(i + 1)}`,
-  pack_id: `BP-${year}-${padded((i % 10) + 1)}`,
-  pack_title: `Board Pack ${(i % 10) + 1}`,
-  version_number: `${Math.floor(i / 3) + 1}.${i % 3}`,
-  change_summary: ["Initial draft", "Documents added", "Secretary review", "Final version"][i % 4],
-  created_by: "Company Secretary",
-  created_at: NOW,
-  approval_status: ["Draft", "Pending Approval", "Published"][i % 3],
-}));
-
-// ─── QuestionResponse ─────────────────────────────────────────────────────────
-
-export interface QuestionResponse extends EntityRecord {
-  response_id: string;
-  question_id: string;
-  question_text: string;
-  response_text: string;
-  responded_by: string;
-  response_date: string;
-  visibility: string;
-  approval_status: string;
-  created_at: string;
-}
-
-export const MOCK_QUESTION_RESPONSES: QuestionResponse[] = Array.from({ length: 8 }, (_, i) => ({
-  id: String(i + 1),
-  response_id: `RSP-${year}-${padded(i + 1)}`,
-  question_id: `QST-${year}-${padded(i + 1)}`,
-  question_text: ["What is the basis for the proposed budget allocation increase?", "Has the risk assessment been independently verified?", "What are the implementation timelines for the new policy?"][i % 3],
-  response_text: "The allocation is based on projected growth targets for FY2026 with independent verification by the external auditors.",
-  responded_by: ["CFO", "CRO", "Head of Compliance", "MD"][i % 4],
-  response_date: `${year}-0${(i % 9) + 1}-${String((i % 20) + 5).padStart(2, "0")}`,
-  visibility: ["All Participants", "Board Only"][i % 2],
-  approval_status: ["Submitted", "Acknowledged", "Published"][i % 3],
-  created_at: NOW,
-}));
-
-// ─── ProgressUpdate ───────────────────────────────────────────────────────────
-
-export interface ProgressUpdate extends EntityRecord {
-  update_id: string;
-  action_id: string;
-  action_title: string;
-  progress_percent: string;
-  update_notes: string;
-  supporting_evidence: string;
-  updated_by: string;
-  updated_at: string;
-  approval_status: string;
-}
-
-export const MOCK_PROGRESS_UPDATES: ProgressUpdate[] = Array.from({ length: 14 }, (_, i) => ({
-  id: String(i + 1),
-  update_id: `PU-${year}-${padded(i + 1)}`,
-  action_id: `ACT-${year}-${padded((i % 22) + 1)}`,
-  action_title: `Action Item ${(i % 22) + 1}`,
-  progress_percent: String([10, 25, 40, 50, 65, 75, 80, 90, 100][i % 9]),
-  update_notes: ["Initial progress reported", "Milestone achieved", "On track for completion", "Review meeting scheduled", "Evidence collected"][i % 5],
-  supporting_evidence: i % 3 === 0 ? "Progress report attached" : "",
-  updated_by: ["Action Owner", "Deputy Owner", "Team Lead"][i % 3],
-  updated_at: NOW,
-  approval_status: ["Submitted", "Acknowledged"][i % 2],
-}));
 
 // ─── ExtensionRequest ─────────────────────────────────────────────────────────
 
@@ -2588,86 +2419,6 @@ export const MOCK_EXTENSION_REQUESTS: ExtensionRequest[] = Array.from({ length: 
   created_at: NOW,
 }));
 
-// ─── CompletionReview ────────────────────────────────────────────────────────
-
-export interface CompletionReview extends EntityRecord {
-  review_id: string;
-  action_id: string;
-  action_title: string;
-  completion_notes: string;
-  evidence_summary: string;
-  reviewed_by: string;
-  review_date: string;
-  approval_status: string;
-  created_at: string;
-}
-
-export const MOCK_COMPLETION_REVIEWS: CompletionReview[] = Array.from({ length: 8 }, (_, i) => ({
-  id: String(i + 1),
-  review_id: `CR-${year}-${padded(i + 1)}`,
-  action_id: `ACT-${year}-${padded((i % 22) + 1)}`,
-  action_title: `Action Item ${(i % 22) + 1}`,
-  completion_notes: "Action has been fully implemented and verified by the responsible department.",
-  evidence_summary: "Supporting documents, sign-off sheet, and verification report attached.",
-  reviewed_by: ["Board Secretary", "Chairperson", "Committee Chair"][i % 3],
-  review_date: `${year}-0${(i % 9) + 1}-${String((i % 20) + 5).padStart(2, "0")}`,
-  approval_status: ["Accepted", "Pending", "Returned for Revision"][i % 3],
-  created_at: NOW,
-}));
-
-// ─── MinutesVersion ───────────────────────────────────────────────────────────
-
-export interface MinutesVersion extends EntityRecord {
-  version_id: string;
-  minutes_id: string;
-  meeting_title: string;
-  version_number: string;
-  change_summary: string;
-  created_by: string;
-  created_at: string;
-  approval_status: string;
-}
-
-export const MOCK_MINUTES_VERSIONS: MinutesVersion[] = Array.from({ length: 8 }, (_, i) => ({
-  id: String(i + 1),
-  version_id: `MV-${year}-${padded(i + 1)}`,
-  minutes_id: `MIN-${year}-${padded((i % 8) + 1)}`,
-  meeting_title: MOCK_MEETINGS[i % 12].meeting_title,
-  version_number: `${Math.floor(i / 3) + 1}.${i % 3}`,
-  change_summary: ["Initial draft", "Secretary corrections", "Chairperson review", "Member amendments", "Final approved"][i % 5],
-  created_by: ["Minute Taker", "Company Secretary", "Chairperson"][i % 3],
-  created_at: NOW,
-  approval_status: ["Draft", "Under Review", "Approved", "Superseded"][i % 4],
-}));
-
-// ─── MinutesAmendment ────────────────────────────────────────────────────────
-
-export interface MinutesAmendment extends EntityRecord {
-  amendment_id: string;
-  minutes_id: string;
-  meeting_title: string;
-  section_ref: string;
-  original_text: string;
-  amended_text: string;
-  amendment_reason: string;
-  proposed_by: string;
-  approval_status: string;
-  created_at: string;
-}
-
-export const MOCK_MINUTES_AMENDMENTS: MinutesAmendment[] = Array.from({ length: 6 }, (_, i) => ({
-  id: String(i + 1),
-  amendment_id: `AMD-${year}-${padded(i + 1)}`,
-  minutes_id: `MIN-${year}-${padded((i % 8) + 1)}`,
-  meeting_title: MOCK_MEETINGS[i % 12].meeting_title,
-  section_ref: `Section ${i + 2}.${(i % 3) + 1}`,
-  original_text: "The committee resolved to approve the proposed budget subject to further review.",
-  amended_text: "The committee resolved to approve the proposed budget as presented.",
-  amendment_reason: ["Factual correction", "Wording clarification", "Director request"][i % 3],
-  proposed_by: ["Secretary", "Chairperson", "Board Member"][i % 3],
-  approval_status: ["Pending", "Approved", "Rejected"][i % 3],
-  created_at: NOW,
-}));
 
 // ─── Workflow ─────────────────────────────────────────────────────────────────
 
@@ -2807,34 +2558,6 @@ export const MOCK_NOTIFICATION_RULES: NotificationRule[] = [
   { id: "5", rule_id: "NR-005", rule_name: "Minutes Approval Request", entity_type: "Minutes", trigger_event: "Minutes Ready for Approval", channels: "Email", recipients: "Chairperson, Secretary", timing: "Immediately", template: "minutes-approval", status: "Active", created_at: NOW },
 ];
 
-// ─── DeliveryRecord ───────────────────────────────────────────────────────────
-
-export interface DeliveryRecord extends EntityRecord {
-  record_id: string;
-  notification_rule_id: string;
-  rule_name: string;
-  recipient: string;
-  channel: string;
-  sent_at: string;
-  delivery_status: string;
-  opened_at: string;
-  entity_type: string;
-  entity_id: string;
-}
-
-export const MOCK_DELIVERY_RECORDS: DeliveryRecord[] = Array.from({ length: 16 }, (_, i) => ({
-  id: String(i + 1),
-  record_id: `DR-${year}-${padded(i + 1)}`,
-  notification_rule_id: `NR-00${(i % 5) + 1}`,
-  rule_name: ["Meeting Invitation", "Meeting Reminder — 3 Days", "Board Pack Available", "Action Item Due Reminder", "Minutes Approval Request"][i % 5],
-  recipient: ["Mohammed Ali Rahman", "Fatima Begum", "Karim Ahmed", "Nasrin Akter", "Rashid Hassan"][i % 5],
-  channel: ["Email", "In-App", "SMS"][i % 3],
-  sent_at: NOW,
-  delivery_status: ["Delivered", "Opened", "Pending", "Failed"][i % 4],
-  opened_at: i % 4 === 1 ? NOW : "",
-  entity_type: ["Meeting", "Board Pack", "Action Item", "Minutes"][i % 4],
-  entity_id: `${["MTG", "BP", "ACT", "MIN"][i % 4]}-${year}-${padded((i % 12) + 1)}`,
-}));
 
 // ─── AuditEvent ───────────────────────────────────────────────────────────────
 
@@ -2885,19 +2608,12 @@ export const useGovernanceMembershipRegistry = createEntityRegistry<GovernanceMe
 export const useOrgUnitRegistry            = createEntityRegistry<OrgUnit>           ("bms.orgunits",        "bms:orgunits-updated",        MOCK_ORG_UNITS);
 export const useUnitHeadRegistry           = createEntityRegistry<UnitHeadAssignment>("bms.unitheads",       "bms:unitheads-updated",       MOCK_UNIT_HEAD_ASSIGNMENTS);
 export const useDocumentVersionRegistry    = createEntityRegistry<DocumentVersion>   ("bms.docversions",     "bms:docversions-updated",     MOCK_DOCUMENT_VERSIONS);
-export const useBoardPackVersionRegistry   = createEntityRegistry<BoardPackVersion>  ("bms.packversions",    "bms:packversions-updated",    MOCK_BOARD_PACK_VERSIONS);
-export const useQuestionResponseRegistry   = createEntityRegistry<QuestionResponse>  ("bms.qresponses",      "bms:qresponses-updated",      MOCK_QUESTION_RESPONSES);
-export const useProgressUpdateRegistry     = createEntityRegistry<ProgressUpdate>    ("bms.progressupdates", "bms:progressupdates-updated", MOCK_PROGRESS_UPDATES);
 export const useExtensionRequestRegistry   = createEntityRegistry<ExtensionRequest>  ("bms.extensions",      "bms:extensions-updated",      MOCK_EXTENSION_REQUESTS);
-export const useCompletionReviewRegistry   = createEntityRegistry<CompletionReview>  ("bms.completions",     "bms:completions-updated",     MOCK_COMPLETION_REVIEWS);
-export const useMinutesVersionRegistry     = createEntityRegistry<MinutesVersion>    ("bms.minversions",     "bms:minversions-updated",     MOCK_MINUTES_VERSIONS);
-export const useMinutesAmendmentRegistry   = createEntityRegistry<MinutesAmendment>  ("bms.amendments",      "bms:amendments-updated",      MOCK_MINUTES_AMENDMENTS);
 export const useWorkflowRegistry           = createEntityRegistry<Workflow>          ("bms.workflows",       "bms:workflows-updated",       MOCK_WORKFLOWS);
 export const useApprovalRuleRegistry       = createEntityRegistry<ApprovalRule>      ("bms.approvalrules",   "bms:approvalrules-updated",   MOCK_APPROVAL_RULES);
 export const useQuorumRuleRegistry         = createEntityRegistry<QuorumRule>        ("bms.quorumrules",     "bms:quorumrules-updated",     MOCK_QUORUM_RULES);
 export const useVotingMethodRegistry       = createEntityRegistry<VotingMethod>      ("bms.votingmethods",   "bms:votingmethods-updated",   MOCK_VOTING_METHODS);
 export const useNotificationRuleRegistry   = createEntityRegistry<NotificationRule>  ("bms.notifyrules",     "bms:notifyrules-updated",     MOCK_NOTIFICATION_RULES);
-export const useDeliveryRecordRegistry     = createEntityRegistry<DeliveryRecord>    ("bms.deliveries",      "bms:deliveries-updated",      MOCK_DELIVERY_RECORDS);
 export const useAuditEventRegistry         = createEntityRegistry<AuditEvent>        ("bms.audit",           "bms:audit-updated",           MOCK_AUDIT_EVENTS);
 
 // ─── Phase 1.1: Relationship records ─────────────────────────────────────────

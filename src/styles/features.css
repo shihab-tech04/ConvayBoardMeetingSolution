@@ -46,8 +46,7 @@
   gap: 14px;
 }
 
-.user-role,
-.role-tag {
+.user-role {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
@@ -63,18 +62,6 @@
   align-items: center;
   font-size: 12px;
   font-weight: 600;
-}
-
-.role-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.role-summary__tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 
 .user-activity-report {
@@ -236,8 +223,7 @@
   color: var(--color-text-muted);
 }
 
-.permission-progress,
-.role-preview-module__progress-track {
+.permission-progress {
   height: 5px;
   border-radius: 999px;
   background: var(--color-surface-secondary);
@@ -533,21 +519,30 @@
 .pj-muted,
 .pj-icon-muted { color: var(--color-text-muted); }
 
-/* Voting buttons */
-.vote-choice-btn {
-  padding: 10px 14px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.vote-choice-btn--selected {
-  border-color: var(--color-primary);
-  background: var(--color-primary-alpha-10);
-  color: var(--color-primary);
-}
+/* Contextual Modal Layout Utilities (mcm-*) */
+.mcm-stack { display: flex; flex-direction: column; gap: 0.75rem; }
+.mcm-stack--lg { gap: 1.5rem; }
+.mcm-stack--md { gap: 1rem; }
+.mcm-stack--sm { gap: 0.5rem; }
+.mcm-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.mcm-grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0.5rem; }
+.mcm-grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.75rem; }
+.mcm-toolbar { padding: 1rem; background: var(--color-surface); border-radius: 8px; display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 0.75rem; align-items: end; }
+.mcm-box { padding: 0.75rem 1rem; background: var(--color-surface); border-radius: 8px; font-size: 0.813rem; }
+.mcm-span { grid-column: 1 / -1; }
+.mcm-muted { font-size: 0.813rem; color: var(--color-text-secondary); margin: 0; }
+.mcm-muted--md { font-size: 0.875rem; color: var(--color-text-secondary); margin: 0; }
+.mcm-row-item { display: flex; justify-content: space-between; align-items: center; padding: 0.5rem 0.75rem; background: var(--color-surface); border-radius: 6px; font-size: 0.813rem; }
+.mcm-stat { text-align: center; padding: 0.75rem; background: var(--color-surface); border-radius: 8px; }
+.mcm-stat__val { font-size: 1.5rem; font-weight: 700; }
+.mcm-stat__lbl { font-size: 0.75rem; color: var(--color-text-secondary); }
+.mcm-alert { padding: 0.75rem 1rem; border-radius: 8px; display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; border: 1px solid var(--color-border); }
+.mcm-alert--ok { background: var(--color-success-subtle, #f0fdf4); border-color: var(--color-success); }
+.mcm-alert--warn { background: #fffbeb; border-color: var(--color-warning); }
+.mcm-alert--err { background: #fef2f2; border-color: var(--color-error); }
+.mcm-check { display: flex; align-items: center; gap: 0.75rem; padding: 0.5rem 0.75rem; border-radius: 6px; font-size: 0.813rem; background: var(--color-surface); border: 1px solid var(--color-border); }
+.mcm-check--done { background: var(--color-success-subtle, #f0fdf4); border-color: var(--color-success); }
+.mcm-add-btn { font-size: 0.75rem; background: none; border: 1px solid var(--color-border); border-radius: 4px; padding: 0.25rem 0.5rem; cursor: pointer; }
 
 /* Document Editor, Workspace, PDF Viewer, Spreadsheet, OnlyOffice Frame & Composer */
 .doc-shell,
@@ -773,84 +768,7 @@
   font-size: 13px;
 }
 
-/* Special Registration Public Page (sr-*) */
-.sr-public {
-  min-height: 100dvh;
-  background: var(--color-background);
-  display: flex;
-  flex-direction: column;
-}
 
-.sr-public__header {
-  background: var(--color-surface);
-  border-bottom: 1px solid var(--color-border);
-  padding: 14px 20px;
-}
-
-.sr-public__header-inner {
-  max-width: 960px;
-  margin: 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.sr-public__brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.sr-public__main {
-  flex: 1 1 auto;
-  max-width: 960px;
-  width: 100%;
-  margin: 0 auto;
-  padding: 24px 16px;
-}
-
-.sr-public__card,
-.sr-success__card {
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  padding: 24px;
-  box-shadow: var(--shadow-sm);
-}
-
-.sr-form {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.sr-form-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-}
-
-@media (max-width: 639px) {
-  .sr-form-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.sr-field-error,
-.sr-submit-error {
-  font-size: 12.5px;
-  color: var(--color-error);
-}
-
-.sr-action-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-top: 16px;
-  border-top: 1px solid var(--color-border);
-}
 
 /* ── Subscriptions Management & Configuration (Cycle 01) ────────────────────── */
 .sub-page {
