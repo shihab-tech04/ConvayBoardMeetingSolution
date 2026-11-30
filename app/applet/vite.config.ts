@@ -15,15 +15,16 @@ export default defineConfig({
   },
   build: {
     rollupOptions: {
-      onwarn(warning, warn) {
+      onwarn(warning, _warn) {
         if (
           warning.code === 'MODULE_LEVEL_DIRECTIVE' ||
           warning.message?.includes('use client') ||
-          warning.message?.includes('directive')
+          warning.message?.includes('directive') ||
+          warning.message?.includes('Module level directives')
         ) {
           return;
         }
-        warn(warning);
+        _warn(warning);
       },
     },
   },
