@@ -290,6 +290,21 @@ assert stage_member(outsider["id"],(401,403))["code"]=="42501"
 assert stage_member("Display name",(400,))["code"]=="22023"
 assert stage_member(rid(),(401,403))["code"]=="42501"
 print("SQL03_LINKED_COMPANY_MEMBER_SCOPE_PASS",flush=True)
+# The actual canonical registry must be writable by an authorized legacy actor,
+# not merely inserted with fixture trigger bypass. No tenant activation here.
+canonical_body="sql04-canonical-body-"+rid()
+canonical_member="sql04-canonical-member-"+rid()
+assert rpc("convay_apply_entity_batch",rt,{"p_ops":[{"entity_key":"bms.govbodies","action":"create","record_id":canonical_body,
+ "payload":{"id":canonical_body,"body_id":canonical_body,"body_name":"SQL04 canonical legacy board","status":"Active"}},
+ {"entity_key":"bms.governance_memberships","action":"create","record_id":canonical_member,
+ "payload":{"id":canonical_member,"user_id":root["id"],"gov_body_id":canonical_body,"gov_body_name":"SQL04 canonical legacy board",
+  "membership_role":"member","status":"active","start_date":"2026-01-01","is_voting_member":True,"counts_for_quorum":True}}]})==2
+canonical_rows=call("/rest/v1/convay_entity_records?entity_key=eq.bms.governance_memberships&record_id=eq."+canonical_member,rt)
+assert len(canonical_rows)==1 and canonical_rows[0]["payload"]["user_id"]==root["id"]
+denied_rows=call("/rest/v1/convay_entity_records?entity_key=eq.bms.governance_memberships&record_id=eq."+canonical_member,lt)
+assert denied_rows==[]
+print("SQL04_CANONICAL_GOVERNANCE_REGISTRY_REAL_AUTH_WRITE_READ_SCOPE_PASS",flush=True)
+
 
 # Tenant-scoped linked options: isolate validator reads from the unrelated
 # agenda-creation workflow by seeding only this disposable local replay database.
@@ -1107,6 +1122,11 @@ fingerprint_queries=[
     "select encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) order by t.id)::text,'[]'),'UTF8')),'hex') from convay_private.minutes_distribution_jobs t;",
     "select encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) order by t.id)::text,'[]'),'UTF8')),'hex') from storage.objects t;",
 ]
+# Native restore must validate every registry FK; do not hide invalid fixture keys.
+missing_registry=sql("select coalesce(string_agg(distinct r.entity_key,', '),'') from public.convay_entity_records r left join convay_private.registry_types k on k.entity_key=r.entity_key where k.entity_key is null;",tuples=True)
+assert missing_registry=="", "Unregistered entity keys: "+missing_registry
+assert sql("select read_permission||':'||create_permission||':'||update_permission||':'||delete_permission from convay_private.registry_types where entity_key='bms.governance_memberships';",tuples=True)=="gov_body_view:gov_body_manage:gov_body_manage:gov_body_manage"
+print("SQL04_CANONICAL_GOVERNANCE_REGISTRY_FOREIGN_KEY_PASS",flush=True)
 native_source=[sql(q,tuples=True,local_restore_admin=True) for q in fingerprint_queries]
 assert all(re.fullmatch(r"[0-9a-f]{64}",h) for h in native_source)
 native_bytes=storage_http("object/authenticated/convay-documents/"+object_path,rt)

@@ -9,6 +9,28 @@ SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('convay-sql03-template-runtime-validation'));
 
+-- The approved frontend canonical governance registry is
+-- bms.governance_memberships (UUID identity/role/quorum fields). The old
+-- bms.memberships row shape remains separate; never infer identity or migrate
+-- name-based records in this installation. Bind the canonical registry to the
+-- existing governance permissions. Existing tenant write/activation and RLS
+-- guards continue to govern all rows.
+INSERT INTO convay_private.registry_types(entity_key,read_permission,create_permission,update_permission,delete_permission)
+SELECT 'bms.governance_memberships',read_permission,create_permission,update_permission,delete_permission
+FROM convay_private.registry_types
+WHERE entity_key='bms.memberships' AND read_permission='gov_body_view'
+ AND create_permission='gov_body_manage' AND update_permission='gov_body_manage'
+ AND delete_permission='gov_body_manage'
+ON CONFLICT(entity_key) DO NOTHING;
+DO $registry$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM convay_private.registry_types WHERE entity_key='bms.governance_memberships'
+  AND read_permission='gov_body_view' AND create_permission='gov_body_manage'
+  AND update_permission='gov_body_manage' AND delete_permission='gov_body_manage')
+ THEN RAISE EXCEPTION 'Canonical governance membership registry permission mismatch' USING ERRCODE='55000'; END IF;
+END $registry$;
+
+
 CREATE OR REPLACE FUNCTION convay_private.validate_meeting_template_linked_option(
  p_source text,p_option text,p_tenant_id uuid
 ) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $fn$
