@@ -395,7 +395,9 @@ describe("Batch B (MT-26..33) During-Meeting Catalog, Validations, Actions & SQL
     expect(onCloseAction).not.toHaveBeenCalled();
     unmountAction();
 
-    // 4. EndMeetingModal seals open attendance, closes active live sessions, and transitions meeting to Awaiting Minutes
+    // 4. EndMeetingModal atomically seals open attendance, closes active live sessions, and transitions meeting to Awaiting Minutes
+    const { convayAuth } = await import("../app/services/supabase/convayAuth");
+    const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockImplementation(async (ops) => ops.length);
     const onCloseEnd = vi.fn();
     render(
       <Provider store={store}>
@@ -403,21 +405,25 @@ describe("Batch B (MT-26..33) During-Meeting Catalog, Validations, Actions & SQL
       </Provider>,
     );
     fireEvent.click(screen.getByRole("button", { name: /Confirm Adjournment/i }));
-    await waitFor(() => expect(registryMocks.attendanceUpdate).toHaveBeenCalledTimes(2));
-    await waitFor(() =>
-      expect(registryMocks.liveSessionUpdate).toHaveBeenCalledWith(
-        "LVS-B-01",
-        expect.objectContaining({ session_status: "ended", ended_by: "usr-chair" }),
-      ),
-    );
-    await waitFor(() =>
-      expect(registryMocks.meetingUpdate).toHaveBeenCalledWith(
-        "MTG-B-01",
-        expect.objectContaining({ approval_status: "Awaiting Minutes" }),
-      ),
-    );
+    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(1));
+    const endOps = applyBatchSpy.mock.calls[0][0];
+    expect(endOps.map((o) => o.entity_key)).toEqual([
+      "bms.attendance",
+      "bms.liveSessions",
+      "bms.meetings",
+    ]);
+    expect(endOps[0]).toMatchObject({ record_id: "ATT-001", payload: expect.objectContaining({ signed: "Yes" }) });
+    expect(endOps[1]).toMatchObject({
+      record_id: "LVS-B-01",
+      payload: expect.objectContaining({ session_status: "ended", ended_by: "usr-chair" }),
+    });
+    expect(endOps[2]).toMatchObject({
+      record_id: "MTG-B-01",
+      payload: expect.objectContaining({ approval_status: "Awaiting Minutes" }),
+    });
     expect(registryMocks.liveSessionRefresh).toHaveBeenCalledTimes(1);
     expect(onCloseEnd).toHaveBeenCalledTimes(1);
+    applyBatchSpy.mockRestore();
   });
 
   it("enforces zero setTimeout mocks and zero occurrences of excluded names across Batch B source files", () => {

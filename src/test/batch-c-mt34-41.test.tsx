@@ -352,7 +352,10 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
     expect(onClosePrep).toHaveBeenCalledTimes(1);
     unmountPrep();
 
-    // 2. MinutesReviewModal follows authoritative SQL stage graph (Member Review -> Approved) without forging server-owned columns
+    // 2. MinutesReviewModal executes atomic batch (bms.minutes + bms.reviews) with deterministic ID and zero forged server columns
+    const { convayAuth } = await import("../app/services/supabase/convayAuth");
+    const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockImplementation(async (ops) => ops.length);
+
     registryMocks.minutesItems = [
       { id: "MIN-001", minutes_id: "MIN-001", meeting_id: "MTG-C-01", version: "1.0", approval_status: "Member Review" },
     ];
@@ -363,16 +366,17 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
       </Provider>,
     );
     fireEvent.click(screen.getByRole("button", { name: /Approve Minutes/i }));
-    await waitFor(() => expect(registryMocks.minutesUpdate).toHaveBeenCalledTimes(1));
-    const reviewPatch = registryMocks.minutesUpdate.mock.calls[0][1] as Record<string, unknown>;
-    expect(reviewPatch).toEqual({ approval_status: "Approved" });
-    expect(reviewPatch).not.toHaveProperty("approved_by");
-    expect(reviewPatch).not.toHaveProperty("approved_at");
-    await waitFor(() => expect(registryMocks.reviewAdd).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(1));
+    const revOps = applyBatchSpy.mock.calls[0][0];
+    expect(revOps.map((o) => o.entity_key)).toEqual(["bms.minutes", "bms.reviews"]);
+    expect(revOps[0].payload).toEqual({ approval_status: "Approved" });
+    expect(revOps[0].payload).not.toHaveProperty("approved_by");
+    expect(revOps[0].payload).not.toHaveProperty("approved_at");
+    expect(String(revOps[1].record_id)).toMatch(/^REV-MTG-C-01-[0-9A-F]{12}$/);
     expect(onCloseRev).toHaveBeenCalledTimes(1);
     unmountRev();
 
-    // 3. PublishMinutesModal advances Approved -> Signed (never generic Published), logs delivery, and transitions meeting -> Minutes Approved
+    // 3. PublishMinutesModal executes atomic batch (Approved -> Signed + delivery log + meeting -> Minutes Approved)
     registryMocks.minutesItems = [
       { id: "MIN-001", minutes_id: "MIN-001", meeting_id: "MTG-C-01", version: "1.0", approval_status: "Approved" },
     ];
@@ -383,19 +387,16 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
       </Provider>,
     );
     fireEvent.click(screen.getByRole("button", { name: /Publish & Distribute/i }));
-    await waitFor(() => expect(registryMocks.minutesUpdate).toHaveBeenCalledTimes(2));
-    expect(registryMocks.minutesUpdate.mock.calls[1][1]).toEqual({ approval_status: "Signed" });
-    await waitFor(() => expect(registryMocks.deliveryAdd).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(registryMocks.meetingUpdate).toHaveBeenCalledWith(
-        "MTG-C-01",
-        expect.objectContaining({ approval_status: "Minutes Approved" }),
-      ),
-    );
+    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(2));
+    const pubOps = applyBatchSpy.mock.calls[1][0];
+    expect(pubOps.map((o) => o.entity_key)).toEqual(["bms.minutes", "bms.delivery", "bms.meetings"]);
+    expect(pubOps[0].payload).toEqual({ approval_status: "Signed" });
+    expect(String(pubOps[1].record_id)).toMatch(/^DLV-MIN-MTG-C-01-[0-9A-F]{12}$/);
+    expect(pubOps[2].payload).toMatchObject({ approval_status: "Minutes Approved" });
     expect(onClosePub).toHaveBeenCalledTimes(1);
     unmountPub();
 
-    // 4. ActionFollowUpModal persists progress update and updates action item
+    // 4. ActionFollowUpModal executes atomic batch (bms.progress + bms.actionitems)
     const onCloseFup = vi.fn();
     const { unmount: unmountFup } = render(
       <Provider store={store}>
@@ -406,11 +407,11 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
       target: { value: "Drafted memo and circulated for CFO sign-off" },
     });
     fireEvent.click(screen.getByRole("button", { name: /Log Progress Update/i }));
-    await waitFor(() => expect(registryMocks.progressAdd).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(registryMocks.actionUpdate).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(3));
+    expect(applyBatchSpy.mock.calls[2][0].map((o) => o.entity_key)).toEqual(["bms.progress", "bms.actionitems"]);
     unmountFup();
 
-    // 5. MeetingFeedbackModal persists director effectiveness feedback
+    // 5. MeetingFeedbackModal persists director effectiveness feedback with deterministic ID
     const onCloseFb = vi.fn();
     const { unmount: unmountFb } = render(
       <Provider store={store}>
@@ -421,11 +422,12 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
       target: { value: "Board pack was concise and well structured." },
     });
     fireEvent.click(screen.getByRole("button", { name: /Submit Feedback/i }));
-    await waitFor(() => expect(registryMocks.reviewAdd).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(4));
+    expect(String(applyBatchSpy.mock.calls[3][0][0].record_id)).toMatch(/^FBK-MTG-C-01-[0-9A-F]{12}$/);
     expect(onCloseFb).toHaveBeenCalledTimes(1);
     unmountFb();
 
-    // 6. ArchiveMeetingModal blocks when minutes are only Draft, then archives Signed minutes + seals meeting into Archive
+    // 6. ArchiveMeetingModal blocks when minutes are only Draft, then atomically seals Signed minutes + meeting + audit
     registryMocks.minutesItems = [
       { id: "MIN-001", minutes_id: "MIN-001", meeting_id: "MTG-C-01", version: "1.0", approval_status: "Draft" },
     ];
@@ -448,20 +450,17 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
       </Provider>,
     );
     fireEvent.click(screen.getByRole("button", { name: /Seal & Archive Meeting/i }));
-    await waitFor(() =>
-      expect(registryMocks.minutesUpdate).toHaveBeenCalledWith(
-        "MIN-001",
-        { approval_status: "Archived" },
-      ),
-    );
-    await waitFor(() =>
-      expect(registryMocks.meetingUpdate).toHaveBeenCalledWith(
-        "MTG-C-01",
-        expect.objectContaining({ approval_status: "Archived", archive_retention_years: 10 }),
-      ),
-    );
-    expect(registryMocks.auditAdd).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(5));
+    const arcOps = applyBatchSpy.mock.calls[4][0];
+    expect(arcOps.map((o) => o.entity_key)).toEqual(["bms.minutes", "bms.meetings", "bms.audit"]);
+    expect(arcOps[0]).toMatchObject({ record_id: "MIN-001", payload: { approval_status: "Archived" } });
+    expect(arcOps[1]).toMatchObject({
+      record_id: "MTG-C-01",
+      payload: expect.objectContaining({ approval_status: "Archived", archive_retention_years: 10 }),
+    });
+    expect(String(arcOps[2].record_id)).toMatch(/^AUD-ARC-MTG-C-01-[0-9A-F]{12}$/);
     expect(onCloseArc).toHaveBeenCalledTimes(1);
+    applyBatchSpy.mockRestore();
   });
 
   it("maintains full 41-step catalog integrity with zero occurrences of excluded names", () => {

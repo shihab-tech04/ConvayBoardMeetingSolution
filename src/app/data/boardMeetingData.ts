@@ -2799,7 +2799,7 @@ export interface MeetingParticipantLink extends EntityRecord {
   quorum_eligible: boolean;
   voting_eligible: boolean;
   is_required: boolean;
-  invitation_status: "pending" | "sent" | "responded" | "accepted" | "declined" | "tentative";
+  invitation_status: "pending" | "queued" | "sent" | "responded" | "accepted" | "declined" | "tentative";
 }
 
 export const useMeetingParticipantLinkRegistry = createEntityRegistry<MeetingParticipantLink>(

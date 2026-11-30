@@ -506,7 +506,7 @@ describe("Batch A MT-05 AvailabilityCheckPanel & MT-12 PreviousMeetingReviewPane
   });
 });
 
-describe("Batch A pre-meeting modals (no setTimeout mocks, real SQL ACK handling)", () => {
+describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delivery, stable retry IDs)", () => {
   const baseMeeting = {
     id: "MTG-100",
     meeting_id: "MTG-100",
@@ -521,7 +521,19 @@ describe("Batch A pre-meeting modals (no setTimeout mocks, real SQL ACK handling
     approval_status: "Scheduled",
   };
 
-  it("SendInvitationsModal awaits SQL writes and stays open on failure", async () => {
+  it("SendInvitationsModal atomically queues invitations without setting invitation_status='sent' or invitation_sent_at and preserves IDs across retries", async () => {
+    const { convayAuth } = await import("../app/services/supabase/convayAuth");
+    const { resetPreMeetingRpcCapabilityCache } = await import("../app/services/meetings/preMeetingRpcService");
+    resetPreMeetingRpcCapabilityCache();
+
+    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValue(
+      new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
+    );
+    const applyBatchSpy = vi
+      .spyOn(convayAuth, "applyBatch")
+      .mockRejectedValueOnce(new Error("Simulated transient network drop"))
+      .mockImplementationOnce(async (ops) => ops.length);
+
     mockRegistries.participants = [
       { id: "P1", participant_id: "P1", meeting_id: "MTG-100", name: "Fatima Begum", role: "Chairperson", user_id: "u-1" },
     ];
@@ -531,32 +543,72 @@ describe("Batch A pre-meeting modals (no setTimeout mocks, real SQL ACK handling
     mockRegistries.meetings = [baseMeeting];
 
     const onClose = vi.fn();
-    mockRegistries.addDelivery.mockResolvedValueOnce(false);
     renderWithStore(<SendInvitationsModal meeting={baseMeeting} onClose={onClose} />);
-    fireEvent.click(screen.getByRole("button", { name: /Send to 1 Participant/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Queue for 1 Participant/i }));
 
-    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith("Invitation dispatch log could not be saved to SQL."));
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith("Simulated transient network drop"));
     expect(onClose).not.toHaveBeenCalled();
 
-    mockRegistries.addDelivery.mockResolvedValueOnce(true);
-    fireEvent.click(screen.getByRole("button", { name: /Send to 1 Participant/i }));
+    // Retry must reuse the exact same deterministic record IDs
+    fireEvent.click(screen.getByRole("button", { name: /Queue for 1 Participant/i }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-    expect(mockRegistries.addRsvp).toHaveBeenCalled();
-    expect(mockRegistries.updateLink).toHaveBeenCalledWith("L1", { invitation_status: "sent" });
+
+    expect(applyBatchSpy).toHaveBeenCalledTimes(2);
+    const firstOps = applyBatchSpy.mock.calls[0][0];
+    const retryOps = applyBatchSpy.mock.calls[1][0];
+    expect(retryOps.map((o) => o.record_id)).toEqual(firstOps.map((o) => o.record_id));
+
+    const linkOp = retryOps.find((o) => o.entity_key === "bms.meetingParticipantLinks");
+    expect(linkOp?.payload).toEqual({ invitation_status: "queued" });
+    expect(linkOp?.payload).not.toEqual({ invitation_status: "sent" });
+
+    const deliveryOp = retryOps.find((o) => o.entity_key === "bms.delivery");
+    expect(deliveryOp?.payload?.delivery_status).toBe("Queued");
+
+    const meetingOp = retryOps.find((o) => o.entity_key === "bms.meetings");
+    expect(meetingOp?.payload?.invitation_queued_at).toBeTruthy();
+    expect(meetingOp?.payload?.invitation_sent_at).toBeUndefined();
+
+    authReqSpy.mockRestore();
+    applyBatchSpy.mockRestore();
   });
 
-  it("ConfirmParticipantsModal (MT-21) validates quorum/override and awaits SQL update", async () => {
+  it("ConfirmParticipantsModal (MT-21) validates quorum/override and commits via atomic batch on PGRST202", async () => {
+    const { convayAuth } = await import("../app/services/supabase/convayAuth");
+    const { resetPreMeetingRpcCapabilityCache } = await import("../app/services/meetings/preMeetingRpcService");
+    resetPreMeetingRpcCapabilityCache();
+    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValue(
+      new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
+    );
+    const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockImplementation(async (ops) => ops.length);
+
     mockRegistries.participants = [
       { id: "P1", participant_id: "P1", meeting_id: "MTG-100", name: "Fatima Begum", role: "Chairperson", rsvp_status: "Accepted" },
     ];
     const onClose = vi.fn();
     renderWithStore(<ConfirmParticipantsModal meeting={baseMeeting} onClose={onClose} />);
     fireEvent.click(screen.getByRole("button", { name: /Confirm & Lock Roster/i }));
-    await waitFor(() => expect(mockRegistries.updateMeeting).toHaveBeenCalled());
+    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(1));
+    expect(applyBatchSpy.mock.calls[0][0][0]).toMatchObject({
+      entity_key: "bms.meetings",
+      action: "update",
+      record_id: "MTG-100",
+    });
     expect(onClose).toHaveBeenCalledOnce();
+
+    authReqSpy.mockRestore();
+    applyBatchSpy.mockRestore();
   });
 
-  it("PublishBoardPackModal & UploadNewVersionModal (MT-22) await SQL writes cleanly", async () => {
+  it("PublishBoardPackModal & UploadNewVersionModal (MT-22) commit multi-record changes atomically", async () => {
+    const { convayAuth } = await import("../app/services/supabase/convayAuth");
+    const { resetPreMeetingRpcCapabilityCache } = await import("../app/services/meetings/preMeetingRpcService");
+    resetPreMeetingRpcCapabilityCache();
+    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValue(
+      new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
+    );
+    const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockImplementation(async (ops) => ops.length);
+
     mockRegistries.boardPacks = [
       { id: "BPK-1", pack_id: "BPK-1", pack_title: "Board Pack", related_meeting: "MTG-100", version: "V1", approval_status: "Draft" },
     ];
@@ -566,15 +618,26 @@ describe("Batch A pre-meeting modals (no setTimeout mocks, real SQL ACK handling
     const onClosePack = vi.fn();
     renderWithStore(<PublishBoardPackModal meeting={baseMeeting} onClose={onClosePack} />);
     fireEvent.click(screen.getByRole("button", { name: "Publish" }));
-    await waitFor(() => expect(mockRegistries.updateBoardPack).toHaveBeenCalledWith("BPK-1", expect.objectContaining({ approval_status: "Published" })));
+    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(1));
+    expect(applyBatchSpy.mock.calls[0][0].map((o) => o.entity_key)).toEqual([
+      "bms.boardpacks",
+      "bms.delivery",
+    ]);
     expect(onClosePack).toHaveBeenCalledOnce();
 
     const onCloseVer = vi.fn();
     renderWithStore(<UploadNewVersionModal meeting={baseMeeting} onClose={onCloseVer} />);
     fireEvent.click(screen.getByRole("button", { name: "Upload Version" }));
-    await waitFor(() => expect(mockRegistries.addDocVersion).toHaveBeenCalledWith(expect.objectContaining({ document_id: "DOC-1", version_number: "1.1" })));
-    expect(mockRegistries.updateDoc).toHaveBeenCalledWith("DOC-1", expect.objectContaining({ version: "1.1", approval_status: "Draft" }));
+    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(2));
+    expect(applyBatchSpy.mock.calls[1][0].map((o) => o.entity_key)).toEqual([
+      "bms.documentVersions",
+      "bms.documents",
+    ]);
+    expect(applyBatchSpy.mock.calls[1][0][1].payload).toMatchObject({ version: "1.1", approval_status: "Draft" });
     expect(onCloseVer).toHaveBeenCalledOnce();
+
+    authReqSpy.mockRestore();
+    applyBatchSpy.mockRestore();
   });
 
   it("DocumentAcknowledgementsModal (MT-23) records versioned acknowledgement with SQL readback", async () => {
@@ -592,31 +655,46 @@ describe("Batch A pre-meeting modals (no setTimeout mocks, real SQL ACK handling
     expect(toastMock.success).toHaveBeenCalledWith('Acknowledged "Financial Summary" (v1.0).');
   });
 
-  it("MeetingRemindersModal (MT-24) validates lead hours and persists reminder queue entry", async () => {
+  it("MeetingRemindersModal (MT-24) validates lead hours and atomically persists policy + queued reminder entry", async () => {
+    const { convayAuth } = await import("../app/services/supabase/convayAuth");
+    const { resetPreMeetingRpcCapabilityCache } = await import("../app/services/meetings/preMeetingRpcService");
+    resetPreMeetingRpcCapabilityCache();
+    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValue(
+      new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
+    );
+    const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockImplementation(async (ops) => ops.length);
+
     const onClose = vi.fn();
     renderWithStore(<MeetingRemindersModal meeting={baseMeeting} onClose={onClose} />);
     fireEvent.click(screen.getByRole("button", { name: /Save & Queue Reminder/i }));
-    await waitFor(() => expect(mockRegistries.updateMeeting).toHaveBeenCalledWith(
-      "MTG-100",
-      expect.objectContaining({ reminder_enabled: true, reminder_hours_before: 24 }),
-    ));
-    expect(mockRegistries.addDelivery).toHaveBeenCalledWith(
-      expect.objectContaining({ delivery_type: "reminder", meeting_id: "MTG-100", delivery_status: "Queued" }),
-    );
+    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(1));
+    const ops = applyBatchSpy.mock.calls[0][0];
+    expect(ops.map((o) => o.entity_key)).toEqual(["bms.meetings", "bms.delivery"]);
+    expect(ops[0].payload).toMatchObject({ reminder_enabled: true, reminder_hours_before: 24 });
+    expect(ops[1].payload).toMatchObject({ delivery_type: "reminder", meeting_id: "MTG-100", delivery_status: "Queued" });
     expect(onClose).toHaveBeenCalledOnce();
+
+    authReqSpy.mockRestore();
+    applyBatchSpy.mockRestore();
   });
 
-  it("ReviewQuorumModal & ResolveReadinessModal (MT-25) use canonical rules and persist readiness", async () => {
+  it("ReviewQuorumModal & ResolveReadinessModal (MT-25) distinguish queued vs delivered invitations and persist readiness", async () => {
     mockRegistries.govBodies = [{ id: "GB-1", body_id: "GB-1", body_name: "Board of Directors" }];
     mockRegistries.quorumRules = [{ id: "QR-1", status: "Active", governance_body_id: "GB-1", minimum_members: "1", quorum_percent: "50" }];
     mockRegistries.participantLinks = [
-      { id: "L1", meeting_id: "MTG-100", user_id: "u1", quorum_eligible: true, participant_type: "Chairperson" },
+      { id: "L1", meeting_id: "MTG-100", user_id: "u1", quorum_eligible: true, participant_type: "Chairperson", invitation_status: "queued" },
+    ];
+    mockRegistries.deliveries = [
+      { id: "DLV-1", meeting_id: "MTG-100", delivery_type: "invitation", delivery_status: "Queued" },
     ];
     renderWithStore(<ReviewQuorumModal meeting={baseMeeting} onClose={vi.fn()} />);
     expect(screen.getByText(/Met \(1\/1\)/)).toBeInTheDocument();
 
     const onCloseReady = vi.fn();
     renderWithStore(<ResolveReadinessModal meeting={baseMeeting} onClose={onCloseReady} />);
+    // Queued invitation must NOT show as confirmed delivered!
+    expect(screen.getByText(/Invitations queued \(awaiting confirmed delivery\)/i)).toBeInTheDocument();
+
     fireEvent.change(screen.getByPlaceholderText(/Explain why the meeting is ready/i), {
       target: { value: "Chair authorized pre-read override" },
     });
@@ -628,13 +706,26 @@ describe("Batch A pre-meeting modals (no setTimeout mocks, real SQL ACK handling
     expect(onCloseReady).toHaveBeenCalledOnce();
   });
 
-  it("has zero simulated setTimeout delays and zero excluded personal names", () => {
-    const modalSrc = readFileSync("src/app/pages/meetings/MeetingContextualModals.tsx", "utf8");
-    const rsvpSrc = readFileSync("src/app/pages/return-register/RSVPManagementPage.tsx", "utf8");
-    const registerSrc = readFileSync("src/app/pages/return-register/OnlineReturnRegisterPage.tsx", "utf8");
-    expect(modalSrc).not.toMatch(/setTimeout\s*\(/);
-    for (const src of [modalSrc, rsvpSrc, registerSrc]) {
+  it("has zero simulated setTimeout delays, zero Date.now() ID generation, and zero excluded personal names", () => {
+    const files = [
+      "src/app/pages/meetings/MeetingContextualModals.tsx",
+      "src/app/pages/meetings/modals/ParticipantModals.tsx",
+      "src/app/pages/meetings/modals/SchedulingModals.tsx",
+      "src/app/pages/meetings/modals/DocumentPackReadinessModals.tsx",
+      "src/app/pages/meetings/modals/LiveSessionModals.tsx",
+      "src/app/pages/meetings/modals/MinutesModals.tsx",
+      "src/app/pages/meetings/modals/OutcomesArchiveModals.tsx",
+      "src/app/services/meetings/meetingLifecycleService.ts",
+      "src/app/services/meetings/preMeetingRpcService.ts",
+      "src/app/pages/return-register/RSVPManagementPage.tsx",
+      "src/app/pages/return-register/OnlineReturnRegisterPage.tsx",
+    ];
+    for (const file of files) {
+      const src = readFileSync(file, "utf8");
+      expect(src).not.toMatch(/setTimeout\s*\(/);
       expect(src).not.toMatch(/\bnadia\b/i);
     }
+    const lifecycleSrc = readFileSync("src/app/services/meetings/meetingLifecycleService.ts", "utf8");
+    expect(lifecycleSrc).not.toMatch(/Date\.now\s*\(/);
   });
 });
