@@ -780,7 +780,7 @@ export const MEETING_STEP_CATALOG: readonly TemplateCatalogOption[] = [
     sections: [
       {
         idPrefix: "pack_opts",
-        title: "Pack Inclusions",
+        title: "Pack Inclusions & Draft Creation",
         iconKey: "package",
         fields: [
           {
@@ -800,6 +800,40 @@ export const MEETING_STEP_CATALOG: readonly TemplateCatalogOption[] = [
             width: "half",
             required: false,
             defaultValue: true,
+          },
+          {
+            key: "pack_include_matters",
+            label: "Include Matters Arising",
+            uiType: "checkbox",
+            sqlType: "checkbox",
+            width: "half",
+            required: false,
+            defaultValue: true,
+          },
+          {
+            key: "create_board_pack_draft",
+            label: "Create Board Pack Draft on Save",
+            uiType: "toggle",
+            sqlType: "checkbox",
+            width: "half",
+            required: false,
+            defaultValue: false,
+            helper: "Creates a V1 draft board pack linked to this meeting after confirmed save.",
+          },
+          {
+            key: "board_pack_title",
+            label: "Board Pack Title",
+            uiType: "text",
+            sqlType: "text",
+            width: "full",
+            required: false,
+            placeholder: "e.g. 344th Board Meeting Pack (defaults to meeting title + Board Pack)",
+            validation: { maxLength: 240 },
+            condition: {
+              fieldKey: "create_board_pack_draft",
+              operator: "equals",
+              value: true,
+            },
           },
           {
             key: "pack_ack_required",

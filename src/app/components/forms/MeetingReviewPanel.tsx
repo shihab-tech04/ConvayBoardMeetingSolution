@@ -5,7 +5,7 @@
  */
 import React, { useMemo } from "react";
 import {
-  CalendarDays, Landmark, Users, ListChecks, Files, Settings2, ShieldCheck,
+  CalendarDays, Landmark, Users, ListChecks, Files, Package, Settings2, ShieldCheck,
   CheckCircle2, AlertTriangle, XCircle, Edit2, Clock, Video, MapPin,
 } from "lucide-react";
 import type { EntryFormValue } from "./EntryForm";
@@ -155,6 +155,11 @@ const CORE_REVIEW_FIELD_KEYS = new Set([
   "meeting_title", "meeting_type", "committee", "meeting_date", "start_time", "end_time",
   "time_zone", "chairperson", "secretary", "organizer", "confidentiality",
   "purpose", "description", "notes", "mode", "venue",
+  "allow_proxy_attendance", "proxy_cutoff_hours",
+  "doc_distribution_lead_days", "doc_require_confidential_watermark", "doc_access_note",
+  "pack_include_notice", "pack_include_previous_minutes", "pack_include_matters",
+  "pack_ack_required", "pack_ack_deadline", "pack_change_summary",
+  "create_board_pack_draft", "board_pack_title",
 ]);
 
 // ── Main Component ────────────────────────────────────────────────────────────
@@ -498,6 +503,16 @@ export function MeetingReviewPanel({
                 <Row label="Voting Eligible" value={String(participantStats.voting)} />
                 <Row label="Quorum Eligible" value={String(participantStats.quorum)} />
                 {participantStats.presenters > 0 && <Row label="Presenters" value={String(participantStats.presenters)} />}
+                {(stepMapping.rolesStep !== null || Boolean(values.allow_proxy_attendance)) && (
+                  <Row
+                    label="Proxy Policy"
+                    value={
+                      values.allow_proxy_attendance
+                        ? `Enabled (${String(values.proxy_cutoff_hours || "24")}h lead · ${participants.filter((p) => p.allow_proxy ?? p.voting_eligible).length} eligible)`
+                        : "Disabled"
+                    }
+                  />
+                )}
                 {participants.map(p=><MultilineRow key={p.user_id} label={p.user_name || p.user_id} value={[p.participant_type,readAttendanceRequirement(p),p.voting_eligible?"Voting eligible":"Not voting eligible",p.quorum_eligible?"Quorum eligible":"Not quorum eligible",...(p.allow_proxy !== undefined ? [p.allow_proxy ? "Proxy allowed" : "No proxy"] : []),p.user_id].join(" · ")} />)}
                 {hasLeadership && !participants.some(p=>p.user_id===leadership.ids.chairperson) && <div className="text-[10px] text-amber-600">Chairperson not in participant list</div>}
                 {hasLeadership && !participants.some(p=>p.user_id===leadership.ids.secretary) && <div className="text-[10px] text-amber-600">Meeting Secretary not in participant list</div>}
@@ -531,13 +546,28 @@ export function MeetingReviewPanel({
           </SummaryCard>
         )}
 
-        {/* Documents */}
-        {hasAgendas && (
-          <SummaryCard icon={<Files size={13} strokeWidth={2} />} title="Documents" step={stepMapping.agendasStep} onEdit={onGoToStep}>
+        {/* Documents & MT-11 Supporting Document Policy */}
+        {(hasAgendas || stepMapping.documentsStep !== null) && (
+          <SummaryCard
+            icon={<Files size={13} strokeWidth={2} />}
+            title="Documents"
+            step={stepMapping.agendasStep ?? stepMapping.documentsStep}
+            onEdit={onGoToStep}
+          >
             <Row label="Agenda Docs"    value={docStats.agendaDocCount > 0 ? String(docStats.agendaDocCount) : ""} />
             <Row label="Additional"     value={docStats.additionalCount > 0 ? String(docStats.additionalCount) : ""} />
             {docStats.agendaDocCount === 0 && docStats.additionalCount === 0 && <Empty text="No documents linked" />}
             {docStats.restrictedCount > 0 && <Row label="Restricted"  value={String(docStats.restrictedCount)} />}
+            {v(values, "doc_distribution_lead_days") && (
+              <Row label="Distribution Lead" value={`${v(values, "doc_distribution_lead_days")} day(s) before meeting`} />
+            )}
+            {stepMapping.documentsStep !== null && (
+              <Row
+                label="Watermark Policy"
+                value={values.doc_require_confidential_watermark ? "Confidential Watermark Required" : "Standard View"}
+              />
+            )}
+            <MultilineRow label="Access Remarks" value={v(values, "doc_access_note")} />
             {documentPlan.documents.map(d=><MultilineRow key={d.document_id} label={d.document_name} value={d.document_id+" · Version "+d.version+(d.document_version_id?" · "+d.document_version_id:"")+" · "+(d.source==="agenda"?"Agenda "+d.source_agenda_id:"Additional")} />)}
             {docStats.missingAccess > 0 && (
               <div className="text-[10px] text-red-600 dark:text-red-400">
@@ -547,6 +577,49 @@ export function MeetingReviewPanel({
             {docStats.missingAccess === 0 && (docStats.agendaDocCount + docStats.additionalCount) > 0 && (
               <div className="text-[10px] text-emerald-600 dark:text-emerald-400">No role-based document access conflicts detected</div>
             )}
+          </SummaryCard>
+        )}
+
+        {/* Board Pack Plan (MT-13) */}
+        {(stepMapping.boardPackStep !== null ||
+          Boolean(values.create_board_pack_draft) ||
+          Boolean(values.pack_ack_required) ||
+          Boolean(values.board_pack_date)) && (
+          <SummaryCard
+            icon={<Package size={13} strokeWidth={2} />}
+            title="Board Pack Plan"
+            step={stepMapping.boardPackStep ?? stepMapping.modeQuorumStep}
+            onEdit={onGoToStep}
+          >
+            <Row
+              label="Auto-Create Draft"
+              value={
+                values.create_board_pack_draft
+                  ? `Yes — ${v(values, "board_pack_title") || `${identity.meeting_title || "Meeting"} Board Pack`}`
+                  : "Metadata only (manual pack creation)"
+              }
+            />
+            <Row
+              label="Inclusions"
+              value={[
+                values.pack_include_notice !== false ? "Meeting Notice" : null,
+                values.pack_include_previous_minutes !== false ? "Previous Minutes" : null,
+                values.pack_include_matters !== false ? "Matters Arising" : null,
+              ]
+                .filter(Boolean)
+                .join(", ") || "Linked papers only"}
+            />
+            <Row label="Linked Papers" value={String(docStats.agendaDocCount + docStats.additionalCount)} />
+            {v(values, "board_pack_date") && <Row label="Release Date" value={v(values, "board_pack_date")} />}
+            <Row
+              label="Acknowledgement"
+              value={
+                values.pack_ack_required
+                  ? `Required${v(values, "pack_ack_deadline") ? ` by ${v(values, "pack_ack_deadline")}` : ""}`
+                  : "Optional"
+              }
+            />
+            <MultilineRow label="Change Summary" value={v(values, "pack_change_summary")} />
           </SummaryCard>
         )}
 

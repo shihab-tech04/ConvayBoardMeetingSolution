@@ -71,9 +71,12 @@ export function resolveReviewStepMapping(
     modeQuorumStep: modeQuorumIdx,
     purposeStep: findStepIndexByCatalogId(definition, "MT-02") ?? findStepIndexByFieldKey(definition, "purpose"),
     confidentialityStep: findStepIndexByCatalogId(definition, "MT-09") ?? findStepIndexByFieldKey(definition, "confidentiality"),
-    rolesStep: findStepIndexByCatalogId(definition, "MT-07"),
+    rolesStep: findStepIndexByCatalogId(definition, "MT-07") ?? findStepIndexByFieldKey(definition, "allow_proxy_attendance"),
     documentsStep: findStepIndexByCatalogId(definition, "MT-11") ?? findStepIndexByFieldKey(definition, "doc_distribution_lead_days"),
-    boardPackStep: findStepIndexByCatalogId(definition, "MT-13") ?? findStepIndexByFieldKey(definition, "pack_ack_required"),
+    boardPackStep:
+      findStepIndexByCatalogId(definition, "MT-13") ??
+      findStepIndexByFieldKey(definition, "create_board_pack_draft") ??
+      findStepIndexByFieldKey(definition, "pack_ack_required"),
     votingConfigStep: findStepIndexByCatalogId(definition, "MT-14") ?? findStepIndexByFieldKey(definition, "default_voting_method"),
     approvalConfigStep: findStepIndexByCatalogId(definition, "MT-15") ?? findStepIndexByFieldKey(definition, "approval_submission_note"),
     timelineStep: findStepIndexByCatalogId(definition, "MT-18") ?? findStepIndexByFieldKey(definition, "invitation_date"),
@@ -393,7 +396,18 @@ export function validateTemplateWorkflowDependencies(
       }
     }
 
-    // MT-13 Board Pack acknowledgement deadline
+    // MT-13 Board Pack title & acknowledgement deadline
+    if (keys.has("create_board_pack_draft") || keys.has("board_pack_title")) {
+      const createPack =
+        values.create_board_pack_draft === true || values.create_board_pack_draft === "true";
+      const packTitle = String(values.board_pack_title ?? "").trim();
+      if (createPack && packTitle.length > 240) {
+        blockers.push({
+          label: "Board pack title must be 240 characters or fewer.",
+          stepIndex,
+        });
+      }
+    }
     if (keys.has("pack_ack_deadline")) {
       const ackReq = values.pack_ack_required === true || values.pack_ack_required === "true";
       const ackDate = String(values.pack_ack_deadline ?? "").trim();

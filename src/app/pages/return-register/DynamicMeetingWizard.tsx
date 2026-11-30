@@ -30,8 +30,14 @@ import { MeetingReviewPanel } from "../../components/forms/MeetingReviewPanel";
 import {
   clearPendingNewMeetingIdentity,
   ensurePendingNewMeetingIdentity,
+  extractRestorableFormValues,
   findPendingSubmissionIntent,
+  getActiveSubmissionLease,
   getSubmissionIntent,
+  sanitizeStorableFormValues,
+  subscribeSubmissionRecoveryChanges,
+  updatePendingNewMeetingDraftState,
+  type SubmissionIntentStatus,
 } from "../../services/meetings/submissionIntentRecovery";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import type {
@@ -176,6 +182,16 @@ export function DynamicMeetingWizard({
   const [wizardDraftId, setWizardDraftId] = useState<string | null>(draftId);
   const [saving, setSaving] = useState(false);
   const [draftSaving, setDraftSaving] = useState(false);
+  const [recoveryGeneration, setRecoveryGeneration] = useState(0);
+  const [activeIntentState, setActiveIntentState] = useState<{
+    status: SubmissionIntentStatus;
+    ambiguous: boolean;
+    requestId: string;
+    meetingId: string;
+    errorMessage?: string;
+    rejectionCode?: string;
+  } | null>(null);
+  const [crossTabActiveSubmit, setCrossTabActiveSubmit] = useState(false);
   const submitLock = useRef(false);
   const submitRequestIdRef = useRef<string>(crypto.randomUUID());
   const pendingMeetingIdRef = useRef<string | null>(null);
@@ -197,6 +213,104 @@ export function DynamicMeetingWizard({
     currentActorId !== "anonymous_actor" &&
     currentActorId !== "anonymous";
   const latestValuesRef = useRef<Record<string, EntryFormValue>>(stepValues);
+  const pendingTemplateScope = useMemo(
+    () => ({
+      templateId: templateMeta?.templateId,
+      templateRevision: templateMeta?.templateRevision,
+    }),
+    [templateMeta?.templateId, templateMeta?.templateRevision],
+  );
+
+  const syncRecoveryState = useCallback(
+    (targetMeetingId?: string | null) => {
+      if (isPreview || !hasAuthenticatedActor) {
+        setActiveIntentState(null);
+        setCrossTabActiveSubmit(false);
+        return;
+      }
+      const key = (targetMeetingId || wizardDraftId || pendingMeetingIdRef.current || "").trim();
+      if (!key) {
+        setActiveIntentState(null);
+        setCrossTabActiveSubmit(false);
+        return;
+      }
+      try {
+        const intent = getSubmissionIntent(currentTenant, currentActorId, key);
+        const lease = getActiveSubmissionLease({
+          tenantId: currentTenant,
+          actorUserId: currentActorId,
+          requestId: intent?.requestId,
+          meetingId: key,
+        });
+        setActiveIntentState(
+          intent
+            ? {
+                status: intent.status,
+                ambiguous: Boolean(intent.ambiguous),
+                requestId: intent.requestId,
+                meetingId: intent.meetingId,
+                errorMessage: intent.errorMessage,
+                rejectionCode: intent.rejectionCode,
+              }
+            : null,
+        );
+        const otherTabBusy = Boolean(
+          lease || (intent?.status === "submitting" && !submitLock.current),
+        );
+        setCrossTabActiveSubmit(otherTabBusy);
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Unable to read durable submission recovery state from storage.";
+        setRecoveryStorageError(msg);
+      }
+    },
+    [isPreview, hasAuthenticatedActor, wizardDraftId, currentTenant, currentActorId],
+  );
+
+  const persistPendingDraftSnapshot = useCallback(
+    (vals: Record<string, unknown>, stepIdx: number) => {
+      if (isPreview || wizardDraftId || !hasAuthenticatedActor || !pendingMeetingIdRef.current) {
+        return;
+      }
+      try {
+        const unresolved = findPendingSubmissionIntent(
+          currentTenant,
+          currentActorId,
+          pendingMeetingIdRef.current,
+        );
+        if (
+          unresolved &&
+          (unresolved.status === "submitting" ||
+            unresolved.status === "failed" ||
+            unresolved.ambiguous === true)
+        ) {
+          return;
+        }
+        updatePendingNewMeetingDraftState({
+          tenantId: currentTenant,
+          actorUserId: currentActorId,
+          templateId: templateMeta?.templateId,
+          templateRevision: templateMeta?.templateRevision,
+          draftValues: sanitizeStorableFormValues(vals),
+          currentStep: stepIdx,
+          requestId: submitRequestIdRef.current,
+        });
+      } catch {
+        // Non-blocking during live typing; submit/open checks fail closed.
+      }
+    },
+    [
+      isPreview,
+      wizardDraftId,
+      hasAuthenticatedActor,
+      currentTenant,
+      currentActorId,
+      templateMeta?.templateId,
+      templateMeta?.templateRevision,
+    ],
+  );
 
   const sessionInitKey = `${draftId ?? "new"}::${templateMeta?.templateId ?? ""}::${templateMeta?.templateRevision ?? ""}::${mode}::${initialStep}::${currentActorId || "__no_actor__"}::${currentTenant ?? "__global__"}`;
 
@@ -207,21 +321,27 @@ export function DynamicMeetingWizard({
     }
     if (initializedSessionRef.current === sessionInitKey) return;
     initializedSessionRef.current = sessionInitKey;
-    const clampedStep = Math.min(Math.max(0, initialStep), Math.max(0, definition.steps.length - 1));
+    const maxStepIdx = Math.max(0, definition.steps.length - 1);
+    const clampedStep = Math.min(Math.max(0, initialStep), maxStepIdx);
     const defaults = buildTemplateDefaultValues(definition) as Record<string, EntryFormValue>;
-    const mergedInit = { ...defaults, ...(initialValues ?? {}) };
-    setCurrentStep(clampedStep);
-    setStepValues(mergedInit);
-    latestValuesRef.current = mergedInit;
+    let mergedInit: Record<string, EntryFormValue> = { ...defaults, ...(initialValues ?? {}) };
+    let restoredStep = clampedStep;
+
     setWizardDraftId(draftId);
     setSaving(false);
     setDraftSaving(false);
     setRecoveryStorageError(null);
+    setActiveIntentState(null);
+    setCrossTabActiveSubmit(false);
     submitLock.current = false;
     pendingMeetingIdRef.current = null;
 
     if (isPreview) {
+      setCurrentStep(restoredStep);
+      setStepValues(mergedInit);
+      latestValuesRef.current = mergedInit;
       submitRequestIdRef.current = crypto.randomUUID();
+      setRecoveryGeneration((g) => g + 1);
       return;
     }
 
@@ -232,10 +352,25 @@ export function DynamicMeetingWizard({
         const pendingIntent = hasAuthenticatedActor
           ? getSubmissionIntent(currentTenant, currentActorId, meetingKey)
           : null;
+        if (pendingIntent) {
+          const frozenVals = extractRestorableFormValues(pendingIntent);
+          if (frozenVals) {
+            mergedInit = {
+              ...mergedInit,
+              ...(frozenVals as Record<string, EntryFormValue>),
+            };
+          }
+          if (typeof pendingIntent.currentStep === "number") {
+            restoredStep = Math.min(Math.max(0, pendingIntent.currentStep), maxStepIdx);
+          }
+        }
         submitRequestIdRef.current = pendingIntent?.requestId || crypto.randomUUID();
         if (pendingIntent && (pendingIntent.status === "failed" || pendingIntent.status === "submitting")) {
           toast.info(`Recovered submission attempt for ${pendingIntent.meetingId}. You can retry scheduling.`);
+        } else if (pendingIntent?.status === "rejected" && !pendingIntent.ambiguous) {
+          toast.warning(`Previous submission for ${pendingIntent.meetingId} was rejected before saving. Review and edit your entries before resubmitting.`);
         }
+        syncRecoveryState(meetingKey);
       } else if (hasAuthenticatedActor) {
         const pendingIdentity = ensurePendingNewMeetingIdentity({
           tenantId: currentTenant,
@@ -244,13 +379,31 @@ export function DynamicMeetingWizard({
             allocateNewMeetingIdRef.current?.() ?? `MTG-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
           templateId: templateMeta?.templateId,
           templateRevision: templateMeta?.templateRevision,
+          templateKey: templateMeta?.templateKey,
+          templateTitle: templateMeta?.templateTitle,
         });
         pendingMeetingIdRef.current = pendingIdentity.meetingId;
         const pendingIntent = getSubmissionIntent(currentTenant, currentActorId, pendingIdentity.meetingId);
+        const frozenIntentVals = extractRestorableFormValues(pendingIntent);
+        const savedDraftVals = extractRestorableFormValues(pendingIdentity);
+        const restorable = frozenIntentVals ?? savedDraftVals;
+        if (restorable) {
+          mergedInit = {
+            ...mergedInit,
+            ...(restorable as Record<string, EntryFormValue>),
+          };
+        }
+        const candidateStep = pendingIntent?.currentStep ?? pendingIdentity.currentStep;
+        if (typeof candidateStep === "number") {
+          restoredStep = Math.min(Math.max(0, candidateStep), maxStepIdx);
+        }
         submitRequestIdRef.current = pendingIntent?.requestId || pendingIdentity.requestId;
         if (pendingIntent && (pendingIntent.status === "failed" || pendingIntent.status === "submitting")) {
           toast.info(`Recovered submission attempt for ${pendingIntent.meetingId}. You can retry scheduling.`);
+        } else if (pendingIntent?.status === "rejected" && !pendingIntent.ambiguous) {
+          toast.warning(`Previous submission for ${pendingIntent.meetingId} was rejected before saving. Review and edit your entries before resubmitting.`);
         }
+        syncRecoveryState(pendingIdentity.meetingId);
       } else {
         submitRequestIdRef.current = crypto.randomUUID();
       }
@@ -262,6 +415,11 @@ export function DynamicMeetingWizard({
       setRecoveryStorageError(msg);
       toast.error(msg);
     }
+
+    setCurrentStep(restoredStep);
+    setStepValues(mergedInit);
+    latestValuesRef.current = mergedInit;
+    setRecoveryGeneration((g) => g + 1);
   }, [
     open,
     isPreview,
@@ -272,10 +430,20 @@ export function DynamicMeetingWizard({
     definition,
     templateMeta?.templateId,
     templateMeta?.templateRevision,
+    templateMeta?.templateKey,
+    templateMeta?.templateTitle,
     currentTenant,
     currentActorId,
     hasAuthenticatedActor,
+    syncRecoveryState,
   ]);
+
+  useEffect(() => {
+    if (!open || isPreview || !hasAuthenticatedActor) return;
+    return subscribeSubmissionRecoveryChanges(() => {
+      syncRecoveryState();
+    });
+  }, [open, isPreview, hasAuthenticatedActor, syncRecoveryState]);
 
   const govOptions = useMemo(
     () => activeMeetingGovernanceOptions(governanceBodies),
@@ -683,10 +851,12 @@ export function DynamicMeetingWizard({
   const isLastStep = currentStep >= Math.max(0, definition.steps.length - 1);
 
   const goToStep = (nextStep: number) => {
+    const clamped = Math.min(Math.max(0, nextStep), Math.max(0, definition.steps.length - 1));
     const merged = { ...stepValues, ...latestValuesRef.current };
     latestValuesRef.current = merged;
     setStepValues(merged);
-    setCurrentStep(Math.min(Math.max(0, nextStep), Math.max(0, definition.steps.length - 1)));
+    setCurrentStep(clamped);
+    persistPendingDraftSnapshot(merged, clamped);
   };
 
   const renderStepCustomContent = () => {
@@ -816,7 +986,7 @@ export function DynamicMeetingWizard({
             unresolved.status !== "submitting" &&
             unresolved.ambiguous !== true)
         ) {
-          clearPendingNewMeetingIdentity(currentTenant, currentActorId);
+          clearPendingNewMeetingIdentity(currentTenant, currentActorId, pendingTemplateScope);
           pendingMeetingIdRef.current = null;
         }
       } catch {
@@ -824,10 +994,20 @@ export function DynamicMeetingWizard({
       }
     }
     onClose();
-  }, [isPreview, wizardDraftId, hasAuthenticatedActor, currentTenant, currentActorId, onClose]);
+  }, [
+    isPreview,
+    wizardDraftId,
+    hasAuthenticatedActor,
+    currentTenant,
+    currentActorId,
+    pendingTemplateScope,
+    onClose,
+  ]);
 
   const handleSaveDraftClick = async () => {
-    if (isPreview || !onSaveDraft || submitLock.current || saving || draftSaving) return;
+    if (isPreview || !onSaveDraft || submitLock.current || saving || draftSaving || crossTabActiveSubmit) {
+      return;
+    }
     if (recoveryStorageError) {
       toast.error(recoveryStorageError);
       return;
@@ -873,7 +1053,7 @@ export function DynamicMeetingWizard({
       const savedId = await onSaveDraft(merged, wizardDraftId ?? undefined, templateContext);
       if (typeof savedId === "string" && savedId) {
         if (!wizardDraftId && hasAuthenticatedActor) {
-          clearPendingNewMeetingIdentity(currentTenant, currentActorId);
+          clearPendingNewMeetingIdentity(currentTenant, currentActorId, pendingTemplateScope);
           pendingMeetingIdRef.current = null;
         }
         setWizardDraftId(savedId);
@@ -900,10 +1080,15 @@ export function DynamicMeetingWizard({
       toast.error(recoveryStorageError);
       return;
     }
+    if (crossTabActiveSubmit) {
+      toast.error("Another browser tab is currently submitting this meeting. Wait for it to complete.");
+      return;
+    }
     const merged: Record<string, unknown> = {
       ...stepValues,
       ...latestValuesRef.current,
       ...values,
+      _current_step: currentStep,
     };
     for (let i = 0; i < definition.steps.length; i += 1) {
       const stepErr = validateStepAt(i, merged as Record<string, EntryFormValue>);
@@ -912,17 +1097,63 @@ export function DynamicMeetingWizard({
         latestValuesRef.current = preserved;
         setStepValues(preserved);
         if (i !== currentStep) setCurrentStep(i);
+        persistPendingDraftSnapshot(preserved, i);
         toast.error(stepErr);
         return;
       }
     }
+
+    const targetMeetingKey = (wizardDraftId || pendingMeetingIdRef.current || "").trim();
+    if (hasAuthenticatedActor && targetMeetingKey) {
+      try {
+        const latestLease = getActiveSubmissionLease({
+          tenantId: currentTenant,
+          actorUserId: currentActorId,
+          requestId: submitRequestIdRef.current,
+          meetingId: targetMeetingKey,
+        });
+        if (latestLease) {
+          setCrossTabActiveSubmit(true);
+          toast.error("Another browser tab is currently submitting this meeting. Wait for it to finish.");
+          return;
+        }
+        const latestIntent = getSubmissionIntent(currentTenant, currentActorId, targetMeetingKey);
+        if (latestIntent?.status === "rejected" && latestIntent.ambiguous !== true) {
+          // Definitive pre-commit rejection: rotate to a clean new requestId so user can resubmit edited values
+          const freshReqId = crypto.randomUUID();
+          submitRequestIdRef.current = freshReqId;
+          if (!wizardDraftId) {
+            updatePendingNewMeetingDraftState({
+              tenantId: currentTenant,
+              actorUserId: currentActorId,
+              templateId: templateMeta?.templateId,
+              templateRevision: templateMeta?.templateRevision,
+              draftValues: sanitizeStorableFormValues(merged),
+              currentStep,
+              requestId: freshReqId,
+            });
+          }
+        } else if (latestIntent) {
+          submitRequestIdRef.current = latestIntent.requestId;
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "Unable to verify submission recovery state.";
+        setRecoveryStorageError(msg);
+        toast.error(msg);
+        return;
+      }
+    }
+
     if (wizardDraftId) merged._draft_meeting_id = wizardDraftId;
     else if (pendingMeetingIdRef.current) merged._pending_meeting_id = pendingMeetingIdRef.current;
     merged._request_id = submitRequestIdRef.current;
+    merged._current_step = currentStep;
 
     const preserved = merged as Record<string, EntryFormValue>;
     latestValuesRef.current = preserved;
     setStepValues(preserved);
+    persistPendingDraftSnapshot(preserved, currentStep);
 
     submitLock.current = true;
     setSaving(true);
@@ -932,10 +1163,11 @@ export function DynamicMeetingWizard({
         throw new Error("The meeting was not confirmed by server readback. Review and retry scheduling.");
       }
       if (!wizardDraftId && hasAuthenticatedActor) {
-        clearPendingNewMeetingIdentity(currentTenant, currentActorId);
+        clearPendingNewMeetingIdentity(currentTenant, currentActorId, pendingTemplateScope);
         pendingMeetingIdRef.current = null;
       }
       submitRequestIdRef.current = crypto.randomUUID();
+      setActiveIntentState(null);
       toast.success("Meeting scheduled.");
       onClose();
     } catch (error) {
@@ -943,6 +1175,7 @@ export function DynamicMeetingWizard({
     } finally {
       submitLock.current = false;
       setSaving(false);
+      syncRecoveryState(targetMeetingKey);
     }
   };
 
@@ -959,6 +1192,13 @@ export function DynamicMeetingWizard({
     (templateMeta?.templateRevision
       ? `Template v${templateMeta.templateRevision} · ${definition.steps.length} step${definition.steps.length === 1 ? "" : "s"}`
       : `${definition.steps.length} step${definition.steps.length === 1 ? "" : "s"}`);
+
+  const isLockedUnresolved = Boolean(
+    activeIntentState &&
+      (activeIntentState.status === "failed" ||
+        activeIntentState.status === "submitting" ||
+        activeIntentState.ambiguous),
+  );
 
   return (
     <AppModal
@@ -991,19 +1231,25 @@ export function DynamicMeetingWizard({
           {!isPreview && onSaveDraft && (
             <SecondaryButton
               type="button"
-              disabled={saving || draftSaving}
+              disabled={saving || draftSaving || crossTabActiveSubmit}
               onClick={() => void handleSaveDraftClick()}
             >
               {draftSaving ? "Saving draft..." : "Save Draft"}
             </SecondaryButton>
           )}
           {isLastStep ? (
-            <PrimaryButton type="submit" form="dynamic-meeting-wizard-form" disabled={saving || draftSaving}>
+            <PrimaryButton
+              type="submit"
+              form="dynamic-meeting-wizard-form"
+              disabled={saving || draftSaving || crossTabActiveSubmit}
+            >
               {isPreview
                 ? "Finish Preview"
                 : saving
                   ? "Saving..."
-                  : "Schedule Meeting"}
+                  : crossTabActiveSubmit
+                    ? "Submitting in Another Tab..."
+                    : "Schedule Meeting"}
             </PrimaryButton>
           ) : (
             <PrimaryButton type="submit" form="dynamic-meeting-wizard-form">
@@ -1036,13 +1282,86 @@ export function DynamicMeetingWizard({
         </div>
       )}
 
+      {!isPreview && crossTabActiveSubmit && (
+        <div
+          role="status"
+          style={{
+            display: "flex",
+            alignItems: "flex-start",
+            gap: 8,
+            marginBottom: 14,
+            padding: "10px 14px",
+            borderRadius: 10,
+            background: "color-mix(in srgb, var(--primary) 8%, transparent)",
+            border: "1px solid color-mix(in srgb, var(--primary) 30%, transparent)",
+            fontSize: 12.5,
+            color: "var(--foreground)",
+          }}
+        >
+          <RefreshCw size={15} style={{ color: "var(--primary)", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          <span>
+            <strong>Submission in progress in another browser tab</strong> — actions are paused here until that tab finishes and confirms saved state.
+          </span>
+        </div>
+      )}
+
+      {!isPreview && activeIntentState?.status === "rejected" && !activeIntentState.ambiguous && (
+        <div
+          role="alert"
+          style={{
+            display: "flex",
+            alignItems: "flex-start",
+            gap: 8,
+            marginBottom: 14,
+            padding: "10px 14px",
+            borderRadius: 10,
+            background: "color-mix(in srgb, #f59e0b 12%, transparent)",
+            border: "1px solid color-mix(in srgb, #f59e0b 35%, transparent)",
+            fontSize: 12.5,
+            color: "var(--foreground)",
+          }}
+        >
+          <AlertTriangle size={15} style={{ color: "#d97706", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          <span>
+            <strong>Submission rejected before save</strong>
+            {activeIntentState.rejectionCode ? ` (${activeIntentState.rejectionCode})` : ""}:{" "}
+            {activeIntentState.errorMessage || "Update your entries and resubmit."} Editing fields will start a clean new request.
+          </span>
+        </div>
+      )}
+
+      {!isPreview && !crossTabActiveSubmit && isLockedUnresolved && (
+        <div
+          role="alert"
+          style={{
+            display: "flex",
+            alignItems: "flex-start",
+            gap: 8,
+            marginBottom: 14,
+            padding: "10px 14px",
+            borderRadius: 10,
+            background: "color-mix(in srgb, #ef4444 10%, transparent)",
+            border: "1px solid color-mix(in srgb, #ef4444 35%, transparent)",
+            fontSize: 12.5,
+            color: "var(--foreground)",
+          }}
+        >
+          <AlertTriangle size={15} style={{ color: "#dc2626", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          <span>
+            <strong>Unresolved submission pending recovery ({activeIntentState?.meetingId})</strong> —{" "}
+            {activeIntentState?.errorMessage || "Previous submission status is uncertain."}{" "}
+            Keep the restored values intact and click Schedule Meeting to safely verify or replay without creating duplicates.
+          </span>
+        </div>
+      )}
+
       {definition.steps.length === 0 ? (
         <div style={{ padding: 24, textAlign: "center", color: "var(--muted-foreground)" }}>
           This template has no steps yet. Return to editing and add at least one step.
         </div>
       ) : (
         <EntryForm
-          key={`${templateMeta?.templateId ?? "preview"}-${templateMeta?.templateRevision ?? 0}-${wizardDraftId ?? "new"}-${currentActorId || "no-actor"}-${currentTenant ?? "global"}`}
+          key={`${templateMeta?.templateId ?? "preview"}-${templateMeta?.templateRevision ?? 0}-${wizardDraftId ?? "new"}-${currentActorId || "no-actor"}-${currentTenant ?? "global"}-${recoveryGeneration}`}
           formId="dynamic-meeting-wizard-form"
           onClose={handleCancelClose}
           closeOnSubmit={false}
@@ -1054,17 +1373,21 @@ export function DynamicMeetingWizard({
           isLastStep={isLastStep}
           onValuesSync={(vals) => {
             latestValuesRef.current = vals;
+            persistPendingDraftSnapshot(vals, currentStep);
           }}
           onNext={(vals) => {
             const merged = { ...stepValues, ...latestValuesRef.current, ...vals };
             latestValuesRef.current = merged;
             const stepErr = validateStepAt(currentStep, merged);
             if (stepErr) {
+              persistPendingDraftSnapshot(merged, currentStep);
               toast.error(stepErr);
               return;
             }
+            const nextStep = Math.min(currentStep + 1, definition.steps.length - 1);
             setStepValues(merged);
-            setCurrentStep((s) => Math.min(s + 1, definition.steps.length - 1));
+            setCurrentStep(nextStep);
+            persistPendingDraftSnapshot(merged, nextStep);
           }}
           onBack={() => goToStep(currentStep - 1)}
           onSubmit={handleSubmitForm}

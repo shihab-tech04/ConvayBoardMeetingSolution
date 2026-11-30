@@ -190,6 +190,22 @@ export function ParticipantRolesPanel({
     handleUpdateParticipants(next);
   };
 
+  const handleBulkAllowProxyForVoting = () => {
+    const next = participants.map((p) => ({
+      ...p,
+      allow_proxy: Boolean(p.voting_eligible),
+    }));
+    handleUpdateParticipants(next);
+  };
+
+  const handleBulkDisableProxy = () => {
+    const next = participants.map((p) => ({
+      ...p,
+      allow_proxy: false,
+    }));
+    handleUpdateParticipants(next);
+  };
+
   return (
     <div className="space-y-4">
       {/* Step Status Banner for Template Planning Metadata */}
@@ -361,7 +377,7 @@ export function ParticipantRolesPanel({
             </select>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <button
               type="button"
               disabled={disabled || totalCount === 0}
@@ -378,6 +394,26 @@ export function ParticipantRolesPanel({
             >
               Protect Leaders
             </button>
+            {allowProxy && (
+              <>
+                <button
+                  type="button"
+                  disabled={disabled || totalCount === 0}
+                  onClick={handleBulkAllowProxyForVoting}
+                  className="text-[11px] font-medium px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-raised)] text-[var(--foreground)] transition-colors disabled:opacity-50"
+                >
+                  Allow Proxy for Voting
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled || totalCount === 0}
+                  onClick={handleBulkDisableProxy}
+                  className="text-[11px] font-medium px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-raised)] text-[var(--foreground)] transition-colors disabled:opacity-50"
+                >
+                  Disable Proxy for All
+                </button>
+              </>
+            )}
           </div>
         </div>
 

@@ -15,15 +15,21 @@ import { readMeetingDraftSnapshot, restoreMeetingDraftRow, assertResumedDraftRev
 import { normalizeDraftRelationships } from "./draftRelationshipPayload";
 import { buildMeetingDocumentPlan } from "./meetingDocumentPlan";
 import { readDraftWizardStep } from "../../components/forms/draftWizardStep";
-import { readAccessSnapshot } from "../../services/supabase/convayAccess";
+import { readAccessSnapshot, hasAccess } from "../../services/supabase/convayAccess";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { deleteDraftMeeting, loadDraftDeletionSnapshot } from "./meetingDraftDeletion";
 import {
   clearPendingNewMeetingIdentity,
+  extractRestorableFormValues,
+  getSubmissionIntent,
+  listAllPendingNewMeetingIdentitiesForActor,
   prepareSubmissionIntent,
   executeDurableMeetingSubmission,
+  subscribeSubmissionRecoveryChanges,
   type DeterministicChildIds,
+  type PendingNewMeetingIdentity,
 } from "../../services/meetings/submissionIntentRecovery";
+import { assembleBoardPackDraft } from "../agenda-documents/boardPackDraftPersistence";
 import { DRAFT_DELETION_UNAVAILABLE_REASON, guardMeetingDrawerAction } from "./meetingDeletionReleaseGate";
 import { meetingLeadershipLabel, meetingLeadershipPayload, resolveMeetingLeadership } from "./meetingLeadership";
 import { validateLeadershipRoster } from "./leadershipRoster";
@@ -94,6 +100,41 @@ function parseRepeatableGroup(
   return rows;
 }
 
+const PLANNING_METADATA_KEYS = [
+  "allow_proxy_attendance",
+  "proxy_cutoff_hours",
+  "doc_distribution_lead_days",
+  "doc_require_confidential_watermark",
+  "doc_access_note",
+  "pack_include_notice",
+  "pack_include_previous_minutes",
+  "pack_include_matters",
+  "pack_ack_required",
+  "pack_ack_deadline",
+  "pack_change_summary",
+  "create_board_pack_draft",
+  "board_pack_title",
+  "default_voting_method",
+  "default_approval_threshold",
+  "allow_abstentions",
+  "casting_vote_chair",
+  "require_pre_schedule_signoff",
+  "approver_guidance",
+  "approval_submission_note",
+] as const;
+
+function extractPlanningMetadataFields(
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of PLANNING_METADATA_KEYS) {
+    if (values[key] !== undefined && values[key] !== null) {
+      out[key] = values[key];
+    }
+  }
+  return out;
+}
+
 export function OnlineReturnRegisterPage() {
   const navigate = useNavigate();
   const currentUser = useCurrentUser();
@@ -117,6 +158,27 @@ export function OnlineReturnRegisterPage() {
     initialStep?: number;
     draftId?: string | null;
   } | null>(null);
+
+  const [pendingRecoveries, setPendingRecoveries] = useState<PendingNewMeetingIdentity[]>([]);
+  const [resumingPendingKey, setResumingPendingKey] = useState<string | null>(null);
+  const currentActorId = typeof currentUser?.id === "string" ? currentUser.id.trim() : "";
+
+  const refreshPendingRecoveries = useCallback(() => {
+    if (!currentActorId || currentActorId === "current_user" || currentActorId === "anonymous") {
+      setPendingRecoveries([]);
+      return;
+    }
+    try {
+      setPendingRecoveries(listAllPendingNewMeetingIdentitiesForActor(currentActorId));
+    } catch {
+      setPendingRecoveries([]);
+    }
+  }, [currentActorId]);
+
+  useEffect(() => {
+    refreshPendingRecoveries();
+    return subscribeSubmissionRecoveryChanges(refreshPendingRecoveries);
+  }, [refreshPendingRecoveries]);
 
   useEffect(() => {
     if (autoOpenCreate && !autoOpenedSelectRef.current) {
@@ -1091,10 +1153,20 @@ export function OnlineReturnRegisterPage() {
       }
 
       const restoredBase = buildInitialValuesFromRow(freshRow, dynamicMeetingFields);
-      const explicitTimelineValues: Record<string, EntryFormValue> = {};
+      const explicitPlanningValues: Record<string, EntryFormValue> = {};
       for (const k of ["invitation_date", "rsvp_deadline", "board_pack_date"] as const) {
         if (freshRow[k] !== undefined && freshRow[k] !== null) {
-          explicitTimelineValues[k] = String(freshRow[k]);
+          explicitPlanningValues[k] = String(freshRow[k]);
+        }
+      }
+      for (const k of PLANNING_METADATA_KEYS) {
+        const rawVal = freshRow[k];
+        if (
+          rawVal !== undefined &&
+          rawVal !== null &&
+          (typeof rawVal === "string" || typeof rawVal === "number" || typeof rawVal === "boolean")
+        ) {
+          explicitPlanningValues[k] = rawVal;
         }
       }
       const restoredTenantId =
@@ -1115,7 +1187,7 @@ export function OnlineReturnRegisterPage() {
         initialValues: {
           ...extraCustomValues,
           ...restoredBase,
-          ...explicitTimelineValues,
+          ...explicitPlanningValues,
           ...(restoredTenantId ? { tenant_id: restoredTenantId } : {}),
         },
         initialStep: step.index,
@@ -1182,6 +1254,7 @@ export function OnlineReturnRegisterPage() {
         language:         "English",
         priority:         "Normal",
         ...meetingContextPayload(values, "Confidential"),
+        ...extractPlanningMetadataFields(values),
         ...(values.invitation_date !== undefined ? { invitation_date: String(values.invitation_date ?? "") } : {}),
         ...(values.rsvp_deadline !== undefined ? { rsvp_deadline: String(values.rsvp_deadline ?? "") } : {}),
         ...(values.board_pack_date !== undefined ? { board_pack_date: String(values.board_pack_date ?? "") } : {}),
@@ -1443,6 +1516,7 @@ export function OnlineReturnRegisterPage() {
         language:      "English",
         priority:      "Normal",
         ...meetingContextPayload(values, "Confidential"),
+        ...extractPlanningMetadataFields(values),
         ...(values.invitation_date !== undefined ? { invitation_date: String(values.invitation_date ?? "") } : {}),
         ...(values.rsvp_deadline !== undefined ? { rsvp_deadline: String(values.rsvp_deadline ?? "") } : {}),
         ...(values.board_pack_date !== undefined ? { board_pack_date: String(values.board_pack_date ?? "") } : {}),
@@ -1677,7 +1751,80 @@ export function OnlineReturnRegisterPage() {
       });
 
       if (!draftTarget) {
-        clearPendingNewMeetingIdentity(explicitTenantId, actorUserId);
+        clearPendingNewMeetingIdentity(explicitTenantId, actorUserId, {
+          templateId: typeof tplCtxObj?.template_id === "string" ? tplCtxObj.template_id : undefined,
+          templateRevision: Number(tplCtxObj?.template_revision) || undefined,
+        });
+      }
+
+      if (values.create_board_pack_draft === true || values.create_board_pack_draft === "true") {
+        const accessSnapshot = readAccessSnapshot();
+        if (!hasAccess("pack_create", accessSnapshot)) {
+          toast.warning(
+            "Meeting scheduled, but you do not have permission (pack_create) to create the Board Pack draft automatically.",
+          );
+        } else {
+          try {
+            const existingResult = await convayAuth.registry<{ id: string; pack_id: string; related_meeting?: string }>(
+              "bms.boardpacks",
+              "list",
+            );
+            const packRecordId = `${newId}-BPK`;
+            const existingPacks = existingResult.records.map((r) => r.payload);
+            const alreadyExists = existingPacks.some(
+              (p) => p.id === packRecordId || p.related_meeting === newId,
+            );
+            if (!alreadyExists) {
+              const actorDisplay = currentUser?.name || currentUser?.email || actorUserId;
+              const packDraft = assembleBoardPackDraft(
+                {
+                  pack_title:
+                    String(values.board_pack_title ?? "").trim() || `${meetingTitle} Board Pack`,
+                  meeting_id: newId,
+                  committee,
+                  version: "V1",
+                  publication_date: String(values.board_pack_date ?? "").trim(),
+                  change_summary: String(values.pack_change_summary ?? "").trim(),
+                  auto_version: false,
+                  include_notice:
+                    values.pack_include_notice !== false && values.pack_include_notice !== "false",
+                  include_minutes:
+                    values.pack_include_previous_minutes !== false &&
+                    values.pack_include_previous_minutes !== "false",
+                  include_matters:
+                    values.pack_include_matters !== false && values.pack_include_matters !== "false",
+                  confidentiality: String(values.confidentiality ?? "Confidential"),
+                  review_deadline: String(values.pack_ack_deadline ?? "").trim(),
+                  ack_required:
+                    values.pack_ack_required === true || values.pack_ack_required === "true",
+                },
+                [
+                  {
+                    meeting_id: newId,
+                    meeting_title: meetingTitle,
+                    committee,
+                    meeting_date: schedule.meeting_date,
+                  },
+                ],
+                existingPacks,
+                packRecordId,
+                actorDisplay,
+                new Date(),
+              );
+              const addedPack = await boardPackRegistry.add(packDraft as never);
+              if (!addedPack) {
+                throw new Error("Board pack draft creation was not confirmed.");
+              }
+              await boardPackRegistry.refresh?.();
+            }
+          } catch (packErr) {
+            toast.warning(
+              packErr instanceof Error
+                ? `Meeting scheduled, but Board Pack draft could not be created: ${packErr.message}`
+                : "Meeting scheduled, but Board Pack draft could not be created.",
+            );
+          }
+        }
       }
       return true;
       } finally {
@@ -1731,8 +1878,154 @@ export function OnlineReturnRegisterPage() {
     },
   };
 
+  const handleResumePendingSession = async (pending: PendingNewMeetingIdentity) => {
+    const scopeKey = `${pending.tenantId ?? "__global__"}:${pending.templateId ?? "__default__"}:${pending.templateRevision ?? 0}`;
+    setResumingPendingKey(scopeKey);
+    try {
+      let hydratedDef: TemplateBuilderDefinition;
+      if (pending.templateId && pending.templateRevision) {
+        const pinned = await readManagedTemplate(pending.templateId, pending.templateRevision);
+        if (pinned.id !== pending.templateId || pinned.revision !== pending.templateRevision) {
+          throw new Error("Immutable template revision mismatch during pending setup recovery.");
+        }
+        hydratedDef = hydrateFromSqlDefinition(pinned.definition);
+      } else {
+        hydratedDef = buildClassicBoardMeetingDefinition();
+      }
+      const intent = getSubmissionIntent(pending.tenantId, pending.actorUserId, pending.meetingId);
+      const restoredVals = extractRestorableFormValues(intent) ?? extractRestorableFormValues(pending) ?? {};
+      const restoredStep = intent?.currentStep ?? pending.currentStep ?? 0;
+      setDynamicWizardState({
+        open: true,
+        definition: hydratedDef,
+        templateMeta: {
+          templateId: pending.templateId,
+          templateKey: pending.templateKey,
+          templateTitle: pending.templateTitle || "Meeting Setup",
+          templateRevision: pending.templateRevision,
+          tenantId: pending.tenantId,
+        },
+        initialValues: {
+          ...(restoredVals as Record<string, EntryFormValue>),
+          ...(pending.tenantId ? { tenant_id: pending.tenantId } : {}),
+        },
+        initialStep: restoredStep,
+        draftId: null,
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not restore pending meeting setup.");
+    } finally {
+      setResumingPendingKey(null);
+    }
+  };
+
+  const handleDiscardPendingSession = (pending: PendingNewMeetingIdentity) => {
+    try {
+      const intent = getSubmissionIntent(pending.tenantId, pending.actorUserId, pending.meetingId);
+      if (
+        intent &&
+        (intent.status === "failed" || intent.status === "submitting" || intent.ambiguous === true)
+      ) {
+        toast.error(
+          `Submission for ${pending.meetingId} is unresolved (${intent.requestId}). Resume and retry to verify before discarding.`,
+        );
+        return;
+      }
+      clearPendingNewMeetingIdentity(pending.tenantId, pending.actorUserId, {
+        templateId: pending.templateId,
+        templateRevision: pending.templateRevision,
+      });
+      toast.info(`Cleared pending setup for ${pending.meetingId}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Unable to discard pending meeting setup.");
+    }
+  };
+
   return (
     <>
+      {pendingRecoveries.length > 0 && (
+        <div
+          role="region"
+          aria-label="Pending Meeting Setup Recovery"
+          className="mb-4 space-y-2"
+        >
+          {pendingRecoveries.map((pending) => {
+            let intent = null;
+            try {
+              intent = getSubmissionIntent(pending.tenantId, pending.actorUserId, pending.meetingId);
+            } catch {
+              intent = null;
+            }
+            const isUnresolved = Boolean(
+              intent &&
+                (intent.status === "failed" ||
+                  intent.status === "submitting" ||
+                  intent.ambiguous === true),
+            );
+            const scopeKey = `${pending.tenantId ?? "__global__"}:${pending.templateId ?? "__default__"}:${pending.templateRevision ?? 0}`;
+            const titleLabel =
+              String(
+                (intent?.rawValues?.meeting_title as string | undefined) ??
+                  (pending.draftValues?.meeting_title as string | undefined) ??
+                  pending.templateTitle ??
+                  pending.meetingId,
+              ).trim() || pending.meetingId;
+            return (
+              <div
+                key={scopeKey}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-xs shadow-sm"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertTriangle
+                    size={15}
+                    aria-hidden="true"
+                    className="mt-0.5 shrink-0 text-[var(--primary)]"
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-semibold text-[var(--foreground)]">
+                      {isUnresolved
+                        ? `Unresolved submission recovery: ${titleLabel} (${pending.meetingId})`
+                        : `Resume unsaved meeting setup: ${titleLabel} (${pending.meetingId})`}
+                    </p>
+                    <p className="text-[var(--muted-foreground)]">
+                      {pending.templateTitle
+                        ? `${pending.templateTitle}${pending.templateRevision ? ` v${pending.templateRevision}` : ""} · `
+                        : ""}
+                      {typeof (intent?.currentStep ?? pending.currentStep) === "number"
+                        ? `Step ${(intent?.currentStep ?? pending.currentStep ?? 0) + 1}`
+                        : "In progress"}
+                      {intent?.status === "rejected" && !intent.ambiguous
+                        ? " · Rejected before save (edit & resubmit)"
+                        : isUnresolved
+                          ? " · Pending verification (duplicate guard active)"
+                          : ""}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={resumingPendingKey === scopeKey}
+                    onClick={() => void handleResumePendingSession(pending)}
+                    className="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-white font-semibold hover:opacity-90 disabled:opacity-50"
+                  >
+                    {resumingPendingKey === scopeKey ? "Restoring..." : "Resume Setup"}
+                  </button>
+                  {!isUnresolved && (
+                    <button
+                      type="button"
+                      onClick={() => handleDiscardPendingSession(pending)}
+                      className="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] font-medium hover:bg-[var(--surface-raised)]"
+                    >
+                      Discard
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
       <GenPage cfg={cfg} />
       <SelectMeetingTemplateModal
         open={templateSelectOpen}
