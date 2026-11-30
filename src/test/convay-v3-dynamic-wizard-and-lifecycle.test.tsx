@@ -164,6 +164,45 @@ describe("DynamicMeetingWizard confirmation, retry, validation, and preview guar
     expect(toastMock.success).toHaveBeenCalledWith("Meeting scheduled.");
   });
 
+  it("saves a configured sign-off meeting as a draft and never invokes direct scheduling", async () => {
+    const def = makeTwoStepCustomDefinition();
+    def.steps = [def.steps[0]];
+    def.steps[0].sections[0].fields.push({
+      id: "require_signoff",
+      key: "require_pre_schedule_signoff",
+      label: "Require Pre-Schedule Sign-off",
+      uiType: "toggle",
+      sqlType: "checkbox",
+      width: "half",
+      required: false,
+      defaultValue: true,
+    });
+    const onClose = vi.fn();
+    const onSaveDraft = vi.fn().mockResolvedValue("MTG-SIGNOFF");
+    const onSubmitMeeting = vi.fn().mockResolvedValue(true);
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        definition={def}
+        initialValues={{ require_pre_schedule_signoff: true }}
+        onClose={onClose}
+        onSaveDraft={onSaveDraft}
+        onSubmitMeeting={onSubmitMeeting}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/Sponsor Code/i), { target: { value: "BD-901" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Draft for Approval" }));
+    await waitFor(() => expect(onSaveDraft).toHaveBeenCalledOnce());
+    expect(onSaveDraft.mock.calls[0][0]).toMatchObject({
+      require_pre_schedule_signoff: true,
+      sponsor_code: "BD-901",
+    });
+    expect(onSubmitMeeting).not.toHaveBeenCalled();
+    expect(toastMock.success).not.toHaveBeenCalledWith("Meeting scheduled.");
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
   it("prevents concurrent duplicate submit requests while a confirmation is in flight", async () => {
     const def = makeTwoStepCustomDefinition();
     def.steps = [def.steps[0]];

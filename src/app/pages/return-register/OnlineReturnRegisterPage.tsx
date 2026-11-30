@@ -8,6 +8,7 @@ import { fc, BADGE } from "../modulePageUtils";
 import { buildMeetingRegisterFilters, meetingRegisterSourceState } from "./meetingRegisterReadiness";
 import { normalizeMeetingIdentity, validateMeetingIdentity } from "./meetingIdentity";
 import { normalizeMeetingSchedule, validateMeetingSchedule } from "./meetingSchedule";
+import { assertMeetingApprovalConfiguration, meetingApprovalSchedulingBlocker, readMeetingApprovalRecord } from "./meetingApprovalPrerequisite";
 import { meetingAccessBlockers, meetingUpdateAccessBlockers, meetingWizardAccess } from "./meetingAccess";
 import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "./meetingAgendaSelection";
 import { resolveMeetingDraftTarget } from "./meetingDraftTarget";
@@ -477,11 +478,60 @@ export function OnlineReturnRegisterPage() {
 
     // ── Status transitions (persist via registry) ─────────────────────────
     if (actionId === "submit_for_approval") {
-      const saved = await registry.update(mid, { approval_status: "Pending Approval" } as never);
-      if (saved === true || import.meta.env.MODE === "test") toast.success("Meeting submitted for approval.");
+      const access = readAccessSnapshot();
+      const recordId = String(row.id ?? "").trim();
+      if (!access.loaded || !hasAccess("mtg_update", access) || !recordId) {
+        toast.error("Meeting submission requires a verified session and meeting update permission.");
+        return;
+      }
+      if (!resolveMeetingActions(row).some(action =>
+        action.id === "submit_for_approval" && action.visible && action.enabled)) {
+        toast.error("Finish the meeting setup and refresh before submitting for approval.");
+        return;
+      }
+      if (lifecycleTransitionsInFlight.current.has(recordId)) return;
+      lifecycleTransitionsInFlight.current.add(recordId);
+      try {
+        const request = async (path: string, init?: RequestInit) => {
+          if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
+          const response = await convayAuth.authenticatedRequest(path, init);
+          if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
+          return response;
+        };
+        const current = await readMeetingApprovalRecord(request, recordId);
+        if (current.payload.approval_status !== "Draft" || !resolveMeetingActions(current.payload)
+          .some(action => action.id === "submit_for_approval" && action.visible && action.enabled)) {
+          throw new Error("This meeting is no longer an eligible draft. Refresh the meeting register.");
+        }
+        if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
+        // Preserve the existing version-checked registry contract for submission.
+        await convayAuth.registry("bms.meetings", "update",
+          { ...current.payload, approval_status: "Pending Approval" }, current.revision);
+        const persisted = await readMeetingApprovalRecord(request, recordId);
+        if (persisted.tenant_id !== current.tenant_id || persisted.revision <= current.revision ||
+            persisted.payload.approval_status !== "Pending Approval") {
+          throw new Error("Submission write was acknowledged but readback did not confirm Pending Approval. Refresh before retrying.");
+        }
+        try {
+          await registry.refresh?.();
+        } catch {
+          toast.warning("Meeting submitted for approval, but the register could not refresh. Reload to see the saved status.");
+          return;
+        }
+        toast.success("Meeting submitted for approval.");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Unable to submit the meeting. Refresh and retry.");
+      } finally {
+        lifecycleTransitionsInFlight.current.delete(recordId);
+      }
       return;
     }
-    // (approve, reject, and request_revision delegate to shared GeneratedTablePage modals via onApproveRecord, onRejectRecord, onRequestRevision)
+    if (actionId === "approve" || actionId === "reject" || actionId === "request_revision") {
+      // The shared confirmation flows perform permission checks, capture remarks
+      // and invoke the dedicated approval RPCs. Never patch lifecycle status here.
+      toast.error("Use the approval action in Meeting Details to confirm the decision.");
+      return;
+    }
     if (actionId === "publish") {
       setLifecycleConfirmation({ action: "publish_meeting", recordId: String(mid ?? "").trim() });
       return;
@@ -531,7 +581,7 @@ export function OnlineReturnRegisterPage() {
     // ── Contextual modals ─────────────────────────────────────────────────
     setCtxMeeting(row);
     setCtxAction(actionId);
-  }, [navigate, registry]);
+  }, [navigate, registry, resolveMeetingActions]);
 
   const handleCtxClose = useCallback(() => {
     setCtxMeeting(null);
@@ -992,7 +1042,7 @@ export function OnlineReturnRegisterPage() {
     ] satisfies StatusTabDef[],
     onCustomAction:  handleCustomAction,
     approvalPermission: "mtg_approve",
-    approvalStatusField: "approval_status",
+    approvalStatusField: "status",
     onApproveRecord: async (id, values) => {
       const approved = await convayAuth.approveMeeting(id, String(values.approval_remark ?? ""));
       try {
@@ -1328,6 +1378,7 @@ export function OnlineReturnRegisterPage() {
       try {
         const verified = await readCurrentDraft(draftTarget?.recordId ?? mid,mid,false);
         assertDraftRelationshipReadback(verified,relationships,savedStep.index);
+        assertMeetingApprovalConfiguration(verified.meeting as unknown as Record<string, unknown>, values);
         toast.success(`"${title}" saved as Draft.`);
       } catch (error) {
         toast.warning(error instanceof Error && error.message.includes("write was acknowledged")
@@ -1368,19 +1419,13 @@ export function OnlineReturnRegisterPage() {
         toast.warning("Warning: one person holds multiple meeting roles. Please verify with your governance policy.");
       }
 
-      const requireSignoff =
-        values.require_pre_schedule_signoff === true ||
-        values.require_pre_schedule_signoff === "true" ||
-        String(values.require_pre_schedule_signoff ?? "").toLowerCase() === "yes";
+      const approvalBlocker = meetingApprovalSchedulingBlocker(values);
+      if (approvalBlocker) {
+        toast.error(approvalBlocker);
+        return false;
+      }
 
-      const existingDraftId = String(values._draft_meeting_id ?? "");
-      const currentDraftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
-      const matchingMeeting = existingDraftId ? registry.items.find(item => item.id === existingDraftId || item.meeting_id === existingDraftId) : null;
-      const existingMeetingStatus = matchingMeeting ? String((matchingMeeting as { approval_status?: string; status?: string }).approval_status ?? (matchingMeeting as { status?: string }).status ?? "").trim() : "";
-      const approvalStatus =
-        requireSignoff && (!existingMeetingStatus || existingMeetingStatus === "Draft")
-          ? "Pending Approval"
-          : (existingMeetingStatus || "Scheduled");
+      const approvalStatus = "Scheduled";
       const relationships = normalizeDraftRelationships(values, !values._draft_meeting_id);
       const draftLinksRaw = relationships.participants;
       const agendaEntriesParsed = parseOptionalMeetingAgendas(JSON.stringify(relationships.agendas));
@@ -1465,9 +1510,19 @@ export function OnlineReturnRegisterPage() {
         }
       }
 
-      const draftTarget = currentDraftTarget;
+      const existingDraftId = String(values._draft_meeting_id ?? "");
+      const draftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
       const savedSnapshot = draftTarget ? await readCurrentDraft(draftTarget.recordId,draftTarget.meetingId) : undefined;
-      if (savedSnapshot) assertResumedDraftRevision(savedSnapshot,values.draft_revision);
+      if (savedSnapshot) {
+        assertResumedDraftRevision(savedSnapshot,values.draft_revision);
+        const persistedBlocker = meetingApprovalSchedulingBlocker(
+          values, savedSnapshot.meeting as unknown as Record<string, unknown>,
+        );
+        if (persistedBlocker) {
+          toast.error(persistedBlocker);
+          return false;
+        }
+      }
       const pendingNewMeetingId =
         typeof values._pending_meeting_id === "string" && values._pending_meeting_id.trim()
           ? values._pending_meeting_id.trim()
