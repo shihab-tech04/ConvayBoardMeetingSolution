@@ -195,3 +195,16 @@ assert update(valid,request=req)==ack
 assert read_draft()["values"]==valid and read_draft()["definition"]==definition
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
 print("SQL03_RUNTIME_STAGED_UPDATE_PASS",flush=True)
+
+# Required legacy checkbox retains explicit presence; false is a valid value.
+legacy_definition={"steps":[step("step_one",[{"id":"checkbox_id","type":"checkbox","label":"Confirm","required":True}])]}
+legacy_template=manage("create",{"tenant_id":tenant_id,"template_key":"sql03-checkbox","title":"Checkbox template","definition":legacy_definition})
+legacy_tid=legacy_template["template_id"]
+manage("publish",{"template_id":legacy_tid,"expected_revision":1})
+legacy_draft=rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,"p_payload":{"request_id":rid(),"template_id":legacy_tid,"template_revision":1,"meeting_title":"Checkbox meeting","values":{"checkbox_id":False}}})
+legacy_did=legacy_draft["draft_id"]
+def legacy_update(values,expected=(200,)):
+    return rpc("convay_company_draft_lifecycle",lt,{"p_action":"update","p_tenant_id":tenant_id,"p_payload":{"request_id":rid(),"draft_id":legacy_did,"expected_revision":1,"meeting_title":"Checkbox meeting","values":values}},expected)
+assert legacy_update({},(400,))["code"]=="23514"
+assert legacy_update({"checkbox_id":False})["edit_revision"]==2
+print("SQL03_LEGACY_REQUIRED_CHECKBOX_PASS",flush=True)

@@ -54,7 +54,7 @@ begin
    missing:=x is null or x='null'::jsonb or x='[]'::jsonb
        or (pg_catalog.jsonb_typeof(x)='string' and btrim(x#>>'{}')='');
    if active and not p_partial and coalesce((f->>'required')::boolean,false) and missing
-     and ui not in ('checkbox','toggle') then
+     then
      raise exception 'Required template field not supplied: %',field_id using errcode='23514';
    end if;
    if x is null or x='null'::jsonb then continue; end if;
