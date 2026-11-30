@@ -135,6 +135,33 @@ for audience in ("Board & Committee Members Only","Governance Leadership Only"):
     accepted=lifecycle("publish_minutes",am,req,1,aud_intent,tenant=file_tenant)
     assert accepted["delivery_status"]=="Queued" and accepted["recipient_count"]==1
     assert lifecycle("publish_minutes",am,req,1,aud_intent,tenant=file_tenant)["replayed"] is True
-    assert sql("select payload->'recipient_user_ids'->>0 from public.convay_entity_records where record_id='"+accepted["delivery_id"]+"';",tuples=True)==root["id"]
+    read=rpc("convay_read_minutes_distribution",rt,{"p_tenant_id":file_tenant,"p_record_id":am,"p_delivery_id":accepted["delivery_id"]})
+    assert len(read["items"])==1 and read["items"][0]["user_id"]==root["id"] and read["items"][0]["state"]=="queued"
+    assert rpc("convay_read_minutes_distribution",lt,{"p_tenant_id":file_tenant,"p_record_id":am,"p_delivery_id":accepted["delivery_id"]},(401,403))["code"]=="42501"
+    assert sql("select count(*) from public.convay_entity_records where record_id='"+accepted["delivery_id"]+"';",tuples=True)=="0"
     assert lifecycle("publish_minutes",am,rid(),1,aud_intent,token=lt,tenant=file_tenant,expected=(401,403))["code"]=="42501"
 print("SQL09_TENANT_SPECIALIZED_AUDIENCE_QUEUE_REPLAY_SCOPE_PASS",flush=True)
+
+# Real service-only SQL adapter contract; external delivery is a fixture.
+def minutes_worker(action,payload,expected=(200,),token=service,service_call=True):
+    return call("/rest/v1/rpc/convay_minutes_delivery_worker",token,{"p_action":action,"p_provider":"isolated-minutes","p_payload":payload},expected=expected,service_call=service_call)
+assert minutes_worker("claim",{},(401,403))["code"]=="42501"
+assert minutes_worker("claim",{},(401,403,404),token=rt,service_call=False)["code"] in ("42501","PGRST202")
+sql("insert into convay_private.minutes_distribution_adapters(provider_key,enabled) values ('isolated-minutes',true);")
+try:
+    for _ in range(5):
+        claimed=minutes_worker("claim",{})
+        if claimed["state"]=="dispatching": break
+    assert claimed["state"]=="dispatching"
+    assert claimed["tenant_id"]==file_tenant and claimed["minutes_record_id"]==an
+    settle={"id":claimed["id"],"lease_id":claimed["lease_id"],"state":"sent","provider_message_id":"isolated-message-"+rid()}
+    assert minutes_worker("settle",{**settle,"lease_id":rid()},(401,403))["code"]=="42501"
+    assert minutes_worker("settle",settle)["state"]=="sent"
+    assert minutes_worker("settle",settle)["replayed"] is True
+    callback={"id":claimed["id"],"state":"delivered","provider_message_id":settle["provider_message_id"],"provider_event_id":"isolated-event-"+rid()}
+    assert minutes_worker("callback",{**callback,"provider_message_id":"wrong"},(400,))["code"]=="23514"
+    assert minutes_worker("callback",callback)["state"]=="delivered"
+    assert minutes_worker("callback",callback)["replayed"] is True
+finally:
+    sql("delete from convay_private.minutes_distribution_adapters where provider_key='isolated-minutes';")
+print("SQL09_MINUTES_PROVIDER_SERVICE_CONTRACT_FIXTURE_PASS",flush=True)

@@ -9,6 +9,46 @@ CREATE TABLE IF NOT EXISTS convay_private.lifecycle_commands (
 );
 ALTER TABLE convay_private.lifecycle_commands ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON convay_private.lifecycle_commands FROM PUBLIC,anon,authenticated,service_role;
+-- Private recipient jobs preserve the tenant registry activation guard.
+CREATE TABLE IF NOT EXISTS convay_private.minutes_distribution_jobs (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(), delivery_id text NOT NULL, tenant_id uuid,
+ meeting_record_id text NOT NULL, minutes_record_id text NOT NULL, minutes_revision bigint NOT NULL,
+ user_id uuid NOT NULL, link_id text NOT NULL, link_revision bigint NOT NULL,
+ queued_by uuid NOT NULL, queued_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','dispatching','sent','delivered','failed','unknown','cancelled')),
+ revision bigint NOT NULL DEFAULT 1, provider_key text, lease_id uuid, lease_until timestamptz,
+ provider_message_id text, provider_event_id text, updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ UNIQUE(delivery_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS convay_private.minutes_distribution_adapters (
+ provider_key text PRIMARY KEY CHECK(provider_key ~ '^[a-z0-9_-]{1,64}$'), enabled boolean NOT NULL DEFAULT false
+);
+CREATE TABLE IF NOT EXISTS convay_private.minutes_distribution_events (
+ event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ job_id uuid NOT NULL REFERENCES convay_private.minutes_distribution_jobs(id),
+ previous_state text, state text NOT NULL, actor_id uuid, provider_event_id text,
+ recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS minutes_distribution_event_unique ON convay_private.minutes_distribution_events(job_id,provider_event_id) WHERE provider_event_id IS NOT NULL;
+ALTER TABLE convay_private.minutes_distribution_jobs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE convay_private.minutes_distribution_adapters ENABLE ROW LEVEL SECURITY;
+ALTER TABLE convay_private.minutes_distribution_events ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON convay_private.minutes_distribution_jobs,convay_private.minutes_distribution_adapters,convay_private.minutes_distribution_events FROM PUBLIC,anon,authenticated,service_role;
+CREATE OR REPLACE FUNCTION convay_private.audit_minutes_distribution()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $audit$
+BEGIN
+ IF TG_OP='INSERT' THEN
+  INSERT INTO convay_private.minutes_distribution_events(job_id,state,actor_id) VALUES(NEW.id,NEW.state,auth.uid());
+ ELSIF NEW.state IS DISTINCT FROM OLD.state THEN
+  INSERT INTO convay_private.minutes_distribution_events(job_id,previous_state,state,actor_id,provider_event_id)
+  VALUES(NEW.id,OLD.state,NEW.state,auth.uid(),NEW.provider_event_id);
+ END IF;
+ RETURN NEW;
+END $audit$;
+REVOKE ALL ON FUNCTION convay_private.audit_minutes_distribution() FROM PUBLIC,anon,authenticated,service_role;
+DROP TRIGGER IF EXISTS convay_minutes_distribution_audit ON convay_private.minutes_distribution_jobs;
+CREATE TRIGGER convay_minutes_distribution_audit AFTER INSERT OR UPDATE ON convay_private.minutes_distribution_jobs
+ FOR EACH ROW EXECUTE FUNCTION convay_private.audit_minutes_distribution();
 CREATE OR REPLACE FUNCTION convay_private.commit_lifecycle_action(
  p_action text,p_tenant_id uuid,p_record_id text,p_request_id uuid,p_expected_revision bigint,p_payload jsonb
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $fn$
@@ -191,7 +231,27 @@ BEGIN
    SELECT jsonb_agg(v->>'user_id' ORDER BY v->>'user_id') INTO recipients FROM jsonb_array_elements(roster) v WHERE v->>'user_id'=ANY(leadership);
   ELSE
    day:=m.payload->>'meeting_date';
-   IF coalesce(day,'') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}
+   IF coalesce(day,'') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN RAISE EXCEPTION 'Meeting date required for membership audience' USING ERRCODE='23514'; END IF;
+   PERFORM day::date;
+   SELECT count(*) INTO matched_count FROM public.convay_entity_records b WHERE b.entity_key='bms.govbodies'
+     AND b.tenant_id IS NOT DISTINCT FROM p_tenant_id AND (b.record_id=m.payload->>'committee' OR b.payload->>'body_id'=m.payload->>'committee');
+   IF matched_count<>1 THEN RAISE EXCEPTION 'Canonical governance body required' USING ERRCODE='23514'; END IF;
+   SELECT coalesce(b.payload->>'body_id',b.record_id) INTO body_id FROM public.convay_entity_records b WHERE b.entity_key='bms.govbodies'
+     AND b.tenant_id IS NOT DISTINCT FROM p_tenant_id AND (b.record_id=m.payload->>'committee' OR b.payload->>'body_id'=m.payload->>'committee') FOR SHARE NOWAIT;
+   recipients:='[]'::jsonb;
+   FOR recipient IN SELECT value FROM jsonb_array_elements(roster) ORDER BY value->>'user_id' LOOP
+    PERFORM 1 FROM public.convay_entity_records gm WHERE gm.entity_key='bms.governance_memberships'
+     AND gm.tenant_id IS NOT DISTINCT FROM p_tenant_id AND gm.payload->>'gov_body_id'=body_id AND gm.payload->>'user_id'=recipient->>'user_id'
+     ORDER BY gm.record_id FOR SHARE NOWAIT;
+    SELECT count(*) INTO matched_count FROM public.convay_entity_records gm WHERE gm.entity_key='bms.governance_memberships'
+     AND gm.tenant_id IS NOT DISTINCT FROM p_tenant_id AND gm.payload->>'gov_body_id'=body_id AND gm.payload->>'user_id'=recipient->>'user_id'
+     AND gm.payload->>'status'='active' AND gm.payload->>'start_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND gm.payload->>'start_date'<=day
+     AND (coalesce(gm.payload->>'end_date','')='' OR (gm.payload->>'end_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND gm.payload->>'end_date'>=day))
+     AND gm.payload->>'membership_role' IN ('member','chair','chairperson','secretary','vice_chair');
+    IF matched_count>1 THEN RAISE EXCEPTION 'Ambiguous effective governance membership' USING ERRCODE='23514'; END IF;
+    IF matched_count=1 THEN recipients:=recipients||jsonb_build_array(recipient->>'user_id'); END IF;
+   END LOOP;
+  END IF;
   IF coalesce(jsonb_array_length(recipients),0)=0 THEN RAISE EXCEPTION 'Verified recipients required' USING ERRCODE='23514'; END IF;
   IF child.payload->>'approval_status'='Approved' THEN
    UPDATE public.convay_entity_records SET payload=payload||'{"approval_status":"Signed"}'::jsonb
@@ -199,12 +259,20 @@ BEGIN
    IF NOT FOUND OR child.payload->>'approval_status'<>'Signed' THEN RAISE EXCEPTION 'Signing incomplete' USING ERRCODE='55000'; END IF;
   END IF;
   event_id:='DLV-MIN-'||a::text||'-'||p_request_id::text;
+  INSERT INTO convay_private.minutes_distribution_jobs(delivery_id,tenant_id,meeting_record_id,minutes_record_id,minutes_revision,user_id,link_id,link_revision,queued_by)
+  SELECT event_id,p_tenant_id,p_record_id,child_id,child.revision,(v->>'user_id')::uuid,v->>'link_id',(v->>'link_revision')::bigint,a
+  FROM jsonb_array_elements(roster) v WHERE recipients ? (v->>'user_id');
+  GET DIAGNOSTICS affected=ROW_COUNT;
+  IF affected<>jsonb_array_length(recipients) THEN RAISE EXCEPTION 'Distribution roster changed' USING ERRCODE='55000'; END IF;
+  -- Preserve legacy registry log; existing company tenant insert guard stays.
+  IF p_tenant_id IS NULL THEN
   INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,payload)
    VALUES('bms.deliveries',event_id,p_tenant_id,jsonb_build_object('id',event_id,'delivery_id',event_id,'meeting_id',mid,
    'meeting_title',m.payload->>'meeting_title','minutes_id',child_id,'minutes_revision',child.revision,
    'delivery_type','minutes_publication','delivery_status','Queued','audience',p_payload->>'audience',
    'recipient_user_ids',recipients,'recipient_count',jsonb_array_length(recipients),'sent_by',actor_name,
    'queued_by_user_id',a,'notes',note,'request_id',p_request_id,'created_at',at_time));
+  END IF;
   IF m.payload->>'approval_status'='Awaiting Minutes' THEN
    UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('approval_status','Minutes Approved','updated_at',at_time)
     WHERE entity_key='bms.meetings' AND record_id=p_record_id AND tenant_id IS NOT DISTINCT FROM p_tenant_id AND revision=p_expected_revision RETURNING * INTO m;
@@ -502,4 +570,98 @@ REVOKE ALL ON FUNCTION convay_private.commit_lifecycle_action(text,uuid,text,uui
  public.convay_commit_lifecycle_action(text,uuid,text,uuid,bigint,jsonb) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION convay_private.commit_lifecycle_action(text,uuid,text,uuid,bigint,jsonb),
  public.convay_commit_lifecycle_action(text,uuid,text,uuid,bigint,jsonb) TO authenticated;
+-- Authorized readback without direct private-table grants.
+CREATE OR REPLACE FUNCTION convay_private.read_minutes_distribution(p_tenant_id uuid,p_record_id text,p_delivery_id text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $read$
+DECLARE m public.convay_entity_records%ROWTYPE;
+BEGIN
+ m:=convay_private.premeeting_root(p_tenant_id,p_record_id,'mtg_view');
+ IF NOT convay_private.registry_authorized('bms.deliveries','read') OR NOT (
+  convay_private.is_meeting_leader(auth.uid(),m.payload,m.created_by) OR m.payload->>'secretary_user_id'=auth.uid()::text)
+ THEN RAISE EXCEPTION 'Distribution read denied' USING ERRCODE='42501'; END IF;
+ RETURN jsonb_build_object('delivery_id',p_delivery_id,'record_id',p_record_id,'items',coalesce(
+  (SELECT jsonb_agg(jsonb_build_object('id',j.id,'user_id',j.user_id,'state',j.state,'revision',j.revision,'minutes_revision',j.minutes_revision) ORDER BY j.user_id)
+   FROM convay_private.minutes_distribution_jobs j WHERE j.delivery_id=p_delivery_id AND j.meeting_record_id=p_record_id AND j.tenant_id IS NOT DISTINCT FROM p_tenant_id),'[]'::jsonb));
+END $read$;
+CREATE OR REPLACE FUNCTION public.convay_read_minutes_distribution(p_tenant_id uuid,p_record_id text,p_delivery_id text)
+RETURNS jsonb LANGUAGE sql SECURITY INVOKER SET search_path='' AS $readapi$
+ SELECT convay_private.read_minutes_distribution(p_tenant_id,p_record_id,p_delivery_id)
+$readapi$;
+REVOKE ALL ON FUNCTION convay_private.read_minutes_distribution(uuid,text,text),public.convay_read_minutes_distribution(uuid,text,text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION convay_private.read_minutes_distribution(uuid,text,text),public.convay_read_minutes_distribution(uuid,text,text) TO authenticated;
+
+-- Service-only provider-neutral boundary. No approved adapter is installed.
+-- Dispatch carries immutable notice identity, not confidential minutes bytes.
+CREATE OR REPLACE FUNCTION public.convay_minutes_delivery_worker(p_action text,p_provider text,p_payload jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $worker$
+DECLARE j convay_private.minutes_distribution_jobs%ROWTYPE; m public.convay_entity_records%ROWTYPE; n public.convay_entity_records%ROWTYPE;
+ email text; lease uuid; ns text; msg text; evt text; allowed boolean:=true;
+BEGIN
+ IF current_setting('request.jwt.claim.role',true) IS DISTINCT FROM 'service_role' AND coalesce(auth.jwt()->>'role','')<>'service_role'
+ THEN RAISE EXCEPTION 'Trusted delivery service required' USING ERRCODE='42501'; END IF;
+ PERFORM 1 FROM convay_private.minutes_distribution_adapters WHERE provider_key=p_provider AND enabled FOR SHARE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Approved minutes provider unavailable' USING ERRCODE='42501'; END IF;
+ IF coalesce(p_action,'') NOT IN ('claim','settle','callback') OR jsonb_typeof(p_payload) IS DISTINCT FROM 'object'
+ THEN RAISE EXCEPTION 'Invalid worker operation' USING ERRCODE='22023'; END IF;
+ IF p_action='claim' THEN
+  IF p_payload<>'{}'::jsonb THEN RAISE EXCEPTION 'Invalid claim payload' USING ERRCODE='22023'; END IF;
+  UPDATE convay_private.minutes_distribution_jobs SET state='unknown',revision=revision+1,updated_at=clock_timestamp()
+   WHERE state='dispatching' AND provider_key=p_provider AND lease_until<clock_timestamp();
+  SELECT * INTO j FROM convay_private.minutes_distribution_jobs WHERE state='queued' ORDER BY queued_at,id LIMIT 1 FOR UPDATE SKIP LOCKED;
+  IF NOT FOUND THEN RETURN '{"state":"empty"}'::jsonb; END IF;
+  SELECT * INTO m FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND record_id=j.meeting_record_id AND tenant_id IS NOT DISTINCT FROM j.tenant_id FOR SHARE NOWAIT;
+  SELECT * INTO n FROM public.convay_entity_records WHERE entity_key='bms.minutes' AND record_id=j.minutes_record_id AND tenant_id IS NOT DISTINCT FROM j.tenant_id AND revision=j.minutes_revision FOR SHARE NOWAIT;
+  IF m.record_id IS NULL OR n.record_id IS NULL OR n.payload->>'meeting_id' IS DISTINCT FROM m.payload->>'meeting_id'
+    OR coalesce(n.payload->>'approval_status','') NOT IN ('Signed','Archived')
+    OR coalesce(m.payload->>'approval_status','') NOT IN ('Completed','Minutes Approved','Archived')
+    OR (j.tenant_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM convay_private.tenants WHERE id=j.tenant_id AND lifecycle_state='active'))
+  THEN allowed:=false; END IF;
+  IF allowed THEN
+   PERFORM 1 FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id=j.link_id
+    AND revision=j.link_revision AND tenant_id IS NOT DISTINCT FROM j.tenant_id AND payload->>'user_id'=j.user_id::text
+    AND payload->>'meeting_id'=m.payload->>'meeting_id' FOR SHARE NOWAIT;
+   IF NOT FOUND THEN allowed:=false; END IF;
+  END IF;
+  IF allowed THEN
+   BEGIN PERFORM convay_private.premeeting_member(j.tenant_id,j.user_id);
+   EXCEPTION WHEN insufficient_privilege THEN allowed:=false; END;
+  END IF;
+  SELECT u.email INTO email FROM auth.users u JOIN public.user_profiles p ON p.user_id=u.id
+   WHERE u.id=j.user_id AND u.email_confirmed_at IS NOT NULL AND p.account_status='active';
+  IF NOT allowed OR nullif(email,'') IS NULL THEN
+   UPDATE convay_private.minutes_distribution_jobs SET state='cancelled',revision=revision+1,updated_at=clock_timestamp() WHERE id=j.id;
+   RETURN jsonb_build_object('id',j.id,'state','cancelled');
+  END IF;
+  lease:=gen_random_uuid();
+  UPDATE convay_private.minutes_distribution_jobs SET state='dispatching',provider_key=p_provider,lease_id=lease,
+    lease_until=clock_timestamp()+interval '5 minutes',revision=revision+1,updated_at=clock_timestamp() WHERE id=j.id;
+  RETURN jsonb_build_object('id',j.id,'state','dispatching','lease_id',lease,'recipient_email',email,'delivery_id',j.delivery_id,
+    'tenant_id',j.tenant_id,'meeting_record_id',j.meeting_record_id,'minutes_record_id',j.minutes_record_id,'minutes_revision',j.minutes_revision,
+    'provider_idempotency_key',j.id::text);
+ END IF;
+ IF coalesce(p_payload->>'id','') !~ '^[0-9a-f-]{36}$' THEN RAISE EXCEPTION 'Invalid job identity' USING ERRCODE='22023'; END IF;
+ SELECT * INTO j FROM convay_private.minutes_distribution_jobs WHERE id=(p_payload->>'id')::uuid AND provider_key=p_provider FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Distribution job unavailable' USING ERRCODE='42501'; END IF;
+ ns:=p_payload->>'state';msg:=nullif(p_payload->>'provider_message_id','');evt:=nullif(p_payload->>'provider_event_id','');
+ IF p_action='settle' THEN
+  IF j.lease_id IS NULL OR j.lease_id::text IS DISTINCT FROM p_payload->>'lease_id' THEN RAISE EXCEPTION 'Distribution lease mismatch' USING ERRCODE='42501'; END IF;
+  IF j.state=ns AND j.provider_message_id IS NOT DISTINCT FROM msg AND ns IN ('sent','failed','unknown') THEN
+   RETURN jsonb_build_object('id',j.id,'state',j.state,'revision',j.revision,'replayed',true); END IF;
+  IF j.state NOT IN ('dispatching','unknown') OR coalesce(ns,'') NOT IN ('sent','failed','unknown')
+    OR (ns='sent' AND (msg IS NULL OR length(msg)>240)) OR (ns<>'sent' AND msg IS NOT NULL)
+  THEN RAISE EXCEPTION 'Invalid dispatch evidence' USING ERRCODE='23514'; END IF;
+  UPDATE convay_private.minutes_distribution_jobs SET state=ns,provider_message_id=msg,revision=revision+1,updated_at=clock_timestamp() WHERE id=j.id RETURNING * INTO j;
+ ELSE
+  IF coalesce(ns,'') NOT IN ('delivered','failed') OR evt IS NULL OR length(evt)>240 OR msg IS NULL OR msg IS DISTINCT FROM j.provider_message_id
+  THEN RAISE EXCEPTION 'Invalid callback evidence' USING ERRCODE='23514'; END IF;
+  IF EXISTS(SELECT 1 FROM convay_private.minutes_distribution_events e WHERE e.job_id=j.id AND e.provider_event_id=evt AND e.state=ns)
+   THEN RETURN jsonb_build_object('id',j.id,'state',j.state,'revision',j.revision,'replayed',true); END IF;
+  IF j.state<>'sent' THEN RAISE EXCEPTION 'Callback state mismatch' USING ERRCODE='23514'; END IF;
+  UPDATE convay_private.minutes_distribution_jobs SET state=ns,provider_event_id=evt,revision=revision+1,updated_at=clock_timestamp() WHERE id=j.id RETURNING * INTO j;
+ END IF;
+ RETURN jsonb_build_object('id',j.id,'state',j.state,'revision',j.revision,'replayed',false);
+END $worker$;
+REVOKE ALL ON FUNCTION public.convay_minutes_delivery_worker(text,text,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.convay_minutes_delivery_worker(text,text,jsonb) TO service_role;
+
 COMMIT;
