@@ -113,11 +113,12 @@ begin
     'description',case when v_tenant is null and not coalesce(v_root,false) then pv.version_description else c.description end,
     'source_template_id',c.source_template_id,'revision',case when v_tenant is null and not coalesce(v_root,false) then c.published_revision else c.current_revision end,
     'published_revision',c.published_revision,'updated_at',case when v_tenant is null and not coalesce(v_root,false) then pv.published_at else c.updated_at end
-   ) order by c.updated_at desc)
-   from (select * from convay_private.meeting_template_catalog
-      where tenant_id is not distinct from v_tenant
-        and (v_tenant is not null or coalesce(v_root,false) or published_revision is not null)
-      order by updated_at desc limit 100) c
+   ) order by case when v_tenant is null and not coalesce(v_root,false) then pv.published_at else c.updated_at end desc, c.id)
+   from (select cc.* from convay_private.meeting_template_catalog cc
+      left join convay_private.meeting_template_versions pp on pp.template_id=cc.id and pp.revision=cc.published_revision
+      where cc.tenant_id is not distinct from v_tenant
+        and (v_tenant is not null or coalesce(v_root,false) or cc.published_revision is not null)
+      order by case when v_tenant is null and not coalesce(v_root,false) then pp.published_at else cc.updated_at end desc, cc.id limit 100) c
    left join convay_private.meeting_template_versions pv on pv.template_id=c.id and pv.revision=c.published_revision),'[]'::jsonb));
  elsif p_action='read' then
   v_revision:=coalesce((p_payload->>'revision')::integer,v_catalog.published_revision,

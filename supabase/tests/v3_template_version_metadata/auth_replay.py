@@ -170,11 +170,38 @@ assert read(tid,1,lt)["title"]=="Published title"
 assert read(tid,2,lt)["title"]=="Draft private title"
 # Two concurrent expected-revision changes: exactly one succeeds.
 def revise_once(i):
-    return manage(rt,"revise",{"request_id":rid(),"template_id":tid,"expected_revision":2,"title":"Race title "+str(i),"definition":definition},(200,409,400))
+    return manage(rt,"revise",{"request_id":rid(),"template_id":tid,"expected_revision":2,"title":"Race title "+str(i),"definition":definition},(200,409,400,500))
 with ThreadPoolExecutor(max_workers=2) as pool:
     results=list(pool.map(revise_once,range(2)))
 assert sum(isinstance(x,dict) and x.get("revision")==3 for x in results)==1
+assert sum(isinstance(x,dict) and x.get('code')=='40001' for x in results)==1
 assert read(tid,2)["title"]=="Draft private title"
+# Copy the published starter while a newer global draft exists; same-company only.
+copy_req=rid()
+copy_payload={"request_id":copy_req,"tenant_id":tenant_id,"source_template_id":tid,"template_key":"sql02-company","title":"Company copy","description":"Company-only"}
+copied=manage(lt,"copy",copy_payload)
+assert manage(lt,"copy",copy_payload)==copied
+assert read(copied["template_id"],1,lt)["definition"]==definition
+assert read(copied["template_id"],1,lt)["title"]=="Company copy"
+manage(lt,"copy",{**copy_payload,"title":"Changed intent"},(409,400))
+other=principal("other-tenant")
+other_id=other["id"]
+tenant2=rpc("convay_tenant_admin",rt,{"p_action":"create","p_request_id":rid(),"p_display_name":"SQL02 second local tenant"})
+assert tenant2["tenant_active"] is False
+tenant2_id=str(uuid.UUID(tenant2["tenant_id"]))
+sql(f"""
+INSERT INTO public.user_profiles(user_id,username,display_name,account_role,account_status,email)
+VALUES ('{other_id}','fixture-sql02-other','SQL02 Other','user','active','{other['email']}');
+INSERT INTO convay_private.tenant_memberships(tenant_id,user_id,membership_role,membership_state)
+VALUES ('{tenant2_id}','{other_id}','tenant_admin','active');
+""")
+ot=login(other)
+manage(ot,"read",{"template_id":copied["template_id"],"revision":1},(401,403))
+manage(ot,"list",{"tenant_id":tenant_id},(401,403))
+write("publish",{"template_id":copied["template_id"],"expected_revision":1},token=ot,expected=(401,403))
+write("publish",{"template_id":copied["template_id"],"expected_revision":1},token=lt)
+assert read(copied["template_id"],1,lt)["state"]=="published"
+assert sql(f"select count(*) from convay_private.meeting_template_events where template_id='{copied['template_id']}';",tuples=True)=="2"
 # Privileged mutation of a version must also fail via the existing trigger.
 assert sql(f"""DO $$ BEGIN
  BEGIN UPDATE convay_private.meeting_template_versions SET version_title='Forbidden' WHERE template_id='{tid}' AND revision=1;
