@@ -1055,9 +1055,82 @@ exec(compile((ROOT/"supabase/tests/v3_template_definition_validation/minutes_rev
 exec(compile((ROOT/"supabase/tests/v3_template_definition_validation/lifecycle_replay.py").read_text(),"lifecycle_replay.py","exec"),globals())
 
 # SQL10: actual unmocked frontend request serialization; no credentials on command line.
+# Independent restored test fixtures: a failure in one service cannot mask another.
 import os
+requests={k:rid() for k in ("invitation","rsvp","reminder","pack","progress","review","publish","archive")}
+fx={"requests":requests,"rsvp":bulk_rsvp,"pack_tenant":file_tenant,"pack_meeting":tenant_meeting}
+def sql10_meeting(label,status):
+    k="sql10-"+label+"-"+rid()
+    payload={"id":k,"meeting_id":k,"meeting_title":"SQL10 "+label,"meeting_date":future_day,
+      "approval_status":status,"mode":"Physical","secretary_user_id":root["id"],
+      "chairperson_user_id":root["id"],"organizer_user_id":root["id"]}
+    fixture_insert([("bms.meetings",k,payload)],"NULL")
+    return k
+def sql10_minutes(label,meeting,status):
+    k="sql10-minutes-"+rid()
+    payload={"id":k,"minutes_id":k,"meeting_id":meeting,"meeting_title":"SQL10 "+label,
+      "meeting_date":future_day,"approval_status":status,"version":"1.0",
+      "meeting_context":{"committee":"","meeting_type":"","mode":"Physical","venue":"","time_zone":"","confidentiality":""}}
+    if status=="Draft":
+        # Real create exercises the existing source-integrity trigger.
+        payload.pop("meeting_context")
+        assert rpc("convay_apply_entity_batch",rt,{"p_ops":[{"entity_key":"bms.minutes","action":"create","record_id":k,"payload":payload}]})==1
+    else:
+        # Restored historical signed fixture, not evidence of signing.
+        payload.update({"signed_by":root["id"],"signed_at":future_day+"T00:00:00Z"})
+        fixture_insert([("bms.minutes",k,payload)],"NULL")
+    return k
+def sql10_roster(meeting):
+    l=meeting+"-LNK001"; p=meeting+"-P001"; v=meeting+"-RSV001"
+    fixture_insert([
+     ("bms.meetingParticipantLinks",l,{"id":l,"meeting_id":meeting,"user_id":root["id"],"participant_type":"Organizer",
+      "member_category":"quorum","selection_source_type":"individual","selection_source_id":root["id"],
+      "selection_sources_json":source_json,"is_required":True,"attendance_requirement":"Mandatory","quorum_eligible":True,"voting_eligible":True}),
+     ("bms.participants",p,{"id":p,"participant_id":p,"meeting_id":meeting,"user_id":root["id"],"role":"Organizer",
+      "attendance_requirement":"Mandatory","quorum_eligible":"Yes","voting_eligible":"Yes","rsvp_status":"Accepted"}),
+     ("bms.rsvp",v,{"id":v,"rsvp_id":v,"meeting_id":meeting,"participant_id":p,"response":"Accepted","response_date":future_day})],"NULL")
+# Re-upload the exact file bytes deleted during the negative Storage test.
+storage_http("object/convay-documents/"+object_path,rt,file_bytes,"POST")
+assert storage_http("object/authenticated/convay-documents/"+object_path,rt)==file_bytes
+fx["pack"]="sql10-pack-"+rid()
+pk_link=fx["pack"]+"-link"
+fixture_insert([
+ ("bms.boardpacks",fx["pack"],{"id":fx["pack"],"pack_id":fx["pack"],"meeting_id":tenant_meeting,"related_meeting":tenant_meeting,
+  "pack_title":"SQL10 approved pack","approval_status":"Approved","version":"V1","ack_required":True,"review_deadline":future_day}),
+ ("bms.doc.pack_links",pk_link,{"id":pk_link,"link_id":pk_link,"board_pack_id":fx["pack"],"document_id":doc_id,
+  "linked_version_id":doc_version,"link_status":"active","sort_order":1})],"'"+file_tenant+"'")
+fx["progress_meeting"]=sql10_meeting("progress","Completed")
+fx["action"]="sql10-action-"+rid()
+fixture_insert([("bms.actionitems",fx["action"],{"id":fx["action"],"action_id":fx["action"],"meeting_id":fx["progress_meeting"],
+ "action_status":"Open","implementation_status":"Open","completion_status":"Open","progress":"0%"})],"NULL")
+fx["review_meeting"]=sql10_meeting("review","Awaiting Minutes")
+fx["review_minutes"]=sql10_minutes("review",fx["review_meeting"],"Draft")
+fx["adjourn_meeting"]=sql10_meeting("adjourn","In Progress")
+fx["adjourn_session"]=fx["adjourn_meeting"]+"-session"
+fx["adjourn_attendance"]=fx["adjourn_meeting"]+"-attendance"
+fixture_insert([
+ ("bms.liveSessions",fx["adjourn_session"],{"id":fx["adjourn_session"],"meeting_id":fx["adjourn_meeting"],"session_status":"active"}),
+ ("bms.attendance",fx["adjourn_attendance"],{"id":fx["adjourn_attendance"],"meeting_id":fx["adjourn_meeting"],"check_out_time":"","signed":"No"})],"NULL")
+fx["publish_meeting"]=sql10_meeting("publication","Awaiting Minutes")
+fx["publish_minutes"]=sql10_minutes("publication",fx["publish_meeting"],"Signed")
+sql10_roster(fx["publish_meeting"])
+fx["archive_meeting"]=sql10_meeting("archive","Minutes Approved")
+fx["archive_minutes"]=sql10_minutes("archive",fx["archive_meeting"],"Signed")
 lane_env={**os.environ,"CONVAY_DISPOSABLE_SUPABASE_URL":"http://127.0.0.1:54321",
  "CONVAY_DISPOSABLE_SUPABASE_ANON_KEY":anon,"CONVAY_SQL10_EMAIL":root["email"],
  "CONVAY_SQL10_PASSWORD":root["password"],"CONVAY_SQL10_RECORD":bulk_id,
- "CONVAY_SQL10_USER":bulk_user,"CONVAY_SQL10_PARTICIPANT":bulk_roster()["participants"][0]["participant_id"]}
-subprocess.run(["pnpm","exec","tsx","supabase/tests/v3_template_definition_validation/real_frontend_lane.ts"],cwd=ROOT,env=lane_env,check=True)
+ "CONVAY_SQL10_USER":bulk_user,"CONVAY_SQL10_PARTICIPANT":bulk_roster()["participants"][0]["participant_id"],
+ "CONVAY_SQL10_FIXTURES":json.dumps(fx)}
+lane_result=subprocess.run(["pnpm","exec","tsx","supabase/tests/v3_template_definition_validation/real_frontend_lane.ts"],cwd=ROOT,env=lane_env,check=False)
+# Even if frontend returned success, require committed receipt/record readback.
+checks={}
+for k in ("invitation","rsvp","reminder"):
+    checks[k]=sql("select count(*) from convay_private.meeting_premeeting_requests where actor_id='"+root["id"]+"' and request_id='"+requests[k]+"';",tuples=True)=="1"
+checks["pack"]=sql("select count(*) from public.convay_entity_records where entity_key='bms.boardpacks' and record_id='"+fx["pack"]+"' and payload->>'approval_status'='Published' and revision=2;",tuples=True)=="1"
+for k in ("progress","publish","archive"):
+    checks[k]=sql("select count(*) from convay_private.lifecycle_commands where actor_id='"+root["id"]+"' and request_id='"+requests[k]+"';",tuples=True)=="1"
+checks["review"]=sql("select count(*) from convay_private.minutes_review_commands where actor_id='"+root["id"]+"' and request_id='"+requests["review"]+"';",tuples=True)=="1"
+checks["adjourn"]=sql("select count(*) from convay_private.lifecycle_commands where actor_id='"+root["id"]+"' and intent->>'record_id'='"+fx["adjourn_meeting"]+"' and intent->>'action'='adjourn';",tuples=True)=="1"
+for key, ok in checks.items():
+    print("SQL10_PERSISTED_RECEIPT_"+("PASS" if ok else "FAIL"),key,flush=True)
+assert lane_result.returncode==0 and all(checks.values()), "SQL10 frontend contract or durable readback failed; see individual markers"
