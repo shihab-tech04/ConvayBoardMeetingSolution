@@ -401,7 +401,7 @@ file_layout={**layout_field("file_id","evidence_file"),"label":"Evidence file","
 file_definition={"steps":[step("step_one",[file_field])],"approvals":{"v3_layout":{"version":3,"steps":[{"id":"step_one","title":"Details","sections":[{"id":"main","title":"Details","fields":[file_layout]}]}]}}}
 file_template=manage("create",{"tenant_id":tenant_id,"template_key":"sql03-file-fail-closed","title":"File field fail-closed","definition":file_definition})
 manage("publish",{"template_id":file_template["template_id"],"expected_revision":1})
-assert stage_choice(file_template["template_id"],"evidence_file",[{}],(400,))["code"]=="23514"
+assert stage_choice(file_template["template_id"],"file_id",[{}],(400,))["code"]=="23514"
 
 participant_field={"id":"participant_id","type":"participants","label":"Participants","required":False}
 participant_definition={"steps":[step("step_one",[participant_field])]}
