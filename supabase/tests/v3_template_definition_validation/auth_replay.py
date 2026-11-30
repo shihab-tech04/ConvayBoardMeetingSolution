@@ -503,8 +503,8 @@ assert len(successes)==1 and len(conflicts)==1, concurrent_results
 stored=rpc("convay_company_draft_lifecycle",lt,{"p_action":"read","p_tenant_id":tenant_id,
     "p_payload":{"draft_id":concurrent_id}})["draft"]
 assert stored["edit_revision"]==2
-assert stored["values"] in [{"participant_id":roster_value(winner_a)},
-                             {"participant_id":roster_value(winner_b)}]
+assert stored["values"] in [roster_values(winner_a),
+                             roster_values(winner_b)], (stored["values"], roster_values(winner_a), roster_values(winner_b))
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
 print("SQL04_CONCURRENT_ROSTER_REVISION_AND_EXACT_READBACK_PASS",flush=True)
 
