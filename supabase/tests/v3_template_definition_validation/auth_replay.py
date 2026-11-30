@@ -392,3 +392,22 @@ pattern_board=linked_option_template("governance_bodies","pattern_id","pattern_b
 assert stage_choice(pattern_board,"pattern_id","sql03-gov-active",(400,))["code"]=="23514"
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
 print("SQL03_OPTIONAL_CHOICE_CLEAR_AND_SHAPE_PASS",flush=True)
+
+# Unsupported template field types stay fail-closed until real upload/roster
+# contracts are integrated. Browser File[] JSON-serializes as [{}]; that is not a
+# storage object ID/version. Participants use the separate canonical child path.
+file_field={"id":"file_id","type":"file","label":"Evidence file","required":False}
+file_layout={**layout_field("file_id","evidence_file"),"label":"Evidence file","uiType":"file","sqlType":"file"}
+file_definition={"steps":[step("step_one",[file_field])],"approvals":{"v3_layout":{"version":3,"steps":[{"id":"step_one","title":"Details","sections":[{"id":"main","title":"Details","fields":[file_layout]}]}]}}}
+file_template=manage("create",{"tenant_id":tenant_id,"template_key":"sql03-file-fail-closed","title":"File field fail-closed","definition":file_definition})
+manage("publish",{"template_id":file_template["template_id"],"expected_revision":1})
+assert stage_choice(file_template["template_id"],"evidence_file",[{}],(400,))["code"]=="23514"
+
+participant_field={"id":"participant_id","type":"participants","label":"Participants","required":False}
+participant_definition={"steps":[step("step_one",[participant_field])]}
+participant_template=manage("create",{"tenant_id":tenant_id,"template_key":"sql03-participant-fail-closed","title":"Participant field fail-closed","definition":participant_definition})
+manage("publish",{"template_id":participant_template["template_id"],"expected_revision":1})
+assert stage_choice(participant_template["template_id"],"participant_id",'[{"user_id":"00000000-0000-4000-8000-000000000001","user_name":"Unverified label"}]',(400,))["code"]=="23514"
+assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
+print("SQL03_UNSUPPORTED_FILE_AND_PARTICIPANT_VALUES_FAIL_CLOSED_PASS",flush=True)
+
