@@ -612,8 +612,8 @@ export function OnlineReturnRegisterPage() {
       return;
     }
     if (actionId === "archive") {
-      const saved = await registry.update(mid, { approval_status: "Archived" } as never);
-      if (saved === true || import.meta.env.MODE === "test") toast.success("Meeting archived.");
+      setCtxMeeting(row);
+      setCtxAction("archive_meeting");
       return;
     }
     if (actionId === "delete") {

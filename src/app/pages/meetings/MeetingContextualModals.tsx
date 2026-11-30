@@ -18,6 +18,11 @@ import { confirmDocumentAcknowledgement, isCurrentVersionAcknowledged } from "..
 import { calculateMeetingQuorum, quorumStatusLabel } from "../../utils/quorumCalculation";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import {
+  buildMinutesReviewSubmission,
+  buildMinutesLifecycleTransition,
+  validateMinutesRevisionRequest,
+} from "../archive-reports/minutesSourceIntegrity";
+import {
   useParticipantRegistry, useMeetingRegistry, useRSVPRegistry, useConflictRegistry,
   useAvailabilityPollRegistry, useDocumentRegistry, useBoardPackRegistry,
   useGovernanceRegistry, useAgendaRegistry,
@@ -26,6 +31,7 @@ import {
   useAgendaDocumentLinkRegistry, useMeetingDocumentLinkRegistry, useDocumentVersionRegistry,
   useQuorumRuleRegistry, useDeliveryRegistry, useAttendanceRegistry, useQuorumEventRegistry,
   useReviewRegistry, useProgressUpdateRegistry, useAuditEventRegistry,
+  useLiveMeetingSessionRegistry,
   generateId,
   MEETING_ROLES, CONFIDENTIALITY_LEVELS, DOCUMENT_TYPES,
 } from "../../data/boardMeetingData";
@@ -1822,10 +1828,30 @@ export function PrepareMinutesModal({ meeting, onClose }: { meeting: TableRow; o
     try {
       const mId = generateId("MIN", minutesList.map(m => m.minutes_id));
       const ok = await add({
-        id: mId, minutes_id: mId, meeting_id: meetingId, meeting_title: meetingTitle,
-        minutes_template: template, minute_taker: taker.trim() || "Meeting Secretary",
-        co_authors: "", quorum_statement: "", discussion_summary: "", next_meeting_date: "",
-        closing_time: "", version: "1.0", approval_status: "Draft", created_at: new Date().toISOString(),
+        id: mId,
+        minutes_id: mId,
+        meeting_id: meetingId,
+        meeting_title: meetingTitle,
+        meeting_date: String(meeting.meeting_date ?? ""),
+        meeting_context: {
+          committee: String(meeting.committee ?? ""),
+          meeting_type: String(meeting.meeting_type ?? ""),
+          mode: String(meeting.mode ?? ""),
+          venue: String(meeting.venue ?? ""),
+          time_zone: String(meeting.time_zone ?? ""),
+          confidentiality: String(meeting.confidentiality ?? ""),
+        },
+        minutes_template: template,
+        minute_taker: taker.trim() || "Meeting Secretary",
+        co_authors: "",
+        quorum_statement: "",
+        discussion_summary: "",
+        next_meeting_date: "",
+        closing_time: "",
+        version: "1.0",
+        revision_history: [],
+        approval_status: "Draft",
+        created_at: new Date().toISOString(),
       } as never);
       if (ok !== true) throw new Error("Minutes draft could not be saved to SQL.");
       await refresh?.();
@@ -1839,7 +1865,7 @@ export function PrepareMinutesModal({ meeting, onClose }: { meeting: TableRow; o
       inFlight.current = false;
       setSaving(false);
     }
-  }, [taker, template, meetingId, meetingTitle, minutesList, add, refresh, onClose]);
+  }, [taker, template, meetingId, meetingTitle, meeting, minutesList, add, refresh, onClose]);
 
   return (
     <AppModal open onClose={saving ? () => undefined : onClose} title="Prepare Minutes" icon={<BookOpen size={16} />} size="md"
@@ -2175,7 +2201,7 @@ export function AssignActionItemModal({ meeting, onClose }: { meeting: TableRow;
         implementation_status: "Open",
         action_status: "Open",
         completion_status: "Open",
-        approval_status: "Approved",
+        approval_status: "Open",
         created_at: now,
         activity_history: [],
       } as never);
@@ -2234,10 +2260,15 @@ export function AssignActionItemModal({ meeting, onClose }: { meeting: TableRow;
 // ─── 22. End Meeting (MT-33) ──────────────────────────────────────────────────
 
 export function EndMeetingModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
   const meetingReg = useMeetingRegistry();
   const attendanceReg = useAttendanceRegistry();
+  const liveSessionReg = useLiveMeetingSessionRegistry();
   const { recordId, meetingId, meetingTitle } = meetingRef(meeting);
   const openAttendance = attendanceReg.items.filter(a => a.meeting_id === meetingId && !a.check_out_time);
+  const activeSessions = liveSessionReg.items.filter(
+    s => s.meeting_id === meetingId && (s.session_status === "active" || s.session_status === "paused"),
+  );
 
   const [closingNote, setClosingNote] = useState(String(meeting.adjournment_closing_note ?? ""));
   const [sealAttendance, setSealAttendance] = useState(meeting.seal_attendance_on_end !== false);
@@ -2259,6 +2290,14 @@ export function EndMeetingModal({ meeting, onClose }: { meeting: TableRow; onClo
         }
         await attendanceReg.refresh?.();
       }
+      for (const session of activeSessions) {
+        const sessOk = await liveSessionReg.update(session.id, {
+          session_status: "ended",
+          ended_at: now,
+          ended_by: currentUser?.id || "",
+        } as never);
+        if (sessOk !== true) throw new Error("Active live session closure was not confirmed by SQL.");
+      }
       const ok = await meetingReg.update(recordId, {
         approval_status: "Awaiting Minutes",
         ended_at: now,
@@ -2266,7 +2305,10 @@ export function EndMeetingModal({ meeting, onClose }: { meeting: TableRow; onClo
         updated_at: now,
       } as never);
       if (ok !== true) throw new Error("Meeting adjournment was not confirmed by SQL.");
-      await meetingReg.refresh?.();
+      await Promise.all([
+        meetingReg.refresh?.(),
+        activeSessions.length > 0 ? liveSessionReg.refresh?.() : Promise.resolve(),
+      ]);
       toast.success("Meeting adjourned — transitioned to Awaiting Minutes.");
       onClose();
     } catch (err) {
@@ -2277,7 +2319,7 @@ export function EndMeetingModal({ meeting, onClose }: { meeting: TableRow; onClo
       inFlight.current = false;
       setSaving(false);
     }
-  }, [sealAttendance, openAttendance, attendanceReg, meetingReg, recordId, closingNote, onClose]);
+  }, [sealAttendance, openAttendance, activeSessions, attendanceReg, liveSessionReg, meetingReg, recordId, closingNote, currentUser, onClose]);
 
   return (
     <AppModal
@@ -2330,17 +2372,79 @@ export function MinutesReviewModal({ meeting, onClose }: { meeting: TableRow; on
   const [error, setError] = useState("");
   const inFlight = useRef(false);
 
-  const handleDecision = useCallback(async (decision: "approve" | "revision") => {
+  const currentStatus = String(activeMinutes?.approval_status ?? "");
+  const canRequestRevision =
+    currentStatus === "Under Secretary Review" ||
+    currentStatus === "Under Chairperson Review" ||
+    currentStatus === "Member Review";
+
+  const advanceLabel =
+    currentStatus === "Draft" || currentStatus === "Revision Requested"
+      ? "Submit for Secretary Review"
+      : currentStatus === "Under Secretary Review"
+        ? "Forward to Chairperson Review"
+        : currentStatus === "Under Chairperson Review"
+          ? "Forward to Member Review"
+          : currentStatus === "Member Review"
+            ? "Approve Minutes"
+            : currentStatus === "Approved"
+              ? "Sign Off Minutes"
+              : null;
+
+  const handleDecision = useCallback(async (decision: "advance" | "revision") => {
     if (inFlight.current || !activeMinutes) return;
-    if (decision === "revision" && comment.trim().length < 10) {
-      setError("Please provide at least 10 characters of revision instructions.");
+
+    let minutesPatch: Record<string, unknown>;
+    let reviewDecisionLabel: string;
+    let successMsg: string;
+
+    try {
+      if (decision === "revision") {
+        const reason = validateMinutesRevisionRequest(currentStatus, comment);
+        minutesPatch = {
+          approval_status: "Revision Requested",
+          revision_instructions: reason,
+        };
+        reviewDecisionLabel = "Revision Requested";
+        successMsg = "Revision requested on minutes draft.";
+      } else if (currentStatus === "Draft" || currentStatus === "Revision Requested") {
+        minutesPatch = buildMinutesReviewSubmission(
+          currentStatus,
+          String(activeMinutes.version || "1.0"),
+        );
+        reviewDecisionLabel = "Submitted for Secretary Review";
+        successMsg = "Minutes submitted for Secretary Review.";
+      } else if (currentStatus === "Under Secretary Review" || currentStatus === "Under Chairperson Review") {
+        minutesPatch = buildMinutesLifecycleTransition(currentStatus, "forward_review");
+        reviewDecisionLabel = String(minutesPatch.approval_status);
+        successMsg = `Minutes forwarded to ${minutesPatch.approval_status}.`;
+      } else if (currentStatus === "Member Review") {
+        minutesPatch = buildMinutesLifecycleTransition(currentStatus, "approve_minutes");
+        reviewDecisionLabel = "Approved";
+        successMsg = "Minutes approved.";
+      } else if (currentStatus === "Approved") {
+        minutesPatch = buildMinutesLifecycleTransition(currentStatus, "sign_minutes");
+        reviewDecisionLabel = "Signed";
+        successMsg = "Minutes signed off.";
+      } else {
+        throw new Error("Minutes are already finalized in this stage.");
+      }
+    } catch (validationErr) {
+      const msg = validationErr instanceof Error ? validationErr.message : "Invalid minutes stage transition.";
+      setError(msg);
       return;
     }
+
     inFlight.current = true;
     setSaving(true);
     setError("");
     try {
       const now = new Date().toISOString();
+      // Never send forged server-owned fields (approved_by/approved_at/signed_by/signed_at);
+      // enforce_minutes_source_integrity stamps them authoritatively from auth.uid() and DB clock.
+      const minOk = await minutesReg.update(activeMinutes.id, minutesPatch as never);
+      if (minOk !== true) throw new Error("Minutes status transition was not confirmed by SQL.");
+
       const reviewId = `REV-${meetingId}-${Date.now()}`;
       const revOk = await reviewReg.add({
         id: reviewId,
@@ -2349,20 +2453,14 @@ export function MinutesReviewModal({ meeting, onClose }: { meeting: TableRow; on
         meeting_id: meetingId,
         minutes_id: activeMinutes.minutes_id,
         reviewer: currentUser?.name || "Chairperson",
-        decision: decision === "approve" ? "Approved" : "Revision Requested",
-        comments: decision === "approve" ? attestation.trim() : comment.trim(),
+        decision: reviewDecisionLabel,
+        comments: decision === "revision" ? comment.trim() : attestation.trim(),
         created_at: now,
       } as never);
-      if (revOk !== true) throw new Error("Review record could not be saved to SQL.");
+      if (revOk !== true) throw new Error("Review audit record could not be saved to SQL.");
 
-      const nextStatus = decision === "approve" ? "Approved" : "Revision Requested";
-      const minOk = await minutesReg.update(activeMinutes.id, {
-        approval_status: nextStatus,
-        ...(decision === "revision" ? { revision_instructions: comment.trim() } : { approved_at: now, approved_by: currentUser?.name || "Chairperson" }),
-      } as never);
-      if (minOk !== true) throw new Error("Minutes status update was not confirmed by SQL.");
       await Promise.all([minutesReg.refresh?.(), reviewReg.refresh?.()]);
-      toast.success(decision === "approve" ? "Minutes approved and signed off." : "Revision requested on draft minutes.");
+      toast.success(successMsg);
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not complete minutes review action.";
@@ -2372,7 +2470,7 @@ export function MinutesReviewModal({ meeting, onClose }: { meeting: TableRow; on
       inFlight.current = false;
       setSaving(false);
     }
-  }, [activeMinutes, comment, attestation, meetingId, currentUser, reviewReg, minutesReg, onClose]);
+  }, [activeMinutes, currentStatus, comment, attestation, meetingId, currentUser, reviewReg, minutesReg, onClose]);
 
   return (
     <AppModal
@@ -2384,15 +2482,15 @@ export function MinutesReviewModal({ meeting, onClose }: { meeting: TableRow; on
       footer={
         <>
           <SecondaryButton onClick={onClose} disabled={saving}>Close</SecondaryButton>
-          {activeMinutes && (
-            <>
-              <SecondaryButton onClick={() => { void handleDecision("revision"); }} disabled={saving}>
-                Request Revision
-              </SecondaryButton>
-              <PrimaryButton onClick={() => { void handleDecision("approve"); }} loading={saving} disabled={saving}>
-                Approve & Sign Off
-              </PrimaryButton>
-            </>
+          {activeMinutes && canRequestRevision && (
+            <SecondaryButton onClick={() => { void handleDecision("revision"); }} disabled={saving}>
+              Request Revision
+            </SecondaryButton>
+          )}
+          {activeMinutes && advanceLabel && (
+            <PrimaryButton onClick={() => { void handleDecision("advance"); }} loading={saving} disabled={saving}>
+              {advanceLabel}
+            </PrimaryButton>
           )}
         </>
       }
@@ -2410,9 +2508,11 @@ export function MinutesReviewModal({ meeting, onClose }: { meeting: TableRow; on
             <Field label="Sign-Off Attestation">
               <Textarea disabled={saving} value={attestation} onChange={e => setAttestation(e.target.value)} rows={2} />
             </Field>
-            <Field label="Review / Revision Comments (min 10 chars to request revision)">
-              <Textarea aria-label="Revision Comments" disabled={saving} value={comment} onChange={e => setComment(e.target.value)} placeholder="Enter review remarks or requested corrections" rows={3} />
-            </Field>
+            {canRequestRevision && (
+              <Field label="Review / Revision Comments (min 10 chars to request revision)">
+                <Textarea aria-label="Revision Comments" disabled={saving} value={comment} onChange={e => setComment(e.target.value)} placeholder="Enter review remarks or requested corrections" rows={3} />
+              </Field>
+            )}
           </>
         )}
         {error && <p role="alert" style={{ color: "var(--color-danger, #dc2626)", fontSize: "0.813rem", margin: 0 }}>{error}</p>}
@@ -2442,12 +2542,13 @@ export function PublishMinutesModal({ meeting, onClose }: { meeting: TableRow; o
   const [error, setError] = useState("");
   const inFlight = useRef(false);
 
-  const isApprovable =
-    activeMinutes && ["Approved", "Signed", "Published"].includes(String(activeMinutes.approval_status ?? ""));
+  const activeStatus = String(activeMinutes?.approval_status ?? "");
+  const isDistributable =
+    Boolean(activeMinutes) && ["Approved", "Signed", "Archived"].includes(activeStatus);
 
   const handlePublish = useCallback(async () => {
     if (inFlight.current) return;
-    if (!activeMinutes || !isApprovable) {
+    if (!activeMinutes || !isDistributable) {
       setError("Minutes must be Approved or Signed before publishing.");
       return;
     }
@@ -2456,12 +2557,13 @@ export function PublishMinutesModal({ meeting, onClose }: { meeting: TableRow; o
     setError("");
     try {
       const now = new Date().toISOString();
-      const minOk = await minutesReg.update(activeMinutes.id, {
-        approval_status: "Published",
-        published_at: now,
-        distribution_scope: scope,
-      } as never);
-      if (minOk !== true) throw new Error("Minutes publication was not confirmed by SQL.");
+      // Authoritative SQL trigger forbids generic "Published" or non-workflow content edits on bms.minutes.
+      // Approved minutes advance cleanly to Signed; already Signed/Archived minutes remain immutable.
+      if (activeStatus === "Approved") {
+        const signPatch = buildMinutesLifecycleTransition("Approved", "sign_minutes");
+        const minOk = await minutesReg.update(activeMinutes.id, signPatch as never);
+        if (minOk !== true) throw new Error("Minutes sign-off transition was not confirmed by SQL.");
+      }
 
       const delId = `DLV-MIN-${meetingId}-${Date.now()}`;
       const delOk = await deliveryReg.add({
@@ -2469,6 +2571,7 @@ export function PublishMinutesModal({ meeting, onClose }: { meeting: TableRow; o
         delivery_id: delId,
         meeting_id: meetingId,
         meeting_title: meetingTitle,
+        minutes_id: activeMinutes.minutes_id,
         delivery_type: "minutes_publication",
         audience: scope,
         recipient_count: localParticipants.length,
@@ -2479,12 +2582,13 @@ export function PublishMinutesModal({ meeting, onClose }: { meeting: TableRow; o
       if (delOk !== true) throw new Error("Minutes distribution log was not confirmed by SQL.");
 
       if (String(meeting.approval_status ?? "") === "Awaiting Minutes") {
-        const mtgOk = await meetingReg.update(recordId, { approval_status: "Completed", updated_at: now } as never);
-        if (mtgOk !== true) throw new Error("Meeting completion status was not confirmed by SQL.");
+        // Authoritative SQL trigger enforces min_approve (not mtg_start) for "Minutes Approved".
+        const mtgOk = await meetingReg.update(recordId, { approval_status: "Minutes Approved", updated_at: now } as never);
+        if (mtgOk !== true) throw new Error("Meeting status update was not confirmed by SQL.");
         await meetingReg.refresh?.();
       }
       await Promise.all([minutesReg.refresh?.(), deliveryReg.refresh?.()]);
-      toast.success("Approved minutes published and distribution logged.");
+      toast.success("Signed minutes published and distribution logged.");
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not publish minutes.";
@@ -2494,7 +2598,7 @@ export function PublishMinutesModal({ meeting, onClose }: { meeting: TableRow; o
       inFlight.current = false;
       setSaving(false);
     }
-  }, [activeMinutes, isApprovable, minutesReg, scope, deliveryReg, meetingId, meetingTitle, localParticipants.length, currentUser, note, meeting.approval_status, meetingReg, recordId, onClose]);
+  }, [activeMinutes, activeStatus, isDistributable, minutesReg, scope, deliveryReg, meetingId, meetingTitle, localParticipants.length, currentUser, note, meeting.approval_status, meetingReg, recordId, onClose]);
 
   return (
     <AppModal
@@ -2506,7 +2610,7 @@ export function PublishMinutesModal({ meeting, onClose }: { meeting: TableRow; o
       footer={
         <>
           <SecondaryButton onClick={onClose} disabled={saving}>Cancel</SecondaryButton>
-          <PrimaryButton onClick={() => { void handlePublish(); }} loading={saving} disabled={saving || !isApprovable}>
+          <PrimaryButton onClick={() => { void handlePublish(); }} loading={saving} disabled={saving || !isDistributable}>
             Publish & Distribute
           </PrimaryButton>
         </>
@@ -2515,7 +2619,7 @@ export function PublishMinutesModal({ meeting, onClose }: { meeting: TableRow; o
       <div className="mcm-stack">
         {!activeMinutes ? (
           <div className="mcm-alert mcm-alert--warn"><AlertTriangle size={16} /> No minutes exist for this meeting yet.</div>
-        ) : !isApprovable ? (
+        ) : !isDistributable ? (
           <div className="mcm-alert mcm-alert--warn">
             <AlertTriangle size={16} /> Current minutes status is <strong>{activeMinutes.approval_status}</strong>. Approve minutes before publishing.
           </div>
@@ -2781,8 +2885,9 @@ export function ArchiveMeetingModal({ meeting, onClose }: { meeting: TableRow; o
   const { recordId, meetingId, meetingTitle } = meetingRef(meeting);
 
   const localMinutes = minutesReg.items.filter(m => m.meeting_id === meetingId);
-  const hasApprovedMinutes = localMinutes.some(m =>
-    ["Approved", "Signed", "Published", "Archived"].includes(String(m.approval_status ?? "")),
+  const signedMinutes = localMinutes.filter(m => String(m.approval_status ?? "") === "Signed");
+  const hasFinalMinutes = localMinutes.some(m =>
+    ["Signed", "Archived"].includes(String(m.approval_status ?? "")),
   );
   const requireApprovedMinutes = meeting.archive_require_approved_minutes !== false;
   const retentionYears = Number(meeting.archive_retention_years) || 7;
@@ -2792,12 +2897,12 @@ export function ArchiveMeetingModal({ meeting, onClose }: { meeting: TableRow; o
   const [error, setError] = useState("");
   const inFlight = useRef(false);
 
-  const canArchive = !requireApprovedMinutes || hasApprovedMinutes || String(meeting.approval_status ?? "") === "Cancelled";
+  const canArchive = !requireApprovedMinutes || hasFinalMinutes || String(meeting.approval_status ?? "") === "Cancelled";
 
   const handleArchive = useCallback(async () => {
     if (inFlight.current) return;
     if (!canArchive) {
-      setError("Approved or published minutes are required before sealing this meeting into archive.");
+      setError("Signed or archived minutes are required before sealing this meeting into archive.");
       return;
     }
     inFlight.current = true;
@@ -2805,6 +2910,11 @@ export function ArchiveMeetingModal({ meeting, onClose }: { meeting: TableRow; o
     setError("");
     try {
       const now = new Date().toISOString();
+      for (const m of signedMinutes) {
+        const archivePatch = buildMinutesLifecycleTransition("Signed", "archive_minutes");
+        const minOk = await minutesReg.update(m.id, archivePatch as never);
+        if (minOk !== true) throw new Error(`Minutes ${m.minutes_id} archival was not confirmed by SQL.`);
+      }
       const mtgOk = await meetingReg.update(recordId, {
         approval_status: "Archived",
         archived_at: now,
@@ -2826,7 +2936,11 @@ export function ArchiveMeetingModal({ meeting, onClose }: { meeting: TableRow; o
         details: `Sealed meeting package into ${retentionYears}-year retention archive.${legalHoldNote.trim() ? ` Note: ${legalHoldNote.trim()}` : ""}`,
       } as never);
       if (audOk !== true) throw new Error("Archive audit record was not confirmed by SQL.");
-      await Promise.all([meetingReg.refresh?.(), auditReg.refresh?.()]);
+      await Promise.all([
+        meetingReg.refresh?.(),
+        auditReg.refresh?.(),
+        signedMinutes.length > 0 ? minutesReg.refresh?.() : Promise.resolve(),
+      ]);
       toast.success(`Meeting archived (${retentionYears}-year retention policy).`);
       onClose();
     } catch (err) {
@@ -2837,7 +2951,7 @@ export function ArchiveMeetingModal({ meeting, onClose }: { meeting: TableRow; o
       inFlight.current = false;
       setSaving(false);
     }
-  }, [canArchive, meetingReg, recordId, retentionYears, legalHoldNote, auditReg, meetingId, currentUser, onClose]);
+  }, [canArchive, signedMinutes, minutesReg, meetingReg, recordId, retentionYears, legalHoldNote, auditReg, meetingId, currentUser, onClose]);
 
   return (
     <AppModal

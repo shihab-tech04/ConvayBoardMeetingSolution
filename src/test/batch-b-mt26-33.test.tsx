@@ -27,6 +27,7 @@ import { DynamicMeetingWizard } from "../app/pages/return-register/DynamicMeetin
 import { resolveMeetingActions } from "../app/actions/resolvers/meetingActions";
 import { permissionForAction } from "../app/services/supabase/actionPermissions";
 import { ALL_PERM_IDS } from "../app/data/permissions";
+import { MEETING_FULL_ACTIONS } from "../app/data/modulePageConfigs";
 import {
   RecordAttendanceModal,
   VerifyQuorumModal,
@@ -52,6 +53,8 @@ const registryMocks = vi.hoisted(() => ({
   actionRefresh: vi.fn(),
   meetingUpdate: vi.fn(),
   meetingRefresh: vi.fn(),
+  liveSessionUpdate: vi.fn(),
+  liveSessionRefresh: vi.fn(),
   attendanceItems: [
     {
       id: "ATT-001",
@@ -152,6 +155,18 @@ vi.mock("../app/data/boardMeetingData", async () => {
       update: registryMocks.meetingUpdate,
       refresh: registryMocks.meetingRefresh,
     }),
+    useLiveMeetingSessionRegistry: () => ({
+      items: [
+        {
+          id: "LVS-B-01",
+          session_id: "LVS-B-01",
+          meeting_id: "MTG-B-01",
+          session_status: "active",
+        },
+      ],
+      update: registryMocks.liveSessionUpdate,
+      refresh: registryMocks.liveSessionRefresh,
+    }),
     useMeetingParticipantLinkRegistry: () => ({
       items: [
         {
@@ -193,6 +208,8 @@ describe("Batch B (MT-26..33) During-Meeting Catalog, Validations, Actions & SQL
     registryMocks.actionRefresh.mockResolvedValue(undefined);
     registryMocks.meetingUpdate.mockResolvedValue(true);
     registryMocks.meetingRefresh.mockResolvedValue(undefined);
+    registryMocks.liveSessionUpdate.mockResolvedValue(true);
+    registryMocks.liveSessionRefresh.mockResolvedValue(undefined);
 
     store.dispatch(
       setCurrentUser({
@@ -317,6 +334,12 @@ describe("Batch B (MT-26..33) During-Meeting Catalog, Validations, Actions & SQL
       .filter((a) => a.visible)
       .map((a) => a.id);
     expect(viewerVisible).toEqual([]);
+
+    // MEETING_FULL_ACTIONS drawer catalog exposes all Batch B actions
+    const fullActionIds = MEETING_FULL_ACTIONS.map((a) => a.id);
+    for (const id of ["record_attendance", "verify_quorum", "add_conflict_declaration", "assign_action_item", "end_meeting"]) {
+      expect(fullActionIds).toContain(id);
+    }
   });
 
   it("executes RecordAttendanceModal, VerifyQuorumModal, AssignActionItemModal, and EndMeetingModal with real SQL ACK and stays open on failure", async () => {
@@ -353,7 +376,7 @@ describe("Batch B (MT-26..33) During-Meeting Catalog, Validations, Actions & SQL
     expect(onCloseQuorum).toHaveBeenCalledTimes(1);
     unmountQuorum();
 
-    // 3. AssignActionItemModal fails closed and stays open when SQL write returns false
+    // 3. AssignActionItemModal writes approval_status "Open" (requires act_create, not act_close) and stays open on SQL failure
     registryMocks.actionAdd.mockResolvedValueOnce(false);
     const onCloseAction = vi.fn();
     const { unmount: unmountAction } = render(
@@ -366,10 +389,13 @@ describe("Batch B (MT-26..33) During-Meeting Catalog, Validations, Actions & SQL
     });
     fireEvent.click(screen.getByRole("button", { name: /Assign Action/i }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/could not be persisted to SQL/i));
+    expect(registryMocks.actionAdd).toHaveBeenCalledWith(
+      expect.objectContaining({ approval_status: "Open", implementation_status: "Open" }),
+    );
     expect(onCloseAction).not.toHaveBeenCalled();
     unmountAction();
 
-    // 4. EndMeetingModal seals open attendance and transitions meeting to Awaiting Minutes
+    // 4. EndMeetingModal seals open attendance, closes active live sessions, and transitions meeting to Awaiting Minutes
     const onCloseEnd = vi.fn();
     render(
       <Provider store={store}>
@@ -379,11 +405,18 @@ describe("Batch B (MT-26..33) During-Meeting Catalog, Validations, Actions & SQL
     fireEvent.click(screen.getByRole("button", { name: /Confirm Adjournment/i }));
     await waitFor(() => expect(registryMocks.attendanceUpdate).toHaveBeenCalledTimes(2));
     await waitFor(() =>
+      expect(registryMocks.liveSessionUpdate).toHaveBeenCalledWith(
+        "LVS-B-01",
+        expect.objectContaining({ session_status: "ended", ended_by: "usr-chair" }),
+      ),
+    );
+    await waitFor(() =>
       expect(registryMocks.meetingUpdate).toHaveBeenCalledWith(
         "MTG-B-01",
         expect.objectContaining({ approval_status: "Awaiting Minutes" }),
       ),
     );
+    expect(registryMocks.liveSessionRefresh).toHaveBeenCalledTimes(1);
     expect(onCloseEnd).toHaveBeenCalledTimes(1);
   });
 

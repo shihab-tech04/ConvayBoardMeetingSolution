@@ -28,6 +28,7 @@ import { DynamicMeetingWizard } from "../app/pages/return-register/DynamicMeetin
 import { resolveMeetingActions } from "../app/actions/resolvers/meetingActions";
 import { permissionForAction } from "../app/services/supabase/actionPermissions";
 import { ALL_PERM_IDS } from "../app/data/permissions";
+import { MEETING_FULL_ACTIONS } from "../app/data/modulePageConfigs";
 import {
   PrepareMinutesModal,
   MinutesReviewModal,
@@ -286,25 +287,41 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
       expect(ALL_PERM_IDS).toContain(perm!);
     }
 
-    const completedIds = resolveMeetingActions({
-      ...baseCtx,
-      record: { ...baseCtx.record, approval_status: "Completed" },
-    })
-      .filter((a) => a.visible)
-      .map((a) => a.id);
-    for (const expected of ["view_record", "create_next_meeting", "review_minutes", "publish_minutes", "action_followup", "meeting_feedback", "archive_meeting"]) {
-      expect(completedIds).toContain(expected);
-      const perm = permissionForAction("meeting", expected);
-      expect(perm).not.toBeNull();
-      expect(ALL_PERM_IDS).toContain(perm!);
+    for (const status of ["Completed", "Minutes Approved"] as const) {
+      const ids = resolveMeetingActions({
+        ...baseCtx,
+        record: { ...baseCtx.record, approval_status: status },
+      })
+        .filter((a) => a.visible)
+        .map((a) => a.id);
+      for (const expected of ["view_record", "create_next_meeting", "review_minutes", "publish_minutes", "action_followup", "meeting_feedback", "archive_meeting"]) {
+        expect(ids).toContain(expected);
+        const perm = permissionForAction("meeting", expected);
+        expect(perm).not.toBeNull();
+        expect(ALL_PERM_IDS).toContain(perm!);
+      }
+    }
+    // Live SQL trigger requires min_approve for bms.meetings -> Archived
+    expect(permissionForAction("meeting", "archive_meeting")).toBe("min_approve");
+
+    const fullActionIds = MEETING_FULL_ACTIONS.map((a) => a.id);
+    for (const id of ["prepare_minutes", "review_minutes", "publish_minutes", "action_followup", "meeting_feedback", "archive_meeting"]) {
+      expect(fullActionIds).toContain(id);
     }
   });
 
-  it("executes PrepareMinutes, MinutesReview, PublishMinutes, ActionFollowUp, MeetingFeedback, and ArchiveMeeting modals with real SQL ACK and prerequisite guards", async () => {
+  it("executes PrepareMinutes, MinutesReview, PublishMinutes, ActionFollowUp, MeetingFeedback, and ArchiveMeeting modals with real SQL ACK and authoritative SQL trigger compliance", async () => {
     const meeting = {
       id: "MTG-C-01",
       meeting_id: "MTG-C-01",
       meeting_title: "Annual Governance Review",
+      meeting_date: "2026-12-10",
+      committee: "Board of Directors",
+      meeting_type: "Regular Board Meeting",
+      mode: "Hybrid",
+      venue: "Boardroom A",
+      time_zone: "Asia/Dhaka (GMT+6)",
+      confidentiality: "Confidential",
       secretary: "Company Secretary",
       approval_status: "Awaiting Minutes",
       minutes_default_template: "Condensed",
@@ -312,7 +329,7 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
       archive_require_approved_minutes: true,
     };
 
-    // 1. PrepareMinutesModal honors saved template default and writes Draft to SQL
+    // 1. PrepareMinutesModal writes authoritative meeting_date, meeting_context, version 1.0, revision_history []
     const onClosePrep = vi.fn();
     const { unmount: unmountPrep } = render(
       <Provider store={store}>
@@ -322,15 +339,22 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
     fireEvent.click(screen.getByRole("button", { name: /Create Minutes/i }));
     await waitFor(() =>
       expect(registryMocks.minutesAdd).toHaveBeenCalledWith(
-        expect.objectContaining({ minutes_template: "Condensed", approval_status: "Draft" }),
+        expect.objectContaining({
+          minutes_template: "Condensed",
+          meeting_date: "2026-12-10",
+          version: "1.0",
+          revision_history: [],
+          approval_status: "Draft",
+          meeting_context: expect.objectContaining({ committee: "Board of Directors", mode: "Hybrid" }),
+        }),
       ),
     );
     expect(onClosePrep).toHaveBeenCalledTimes(1);
     unmountPrep();
 
-    // 2. MinutesReviewModal approves draft minutes and persists review audit
+    // 2. MinutesReviewModal follows authoritative SQL stage graph (Member Review -> Approved) without forging server-owned columns
     registryMocks.minutesItems = [
-      { id: "MIN-001", minutes_id: "MIN-001", meeting_id: "MTG-C-01", version: "1.0", approval_status: "Draft" },
+      { id: "MIN-001", minutes_id: "MIN-001", meeting_id: "MTG-C-01", version: "1.0", approval_status: "Member Review" },
     ];
     const onCloseRev = vi.fn();
     const { unmount: unmountRev } = render(
@@ -338,18 +362,17 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
         <MinutesReviewModal meeting={meeting} onClose={onCloseRev} />
       </Provider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Approve & Sign Off/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Approve Minutes/i }));
+    await waitFor(() => expect(registryMocks.minutesUpdate).toHaveBeenCalledTimes(1));
+    const reviewPatch = registryMocks.minutesUpdate.mock.calls[0][1] as Record<string, unknown>;
+    expect(reviewPatch).toEqual({ approval_status: "Approved" });
+    expect(reviewPatch).not.toHaveProperty("approved_by");
+    expect(reviewPatch).not.toHaveProperty("approved_at");
     await waitFor(() => expect(registryMocks.reviewAdd).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(registryMocks.minutesUpdate).toHaveBeenCalledWith(
-        "MIN-001",
-        expect.objectContaining({ approval_status: "Approved" }),
-      ),
-    );
     expect(onCloseRev).toHaveBeenCalledTimes(1);
     unmountRev();
 
-    // 3. PublishMinutesModal publishes Approved minutes, logs delivery, and completes meeting
+    // 3. PublishMinutesModal advances Approved -> Signed (never generic Published), logs delivery, and transitions meeting -> Minutes Approved
     registryMocks.minutesItems = [
       { id: "MIN-001", minutes_id: "MIN-001", meeting_id: "MTG-C-01", version: "1.0", approval_status: "Approved" },
     ];
@@ -360,11 +383,13 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
       </Provider>,
     );
     fireEvent.click(screen.getByRole("button", { name: /Publish & Distribute/i }));
+    await waitFor(() => expect(registryMocks.minutesUpdate).toHaveBeenCalledTimes(2));
+    expect(registryMocks.minutesUpdate.mock.calls[1][1]).toEqual({ approval_status: "Signed" });
     await waitFor(() => expect(registryMocks.deliveryAdd).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(registryMocks.meetingUpdate).toHaveBeenCalledWith(
         "MTG-C-01",
-        expect.objectContaining({ approval_status: "Completed" }),
+        expect.objectContaining({ approval_status: "Minutes Approved" }),
       ),
     );
     expect(onClosePub).toHaveBeenCalledTimes(1);
@@ -400,29 +425,35 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
     expect(onCloseFb).toHaveBeenCalledTimes(1);
     unmountFb();
 
-    // 6. ArchiveMeetingModal blocks when minutes are only Draft, then seals & archives once Published
+    // 6. ArchiveMeetingModal blocks when minutes are only Draft, then archives Signed minutes + seals meeting into Archive
     registryMocks.minutesItems = [
       { id: "MIN-001", minutes_id: "MIN-001", meeting_id: "MTG-C-01", version: "1.0", approval_status: "Draft" },
     ];
     const onCloseArcBlocked = vi.fn();
     const { unmount: unmountArcBlocked } = render(
       <Provider store={store}>
-        <ArchiveMeetingModal meeting={{ ...meeting, approval_status: "Completed" }} onClose={onCloseArcBlocked} />
+        <ArchiveMeetingModal meeting={{ ...meeting, approval_status: "Minutes Approved" }} onClose={onCloseArcBlocked} />
       </Provider>,
     );
     expect(screen.getByRole("button", { name: /Seal & Archive Meeting/i })).toBeDisabled();
     unmountArcBlocked();
 
     registryMocks.minutesItems = [
-      { id: "MIN-001", minutes_id: "MIN-001", meeting_id: "MTG-C-01", version: "1.0", approval_status: "Published" },
+      { id: "MIN-001", minutes_id: "MIN-001", meeting_id: "MTG-C-01", version: "1.0", approval_status: "Signed" },
     ];
     const onCloseArc = vi.fn();
     render(
       <Provider store={store}>
-        <ArchiveMeetingModal meeting={{ ...meeting, approval_status: "Completed" }} onClose={onCloseArc} />
+        <ArchiveMeetingModal meeting={{ ...meeting, approval_status: "Minutes Approved" }} onClose={onCloseArc} />
       </Provider>,
     );
     fireEvent.click(screen.getByRole("button", { name: /Seal & Archive Meeting/i }));
+    await waitFor(() =>
+      expect(registryMocks.minutesUpdate).toHaveBeenCalledWith(
+        "MIN-001",
+        { approval_status: "Archived" },
+      ),
+    );
     await waitFor(() =>
       expect(registryMocks.meetingUpdate).toHaveBeenCalledWith(
         "MTG-C-01",

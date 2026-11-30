@@ -974,8 +974,8 @@ export function resolveMeetingActions(ctx: ActionContext): ResolvedAction[] {
     ];
   }
 
-  // ── Completed ─────────────────────────────────────────────────────────────
-  if (status === "Completed") {
+  // ── Completed / Minutes Approved ──────────────────────────────────────────
+  if (status === "Completed" || status === "Minutes Approved") {
     const canManagePost = hasRole(roles, "organizer", "host", "secretary", "approver");
     const isParticipant = hasRole(roles, "participant", "organizer", "host", "secretary");
     return [
