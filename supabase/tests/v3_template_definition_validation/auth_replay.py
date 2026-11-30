@@ -62,11 +62,14 @@ def call(path, token, data=None, method=None, expected=(200, 201, 204), service_
     if status not in expected:
         # Never emit passwords, credentials, session tokens or Auth responses.
         code = ""
+        message = ""
         try:
-            code = str(json.loads(raw).get("code", ""))
+            error = json.loads(raw)
+            code = str(error.get("code", ""))
+            message = str(error.get("message", "")).replace("\\n", " ")[:240]
         except Exception:
             pass
-        raise AssertionError(f"{method or 'GET'} {path.split('?')[0]}: unexpected HTTP {status} / {code}")
+        raise AssertionError(f"{method or 'GET'} {path.split('?')[0]}: unexpected HTTP {status} / {code}: {message}")
     return json.loads(raw) if raw else None
 
 def principal(label):
