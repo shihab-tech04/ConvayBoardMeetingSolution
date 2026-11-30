@@ -136,7 +136,7 @@ CREATE OR REPLACE FUNCTION convay_private.manage_meeting_pack(
 DECLARE p public.convay_entity_records%ROWTYPE; m public.convay_entity_records%ROWTYPE;
  f convay_private.meeting_pack_freezes%ROWTYPE; g convay_private.meeting_pack_grants%ROWTYPE;
  r convay_private.meeting_pack_receipts%ROWTYPE; a convay_private.meeting_pack_acknowledgements%ROWTYPE;
- actor uuid:=auth.uid(); mid text; files jsonb; pins jsonb; roster jsonb; deadline date; grant_id uuid; zone text;
+ actor uuid:=auth.uid(); mid text; files jsonb; pins jsonb; v_roster jsonb; deadline date; grant_id uuid; zone text;
 BEGIN
  IF p_tenant_id IS NULL OR p_action NOT IN ('freeze','manifest','receipt','ack','read_ack') OR
    p_pack_id IS NULL OR length(p_pack_id) NOT BETWEEN 1 AND 180 OR p_payload IS NULL
@@ -157,18 +157,18 @@ BEGIN
  SELECT * INTO p FROM public.convay_entity_records x WHERE x.entity_key='bms.boardpacks' AND x.record_id=p_pack_id
   AND x.tenant_id=p_tenant_id AND x.payload->>'meeting_id'=mid FOR UPDATE NOWAIT;
  IF NOT FOUND THEN RAISE EXCEPTION 'Pack changed concurrently' USING ERRCODE='40001'; END IF;
- roster:=convay_private.premeeting_roster(m);
+ v_roster:=convay_private.premeeting_roster(m);
  IF (convay_private.active_roster_finalization(m)).action IS DISTINCT FROM 'finalize'
    OR NOT EXISTS(SELECT 1 FROM convay_private.meeting_roster_confirmations c
      WHERE c.id=(convay_private.active_roster_finalization(m)).confirmation_id
       AND c.tenant_id=p_tenant_id AND c.meeting_record_id=m.record_id AND c.meeting_revision=m.revision
-      AND c.roster_hash=encode(sha256(convert_to(roster::text,'UTF8')),'hex')
-      AND c.policy_hash=encode(sha256(convert_to(convay_private.premeeting_quorum_forecast(m,roster)::text,'UTF8')),'hex'))
+      AND c.roster_hash=encode(sha256(convert_to(v_roster::text,'UTF8')),'hex')
+      AND c.policy_hash=encode(sha256(convert_to(convay_private.premeeting_quorum_forecast(m,v_roster)::text,'UTF8')),'hex'))
  THEN RAISE EXCEPTION 'Current finalized participant confirmation required' USING ERRCODE='23514'; END IF;
  IF p_action='freeze' THEN
    PERFORM convay_private.premeeting_manager(m);
  ELSE
-   IF NOT EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(roster) x WHERE x.value->>'user_id'=actor::text AND x.value->>'response'='Accepted') THEN
+   IF NOT EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(v_roster) x WHERE x.value->>'user_id'=actor::text AND x.value->>'response'='Accepted') THEN
     RAISE EXCEPTION 'Only current assigned participants may access pack' USING ERRCODE='42501'; END IF;
  END IF;
  pins:=convay_private.pack_pins(p);
