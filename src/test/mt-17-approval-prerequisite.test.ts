@@ -7,12 +7,21 @@ import {
 } from "../app/pages/return-register/meetingApprovalPrerequisite";
 
 describe("MT-17 meeting approval prerequisite", () => {
-  it.each([true, "true"])("blocks direct scheduling for required sign-off (%s)", required => {
+  it.each([true, "true", "yes", " YES ", " TRUE "])("blocks direct scheduling for required sign-off (%s)", required => {
     expect(meetingApprovalSchedulingBlocker({ require_pre_schedule_signoff: required }))
       .toContain("Save the meeting as a draft");
   });
-  it.each([false, "false", undefined])("preserves direct scheduling without required sign-off (%s)", required => {
+  it.each([false, "false", "no", undefined])("preserves direct scheduling without required sign-off (%s)", required => {
     expect(meetingApprovalSchedulingBlocker({ require_pre_schedule_signoff: required })).toBeUndefined();
+  });
+  it("cannot bypass persisted sign-off by omitting or clearing the form value", () => {
+    for (const value of [undefined, false, "false"]) {
+      expect(meetingApprovalSchedulingBlocker(
+        { require_pre_schedule_signoff: value }, { require_pre_schedule_signoff: true },
+      )).toContain("saved draft requires approval");
+    }
+    expect(meetingApprovalSchedulingBlocker({}, { require_pre_schedule_signoff: "yes" })).toContain("saved draft requires approval");
+    expect(meetingApprovalSchedulingBlocker({}, { require_pre_schedule_signoff: false })).toBeUndefined();
   });
   it("recognizes the final saved step of a dynamic meeting rather than assuming five steps", () => {
     const template_snapshot_json = JSON.stringify({ steps: [{ id: "approval-config" }, { id: "review" }] });
