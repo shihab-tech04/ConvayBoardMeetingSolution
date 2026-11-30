@@ -224,7 +224,7 @@ export function acquireDurableActionLease(
   if (typeof window === "undefined") return true;
   const key = makeActionLeaseKey(scope);
   if (!key) return true;
-  const now = Date.now();
+  const now = new Date().getTime();
   try {
     const raw = localStorage.getItem(key);
     if (raw) {
