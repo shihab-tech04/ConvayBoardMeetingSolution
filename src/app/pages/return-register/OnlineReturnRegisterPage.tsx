@@ -1513,7 +1513,16 @@ export function OnlineReturnRegisterPage() {
       const existingDraftId = String(values._draft_meeting_id ?? "");
       const draftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
       const savedSnapshot = draftTarget ? await readCurrentDraft(draftTarget.recordId,draftTarget.meetingId) : undefined;
-      if (savedSnapshot) assertResumedDraftRevision(savedSnapshot,values.draft_revision);
+      if (savedSnapshot) {
+        assertResumedDraftRevision(savedSnapshot,values.draft_revision);
+        const persistedBlocker = meetingApprovalSchedulingBlocker(
+          values, savedSnapshot.meeting as unknown as Record<string, unknown>,
+        );
+        if (persistedBlocker) {
+          toast.error(persistedBlocker);
+          return false;
+        }
+      }
       const pendingNewMeetingId =
         typeof values._pending_meeting_id === "string" && values._pending_meeting_id.trim()
           ? values._pending_meeting_id.trim()
