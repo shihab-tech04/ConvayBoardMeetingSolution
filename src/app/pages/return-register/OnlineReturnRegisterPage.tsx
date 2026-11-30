@@ -1417,6 +1417,11 @@ export function OnlineReturnRegisterPage() {
         templatePayload.custom_fields_json = JSON.stringify(customAns);
       }
 
+      const resolvedRequestId =
+        typeof values._request_id === "string" && values._request_id.trim()
+          ? values._request_id.trim()
+          : crypto.randomUUID();
+
       const meetingCorePayload = {
         ...identity,
         ...schedule,
@@ -1439,7 +1444,7 @@ export function OnlineReturnRegisterPage() {
         participant_count: "0",
         agenda_count:    "0",
         document_count:  "0",
-        request_id:      String(values._request_id ?? crypto.randomUUID()),
+        request_id:      resolvedRequestId,
         updated_at:      now,
       };
 
@@ -1578,7 +1583,7 @@ export function OnlineReturnRegisterPage() {
         meetingId: newId,
         tenantId: explicitTenantId,
         actorUserId,
-        requestId: typeof values._request_id === "string" && values._request_id ? values._request_id : undefined,
+        requestId: resolvedRequestId,
         operations: batch,
         childIds: deterministicChildIds,
         rawValues: values,

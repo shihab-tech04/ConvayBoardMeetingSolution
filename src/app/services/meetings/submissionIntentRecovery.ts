@@ -6,10 +6,11 @@
  * - Enforces explicit actorUserId & tenant scope (never guesses "default_tenant" or "current_user")
  * - Never performs cross-meeting recovery (intent lookup is strictly scoped to (tenant, actor, meetingId))
  * - Detects any modification to form values, custom fields, template metadata, draft revision, or ordered operations
- * - Distinguishes structured PostgREST PGRST202 (missing RPC before write) from Postgres SQLSTATE / ambiguity:
- *   never falls back after SQLSTATE, denial, conflict, timeout, or ambiguous commit
- * - Validates full committed SQL receipt (request_id, tenant_id, meeting_id, record_id, operation batch size, child refs)
- * - Clears durable intent only upon verified canonical parent + child readback confirmation.
+ * - Distinguishes structured PostgREST PGRST202 (missing RPC before write) from Postgres SQLSTATE / generic 404 / ambiguity:
+ *   never falls back after SQLSTATE, generic 404, denial, conflict, timeout, or ambiguous commit
+ * - Fails closed on storage failure and never discards unresolved intent or generates a new request after ambiguous submission
+ * - Validates full committed SQL receipt (state=committed, request_id, tenant_id, meeting_id, record_id, operation, batch_size, child_refs)
+ * - Clears durable intent only upon verified committed receipt + parent/child readback confirmation.
  */
 import { convayAuth } from "../supabase/convayAuth";
 
@@ -53,6 +54,7 @@ export interface FrozenSubmissionIntent {
   templateMetadata?: SubmissionTemplateMetadata;
   errorMessage?: string;
   retryCount: number;
+  ambiguous?: boolean;
 }
 
 const STORAGE_PREFIX = "convay:meeting_submission_intent:";
@@ -215,6 +217,7 @@ export function resetSubmissionCapabilityCache(): void {
 
 /**
  * Persists a frozen submission intent into actor- and tenant-scoped storage.
+ * Fails closed if browser storage cannot durably persist the intent.
  */
 export function saveSubmissionIntent(intent: FrozenSubmissionIntent): void {
   if (typeof window === "undefined") return;
@@ -223,13 +226,38 @@ export function saveSubmissionIntent(intent: FrozenSubmissionIntent): void {
     const serialized = JSON.stringify(intent);
     sessionStorage.setItem(key, serialized);
     localStorage.setItem(key, serialized);
-  } catch {
-    // Storage quota or restriction fallback
+  } catch (err) {
+    throw new Error(
+      `Unable to persist durable meeting submission intent in browser storage (${err instanceof Error ? err.message : "storage error"}). Submission aborted to prevent duplicate writes.`,
+    );
   }
+}
+
+function parseStoredIntentRecord(
+  raw: string,
+  safeTenant: string | null,
+  safeActor: string,
+  safeMeeting: string,
+): FrozenSubmissionIntent {
+  const parsed = JSON.parse(raw) as FrozenSubmissionIntent;
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    typeof parsed.requestId !== "string" ||
+    !parsed.requestId.trim() ||
+    parsed.meetingId !== safeMeeting ||
+    parsed.actorUserId !== safeActor ||
+    normalizeTenantScope(parsed.tenantId) !== safeTenant
+  ) {
+    throw new Error("Stored durable meeting submission intent is invalid or mismatched.");
+  }
+  return parsed;
 }
 
 /**
  * Retrieves a stored submission intent by exact tenant, actor, and meeting ID.
+ * Fails closed on storage read failure or corrupted/mismatched intent records.
  */
 export function getSubmissionIntent(
   tenantId: string | null | undefined,
@@ -237,28 +265,43 @@ export function getSubmissionIntent(
   meetingId: string,
 ): FrozenSubmissionIntent | null {
   if (typeof window === "undefined") return null;
+  const safeTenant = normalizeTenantScope(tenantId);
+  const safeActor = normalizeActorScope(actorUserId);
+  const safeMeeting = typeof meetingId === "string" ? meetingId.trim() : "";
+  const key = makeStorageKey(safeTenant, safeActor, safeMeeting);
+
+  let sessionRaw: string | null = null;
+  let localRaw: string | null = null;
   try {
-    const safeTenant = normalizeTenantScope(tenantId);
-    const safeActor = normalizeActorScope(actorUserId);
-    const key = makeStorageKey(safeTenant, safeActor, meetingId);
-    const raw = sessionStorage.getItem(key) ?? localStorage.getItem(key);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as FrozenSubmissionIntent;
-    if (
-      parsed.meetingId !== meetingId.trim() ||
-      parsed.actorUserId !== safeActor ||
-      normalizeTenantScope(parsed.tenantId) !== safeTenant
-    ) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
+    sessionRaw = sessionStorage.getItem(key);
+    localRaw = localStorage.getItem(key);
+  } catch (err) {
+    throw new Error(
+      `Unable to read durable meeting submission intent from browser storage (${err instanceof Error ? err.message : "storage error"}).`,
+    );
   }
+
+  if (sessionRaw === null && localRaw === null) return null;
+
+  const sessionParsed =
+    sessionRaw !== null ? parseStoredIntentRecord(sessionRaw, safeTenant, safeActor, safeMeeting) : null;
+  const localParsed =
+    localRaw !== null ? parseStoredIntentRecord(localRaw, safeTenant, safeActor, safeMeeting) : null;
+
+  if (sessionParsed && localParsed) {
+    const sTime = Date.parse(sessionParsed.updatedAt || "");
+    const lTime = Date.parse(localParsed.updatedAt || "");
+    if (!Number.isNaN(lTime) && (Number.isNaN(sTime) || lTime > sTime)) {
+      return localParsed;
+    }
+    return sessionParsed;
+  }
+  return sessionParsed ?? localParsed;
 }
 
 /**
  * Clears a stored submission intent once verified readback succeeds.
+ * Fails closed if browser storage cannot remove the stored intent.
  */
 export function clearSubmissionIntent(
   tenantId: string | null | undefined,
@@ -266,12 +309,14 @@ export function clearSubmissionIntent(
   meetingId: string,
 ): void {
   if (typeof window === "undefined") return;
+  const key = makeStorageKey(tenantId, actorUserId, meetingId);
   try {
-    const key = makeStorageKey(tenantId, actorUserId, meetingId);
     sessionStorage.removeItem(key);
     localStorage.removeItem(key);
-  } catch {
-    // Ignore cleanup failure
+  } catch (err) {
+    throw new Error(
+      `Unable to clear durable meeting submission intent from browser storage (${err instanceof Error ? err.message : "storage error"}).`,
+    );
   }
 }
 
@@ -333,23 +378,41 @@ export function prepareSubmissionIntent(
   const existing = getSubmissionIntent(safeTenant, safeActor, safeMeeting);
 
   if (existing) {
-    // Any change to form values, custom fields, template revision, draft revision, or ordered ops invalidates stale requestId
     if (existing.payloadFingerprint !== currentFingerprint) {
+      const isUnresolvedOrAmbiguous =
+        existing.status === "submitting" ||
+        existing.status === "failed" ||
+        existing.ambiguous === true;
+      if (isUnresolvedOrAmbiguous) {
+        throw new Error(
+          `Unresolved meeting submission (${existing.requestId}) is still pending recovery. Retry or reconcile the existing submission before changing values and generating a new request.`,
+        );
+      }
+      // Strictly unsubmitted frozen draft edits may replace stale requestId before transmission
       clearSubmissionIntent(safeTenant, safeActor, safeMeeting);
     } else {
       const updated: FrozenSubmissionIntent = {
         ...existing,
-        status: "frozen",
+        status: existing.status === "submitting" && inFlightRequests.has(existing.requestId)
+          ? "submitting"
+          : "frozen",
         updatedAt: new Date().toISOString(),
         retryCount: existing.retryCount + 1,
       };
-      saveSubmissionIntent(updated);
+      if (!inFlightRequests.has(existing.requestId)) {
+        saveSubmissionIntent(updated);
+      }
       return updated;
     }
   }
 
+  const finalRequestId = params.requestId || crypto.randomUUID();
+  if (frozenOps[0]?.entity_key === "bms.meetings" && frozenOps[0].payload) {
+    frozenOps[0].payload.request_id = finalRequestId;
+  }
+
   const intent: FrozenSubmissionIntent = {
-    requestId: params.requestId || crypto.randomUUID(),
+    requestId: finalRequestId,
     meetingId: safeMeeting,
     tenantId: safeTenant,
     actorUserId: safeActor,
@@ -361,6 +424,7 @@ export function prepareSubmissionIntent(
     payloadFingerprint: currentFingerprint,
     templateMetadata: frozenMeta,
     retryCount: 0,
+    ambiguous: false,
   };
 
   saveSubmissionIntent(intent);
@@ -435,14 +499,12 @@ export function classifyRpcFailure(
   const hasEmbeddedSqlState =
     Boolean(sqlStateMatch) || /\bSQLSTATE\s+[0-9A-Z]{5}\b/i.test(rawMsg);
 
-  const isExplicitPgrst202 =
-    rawCode === "PGRST202" ||
-    (!hasEmbeddedSqlState && /PGRST202|could not find the function\b/i.test(rawMsg));
+  const isStructuredPgrst202 = rawCode === "PGRST202";
 
   const isMissingRpc =
     !hasEmbeddedSqlState &&
-    (isExplicitPgrst202 && (status === 404 || status === 400) ||
-      (status === 404 && !rawCode && !/invalid|denied|not found.*record/i.test(rawMsg)));
+    isStructuredPgrst202 &&
+    (status === undefined || status === 404 || status === 400);
 
   const decorated = Object.assign(
     new Error(sqlStateMatch ? `${rawMsg} (SQLSTATE ${sqlStateMatch})` : rawMsg),
@@ -458,124 +520,148 @@ export function classifyRpcFailure(
   return { isMissingRpc, error: decorated };
 }
 
-function readStringArray(obj: Record<string, unknown>, ...keys: string[]): string[] | null {
-  for (const key of keys) {
-    if (obj[key] !== undefined) {
-      if (!Array.isArray(obj[key])) {
-        throw new Error(`Invalid SQL receipt child ref list for "${key}".`);
-      }
-      return (obj[key] as unknown[]).map((v) => String(v));
-    }
-  }
-  return null;
+interface SqlChildRefEntry {
+  entity_key: string;
+  record_id: string;
+  action: "create" | "update" | "delete";
 }
 
-function assertExactIdList(actual: string[] | null, expected: string[], label: string): void {
-  if (actual === null) return;
-  const sortedActual = [...actual].sort();
-  const sortedExpected = [...expected].sort();
-  if (JSON.stringify(sortedActual) !== JSON.stringify(sortedExpected)) {
-    throw new Error(
-      `SQL receipt ${label} mismatch (expected ${sortedExpected.length}, got ${sortedActual.length}).`,
-    );
-  }
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 function verifyCommittedReceipt(
   body: unknown,
   intent: FrozenSubmissionIntent,
   effectiveTenantId: string | null,
-  allowNumericCount: boolean,
+  requireReplayedBoolean: boolean,
 ): { appliedCount: number; hasExplicitChildRefs: boolean } {
-  if (allowNumericCount && typeof body === "number") {
-    if (body !== intent.operations.length) {
-      throw new Error(
-        `SQL receipt applied operation count (${body}) did not match expected batch size (${intent.operations.length}).`,
-      );
-    }
-    return { appliedCount: body, hasExplicitChildRefs: false };
-  }
-
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
+  if (!isPlainObject(body)) {
     throw new Error("Meeting submission RPC returned an invalid or non-committed receipt.");
   }
 
-  const receipt = body as Record<string, unknown>;
-  const isCommitted = receipt.status === "committed" || receipt.success === true;
-  if (!isCommitted) {
+  const receipt = body;
+  if (receipt.state !== "committed") {
     throw new Error(
-      `Meeting submission RPC did not confirm committed status (received "${String(receipt.status ?? "unknown")}").`,
+      `Meeting submission RPC did not confirm state="committed" (received "${String(receipt.state ?? "unknown")}").`,
     );
   }
 
-  if (receipt.request_id !== undefined && receipt.request_id !== intent.requestId) {
+  if (typeof receipt.request_id !== "string" || receipt.request_id !== intent.requestId) {
     throw new Error(
-      `SQL receipt request_id mismatch (expected ${intent.requestId}, got ${String(receipt.request_id)}).`,
+      `SQL receipt request_id mismatch (expected ${intent.requestId}, got ${String(receipt.request_id ?? "missing")}).`,
     );
   }
 
-  if (receipt.tenant_id !== undefined) {
-    const receiptTenant =
-      receipt.tenant_id === null ? null : normalizeTenantScope(String(receipt.tenant_id));
-    if (receiptTenant !== effectiveTenantId) {
-      throw new Error("SQL receipt tenant_id did not match the authorized tenant scope.");
+  if (!Object.prototype.hasOwnProperty.call(receipt, "tenant_id") || receipt.tenant_id === undefined) {
+    throw new Error("SQL receipt tenant_id is missing.");
+  }
+  if (receipt.tenant_id !== null && typeof receipt.tenant_id !== "string") {
+    throw new Error("SQL receipt tenant_id has invalid type.");
+  }
+  const receiptTenant =
+    receipt.tenant_id === null ? null : normalizeTenantScope(receipt.tenant_id);
+  if (receiptTenant !== effectiveTenantId) {
+    throw new Error("SQL receipt tenant_id did not match the authorized tenant scope.");
+  }
+
+  if (typeof receipt.meeting_id !== "string" || receipt.meeting_id !== intent.meetingId) {
+    throw new Error(
+      `SQL receipt meeting_id mismatch (expected ${intent.meetingId}, got ${String(receipt.meeting_id ?? "missing")}).`,
+    );
+  }
+
+  const firstOp = intent.operations[0];
+  const expectedRecordId =
+    firstOp?.record_id ??
+    (firstOp?.payload && typeof firstOp.payload.id === "string" ? firstOp.payload.id : undefined) ??
+    intent.meetingId;
+  if (typeof receipt.record_id !== "string" || receipt.record_id !== expectedRecordId) {
+    throw new Error(
+      `SQL receipt record_id mismatch (expected ${expectedRecordId}, got ${String(receipt.record_id ?? "missing")}).`,
+    );
+  }
+
+  if (!firstOp || receipt.operation !== firstOp.action) {
+    throw new Error(
+      `SQL receipt operation mismatch (expected ${String(firstOp?.action ?? "unknown")}, got ${String(receipt.operation ?? "missing")}).`,
+    );
+  }
+
+  if (
+    typeof receipt.batch_size !== "number" ||
+    !Number.isSafeInteger(receipt.batch_size) ||
+    receipt.batch_size !== intent.operations.length
+  ) {
+    throw new Error(
+      `SQL receipt batch_size (${String(receipt.batch_size ?? "missing")}) did not match expected (${intent.operations.length}).`,
+    );
+  }
+
+  if (requireReplayedBoolean && typeof receipt.replayed !== "boolean") {
+    throw new Error("SQL apply receipt did not return boolean replayed flag.");
+  }
+
+  if (!isPlainObject(receipt.child_refs)) {
+    throw new Error("SQL receipt child_refs must be a keyed object.");
+  }
+
+  const expectedChildMap = new Map<string, SqlChildRefEntry>();
+  for (const op of intent.operations.slice(1)) {
+    const childRecordId =
+      op.record_id ??
+      (op.payload && typeof op.payload.id === "string" ? op.payload.id : undefined);
+    if (!childRecordId) {
+      throw new Error(`Child operation for ${op.entity_key} is missing record_id.`);
+    }
+    expectedChildMap.set(`${op.entity_key}:${childRecordId}`, {
+      entity_key: op.entity_key,
+      record_id: childRecordId,
+      action: op.action,
+    });
+  }
+
+  const childRefsObj = receipt.child_refs;
+  const actualKeys = Object.keys(childRefsObj).sort();
+  const expectedKeys = Array.from(expectedChildMap.keys()).sort();
+  if (JSON.stringify(actualKeys) !== JSON.stringify(expectedKeys)) {
+    throw new Error(
+      `SQL receipt child_refs key mismatch (expected ${expectedKeys.length}, got ${actualKeys.length}).`,
+    );
+  }
+
+  for (const [refKey, expectedEntry] of expectedChildMap.entries()) {
+    const actualEntry = childRefsObj[refKey];
+    if (!isPlainObject(actualEntry)) {
+      throw new Error(`SQL receipt child_refs entry "${refKey}" is invalid.`);
+    }
+    if (
+      actualEntry.entity_key !== expectedEntry.entity_key ||
+      actualEntry.record_id !== expectedEntry.record_id ||
+      actualEntry.action !== expectedEntry.action ||
+      typeof actualEntry.created_at !== "string" ||
+      actualEntry.created_at.trim().length === 0
+    ) {
+      throw new Error(`SQL receipt child_refs entry "${refKey}" failed field verification.`);
     }
   }
 
-  if (receipt.meeting_id !== undefined && receipt.meeting_id !== intent.meetingId) {
-    throw new Error(
-      `SQL receipt meeting_id mismatch (expected ${intent.meetingId}, got ${String(receipt.meeting_id)}).`,
-    );
-  }
+  const assertDeterministicIdsPresent = (entityKey: string, ids: string[]) => {
+    for (const id of ids) {
+      const entry = childRefsObj[`${entityKey}:${id}`];
+      if (!isPlainObject(entry) || entry.action === "delete") {
+        throw new Error(`SQL receipt child_refs missing active ${entityKey} record "${id}".`);
+      }
+    }
+  };
 
-  const meetingOp = intent.operations.find((op) => op.entity_key === "bms.meetings");
-  const expectedRecordId = meetingOp?.record_id ?? intent.meetingId;
-  if (receipt.record_id !== undefined && receipt.record_id !== expectedRecordId && receipt.record_id !== intent.meetingId) {
-    throw new Error(
-      `SQL receipt record_id mismatch (expected ${expectedRecordId}, got ${String(receipt.record_id)}).`,
-    );
-  }
+  assertDeterministicIdsPresent("bms.meetingParticipantLinks", intent.childIds.participantLinkIds);
+  assertDeterministicIdsPresent("bms.participants", intent.childIds.participantIds);
+  assertDeterministicIdsPresent("bms.rsvp", intent.childIds.rsvpIds);
+  assertDeterministicIdsPresent("bms.meetingAgendaLinks", intent.childIds.agendaLinkIds);
+  assertDeterministicIdsPresent("bms.meetingDocumentLinks", intent.childIds.documentLinkIds);
 
-  const rawCount =
-    receipt.applied_count ??
-    receipt.count ??
-    receipt.operations_count ??
-    (Array.isArray(receipt.operations) ? receipt.operations.length : undefined);
-  const appliedCount =
-    rawCount !== undefined ? Number(rawCount) : intent.operations.length;
-  if (!Number.isSafeInteger(appliedCount) || appliedCount !== intent.operations.length) {
-    throw new Error(
-      `SQL receipt operation batch size (${String(rawCount)}) did not match expected (${intent.operations.length}).`,
-    );
-  }
-
-  let hasExplicitChildRefs = false;
-  const childRefsObj =
-    (receipt.child_refs && typeof receipt.child_refs === "object" && !Array.isArray(receipt.child_refs)
-      ? (receipt.child_refs as Record<string, unknown>)
-      : undefined) ??
-    (receipt.child_ids && typeof receipt.child_ids === "object" && !Array.isArray(receipt.child_ids)
-      ? (receipt.child_ids as Record<string, unknown>)
-      : undefined);
-
-  if (childRefsObj) {
-    const pLinks = readStringArray(childRefsObj, "participantLinkIds", "participant_link_ids");
-    const pIds = readStringArray(childRefsObj, "participantIds", "participant_ids");
-    const rIds = readStringArray(childRefsObj, "rsvpIds", "rsvp_ids");
-    const aLinks = readStringArray(childRefsObj, "agendaLinkIds", "agenda_link_ids");
-    const dLinks = readStringArray(childRefsObj, "documentLinkIds", "document_link_ids");
-
-    assertExactIdList(pLinks, intent.childIds.participantLinkIds, "participantLinkIds");
-    assertExactIdList(pIds, intent.childIds.participantIds, "participantIds");
-    assertExactIdList(rIds, intent.childIds.rsvpIds, "rsvpIds");
-    assertExactIdList(aLinks, intent.childIds.agendaLinkIds, "agendaLinkIds");
-    assertExactIdList(dLinks, intent.childIds.documentLinkIds, "documentLinkIds");
-
-    hasExplicitChildRefs =
-      pLinks !== null && aLinks !== null && dLinks !== null;
-  }
-
-  return { appliedCount, hasExplicitChildRefs };
+  return { appliedCount: receipt.batch_size, hasExplicitChildRefs: true };
 }
 
 export interface ExecuteSubmissionOptions {
@@ -595,10 +681,10 @@ export interface SubmissionReceipt {
 /**
  * Executes a durable meeting submission with capability-gating:
  * - Protects against duplicate concurrent in-flight submissions
- * - Invokes convay_apply_meeting_submission RPC when deployed
- * - Falls back ONLY when RPC is proven missing (PGRST202 / 404 before any write)
- * - Never falls back on SQLSTATE, permission denial, conflict, timeout, or ambiguous commit
- * - Verifies committed receipt + canonical parent and child readback
+ * - Invokes convay_apply_meeting_submission(p_request_id, p_tenant_id, p_ops) when deployed
+ * - Falls back ONLY when RPC is proven missing via structured PGRST202 before any write
+ * - Never falls back on SQLSTATE, generic 404, permission denial, conflict, timeout, or ambiguous commit
+ * - Verifies committed receipt (state=committed, batch_size, operation, request/tenant/meeting/record, child_refs)
  * - Clears durable intent only upon verified success.
  */
 export async function executeDurableMeetingSubmission(
@@ -617,6 +703,7 @@ export async function executeDurableMeetingSubmission(
 
   inFlightRequests.add(intent.requestId);
   intent.status = "submitting";
+  intent.ambiguous = true;
   intent.updatedAt = new Date().toISOString();
   saveSubmissionIntent(intent);
 
@@ -631,7 +718,6 @@ export async function executeDurableMeetingSubmission(
         const rpcPayload = {
           p_request_id: intent.requestId,
           p_tenant_id: effectiveTenantId,
-          p_meeting_id: intent.meetingId,
           p_ops: intent.operations,
         };
         rpcRes = await convayAuth.authenticatedRequest(
@@ -652,7 +738,7 @@ export async function executeDurableMeetingSubmission(
         if (classified.isMissingRpc) {
           sql01CapabilityCache.applyRpcAvailable = false;
         } else {
-          // Never fallback after SQLSTATE, 401/403/409/422/5xx, timeout, or ambiguous error
+          // Never fallback after SQLSTATE, generic 404, 401/403/409/422/5xx, timeout, or ambiguous error
           throw classified.error;
         }
       }
@@ -680,7 +766,7 @@ export async function executeDurableMeetingSubmission(
       }
     }
 
-    // ── 2. Fallback to convayAuth.applyBatch ONLY when RPC proven unavailable before write ─
+    // ── 2. Fallback to convayAuth.applyBatch ONLY when RPC proven unavailable via PGRST202 ─
     if (!confirmedViaRpc) {
       appliedCount = await convayAuth.applyBatch(intent.operations);
       if (appliedCount !== intent.operations.length) {
@@ -711,8 +797,6 @@ export async function executeDurableMeetingSubmission(
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               p_request_id: intent.requestId,
-              p_tenant_id: effectiveTenantId,
-              p_meeting_id: intent.meetingId,
             }),
           },
         );
@@ -752,7 +836,7 @@ export async function executeDurableMeetingSubmission(
       }
     }
 
-    // Always verify actual persisted parent + child records if read RPC is unavailable OR did not return explicit child_refs
+    // Verify actual persisted parent + child records when read RPC is unavailable via PGRST202
     if (!readbackChildRefsConfirmed) {
       const verified = await onVerifyReadback(intent);
       if (!verified) {
@@ -764,6 +848,7 @@ export async function executeDurableMeetingSubmission(
 
     // ── 5. Clean up durable intent upon verified success ────────────────────────
     intent.status = "succeeded";
+    intent.ambiguous = false;
     intent.updatedAt = new Date().toISOString();
     clearSubmissionIntent(intent.tenantId, intent.actorUserId, intent.meetingId);
 
@@ -776,6 +861,7 @@ export async function executeDurableMeetingSubmission(
     };
   } catch (error) {
     intent.status = "failed";
+    intent.ambiguous = true;
     intent.errorMessage = error instanceof Error ? error.message : "Unknown submission failure";
     intent.updatedAt = new Date().toISOString();
     saveSubmissionIntent(intent);

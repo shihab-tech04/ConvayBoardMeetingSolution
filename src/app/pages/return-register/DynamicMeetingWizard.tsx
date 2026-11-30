@@ -171,6 +171,7 @@ export function DynamicMeetingWizard({
   const [draftSaving, setDraftSaving] = useState(false);
   const submitLock = useRef(false);
   const submitRequestIdRef = useRef<string>(crypto.randomUUID());
+  const [recoveryStorageError, setRecoveryStorageError] = useState<string | null>(null);
   const initializedSessionRef = useRef<string | null>(null);
   const currentUser = useCurrentUser();
   const currentTenant: string | null =
@@ -200,6 +201,7 @@ export function DynamicMeetingWizard({
     setWizardDraftId(draftId);
     setSaving(false);
     setDraftSaving(false);
+    setRecoveryStorageError(null);
     submitLock.current = false;
     const meetingKey = (draftId || String(initialValues?.meeting_id ?? "")).trim();
     const hasAuthenticatedActor =
@@ -207,13 +209,22 @@ export function DynamicMeetingWizard({
       currentActorId !== "current_user" &&
       currentActorId !== "anonymous_actor" &&
       currentActorId !== "anonymous";
-    const pendingIntent =
-      meetingKey && hasAuthenticatedActor
-        ? getSubmissionIntent(currentTenant, currentActorId, meetingKey)
-        : null;
-    submitRequestIdRef.current = pendingIntent?.requestId || crypto.randomUUID();
-    if (pendingIntent && pendingIntent.status === "failed") {
-      toast.info(`Recovered submission attempt for ${pendingIntent.meetingId}. You can retry scheduling.`);
+    try {
+      const pendingIntent =
+        meetingKey && hasAuthenticatedActor
+          ? getSubmissionIntent(currentTenant, currentActorId, meetingKey)
+          : null;
+      submitRequestIdRef.current = pendingIntent?.requestId || crypto.randomUUID();
+      if (pendingIntent && (pendingIntent.status === "failed" || pendingIntent.status === "submitting")) {
+        toast.info(`Recovered submission attempt for ${pendingIntent.meetingId}. You can retry scheduling.`);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Unable to read durable submission recovery state from storage.";
+      setRecoveryStorageError(msg);
+      toast.error(msg);
     }
   }, [open, sessionInitKey, draftId, initialStep, initialValues, definition, currentTenant, currentActorId]);
 
@@ -774,6 +785,10 @@ export function DynamicMeetingWizard({
       return;
     }
     if (!onSubmitMeeting || submitLock.current || saving || draftSaving) return;
+    if (recoveryStorageError) {
+      toast.error(recoveryStorageError);
+      return;
+    }
     const merged: Record<string, unknown> = {
       ...stepValues,
       ...latestValuesRef.current,
