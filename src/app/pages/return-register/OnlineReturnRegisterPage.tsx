@@ -481,15 +481,7 @@ export function OnlineReturnRegisterPage() {
       if (saved === true || import.meta.env.MODE === "test") toast.success("Meeting submitted for approval.");
       return;
     }
-    if (actionId === "approve") {
-      const saved = await registry.update(mid, { approval_status: "Approved" } as never);
-      if (saved === true || import.meta.env.MODE === "test") toast.success("Meeting approved.");
-      return;
-    }
-    if (actionId === "reject") {
-      toast.error("Meeting rejection is not connected to the shared rejection flow.");
-      return;
-    }
+    // (approve, reject, and request_revision delegate to shared GeneratedTablePage modals via onApproveRecord, onRejectRecord, onRequestRevision)
     if (actionId === "publish") {
       setLifecycleConfirmation({ action: "publish_meeting", recordId: String(mid ?? "").trim() });
       return;
@@ -1376,7 +1368,19 @@ export function OnlineReturnRegisterPage() {
         toast.warning("Warning: one person holds multiple meeting roles. Please verify with your governance policy.");
       }
 
-      const approvalStatus = "Scheduled";
+      const requireSignoff =
+        values.require_pre_schedule_signoff === true ||
+        values.require_pre_schedule_signoff === "true" ||
+        String(values.require_pre_schedule_signoff ?? "").toLowerCase() === "yes";
+
+      const existingDraftId = String(values._draft_meeting_id ?? "");
+      const currentDraftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
+      const matchingMeeting = existingDraftId ? registry.items.find(item => item.id === existingDraftId || item.meeting_id === existingDraftId) : null;
+      const existingMeetingStatus = matchingMeeting ? String((matchingMeeting as { approval_status?: string; status?: string }).approval_status ?? (matchingMeeting as { status?: string }).status ?? "").trim() : "";
+      const approvalStatus =
+        requireSignoff && (!existingMeetingStatus || existingMeetingStatus === "Draft")
+          ? "Pending Approval"
+          : (existingMeetingStatus || "Scheduled");
       const relationships = normalizeDraftRelationships(values, !values._draft_meeting_id);
       const draftLinksRaw = relationships.participants;
       const agendaEntriesParsed = parseOptionalMeetingAgendas(JSON.stringify(relationships.agendas));
@@ -1461,8 +1465,7 @@ export function OnlineReturnRegisterPage() {
         }
       }
 
-      const existingDraftId = String(values._draft_meeting_id ?? "");
-      const draftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
+      const draftTarget = currentDraftTarget;
       const savedSnapshot = draftTarget ? await readCurrentDraft(draftTarget.recordId,draftTarget.meetingId) : undefined;
       if (savedSnapshot) assertResumedDraftRevision(savedSnapshot,values.draft_revision);
       const pendingNewMeetingId =
