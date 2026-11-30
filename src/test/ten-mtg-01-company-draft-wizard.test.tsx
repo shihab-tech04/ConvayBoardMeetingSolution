@@ -1,3 +1,4 @@
+import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 const state=vi.hoisted(()=>({list:vi.fn(),read:vi.fn(),drafts:vi.fn(),save:vi.fn(),inspect:vi.fn(),toast:vi.fn()}));

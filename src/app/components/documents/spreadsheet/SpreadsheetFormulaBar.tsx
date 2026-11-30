@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * Spreadsheet formula bar — name box + formula input.
  */

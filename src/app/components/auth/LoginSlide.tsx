@@ -1,3 +1,4 @@
+import React from "react";
 import type { SlidePreview } from "../../pages/auth/LoginPage";
 
 interface LoginSlideProps {

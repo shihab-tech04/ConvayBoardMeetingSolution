@@ -1,3 +1,4 @@
+import React from "react";
 import { Settings2, ShieldCheck } from "lucide-react";
 import type { SubscriptionDirectory } from "../../../services/saas/subscriptionQuotes";
 

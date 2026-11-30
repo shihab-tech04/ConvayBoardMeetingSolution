@@ -205,3 +205,11 @@
 @media (prefers-reduced-motion: reduce) {
   .convay-live-root *, .convay-live-root *::before, .convay-live-root *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
+.clw-card { border-radius: 8px; background: #1e293b; border: 1px solid #334155; }
+.clw-mini-card { padding: 0.4rem 0.5rem; border-radius: 6px; background: #1e293b; border: 1px solid #334155; margin-bottom: 0.2rem; }
+.clw-label { font-size: 0.6rem; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; }
+.clw-section-title { font-size: 0.75rem; font-weight: 700; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
+.clw-input { width: 100%; padding: 0.35rem 0.55rem; font-size: 0.73rem; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #f1f5f9; box-sizing: border-box; }
+.clw-textarea { width: 100%; padding: 0.4rem 0.5rem; font-size: 0.73rem; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #f1f5f9; resize: none; font-family: inherit; box-sizing: border-box; }
+.clw-empty-center { font-size: 0.72rem; color: #475569; text-align: center; padding: 1rem 0; }
+.clw-empty-italic { font-size: 0.72rem; color: #475569; font-style: italic; }

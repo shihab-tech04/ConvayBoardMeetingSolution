@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * PdfWorkspace — Document Library wrapper around PdfViewerCore.
  *

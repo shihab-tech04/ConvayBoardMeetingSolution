@@ -1,3 +1,4 @@
+import React from "react";
 import { LoginSlider } from "./LoginSlider";
 import type { SlideData } from "../../pages/auth/LoginPage";
 

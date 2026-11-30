@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * PDF text search panel.
  * Searches the text content of the loaded PDF using pdfjs-dist's getTextContent.

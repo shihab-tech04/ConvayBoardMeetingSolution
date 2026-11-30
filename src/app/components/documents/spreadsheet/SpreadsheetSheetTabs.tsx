@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * Sheet tab bar — matches the spec's sheet management requirements.
  */

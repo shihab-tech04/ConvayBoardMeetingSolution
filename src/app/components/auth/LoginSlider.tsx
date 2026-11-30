@@ -1,3 +1,4 @@
+import React from "react";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { LoginSlide } from "./LoginSlide";
 import type { SlideData } from "../../pages/auth/LoginPage";

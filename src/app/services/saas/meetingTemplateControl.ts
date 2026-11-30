@@ -37,6 +37,7 @@ export interface MeetingTemplateDirectoryEntry {
   source_template_id: string | null;
   revision: number;
   published_revision: number | null;
+  step_count?: number;
   updated_at: string;
 }
 export interface MeetingTemplateVersion {

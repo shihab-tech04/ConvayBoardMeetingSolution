@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * UnifiedDocumentViewer — renders a DocumentSource through the correct workspace,
  * mounted as a full-screen portal above the current UI.

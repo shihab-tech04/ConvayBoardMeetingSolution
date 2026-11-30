@@ -1,3 +1,4 @@
+import React from "react";
 import { useRef, useEffect, useCallback } from "react";
 
 interface TabBarProps {

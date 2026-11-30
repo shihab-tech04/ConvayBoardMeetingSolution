@@ -1,3 +1,4 @@
+import React from "react";
 import { useState, useCallback } from "react";
 import { useNavigate } from "react-router";
 import { GenPage } from "../../components/pages/GeneratedTablePage";

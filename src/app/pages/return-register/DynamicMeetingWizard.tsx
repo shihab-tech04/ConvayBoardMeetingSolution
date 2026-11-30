@@ -1,0 +1,920 @@
+import React from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Copy,
+  ExternalLink,
+  Eye,
+  Info,
+  Laptop,
+  MapPin,
+  RefreshCw,
+  Video,
+} from "lucide-react";
+import { toast } from "sonner";
+import { AppModal } from "../../components/modals/AppModal";
+import { PrimaryButton } from "../../components/buttons/PrimaryButton";
+import { SecondaryButton } from "../../components/buttons/SecondaryButton";
+import {
+  EntryForm,
+  type EntryFieldType,
+  type EntryFormValue,
+  type FormField,
+  type SectionDef,
+} from "../../components/forms/EntryForm";
+import { ParticipantSelectorStep, type DraftParticipantLink } from "../../components/forms/ParticipantSelectorStep";
+import { ParticipantRolesPanel } from "../../components/forms/ParticipantRolesPanel";
+import { AgendaDocumentStep } from "../../components/forms/AgendaDocumentStep";
+import { QuorumAndAccessPanel } from "../../components/forms/QuorumAndAccessPanel";
+import { MeetingReviewPanel } from "../../components/forms/MeetingReviewPanel";
+import { getSubmissionIntent, findPendingSubmissionIntent } from "../../services/meetings/submissionIntentRecovery";
+import { readAccessSnapshot } from "../../services/supabase/convayAccess";
+import { useCurrentUser } from "../../hooks/useCurrentUser";
+import type {
+  AgendaDocumentLink,
+  AgendaSubmission,
+  BoardDocument,
+  DocumentVersion,
+  GovernanceBody,
+  OrgUnit,
+  QuorumRule,
+} from "../../data/boardMeetingData";
+import type { GovernanceMembership } from "../../data/governanceMemberships";
+import type { BmsUser } from "../../data/bmsUsers";
+import { liveMeetingInvitation, liveMeetingUrl } from "../../utils/liveMeetingLink";
+import {
+  buildTemplateDefaultValues,
+  validateSingleTemplateStep,
+} from "../meetings/templateEngine/templateDependencies";
+import {
+  collectStepFields,
+  type TemplateBuilderDefinition,
+  type TemplateBuilderField,
+} from "../meetings/templateEngine/templateSchema";
+import { resolveTemplateIcon } from "../meetings/template-builder/templateIcons";
+import { hasInvalidAttendanceRequirement } from "./attendanceRequirement";
+import { validateLeadershipRoster } from "./leadershipRoster";
+import { meetingAccessBlockers } from "./meetingAccess";
+import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "./meetingAgendaSelection";
+import { activeMeetingGovernanceOptions, meetingGovernanceSetupState } from "./meetingCreatePrerequisites";
+import { meetingLeadershipLabel, resolveMeetingLeadership } from "./meetingLeadership";
+import { normalizeMeetingIdentity, validateMeetingIdentity } from "./meetingIdentity";
+import { normalizeMeetingSchedule, validateMeetingSchedule } from "./meetingSchedule";
+
+export interface DynamicMeetingWizardProps {
+  open: boolean;
+  mode?: "create" | "preview";
+  title?: string;
+  subtitle?: string;
+  templateMeta?: {
+    templateId?: string;
+    templateKey?: string;
+    templateTitle: string;
+    templateRevision?: number;
+  };
+  definition: TemplateBuilderDefinition;
+  initialValues?: Record<string, EntryFormValue>;
+  initialStep?: number;
+  draftId?: string | null;
+  onClose: () => void;
+  onSaveDraft?: (
+    values: Record<string, unknown>,
+    draftId?: string,
+    templateContext?: {
+      template_id?: string;
+      template_key?: string;
+      template_revision?: number;
+      template_title: string;
+      template_snapshot_json: string;
+    },
+  ) => Promise<string | void>;
+  onSubmitMeeting?: (
+    values: Record<string, unknown>,
+    templateContext?: {
+      template_id?: string;
+      template_key?: string;
+      template_revision?: number;
+      template_title: string;
+      template_snapshot_json: string;
+    },
+  ) => Promise<boolean | void>;
+  onRequestDocumentComposer?: (cb: (docId: string) => void) => void;
+  onRequestAgendaComposer?: (cb: (result: { agendaId: string; status: string }) => void) => void;
+  governanceBodies?: GovernanceBody[];
+  governanceLoading?: boolean;
+  governanceError?: string;
+  onRefreshGovernance?: () => Promise<void> | void;
+  bmsUsers?: BmsUser[];
+  orgUnits?: OrgUnit[];
+  governanceMemberships?: GovernanceMembership[];
+  allAgendas?: AgendaSubmission[];
+  agendaDocLinks?: AgendaDocumentLink[];
+  allDocuments?: BoardDocument[];
+  documentVersions?: DocumentVersion[];
+  quorumRules?: QuorumRule[];
+  onRefreshQuorumRules?: () => Promise<void> | void;
+}
+
+const HIDDEN_CARRIER_FIELDS: FormField[] = [
+  { key: "participant_links_json", label: "", type: "readonly", step: 0, condition: { field: "__never__", value: "__never__" } },
+  { key: "selected_agenda_ids_json", label: "", type: "readonly", step: 0, condition: { field: "__never__", value: "__never__" } },
+  { key: "additional_doc_ids_json", label: "", type: "readonly", step: 0, condition: { field: "__never__", value: "__never__" } },
+  { key: "draft_current_step", label: "", type: "readonly", step: 0, condition: { field: "__never__", value: "__never__" } },
+  { key: "meeting_id", label: "", type: "readonly", step: 0, condition: { field: "__never__", value: "__never__" } },
+  { key: "draft_revision", label: "", type: "readonly", step: 0, condition: { field: "__never__", value: "__never__" } },
+  { key: "virtual_platform", label: "", type: "readonly", step: 0, condition: { field: "__never__", value: "__never__" } },
+  { key: "virtual_link", label: "", type: "readonly", step: 0, condition: { field: "__never__", value: "__never__" } },
+];
+
+export function DynamicMeetingWizard({
+  open,
+  mode = "create",
+  title,
+  subtitle,
+  templateMeta,
+  definition,
+  initialValues,
+  initialStep = 0,
+  draftId = null,
+  onClose,
+  onSaveDraft,
+  onSubmitMeeting,
+  onRequestDocumentComposer,
+  onRequestAgendaComposer,
+  governanceBodies = [],
+  governanceLoading = false,
+  governanceError,
+  onRefreshGovernance,
+  bmsUsers = [],
+  orgUnits = [],
+  governanceMemberships = [],
+  allAgendas = [],
+  agendaDocLinks = [],
+  allDocuments = [],
+  documentVersions = [],
+  quorumRules = [],
+  onRefreshQuorumRules,
+}: DynamicMeetingWizardProps) {
+  const isPreview = mode === "preview";
+  const safeStepCount = Math.max(1, definition.steps.length);
+  const [currentStep, setCurrentStep] = useState(() =>
+    Math.min(Math.max(0, initialStep), safeStepCount - 1),
+  );
+  const [stepValues, setStepValues] = useState<Record<string, EntryFormValue>>(() => ({
+    ...(buildTemplateDefaultValues(definition) as Record<string, EntryFormValue>),
+    ...(initialValues ?? {}),
+  }));
+  const [wizardDraftId, setWizardDraftId] = useState<string | null>(draftId);
+  const [saving, setSaving] = useState(false);
+  const [draftSaving, setDraftSaving] = useState(false);
+  const submitLock = useRef(false);
+  const submitRequestIdRef = useRef<string>(crypto.randomUUID());
+  const initializedSessionRef = useRef<string | null>(null);
+  const currentUser = useCurrentUser();
+  const currentTenant = (initialValues?.tenant_id as string) || readAccessSnapshot().company_admin_tenant_ids?.[0] || "legacy_null";
+  const currentActorId = currentUser?.id || "anonymous_actor";
+  const latestValuesRef = useRef<Record<string, EntryFormValue>>(stepValues);
+
+  const sessionInitKey = `${draftId ?? "new"}::${templateMeta?.templateId ?? ""}::${templateMeta?.templateRevision ?? ""}::${mode}::${initialStep}`;
+
+  useEffect(() => {
+    if (!open) {
+      initializedSessionRef.current = null;
+      return;
+    }
+    if (initializedSessionRef.current === sessionInitKey) return;
+    initializedSessionRef.current = sessionInitKey;
+    const clampedStep = Math.min(Math.max(0, initialStep), Math.max(0, definition.steps.length - 1));
+    const defaults = buildTemplateDefaultValues(definition) as Record<string, EntryFormValue>;
+    const mergedInit = { ...defaults, ...(initialValues ?? {}) };
+    setCurrentStep(clampedStep);
+    setStepValues(mergedInit);
+    latestValuesRef.current = mergedInit;
+    setWizardDraftId(draftId);
+    setSaving(false);
+    setDraftSaving(false);
+    submitLock.current = false;
+    const meetingKey = draftId || String(initialValues?.meeting_id ?? "");
+    const pendingIntent = meetingKey
+      ? (getSubmissionIntent(currentTenant, currentActorId, meetingKey) || findPendingSubmissionIntent(currentTenant, currentActorId))
+      : findPendingSubmissionIntent(currentTenant, currentActorId);
+    submitRequestIdRef.current = pendingIntent?.requestId || crypto.randomUUID();
+    if (pendingIntent && pendingIntent.status === "failed") {
+      toast.info(`Recovered submission attempt for ${pendingIntent.meetingId}. You can retry scheduling.`);
+    }
+  }, [open, sessionInitKey, draftId, initialStep, initialValues, definition, currentTenant, currentActorId]);
+
+  const govOptions = useMemo(
+    () => activeMeetingGovernanceOptions(governanceBodies),
+    [governanceBodies],
+  );
+
+  const userSelectorOptions = useMemo(
+    () =>
+      bmsUsers
+        .filter((u) => !u.status || u.status === "Active")
+        .map((u) => ({
+          value: u.id,
+          label: [u.name, u.designation, u.circle].filter(Boolean).join(" — "),
+        })),
+    [bmsUsers],
+  );
+
+  const approvedAgendaOptions = useMemo(
+    () =>
+      allAgendas
+        .filter((a) => a.approval_status === "Approved")
+        .map((a) => `${a.agenda_id ?? a.id} — ${(a as { agenda_title?: string }).agenda_title ?? "Untitled"}`),
+    [allAgendas],
+  );
+
+  const { formFields, formSections } = useMemo(() => {
+    const mappedFields: FormField[] = [];
+    const mappedSections: SectionDef[] = [];
+
+    definition.steps.forEach((step, stepIdx) => {
+      step.sections.forEach((sec) => {
+        const sectionFieldKeys: string[] = [];
+        sec.fields.forEach((f: TemplateBuilderField) => {
+          sectionFieldKeys.push(f.key);
+          let options: FormField["options"] = f.options;
+          if (f.optionsSource === "governance_bodies") options = govOptions;
+          else if (f.optionsSource === "bms_users") options = userSelectorOptions;
+          else if (f.optionsSource === "approved_agendas") options = approvedAgendaOptions;
+
+          const converted: FormField = {
+            key: f.key,
+            initialValueKey: f.initialValueKey,
+            label: f.label,
+            type: f.uiType as EntryFieldType,
+            options,
+            span: f.width === "full",
+            required: isPreview ? false : Boolean(f.required),
+            placeholder: f.placeholder,
+            helper: f.helper,
+            defaultValue: f.defaultValue,
+            rows: f.rows,
+            step: stepIdx,
+            variant: f.variant,
+            optionIcons: f.key === "mode" ? [MapPin, Video, Laptop] : undefined,
+            condition: f.condition
+              ? {
+                  field: f.condition.fieldKey,
+                  value:
+                    f.condition.operator === "truthy"
+                      ? true
+                      : (f.condition.value ?? ""),
+                }
+              : undefined,
+          };
+          mappedFields.push(converted);
+        });
+
+        const hasCommittee = sectionFieldKeys.includes("committee");
+        const hasMode = sectionFieldKeys.includes("mode");
+        let extraContent: SectionDef["extraContent"];
+
+        if (hasCommittee) {
+          extraContent = (values) => {
+            if (isPreview && govOptions.length === 0) return null;
+            const state = meetingGovernanceSetupState(
+              Boolean(governanceLoading),
+              governanceError,
+              govOptions,
+            );
+            const selectedBody = String(values.committee ?? "");
+            const staleChoice =
+              state === "ready" &&
+              !!selectedBody &&
+              !govOptions.some((o) => o.value === selectedBody);
+            if (state === "ready" && !staleChoice) return null;
+            return (
+              <div
+                role={state === "missing" || state === "error" || staleChoice ? "alert" : "status"}
+                className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm text-[var(--foreground)]"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-[var(--primary)]" />
+                  <div className="min-w-0 space-y-2">
+                    <p className="font-semibold">
+                      {state === "loading"
+                        ? "Loading governance bodies…"
+                        : state === "error"
+                          ? "Could not load governance bodies"
+                          : staleChoice
+                            ? "Previously selected governance body is no longer active"
+                            : "No active Board / Committee is configured"}
+                    </p>
+                    {state !== "loading" && (
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        <a
+                          href={`${import.meta.env.BASE_URL}governance-org/governance-bodies`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-[var(--primary)] underline underline-offset-2"
+                        >
+                          Open Governance Bodies <ExternalLink size={13} aria-hidden="true" />
+                        </a>
+                        {onRefreshGovernance && (
+                          <button
+                            type="button"
+                            onClick={() => void Promise.resolve(onRefreshGovernance()).catch(() => toast.error("Could not refresh governance bodies."))}
+                            className="inline-flex items-center gap-1 font-semibold text-[var(--primary)] underline underline-offset-2"
+                          >
+                            <RefreshCw size={13} aria-hidden="true" /> Refresh Board / Committee list
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          };
+        } else if (hasMode) {
+          extraContent = (values) => {
+            const m = String(values.mode ?? "Physical");
+            if (m !== "Virtual" && m !== "Hybrid") return null;
+            const savedId = String(values._draft_meeting_id ?? values.meeting_id ?? "").trim();
+            const liveUrl = savedId ? liveMeetingUrl(savedId) : null;
+            const invite = savedId ? liveMeetingInvitation(savedId) : null;
+            const copyInvite = async () => {
+              if (!invite) return;
+              try {
+                await navigator.clipboard.writeText(invite);
+                toast.success("LiveKit meeting invitation copied.");
+              } catch {
+                toast.error("Could not copy the invitation. Try again.");
+              }
+            };
+            return (
+              <div className="border border-[var(--border)] rounded-lg overflow-hidden mt-3">
+                <div className="flex items-center gap-2 px-3 py-2.5 bg-[var(--surface)] border-b border-[var(--border)]">
+                  <Video size={13} strokeWidth={2} className="text-[var(--primary)]" />
+                  <span className="text-xs font-semibold text-[var(--foreground)]">LiveKit Meeting</span>
+                  <span className="ml-auto text-[10px] px-2 py-0.5 rounded-full bg-[var(--primary)]/10 text-[var(--primary)] font-semibold">
+                    Authenticated access
+                  </span>
+                </div>
+                <div className="p-4 space-y-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2">
+                      <p className="text-[10px] font-medium text-[var(--muted-foreground)] uppercase tracking-wide mb-0.5">
+                        Meeting ID
+                      </p>
+                      <p className="text-sm font-bold text-[var(--foreground)] break-all">
+                        {savedId || "Assigned after Save"}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2">
+                      <p className="text-[10px] font-medium text-[var(--muted-foreground)] uppercase tracking-wide mb-0.5">
+                        Video Provider
+                      </p>
+                      <p className="text-sm font-bold text-[var(--foreground)]">LiveKit</p>
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2">
+                    <p className="text-[10px] font-medium text-[var(--muted-foreground)] uppercase tracking-wide mb-1">
+                      Secure Meeting Link
+                    </p>
+                    {liveUrl ? (
+                      <a
+                        href={liveUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs text-[var(--primary)] hover:underline break-all font-medium"
+                      >
+                        {liveUrl}
+                      </a>
+                    ) : (
+                      <p className="text-xs text-[var(--muted-foreground)]">
+                        The secure meeting link is assigned when the meeting is saved.
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!invite}
+                    onClick={() => void copyInvite()}
+                    className="w-full flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:bg-[var(--surface-raised)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <Copy size={11} strokeWidth={2} /> Copy Invitation
+                  </button>
+                </div>
+              </div>
+            );
+          };
+        }
+
+        mappedSections.push({
+          id: sec.id,
+          step: stepIdx,
+          title: sec.title,
+          description: sec.description,
+          icon: resolveTemplateIcon(sec.iconKey),
+          fieldKeys: sectionFieldKeys,
+          extraContent,
+        });
+      });
+    });
+
+    // Attach hidden state carriers once
+    for (const carrier of HIDDEN_CARRIER_FIELDS) {
+      if (!mappedFields.some((f) => f.key === carrier.key)) {
+        mappedFields.push(carrier);
+      }
+    }
+
+    return { formFields: mappedFields, formSections: mappedSections };
+  }, [
+    definition,
+    govOptions,
+    userSelectorOptions,
+    approvedAgendaOptions,
+    governanceLoading,
+    governanceError,
+    onRefreshGovernance,
+    isPreview,
+  ]);
+
+  const stepLabels = useMemo(() => definition.steps.map((s) => s.title), [definition]);
+  const stepShortLabels = useMemo(
+    () => definition.steps.map((s) => s.shortTitle || s.title),
+    [definition],
+  );
+  const stepIcons = useMemo(
+    () => definition.steps.map((s) => resolveTemplateIcon(s.iconKey)),
+    [definition],
+  );
+
+  const validateStepAt = useCallback(
+    (stepIndex: number, merged: Record<string, EntryFormValue>): string | null => {
+      if (isPreview) return null;
+      const step = definition.steps[stepIndex];
+      if (!step) return null;
+
+      const stepFieldKeys = new Set(collectStepFields(step).map((f) => f.key));
+
+      if (stepFieldKeys.has("meeting_title") || stepFieldKeys.has("meeting_date")) {
+        const coreErr = [
+          ...validateMeetingIdentity(normalizeMeetingIdentity(merged)),
+          ...validateMeetingSchedule(normalizeMeetingSchedule(merged)),
+        ][0];
+        if (coreErr) return coreErr;
+      }
+
+      if (stepFieldKeys.has("committee")) {
+        if (!govOptions.some((b) => b.value === String(merged.committee ?? ""))) {
+          return "Select an active Board / Committee before continuing.";
+        }
+      }
+
+      if (
+        stepFieldKeys.has("chairperson") ||
+        stepFieldKeys.has("secretary") ||
+        stepFieldKeys.has("organizer")
+      ) {
+        const leadership = resolveMeetingLeadership(merged, bmsUsers);
+        if (leadership.missing.length) {
+          return `${meetingLeadershipLabel(leadership.missing[0])} must be an active registered user.`;
+        }
+      }
+
+      if (step.componentId === "participant_selector") {
+        let participants: DraftParticipantLink[] = [];
+        try {
+          participants = JSON.parse(String(merged.participant_links_json ?? "[]")) as DraftParticipantLink[];
+        } catch {
+          return "Participant selection is invalid. Reopen the Participants step.";
+        }
+        if (!Array.isArray(participants) || participants.length === 0) {
+          return "Add at least one participant before continuing. You can save a draft instead.";
+        }
+        const leadership = resolveMeetingLeadership(merged, bmsUsers);
+        const templateHasLeadership = definition.steps.some((s) =>
+          collectStepFields(s).some((f) => f.key === "chairperson" || f.key === "secretary"),
+        );
+        if (templateHasLeadership) {
+          const leadershipErr = validateLeadershipRoster(participants, leadership)[0];
+          if (leadershipErr) return leadershipErr;
+        }
+        if (hasInvalidAttendanceRequirement(participants)) {
+          return "Correct invalid attendance requirements before continuing.";
+        }
+        if (!participants.some((p) => p.is_required)) {
+          return "Mark at least one participant as required.";
+        }
+        if (!participants.some((p) => p.quorum_eligible)) {
+          return "Mark at least one participant as quorum-eligible.";
+        }
+      }
+
+      if (
+        (step.componentId as string) === "participant_roles_panel" ||
+        step.handler === "participant_roles_step" ||
+        step.catalogId === "MT-07"
+      ) {
+        if (merged.allow_proxy_attendance) {
+          const leadStr = String(merged.proxy_cutoff_hours ?? "").trim();
+          if (leadStr !== "") {
+            const hours = Number(leadStr);
+            if (isNaN(hours) || hours < 0 || hours > 168) {
+              return "Proxy notice lead time must be between 0 and 168 hours.";
+            }
+          }
+        }
+        let participants: DraftParticipantLink[] = [];
+        try {
+          participants = JSON.parse(String(merged.participant_links_json ?? "[]")) as DraftParticipantLink[];
+        } catch {
+          return "Participant selection is invalid. Reopen the Participants step.";
+        }
+        if (Array.isArray(participants) && participants.length > 0) {
+          const leadership = resolveMeetingLeadership(merged, bmsUsers);
+          const templateHasLeadership = definition.steps.some((s) =>
+            collectStepFields(s).some((f) => f.key === "chairperson" || f.key === "secretary"),
+          );
+          if (templateHasLeadership) {
+            const leadershipErr = validateLeadershipRoster(participants, leadership)[0];
+            if (leadershipErr) return leadershipErr;
+          }
+          if (hasInvalidAttendanceRequirement(participants)) {
+            return "Correct invalid attendance requirements before continuing.";
+          }
+          if (!participants.some((p) => p.is_required)) {
+            return "Mark at least one participant as required.";
+          }
+          if (!participants.some((p) => p.quorum_eligible)) {
+            return "Mark at least one participant as quorum-eligible.";
+          }
+          if (!participants.some((p) => p.voting_eligible)) {
+            return "Mark at least one participant as voting-eligible.";
+          }
+        }
+      }
+
+      if (step.componentId === "agenda_document_selector") {
+        const selected = parseOptionalMeetingAgendas(merged.selected_agenda_ids_json);
+        const agendaError = validateOptionalMeetingAgendas(selected, allAgendas)[0];
+        if (agendaError) return agendaError;
+      }
+
+      if (step.componentId === "mode_quorum_panel") {
+        const accessErr = meetingAccessBlockers(merged)[0];
+        if (accessErr) return accessErr;
+        if (
+          ["Physical", "Hybrid"].includes(String(merged.mode ?? "Physical")) &&
+          !String(merged.venue ?? "").trim()
+        ) {
+          return "Enter the meeting venue before continuing.";
+        }
+      }
+
+      const activeGovIds = new Set(govOptions.map((g) => g.value));
+      const activeUsers = new Set(bmsUsers.map((u) => u.id));
+      const depErr = validateSingleTemplateStep(step, stepIndex, definition, merged, {
+        activeGovernanceIds: activeGovIds,
+        activeUserIds: activeUsers,
+      });
+      if (depErr) return depErr;
+
+      return null;
+    },
+    [isPreview, definition, govOptions, bmsUsers, allAgendas],
+  );
+
+  const templateContext = useMemo(
+    () => ({
+      template_id: templateMeta?.templateId,
+      template_key: templateMeta?.templateKey,
+      template_revision: templateMeta?.templateRevision,
+      template_title: templateMeta?.templateTitle ?? "Meeting Template",
+      template_snapshot_json: JSON.stringify(definition),
+    }),
+    [templateMeta, definition],
+  );
+
+  const currentTemplateStep = definition.steps[currentStep];
+  const isLastStep = currentStep >= Math.max(0, definition.steps.length - 1);
+
+  const goToStep = (nextStep: number) => {
+    const merged = { ...stepValues, ...latestValuesRef.current };
+    latestValuesRef.current = merged;
+    setStepValues(merged);
+    setCurrentStep(Math.min(Math.max(0, nextStep), Math.max(0, definition.steps.length - 1)));
+  };
+
+  const renderStepCustomContent = () => {
+    if (!currentTemplateStep) return undefined;
+    if (currentTemplateStep.componentId === "review_schedule") {
+      return (values: Record<string, EntryFormValue>) => (
+        <MeetingReviewPanel
+          values={values}
+          template={definition}
+          onGoToStep={goToStep}
+          allAgendas={allAgendas}
+          agendaDocLinks={agendaDocLinks}
+          allDocuments={allDocuments}
+          documentVersions={documentVersions}
+          governanceBodies={governanceBodies}
+          quorumRules={quorumRules}
+          bmsUsers={bmsUsers}
+        />
+      );
+    }
+    if (currentTemplateStep.componentId === "participant_selector") {
+      return (
+        values: Record<string, EntryFormValue>,
+        onValuesChange: (patch: Record<string, EntryFormValue>) => void,
+      ) => (
+        <ParticipantSelectorStep
+          values={values}
+          onValuesChange={onValuesChange}
+          bmsUsers={bmsUsers}
+          orgUnits={orgUnits}
+          governanceBodies={governanceBodies}
+          governanceMemberships={governanceMemberships}
+        />
+      );
+    }
+    if (currentTemplateStep.componentId === "agenda_document_selector") {
+      return (
+        values: Record<string, EntryFormValue>,
+        onValuesChange: (patch: Record<string, EntryFormValue>) => void,
+      ) => (
+        <AgendaDocumentStep
+          values={values}
+          onValuesChange={onValuesChange}
+          allAgendas={allAgendas}
+          agendaDocLinks={agendaDocLinks}
+          allDocuments={allDocuments}
+          existingMeetingAgendaLinks={[]}
+          canManage={!isPreview}
+          onRequestDocumentComposer={isPreview ? undefined : onRequestDocumentComposer}
+          onRequestAgendaComposer={isPreview ? undefined : onRequestAgendaComposer}
+        />
+      );
+    }
+    if (currentTemplateStep.componentId === "mode_quorum_panel") {
+      return (
+        values: Record<string, EntryFormValue>,
+        onValuesChange: (patch: Record<string, EntryFormValue>) => void,
+      ) => (
+        <QuorumAndAccessPanel
+          values={values}
+          onValuesChange={onValuesChange}
+          governanceBodies={governanceBodies}
+          quorumRules={quorumRules}
+          allDocuments={allDocuments}
+          onRefreshQuorumRules={onRefreshQuorumRules}
+        />
+      );
+    }
+    if (
+      (currentTemplateStep.componentId as string) === "participant_roles_panel" ||
+      currentTemplateStep.handler === "participant_roles_step" ||
+      currentTemplateStep.catalogId === "MT-07"
+    ) {
+      return (
+        values: Record<string, EntryFormValue>,
+        onValuesChange: (patch: Record<string, EntryFormValue>) => void,
+      ) => (
+        <ParticipantRolesPanel
+          values={values}
+          onValuesChange={onValuesChange}
+          bmsUsers={bmsUsers}
+          orgUnits={orgUnits}
+          governanceBodies={governanceBodies}
+          governanceMemberships={governanceMemberships}
+          disabled={isPreview}
+        />
+      );
+    }
+    if (currentTemplateStep.capabilityStatus === "partial") {
+      return () => (
+        <div
+          role="status"
+          style={{
+            display: "flex",
+            alignItems: "flex-start",
+            gap: 8,
+            padding: "10px 12px",
+            borderRadius: 10,
+            border: "1px solid var(--border)",
+            background: "var(--surface)",
+            marginBottom: 12,
+            fontSize: 12.5,
+            color: "var(--muted-foreground)",
+          }}
+        >
+          <Info size={15} style={{ color: "var(--primary)", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          <span>
+            <strong>{currentTemplateStep.title}</strong> — entries in this step are saved as template planning metadata with the meeting record.
+          </span>
+        </div>
+      );
+    }
+    return undefined;
+  };
+
+  const handleSaveDraftClick = async () => {
+    if (isPreview || !onSaveDraft || submitLock.current || saving || draftSaving) return;
+    submitLock.current = true;
+    setDraftSaving(true);
+    const merged: Record<string, unknown> = {
+      ...stepValues,
+      ...latestValuesRef.current,
+      _current_step: currentStep,
+    };
+    try {
+      const savedId = await onSaveDraft(merged, wizardDraftId ?? undefined, templateContext);
+      if (typeof savedId === "string" && savedId) {
+        setWizardDraftId(savedId);
+        onClose();
+      } else {
+        toast.error("The draft was not saved.");
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to save draft.");
+    } finally {
+      submitLock.current = false;
+      setDraftSaving(false);
+    }
+  };
+
+  const handleSubmitForm = async (values: Record<string, EntryFormValue>) => {
+    if (isPreview) {
+      toast.success("Preview completed — no meeting records were saved or invitations sent.");
+      onClose();
+      return;
+    }
+    if (!onSubmitMeeting || submitLock.current || saving || draftSaving) return;
+    const merged: Record<string, unknown> = {
+      ...stepValues,
+      ...latestValuesRef.current,
+      ...values,
+    };
+    for (let i = 0; i < definition.steps.length; i += 1) {
+      const stepErr = validateStepAt(i, merged as Record<string, EntryFormValue>);
+      if (stepErr) {
+        const preserved = merged as Record<string, EntryFormValue>;
+        latestValuesRef.current = preserved;
+        setStepValues(preserved);
+        if (i !== currentStep) setCurrentStep(i);
+        toast.error(stepErr);
+        return;
+      }
+    }
+    if (wizardDraftId) merged._draft_meeting_id = wizardDraftId;
+    merged._request_id = submitRequestIdRef.current;
+
+    const preserved = merged as Record<string, EntryFormValue>;
+    latestValuesRef.current = preserved;
+    setStepValues(preserved);
+
+    submitLock.current = true;
+    setSaving(true);
+    try {
+      const receipt = await onSubmitMeeting(merged, templateContext);
+      if (receipt !== true) {
+        throw new Error("The meeting was not confirmed by server readback. Review and retry scheduling.");
+      }
+      submitRequestIdRef.current = crypto.randomUUID();
+      toast.success("Meeting scheduled.");
+      onClose();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to save meeting.");
+    } finally {
+      submitLock.current = false;
+      setSaving(false);
+    }
+  };
+
+  const modalTitle =
+    title ??
+    (isPreview
+      ? `Preview: ${templateMeta?.templateTitle || "Meeting Template"}`
+      : wizardDraftId
+        ? `Continue Draft — ${templateMeta?.templateTitle || "Meeting"}`
+        : `Create Meeting — ${templateMeta?.templateTitle || "Meeting"}`);
+
+  const modalSubtitle =
+    subtitle ??
+    (templateMeta?.templateRevision
+      ? `Template v${templateMeta.templateRevision} · ${definition.steps.length} step${definition.steps.length === 1 ? "" : "s"}`
+      : `${definition.steps.length} step${definition.steps.length === 1 ? "" : "s"}`);
+
+  return (
+    <AppModal
+      open={open}
+      title={modalTitle}
+      subtitle={modalSubtitle}
+      onClose={onClose}
+      fullPage
+      layer={isPreview ? "top" : "default"}
+      steps={stepLabels}
+      stepShortLabels={stepShortLabels}
+      stepIcons={stepIcons}
+      currentStep={currentStep}
+      onStepClick={goToStep}
+      footer={
+        <>
+          <SecondaryButton
+            style={{ marginRight: "auto" }}
+            type="button"
+            disabled={saving || draftSaving}
+            onClick={onClose}
+          >
+            {isPreview ? "Exit Preview" : "Cancel"}
+          </SecondaryButton>
+          {currentStep > 0 && (
+            <SecondaryButton type="button" onClick={() => goToStep(currentStep - 1)}>
+              Back
+            </SecondaryButton>
+          )}
+          {!isPreview && onSaveDraft && (
+            <SecondaryButton
+              type="button"
+              disabled={saving || draftSaving}
+              onClick={() => void handleSaveDraftClick()}
+            >
+              {draftSaving ? "Saving draft..." : "Save Draft"}
+            </SecondaryButton>
+          )}
+          {isLastStep ? (
+            <PrimaryButton type="submit" form="dynamic-meeting-wizard-form" disabled={saving || draftSaving}>
+              {isPreview
+                ? "Finish Preview"
+                : saving
+                  ? "Saving..."
+                  : "Schedule Meeting"}
+            </PrimaryButton>
+          ) : (
+            <PrimaryButton type="submit" form="dynamic-meeting-wizard-form">
+              Continue
+            </PrimaryButton>
+          )}
+        </>
+      }
+    >
+      {isPreview && (
+        <div
+          role="status"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            marginBottom: 14,
+            padding: "10px 14px",
+            borderRadius: 10,
+            background: "color-mix(in srgb, var(--primary) 8%, transparent)",
+            border: "1px solid color-mix(in srgb, var(--primary) 25%, transparent)",
+            fontSize: 12.5,
+            color: "var(--foreground)",
+          }}
+        >
+          <Eye size={15} style={{ color: "var(--primary)", flexShrink: 0 }} aria-hidden="true" />
+          <span>
+            <strong>Preview Mode</strong> — test the live step flow, fields, and conditions safely. No meetings, invitations, or drafts are saved.
+          </span>
+        </div>
+      )}
+
+      {definition.steps.length === 0 ? (
+        <div style={{ padding: 24, textAlign: "center", color: "var(--muted-foreground)" }}>
+          This template has no steps yet. Return to editing and add at least one step.
+        </div>
+      ) : (
+        <EntryForm
+          key={`${templateMeta?.templateId ?? "preview"}-${templateMeta?.templateRevision ?? 0}-${wizardDraftId ?? "new"}`}
+          formId="dynamic-meeting-wizard-form"
+          onClose={onClose}
+          closeOnSubmit={false}
+          initialValues={stepValues}
+          fields={formFields}
+          sections={formSections}
+          visibleStep={currentStep}
+          isFirstStep={currentStep === 0}
+          isLastStep={isLastStep}
+          onValuesSync={(vals) => {
+            latestValuesRef.current = vals;
+          }}
+          onNext={(vals) => {
+            const merged = { ...stepValues, ...latestValuesRef.current, ...vals };
+            latestValuesRef.current = merged;
+            const stepErr = validateStepAt(currentStep, merged);
+            if (stepErr) {
+              toast.error(stepErr);
+              return;
+            }
+            setStepValues(merged);
+            setCurrentStep((s) => Math.min(s + 1, definition.steps.length - 1));
+          }}
+          onBack={() => goToStep(currentStep - 1)}
+          onSubmit={handleSubmitForm}
+          customStepRenderer={renderStepCustomContent()}
+        />
+      )}
+    </AppModal>
+  );
+}

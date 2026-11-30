@@ -147,6 +147,9 @@ const direct: Record<string, string> = {
   "meetings/all-meetings": "mtg_view",
   "meetings/meeting-overview": "mtg_view",
   "meetings/meeting-calendar": "mtg_view",
+  "meetings/meeting-templates": "admin_templates",
+  "meetings/meeting-template": "admin_templates",
+  "return-register/online-archive": "admin_templates",
   "meetings/quick-meeting": "mtg_create",
   "agenda-documents/agenda-management": "agd_view",
   "agenda-documents/document-library": "doc_view",
@@ -241,6 +244,9 @@ export function mayVisitPath(path: string, state: AccessSnapshot = current) {
   // Match the root-only navigation catalogue at direct URLs as well; a delegated
   // permission code alone must not mount a configuration or provider page.
   if (/^\/(?:administration(?:\/|$)|governance-org\/(?:users-assignments|user-management)(?:\/|$))/.test(normalizedPath)) return false;
+  if (/^\/(?:meetings\/meeting-templates?|return-register\/online-archive)(?:\/|$)/.test(normalizedPath)) {
+    return (state.company_admin_tenant_ids?.length ?? 0) > 0;
+  }
   const required = permissionForCanonicalPath(clean);
   return !!required && hasAccess(required, state);
 }

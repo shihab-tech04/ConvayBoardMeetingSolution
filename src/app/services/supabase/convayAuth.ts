@@ -4,7 +4,7 @@
  * Auth credentials and password verification are handled by Supabase Auth.
  */
 export const CONVAY_SUPABASE_URL = "https://cnrueblhgvdonplirlhv.supabase.co";
-export const CONVAY_SUPABASE_PUBLISHABLE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || "sb_publishable_6ojMU_R8I-sLQQFR64RTQw_p8qZasMm";
+export const CONVAY_SUPABASE_PUBLISHABLE_KEY = import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || "sb_publishable_6ojMU_R8I-sLQQFR64RTQw_p8qZasMm";
 const SUPABASE_URL = CONVAY_SUPABASE_URL;
 const API_KEY = CONVAY_SUPABASE_PUBLISHABLE_KEY;
 const SESSION_KEY = "convay.supabase.session.v1";

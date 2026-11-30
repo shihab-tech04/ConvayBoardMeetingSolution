@@ -32,7 +32,7 @@ const caches = new Map<string, Cache<EntityRecord>>();
 // A mutation queued by the prior account must not run under a new session.
 let registrySessionEpoch = 0;
 const NO_LEGACY_RECORDS = new Set(["bms.users", "bms.roles.canonical"]);
-const fixtureMode = import.meta.env.MODE === "test";
+const fixtureMode = import.meta.env?.MODE === "test";
 
 function store<T extends { id: string }>(key: string): Cache<T> {
   let item = caches.get(key);

@@ -1,3 +1,4 @@
+import React from "react";
 import { memo, useMemo, useCallback } from "react";
 import { StatusBadge } from "../badges/StatusBadge";
 import type { ColDef, RowAction, TableRow, TableCellValue } from "../../pages/modulePageUtils";

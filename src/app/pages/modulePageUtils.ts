@@ -140,6 +140,8 @@ export interface PageCfg {
   onSaveDraft?: (values: Record<string, unknown>, draftId?: string) => string | void | Promise<string | void>;
   /** Read the current authorized draft and its relationships before opening the wizard. */
   onResumeDraft?: (row: TableRow) => Promise<TableRow>;
+  /** Optional custom handler to open a resumed draft (used by template-driven DynamicMeetingWizard). */
+  onOpenDraft?: (freshRow: TableRow, stepIndex: number) => void | Promise<void>;
   /** Contextual search placeholder text (e.g. "Search meetings", "Search agenda items"). Falls back to "Search {entity}". */
   searchPlaceholder?: string;
   /** Explicit drawer title. If absent, GenPage auto-detects from row field names. */
@@ -213,16 +215,6 @@ export const fc = (key: string, label: string, opts: Partial<FlatCol> = {}): Col
 
 export const BADGE = (key: string, label: string): ColDef => ({ type: "col", col: { key, label, badge: true, headerKey: "headers.status" } });
 
-export const TIN_NAME: ColDef[] = [
-  fc("meeting_id", "Meeting ID", { headerKey: "headers.meetingId" }),
-  fc("meeting_title", "Meeting Title", { headerKey: "headers.meetingTitle" }),
-];
-
-export const CIRCLE_TIN_NAME: ColDef[] = [
-  fc("committee", "Committee", { headerKey: "headers.committee" }),
-  ...TIN_NAME,
-];
-
 // ─── Filter Constants ────────────────────────────────────────────────────────
 export const BASE_FILTERS: FilterDef[] = [
   { key: "meeting_type", label: "Meeting Type", labelKey: "labels.meetingType", type: "select", options: ZONES, optionKeys: { "All Types": "options.allTypes" } },
@@ -231,39 +223,6 @@ export const BASE_FILTERS: FilterDef[] = [
   { key: "from", label: "From Date", labelKey: "labels.fromDate", type: "date" },
   { key: "to", label: "To Date", labelKey: "labels.toDate", type: "date" },
 ];
-
-// ─── Mock Data Arrays ────────────────────────────────────────────────────────
-export const returnApprRows = gen(42, i => ({ meeting_type: ["Regular", "Special", "Emergency", "Annual"][i % 4], requested_by: ["Md. Alam", "S. Islam", "R. Hossain"][i % 3], request_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, approval_status: ["Pending", "Approved", "Rejected"][i % 3] }));
-export const onlineRetRows = gen(38, i => ({ meeting_type: ["Regular", "Special", "Emergency"][i % 3], scheduled_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, resolutions: String(i * 2 + 3), status: ["Pending", "Confirmed", "Completed"][i % 3] }));
-export const offlineRetRows = gen(35, i => ({ ref_no: `DOC-${2000 + i}`, venue: ["Board Room A", "Conference Room B", "Head Office"][i % 3], meeting_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, resolutions: String(i * 2 + 2), status: ["Pending", "Approved", "Verified"][i % 3] }));
-export const archiveRows = gen(30, i => ({ archive_date: `2025-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, meeting_type: ["Regular", "Special"][i % 2], archived_by: ["System", "Md. Alam"][i % 2], file_size: `${300 + i * 20} KB` }));
-export const reg4Rows = gen(32, i => ({ agenda_no: `AGD-${1000 + i}`, submission_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, agenda_title: NAMES[i % 10], priority: ["High", "Normal", "Low"][i % 3], submitted_by: ["Company Secretary", "Agenda Coordinator", "Meeting Secretary"][i % 3], status: ["Pending", "Approved", "Deferred"][i % 3] }));
-export const stockRows = gen(24, i => ({ agenda_type: ["Governance", "Financial", "Compliance", "Operational"][i % 4], opening_count: String(50 - i), added: String(i * 2), approved: String(i * 1), closing_count: String(50 - i + i * 2 - i), last_updated: `2026-0${(i % 9) + 1}-15` }));
-export const taxRegRows = gen(40, i => ({ member_id: `MBR-${5000 + i}`, member_type: ["Board Director", "Independent Director", "Shareholder", "Advisor"][i % 4], appointment_date: `2020-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, committee: CIRCLES_DATA[i % 8], active_status: ["Active", "Inactive"][i % 2] }));
-export const reg5Rows = gen(30, i => ({ resolution_no: `RES-${3000 + i}`, resolution_type: ["Governance", "Financial", "Compliance"][i % 3], financial_impact: `৳${(i * 50 + 100) * 1000}`, assigned_to: ["Company Secretary", "Meeting Secretary"][i % 2], due_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, approval_status: ["Pending", "Approved", "Rejected"][i % 3] }));
-export const psrRows = gen(36, i => ({ minutes_ref: `MIN-${7000 + i}`, submitted_by: ["Company Secretary", "Meeting Secretary", "Governance Analyst"][i % 3], submission_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, resolutions: String(i * 2 + 3), approval_status: ["Pending", "Approved", "Rejected"][i % 3] }));
-export const psrEditRows = gen(22, i => ({ minutes_ref: `MIN-${7000 + i}`, edit_field: ["Resolution Text", "Date", "Attendees"][i % 3], original_value: "Original Content", new_value: "Revised Content", requested_by: NAMES[i % 10], request_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, approval_status: ["Pending", "Approved", "Rejected"][i % 3] }));
-export const deStatusRows = gen(26, i => ({ vote_ref: `VT-${4000 + i}`, vote_type: ["In Person", "Written Resolution"][i % 2], proposed_by: NAMES[i % 10], seconded_by: NAMES[(i + 1) % 10], vote_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, vote_status: ["Passed", "Pending", "Failed"][i % 3] }));
-export const deVerifRows = gen(22, i => ({ vote_ref: `VT-${4000 + i}`, financial_impact: `৳${(i * 30 + 50) * 1000}`, verif_status: ["Verified", "Pending", "Failed"][i % 3], verif_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}` }));
-export const dormantRows = gen(18, i => ({ last_meeting: `2022-0${(i % 9) + 1}-01`, years_absent: String(i % 3 + 1), member_type: ["Board Director", "Independent Director"][i % 2], attendance_status: "Absent" }));
-export const jurisdRows = gen(16, i => ({ issue_type: ["Wrong Committee", "Wrong Meeting Type"][i % 2], current_committee: CIRCLES_DATA[i % 8], correct_committee: CIRCLES_DATA[(i + 1) % 8], reported_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, resolution_status: ["Pending", "Resolved", "Transferred"][i % 3] }));
-export const otherCircRows = gen(22, i => ({ original_committee: CIRCLES_DATA[i % 8], assigned_committee: CIRCLES_DATA[(i + 2) % 8], entry_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, transfer_status: ["Pending", "Transferred"][i % 2], remarks: ["Incorrect assignment", "Member request"][i % 2] }));
-export const misfiledRows = gen(17, i => ({ error_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, correct_meeting: NAMES[(i + 3) % 10], filed_under: NAMES[(i + 5) % 10], resolve_status: ["Pending", "Resolved"][i % 2], detected_by: ["System", "Secretary"][i % 2] }));
-export const invalidRows = gen(20, i => ({ invalid_reason: ["Duplicate Agenda", "Wrong Meeting Year", "Missing Signature", "Format Error"][i % 4], detected_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, detected_by: ["System Auto-Check", "Manual Review"][i % 2], resolution_status: ["Pending", "Resolved"][i % 2] }));
-export const approvalListRows = gen(30, i => ({ request_type: ["Meeting View", "Minutes Entry", "Edit Request"][i % 3], requested_by: NAMES[i % 10], request_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, priority: ["High", "Normal", "Low"][i % 3], approval_status: ["Pending", "Approved", "Rejected"][i % 3] }));
-export const transferRows = gen(26, i => ({ from_committee: CIRCLES_DATA[i % 8], to_committee: CIRCLES_DATA[(i + 1) % 8], transfer_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, transferred_by: NAMES[i % 10], reason: ["Committee Restructuring", "Member Request", "Board Order"][i % 3], transfer_status: ["Transferred", "Pending", "Cancelled"][i % 3] }));
-export const litRows = (type: string) => gen(20, i => ({ action_no: `${type.slice(0, 3).toUpperCase()}-${2000 + i}`, action_type: type, action_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, assigned_to: ["Company Secretary", "Meeting Secretary", "Governance Analyst"][i % 3], financial_impact: `৳${(i * 80 + 100) * 1000}`, action_status: ["Pending", "Completed", "Overdue", "In Progress"][i % 4] }));
-export const appealRows = gen(25, i => ({ revision_no: `REV-${6000 + i}`, revision_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, review_date: `2026-0${(i % 9) + 2}-${String((i % 28) + 1).padStart(2, "0")}`, revision_ground: ["Content Error", "Missing Signature"][i % 2], financial_impact: `৳${(i * 60 + 50) * 1000}`, revision_status: ["Pending", "Approved", "Rejected", "Under Review"][i % 4] }));
-export const tribunalRows = gen(20, i => ({ escalation_no: `ESC-${8000 + i}`, escalation_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, escalated_to: ["Board Chairman", "Managing Director"][i % 2], matter_type: ["Governance", "Compliance"][i % 2], financial_impact: `৳${(i * 90 + 100) * 1000}`, escalation_status: ["Pending", "Resolved", "Deferred"][i % 3] }));
-export const demandRows = gen(28, i => ({ agenda_no: `FIN-${9000 + i}`, agenda_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, approved_amount: `৳${(i * 100 + 100) * 1000}`, disbursed_amount: `৳${(i * 50 + 50) * 1000}`, outstanding: `৳${(i * 50) * 1000}`, approval_status: ["Approved", "Pending", "Under Review"][i % 3] }));
-export const ledgerRows = gen(20, i => ({ transaction_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, particulars: ["Board Approval", "Budget Allocation", "Financial Resolution", "Disbursement"][i % 4], debit: `৳${(i * 20 + 50) * 1000}`, credit: `৳${(i * 10 + 10) * 1000}`, balance: `৳${(i * 10 + 100) * 1000}`, reference: `REF-${3000 + i}` }));
-export const refundRows = gen(22, i => ({ adjustment_no: `ADJ-${5000 + i}`, adjustment_type: ["Budget Revision", "Cost Reallocation", "Error Correction"][i % 3], adjustment_amount: `৳${(i * 30 + 50) * 1000}`, request_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, adjustment_status: ["Pending", "Approved", "Rejected", "Processed"][i % 4] }));
-export const certDataRows = gen(25, i => ({ document_no: `DOC-${4000 + i}`, document_type: ["Board Paper", "Meeting Notice", "Resolution Copy"][i % 3], requested_by: NAMES[i % 10], request_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, approval_status: ["Pending", "Approved", "Rejected", "Issued"][i % 4] }));
-export const certEditRows = gen(15, i => ({ document_no: `DOC-${4000 + i}`, document_type: ["Board Paper", "Meeting Notice"][i % 2], edit_field: ["Title", "Date", "Signatories"][i % 3], original_value: "Previous Content", requested_value: "Revised Content", edit_status: ["Pending", "Approved", "Rejected"][i % 3] }));
-export const certDisposalRows = gen(18, i => ({ document_no: `DOC-${4000 + i}`, document_type: ["Resolution Copy", "Meeting Minutes"][i % 2], issued_to: NAMES[i % 10], dispatch_date: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`, dispatch_method: ["Hand Delivery", "Email", "Portal"][i % 3], dispatch_status: "Dispatched" }));
-export const specialRegRows = gen(20, i => ({ participant_no: `EXT-${2000 + i}`, participant_type: ["External Advisor", "Regulator", "Auditor", "Legal Counsel"][i % 4], reg_date: `2020-0${(i % 9) + 1}-01`, committee: CIRCLES_DATA[i % 8], active_status: ["Active", "Inactive", "Suspended"][i % 3] }));
-export const timeExtRows = gen(22, i => ({ request_no: `RSC-${3000 + i}`, reschedule_type: ["Board Meeting", "Committee Meeting", "Special Session"][i % 3], original_date: `2026-0${(i % 9) + 1}-15`, new_date: `2026-0${(i % 9) + 2}-15`, requested_by: NAMES[i % 10], approval_status: ["Pending", "Approved", "Rejected"][i % 3] }));
-export const auditRows = gen(18, i => ({ audit_no: `AUD-${1000 + i}`, audit_type: ["Compliance Audit", "Governance Review", "Special Audit"][i % 3], meeting_year: AY_OPTS[i % 4 + 1], audit_date: `2026-0${(i % 9) + 1}-01`, auditor: ["External Auditor", "Internal Auditor"][i % 2], audit_status: ["Selected", "In Progress", "Completed", "Cancelled"][i % 4] }));
 
 // ─── Action Sets (Import icons where needed) ─────────────────────────────────
 // Note: Icons must be imported from lucide-react in consuming modules

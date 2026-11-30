@@ -1,3 +1,4 @@
+import React from "react";
 import { AlertTriangle, CheckCircle, Info, Loader2, X } from "lucide-react";
 
 export type ImportStatus =

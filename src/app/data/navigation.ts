@@ -106,8 +106,7 @@ export const NAVIGATION: MainNavDef[] = [
     children: [
       { id: "all-meetings", label: "All Meetings", labelKey: "navigation.meetings.allMeetings", icon: Archive },
       { id: "meeting-calendar", label: "Calendar", labelKey: "navigation.meetings.meetingCalendar", icon: CalendarDays },
-      ...(QUICK_MEETINGS_RELEASED ? [{ id: "quick-meeting", label: "Quick Meeting", icon: Video }] : []),
-      { id: "meeting-templates", label: "Templates", labelKey: "navigation.meetings.meetingTemplates", icon: FileStack, visibility: "phase2" },
+      { id: "meeting-templates", label: "Meeting Template", labelKey: "navigation.meetings.meetingTemplates", icon: FileStack },
     ],
   },
   {

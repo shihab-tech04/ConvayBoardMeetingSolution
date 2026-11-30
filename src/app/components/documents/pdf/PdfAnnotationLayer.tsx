@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * SVG overlay that renders PDF annotation metadata on top of a page canvas.
  * The original PDF binary is never modified — annotations are metadata only.

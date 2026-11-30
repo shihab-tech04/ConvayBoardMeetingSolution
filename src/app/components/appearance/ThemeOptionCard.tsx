@@ -1,3 +1,4 @@
+import React from "react";
 import { ColorSwatchGroup } from "./ColorSwatchGroup";
 import { SelectedCheckmark } from "./SelectedCheckmark";
 

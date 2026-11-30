@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * SpreadsheetWorkspace — full spreadsheet editing surface.
  *

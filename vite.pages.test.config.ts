@@ -1,8 +1,11 @@
-import { mergeConfig } from "vite";
 import { defineConfig } from "vitest/config";
-import baseConfig from "./vite.config";
+import react from "@vitejs/plugin-react";
 
-// Runs the router regression under the same base URL as the Pages build.
-export default defineConfig(mergeConfig(baseConfig, {
+export default defineConfig({
   base: "/ConvayBoardMeetingSolution/",
-}));
+  plugins: [react()],
+  test: {
+    environment: "jsdom",
+    setupFiles: ["./src/test/setup.ts"],
+  },
+});

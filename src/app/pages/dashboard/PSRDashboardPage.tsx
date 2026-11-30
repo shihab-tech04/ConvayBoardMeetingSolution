@@ -1,3 +1,4 @@
+import React from "react";
 import { useState, useMemo, useEffect, useCallback } from "react";
 import type { ComponentType, CSSProperties } from "react";
 import { useNavigate } from "react-router";

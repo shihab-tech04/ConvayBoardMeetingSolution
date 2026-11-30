@@ -399,6 +399,9 @@
   .app-modal-backdrop {
     padding: 10px;
   }
+  .app-modal-backdrop--fullpage {
+    padding: 0;
+  }
   .app-modal-header,
   .app-modal-body,
   .app-modal-footer {

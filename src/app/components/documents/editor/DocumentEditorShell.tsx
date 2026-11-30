@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * DocumentEditorShell — shared full-screen editor layout for all document formats.
  *

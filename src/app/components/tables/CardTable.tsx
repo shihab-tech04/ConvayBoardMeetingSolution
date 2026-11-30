@@ -1,3 +1,4 @@
+import React from "react";
 import { useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight } from "lucide-react";
 import { StatusBadge } from "../badges/StatusBadge";

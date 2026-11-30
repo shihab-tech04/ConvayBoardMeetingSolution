@@ -1,3 +1,4 @@
+import React from "react";
 interface SToggleProps {
   id: string;
   checked: boolean;

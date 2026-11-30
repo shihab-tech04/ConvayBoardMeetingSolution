@@ -1,0 +1,435 @@
+import React from "react";
+import "@testing-library/jest-dom/vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Provider } from "react-redux";
+import { store } from "../app/store/store";
+
+const renderWithStore = (ui: React.ReactElement) => {
+  const result = render(<Provider store={store}>{ui}</Provider>);
+  return {
+    ...result,
+    rerender: (nextUi: React.ReactElement) => result.rerender(<Provider store={store}>{nextUi}</Provider>),
+  };
+};
+
+const toastMock = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  warning: vi.fn(),
+  info: vi.fn(),
+}));
+
+vi.mock("sonner", () => ({
+  toast: toastMock,
+}));
+
+import { DynamicMeetingWizard } from "../app/pages/return-register/DynamicMeetingWizard";
+import { AddStepModal } from "../app/pages/meetings/template-builder/AddStepModal";
+import {
+  MEETING_STEP_CATALOG,
+  buildClassicBoardMeetingDefinition,
+  canAddCatalogStep,
+  cloneStepFromCatalog,
+} from "../app/pages/meetings/templateEngine/meetingStepCatalog";
+import { validateTemplatePublishReadiness } from "../app/pages/meetings/templateEngine/templateDependencies";
+
+function makeTwoStepCustomDefinition() {
+  const step1 = cloneStepFromCatalog("MT-41", [], { title: "Governance Intake" });
+  step1.sections[0].fields = [
+    {
+      id: "sponsor_code_fld",
+      key: "sponsor_code",
+      label: "Sponsor Code",
+      uiType: "text",
+      sqlType: "text",
+      width: "half",
+      required: true,
+      validation: { minLength: 3, pattern: "^[A-Z]{2}-[0-9]+$" },
+    },
+  ];
+  const step2 = cloneStepFromCatalog("MT-41", [step1], { title: "Resolution Note" });
+  step2.sections[0].fields = [
+    {
+      id: "exec_summary_fld",
+      key: "exec_summary",
+      label: "Executive Summary",
+      uiType: "textarea",
+      sqlType: "textarea",
+      width: "full",
+      required: false,
+    },
+  ];
+  return { steps: [step1, step2] };
+}
+
+describe("DynamicMeetingWizard confirmation, retry, validation, and preview guarantees", () => {
+  beforeEach(() => {
+    toastMock.success.mockReset();
+    toastMock.error.mockReset();
+    toastMock.warning.mockReset();
+    toastMock.info.mockReset();
+  });
+
+  it("never displays success or closes when handleSubmitForm receives false, undefined, or rejected receipt, and reuses request ID on retry", async () => {
+    const def = makeTwoStepCustomDefinition();
+    def.steps = [def.steps[0]];
+    const onClose = vi.fn();
+    const onSubmitMeeting = vi
+      .fn()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("SQL readback timed out"))
+      .mockResolvedValueOnce(true);
+
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        templateMeta={{
+          templateId: "aaaaaaaa-aaaa-4aaa-8aaa-000000000001",
+          templateKey: "sponsor_flow",
+          templateTitle: "Sponsor Flow",
+          templateRevision: 3,
+        }}
+        definition={def}
+        onClose={onClose}
+        onSubmitMeeting={onSubmitMeeting}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Sponsor Code/i), {
+      target: { value: "BD-901" },
+    });
+
+    // 1. Receipt === false
+    fireEvent.click(screen.getByRole("button", { name: "Schedule Meeting" }));
+    await waitFor(() => expect(onSubmitMeeting).toHaveBeenCalledTimes(1));
+    expect(toastMock.success).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(toastMock.error).toHaveBeenCalledTimes(1);
+    const firstReqId = onSubmitMeeting.mock.calls[0][0]._request_id;
+    expect(typeof firstReqId).toBe("string");
+
+    // 2. Receipt === undefined (missing receipt)
+    fireEvent.click(screen.getByRole("button", { name: "Schedule Meeting" }));
+    await waitFor(() => expect(onSubmitMeeting).toHaveBeenCalledTimes(2));
+    expect(toastMock.success).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSubmitMeeting.mock.calls[1][0]._request_id).toBe(firstReqId);
+
+    // 3. Rejected promise
+    fireEvent.click(screen.getByRole("button", { name: "Schedule Meeting" }));
+    await waitFor(() => expect(onSubmitMeeting).toHaveBeenCalledTimes(3));
+    expect(toastMock.success).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(toastMock.error).toHaveBeenCalledWith("SQL readback timed out");
+    expect(onSubmitMeeting.mock.calls[2][0]._request_id).toBe(firstReqId);
+
+    // User input stays intact without needing re-entry
+    expect(screen.getByLabelText(/Sponsor Code/i)).toHaveValue("BD-901");
+
+    // 4. Explicit confirmed true receipt
+    fireEvent.click(screen.getByRole("button", { name: "Schedule Meeting" }));
+    await waitFor(() => expect(onSubmitMeeting).toHaveBeenCalledTimes(4));
+    expect(onSubmitMeeting.mock.calls[3][0]._request_id).toBe(firstReqId);
+    expect(onSubmitMeeting.mock.calls[3][1]).toMatchObject({
+      template_id: "aaaaaaaa-aaaa-4aaa-8aaa-000000000001",
+      template_key: "sponsor_flow",
+      template_revision: 3,
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(toastMock.success).toHaveBeenCalledWith("Meeting scheduled.");
+  });
+
+  it("prevents concurrent duplicate submit requests while a confirmation is in flight", async () => {
+    const def = makeTwoStepCustomDefinition();
+    def.steps = [def.steps[0]];
+    let resolveSubmit!: (ok: boolean) => void;
+    const onSubmitMeeting = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSubmit = resolve;
+        }),
+    );
+    const onClose = vi.fn();
+
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        definition={def}
+        onClose={onClose}
+        onSubmitMeeting={onSubmitMeeting}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Sponsor Code/i), {
+      target: { value: "BD-42" },
+    });
+
+    const submitBtn = screen.getByRole("button", { name: "Schedule Meeting" });
+    fireEvent.click(submitBtn);
+    fireEvent.click(submitBtn);
+    expect(onSubmitMeeting).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    resolveSubmit(true);
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  it("validates all applicable earlier steps on submit and navigates to the failing step without losing entries", async () => {
+    const def = makeTwoStepCustomDefinition();
+    const onSubmitMeeting = vi.fn().mockResolvedValue(true);
+
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        initialStep={1}
+        draftId="MTG-DRAFT-RESUMED"
+        definition={def}
+        onClose={vi.fn()}
+        onSubmitMeeting={onSubmitMeeting}
+      />,
+    );
+
+    // Resumed on Step 2 while required Step 1 Sponsor Code is empty
+    fireEvent.change(screen.getByLabelText(/Executive Summary/i), {
+      target: { value: "Preserve this summary across validation jump" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Schedule Meeting" }));
+    expect(onSubmitMeeting).not.toHaveBeenCalled();
+    expect(toastMock.error).toHaveBeenCalledWith("Sponsor Code is required.");
+    expect(await screen.findByLabelText(/Sponsor Code/i)).toBeInTheDocument();
+
+    // Fix Step 1 and verify Step 2 preserved input on submit
+    fireEvent.change(screen.getByLabelText(/Sponsor Code/i), {
+      target: { value: "BD-77" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getByLabelText(/Executive Summary/i)).toHaveValue(
+      "Preserve this summary across validation jump",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Schedule Meeting" }));
+    await waitFor(() => expect(onSubmitMeeting).toHaveBeenCalledOnce());
+    expect(onSubmitMeeting.mock.calls[0][0]).toMatchObject({
+      sponsor_code: "BD-77",
+      exec_summary: "Preserve this summary across validation jump",
+    });
+  });
+
+  it("preserves user entries across parent re-renders and Back/Next/Save Draft transitions", async () => {
+    const def = makeTwoStepCustomDefinition();
+    const onSaveDraft = vi.fn().mockResolvedValue("MTG-DRAFT-100");
+    const onClose = vi.fn();
+
+    const { rerender } = renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        templateMeta={{
+          templateId: "aaaaaaaa-aaaa-4aaa-8aaa-000000000001",
+          templateKey: "sponsor_flow",
+          templateTitle: "Sponsor Flow",
+          templateRevision: 2,
+        }}
+        definition={def}
+        initialValues={{}}
+        onClose={onClose}
+        onSaveDraft={onSaveDraft}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Sponsor Code/i), {
+      target: { value: "BD-55" },
+    });
+
+    // Re-render parent with new inline references while wizard stays open
+    rerender(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        templateMeta={{
+          templateId: "aaaaaaaa-aaaa-4aaa-8aaa-000000000001",
+          templateKey: "sponsor_flow",
+          templateTitle: "Sponsor Flow",
+          templateRevision: 2,
+        }}
+        definition={{ steps: [...def.steps] }}
+        initialValues={{}}
+        onClose={onClose}
+        onSaveDraft={onSaveDraft}
+      />,
+    );
+
+    expect(screen.getByLabelText(/Sponsor Code/i)).toHaveValue("BD-55");
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.change(screen.getByLabelText(/Executive Summary/i), {
+      target: { value: "Draft note preserved" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getByLabelText(/Sponsor Code/i)).toHaveValue("BD-55");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Draft" }));
+    await waitFor(() => expect(onSaveDraft).toHaveBeenCalledOnce());
+    expect(onSaveDraft.mock.calls[0][0]).toMatchObject({
+      sponsor_code: "BD-55",
+      exec_summary: "Draft note preserved",
+      _current_step: 0,
+    });
+    expect(onSaveDraft.mock.calls[0][2]).toMatchObject({
+      template_id: "aaaaaaaa-aaaa-4aaa-8aaa-000000000001",
+      template_revision: 2,
+    });
+  });
+
+  it("performs zero writes or invitations in preview mode", async () => {
+    const onSubmitMeeting = vi.fn();
+    const onSaveDraft = vi.fn();
+    const onClose = vi.fn();
+
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="preview"
+        templateMeta={{
+          templateTitle: "Classic Board Preview",
+          templateRevision: 4,
+        }}
+        definition={buildClassicBoardMeetingDefinition()}
+        onClose={onClose}
+        onSubmitMeeting={onSubmitMeeting}
+        onSaveDraft={onSaveDraft}
+      />,
+    );
+
+    expect(screen.getByRole("status")).toHaveTextContent(/Preview Mode/i);
+    expect(screen.queryByRole("button", { name: "Save Draft" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Finish Preview" }));
+
+    expect(onSubmitMeeting).not.toHaveBeenCalled();
+    expect(onSaveDraft).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(toastMock.success).toHaveBeenCalledWith(
+      "Preview completed — no meeting records were saved or invitations sent.",
+    );
+  });
+
+  it("consumes and passes _request_id through to onSubmitMeeting for atomic deduplication", async () => {
+    const def = makeTwoStepCustomDefinition();
+    def.steps = [def.steps[0]];
+    const onSubmitMeeting = vi.fn().mockResolvedValue(true);
+
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        definition={def}
+        onClose={vi.fn()}
+        onSubmitMeeting={onSubmitMeeting}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Sponsor Code/i), {
+      target: { value: "BD-777" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Schedule Meeting" }));
+
+    await waitFor(() => expect(onSubmitMeeting).toHaveBeenCalledOnce());
+    const submittedPayload = onSubmitMeeting.mock.calls[0][0] as Record<string, unknown>;
+    expect(typeof submittedPayload._request_id).toBe("string");
+    expect((submittedPayload._request_id as string).length).toBeGreaterThan(5);
+  });
+});
+
+describe("Gate 4 planning and lifecycle catalog readiness", () => {
+  it("distinguishes partial planning metadata steps from backend actions cleanly in the wizard", () => {
+    const scheduleStep = cloneStepFromCatalog("MT-18", []);
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        definition={{ steps: [scheduleStep] }}
+        onClose={vi.fn()}
+        onSubmitMeeting={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /saved as template planning metadata with the meeting record/i,
+    );
+    expect(screen.getByLabelText(/Invitation Date/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/RSVP Deadline/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Board Pack Release Date/i)).toBeInTheDocument();
+  });
+
+  it("keeps all 25 backend_required steps blocked from template addition and publication", () => {
+    const backendSteps = MEETING_STEP_CATALOG.filter(
+      (item) => item.capabilityStatus === "backend_required",
+    );
+    expect(backendSteps.map((s) => s.catalogId)).toEqual([
+      "MT-05",
+      "MT-12",
+      "MT-17",
+      "MT-19",
+      "MT-20",
+      "MT-21",
+      "MT-22",
+      "MT-23",
+      "MT-24",
+      "MT-25",
+      "MT-26",
+      "MT-27",
+      "MT-28",
+      "MT-29",
+      "MT-30",
+      "MT-31",
+      "MT-32",
+      "MT-33",
+      "MT-34",
+      "MT-35",
+      "MT-36",
+      "MT-37",
+      "MT-38",
+      "MT-39",
+      "MT-40",
+    ]);
+
+    for (const item of backendSteps) {
+      expect(canAddCatalogStep(item, []).allowed).toBe(false);
+      const fakeStep = {
+        ...cloneStepFromCatalog("MT-41", []),
+        catalogId: item.catalogId,
+        title: item.title,
+        capabilityStatus: "backend_required" as const,
+      };
+      expect(
+        validateTemplatePublishReadiness({ steps: [fakeStep] }).some((msg) =>
+          /requires backend integration/i.test(msg),
+        ),
+      ).toBe(true);
+    }
+
+    render(
+      <AddStepModal
+        open
+        existingSteps={[]}
+        onClose={vi.fn()}
+        onAddStep={vi.fn()}
+      />,
+    );
+
+    const mt19Card = screen.getByTestId("catalog-option-MT-19");
+    expect(mt19Card).toHaveTextContent("Backend integration required");
+    expect(mt19Card.querySelector("button")).toBeDisabled();
+  });
+});

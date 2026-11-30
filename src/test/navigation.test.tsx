@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * Navigation logic tests — tests the useNavigation hook's action mapping
  * rather than rendering the full sidebar (which depends on redux + router).

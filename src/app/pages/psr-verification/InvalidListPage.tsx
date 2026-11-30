@@ -1,3 +1,4 @@
+import React from "react";
 import { useGovernanceCreateRecovery } from "../governance/governanceCreateRecovery";
 import { GenPage } from "../../components/pages/GeneratedTablePage";
 import type { PageCfg, KpiDef, TableRow } from "../modulePageUtils";

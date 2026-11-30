@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * Renders a single PDF page onto a <canvas> via pdfjs-dist.
  * Handles HiDPI scaling via devicePixelRatio.

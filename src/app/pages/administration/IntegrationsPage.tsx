@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * Integrations page — card-based overview of available integrations.
  * Uses only existing CSS tokens, Tailwind, and Lucide icons.

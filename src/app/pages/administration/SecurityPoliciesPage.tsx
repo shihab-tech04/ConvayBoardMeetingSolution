@@ -1,3 +1,4 @@
+import React from "react";
 import { GenPage } from "../../components/pages/GeneratedTablePage";
 import { ROW_VIEW, EDIT } from "../../data/modulePageConfigs";
 import { SECURITY_POLICY_DRAWER_COLS } from "../boardMeetingDrawerSchemas";

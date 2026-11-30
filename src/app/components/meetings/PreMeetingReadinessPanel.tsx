@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * Pre-Meeting Readiness Panel (Section 5 — live-meeting-journey spec)
  *

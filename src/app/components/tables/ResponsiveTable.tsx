@@ -1,3 +1,4 @@
+import React from "react";
 import { memo, useCallback, type ReactNode } from "react";
 import { CardTable, type TableSortDir } from "./CardTable";
 import { UnifiedMobileCard } from "./UnifiedMobileCard";

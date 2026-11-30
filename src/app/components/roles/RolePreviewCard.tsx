@@ -1,3 +1,4 @@
+import React from "react";
 import { Shield } from "lucide-react";
 import { usePermissionRegistry } from "../../hooks/usePermissionRegistry";
 import { ExpandableText } from "../shared/SafeText";

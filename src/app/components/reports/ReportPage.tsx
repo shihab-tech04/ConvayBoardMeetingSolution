@@ -1,3 +1,4 @@
+import React from "react";
 import { GenPage } from "../pages/GeneratedTablePage";
 import { ROW_VIEW, VIEW, REPORT_CFGS, REPORT_DRAWER_FIELDS } from "../../data/modulePageConfigs";
 import type { KpiDef, TableRow } from "../../pages/modulePageUtils";

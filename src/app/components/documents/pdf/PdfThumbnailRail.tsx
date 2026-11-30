@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * Left thumbnail rail for PDF navigation.
  * Lazily renders thumbnails — only visible pages are rendered.

@@ -1,3 +1,4 @@
+import React from "react";
 import { Send, RefreshCw, UserCheck, UserX, UserPlus } from "lucide-react";
 import { GenPage } from "../../components/pages/GeneratedTablePage";
 import type { PageCfg, KpiDef, TableRow } from "../modulePageUtils";

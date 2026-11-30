@@ -1,3 +1,4 @@
+import React from "react";
 import { useState, useEffect, useRef, Fragment } from "react";
 import { Shield, AlertCircle, Check, Lock, ShieldOff } from "lucide-react";
 import { ExpandableText } from "../shared/SafeText";

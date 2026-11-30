@@ -1,3 +1,4 @@
+import React from "react";
 import { LogOut } from "lucide-react";
 import { AppModal } from "./AppModal";
 import { SecondaryButton } from "../buttons/SecondaryButton";

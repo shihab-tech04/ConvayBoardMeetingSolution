@@ -1,3 +1,4 @@
+import React from "react";
 import { useRef, type Ref, type RefObject } from "react";
 import { InputBase } from "@mui/material";
 import { Search, X } from "lucide-react";

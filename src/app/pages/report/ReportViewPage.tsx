@@ -1,3 +1,4 @@
+import React from "react";
 import { ReportPage } from "../../components/reports/ReportPage";
 
 export function ReportViewPage({ reportId, showCreateReport }: { reportId: string; showCreateReport?: boolean }) {

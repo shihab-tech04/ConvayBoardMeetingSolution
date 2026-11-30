@@ -1,3 +1,4 @@
+import React from "react";
 /**
  * AssignUserModal — assign or reassign a canonical BmsUser to an org unit.
  *

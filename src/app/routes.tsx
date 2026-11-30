@@ -15,6 +15,7 @@ import { useAccessSnapshot } from "./services/supabase/convayAccess";
 // ─── Static page imports (no lazy — dynamic import() fails in Make proxy) ────
 
 import { LiveMeetingPage }          from "./pages/meetings/LiveMeetingPage";
+import { MeetingTemplatePage }      from "./pages/meetings/MeetingTemplatePage";
 import { QuickMeetingGuestPage, QuickMeetingHostPage, QuickMeetingLaunchPage } from "./pages/meetings/QuickMeetingPages";
 import { DashboardPage }            from "./pages/dashboard/DashboardPage";
 import { PSRDashboardPage }         from "./pages/dashboard/PSRDashboardPage";
@@ -153,7 +154,8 @@ export const router = createBrowserRouter([
       { path: "meetings/meeting-overview",  Component: ReturnViewApprovalPage },
       { path: "meetings/all-meetings",      Component: OnlineReturnRegisterPage },
       { path: "meetings/meeting-calendar",  Component: OfflineReturnRegisterPage },
-      { path: "meetings/meeting-templates", Component: OnlineArchivePage },
+      { path: "meetings/meeting-templates", Component: MeetingTemplatePage },
+      { path: "meetings/meeting-template",  loader: async () => redirect("/meetings/meeting-templates") },
       ...(QUICK_MEETINGS_RELEASED ? [
         { path: "meetings/quick-meeting", Component: QuickMeetingLaunchPage },
         { path: "meetings/quick-meeting/:quickMeetingId", Component: QuickMeetingHostPage },
