@@ -1092,6 +1092,55 @@ def sql10_roster(meeting):
 # Re-upload the exact file bytes deleted during the negative Storage test.
 storage_http("object/convay-documents/"+object_path,rt,file_bytes,"POST")
 assert storage_http("object/authenticated/convay-documents/"+object_path,rt)==file_bytes
+# Native fixture recovery exercise, independent of the SQL10 frontend results.
+# Full native DB dump, fresh database in the disposable local cluster, exact
+# Auth/registry/receipt/Storage metadata and authenticated byte restoration.
+# Does NOT restore a hosted database or attach GoTrue/Storage to the new DB.
+import hashlib
+import tempfile
+fingerprint_queries=[
+    "select encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) order by t.id)::text,'[]'),'UTF8')),'hex') from auth.users t;",
+    "select encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) order by t.id)::text,'[]'),'UTF8')),'hex') from auth.identities t;",
+    "select encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) order by t.entity_key,t.record_id)::text,'[]'),'UTF8')),'hex') from public.convay_entity_records t;",
+    "select encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) order by t.actor_id,t.request_id)::text,'[]'),'UTF8')),'hex') from convay_private.lifecycle_commands t;",
+    "select encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) order by t.actor_id,t.request_id)::text,'[]'),'UTF8')),'hex') from convay_private.minutes_review_commands t;",
+    "select encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) order by t.id)::text,'[]'),'UTF8')),'hex') from convay_private.minutes_distribution_jobs t;",
+    "select encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) order by t.id)::text,'[]'),'UTF8')),'hex') from storage.objects t;",
+]
+native_source=[sql(q,tuples=True,local_restore_admin=True) for q in fingerprint_queries]
+assert all(re.fullmatch(r"[0-9a-f]{64}",h) for h in native_source)
+native_bytes=storage_http("object/authenticated/convay-documents/"+object_path,rt)
+assert native_bytes==file_bytes
+with tempfile.TemporaryDirectory(prefix="convay-native-fixture-") as recovery:
+    archive=Path(recovery)/"fixture.dump"
+    byte_archive=Path(recovery)/"fixture.object"
+    byte_archive.write_bytes(native_bytes)
+    with archive.open("wb") as out:
+        subprocess.run(["docker","exec",db,"pg_dump","-U","supabase_admin","-d","postgres","-Fc"],
+          stdout=out,stderr=subprocess.PIPE,check=True)
+    assert archive.stat().st_size>0
+    digest=hashlib.sha256(archive.read_bytes()).hexdigest()
+    sql("CREATE DATABASE convay_native_fixture TEMPLATE template0 OWNER supabase_admin;",local_restore_admin=True)
+    try:
+        with archive.open("rb") as inp:
+            restored=subprocess.run(["docker","exec","-i",db,"pg_restore","-U","supabase_admin",
+              "--exit-on-error","-d","convay_native_fixture"],stdin=inp,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        if restored.returncode:
+            # Report only the failure stage, never dump rows, hashes or credentials.
+            raise AssertionError("Native local pg_restore failed (exit "+str(restored.returncode)+")")
+        assert hashlib.sha256(archive.read_bytes()).hexdigest()==digest
+        native_target=[sql(q,dbname="convay_native_fixture",tuples=True,local_restore_admin=True) for q in fingerprint_queries]
+        assert native_target==native_source, "Native restored data fingerprint mismatch"
+        print("NATIVE_LOCAL_POSTGRES_AUTH_RECEIPTS_STORAGE_METADATA_RESTORE_PASS",flush=True)
+    finally:
+        sql("DROP DATABASE convay_native_fixture WITH (FORCE);",local_restore_admin=True)
+    # Restore real bytes via authenticated Storage, not a simulated download.
+    storage_http("object/convay-documents/"+object_path,rt,method="DELETE",expected=(200,204))
+    storage_http("object/convay-documents/"+object_path,rt,byte_archive.read_bytes(),"POST")
+    recovered=storage_http("object/authenticated/convay-documents/"+object_path,rt)
+    assert hashlib.sha256(recovered).digest()==hashlib.sha256(native_bytes).digest()
+    storage_http("object/authenticated/convay-documents/"+object_path,lt,expected=(400,401,403,404))
+    print("NATIVE_LOCAL_STORAGE_BYTE_EXPORT_RESTORE_AUTHORIZATION_PASS",flush=True)
 fx["pack"]="sql10-pack-"+rid()
 pk_link=fx["pack"]+"-link"
 fixture_insert([
