@@ -58,6 +58,7 @@ export interface FrozenSubmissionIntent {
 }
 
 const STORAGE_PREFIX = "convay:meeting_submission_intent:";
+const PENDING_NEW_MEETING_PREFIX = "convay:pending_new_meeting:";
 const GLOBAL_TENANT_SCOPE_KEY = "__global__";
 const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
 const VOLATILE_FINGERPRINT_KEYS = new Set([
@@ -338,6 +339,170 @@ export function findPendingSubmissionIntent(
   return null;
 }
 
+export interface PendingNewMeetingIdentity {
+  meetingId: string;
+  requestId: string;
+  tenantId: string | null;
+  actorUserId: string;
+  templateId?: string;
+  templateRevision?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function makePendingNewMeetingKey(
+  tenantId: string | null | undefined,
+  actorUserId: string | null | undefined,
+): string {
+  const safeTenant = tenantScopeKey(normalizeTenantScope(tenantId));
+  const safeActor = normalizeActorScope(actorUserId);
+  return `${PENDING_NEW_MEETING_PREFIX}${safeTenant}:${safeActor}`;
+}
+
+function parsePendingNewMeetingRecord(
+  raw: string,
+  safeTenant: string | null,
+  safeActor: string,
+): PendingNewMeetingIdentity {
+  const parsed = JSON.parse(raw) as PendingNewMeetingIdentity;
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    typeof parsed.meetingId !== "string" ||
+    !parsed.meetingId.trim() ||
+    typeof parsed.requestId !== "string" ||
+    !parsed.requestId.trim() ||
+    parsed.actorUserId !== safeActor ||
+    normalizeTenantScope(parsed.tenantId) !== safeTenant
+  ) {
+    throw new Error("Stored pending new-meeting identity is invalid or mismatched.");
+  }
+  return parsed;
+}
+
+export function getPendingNewMeetingIdentity(
+  tenantId: string | null | undefined,
+  actorUserId: string | null | undefined,
+): PendingNewMeetingIdentity | null {
+  if (typeof window === "undefined") return null;
+  const safeTenant = normalizeTenantScope(tenantId);
+  const safeActor = normalizeActorScope(actorUserId);
+  const key = makePendingNewMeetingKey(safeTenant, safeActor);
+
+  let sessionRaw: string | null = null;
+  let localRaw: string | null = null;
+  try {
+    sessionRaw = sessionStorage.getItem(key);
+    localRaw = localStorage.getItem(key);
+  } catch (err) {
+    throw new Error(
+      `Unable to read pending new-meeting identity from browser storage (${err instanceof Error ? err.message : "storage error"}).`,
+    );
+  }
+
+  if (sessionRaw === null && localRaw === null) return null;
+
+  const sessionParsed =
+    sessionRaw !== null ? parsePendingNewMeetingRecord(sessionRaw, safeTenant, safeActor) : null;
+  const localParsed =
+    localRaw !== null ? parsePendingNewMeetingRecord(localRaw, safeTenant, safeActor) : null;
+
+  if (sessionParsed && localParsed) {
+    const sTime = Date.parse(sessionParsed.updatedAt || "");
+    const lTime = Date.parse(localParsed.updatedAt || "");
+    if (!Number.isNaN(lTime) && (Number.isNaN(sTime) || lTime > sTime)) {
+      return localParsed;
+    }
+    return sessionParsed;
+  }
+  return sessionParsed ?? localParsed;
+}
+
+export function savePendingNewMeetingIdentity(identity: PendingNewMeetingIdentity): void {
+  if (typeof window === "undefined") return;
+  const safeTenant = normalizeTenantScope(identity.tenantId);
+  const safeActor = normalizeActorScope(identity.actorUserId);
+  if (!identity.meetingId.trim() || !identity.requestId.trim()) {
+    throw new Error("Pending new-meeting identity requires non-empty meetingId and requestId.");
+  }
+  const key = makePendingNewMeetingKey(safeTenant, safeActor);
+  try {
+    const serialized = JSON.stringify({
+      ...identity,
+      tenantId: safeTenant,
+      actorUserId: safeActor,
+      meetingId: identity.meetingId.trim(),
+      requestId: identity.requestId.trim(),
+    });
+    sessionStorage.setItem(key, serialized);
+    localStorage.setItem(key, serialized);
+  } catch (err) {
+    throw new Error(
+      `Unable to persist pending new-meeting identity in browser storage (${err instanceof Error ? err.message : "storage error"}).`,
+    );
+  }
+}
+
+export function clearPendingNewMeetingIdentity(
+  tenantId: string | null | undefined,
+  actorUserId: string | null | undefined,
+): void {
+  if (typeof window === "undefined") return;
+  const key = makePendingNewMeetingKey(tenantId, actorUserId);
+  try {
+    sessionStorage.removeItem(key);
+    localStorage.removeItem(key);
+  } catch (err) {
+    throw new Error(
+      `Unable to clear pending new-meeting identity from browser storage (${err instanceof Error ? err.message : "storage error"}).`,
+    );
+  }
+}
+
+export function ensurePendingNewMeetingIdentity(params: {
+  tenantId: string | null | undefined;
+  actorUserId: string | null | undefined;
+  allocateMeetingId: () => string;
+  templateId?: string;
+  templateRevision?: number;
+}): PendingNewMeetingIdentity {
+  const safeTenant = normalizeTenantScope(params.tenantId);
+  const safeActor = normalizeActorScope(params.actorUserId);
+  const existing = getPendingNewMeetingIdentity(safeTenant, safeActor);
+  if (existing) {
+    const pendingIntent = getSubmissionIntent(safeTenant, safeActor, existing.meetingId);
+    if (pendingIntent && pendingIntent.requestId !== existing.requestId) {
+      const reconciled: PendingNewMeetingIdentity = {
+        ...existing,
+        requestId: pendingIntent.requestId,
+        updatedAt: new Date().toISOString(),
+      };
+      savePendingNewMeetingIdentity(reconciled);
+      return reconciled;
+    }
+    return existing;
+  }
+
+  const allocatedMeetingId = String(params.allocateMeetingId() ?? "").trim();
+  if (!allocatedMeetingId) {
+    throw new Error("Unable to allocate a meeting ID for pending new meeting.");
+  }
+  const now = new Date().toISOString();
+  const created: PendingNewMeetingIdentity = {
+    meetingId: allocatedMeetingId,
+    requestId: crypto.randomUUID(),
+    tenantId: safeTenant,
+    actorUserId: safeActor,
+    ...(params.templateId ? { templateId: params.templateId } : {}),
+    ...(params.templateRevision !== undefined ? { templateRevision: params.templateRevision } : {}),
+    createdAt: now,
+    updatedAt: now,
+  };
+  savePendingNewMeetingIdentity(created);
+  return created;
+}
+
 export interface PrepareSubmissionIntentParams {
   meetingId: string;
   tenantId: string | null;
@@ -391,11 +556,18 @@ export function prepareSubmissionIntent(
       // Strictly unsubmitted frozen draft edits may replace stale requestId before transmission
       clearSubmissionIntent(safeTenant, safeActor, safeMeeting);
     } else {
+      const priorAmbiguous =
+        existing.ambiguous === true ||
+        existing.status === "failed" ||
+        existing.status === "submitting";
       const updated: FrozenSubmissionIntent = {
         ...existing,
         status: existing.status === "submitting" && inFlightRequests.has(existing.requestId)
           ? "submitting"
-          : "frozen",
+          : existing.status === "failed"
+            ? "failed"
+            : "frozen",
+        ambiguous: priorAmbiguous,
         updatedAt: new Date().toISOString(),
         retryCount: existing.retryCount + 1,
       };
@@ -701,15 +873,23 @@ export async function executeDurableMeetingSubmission(
     );
   }
 
-  inFlightRequests.add(intent.requestId);
-  intent.status = "submitting";
-  intent.ambiguous = true;
-  intent.updatedAt = new Date().toISOString();
-  saveSubmissionIntent(intent);
+  const priorStatus = intent.status;
+  const priorAmbiguous = intent.ambiguous === true;
+  const priorUpdatedAt = intent.updatedAt;
+  const wasPreviouslyAmbiguous =
+    priorAmbiguous || priorStatus === "failed" || priorStatus === "submitting";
+  let dispatchStarted = false;
 
+  inFlightRequests.add(intent.requestId);
   try {
+    intent.status = "submitting";
+    intent.ambiguous = true;
+    intent.updatedAt = new Date().toISOString();
+    saveSubmissionIntent(intent);
+
     let confirmedViaRpc = false;
     let appliedCount = 0;
+    dispatchStarted = true;
 
     // ── 1. Capability-gated RPC Attempt: convay_apply_meeting_submission ────────
     if (sql01CapabilityCache.applyRpcAvailable !== false) {
@@ -766,8 +946,14 @@ export async function executeDurableMeetingSubmission(
       }
     }
 
-    // ── 2. Fallback to convayAuth.applyBatch ONLY when RPC proven unavailable via PGRST202 ─
+    // ── 2. Fallback to convayAuth.applyBatch ONLY when RPC proven unavailable via PGRST202
+    //       AND there has never been a prior ambiguous attempt for this intent ──────────
     if (!confirmedViaRpc) {
+      if (wasPreviouslyAmbiguous) {
+        throw new Error(
+          "Previous submission state is uncertain and idempotent SQL-01 recovery is unavailable. Legacy batch retry is blocked to prevent duplicate meeting records.",
+        );
+      }
       appliedCount = await convayAuth.applyBatch(intent.operations);
       if (appliedCount !== intent.operations.length) {
         throw new Error("The meeting transaction was not completely confirmed by SQL.");
@@ -860,11 +1046,24 @@ export async function executeDurableMeetingSubmission(
       confirmedViaRpc,
     };
   } catch (error) {
+    if (!dispatchStarted && !wasPreviouslyAmbiguous) {
+      intent.status = priorStatus;
+      intent.ambiguous = priorAmbiguous;
+      intent.updatedAt = priorUpdatedAt;
+      throw error;
+    }
     intent.status = "failed";
     intent.ambiguous = true;
     intent.errorMessage = error instanceof Error ? error.message : "Unknown submission failure";
     intent.updatedAt = new Date().toISOString();
-    saveSubmissionIntent(intent);
+    try {
+      saveSubmissionIntent(intent);
+    } catch (storageErr) {
+      const baseMsg = error instanceof Error ? error.message : "Unknown submission failure";
+      const storageMsg =
+        storageErr instanceof Error ? storageErr.message : "Unable to persist failure state.";
+      throw new Error(`${baseMsg} (${storageMsg})`);
+    }
     throw error;
   } finally {
     inFlightRequests.delete(intent.requestId);

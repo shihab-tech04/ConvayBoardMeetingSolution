@@ -3,7 +3,14 @@ import "@testing-library/jest-dom/vitest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Provider } from "react-redux";
+import { act } from "@testing-library/react";
 import { store } from "../app/store/store";
+import { setCurrentUser } from "../app/store/currentUserSlice";
+import {
+  getPendingNewMeetingIdentity,
+  prepareSubmissionIntent,
+  saveSubmissionIntent,
+} from "../app/services/meetings/submissionIntentRecovery";
 
 const renderWithStore = (ui: React.ReactElement) => {
   const result = render(<Provider store={store}>{ui}</Provider>);
@@ -65,6 +72,21 @@ function makeTwoStepCustomDefinition() {
 
 describe("DynamicMeetingWizard confirmation, retry, validation, and preview guarantees", () => {
   beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.clear();
+    store.dispatch(
+      setCurrentUser({
+        id: "",
+        name: "",
+        shortName: "",
+        designation: "",
+        email: "",
+        circle: "",
+        zone: "",
+        employeeId: "",
+        role: "",
+      }),
+    );
     toastMock.success.mockReset();
     toastMock.error.mockReset();
     toastMock.warning.mockReset();
@@ -492,5 +514,230 @@ describe("Gate 4 planning and lifecycle catalog readiness", () => {
     const mt19Card = screen.getByTestId("catalog-option-MT-19");
     expect(mt19Card).toHaveTextContent("Backend integration required");
     expect(mt19Card.querySelector("button")).toBeDisabled();
+  });
+});
+
+describe("DynamicMeetingWizard actor/tenant session scoping and new unsaved meeting refresh stability", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.clear();
+    toastMock.success.mockReset();
+    toastMock.error.mockReset();
+    toastMock.warning.mockReset();
+    toastMock.info.mockReset();
+    store.dispatch(
+      setCurrentUser({
+        id: "user-alpha",
+        name: "Alpha User",
+        shortName: "AU",
+        designation: "Secretary",
+        email: "alpha@example.com",
+        circle: "HQ",
+        zone: "HQ",
+        employeeId: "EMP-A",
+        role: "admin",
+      }),
+    );
+  });
+
+  it("re-initializes session, form state, and request/meeting identity when authenticated actor or authorized tenant changes", async () => {
+    const def = makeTwoStepCustomDefinition();
+    def.steps = [def.steps[0]];
+    const onSubmitMeeting = vi.fn().mockResolvedValue(true);
+    let nextAllocatedId = "MTG-TEN1-A";
+
+    const { rerender } = renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        templateMeta={{
+          templateId: "tpl-scope",
+          templateKey: "scope_flow",
+          templateTitle: "Scope Flow",
+          templateRevision: 1,
+          tenantId: "tenant-1",
+        }}
+        allocateNewMeetingId={() => nextAllocatedId}
+        definition={def}
+        onClose={vi.fn()}
+        onSubmitMeeting={onSubmitMeeting}
+      />,
+    );
+
+    const firstPending = getPendingNewMeetingIdentity("tenant-1", "user-alpha");
+    expect(firstPending?.meetingId).toBe("MTG-TEN1-A");
+
+    fireEvent.change(screen.getByLabelText(/Sponsor Code/i), {
+      target: { value: "BD-101" },
+    });
+
+    // Switching authorized tenant while wizard remains open resets form & issues tenant-2 identity
+    nextAllocatedId = "MTG-TEN2-B";
+    rerender(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        templateMeta={{
+          templateId: "tpl-scope",
+          templateKey: "scope_flow",
+          templateTitle: "Scope Flow",
+          templateRevision: 1,
+          tenantId: "tenant-2",
+        }}
+        allocateNewMeetingId={() => nextAllocatedId}
+        definition={def}
+        onClose={vi.fn()}
+        onSubmitMeeting={onSubmitMeeting}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Sponsor Code/i)).toHaveValue("");
+    });
+    const secondPending = getPendingNewMeetingIdentity("tenant-2", "user-alpha");
+    expect(secondPending?.meetingId).toBe("MTG-TEN2-B");
+    expect(secondPending?.requestId).not.toBe(firstPending?.requestId);
+
+    fireEvent.change(screen.getByLabelText(/Sponsor Code/i), {
+      target: { value: "BD-202" },
+    });
+
+    // Switching authenticated actor while wizard remains open resets form & issues actor-beta identity
+    nextAllocatedId = "MTG-BETA-C";
+    act(() => {
+      store.dispatch(
+        setCurrentUser({
+          id: "user-beta",
+          name: "Beta User",
+          shortName: "BU",
+          designation: "Director",
+          email: "beta@example.com",
+          circle: "HQ",
+          zone: "HQ",
+          employeeId: "EMP-B",
+          role: "user",
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Sponsor Code/i)).toHaveValue("");
+    });
+    const thirdPending = getPendingNewMeetingIdentity("tenant-2", "user-beta");
+    expect(thirdPending?.meetingId).toBe("MTG-BETA-C");
+    expect(thirdPending?.requestId).not.toBe(secondPending?.requestId);
+
+    fireEvent.change(screen.getByLabelText(/Sponsor Code/i), {
+      target: { value: "BD-303" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Schedule Meeting" }));
+
+    await waitFor(() => expect(onSubmitMeeting).toHaveBeenCalledTimes(1));
+    expect(onSubmitMeeting.mock.calls[0][0]).toMatchObject({
+      _pending_meeting_id: "MTG-BETA-C",
+      _request_id: thirdPending?.requestId,
+    });
+  });
+
+  it("preserves stable meetingId and requestId across browser refresh for new unsaved meetings even after failed submit", async () => {
+    const def = makeTwoStepCustomDefinition();
+    def.steps = [def.steps[0]];
+    const allocator = vi
+      .fn()
+      .mockReturnValueOnce("MTG-NEW-001")
+      .mockReturnValueOnce("MTG-SHOULD-NOT-USE-002");
+
+    const onSubmitAttempt1 = vi.fn(async (values: Record<string, unknown>) => {
+      const intent = prepareSubmissionIntent({
+        meetingId: String(values._pending_meeting_id),
+        tenantId: "tenant-1",
+        actorUserId: "user-alpha",
+        requestId: String(values._request_id),
+        operations: [
+          {
+            entity_key: "bms.meetings",
+            action: "create",
+            payload: { id: String(values._pending_meeting_id), meeting_id: String(values._pending_meeting_id) },
+          },
+        ],
+        childIds: {
+          participantLinkIds: [],
+          participantIds: [],
+          rsvpIds: [],
+          agendaLinkIds: [],
+          documentLinkIds: [],
+        },
+        rawValues: values,
+      });
+      saveSubmissionIntent({ ...intent, status: "failed", ambiguous: true, errorMessage: "Lost HTTP response" });
+      throw new Error("Lost HTTP response");
+    });
+
+    const { unmount } = renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        templateMeta={{
+          templateId: "tpl-refresh",
+          templateKey: "refresh_flow",
+          templateTitle: "Refresh Flow",
+          templateRevision: 1,
+          tenantId: "tenant-1",
+        }}
+        allocateNewMeetingId={allocator}
+        definition={def}
+        onClose={vi.fn()}
+        onSubmitMeeting={onSubmitAttempt1}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Sponsor Code/i), {
+      target: { value: "BD-888" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Schedule Meeting" }));
+    await waitFor(() => expect(onSubmitAttempt1).toHaveBeenCalledTimes(1));
+
+    const firstSubmittedId = onSubmitAttempt1.mock.calls[0][0]._pending_meeting_id;
+    const firstSubmittedReqId = onSubmitAttempt1.mock.calls[0][0]._request_id;
+    expect(firstSubmittedId).toBe("MTG-NEW-001");
+
+    // Simulate full browser page refresh by unmounting without clearing storage
+    unmount();
+
+    const onSubmitAfterRefresh = vi.fn().mockResolvedValue(true);
+    const onCloseAfterRefresh = vi.fn();
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        templateMeta={{
+          templateId: "tpl-refresh",
+          templateKey: "refresh_flow",
+          templateTitle: "Refresh Flow",
+          templateRevision: 1,
+          tenantId: "tenant-1",
+        }}
+        allocateNewMeetingId={allocator}
+        definition={def}
+        onClose={onCloseAfterRefresh}
+        onSubmitMeeting={onSubmitAfterRefresh}
+      />,
+    );
+
+    expect(toastMock.info).toHaveBeenCalledWith(
+      expect.stringContaining("Recovered submission attempt for MTG-NEW-001"),
+    );
+
+    fireEvent.change(screen.getByLabelText(/Sponsor Code/i), {
+      target: { value: "BD-888" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Schedule Meeting" }));
+
+    await waitFor(() => expect(onSubmitAfterRefresh).toHaveBeenCalledTimes(1));
+    expect(allocator).toHaveBeenCalledTimes(1);
+    expect(onSubmitAfterRefresh.mock.calls[0][0]._pending_meeting_id).toBe("MTG-NEW-001");
+    expect(onSubmitAfterRefresh.mock.calls[0][0]._request_id).toBe(firstSubmittedReqId);
+    await waitFor(() => expect(onCloseAfterRefresh).toHaveBeenCalledOnce());
+    expect(getPendingNewMeetingIdentity("tenant-1", "user-alpha")).toBeNull();
   });
 });

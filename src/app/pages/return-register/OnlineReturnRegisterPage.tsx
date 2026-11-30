@@ -19,6 +19,7 @@ import { readAccessSnapshot } from "../../services/supabase/convayAccess";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { deleteDraftMeeting, loadDraftDeletionSnapshot } from "./meetingDraftDeletion";
 import {
+  clearPendingNewMeetingIdentity,
   prepareSubmissionIntent,
   executeDurableMeetingSubmission,
   type DeterministicChildIds,
@@ -1135,7 +1136,11 @@ export function OnlineReturnRegisterPage() {
       const draftOrg = leadership.names.organizer;
       const relationships = normalizeDraftRelationships(values, !existingDraftId);
       const draftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
-      const mid = draftTarget?.meetingId ?? generateId("MTG", registry.items.map(m => m.meeting_id));
+      const pendingNewMeetingId =
+        typeof values._pending_meeting_id === "string" && values._pending_meeting_id.trim()
+          ? values._pending_meeting_id.trim()
+          : "";
+      const mid = draftTarget?.meetingId ?? (pendingNewMeetingId || generateId("MTG", registry.items.map(m => m.meeting_id)));
 
       const templatePayload: Record<string, unknown> = {};
       if (values._template_context && typeof values._template_context === "object") {
@@ -1387,7 +1392,11 @@ export function OnlineReturnRegisterPage() {
       const draftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
       const savedSnapshot = draftTarget ? await readCurrentDraft(draftTarget.recordId,draftTarget.meetingId) : undefined;
       if (savedSnapshot) assertResumedDraftRevision(savedSnapshot,values.draft_revision);
-      const newId = draftTarget?.meetingId ?? generateId("MTG", registry.items.map(m => m.meeting_id));
+      const pendingNewMeetingId =
+        typeof values._pending_meeting_id === "string" && values._pending_meeting_id.trim()
+          ? values._pending_meeting_id.trim()
+          : "";
+      const newId = draftTarget?.meetingId ?? (pendingNewMeetingId || generateId("MTG", registry.items.map(m => m.meeting_id)));
 
       const templatePayload: Record<string, unknown> = {};
       if (values._template_context && typeof values._template_context === "object") {
@@ -1667,6 +1676,9 @@ export function OnlineReturnRegisterPage() {
         },
       });
 
+      if (!draftTarget) {
+        clearPendingNewMeetingIdentity(explicitTenantId, actorUserId);
+      }
       return true;
       } finally {
         meetingCreateInFlight.current = false;
@@ -1772,6 +1784,7 @@ export function OnlineReturnRegisterPage() {
           initialValues={dynamicWizardState.initialValues}
           initialStep={dynamicWizardState.initialStep}
           draftId={dynamicWizardState.draftId}
+          allocateNewMeetingId={() => generateId("MTG", registry.items.map((m) => m.meeting_id))}
           onClose={() => setDynamicWizardState(null)}
           onSaveDraft={async (values, existingDraftId, tplCtx) =>
             cfg.onSaveDraft?.(
