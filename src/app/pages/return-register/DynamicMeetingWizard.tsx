@@ -28,6 +28,8 @@ import { AgendaDocumentStep } from "../../components/forms/AgendaDocumentStep";
 import { QuorumAndAccessPanel } from "../../components/forms/QuorumAndAccessPanel";
 import { MeetingReviewPanel } from "../../components/forms/MeetingReviewPanel";
 import { getSubmissionIntent, findPendingSubmissionIntent } from "../../services/meetings/submissionIntentRecovery";
+import { readAccessSnapshot } from "../../services/supabase/convayAccess";
+import { useCurrentUser } from "../../hooks/useCurrentUser";
 import type {
   AgendaDocumentLink,
   AgendaSubmission,
@@ -168,6 +170,9 @@ export function DynamicMeetingWizard({
   const submitLock = useRef(false);
   const submitRequestIdRef = useRef<string>(crypto.randomUUID());
   const initializedSessionRef = useRef<string | null>(null);
+  const currentUser = useCurrentUser();
+  const currentTenant = (initialValues?.tenant_id as string) || readAccessSnapshot().company_admin_tenant_ids?.[0] || "legacy_null";
+  const currentActorId = currentUser?.id || "anonymous_actor";
   const latestValuesRef = useRef<Record<string, EntryFormValue>>(stepValues);
 
   const sessionInitKey = `${draftId ?? "new"}::${templateMeta?.templateId ?? ""}::${templateMeta?.templateRevision ?? ""}::${mode}::${initialStep}`;
@@ -190,12 +195,14 @@ export function DynamicMeetingWizard({
     setDraftSaving(false);
     submitLock.current = false;
     const meetingKey = draftId || String(initialValues?.meeting_id ?? "");
-    const pendingIntent = meetingKey ? getSubmissionIntent("default_tenant", "current_user", meetingKey) : null;
+    const pendingIntent = meetingKey
+      ? (getSubmissionIntent(currentTenant, currentActorId, meetingKey) || findPendingSubmissionIntent(currentTenant, currentActorId))
+      : findPendingSubmissionIntent(currentTenant, currentActorId);
     submitRequestIdRef.current = pendingIntent?.requestId || crypto.randomUUID();
     if (pendingIntent && pendingIntent.status === "failed") {
       toast.info(`Recovered submission attempt for ${pendingIntent.meetingId}. You can retry scheduling.`);
     }
-  }, [open, sessionInitKey, draftId, initialStep, initialValues, definition]);
+  }, [open, sessionInitKey, draftId, initialStep, initialValues, definition, currentTenant, currentActorId]);
 
   const govOptions = useMemo(
     () => activeMeetingGovernanceOptions(governanceBodies),
