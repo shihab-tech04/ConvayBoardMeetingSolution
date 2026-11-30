@@ -922,3 +922,47 @@ assert confirm(token=lt,expected=(401,403))["code"]=="42501"
 assert pre("respond",{"meeting_revision":bulk_revision,"rsvp_revision":4,"response":"Tentative"},rid())["response"]=="Tentative"
 assert confirm()["state"]=="stale"
 print("BATCH_B_SQL07_QUORUM_FORECAST_CONFIRMATION_AND_STALE_EVIDENCE_PASS",flush=True)
+
+# SQL08: existing active-tenant approved material and pack snapshot only;
+# actual authenticated HTTP Storage reupload, not a claimed provider delivery.
+sql((ROOT/"supabase/sql/convay_board_pack_batch.sql").read_text())
+sql("NOTIFY pgrst,'reload schema';")
+for attempt in range(30):
+    if "/rpc/convay_manage_meeting_pack" in call("/rest/v1/",rt).get("paths",{}): break
+    if attempt==29: raise AssertionError("Board pack RPC schema cache not ready")
+    time.sleep(1)
+sql("BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{approval_status}','\"Approved\"'::jsonb) WHERE entity_key='bms.documents' AND record_id='"+doc_id+"'; COMMIT;")
+storage_http("object/convay-documents/"+object_path,rt,file_bytes,"POST")
+assert storage_http("object/authenticated/convay-documents/"+object_path,rt)==file_bytes
+pack_id="sql-bulk-pack-"+rid()
+pack_link="sql-bulk-pack-link-"+rid()
+fixture_insert([
+ ("bms.boardpacks",pack_id,{"id":pack_id,"pack_id":pack_id,"meeting_id":tenant_meeting,"related_meeting":tenant_meeting,
+    "pack_title":"Isolated approved pack","approval_status":"Approved","version":"V1","ack_required":True,"review_deadline":future_day}),
+ ("bms.doc.pack_links",pack_link,{"id":pack_link,"link_id":pack_link,"board_pack_id":pack_id,"document_id":doc_id,
+    "linked_version_id":doc_version,"link_status":"active","sort_order":1})],"'"+file_tenant+"'")
+def pack_action(action,payload=None,request=None,token=rt,tenant=file_tenant,expected=(200,)):
+    return rpc("convay_manage_meeting_pack",token,{"p_action":action,"p_tenant_id":tenant,"p_pack_id":pack_id,
+       "p_request_id":request,"p_payload":payload or {}},expected)
+freeze_req=rid()
+frozen=pack_action("freeze",{"expected_revision":1},freeze_req)
+assert frozen["approvalStatus"]=="Published" and frozen["frozenRevision"]==2
+assert pack_action("freeze",{"expected_revision":1},freeze_req)==frozen
+assert pack_action("manifest",{},rid(),token=lt,expected=(401,403))["code"]=="42501"
+assert pack_action("manifest",{},rid(),tenant=tenant_id,expected=(401,403))["code"]=="42501"
+manifest_req=rid()
+manifest=pack_action("manifest",{},manifest_req)
+assert manifest["frozenRevision"]==2 and manifest["files"]==[{"documentId":doc_id,"versionId":doc_version,"fileName":"fixture.txt","sizeBytes":len(file_bytes)}]
+assert pack_action("manifest",{},manifest_req)==manifest
+assert pack_action("ack",{"manifest_id":manifest["manifestId"]},expected=(400,))["code"]=="23514"
+assert pack_action("receipt",{"manifest_id":rid()},expected=(401,403))["code"]=="42501"
+receipt=pack_action("receipt",{"manifest_id":manifest["manifestId"]})
+assert receipt["authorizationOnly"] is True and pack_action("receipt",{"manifest_id":manifest["manifestId"]})==receipt
+ack=pack_action("ack",{"manifest_id":manifest["manifestId"]})
+assert ack["acknowledged"] is True and pack_action("ack",{"manifest_id":manifest["manifestId"]})==ack
+assert pack_action("read_ack")["acknowledgementId"]==ack["acknowledgementId"]
+# Version replacement/deletion invalidates access to the exact frozen pins.
+storage_http("object/convay-documents/"+object_path,rt,method="DELETE",expected=(200,204))
+assert pack_action("manifest",{},rid(),expected=(401,403))["code"]=="42501"
+assert pack_action("receipt",{"manifest_id":manifest["manifestId"]},expected=(401,403))["code"]=="42501"
+print("BATCH_B_SQL08_FROZEN_MATERIALS_ACK_AUTH_STORAGE_PASS",flush=True)

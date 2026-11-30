@@ -574,8 +574,8 @@ BEGIN
  IF n=0 THEN RETURN pg_catalog.jsonb_build_object('state','not_configured','eligible',eligible,
     'accepted',accepted,'required_unaccepted',required_unaccepted,'live_quorum_verified',false); END IF;
  IF n<>1 OR coalesce(chosen.payload->>'rule_type','') NOT IN ('fixed_number','percentage')
-    OR coalesce(chosen.payload->>'minimum_members_count','') !~ '^[0-9]{1,6}
-    OR coalesce(chosen.payload->>'minimum_percentage','') !~ '^[0-9]{1,3}(\.[0-9]{1,2})? THEN
+    OR coalesce(chosen.payload->>'minimum_members_count','') !~ '^[0-9]{1,6}$'
+    OR coalesce(chosen.payload->>'minimum_percentage','') !~ '^[0-9]{1,3}(\.[0-9]{1,2})?$' THEN
    RAISE EXCEPTION 'Canonical quorum policy is ambiguous or unsupported' USING ERRCODE='23514'; END IF;
  minimum:=(chosen.payload->>'minimum_members_count')::int;pct:=(chosen.payload->>'minimum_percentage')::numeric;
  IF minimum>100000 OR pct>100 THEN RAISE EXCEPTION 'Invalid quorum thresholds' USING ERRCODE='23514'; END IF;
