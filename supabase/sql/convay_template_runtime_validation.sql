@@ -1,11 +1,67 @@
 
 -- SQL-03 runtime candidate: shared validator for flat field-ID values.
 -- V3 conditions reference the builder key; resolve via the immutable projection.
--- Linked sources and arbitrary JS regex are deliberately not certified here.
+-- Tenant-scoped governance-body and approved-agenda options are validated against
+-- exact current registry rows. Files, participants, and arbitrary JS regex remain
+-- fail-closed until their separate contracts are certified.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('convay-sql03-template-runtime-validation'));
+
+CREATE OR REPLACE FUNCTION convay_private.validate_meeting_template_linked_option(
+ p_source text,p_option text,p_tenant_id uuid
+) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $fn$
+DECLARE
+ v_record_id text;
+ v_matches integer := 0;
+BEGIN
+ IF p_tenant_id IS NULL OR p_option IS NULL OR pg_catalog.btrim(p_option)='' THEN
+   RAISE EXCEPTION 'Linked option unavailable' USING ERRCODE='42501';
+ END IF;
+
+ IF p_source='governance_bodies' THEN
+   -- Match the UI contract: canonical id, exact Active status, and a real label.
+   -- Legacy rows with NULL tenant_id are intentionally never company options.
+   PERFORM 1
+     FROM public.convay_entity_records r
+    WHERE r.entity_key='bms.govbodies'
+      AND r.tenant_id=p_tenant_id
+      AND r.record_id=p_option
+      AND r.payload->>'status'='Active'
+      AND pg_catalog.btrim(coalesce(r.payload->>'body_name',''))<>''
+    FOR SHARE OF r NOWAIT;
+   IF NOT FOUND THEN
+     RAISE EXCEPTION 'Active governance option unavailable' USING ERRCODE='42501';
+   END IF;
+   RETURN;
+ ELSIF p_source='approved_agendas' THEN
+   -- EntryForm currently stores the exact rendered option string, including its
+   -- identifier and title. Recompute that same string from an Approved row.
+   -- Lock in stable record order and reject ambiguous duplicate options.
+   FOR v_record_id IN
+     SELECT r.record_id
+       FROM public.convay_entity_records r
+      WHERE r.entity_key='bms.agenda'
+        AND r.tenant_id=p_tenant_id
+        AND r.payload->>'approval_status'='Approved'
+        AND (coalesce(r.payload->>'agenda_id',r.payload->>'id') || ' — ' ||
+             coalesce(r.payload->>'agenda_title','Untitled')) = p_option
+      ORDER BY r.record_id
+      FOR SHARE OF r NOWAIT
+   LOOP
+     v_matches := v_matches+1;
+   END LOOP;
+   IF v_matches<>1 THEN
+     RAISE EXCEPTION 'Approved agenda option unavailable' USING ERRCODE='42501';
+   END IF;
+   RETURN;
+ END IF;
+
+ RAISE EXCEPTION 'Unsupported linked option source' USING ERRCODE='23514';
+END $fn$;
+REVOKE ALL ON FUNCTION convay_private.validate_meeting_template_linked_option(text,text,uuid)
+  FROM PUBLIC,anon,authenticated;
 
 create or replace function convay_private.validate_meeting_template_values(
  p_definition jsonb,p_values jsonb,p_partial boolean,p_tenant_id uuid
@@ -15,6 +71,7 @@ declare
  map jsonb:='{}'; ids jsonb:='{}'; rules jsonb; value_text text; field_id text;
  typ text; ui text; source text; active boolean; missing boolean; k text; dep text;
  n numeric; lim numeric; member_id uuid; member_value jsonb; member_values jsonb;
+ option_value jsonb; option_values jsonb;
 begin
  if p_tenant_id is null then raise exception 'Company context required' using errcode='42501'; end if;
  perform convay_private.validate_meeting_template_definition(p_definition);
@@ -93,6 +150,42 @@ begin
            and m.membership_state='active' and m.revoked_at is null and p.account_status='active'
          for share of m,p nowait;
        if not found then raise exception 'Company user selection unavailable' using errcode='42501'; end if;
+     end loop;
+     continue;
+   end if;
+   -- Validate every selected dynamic option against the exact tenant-owned
+   -- registry row. The frontend's choice list is not an authorization boundary.
+   if source in ('governance_bodies','approved_agendas') then
+     if missing then continue; end if;
+     if ui='multiselect' then
+       if pg_catalog.jsonb_typeof(x) is distinct from 'array'
+          or pg_catalog.jsonb_array_length(x)>30 then
+         raise exception 'Invalid linked option selection' using errcode='22023';
+       end if;
+       option_values:=x;
+     elsif ui in ('select','searchable-select','radio')
+       and pg_catalog.jsonb_typeof(x)='string' then
+       option_values:=pg_catalog.jsonb_build_array(x);
+     else
+       raise exception 'Invalid linked option widget' using errcode='22023';
+     end if;
+     if exists(
+       select 1 from pg_catalog.jsonb_array_elements(option_values) a
+        where pg_catalog.jsonb_typeof(a.value) is distinct from 'string'
+           or pg_catalog.btrim(a.value#>>'{}')=''
+     ) or (select count(distinct a.value)
+             from pg_catalog.jsonb_array_elements(option_values) a)
+           <> pg_catalog.jsonb_array_length(option_values) then
+       raise exception 'Invalid or duplicate linked option' using errcode='22023';
+     end if;
+     -- Stable option order plus row locks make revocation/state changes serialize
+     -- with the staged write and prevent reversed multi-select lock ordering.
+     for option_value in
+       select a.value from pg_catalog.jsonb_array_elements(option_values) a
+        order by a.value#>>'{}'
+     loop
+       perform convay_private.validate_meeting_template_linked_option(
+         source,option_value#>>'{}',p_tenant_id);
      end loop;
      continue;
    end if;

@@ -283,3 +283,65 @@ assert stage_member(outsider["id"],(401,403))["code"]=="42501"
 assert stage_member("Display name",(400,))["code"]=="22023"
 assert stage_member(rid(),(401,403))["code"]=="42501"
 print("SQL03_LINKED_COMPANY_MEMBER_SCOPE_PASS",flush=True)
+
+# Tenant-scoped linked options: isolate validator reads from the unrelated
+# agenda-creation workflow by seeding only this disposable local replay database.
+# The trigger bypass is transaction-local test setup; production RPCs retain all
+# agenda and governance authorization triggers and policies unchanged.
+sql(f"""
+BEGIN;
+SET LOCAL session_replication_role=replica;
+INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by,updated_by)
+VALUES
+ ('bms.govbodies','sql03-gov-active',
+  '{{"id":"sql03-gov-active","body_name":"SQL03 Active Board","status":"Active"}}',
+  '{tenant_id}','{legacy['id']}','{legacy['id']}'),
+ ('bms.govbodies','sql03-gov-inactive',
+  '{{"id":"sql03-gov-inactive","body_name":"SQL03 Inactive Board","status":"Inactive"}}',
+  '{tenant_id}','{legacy['id']}','{legacy['id']}'),
+ ('bms.govbodies','sql03-gov-legacy',
+  '{{"id":"sql03-gov-legacy","body_name":"Legacy Unscoped Board","status":"Active"}}',
+  NULL,'{legacy['id']}','{legacy['id']}'),
+ ('bms.govbodies','sql03-gov-other',
+  '{{"id":"sql03-gov-other","body_name":"Other Company Board","status":"Active"}}',
+  '{second_id}','{outsider['id']}','{outsider['id']}'),
+ ('bms.agenda','sql03-agenda-approved',
+  '{{"id":"sql03-agenda-approved","agenda_id":"agenda-101","agenda_title":"Approved Local Agenda","approval_status":"Approved"}}',
+  '{tenant_id}','{legacy['id']}','{legacy['id']}'),
+ ('bms.agenda','sql03-agenda-draft',
+  '{{"id":"sql03-agenda-draft","agenda_id":"agenda-102","agenda_title":"Draft Local Agenda","approval_status":"Draft"}}',
+  '{tenant_id}','{legacy['id']}','{legacy['id']}'),
+ ('bms.agenda','sql03-agenda-other',
+  '{{"id":"sql03-agenda-other","agenda_id":"agenda-201","agenda_title":"Other Company Agenda","approval_status":"Approved"}}',
+  '{second_id}','{outsider['id']}','{outsider['id']}');
+COMMIT;
+""")
+
+def linked_option_template(source,field_id,key,label,ui_type,template_key):
+    base={"id":field_id,"type":"text","label":label,"required":True}
+    meta={**layout_field(field_id,key),"label":label,"required":True,
+          "uiType":ui_type,"sqlType":"text","optionsSource":source}
+    definition={"steps":[step("step_one",[base])],"approvals":{"v3_layout":{"version":3,"steps":[{"id":"step_one","title":"Details","sections":[{"id":"main","title":"Details","fields":[meta]}]}]}}}
+    record=manage("create",{"tenant_id":tenant_id,"template_key":template_key,"title":label,"definition":definition})
+    manage("publish",{"template_id":record["template_id"],"expected_revision":1})
+    return record["template_id"]
+
+gov_tid=linked_option_template("governance_bodies","governance_id","governance","Board / Committee","select","sql03-governance-options")
+def stage_governance(value,expected=(200,)):
+    return rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,"p_payload":{"request_id":rid(),"template_id":gov_tid,"template_revision":1,"meeting_title":"Governance option draft","values":{"governance_id":value}}},expected)
+assert stage_governance("sql03-gov-active")["meeting_activation_enabled"] is False
+for unavailable in ["sql03-gov-inactive","sql03-gov-legacy","sql03-gov-other","SQL03 Active Board"]:
+    assert stage_governance(unavailable,(401,403))["code"]=="42501"
+
+agenda_tid=linked_option_template("approved_agendas","agenda_options","agendas","Approved Agendas","multiselect","sql03-approved-agenda-options")
+def stage_agendas(values,expected=(200,)):
+    return rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,"p_payload":{"request_id":rid(),"template_id":agenda_tid,"template_revision":1,"meeting_title":"Agenda option draft","values":{"agenda_options":values}}},expected)
+approved_option="agenda-101 — Approved Local Agenda"
+assert stage_agendas([approved_option])["meeting_activation_enabled"] is False
+for unavailable in [["agenda-102 — Draft Local Agenda"],
+                    ["agenda-201 — Other Company Agenda"],
+                    ["agenda-101 — Tampered Agenda Title"]]:
+    assert stage_agendas(unavailable,(401,403))["code"]=="42501"
+assert stage_agendas([approved_option,approved_option],(400,))["code"]=="22023"
+assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
+print("SQL03_TENANT_SCOPED_GOVERNANCE_AND_APPROVED_AGENDA_OPTIONS_PASS",flush=True)

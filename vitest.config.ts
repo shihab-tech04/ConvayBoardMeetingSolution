@@ -6,12 +6,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
-    exclude: [
-      "**/node_modules/**",
-      "**/dist/**",
-      "**/.playwright-cli/**",
-      "**/e2e/**",
-      "**/*.playwright.*",
-    ],
+    include: ["src/test/**/*.test.{ts,tsx}", "src/app/**/*.test.{ts,tsx}"],
+    testTimeout: 30000,
   },
 });

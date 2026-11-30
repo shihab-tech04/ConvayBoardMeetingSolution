@@ -10,42 +10,29 @@ import {
   GOVERNANCE_BODIES,
   MEETING_TYPES,
   MEETING_MODES,
-  MEETING_LANGUAGES,
   PRIORITIES,
   CONFIDENTIALITY_LEVELS,
   MEETING_ROLES,
-  ATTENDANCE_REQUIREMENTS,
-  DOCUMENT_TYPES,
-  AGENDA_CATEGORIES,
   DECISION_TYPES,
   ACTION_PRIORITIES,
   TIME_ZONES,
-  FINANCIAL_YEARS,
-  DESIGNATIONS,
 } from "../data/boardMeetingData";
 import {
   CalendarDays,
   Landmark,
   Users,
-  ListChecks,
-  Files,
   ClipboardCheck,
   FileText,
   CalendarClock,
   MapPin,
   Settings2,
   AlignLeft,
-  ShieldCheck,
-  CalendarPlus,
-  UserCheck,
-  Network,
   Video,
   Laptop,
   Layers,
 } from "lucide-react";
 
 const TODAY = new Date().toISOString().slice(0, 10);
-const YEAR  = String(new Date().getFullYear());
 
 // ─── Meeting creation form — 5-step wizard ───────────────────────────────────
 // step 0: Meeting Details  | step 1: Participants | step 2: Agendas & Documents
@@ -160,30 +147,6 @@ export const MEETING_TEMPLATE_FORM_FIELDS: FormField[] = [
   { key: "status",            label: "Status",                 type: "select",   options: ["Active", "Draft", "Archived"], defaultValue: "Active" },
 ];
 
-// ─── Agenda Submission form ───────────────────────────────────────────────────
-
-export const AGENDA_SUBMISSION_FORM_FIELDS: FormField[] = [
-  { key: "agenda_title",      label: "Agenda Title",           type: "text",     required: true, span: true },
-  { key: "agenda_reference",  label: "Agenda Reference",       type: "text",     helper: "Leave blank to auto-generate" },
-  { key: "committee",         label: "Governance Body",        type: "select",   required: true, options: GOVERNANCE_BODIES },
-  { key: "meeting_type",      label: "Meeting Type",           type: "select",   options: MEETING_TYPES },
-  { key: "agenda_category",   label: "Category",               type: "select",   required: true, options: AGENDA_CATEGORIES },
-  { key: "submitting_division",label: "Submitting Division",   type: "text",     placeholder: "e.g. Finance Division" },
-  { key: "submitted_by",      label: "Submitted By",           type: "text",     required: true },
-  { key: "presenter",         label: "Presenter",              type: "text" },
-  { key: "purpose",           label: "Purpose",                type: "select",   options: ["For Approval", "For Information", "For Discussion", "For Noting"], defaultValue: "For Approval" },
-  { key: "priority",          label: "Priority",               type: "select",   options: PRIORITIES, defaultValue: "Normal" },
-  { key: "confidentiality",   label: "Confidentiality",        type: "select",   options: CONFIDENTIALITY_LEVELS, defaultValue: "Internal" },
-  { key: "estimated_duration",label: "Estimated Duration",     type: "select",   options: ["5 min", "10 min", "15 min", "20 min", "30 min", "45 min", "60 min", "90 min"] },
-  { key: "voting_required",   label: "Voting Required",        type: "toggle",   defaultValue: false },
-  { key: "preferred_date",    label: "Preferred Meeting Date", type: "date" },
-  { key: "financial_impact",  label: "Financial Impact (BDT)", type: "text",     placeholder: "e.g. ৳50,000,000" },
-  { key: "background",        label: "Background",             type: "textarea", span: true, rows: 3, placeholder: "Provide context and background information" },
-  { key: "proposed_decision", label: "Proposed Decision",      type: "textarea", span: true, rows: 3, placeholder: "State the proposed decision or resolution text" },
-  { key: "remarks",           label: "Remarks",                type: "textarea", span: true, rows: 2 },
-  { key: "attachments",       label: "Supporting Documents",   type: "file",     span: true, maxFiles: 10, maxSizeMB: 10, accept: [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"] },
-];
-
 // ─── Board Pack form ──────────────────────────────────────────────────────────
 
 export const BOARD_PACK_FORM_FIELDS: FormField[] = [
@@ -201,26 +164,6 @@ export const BOARD_PACK_FORM_FIELDS: FormField[] = [
   { key: "ack_required",      label: "Acknowledgement Required",type: "toggle",  defaultValue: false },
   { key: "change_summary",    label: "Change Summary",         type: "textarea", span: true, rows: 3 },
   { key: "attachments",       label: "Documents",              type: "file",     span: true, maxFiles: 20, maxSizeMB: 50, accept: [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"] },
-];
-
-// ─── Document form ────────────────────────────────────────────────────────────
-
-export const DOCUMENT_FORM_FIELDS: FormField[] = [
-  { key: "doc_name",                   label: "Document Name",            type: "text",     required: true, span: true },
-  { key: "doc_type",                   label: "Document Type",            type: "select",   required: true, options: DOCUMENT_TYPES },
-  { key: "related_meeting",            label: "Related Meeting",          type: "select",   options: [] },
-  { key: "related_agenda",             label: "Related Agenda Item",      type: "text",     placeholder: "e.g. AGD-2026-0344-01" },
-  { key: "owner",                      label: "Document Owner",           type: "text" },
-  { key: "version",                    label: "Version",                  type: "text",     defaultValue: "1.0" },
-  { key: "confidentiality",            label: "Confidentiality",          type: "select",   options: CONFIDENTIALITY_LEVELS, defaultValue: "Internal" },
-  { key: "effective_date",             label: "Effective Date",           type: "date" },
-  { key: "expiry_date",                label: "Expiry Date",              type: "date" },
-  { key: "download_permission",        label: "Download Permission",      type: "toggle",   defaultValue: true },
-  { key: "print_permission",           label: "Print Permission",         type: "toggle",   defaultValue: false },
-  { key: "acknowledgement_required",   label: "Acknowledgement Required", type: "toggle",   defaultValue: false },
-  { key: "description",                label: "Description",              type: "textarea", span: true, rows: 3 },
-  { key: "tags",                       label: "Tags",                     type: "text",     span: true, placeholder: "Comma-separated tags" },
-  { key: "file",                       label: "Document File",            type: "file",     required: true, span: true, maxFiles: 1, maxSizeMB: 50, accept: [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".rtf"] },
 ];
 
 // ─── Decision form ────────────────────────────────────────────────────────────
@@ -283,60 +226,6 @@ export const ACTION_ITEM_FORM_FIELDS: FormField[] = [
   { key: "attachments",       label: "Reference Documents",    type: "file",     span: true, maxFiles: 5, maxSizeMB: 10, accept: [".pdf", ".doc", ".docx"] },
 ];
 
-// ─── Question form ────────────────────────────────────────────────────────────
-
-export const QUESTION_FORM_FIELDS: FormField[] = [
-  { key: "question_text",     label: "Question",               type: "textarea", required: true, span: true, rows: 4, placeholder: "State your question clearly" },
-  { key: "related_meeting",   label: "Related Meeting",        type: "text",     placeholder: "e.g. MTG-2026-0344" },
-  { key: "agenda_item",       label: "Agenda Item",            type: "text",     placeholder: "e.g. Item 3 — Budget Approval" },
-  { key: "document",          label: "Related Document",       type: "text",     placeholder: "e.g. DOC-2026-0118" },
-  { key: "directed_to",       label: "Directed To",            type: "text",     placeholder: "Person or role" },
-  { key: "priority",          label: "Priority",               type: "select",   options: PRIORITIES, defaultValue: "Normal" },
-  { key: "visibility",        label: "Visibility",             type: "select",   options: ["Private", "Board Members Only", "All Participants"], defaultValue: "Board Members Only" },
-  { key: "written_response",  label: "Written Response Required",type: "toggle", defaultValue: false },
-  { key: "response_deadline", label: "Response Deadline",      type: "date" },
-  { key: "additional_context",label: "Additional Context",     type: "textarea", span: true, rows: 3 },
-  { key: "attachments",       label: "Attachments",            type: "file",     span: true, maxFiles: 5, maxSizeMB: 10, accept: [".pdf", ".jpg", ".png", ".doc", ".docx"] },
-];
-
-// ─── Private Note form ────────────────────────────────────────────────────────
-
-export const NOTE_FORM_FIELDS: FormField[] = [
-  { key: "note_title",        label: "Note Title",             type: "text",     required: true, span: true },
-  { key: "related_meeting",   label: "Related Meeting",        type: "text",     placeholder: "e.g. MTG-2026-0344" },
-  { key: "agenda_item",       label: "Agenda Item Reference",  type: "text" },
-  { key: "document",          label: "Related Document",       type: "text" },
-  { key: "note_content",      label: "Note",                   type: "textarea", required: true, span: true, rows: 6 },
-  { key: "tags",              label: "Tags",                   type: "text",     span: true, placeholder: "Comma-separated tags" },
-  { key: "private",           label: "Keep Private (not shared)", type: "toggle", defaultValue: true },
-];
-
-// ─── Matter Arising form ──────────────────────────────────────────────────────
-
-export const MATTER_ARISING_FORM_FIELDS: FormField[] = [
-  { key: "matter_title",      label: "Matter Title",           type: "text",     required: true, span: true },
-  { key: "source_meeting",    label: "Source Meeting",         type: "text",     placeholder: "e.g. MTG-2026-0344" },
-  { key: "source_decision",   label: "Related Decision",       type: "text" },
-  { key: "assigned_to",       label: "Assigned To",            type: "text",     required: true },
-  { key: "committee",         label: "Governance Body",        type: "select",   options: GOVERNANCE_BODIES },
-  { key: "due_date",          label: "Expected Resolution Date",type: "date" },
-  { key: "priority",          label: "Priority",               type: "select",   options: PRIORITIES, defaultValue: "Normal" },
-  { key: "description",       label: "Description",            type: "textarea", required: true, span: true, rows: 4 },
-  { key: "progress_notes",    label: "Progress Notes",         type: "textarea", span: true, rows: 3 },
-];
-
-// ─── Follow-up Question form ──────────────────────────────────────────────────
-
-export const FOLLOWUP_QUESTION_FORM_FIELDS: FormField[] = [
-  { key: "question_text",     label: "Follow-up Question",     type: "textarea", required: true, span: true, rows: 4 },
-  { key: "original_question", label: "Original Question Reference",type: "text", placeholder: "e.g. QST-2026-0018" },
-  { key: "related_meeting",   label: "Related Meeting",        type: "text" },
-  { key: "directed_to",       label: "Directed To",            type: "text",     placeholder: "Person or role" },
-  { key: "deadline",          label: "Response Deadline",      type: "date" },
-  { key: "priority",          label: "Priority",               type: "select",   options: PRIORITIES, defaultValue: "Normal" },
-  { key: "attachments",       label: "Attachments",            type: "file",     span: true, maxFiles: 3, maxSizeMB: 5, accept: [".pdf", ".jpg", ".png"] },
-];
-
 // ─── Governance Body form ─────────────────────────────────────────────────────
 
 export const GOVERNANCE_BODY_FORM_FIELDS: FormField[] = [
@@ -350,17 +239,6 @@ export const GOVERNANCE_BODY_FORM_FIELDS: FormField[] = [
   { key: "status",            label: "Status",                 type: "select",   options: ["Active", "Inactive", "Suspended", "Dissolved"], defaultValue: "Active" },
   { key: "mandate",           label: "Mandate",                type: "textarea", span: true, rows: 4, placeholder: "Describe the purpose and mandate of this governance body" },
   { key: "charter",           label: "Charter / Terms of Reference",type: "file",span: true, maxFiles: 1, maxSizeMB: 10, accept: [".pdf", ".doc", ".docx"], disabled: true, helper: "Secure charter upload is not connected yet. Save the governance body without an attachment; this field remains unavailable until authorized storage integration is verified." },
-];
-
-// ─── Organization Unit form ───────────────────────────────────────────────────
-
-export const ORG_UNIT_FORM_FIELDS: FormField[] = [
-  { key: "unit_name",         label: "Unit Name",              type: "text",     required: true, span: true },
-  { key: "unit_type",         label: "Unit Type",              type: "select",   required: true, options: ["Division", "Department", "Region", "Branch", "Subsidiary"] },
-  { key: "parent_unit",       label: "Parent Unit",            type: "text",     placeholder: "e.g. Finance Division" },
-  { key: "head",              label: "Unit Head",              type: "text",     required: true },
-  { key: "status",            label: "Status",                 type: "select",   options: ["Active", "Inactive"], defaultValue: "Active" },
-  { key: "description",       label: "Description",            type: "textarea", span: true, rows: 3 },
 ];
 
 // ─── Designation / Position form ──────────────────────────────────────────────
@@ -384,38 +262,6 @@ export const PARTICIPANT_GROUP_FORM_FIELDS: FormField[] = [
   { key: "governance_body",   label: "Default Governance Body",type: "select",   options: GOVERNANCE_BODIES },
   { key: "meeting_role",      label: "Default Meeting Role",   type: "select",   options: MEETING_ROLES },
   { key: "voting_eligible",   label: "Voting Eligible",        type: "toggle",   defaultValue: true },
-  { key: "status",            label: "Status",                 type: "select",   options: ["Active", "Inactive"], defaultValue: "Active" },
-];
-
-// ─── Workflow form ────────────────────────────────────────────────────────────
-
-export const WORKFLOW_FORM_FIELDS: FormField[] = [
-  { key: "workflow_name",     label: "Workflow Name",          type: "text",     required: true, span: true },
-  { key: "entity_type",       label: "Applies To",             type: "select",   required: true, options: ["Meeting", "Agenda Submission", "Board Pack", "Document", "Decision", "Resolution", "Minutes"] },
-  { key: "trigger",           label: "Trigger Event",          type: "select",   options: ["On Creation", "On Submission", "On Status Change", "On Date"] },
-  { key: "description",       label: "Description",            type: "textarea", span: true, rows: 3 },
-  { key: "status",            label: "Status",                 type: "select",   options: ["Active", "Draft", "Inactive"], defaultValue: "Draft" },
-  // Steps
-  { key: "steps",             label: "Workflow Steps",         type: "repeatable-group", span: true, minRows: 1, maxRows: 10,
-    subFields: [
-      { key: "step_name",     label: "Step Name",              type: "text",     required: true },
-      { key: "assignee",      label: "Assignee / Role",        type: "text",     required: true },
-      { key: "action",        label: "Required Action",        type: "select",   options: ["Review", "Approve", "Sign", "Notify", "Publish"] },
-      { key: "deadline_days", label: "Deadline (days)",        type: "number" },
-    ]
-  },
-];
-
-// ─── Meeting Type configuration form ─────────────────────────────────────────
-
-export const MEETING_TYPE_FORM_FIELDS: FormField[] = [
-  { key: "type_name",         label: "Meeting Type Name",      type: "text",     required: true, span: true },
-  { key: "code",              label: "Short Code",             type: "text",     placeholder: "e.g. BOD, EXEC, AUD" },
-  { key: "description",       label: "Description",            type: "textarea", span: true, rows: 3 },
-  { key: "default_frequency", label: "Default Frequency",      type: "select",   options: ["Weekly", "Bi-Weekly", "Monthly", "Quarterly", "Semi-Annual", "Annual", "Ad Hoc"] },
-  { key: "default_duration",  label: "Default Duration (hrs)", type: "number" },
-  { key: "quorum_required",   label: "Quorum Required",        type: "toggle",   defaultValue: true },
-  { key: "minutes_required",  label: "Minutes Required",       type: "toggle",   defaultValue: true },
   { key: "status",            label: "Status",                 type: "select",   options: ["Active", "Inactive"], defaultValue: "Active" },
 ];
 
@@ -458,131 +304,6 @@ export const CUSTOM_REPORT_FORM_FIELDS: FormField[] = [
   { key: "schedule",          label: "Schedule (optional)",    type: "select",   options: ["One-time", "Daily", "Weekly", "Monthly", "Quarterly"] },
 ];
 
-// ─── Template form (generic) ──────────────────────────────────────────────────
-
-export const TEMPLATE_FORM_FIELDS: FormField[] = [
-  { key: "template_name",     label: "Template Name",          type: "text",     required: true, span: true },
-  { key: "template_type",     label: "Template Type",          type: "select",   required: true, options: ["Meeting & Agenda", "Minutes & Resolution", "Document", "Communication", "Notification"] },
-  { key: "description",       label: "Description",            type: "textarea", span: true, rows: 3 },
-  { key: "language",          label: "Language",               type: "select",   options: ["English", "Bengali", "Both"], defaultValue: "English" },
-  { key: "status",            label: "Status",                 type: "select",   options: ["Active", "Draft", "Archived"], defaultValue: "Draft" },
-  { key: "file",              label: "Template File",          type: "file",     required: true, span: true, maxFiles: 1, maxSizeMB: 10, accept: [".pdf", ".doc", ".docx", ".html", ".txt"] },
-];
-
-// ─── Notification Rule form ───────────────────────────────────────────────────
-
-export const NOTIFICATION_RULE_FORM_FIELDS: FormField[] = [
-  { key: "rule_name",         label: "Rule Name",              type: "text",     required: true, span: true },
-  { key: "trigger_event",     label: "Trigger Event",          type: "select",   required: true, options: ["Meeting Created", "Meeting Updated", "Board Pack Published", "Agenda Changed", "Action Item Due", "Decision Made", "Minutes Approved"] },
-  { key: "recipients",        label: "Recipients",             type: "multiselect", options: ["All Board Members", "Secretariat", "Chairperson", "Meeting Organizer", "Action Owners", "All Participants"] },
-  { key: "channels",          label: "Channels",               type: "multiselect", options: ["Email", "SMS", "In-App", "Push Notification"] },
-  { key: "advance_days",      label: "Days Before Event",      type: "number",   placeholder: "e.g. 3 for 3 days before" },
-  { key: "template",          label: "Message Template",       type: "text",     placeholder: "Template name or ID" },
-  { key: "status",            label: "Status",                 type: "select",   options: ["Active", "Inactive"], defaultValue: "Active" },
-];
-
-// ─── Integration form ─────────────────────────────────────────────────────────
-
-export const INTEGRATION_FORM_FIELDS: FormField[] = [
-  { key: "integration_name",  label: "Integration Name",       type: "text",     required: true, span: true },
-  { key: "integration_type",  label: "Type",                   type: "select",   required: true, options: ["Calendar (Exchange/Google)", "Email (SMTP)", "SMS Gateway", "Digital Signature", "Document Management", "ERP"] },
-  { key: "endpoint_url",      label: "Endpoint URL",           type: "text",     required: true, span: true, placeholder: "https://api.example.com/v1" },
-  { key: "api_key",           label: "API Key",                type: "text",     placeholder: "Will be stored securely" },
-  { key: "status",            label: "Status",                 type: "select",   options: ["Active", "Inactive", "Testing"], defaultValue: "Testing" },
-  { key: "description",       label: "Description",            type: "textarea", span: true, rows: 3 },
-];
-
-// ─── Approval Rule form ───────────────────────────────────────────────────────
-
-export const APPROVAL_RULE_FORM_FIELDS: FormField[] = [
-  { key: "rule_name",          label: "Rule Name",              type: "text",     required: true, span: true },
-  { key: "rule_type",          label: "Rule Type",              type: "select",   required: true, options: ["Meeting Creation", "Agenda Submission", "Board Pack", "Document", "Resolution", "Minutes", "Action Item"] },
-  { key: "applies_to",         label: "Applies To",             type: "multiselect", options: [...GOVERNANCE_BODIES, "All Governance Bodies"] },
-  { key: "approval_mode",      label: "Approval Mode",          type: "select",   options: ["Sequential", "Parallel", "Any One", "Majority"], defaultValue: "Sequential" },
-  { key: "required_approvers", label: "Required Approvers",     type: "multiselect", options: ["Chairperson", "Company Secretary", "CEO", "CFO", "CRO", "Head of Legal", "Board Member"] },
-  { key: "min_approvals",      label: "Minimum Approvals",      type: "number",   placeholder: "e.g. 2" },
-  { key: "deadline_days",      label: "Approval Deadline (days)", type: "number", placeholder: "e.g. 3" },
-  { key: "escalation",         label: "Escalation Recipient",   type: "text",     placeholder: "Name or role" },
-  { key: "effective_from",     label: "Effective From",         type: "date" },
-  { key: "effective_to",       label: "Effective To",           type: "date" },
-  { key: "status",             label: "Status",                 type: "select",   options: ["Active", "Inactive", "Draft"], defaultValue: "Active" },
-  { key: "conditions",         label: "Conditions / Notes",     type: "textarea", span: true, rows: 3 },
-];
-
-// ─── Review & Revision Rule form ──────────────────────────────────────────────
-
-export const REVIEW_RULE_FORM_FIELDS: FormField[] = [
-  { key: "rule_name",          label: "Rule Name",              type: "text",     required: true, span: true },
-  { key: "review_type",        label: "Review Type",            type: "select",   required: true, options: ["Document Review", "Minutes Review", "Resolution Review", "Board Pack Review", "Agenda Review"] },
-  { key: "applies_to",         label: "Applies To",             type: "multiselect", options: [...GOVERNANCE_BODIES, "All Governance Bodies"] },
-  { key: "required_reviewers", label: "Required Reviewers",     type: "multiselect", options: ["Chairperson", "Company Secretary", "Legal Counsel", "Compliance Officer", "Board Member"] },
-  { key: "review_mode",        label: "Review Mode",            type: "select",   options: ["Sequential", "Parallel", "Any One"], defaultValue: "Sequential" },
-  { key: "review_deadline",    label: "Review Deadline (days)", type: "number",   placeholder: "e.g. 5" },
-  { key: "max_revision_cycles",label: "Max Revision Cycles",    type: "number",   placeholder: "e.g. 3", defaultValue: "3" },
-  { key: "mandatory_comments", label: "Mandatory Comments",     type: "toggle",   defaultValue: true },
-  { key: "escalation",         label: "Escalation Recipient",   type: "text",     placeholder: "Name or role" },
-  { key: "effective_from",     label: "Effective From",         type: "date" },
-  { key: "effective_to",       label: "Effective To",           type: "date" },
-  { key: "status",             label: "Status",                 type: "select",   options: ["Active", "Inactive", "Draft"], defaultValue: "Active" },
-];
-
-// ─── Quorum Rule form ─────────────────────────────────────────────────────────
-
-export const QUORUM_RULE_FORM_FIELDS: FormField[] = [
-  { key: "rule_name",          label: "Rule Name",              type: "text",     required: true, span: true },
-  { key: "governance_body",    label: "Governance Body",        type: "select",   required: true, options: GOVERNANCE_BODIES },
-  { key: "quorum_type",        label: "Quorum Type",            type: "select",   options: ["Fixed Number", "Percentage", "Role-Based"], defaultValue: "Percentage" },
-  { key: "min_members",        label: "Minimum Members",        type: "number",   placeholder: "e.g. 5" },
-  { key: "min_percentage",     label: "Minimum Percentage (%)", type: "number",   placeholder: "e.g. 51" },
-  { key: "required_roles",     label: "Required Roles Present", type: "multiselect", options: ["Chairperson", "Company Secretary", "CFO", "At Least One Independent Director"] },
-  { key: "include_virtual",    label: "Include Virtual Attendance", type: "toggle", defaultValue: true },
-  { key: "include_alternates", label: "Include Alternate Members",  type: "toggle", defaultValue: false },
-  { key: "exclude_recused",    label: "Exclude Recused Members",    type: "toggle", defaultValue: true },
-  { key: "lost_quorum",        label: "Lost Quorum Behavior",   type: "select",   options: ["Adjourn Meeting", "Suspend Voting Only", "Continue Without Binding Resolutions"] },
-  { key: "effective_from",     label: "Effective From",         type: "date" },
-  { key: "effective_to",       label: "Effective To",           type: "date" },
-  { key: "status",             label: "Status",                 type: "select",   options: ["Active", "Inactive"], defaultValue: "Active" },
-];
-
-// ─── Voting Method form ───────────────────────────────────────────────────────
-
-export const VOTING_METHOD_FORM_FIELDS: FormField[] = [
-  { key: "method_name",        label: "Method Name",            type: "text",     required: true, span: true },
-  { key: "method_code",        label: "Method Code",            type: "text",     placeholder: "e.g. SHOW_OF_HANDS" },
-  { key: "voting_type",        label: "Voting Type",            type: "select",   required: true, options: ["Show of Hands", "Secret Ballot", "Voice Vote", "Electronic Vote", "Proxy Vote", "Written Consent"] },
-  { key: "applicable_to",      label: "Applicable To",          type: "multiselect", options: [...GOVERNANCE_BODIES, "All Governance Bodies"] },
-  { key: "threshold",          label: "Approval Threshold",     type: "select",   options: ["Simple Majority (>50%)", "Two-Thirds Majority (>66%)", "Three-Quarters (>75%)", "Unanimous", "Custom"], defaultValue: "Simple Majority (>50%)" },
-  { key: "abstention",         label: "Abstention Treatment",   type: "select",   options: ["Count as Against", "Exclude from Count", "Count as Neutral"] },
-  { key: "tie_handling",       label: "Tie Handling",           type: "select",   options: ["Chairman Casting Vote", "Motion Fails", "Re-vote"] },
-  { key: "chairman_vote",      label: "Chairman Casting Vote",  type: "toggle",   defaultValue: false },
-  { key: "secret_ballot",      label: "Secret Ballot",          type: "toggle",   defaultValue: false },
-  { key: "proxy_allowed",      label: "Proxy Voting Allowed",   type: "toggle",   defaultValue: false },
-  { key: "vote_change",        label: "Vote Change Allowed",    type: "toggle",   defaultValue: false },
-  { key: "status",             label: "Status",                 type: "select",   options: ["Active", "Inactive"], defaultValue: "Active" },
-];
-
-// ─── Status & Numbering Configuration form ────────────────────────────────────
-
-export const STATUS_CONFIG_FORM_FIELDS: FormField[] = [
-  { key: "config_type",        label: "Configuration Type",     type: "radio",    required: true, options: ["Status", "Numbering"], defaultValue: "Status" },
-  // Status fields
-  { key: "entity_type",        label: "Entity Type",            type: "select",   required: true, options: ["Meeting", "Agenda", "Board Pack", "Document", "Decision", "Resolution", "Action Item", "Minutes"] },
-  { key: "status_name",        label: "Status Name",            type: "text",     required: true },
-  { key: "status_code",        label: "Status Code",            type: "text",     placeholder: "e.g. PENDING_APPROVAL" },
-  { key: "badge_tone",         label: "Badge Colour",           type: "select",   options: ["primary", "success", "warning", "error", "neutral"], defaultValue: "neutral" },
-  { key: "initial_status",     label: "Initial Status",         type: "toggle",   defaultValue: false },
-  { key: "final_status",       label: "Final Status",           type: "toggle",   defaultValue: false },
-  { key: "roles_allowed",      label: "Roles Allowed to Transition", type: "multiselect", options: ["Chairperson", "Company Secretary", "Board Member", "Administrator", "System"] },
-  { key: "reason_required",    label: "Reason Required on Transition", type: "toggle", defaultValue: false },
-  // Numbering fields
-  { key: "prefix",             label: "Prefix",                 type: "text",     placeholder: "e.g. MTG, AGD, RES" },
-  { key: "format_pattern",     label: "Format Pattern",         type: "text",     placeholder: "e.g. {PREFIX}-{YEAR}-{SEQ:4}" },
-  { key: "sequence_length",    label: "Sequence Length",        type: "number",   defaultValue: "4" },
-  { key: "starting_number",    label: "Starting Number",        type: "number",   defaultValue: "1" },
-  { key: "reset_frequency",    label: "Reset Frequency",        type: "select",   options: ["Never", "Yearly", "Quarterly", "Monthly"] },
-  { key: "status",             label: "Status",                 type: "select",   options: ["Active", "Inactive"], defaultValue: "Active" },
-];
-
 // ─── Legal Hold form ──────────────────────────────────────────────────────────
 
 export const LEGAL_HOLD_FORM_FIELDS: FormField[] = [
@@ -623,19 +344,6 @@ export const MOTION_FORM_FIELDS: FormField[] = [
   { key: "seconded_by",        label: "Seconded By",            type: "text" },
   { key: "voting_required",    label: "Voting Required",        type: "toggle",   defaultValue: true },
   { key: "amendments",         label: "Amendments (if any)",    type: "textarea", span: true, rows: 2 },
-  { key: "notes",              label: "Notes",                  type: "textarea", span: true, rows: 2 },
-];
-
-// ─── Vote form ────────────────────────────────────────────────────────────────
-
-export const VOTE_FORM_FIELDS: FormField[] = [
-  { key: "voting_question",    label: "Voting Question",        type: "textarea", required: true, span: true, rows: 2 },
-  { key: "voting_method",      label: "Voting Method",          type: "select",   required: true, options: ["Show of Hands", "Secret Ballot", "Electronic Vote", "Roll Call", "Written Resolution"] },
-  { key: "threshold",          label: "Approval Threshold",     type: "select",   options: ["Simple Majority (50%+1)", "Two-Thirds Majority", "Three-Quarters Majority", "Unanimous"], defaultValue: "Simple Majority (50%+1)" },
-  { key: "ballot_type",        label: "Ballot Type",            type: "radio",    options: ["Open Vote", "Secret Ballot"], defaultValue: "Open Vote" },
-  { key: "allow_abstention",   label: "Allow Abstention",       type: "toggle",   defaultValue: true },
-  { key: "proxy_voting",       label: "Allow Proxy Voting",     type: "toggle",   defaultValue: false },
-  { key: "voting_duration",    label: "Voting Duration (min)",  type: "number",   placeholder: "e.g. 5" },
   { key: "notes",              label: "Notes",                  type: "textarea", span: true, rows: 2 },
 ];
 
@@ -686,22 +394,6 @@ export const COMPLETION_FORM_FIELDS: FormField[] = [
   { key: "final_remarks",      label: "Final Remarks",          type: "textarea", span: true, rows: 2 },
 ];
 
-// ─── Meeting Participant form ─────────────────────────────────────────────────
-
-export const PARTICIPANT_FORM_FIELDS: FormField[] = [
-  { key: "meeting_id",             label: "Meeting ID",               type: "text",     required: true },
-  { key: "name",                   label: "Participant Name",         type: "text",     required: true },
-  { key: "designation",            label: "Designation",              type: "select",   required: true, options: DESIGNATIONS },
-  { key: "organization",           label: "Organization",             type: "text",     defaultValue: "Convay" },
-  { key: "role",                   label: "Meeting Role",             type: "select",   required: true, options: MEETING_ROLES },
-  { key: "attendance_requirement", label: "Attendance Requirement",   type: "select",   options: ATTENDANCE_REQUIREMENTS },
-  { key: "email",                  label: "Email Address",            type: "email" },
-  { key: "phone",                  label: "Phone Number",             type: "phone" },
-  { key: "rsvp_status",            label: "RSVP Status",              type: "select",   options: ["Pending", "Accepted", "Declined", "Tentative"], defaultValue: "Pending" },
-  { key: "proxy_for",              label: "Proxy For (if applicable)", type: "text" },
-  { key: "conflict_declared",      label: "Conflict Declared",        type: "select",   options: ["No", "Yes"], defaultValue: "No" },
-];
-
 // ─── RSVP Record form ─────────────────────────────────────────────────────────
 
 export const RSVP_FORM_FIELDS: FormField[] = [
@@ -714,74 +406,4 @@ export const RSVP_FORM_FIELDS: FormField[] = [
   { key: "notes",            label: "Additional Notes",         type: "textarea", span: true, rows: 2 },
 ];
 
-// ─── Conflict Declaration form ────────────────────────────────────────────────
 
-export const CONFLICT_FORM_FIELDS: FormField[] = [
-  { key: "meeting_id",     label: "Meeting ID",           type: "text",     required: true },
-  { key: "agenda_item",    label: "Agenda Item",          type: "text" },
-  { key: "declared_by",    label: "Declared By",          type: "text",     required: true },
-  { key: "conflict_type",  label: "Conflict Type",        type: "select",   required: true, options: ["Financial Interest", "Personal Relationship", "Competing Directorship", "Regulatory Conflict", "Other"] },
-  { key: "description",    label: "Conflict Description", type: "textarea", required: true, span: true, rows: 3 },
-  { key: "action_taken",   label: "Action Taken",         type: "select",   options: ["Recused from vote", "Abstained", "Left the room", "No action required"] },
-  { key: "reviewed_by",    label: "Reviewed By",          type: "text",     defaultValue: "Company Secretary" },
-];
-
-// ─── Attendance Record form ───────────────────────────────────────────────────
-
-export const ATTENDANCE_FORM_FIELDS: FormField[] = [
-  { key: "meeting_id",       label: "Meeting ID",            type: "text",     required: true },
-  { key: "participant_name", label: "Participant Name",      type: "text",     required: true },
-  { key: "designation",      label: "Designation",           type: "select",   options: DESIGNATIONS },
-  { key: "role",             label: "Role",                  type: "select",   options: MEETING_ROLES },
-  { key: "check_in_time",    label: "Check-In Time",         type: "time" },
-  { key: "check_out_time",   label: "Check-Out Time",        type: "time" },
-  { key: "attendance_mode",  label: "Attendance Mode",       type: "select",   options: ["Physical", "Virtual", "Hybrid"], defaultValue: "Physical" },
-  { key: "quorum_eligible",  label: "Quorum Eligible",       type: "select",   options: ["Yes", "No"], defaultValue: "Yes" },
-  { key: "signed",           label: "Attendance Sheet Signed", type: "select", options: ["Yes", "No"], defaultValue: "Yes" },
-  { key: "notes",            label: "Notes",                 type: "textarea", span: true, rows: 2 },
-];
-
-// ─── Quorum Event form ────────────────────────────────────────────────────────
-
-export const QUORUM_EVENT_FORM_FIELDS: FormField[] = [
-  { key: "meeting_id",      label: "Meeting ID",         type: "text",     required: true },
-  { key: "event_type",      label: "Event Type",         type: "select",   required: true, options: ["Meeting Start", "Agenda Item", "After Break", "Vote", "End of Meeting"] },
-  { key: "quorum_required", label: "Quorum Required",    type: "number",   required: true },
-  { key: "quorum_present",  label: "Quorum Present",     type: "number",   required: true },
-  { key: "quorum_met",      label: "Quorum Met",         type: "select",   options: ["Yes", "No"] },
-  { key: "recorded_at",     label: "Time Recorded",      type: "time" },
-  { key: "recorded_by",     label: "Recorded By",        type: "text",     defaultValue: "Company Secretary" },
-  { key: "notes",           label: "Notes",              type: "textarea", span: true, rows: 2 },
-];
-
-// ─── Availability Poll form ───────────────────────────────────────────────────
-
-export const AVAILABILITY_POLL_FORM_FIELDS: FormField[] = [
-  { key: "poll_title",           label: "Poll Title",             type: "text",     required: true, span: true, placeholder: "e.g. Best date for Q3 Board Meeting" },
-  { key: "related_meeting_id",   label: "Related Meeting",        type: "select",   options: [], placeholder: "Select a meeting" },
-  { key: "time_zone",            label: "Time Zone",              type: "select",   options: TIME_ZONES, defaultValue: "Asia/Dhaka (GMT+6)" },
-  { key: "response_deadline",    label: "Response Deadline",      type: "date",     required: true },
-  { key: "proposed_dates",       label: "Proposed Date Options",  type: "textarea", span: true, rows: 3, placeholder: "List proposed dates, one per line (e.g. 2026-08-10, 2026-08-14)" },
-  { key: "participants",         label: "Invited Participants",   type: "text",     placeholder: "Comma-separated names or roles" },
-  { key: "allow_multiple",       label: "Allow Multiple Choices", type: "select",   options: ["Yes", "No"], defaultValue: "Yes" },
-  { key: "allow_comments",       label: "Allow Comments",         type: "select",   options: ["Yes", "No"], defaultValue: "Yes" },
-];
-
-// ─── Meeting Effectiveness Review form ───────────────────────────────────────
-
-const RATING_OPTIONS = ["1 - Very Poor", "2 - Poor", "3 - Satisfactory", "4 - Good", "5 - Excellent"];
-
-export const EFFECTIVENESS_REVIEW_FORM_FIELDS: FormField[] = [
-  { key: "related_meeting",       label: "Meeting Reference",        type: "text",     required: true, span: true },
-  { key: "reviewer_name",         label: "Your Name",                type: "text" },
-  { key: "anonymous",             label: "Submit Anonymously",       type: "toggle",   defaultValue: false },
-  { key: "preparation_rating",    label: "Meeting Preparation",      type: "select",   required: true, options: RATING_OPTIONS, defaultValue: "4 - Good" },
-  { key: "board_pack_quality",    label: "Board Pack Quality",       type: "select",   required: true, options: RATING_OPTIONS, defaultValue: "4 - Good" },
-  { key: "agenda_relevance",      label: "Agenda Relevance",         type: "select",   required: true, options: RATING_OPTIONS, defaultValue: "4 - Good" },
-  { key: "time_management",       label: "Time Management",          type: "select",   required: true, options: RATING_OPTIONS, defaultValue: "3 - Satisfactory" },
-  { key: "discussion_quality",    label: "Quality of Discussion",    type: "select",   required: true, options: RATING_OPTIONS, defaultValue: "4 - Good" },
-  { key: "decision_clarity",      label: "Clarity of Decisions",     type: "select",   required: true, options: RATING_OPTIONS, defaultValue: "4 - Good" },
-  { key: "technology_performance",label: "Technology / Venue",       type: "select",   options: RATING_OPTIONS, defaultValue: "4 - Good" },
-  { key: "overall_rating",        label: "Overall Meeting Rating",   type: "select",   required: true, options: RATING_OPTIONS, defaultValue: "4 - Good" },
-  { key: "comments",              label: "Additional Comments",      type: "textarea", span: true, rows: 4, placeholder: "Any further observations or suggestions for improvement..." },
-];
