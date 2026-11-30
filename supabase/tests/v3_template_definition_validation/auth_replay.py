@@ -127,7 +127,10 @@ print("SOURCE_MIGRATION_REPLAY_PASS", len(migrations), flush=True)
 
 
 
-sql((ROOT/"supabase/sql/convay_template_definition_validation.sql").read_text())
+definition_validation_sql=(ROOT/"supabase/sql/convay_template_definition_validation.sql").read_text()
+sql(definition_validation_sql)
+# Candidate scripts are intended to be rerunnable on the isolated database.
+sql(definition_validation_sql)
 rt=login(root)
 def create(definition,expected=(200,)):
     return rpc("convay_meeting_template_manage",rt,{"p_action":"create","p_payload":{"request_id":rid(),"template_key":"sql03-"+rid(),"title":"SQL03 validation","definition":definition}},expected)
@@ -156,7 +159,18 @@ assert sql("select count(*) from convay_private.meeting_template_catalog;",tuple
 print("SQL03_DEFINITION_PROJECTION_AND_DEPENDENCY_PASS",flush=True)
 
 # Runtime: real provisioning-only tenant, exact immutable published snapshot.
-sql((ROOT/"supabase/sql/convay_template_runtime_validation.sql").read_text())
+# Reproduce a partial additive deployment: the nullable column exists but its
+# format constraint was never installed. IF NOT EXISTS must not skip the guard.
+sql("ALTER TABLE convay_private.company_meeting_draft_staging ADD COLUMN IF NOT EXISTS wizard_step_id text;")
+runtime_validation_sql=(ROOT/"supabase/sql/convay_template_runtime_validation.sql").read_text()
+sql(runtime_validation_sql)
+constraint_valid=sql("""
+SELECT convalidated::text FROM pg_catalog.pg_constraint
+WHERE conrelid='convay_private.company_meeting_draft_staging'::regclass
+  AND conname='company_meeting_draft_staging_wizard_step_id_format_ck';
+""",tuples=True)
+assert constraint_valid=="true", "Partial runtime schema did not receive its validated format constraint"
+sql(runtime_validation_sql)
 tenant=rpc("convay_tenant_admin",rt,{"p_action":"create","p_request_id":rid(),"p_display_name":"SQL03 local tenant"})
 assert tenant["tenant_active"] is False
 tenant_id=str(uuid.UUID(tenant["tenant_id"]))

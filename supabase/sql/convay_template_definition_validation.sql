@@ -1,4 +1,9 @@
 -- SQL-03 independent definition validation candidate. No staged-draft RPC or frontend edits.
+BEGIN;
+SET LOCAL lock_timeout='5s';
+SET LOCAL statement_timeout='60s';
+SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('convay-sql03-template-definition-validation'));
+
 create or replace function convay_private.validate_meeting_template_definition(p_definition jsonb)
 returns void language plpgsql immutable security invoker set search_path='' as $fn$
 declare
@@ -128,4 +133,5 @@ begin
  end loop;
 end $fn$;
 revoke all on function convay_private.validate_meeting_template_definition(jsonb) from public,anon,authenticated;
+COMMIT;
 

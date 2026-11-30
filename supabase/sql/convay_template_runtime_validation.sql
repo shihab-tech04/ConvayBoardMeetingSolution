@@ -2,6 +2,11 @@
 -- SQL-03 runtime candidate: shared validator for flat field-ID values.
 -- V3 conditions reference the builder key; resolve via the immutable projection.
 -- Linked sources and arbitrary JS regex are deliberately not certified here.
+BEGIN;
+SET LOCAL lock_timeout='5s';
+SET LOCAL statement_timeout='60s';
+SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('convay-sql03-template-runtime-validation'));
+
 create function convay_private.validate_meeting_template_values(
  p_definition jsonb,p_values jsonb,p_partial boolean,p_tenant_id uuid
 ) returns void language plpgsql volatile security invoker set search_path='' as $fn$
@@ -157,8 +162,56 @@ revoke all on function convay_private.validate_meeting_template_values(jsonb,jso
 -- promotion to a new migration. No meeting creation/scheduling/media/linked data.
 -- Existing calls without progress metadata retain full validation and receipt intent.
 ALTER TABLE convay_private.company_meeting_draft_staging
-  ADD COLUMN IF NOT EXISTS wizard_step_id text
-    CHECK(wizard_step_id IS NULL OR wizard_step_id ~ '^[a-z][a-z0-9_-]{1,63}$');
+  ADD COLUMN IF NOT EXISTS wizard_step_id text;
+-- IF NOT EXISTS skips every column clause when a partial prior attempt already
+-- created the column. Reconcile its type and our named, validated constraint
+-- explicitly so a partial schema cannot silently omit the invariant.
+DO $schema$
+DECLARE
+  v_type oid;
+  v_constraint oid;
+  v_validated boolean;
+  v_definition text;
+BEGIN
+  SELECT a.atttypid INTO v_type
+  FROM pg_catalog.pg_attribute a
+  WHERE a.attrelid='convay_private.company_meeting_draft_staging'::regclass
+    AND a.attname='wizard_step_id' AND NOT a.attisdropped;
+  IF v_type IS DISTINCT FROM 'text'::regtype THEN
+    RAISE EXCEPTION 'Existing wizard_step_id column has an unexpected type';
+  END IF;
+
+  SELECT c.oid,c.convalidated,
+    pg_catalog.regexp_replace(pg_catalog.pg_get_constraintdef(c.oid), '[[:space:]()]', '', 'g')
+    INTO v_constraint,v_validated,v_definition
+  FROM pg_catalog.pg_constraint c
+  WHERE c.conrelid='convay_private.company_meeting_draft_staging'::regclass
+    AND c.conname='company_meeting_draft_staging_wizard_step_id_format_ck';
+
+  IF v_constraint IS NULL THEN
+    ALTER TABLE convay_private.company_meeting_draft_staging
+      ADD CONSTRAINT company_meeting_draft_staging_wizard_step_id_format_ck
+      CHECK (wizard_step_id IS NULL OR wizard_step_id ~ '^[a-z][a-z0-9_-]{1,63}$');
+    SELECT c.oid,c.convalidated,
+      pg_catalog.regexp_replace(pg_catalog.pg_get_constraintdef(c.oid), '[[:space:]()]', '', 'g')
+      INTO v_constraint,v_validated,v_definition
+    FROM pg_catalog.pg_constraint c
+    WHERE c.conrelid='convay_private.company_meeting_draft_staging'::regclass
+      AND c.conname='company_meeting_draft_staging_wizard_step_id_format_ck';
+  END IF;
+
+  IF v_definition NOT IN (
+    'CHECKwizard_step_idISNULLORwizard_step_id~''^[a-z][a-z0-9_-]{1,63}$''::text',
+    'CHECKwizard_step_idISNULLORwizard_step_id~''^[a-z][a-z0-9_-]{1,63}$'''
+  ) THEN
+    RAISE EXCEPTION 'Existing wizard_step_id constraint does not match the required invariant';
+  END IF;
+  IF NOT v_validated THEN
+    ALTER TABLE convay_private.company_meeting_draft_staging
+      VALIDATE CONSTRAINT company_meeting_draft_staging_wizard_step_id_format_ck;
+  END IF;
+END
+$schema$;
 CREATE OR REPLACE FUNCTION public.convay_company_meeting_drafts(
   p_action text, p_tenant_id uuid, p_payload jsonb DEFAULT '{}'::jsonb
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''
@@ -530,4 +583,5 @@ REVOKE ALL ON FUNCTION public.convay_company_draft_lifecycle(text,uuid,jsonb)
   FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.convay_company_draft_lifecycle(text,uuid,jsonb)
   TO authenticated;
+COMMIT;
 
