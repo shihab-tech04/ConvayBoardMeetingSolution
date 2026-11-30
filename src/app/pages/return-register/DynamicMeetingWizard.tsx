@@ -63,6 +63,7 @@ import {
 } from "../meetings/templateEngine/templateSchema";
 import { resolveTemplateIcon } from "../meetings/template-builder/templateIcons";
 import { hasInvalidAttendanceRequirement } from "./attendanceRequirement";
+import { meetingApprovalSchedulingBlocker } from "./meetingApprovalPrerequisite";
 import { validateLeadershipRoster } from "./leadershipRoster";
 import { meetingAccessBlockers } from "./meetingAccess";
 import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "./meetingAgendaSelection";
@@ -1103,6 +1104,21 @@ export function DynamicMeetingWizard({
       }
     }
 
+    // Configured sign-off must use the saved draft and review workflow, not the
+    // direct scheduling mutation. Keep the existing draft/recovery path.
+    if (meetingApprovalSchedulingBlocker(merged)) {
+      if (!onSaveDraft) {
+        toast.error("Pre-schedule approval is required. Save the meeting as a draft before scheduling.");
+        return;
+      }
+      const preserved = merged as Record<string, EntryFormValue>;
+      latestValuesRef.current = preserved;
+      setStepValues(preserved);
+      persistPendingDraftSnapshot(preserved, currentStep);
+      await handleSaveDraftClick();
+      return;
+    }
+
     const targetMeetingKey = (wizardDraftId || pendingMeetingIdRef.current || "").trim();
     if (hasAuthenticatedActor && targetMeetingKey) {
       try {
@@ -1249,7 +1265,9 @@ export function DynamicMeetingWizard({
                   ? "Saving..."
                   : crossTabActiveSubmit
                     ? "Submitting in Another Tab..."
-                    : "Schedule Meeting"}
+                    : meetingApprovalSchedulingBlocker(stepValues)
+                      ? "Save Draft for Approval"
+                      : "Schedule Meeting"}
             </PrimaryButton>
           ) : (
             <PrimaryButton type="submit" form="dynamic-meeting-wizard-form">
