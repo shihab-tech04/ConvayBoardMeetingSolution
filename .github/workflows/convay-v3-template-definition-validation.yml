@@ -5,6 +5,7 @@ on:
     paths:
       - 'supabase/sql/convay_template_definition_validation.sql'
       - 'supabase/sql/convay_template_runtime_validation.sql'
+      - 'supabase/sql/convay_minutes_review_transaction.sql'
       - 'supabase/tests/v3_template_definition_validation/**'
       - '.github/workflows/convay-v3-template-definition-validation.yml'
   workflow_dispatch:
@@ -21,6 +22,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - name: Install frontend dependencies for real REST lane
+        run: pnpm install --frozen-lockfile
       - uses: supabase/setup-cli@v2
         with:
           version: 2.122.1

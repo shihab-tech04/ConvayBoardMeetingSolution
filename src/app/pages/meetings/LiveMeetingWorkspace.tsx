@@ -41,6 +41,7 @@ import { SConfirmModal } from "../../components/modals/SConfirmModal";
 import { MOTION_FORM_FIELDS, MINUTES_FORM_FIELDS } from "../boardMeetingFormFields";
 import type { EntryFormValue } from "../../components/forms/EntryForm";
 import { getAgendaDescription } from "../../utils/agendaDescription";
+import { createActionRequestId, stableRecordId } from "../../services/meetings/durableActionRecovery";
 import {
   LiveAgendaCommentsPanel,
   LiveAgendaMotionsSection,
@@ -169,7 +170,9 @@ function saveSession(meetingId: string, session: LiveSession) {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function mkId(prefix: string): string { return `${prefix}-${Date.now()}`; }
+function mkId(prefix: string): string {
+  return stableRecordId(prefix, "live", createActionRequestId());
+}
 function fmtTime(secs: number): string {
   const h = Math.floor(secs / 3600);
   const m = Math.floor((secs % 3600) / 60);
@@ -2147,14 +2150,14 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                         ];
                         const submitThread = () => {
                           if (!newBody.trim()) return;
-                          const id = `dct-${Date.now()}`;
+                          const id = stableRecordId("DCT", presentingDoc.id, createActionRequestId());
                           addDocThread({ id, thread_id: id, document_id: presentingDoc.id, body: newBody.trim(), status: "open", created_by: currentUser.name, created_at: new Date().toISOString(), mentions: [], replies: [] });
                           setNewBody("");
                         };
                         const addReply = (threadId: string, replyBody: string) => {
                           const thread = docCommentThreads.find(t => t.id === threadId);
                           if (!thread) return;
-                          const reply: CommentReply = { id: `r-${Date.now()}`, thread_id: threadId, author: currentUser.name, body: replyBody, created_at: new Date().toISOString(), mentions: [] };
+                          const reply: CommentReply = { id: stableRecordId("RPL", threadId, createActionRequestId()), thread_id: threadId, author: currentUser.name, body: replyBody, created_at: new Date().toISOString(), mentions: [] };
                           updateDocThread(threadId, { replies: [...thread.replies, reply] } as Partial<DocumentCommentThread>);
                         };
                         const docAgendaItem = agendaItems[presentingAgendaIdx ?? activeIdx];

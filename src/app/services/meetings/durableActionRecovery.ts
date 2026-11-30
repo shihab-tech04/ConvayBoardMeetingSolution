@@ -49,9 +49,15 @@ export interface DurableActionIntent {
 }
 
 const ACTION_INTENT_PREFIX = "convay:meeting_action_intent:";
+const ACTION_LEASE_PREFIX = "convay:meeting_action_lease:";
 const ACTION_RECOVERY_EVENT = "convay:meeting-action-recovery-updated";
 const SESSION_KEY = "convay.supabase.session.v1";
 const GLOBAL_TENANT_KEY = "__global__";
+const ACTION_LEASE_TTL_MS = 30_000;
+const TAB_OWNER_ID =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? `tab-${crypto.randomUUID()}`
+    : `tab-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 
 function emitActionRecoveryChanged(): void {
   if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
@@ -67,7 +73,11 @@ function emitActionRecoveryChanged(): void {
 export function subscribeDurableActionChanges(listener: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   const onStorage = (event: StorageEvent) => {
-    if (!event.key || event.key.startsWith(ACTION_INTENT_PREFIX)) {
+    if (
+      !event.key ||
+      event.key.startsWith(ACTION_INTENT_PREFIX) ||
+      event.key.startsWith(ACTION_LEASE_PREFIX)
+    ) {
       listener();
     }
   };
@@ -195,6 +205,69 @@ function canonicalizeForFingerprint(value: unknown): unknown {
 export function computeActionFingerprint(payload: unknown): string {
   const serialized = JSON.stringify(canonicalizeForFingerprint(payload ?? {}));
   return deterministicToken("fp", serialized);
+}
+
+function makeActionLeaseKey(scope: DurableActionScope): string | null {
+  const safeActor = scope.actorUserId.trim();
+  const safeRecord = scope.recordId.trim();
+  const safeAction = scope.actionKey.trim();
+  if (!safeActor || !safeRecord || !safeAction) return null;
+  const safeTenant = normalizeTenantScope(scope.tenantId);
+  const tenantPart = safeTenant === null ? GLOBAL_TENANT_KEY : safeTenant;
+  return `${ACTION_LEASE_PREFIX}${tenantPart}:${safeActor}:${safeRecord}:${safeAction}`;
+}
+
+export function acquireDurableActionLease(
+  scope: DurableActionScope,
+  ownerId: string = TAB_OWNER_ID,
+): boolean {
+  if (typeof window === "undefined") return true;
+  const key = makeActionLeaseKey(scope);
+  if (!key) return true;
+  const now = Date.now();
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { ownerId?: string; expiresAt?: number };
+      if (
+        parsed.ownerId &&
+        parsed.ownerId !== ownerId &&
+        typeof parsed.expiresAt === "number" &&
+        parsed.expiresAt > now
+      ) {
+        return false;
+      }
+    }
+    localStorage.setItem(
+      key,
+      JSON.stringify({ ownerId, expiresAt: now + ACTION_LEASE_TTL_MS }),
+    );
+    emitActionRecoveryChanged();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function releaseDurableActionLease(
+  scope: DurableActionScope,
+  ownerId: string = TAB_OWNER_ID,
+): void {
+  if (typeof window === "undefined") return;
+  const key = makeActionLeaseKey(scope);
+  if (!key) return;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { ownerId?: string };
+      if (!parsed.ownerId || parsed.ownerId === ownerId) {
+        localStorage.removeItem(key);
+        emitActionRecoveryChanged();
+      }
+    }
+  } catch {
+    // Non-fatal lease release
+  }
 }
 
 function makeActionStorageKey(scope: DurableActionScope): string | null {

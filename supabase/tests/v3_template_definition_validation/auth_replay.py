@@ -1046,3 +1046,15 @@ assert ready["state"]=="unverified" and ready["host_unlock_verified"] is False a
 assert "roster_not_confirmed" in ready["blockers"] and ready["verified_invitation_count"]==1
 assert rpc("convay_read_meeting_readiness",lt,{"p_tenant_id":None,"p_record_id":bulk_id},(401,403))["code"]=="42501"
 print("BATCH_C_SQL09_REMINDER_DUE_IDEMPOTENCY_AND_READINESS_EVIDENCE_PASS",flush=True)
+
+
+# SQL09 minutes transaction; reuse the already provisioned real local actors.
+exec(compile((ROOT/"supabase/tests/v3_template_definition_validation/minutes_review_replay.py").read_text(),"minutes_review_replay.py","exec"),globals())
+
+# SQL10: actual unmocked frontend request serialization; no credentials on command line.
+import os
+lane_env={**os.environ,"CONVAY_DISPOSABLE_SUPABASE_URL":"http://127.0.0.1:54321",
+ "CONVAY_DISPOSABLE_SUPABASE_ANON_KEY":anon,"CONVAY_SQL10_EMAIL":root["email"],
+ "CONVAY_SQL10_PASSWORD":root["password"],"CONVAY_SQL10_RECORD":bulk_id,
+ "CONVAY_SQL10_USER":bulk_user,"CONVAY_SQL10_PARTICIPANT":bulk_roster()["participants"][0]["participant_id"]}
+subprocess.run(["pnpm","exec","tsx","supabase/tests/v3_template_definition_validation/real_frontend_lane.ts"],cwd=ROOT,env=lane_env,check=True)

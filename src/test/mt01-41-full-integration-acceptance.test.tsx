@@ -16,10 +16,12 @@ import {
   type PreMeetingRpcName,
 } from "../app/services/meetings/preMeetingRpcService";
 import {
+  acquireDurableActionLease,
   beginDurableActionIntent,
   clearDurableActionIntent,
   markDurableActionFailed,
   readDurableActionIntent,
+  releaseDurableActionLease,
   queueMeetingInvitationsAtomic,
   retryMeetingInvitations,
   readPreMeetingInvitations,
@@ -1121,6 +1123,26 @@ describe("Full Acceptance: Exact 2a6fa141 SQL Contracts, Durable Recovery, Atomi
     const int2 = beginDurableActionIntent(scope, { payloadFingerprint: "fp-2" });
     expect(int2.requestId).not.toBe(int1.requestId);
     clearDurableActionIntent(scope);
+
+    // 6. Cross-tab lease coordination prevents concurrent duplicate submission while another tab holds the lease
+    const modalScope = {
+      tenantId: "tenant-a",
+      actorUserId: "user-sec-a",
+      recordId: "MTG-A-1",
+      actionKey: "queue_invitations",
+    };
+    expect(acquireDurableActionLease(modalScope, "tab-other-window")).toBe(true);
+    const blockedRender = render(
+      <Provider store={store}>
+        <RecoveryProbeModal recordId="MTG-A-1" tenantId="tenant-a" />
+      </Provider>,
+    );
+    const blockedCountBefore = seenIds.length;
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    // Must reject cleanly without invoking the remote executor
+    await waitFor(() => expect(seenIds.length).toBe(blockedCountBefore));
+    blockedRender.unmount();
+    releaseDurableActionLease(modalScope, "tab-other-window");
   });
 
   it("enforces all-or-nothing atomic rollback on EndMeeting, MinutesReview, PublishMinutes, and ArchiveMeeting, plus lost-response duplicate prevention", async () => {
@@ -1350,5 +1372,16 @@ describe("Full Acceptance: Exact 2a6fa141 SQL Contracts, Durable Recovery, Atomi
     expect(serviceBarrel.split("\n").length).toBeLessThan(40);
     expect(modalBarrel).not.toMatch(/\bnadia\b/i);
     expect(serviceBarrel).not.toMatch(/\bnadia\b/i);
+
+    const liveWorkspace = fs.readFileSync(
+      path.resolve(process.cwd(), "src/app/pages/meetings/LiveMeetingWorkspace.tsx"),
+      "utf8",
+    );
+    const liveSidebar = fs.readFileSync(
+      path.resolve(process.cwd(), "src/app/pages/meetings/LiveSidebarPanels.tsx"),
+      "utf8",
+    );
+    expect(liveWorkspace).not.toMatch(/`[a-z]+-\$\{Date\.now\(\)\}`/i);
+    expect(liveSidebar).not.toMatch(/`[a-z]+-\$\{Date\.now\(\)\}`/i);
   });
 });
