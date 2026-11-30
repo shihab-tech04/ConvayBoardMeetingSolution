@@ -95,15 +95,20 @@ export function ParticipantRolesPanel({
     onValuesChange({
       allow_proxy_attendance: checked,
       ...(checked && values.proxy_cutoff_hours === undefined
-        ? { proxy_cutoff_hours: "24" }
+        ? { proxy_cutoff_hours: 24 }
         : {}),
     });
   };
 
   const handleProxyCutoffChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value.trim();
+    if (val === "") {
+      onValuesChange({ proxy_cutoff_hours: "" });
+      return;
+    }
+    const parsed = parseInt(val, 10);
     onValuesChange({
-      proxy_cutoff_hours: val === "" ? "" : String(Math.max(0, parseInt(val, 10) || 0)),
+      proxy_cutoff_hours: isNaN(parsed) ? 0 : Math.max(0, parsed),
     });
   };
 

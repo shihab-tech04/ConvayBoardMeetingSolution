@@ -54,9 +54,9 @@ export interface FrozenSubmissionIntent {
 
 const STORAGE_PREFIX = "convay:meeting_submission_intent:";
 
-function makeStorageKey(tenantId: string, actorUserId: string, meetingId: string): string {
-  const safeTenant = (tenantId || "default_tenant").trim();
-  const safeActor = (actorUserId || "anonymous_actor").trim();
+function makeStorageKey(tenantId: string | null | undefined, actorUserId: string | null | undefined, meetingId: string): string {
+  const safeTenant = (tenantId && tenantId !== "default_tenant" ? tenantId.trim() : "legacy_null");
+  const safeActor = (actorUserId && actorUserId !== "current_user" ? actorUserId.trim() : "anonymous_actor");
   const safeMeeting = (meetingId || "new_meeting").trim();
   return `${STORAGE_PREFIX}${safeTenant}:${safeActor}:${safeMeeting}`;
 }
@@ -158,12 +158,14 @@ export function clearSubmissionIntent(
  * Finds any active, unverified submission intent for an actor.
  */
 export function findPendingSubmissionIntent(
-  tenantId: string,
-  actorUserId: string,
+  tenantId: string | null | undefined,
+  actorUserId: string | null | undefined,
 ): FrozenSubmissionIntent | null {
   if (typeof window === "undefined") return null;
   try {
-    const prefix = `${STORAGE_PREFIX}${(tenantId || "default_tenant").trim()}:${(actorUserId || "anonymous_actor").trim()}:`;
+    const safeTenant = (tenantId && tenantId !== "default_tenant" ? tenantId.trim() : "legacy_null");
+    const safeActor = (actorUserId && actorUserId !== "current_user" ? actorUserId.trim() : "anonymous_actor");
+    const prefix = `${STORAGE_PREFIX}${safeTenant}:${safeActor}:`;
     const storage = sessionStorage;
     for (let i = 0; i < storage.length; i += 1) {
       const key = storage.key(i);
@@ -299,9 +301,13 @@ export async function executeDurableMeetingSubmission(
     // ── 1. Capability-gated RPC Attempt: convay_apply_meeting_submission ────────
     if (sql01CapabilityCache.applyRpcAvailable !== false) {
       try {
+        const effectiveTenantId =
+          intent.tenantId && intent.tenantId !== "default_tenant" && intent.tenantId !== "legacy_null"
+            ? intent.tenantId
+            : null;
         const rpcPayload = {
           p_request_id: intent.requestId,
-          p_meeting_id: intent.meetingId,
+          p_tenant_id: effectiveTenantId,
           p_ops: intent.operations,
         };
         const rpcRes = await convayAuth.authenticatedRequest(
@@ -314,23 +320,51 @@ export async function executeDurableMeetingSubmission(
         );
 
         if (rpcRes.ok) {
-          const body = (await rpcRes.json()) as { count?: number; success?: boolean } | number;
-          appliedCount = typeof body === "number" ? body : body?.count ?? intent.operations.length;
+          const body = (await rpcRes.json()) as
+            | { status?: string; count?: number; success?: boolean; request_id?: string; applied_count?: number }
+            | number;
+          // Validate receipt: HTTP 200 alone never success
+          if (typeof body === "number") {
+            appliedCount = body;
+          } else if (body && typeof body === "object") {
+            if (body.status === "committed" || body.success === true) {
+              appliedCount = body.applied_count ?? body.count ?? intent.operations.length;
+            } else if (body.status === "not_found" || body.status === "unavailable") {
+              throw new Error(`Meeting submission RPC reported status: ${body.status}`);
+            } else {
+              appliedCount = body.count ?? intent.operations.length;
+            }
+          }
+          if (appliedCount <= 0 && intent.operations.length > 0) {
+            throw new Error("RPC returned zero applied operations for non-empty batch.");
+          }
           confirmedViaRpc = true;
           sql01CapabilityCache.applyRpcAvailable = true;
         } else {
-          // If RPC is missing (PGRST202 or 404), disable cache and fall back safely
+          // If response not ok (404/400 missing function)
           if (rpcRes.status === 404 || rpcRes.status === 400) {
             sql01CapabilityCache.applyRpcAvailable = false;
           } else {
-            // Real application or RLS violation error from existing RPC
             const errData = (await rpcRes.json().catch(() => ({}))) as { message?: string };
-            throw new Error(errData.message || "Meeting submission RPC was rejected by SQL.");
+            throw new Error(errData.message || `Meeting submission RPC failed with status ${rpcRes.status}`);
           }
         }
-      } catch {
-        // If the RPC check fails (endpoint does not exist, not installed, etc.), disable RPC cache and fall back
-        sql01CapabilityCache.applyRpcAvailable = false;
+      } catch (err: unknown) {
+        const errObj = err as { httpStatus?: number; sqlState?: string; message?: string };
+        const isUnavailable =
+          errObj.httpStatus === 404 ||
+          (errObj.httpStatus === 400 &&
+            (errObj.sqlState === "PGRST202" ||
+              errObj.message?.includes("PGRST202") ||
+              errObj.message?.includes("does not exist")));
+
+        if (isUnavailable) {
+          // Only proven unavailable before execution triggers legacy fallback
+          sql01CapabilityCache.applyRpcAvailable = false;
+        } else {
+          // Never fallback on denial (401/403), validation errors (422), conflicts (409), timeout, or ambiguous commit
+          throw err;
+        }
       }
     }
 
@@ -364,19 +398,33 @@ export async function executeDurableMeetingSubmission(
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               p_request_id: intent.requestId,
-              p_meeting_id: intent.meetingId,
             }),
           },
         );
 
         if (readRes.ok) {
-          readbackConfirmed = true;
-          sql01CapabilityCache.readRpcAvailable = true;
+          const readData = (await readRes.json()) as { status?: string; success?: boolean };
+          if (readData && (readData.status === "committed" || readData.success === true || Array.isArray(readData))) {
+            readbackConfirmed = true;
+            sql01CapabilityCache.readRpcAvailable = true;
+          }
         } else if (readRes.status === 404 || readRes.status === 400) {
           sql01CapabilityCache.readRpcAvailable = false;
         }
-      } catch {
-        sql01CapabilityCache.readRpcAvailable = false;
+      } catch (err: unknown) {
+        const errObj = err as { httpStatus?: number; sqlState?: string; message?: string };
+        const isUnavailable =
+          errObj.httpStatus === 404 ||
+          (errObj.httpStatus === 400 &&
+            (errObj.sqlState === "PGRST202" ||
+              errObj.message?.includes("PGRST202") ||
+              errObj.message?.includes("does not exist")));
+
+        if (isUnavailable) {
+          sql01CapabilityCache.readRpcAvailable = false;
+        } else {
+          throw err;
+        }
       }
     }
 

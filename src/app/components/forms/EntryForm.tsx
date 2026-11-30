@@ -29,7 +29,7 @@ export type EntryFieldType =
   | "radio" | "checkbox" | "toggle" | "file"
   | "readonly" | "repeatable-group" | "conditional-group";
 
-export type EntryFormValue = string | string[] | boolean | File[];
+export type EntryFormValue = string | string[] | boolean | File[] | number;
 
 export interface FormField {
   key?: string;
