@@ -688,4 +688,3 @@ REVOKE ALL ON FUNCTION public.convay_company_draft_lifecycle(text,uuid,jsonb)
 GRANT EXECUTE ON FUNCTION public.convay_company_draft_lifecycle(text,uuid,jsonb)
   TO authenticated;
 COMMIT;
-

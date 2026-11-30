@@ -122,7 +122,7 @@ begin
      exit when v_condition is null;
      if pg_catalog.jsonb_typeof(v_condition) is distinct from 'object'
      or coalesce(v_condition->>'operator','') not in ('equals','in','truthy')
-     or coalesce(v_condition->>'fieldKey','')='' 
+     or coalesce(v_condition->>'fieldKey','')=''
      or not (v_field_map ? (v_condition->>'fieldKey'))
      or (v_condition->>'operator'='equals' and coalesce(pg_catalog.jsonb_typeof(v_condition->'value'),'') not in ('string','boolean'))
      or (v_condition->>'operator'='in' and pg_catalog.jsonb_typeof(v_condition->'value') is distinct from 'array') then
@@ -134,4 +134,3 @@ begin
 end $fn$;
 revoke all on function convay_private.validate_meeting_template_definition(jsonb) from public,anon,authenticated;
 COMMIT;
-
