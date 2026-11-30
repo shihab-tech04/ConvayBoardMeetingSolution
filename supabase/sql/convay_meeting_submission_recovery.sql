@@ -4,6 +4,12 @@ create table convay_private.meeting_submission_receipts (
  record_id text not null check (length(record_id) between 1 and 180),
  record_created_at timestamptz not null,
  operation text not null check (operation in ('create','update')),
+ batch_hash text,
+ meeting_id text,
+ batch_size integer,
+ child_events integer not null default 0,
+ child_refs jsonb not null default '{}'::jsonb,
+ recorded_xid xid8 not null default pg_catalog.pg_current_xact_id(),
  recorded_at timestamptz not null default pg_catalog.clock_timestamp(),
  primary key(actor_id,request_id)
 );
@@ -22,6 +28,7 @@ returns trigger language plpgsql security definer set search_path='' as $$
 declare
  v_actor uuid:=auth.uid();
  v_request_text text:=new.payload->>'request_id';
+ v_context jsonb:=nullif(pg_catalog.current_setting('convay.submission_context',true),'')::jsonb;
 begin
  if new.entity_key<>'bms.meetings' then return new; end if;
  if tg_op='UPDATE' then
@@ -36,9 +43,17 @@ begin
  or convay_private.tenant_member_active(new.tenant_id)) then
   raise exception 'Meeting request scope denied' using errcode='42501';
  end if;
- insert into convay_private.meeting_submission_receipts(actor_id,request_id,tenant_id,record_id,record_created_at,operation)
+ if v_context is not null and (
+   v_context->>'request_id' is distinct from v_request_text
+   or (v_context->>'tenant_id')::uuid is distinct from new.tenant_id
+   or v_context->>'record_id' is distinct from new.record_id
+   or v_context->>'actor_id' is distinct from v_actor::text
+   or nullif(new.payload->>'meeting_id','') is null
+ ) then raise exception 'Submission context mismatch' using errcode='22023'; end if;
+ insert into convay_private.meeting_submission_receipts(actor_id,request_id,tenant_id,record_id,record_created_at,operation,batch_hash,meeting_id,batch_size)
  values(v_actor,v_request_text::uuid,new.tenant_id,new.record_id,new.created_at,
- case when tg_op='INSERT' then 'create' else 'update' end)
+ case when tg_op='INSERT' then 'create' else 'update' end,
+ v_context->>'batch_hash',new.payload->>'meeting_id',(v_context->>'batch_size')::integer)
  on conflict(actor_id,request_id) do nothing;
  if not found then raise exception 'Meeting request already committed; recover its original record' using errcode='23505'; end if;
  return new;
@@ -76,3 +91,150 @@ grant execute on function public.convay_read_meeting_submission(uuid) to authent
 -- Duplicate creation safeguard, not exact-batch replay. Existing clients
 -- without request IDs remain compatible. Frontend must recover the original
 -- record and verify children; same-record unchanged-request updates remain legacy writes.
+
+-- SQL-01 exact-batch candidate. The original batch remains the sole write
+-- engine (SECURITY INVOKER); existing RLS, triggers and activation gates apply.
+-- A private AFTER trigger captures the actual child identities in the same
+-- transaction, including delete/recreate pairs. No receipt write grants.
+create function convay_private.record_meeting_submission_child()
+returns trigger language plpgsql security definer set search_path='' as $$
+declare
+ v_context jsonb:=nullif(pg_catalog.current_setting('convay.submission_context',true),'')::jsonb;
+ v_row public.convay_entity_records%rowtype;
+ v_receipt convay_private.meeting_submission_receipts%rowtype;
+ v_op jsonb;
+ v_action text;
+begin
+ if v_context is null then return null; end if;
+ if tg_op='DELETE' then v_row:=old; v_action:='delete';
+ elsif tg_op='INSERT' then v_row:=new; v_action:='create';
+ else v_row:=new; v_action:='update'; end if;
+ if v_row.entity_key not in ('bms.meetingParticipantLinks','bms.participants','bms.rsvp','bms.meetingAgendaLinks','bms.meetingDocumentLinks') then return null; end if;
+ select * into v_receipt from convay_private.meeting_submission_receipts
+ where actor_id=auth.uid() and request_id=(v_context->>'request_id')::uuid
+ and recorded_xid=pg_catalog.pg_current_xact_id() for update;
+ if not found or v_receipt.batch_hash is distinct from v_context->>'batch_hash'
+ or v_row.tenant_id is distinct from v_receipt.tenant_id
+ or v_row.payload->>'meeting_id' is distinct from v_receipt.meeting_id then
+   raise exception 'Submission child scope mismatch' using errcode='42501';
+ end if;
+ v_op:=v_context->'ops'->(v_receipt.child_events+1);
+ if v_op->>'entity_key' is distinct from v_row.entity_key
+ or v_op->>'action' is distinct from v_action
+ or coalesce(v_op->>'record_id',v_op->>'id',v_op->'payload'->>'id') is distinct from v_row.record_id then
+   raise exception 'Submission child operation mismatch' using errcode='22023';
+ end if;
+ update convay_private.meeting_submission_receipts
+ set child_events=child_events+1,
+ child_refs=child_refs||pg_catalog.jsonb_build_object(v_row.entity_key||':'||v_row.record_id,
+ pg_catalog.jsonb_build_object('entity_key',v_row.entity_key,'record_id',v_row.record_id,
+ 'created_at',v_row.created_at,'action',v_action))
+ where actor_id=v_receipt.actor_id and request_id=v_receipt.request_id;
+ return null;
+end $$;
+revoke all on function convay_private.record_meeting_submission_child() from public,anon,authenticated;
+create trigger convay_z9_meeting_submission_child
+after insert or update or delete on public.convay_entity_records
+for each row execute function convay_private.record_meeting_submission_child();
+
+-- Read only: recheck current actor authorization and the actual canonical rows.
+-- A committed receipt is not a guarantee that later legitimate edits never occurred.
+create function public.convay_read_meeting_submission_batch(p_request_id uuid)
+returns jsonb language plpgsql stable security invoker set search_path='' as $$
+declare
+ v_base jsonb:=public.convay_read_meeting_submission(p_request_id);
+ v_receipt convay_private.meeting_submission_receipts%rowtype;
+ v_ref jsonb;
+begin
+ if v_base->>'state'<>'committed' then return v_base; end if;
+ select * into strict v_receipt from convay_private.meeting_submission_receipts
+ where actor_id=auth.uid() and request_id=p_request_id;
+ if v_receipt.batch_hash is null then return v_base||'{"state":"legacy_receipt"}'::jsonb; end if;
+ if v_receipt.child_events<>v_receipt.batch_size-1 then
+   return v_base||'{"state":"unavailable"}'::jsonb;
+ end if;
+ for v_ref in select value from pg_catalog.jsonb_each(v_receipt.child_refs) loop
+   if not coalesce(convay_private.registry_authorized(v_ref->>'entity_key','read'),false) then
+     return v_base||'{"state":"unavailable"}'::jsonb;
+   end if;
+   if v_ref->>'action'='delete' then
+     if exists(select 1 from public.convay_entity_records r where r.entity_key=v_ref->>'entity_key' and r.record_id=v_ref->>'record_id') then
+       return v_base||'{"state":"unavailable"}'::jsonb;
+     end if;
+   elsif not exists(select 1 from public.convay_entity_records r
+     where r.entity_key=v_ref->>'entity_key' and r.record_id=v_ref->>'record_id'
+     and r.created_at=(v_ref->>'created_at')::timestamptz
+     and r.tenant_id is not distinct from v_receipt.tenant_id
+     and r.payload->>'meeting_id'=v_receipt.meeting_id) then
+       return v_base||'{"state":"unavailable"}'::jsonb;
+   end if;
+ end loop;
+ return v_base||pg_catalog.jsonb_build_object('batch_size',v_receipt.batch_size,'child_refs',v_receipt.child_refs,'meeting_id',v_receipt.meeting_id);
+end $$;
+revoke all on function public.convay_read_meeting_submission_batch(uuid) from public,anon,authenticated;
+grant execute on function public.convay_read_meeting_submission_batch(uuid) to authenticated;
+
+create function public.convay_apply_meeting_submission(p_request_id uuid,p_tenant_id uuid,p_ops jsonb)
+returns jsonb language plpgsql security invoker set search_path='' as $$
+declare
+ v_actor uuid:=auth.uid();
+ v_hash text;
+ v_first jsonb;
+ v_record_id text;
+ v_op jsonb;
+ v_receipt convay_private.meeting_submission_receipts%rowtype;
+ v_result jsonb;
+ v_count integer;
+begin
+ if v_actor is null or not coalesce(convay_private.registry_authorized('bms.meetings','read'),false)
+ or not coalesce(case when p_tenant_id is null then convay_private.legacy_unscoped_authorized()
+ else convay_private.tenant_member_active(p_tenant_id) end,false) then
+   raise exception 'Submission scope denied' using errcode='42501';
+ end if;
+ if p_request_id is null or pg_catalog.jsonb_typeof(p_ops) is distinct from 'array' then
+   raise exception 'Invalid submission' using errcode='22023';
+ end if;
+ if pg_catalog.jsonb_array_length(p_ops) not between 1 and 500 then
+   raise exception 'Invalid submission size' using errcode='22023';
+ end if;
+ v_first:=p_ops->0;
+ v_record_id:=coalesce(v_first->>'record_id',v_first->>'id',v_first->'payload'->>'id');
+ if v_first->>'entity_key' is distinct from 'bms.meetings'
+ or coalesce(v_first->>'action','') not in ('create','update')
+ or v_first->'payload'->>'request_id' is distinct from p_request_id::text
+ or v_record_id is null then raise exception 'Invalid meeting operation' using errcode='22023'; end if;
+ for v_op in select value from pg_catalog.jsonb_array_elements(p_ops) with ordinality a(value,n) where n>1 loop
+   if coalesce(v_op->>'entity_key','') not in ('bms.meetingParticipantLinks','bms.participants','bms.rsvp','bms.meetingAgendaLinks','bms.meetingDocumentLinks')
+   or coalesce(v_op->>'action','') not in ('create','update','delete') then
+     raise exception 'Invalid meeting child operation' using errcode='22023';
+   end if;
+ end loop;
+ v_hash:=pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_ops::text,'UTF8')),'hex');
+ perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(v_actor::text||':'||p_request_id::text,0));
+ select * into v_receipt from convay_private.meeting_submission_receipts
+ where actor_id=v_actor and request_id=p_request_id;
+ if found then
+   if v_receipt.batch_hash is distinct from v_hash or v_receipt.tenant_id is distinct from p_tenant_id then
+     raise exception 'Request already committed with different or legacy intent' using errcode='22023';
+   end if;
+   v_result:=public.convay_read_meeting_submission_batch(p_request_id);
+   if v_result->>'state'<>'committed' then raise exception 'Committed submission no longer available' using errcode='55000'; end if;
+   return v_result||'{"replayed":true}'::jsonb;
+ end if;
+ if nullif(pg_catalog.current_setting('convay.submission_context',true),'') is not null then
+   raise exception 'Nested meeting submission is not permitted' using errcode='22023';
+ end if;
+ perform pg_catalog.set_config('convay.submission_context',pg_catalog.jsonb_build_object(
+ 'actor_id',v_actor,'request_id',p_request_id,'tenant_id',p_tenant_id,'record_id',v_record_id,
+ 'batch_hash',v_hash,'batch_size',pg_catalog.jsonb_array_length(p_ops),'ops',p_ops)::text,true);
+ v_count:=public.convay_apply_entity_batch(p_ops);
+ perform pg_catalog.set_config('convay.submission_context','',true);
+ v_result:=public.convay_read_meeting_submission_batch(p_request_id);
+ if v_count<>pg_catalog.jsonb_array_length(p_ops) or v_result->>'state'<>'committed'
+ or (v_result->>'batch_size')::integer is distinct from v_count then
+   raise exception 'Incomplete submission readback' using errcode='55000';
+ end if;
+ return v_result||'{"replayed":false}'::jsonb;
+end $$;
+revoke all on function public.convay_apply_meeting_submission(uuid,uuid,jsonb) from public,anon,authenticated;
+grant execute on function public.convay_apply_meeting_submission(uuid,uuid,jsonb) to authenticated;
