@@ -15,7 +15,8 @@ vi.mock("../app/services/saas/companyDirectory",()=>({
   revokeCompanyMember:(...args:unknown[])=>hooks.revoke(...args),
   createProvisioningCompany:(...args:unknown[])=>hooks.provision(...args),
 }));
-vi.mock("../app/services/saas/subscriptionQuotes",()=>({
+vi.mock("../app/services/saas/subscriptionQuotes",async(importOriginal)=>({
+  ...await importOriginal<typeof import("../app/services/saas/subscriptionQuotes")>(),
   PRICE_METRICS:[],emptyQuoteForm:{},buildQuotePayload:()=>({}),estimateQuote:()=>null,
   displayMoney:()=>"",subscriptionAction:async()=>({quotes:[],invoices:[],
     payment_provider_connected:false,usage_metering_activated:false,tenant_isolation_certified:false}),
