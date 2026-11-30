@@ -46,6 +46,28 @@ jobs:
           if ! { [ "$ra" -eq 0 ] && [ "$rb" -ne 0 ]; } && ! { [ "$rb" -eq 0 ] && [ "$ra" -ne 0 ]; }; then exit 1; fi
           docker exec convay-sql01 psql -X -At -v ON_ERROR_STOP=1 -U postgres -c "select count(*) from public.convay_entity_records where record_id in ('CONCURRENT-A','CONCURRENT-B');" | grep -Fx 1
           docker exec convay-sql01 psql -X -At -v ON_ERROR_STOP=1 -U postgres -c "select count(*) from convay_private.meeting_submission_receipts where request_id='20000000-0000-4000-8000-000000000004';" | grep -Fx 1
+      - name: Verify concurrent exact-batch replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          submit() {
+            docker exec -i convay-sql01 psql -X -At -v ON_ERROR_STOP=1 -U postgres <<'SQL'
+          set role authenticated;
+          select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',false);
+          select public.convay_apply_meeting_submission(
+            '30000000-0000-4000-8000-000000000009',null,
+            '[{"entity_key":"bms.meetings","action":"create","payload":{"id":"EXACT-RACE","meeting_id":"EXACT-RACE","request_id":"30000000-0000-4000-8000-000000000009"}},{"entity_key":"bms.meetingParticipantLinks","action":"create","payload":{"id":"EXACT-RACE-L","meeting_id":"EXACT-RACE","user_id":"U1"}}]'::jsonb
+          )->>'replayed';
+          SQL
+          }
+          submit > /tmp/exact-a.log & a=$!
+          submit > /tmp/exact-b.log & b=$!
+          wait "$a"
+          wait "$b"
+          cat /tmp/exact-a.log /tmp/exact-b.log
+          cat /tmp/exact-a.log /tmp/exact-b.log | grep -Ex 'true|false' | sort | diff -u <(printf 'false\ntrue\n') -
+          docker exec convay-sql01 psql -X -At -v ON_ERROR_STOP=1 -U postgres -c "select count(*) from public.convay_entity_records where record_id in ('EXACT-RACE','EXACT-RACE-L');" | grep -Fx 2
+          docker exec convay-sql01 psql -X -At -v ON_ERROR_STOP=1 -U postgres -c "select count(*) from convay_private.meeting_submission_receipts where request_id='30000000-0000-4000-8000-000000000009' and child_events=1;" | grep -Fx 1
       - name: Destroy disposable database
         if: always()
         run: docker rm -f convay-sql01 || true
