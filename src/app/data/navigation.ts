@@ -276,34 +276,7 @@ export const NAVIGATION: MainNavDef[] = [
   },
 ];
 
-export const REPORT_META: Record<string, { icon: LucideIcon; category: string }> = {
-  "meeting-archive": { icon: FolderOpen,  category: "Archive" },
-  "minutes":         { icon: ScrollText, category: "Archive" },
-  "resolution-register": { icon: FilePen, category: "Registers" },
-  "decision-register": { icon: BadgeCheck, category: "Registers" },
-  "action-register": { icon: CopyCheck, category: "Registers" },
-  "attendance-register": { icon: ListChecks, category: "Registers" },
-  "conflict-register": { icon: Scale, category: "Registers" },
-  "meeting-performance": { icon: Activity, category: "Analytics" },
-  "participation": { icon: ArrowUpCircle, category: "Analytics" },
-  "governance": { icon: Building2, category: "Analytics" },
-  "decisions-actions": { icon: FileWarning, category: "Analytics" },
-  "financial-resource-impact": { icon: Briefcase, category: "Analytics" },
-  "audit-trail": { icon: History, category: "Audit" },
-};
-
 export const ASSESSMENT_YEARS = ["2024-25", "2023-24", "2022-23", "2021-22", "2020-21"];
-
-export const TAX_CIRCLES = [
-  "Board Secretariat",
-  "Audit Committee",
-  "Risk Committee",
-  "Executive Committee",
-  "Nomination Committee",
-  "Remuneration Committee",
-  "IT & Technology Committee",
-  "Asset-Liability Committee",
-];
 
 export const NAV_DISPLAY_LABEL: Record<string, string> = {
   home: "Home",
