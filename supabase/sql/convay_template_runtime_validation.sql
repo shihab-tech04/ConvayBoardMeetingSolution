@@ -152,6 +152,151 @@ BEGIN
 END $roster$;
 REVOKE ALL ON FUNCTION convay_private.validate_staged_participant_roster(jsonb,uuid,boolean) FROM PUBLIC,anon,authenticated;
 
+-- SQL04: tenant-scoped roster provenance and pinned leadership context.
+CREATE OR REPLACE FUNCTION convay_private.validate_staged_roster_context(
+ p_value jsonb,p_tenant_id uuid,p_context jsonb,p_complete boolean
+) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $context$
+DECLARE
+ rows_json jsonb:=(p_value#>>'{}')::jsonb; item jsonb; src jsonb;
+ uid uuid; sid text; kind text; day text:=p_context->>'meeting_date';
+ board text:=p_context->>'committee'; role_key text; role_value text;
+ role_names jsonb:='{"chairperson":"Chairperson","secretary":"Meeting Secretary","organizer":"Organizer"}';
+ member_row jsonb; matches int; category_ok boolean; org_type text;
+BEGIN
+ FOR item IN SELECT a.value FROM pg_catalog.jsonb_array_elements(rows_json) a ORDER BY a.value->>'user_id' LOOP
+   uid:=(item->>'user_id')::uuid;
+   IF pg_catalog.jsonb_array_length(item->'selection_sources')=0 THEN
+     RAISE EXCEPTION 'Participant provenance required' USING ERRCODE='23514'; END IF;
+   FOR src IN SELECT a.value FROM pg_catalog.jsonb_array_elements(item->'selection_sources') a
+              ORDER BY a.value->>'type',a.value->>'source_id' LOOP
+     kind:=src->>'type';sid:=src->>'source_id';
+     IF kind='individual' THEN CONTINUE; -- identity already checked by roster validator
+     ELSIF kind IN ('division','department') THEN
+       org_type:=CASE kind WHEN 'division' THEN 'Division' ELSE 'Department' END;
+       PERFORM 1 FROM public.convay_entity_records o JOIN public.user_profiles p ON p.user_id=uid
+        WHERE o.entity_key='bms.orgunits' AND o.tenant_id=p_tenant_id AND o.record_id=sid
+          AND o.payload->>'status'='Active' AND o.payload->>'unit_type'=org_type
+          AND sid IN (p.profile_data->>'primary_org_unit_id',p.profile_data->>'branch_id',
+                      p.profile_data->>'division_id',p.profile_data->>'department_id')
+        FOR SHARE OF o,p NOWAIT;
+       IF NOT FOUND THEN RAISE EXCEPTION 'Organizational participant source unavailable' USING ERRCODE='42501'; END IF;
+     ELSIF kind IN ('quorum','general') THEN
+       IF day IS NULL OR day !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' OR board IS NULL THEN
+         RAISE EXCEPTION 'Meeting date and board required for governance provenance' USING ERRCODE='23514';
+       END IF;
+       PERFORM 1 FROM public.convay_entity_records b
+        WHERE b.entity_key='bms.govbodies' AND b.tenant_id=p_tenant_id AND b.record_id=board
+          AND b.payload->>'status'='Active' AND sid IN (b.record_id,b.payload->>'body_id')
+        FOR SHARE NOWAIT;
+       IF NOT FOUND THEN RAISE EXCEPTION 'Governance source unavailable' USING ERRCODE='42501'; END IF;
+       matches:=0;category_ok:=false;
+       FOR member_row IN SELECT m.payload FROM public.convay_entity_records m
+         WHERE m.entity_key='bms.governance_memberships' AND m.tenant_id=p_tenant_id
+          AND m.payload->>'gov_body_id'=sid AND m.payload->>'user_id'=uid::text
+          AND m.payload->>'status'='active'
+          AND m.payload->>'start_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          AND m.payload->>'start_date'<=day
+          AND (coalesce(m.payload->>'end_date','')='' OR
+            (m.payload->>'end_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND m.payload->>'end_date'>=day))
+         ORDER BY m.record_id FOR SHARE NOWAIT LOOP
+         matches:=matches+1;
+         category_ok:=coalesce((kind='quorum')=(member_row->'counts_for_quorum'='true'::jsonb AND member_row->>'membership_role'<>'observer'),false);
+       END LOOP;
+       IF matches<>1 OR NOT category_ok THEN
+         RAISE EXCEPTION 'Effective governance membership unavailable' USING ERRCODE='42501'; END IF;
+     ELSE RAISE EXCEPTION 'Uncertified participant selection source' USING ERRCODE='23514';
+     END IF;
+   END LOOP;
+ END LOOP;
+ IF p_complete THEN
+   FOR role_key IN SELECT key FROM pg_catalog.jsonb_each(role_names) LOOP
+     IF NOT (p_context ? role_key) THEN CONTINUE; END IF;
+     role_value:=p_context->>role_key;
+     IF coalesce(role_value,'') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        OR NOT EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(rows_json) a
+          WHERE a.value->>'user_id'=role_value AND a.value->'is_required'='true'::jsonb
+           AND EXISTS(SELECT 1 FROM pg_catalog.jsonb_each_text(role_names) rn
+             WHERE p_context->>rn.key=role_value AND rn.value=a.value->>'participant_type'))
+     THEN RAISE EXCEPTION 'Required leadership roster identity missing or demoted' USING ERRCODE='23514'; END IF;
+   END LOOP;
+ END IF;
+ IF p_context ? 'allow_proxy_attendance' AND p_context->'allow_proxy_attendance'<>'null'::jsonb
+    AND pg_catalog.jsonb_typeof(p_context->'allow_proxy_attendance') IS DISTINCT FROM 'boolean' THEN
+   RAISE EXCEPTION 'Invalid proxy configuration' USING ERRCODE='23514';
+ END IF;
+ IF p_context->'allow_proxy_attendance'='true'::jsonb AND
+    nullif(p_context->>'proxy_cutoff_hours','') IS NOT NULL THEN
+   IF pg_catalog.jsonb_typeof(p_context->'proxy_cutoff_hours') IS DISTINCT FROM 'number' THEN
+     RAISE EXCEPTION 'Invalid proxy cutoff type' USING ERRCODE='23514'; END IF;
+   IF (p_context->>'proxy_cutoff_hours')::numeric NOT BETWEEN 0 AND 168 THEN
+     RAISE EXCEPTION 'Proxy cutoff must be 0 to 168 hours' USING ERRCODE='23514'; END IF;
+ END IF;
+END $context$;
+REVOKE ALL ON FUNCTION convay_private.validate_staged_roster_context(jsonb,uuid,jsonb,boolean) FROM PUBLIC,anon,authenticated;
+
+-- Read-only availability of known scheduled SQL commitments, not an external calendar.
+CREATE OR REPLACE FUNCTION convay_private.meeting_window(p_day text,p_start text,p_end text,p_zone text)
+RETURNS tstzrange LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $window$
+DECLARE z text; d date; s time; e time; start_at timestamptz; end_at timestamptz;
+BEGIN
+ IF p_day IS NULL OR p_day !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+   OR coalesce(p_start,'') !~ '^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$'
+   OR coalesce(p_end,'') !~ '^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$' THEN RETURN NULL; END IF;
+ z:=split_part(coalesce(p_zone,''),' (',1);
+ IF NOT EXISTS(SELECT 1 FROM pg_catalog.pg_timezone_names WHERE name=z) THEN RETURN NULL; END IF;
+ BEGIN d:=p_day::date;s:=p_start::time;e:=p_end::time;
+ EXCEPTION WHEN datetime_field_overflow OR invalid_datetime_format THEN RETURN NULL; END;
+ IF e<=s THEN RETURN NULL; END IF;
+ start_at:=(d+s) AT TIME ZONE z;end_at:=(d+e) AT TIME ZONE z;
+ IF end_at<=start_at OR (start_at AT TIME ZONE z)<>(d+s) OR (end_at AT TIME ZONE z)<>(d+e) THEN RETURN NULL; END IF;
+ RETURN tstzrange(start_at,end_at,'[)');
+END $window$;
+REVOKE ALL ON FUNCTION convay_private.meeting_window(text,text,text,text) FROM PUBLIC,anon,authenticated;
+CREATE OR REPLACE FUNCTION public.convay_read_participant_availability(
+ p_tenant_id uuid,p_user_ids uuid[],p_meeting_date text,p_start_time text,p_end_time text,p_time_zone text,
+ p_exclude_meeting_id text DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $availability$
+DECLARE w tstzrange; uid uuid; result jsonb:='[]'; conflicts int; unknowns int;
+BEGIN
+ IF auth.uid() IS NULL OR p_tenant_id IS NULL THEN RAISE EXCEPTION 'Company access required' USING ERRCODE='42501'; END IF;
+ PERFORM 1 FROM convay_private.tenant_memberships m JOIN convay_private.tenants t ON t.id=m.tenant_id
+ JOIN public.user_profiles p ON p.user_id=m.user_id
+ WHERE m.tenant_id=p_tenant_id AND m.user_id=auth.uid() AND m.membership_role='tenant_admin'
+   AND m.membership_state='active' AND m.revoked_at IS NULL AND p.account_status='active'
+   AND t.lifecycle_state IN ('active','provisioning') FOR SHARE OF m,t,p NOWAIT;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Company access required' USING ERRCODE='42501'; END IF;
+ w:=convay_private.meeting_window(p_meeting_date,p_start_time,p_end_time,p_time_zone);
+ IF w IS NULL OR coalesce(cardinality(p_user_ids),0) NOT BETWEEN 1 AND 200
+    OR (SELECT count(DISTINCT x) FROM unnest(p_user_ids) x)<>cardinality(p_user_ids)
+ THEN RAISE EXCEPTION 'Valid meeting window and unique member IDs required' USING ERRCODE='22023'; END IF;
+ FOR uid IN SELECT x FROM unnest(p_user_ids) x ORDER BY x LOOP
+   PERFORM 1 FROM convay_private.tenant_memberships m JOIN public.user_profiles p ON p.user_id=m.user_id
+     WHERE m.tenant_id=p_tenant_id AND m.user_id=uid AND m.membership_state='active'
+       AND m.revoked_at IS NULL AND p.account_status='active' FOR SHARE OF m,p NOWAIT;
+   IF NOT FOUND THEN RAISE EXCEPTION 'Company participant unavailable' USING ERRCODE='42501'; END IF;
+   WITH meetings AS (
+     SELECT convay_private.meeting_window(m.payload->>'meeting_date',m.payload->>'start_time',
+       m.payload->>'end_time',m.payload->>'time_zone') AS mw
+     FROM public.convay_entity_records m WHERE m.entity_key='bms.meetings' AND m.tenant_id=p_tenant_id
+      AND m.record_id IS DISTINCT FROM p_exclude_meeting_id
+      AND (p_exclude_meeting_id IS NULL OR m.payload->>'meeting_id' IS DISTINCT FROM p_exclude_meeting_id)
+      AND m.payload->>'approval_status' IN ('Scheduled','Published','In Progress')
+      AND EXISTS(SELECT 1 FROM public.convay_entity_records l
+        WHERE l.entity_key='bms.meetingParticipantLinks' AND l.tenant_id=p_tenant_id
+          AND l.payload->>'meeting_id' IN (m.record_id,m.payload->>'meeting_id')
+          AND l.payload->>'user_id'=uid::text)
+   )
+   SELECT count(*) FILTER(WHERE mw && w),count(*) FILTER(WHERE mw IS NULL) INTO conflicts,unknowns FROM meetings;
+   result:=result||pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('user_id',uid,
+      'known_conflicts',conflicts,'unknown_commitments',unknowns,
+      'state',CASE WHEN conflicts>0 THEN 'conflict' WHEN unknowns>0 THEN 'unknown' ELSE 'no_known_conflict' END));
+ END LOOP;
+ RETURN pg_catalog.jsonb_build_object('tenant_id',p_tenant_id,'source','convay_scheduled_meetings',
+   'external_calendar_verified',false,'participants',result);
+END $availability$;
+REVOKE ALL ON FUNCTION public.convay_read_participant_availability(uuid,uuid[],text,text,text,text,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.convay_read_participant_availability(uuid,uuid[],text,text,text,text,text) TO authenticated;
+
 -- SQL03 file reference: reuse versioned document content and actual private
 -- Storage object identity. No bytes, browser File, mutable latest pointer,
 -- arbitrary URLs, client size or client MIME can substitute for a stored file.
@@ -271,6 +416,7 @@ declare
  typ text; ui text; source text; active boolean; missing boolean; k text; dep text;
  n numeric; lim numeric; member_id uuid; member_value jsonb; member_values jsonb;
  option_value jsonb; option_values jsonb;
+ roster_context jsonb:='{}'; context_key text; context_id text;
 begin
  if p_tenant_id is null then raise exception 'Company context required' using errcode='42501'; end if;
  perform convay_private.validate_meeting_template_definition(p_definition);
@@ -287,6 +433,13 @@ begin
      ids:=ids||pg_catalog.jsonb_build_object(meta->>'id',meta);
    end loop;
  end if;
+ FOREACH context_key IN ARRAY ARRAY['meeting_date','committee','chairperson','secretary','organizer','allow_proxy_attendance','proxy_cutoff_hours'] LOOP
+   context_id:=coalesce(map->>context_key,context_key);
+   IF EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(p_definition->'steps') a
+      CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(a.value->'fields') b WHERE b.value->>'id'=context_id) THEN
+     roster_context:=roster_context||pg_catalog.jsonb_build_object(context_key,p_values->context_id);
+   END IF;
+ END LOOP;
  for s in select value from pg_catalog.jsonb_array_elements(p_definition->'steps') loop
   for f in select value from pg_catalog.jsonb_array_elements(s->'fields') loop
    field_id:=f->>'id'; typ:=f->>'type'; x:=p_values->field_id;
@@ -403,6 +556,8 @@ begin
    -- and source metadata do not grant authority; membership is checked above.
    if source='static' and typ='participants' then
      perform convay_private.validate_staged_participant_roster(x,p_tenant_id,
+       active and not p_partial and (coalesce((f->>'required')::boolean,false) or not missing));
+     perform convay_private.validate_staged_roster_context(x,p_tenant_id,roster_context,
        active and not p_partial and (coalesce((f->>'required')::boolean,false) or not missing));
      continue;
    end if;

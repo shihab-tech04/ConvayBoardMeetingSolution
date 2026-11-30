@@ -563,6 +563,78 @@ assert sql("select lifecycle_state from convay_private.tenants where id='"+tenan
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
 print("SQL03_FILE_VERSION_STORAGE_AUTH_REST_PASS",flush=True)
 
+# SQL04 source authority, leadership and availability. Existing concurrent
+# roster and file tests retained; no provisioning tenant activation.
+assert stage_roster([{**member,"selection_sources":[]}],(400,))["code"]=="23514"
+role_fields=[{"id":"participant_id","type":"participants","label":"Participants","required":True},
+ {"id":"chairperson","type":"text","label":"Chairperson","required":True},
+ {"id":"secretary","type":"text","label":"Secretary","required":True},
+ {"id":"organizer","type":"text","label":"Organizer","required":True},
+ {"id":"allow_proxy_attendance","type":"checkbox","label":"Allow proxy","required":True},
+ {"id":"proxy_cutoff_hours","type":"number","label":"Proxy cutoff","required":False}]
+role_template=manage("create",{"tenant_id":tenant_id,"template_key":"sql04-leadership","title":"Leadership roster","definition":{"steps":[step("step_one",role_fields)]}})
+manage("publish",{"template_id":role_template["template_id"],"expected_revision":1})
+def role_stage(rows,expected=(200,),partial=False,**patch):
+    payload={"request_id":rid(),"template_id":role_template["template_id"],"template_revision":1,
+      "meeting_title":"Leadership roster draft","values":{"participant_id":roster_value(rows),
+      "chairperson":legacy["id"],"secretary":legacy["id"],"organizer":legacy["id"],
+      "allow_proxy_attendance":True,"proxy_cutoff_hours":24,**patch}}
+    if partial: payload.update({"wizard_step_id":"step_one","partial_save":True})
+    return rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,"p_payload":payload},expected)
+leader={**member,"participant_type":"Chairperson"}
+assert role_stage([leader])["meeting_activation_enabled"] is False
+assert role_stage([member],(400,))["code"]=="23514"
+assert role_stage([leader],(400,),proxy_cutoff_hours=169)["code"]=="23514"
+assert role_stage([],partial=True)["meeting_activation_enabled"] is False
+gov_fields=[{"id":"participant_id","type":"participants","label":"Participants","required":True},
+ {"id":"meeting_date","type":"date","label":"Meeting date","required":True},
+ {"id":"committee","type":"text","label":"Committee","required":True}]
+gov_template=manage("create",{"tenant_id":tenant_id,"template_key":"sql04-roster-governance","title":"Governance roster","definition":{"steps":[step("step_one",gov_fields)]}})
+manage("publish",{"template_id":gov_template["template_id"],"expected_revision":1})
+sql(f"""
+BEGIN;
+SET LOCAL session_replication_role=replica;
+INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by,updated_by)
+VALUES ('bms.governance_memberships','sql04-effective-member',
+ '{{"id":"sql04-effective-member","user_id":"{legacy['id']}","gov_body_id":"sql03-gov-active","membership_role":"member","is_voting_member":true,"counts_for_quorum":true,"start_date":"2026-01-01","end_date":"2026-12-31","status":"active"}}',
+ '{tenant_id}','{legacy['id']}','{legacy['id']}');
+COMMIT;
+""")
+gov_member={**member,"selection_sources":[{"type":"quorum","source_id":"sql03-gov-active","source_label":"Board"}]}
+def gov_roster(row,day="2026-12-01",expected=(200,)):
+    return rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,"p_payload":{
+       "request_id":rid(),"template_id":gov_template["template_id"],"template_revision":1,"meeting_title":"Governance roster",
+       "values":{"participant_id":roster_value([row]),"meeting_date":day,"committee":"sql03-gov-active"}}},expected)
+assert gov_roster(gov_member)["meeting_activation_enabled"] is False
+assert gov_roster(gov_member,"2027-01-01",(401,403))["code"]=="42501"
+assert gov_roster({**gov_member,"selection_sources":[{"type":"general","source_id":"sql03-gov-active","source_label":"Wrong category"}]},expected=(401,403))["code"]=="42501"
+def availability(token,tenant,users,day="2026-12-01",start="10:30",end="11:30",expected=(200,),exclude=None):
+    return rpc("convay_read_participant_availability",token,{"p_tenant_id":tenant,
+        "p_user_ids":users,"p_meeting_date":day,"p_start_time":start,"p_end_time":end,
+        "p_time_zone":"Asia/Dhaka (GMT+6)","p_exclude_meeting_id":exclude},expected)
+assert availability(lt,tenant_id,[legacy["id"]])["participants"][0]["state"]=="no_known_conflict"
+assert availability(lt,tenant_id,[outsider["id"]],expected=(401,403))["code"]=="42501"
+assert availability(lt,tenant_id,[legacy["id"]],start="12:00",end="11:00",expected=(400,))["code"]=="22023"
+sql(f"""
+BEGIN;
+SET LOCAL session_replication_role=replica;
+INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by,updated_by)
+VALUES ('bms.meetings','sql04-scheduled-snapshot',
+ '{{"id":"sql04-scheduled-snapshot","meeting_id":"sql04-scheduled-snapshot","approval_status":"Scheduled","meeting_date":"2026-12-01","start_time":"10:00","end_time":"11:00","time_zone":"Asia/Dhaka (GMT+6)"}}',
+ '{file_tenant}','{root['id']}','{root['id']}'),
+ ('bms.meetingParticipantLinks','sql04-scheduled-link',
+ '{{"id":"sql04-scheduled-link","meeting_id":"sql04-scheduled-snapshot","user_id":"{root['id']}"}}',
+ '{file_tenant}','{root['id']}','{root['id']}');
+COMMIT;
+""")
+assert availability(rt,file_tenant,[root["id"]])["participants"][0]["state"]=="conflict"
+assert availability(rt,file_tenant,[root["id"]],start="11:00",end="12:00")["participants"][0]["state"]=="no_known_conflict"
+assert availability(rt,file_tenant,[root["id"]],exclude="sql04-scheduled-snapshot")["participants"][0]["state"]=="no_known_conflict"
+assert availability(rt,file_tenant,[root["id"]])["external_calendar_verified"] is False
+sql("BEGIN; SET LOCAL session_replication_role=replica; DELETE FROM public.convay_entity_records WHERE record_id IN ('sql04-scheduled-link','sql04-scheduled-snapshot'); COMMIT;")
+print("SQL04_ROSTER_PROVENANCE_LEADERSHIP_PROXY_AVAILABILITY_PASS",flush=True)
+
+
 
 
 
