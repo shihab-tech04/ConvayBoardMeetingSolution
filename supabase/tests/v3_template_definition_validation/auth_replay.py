@@ -364,9 +364,10 @@ def stage_choice(template_id,field_id,value,expected=(200,),partial=False):
              "meeting_title":"Optional selection draft","values":{field_id:value}}
     if partial: payload.update({"wizard_step_id":"step_one","partial_save":True})
     return rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,"p_payload":payload},expected)
-def assert_choice_readback(receipt,field_id,value):
+def assert_choice_readback(receipt,field_id,value,expected_values=None):
     stored=rpc("convay_company_draft_lifecycle",lt,{"p_action":"read","p_tenant_id":tenant_id,"p_payload":{"draft_id":receipt["draft_id"]}})["draft"]
-    assert stored["values"]=={field_id:value}
+    expected_values = {field_id:value} if expected_values is None else expected_values
+    assert stored["values"]==expected_values, (stored["values"], expected_values)
     assert receipt["meeting_activation_enabled"] is False
 
 optional_member=linked_option_template("bms_users","optional_id","optional_member","Optional member","searchable-select","sql03-optional-member",required=False)
@@ -446,11 +447,11 @@ def stage_roster(rows,expected=(200,),partial=False,context=None):
     if partial: payload.update({"wizard_step_id":"step_one","partial_save":True})
     return rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,"p_payload":payload},expected)
 member=roster_link(legacy["id"],selection_sources=[{"type":"quorum","source_id":"sql03-gov-active","source_label":"Board"}])
-assert_choice_readback(stage_roster([member]),"participant_id",roster_value([member]))
-assert_choice_readback(stage_roster([],partial=True),"participant_id","[]")
+assert_choice_readback(stage_roster([member]),"participant_id",roster_value([member]),roster_values([member]))
+assert_choice_readback(stage_roster([],partial=True),"participant_id","[]",roster_values([]))
 observer=roster_link(root["id"],member_category="general",participant_type="Observer",
     is_required=False,attendance_requirement="Optional",voting_eligible=False,quorum_eligible=False)
-assert_choice_readback(stage_roster([member,observer]),"participant_id",roster_value([member,observer]))
+assert_choice_readback(stage_roster([member,observer]),"participant_id",roster_value([member,observer]),roster_values([member,observer]))
 proxy=roster_link(legacy["id"],allow_proxy=True)
 assert stage_roster([proxy],(400,))["code"]=="23514"
 assert stage_roster([proxy],context={"allow_proxy_attendance":True,"proxy_cutoff_hours":24})["meeting_activation_enabled"] is False
