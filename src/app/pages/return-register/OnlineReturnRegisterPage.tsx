@@ -8,7 +8,7 @@ import { fc, BADGE } from "../modulePageUtils";
 import { buildMeetingRegisterFilters, meetingRegisterSourceState } from "./meetingRegisterReadiness";
 import { normalizeMeetingIdentity, validateMeetingIdentity } from "./meetingIdentity";
 import { normalizeMeetingSchedule, validateMeetingSchedule } from "./meetingSchedule";
-import { meetingApprovalSchedulingBlocker } from "./meetingApprovalPrerequisite";
+import { assertMeetingApprovalConfiguration, meetingApprovalSchedulingBlocker, readMeetingApprovalRecord } from "./meetingApprovalPrerequisite";
 import { meetingAccessBlockers, meetingUpdateAccessBlockers, meetingWizardAccess } from "./meetingAccess";
 import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "./meetingAgendaSelection";
 import { resolveMeetingDraftTarget } from "./meetingDraftTarget";
@@ -492,10 +492,32 @@ export function OnlineReturnRegisterPage() {
       if (lifecycleTransitionsInFlight.current.has(recordId)) return;
       lifecycleTransitionsInFlight.current.add(recordId);
       try {
-        const saved = await registry.update(recordId, { approval_status: "Pending Approval" } as never);
-        if (saved !== true) throw new Error("Meeting submission was not confirmed. Refresh and retry.");
+        const request = async (path: string, init?: RequestInit) => {
+          if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
+          const response = await convayAuth.authenticatedRequest(path, init);
+          if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
+          return response;
+        };
+        const current = await readMeetingApprovalRecord(request, recordId);
+        if (current.payload.approval_status !== "Draft" || !resolveMeetingActions(current.payload)
+          .some(action => action.id === "submit_for_approval" && action.visible && action.enabled)) {
+          throw new Error("This meeting is no longer an eligible draft. Refresh the meeting register.");
+        }
         if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
-        await registry.refresh?.();
+        // Preserve the existing version-checked registry contract for submission.
+        await convayAuth.registry("bms.meetings", "update",
+          { ...current.payload, approval_status: "Pending Approval" }, current.revision);
+        const persisted = await readMeetingApprovalRecord(request, recordId);
+        if (persisted.tenant_id !== current.tenant_id || persisted.revision <= current.revision ||
+            persisted.payload.approval_status !== "Pending Approval") {
+          throw new Error("Submission write was acknowledged but readback did not confirm Pending Approval. Refresh before retrying.");
+        }
+        try {
+          await registry.refresh?.();
+        } catch {
+          toast.warning("Meeting submitted for approval, but the register could not refresh. Reload to see the saved status.");
+          return;
+        }
         toast.success("Meeting submitted for approval.");
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "Unable to submit the meeting. Refresh and retry.");
@@ -1356,6 +1378,7 @@ export function OnlineReturnRegisterPage() {
       try {
         const verified = await readCurrentDraft(draftTarget?.recordId ?? mid,mid,false);
         assertDraftRelationshipReadback(verified,relationships,savedStep.index);
+        assertMeetingApprovalConfiguration(verified.meeting as unknown as Record<string, unknown>, values);
         toast.success(`"${title}" saved as Draft.`);
       } catch (error) {
         toast.warning(error instanceof Error && error.message.includes("write was acknowledged")
