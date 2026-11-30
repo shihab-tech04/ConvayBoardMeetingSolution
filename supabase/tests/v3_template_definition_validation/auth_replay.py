@@ -438,6 +438,93 @@ assert stage_roster([roster_link(rid())],(401,403))["code"]=="42501"
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
 print("SQL04_STAGED_ROSTER_IDENTITY_ATTENDANCE_AND_SCOPE_PASS",flush=True)
 
+# SQL03 file integration: a pre-existing ACTIVE synthetic tenant snapshot in
+# the isolated replay database only; never activate the provisioning fixture.
+# Seed document/version metadata using the same restore-fixture convention as
+# the governance fixtures. Every Storage byte upload/read uses genuine HTTP
+# with an authenticated user and all production RLS policies/triggers enabled.
+file_tenant=rid()
+doc_id="sql03-doc-"+rid()
+doc_version="sql03-version-"+rid()
+other_doc="sql03-other-"+rid()
+object_path=f"{doc_id}/{doc_version}/original/{rid()}"
+content_id=f"file:{doc_id}:{doc_version}"
+sql(f"""
+BEGIN;
+INSERT INTO convay_private.tenants(id,display_name,lifecycle_state)
+VALUES ('{file_tenant}','SQL03 active snapshot fixture','active');
+INSERT INTO convay_private.tenant_memberships(tenant_id,user_id,membership_role,membership_state)
+VALUES ('{file_tenant}','{root['id']}','tenant_admin','active');
+SET LOCAL session_replication_role=replica;
+INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by,updated_by)
+VALUES
+ ('bms.documents','{doc_id}', '{{"id":"{doc_id}","doc_id":"{doc_id}","confidentiality":"Private","approval_status":"Draft"}}','{file_tenant}','{root['id']}','{root['id']}'),
+ ('bms.docversions','{doc_version}', '{{"id":"{doc_version}","version_id":"{doc_version}","document_id":"{doc_id}"}}','{file_tenant}','{root['id']}','{root['id']}'),
+ ('bms.documents','{other_doc}', '{{"id":"{other_doc}","doc_id":"{other_doc}","confidentiality":"Private"}}','{second_id}','{outsider['id']}','{outsider['id']}');
+COMMIT;
+""")
+file_bytes=b"Convay isolated document bytes"
+def storage_http(path,token,data=None,method=None,expected=(200,201)):
+    headers={"apikey":anon,"Authorization":"Bearer "+token}
+    if data is not None: headers["Content-Type"]="text/plain"
+    req=Request(base+"/storage/v1/"+path,data,headers,method=method)
+    try:
+        with urlopen(req,timeout=30) as response:
+            status,raw=response.status,response.read()
+    except HTTPError as exc:
+        status,raw=exc.code,exc.read()
+    assert status in expected, f"Unexpected Storage HTTP status {status}"
+    return raw
+storage_http("object/convay-documents/"+object_path,rt,file_bytes,"POST")
+assert storage_http("object/authenticated/convay-documents/"+object_path,rt)==file_bytes
+storage_http("object/authenticated/convay-documents/"+object_path,lt,expected=(400,401,403,404))
+call("/rest/v1/convay_document_content",rt,{"id":content_id,"document_id":doc_id,
+    "version_id":doc_version,"content_type":"original_file","storage_path":object_path,
+    "mime_type":"text/plain","file_name":"fixture.txt","size":len(file_bytes)},method="POST")
+def file_ref(token,tenant,document,version,expected=(200,)):
+    return rpc("convay_read_staged_file_reference",token,{"p_tenant_id":tenant,
+       "p_document_id":document,"p_version_id":version},expected)
+for attempt in range(30):
+    if "/rpc/convay_read_staged_file_reference" in call("/rest/v1/",rt).get("paths",{}):
+        break
+    if attempt==29: raise AssertionError("File reference RPC schema cache not ready")
+    time.sleep(1)
+ref=file_ref(rt,file_tenant,doc_id,doc_version)
+assert ref["content_id"]==content_id and ref["storage_path"]==object_path and ref["storage_version"]
+assert file_ref(rt,tenant_id,doc_id,doc_version,(401,403))["code"]=="42501"
+assert file_ref(lt,file_tenant,doc_id,doc_version,(401,403))["code"]=="42501"
+assert file_ref(rt,file_tenant,other_doc,doc_version,(401,403))["code"]=="42501"
+assert file_ref(rt,file_tenant,doc_id,"latest",(400,))["code"]=="23514"
+def file_manage(action,payload):
+    return rpc("convay_meeting_template_manage",rt,{"p_action":action,"p_payload":{"request_id":rid(),**payload}})
+ft=file_manage("create",{"tenant_id":file_tenant,"template_key":"sql03-file-verified","title":"Verified file","definition":file_definition})
+file_manage("publish",{"template_id":ft["template_id"],"expected_revision":1})
+def file_stage(values,expected=(200,),request=None):
+    return rpc("convay_company_meeting_drafts",rt,{"p_action":"create","p_tenant_id":file_tenant,
+       "p_payload":{"request_id":request or rid(),"template_id":ft["template_id"],"template_revision":1,
+                    "meeting_title":"Verified file draft","values":{"file_id":values}}},expected)
+frid=rid()
+fr=file_stage([ref],request=frid)
+assert file_stage([ref],request=frid)==fr
+read=rpc("convay_company_draft_lifecycle",rt,{"p_action":"read","p_tenant_id":file_tenant,
+   "p_payload":{"draft_id":fr["draft_id"]}})["draft"]
+assert read["values"]=={"file_id":[ref]}
+assert file_stage([])["meeting_activation_enabled"] is False
+for bad in [[{}],[ref,ref],[{**ref,"storage_version":"stale"}],[{**ref,"storage_path":"other"}],
+            [{**ref,"size":1}],[ref]*6]:
+    assert file_stage(bad,(400,))["code"]=="23514"
+# Replacing content metadata cannot certify different bytes/size.
+call("/rest/v1/convay_document_content?id=eq."+content_id,rt,{"size":1},method="PATCH")
+assert file_stage([ref],(400,))["code"]=="23514"
+call("/rest/v1/convay_document_content?id=eq."+content_id,rt,{"size":len(file_bytes)},method="PATCH")
+# Delete the actual private Storage object using the same authenticated actor.
+storage_http("object/convay-documents/"+object_path,rt,method="DELETE",expected=(200,204))
+assert file_stage([ref],(401,403))["code"]=="42501"
+assert sql("select lifecycle_state from convay_private.tenants where id='"+tenant_id+"';",tuples=True)=="provisioning"
+assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
+print("SQL03_FILE_VERSION_STORAGE_AUTH_REST_PASS",flush=True)
+
+
 
 
 # SQL-01 is independent of template metadata; install it only after SQL-03

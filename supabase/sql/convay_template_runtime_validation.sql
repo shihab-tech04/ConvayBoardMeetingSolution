@@ -138,6 +138,116 @@ BEGIN
 END $roster$;
 REVOKE ALL ON FUNCTION convay_private.validate_staged_participant_roster(jsonb,uuid,boolean) FROM PUBLIC,anon,authenticated;
 
+-- SQL03 file reference: reuse versioned document content and actual private
+-- Storage object identity. No bytes, browser File, mutable latest pointer,
+-- arbitrary URLs, client size or client MIME can substitute for a stored file.
+CREATE OR REPLACE FUNCTION convay_private.resolve_staged_file_reference(
+ p_tenant_id uuid,p_document_id text,p_version_id text
+) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $file$
+DECLARE
+ c public.convay_document_content%ROWTYPE;
+ o storage.objects%ROWTYPE;
+ v_actor uuid:=auth.uid();
+BEGIN
+ IF v_actor IS NULL OR p_tenant_id IS NULL OR p_document_id IS NULL OR p_version_id IS NULL
+    OR length(p_document_id) NOT BETWEEN 1 AND 160 OR length(p_version_id) NOT BETWEEN 1 AND 160
+    OR p_document_id !~ '^[a-zA-Z0-9_-]+$' OR p_version_id !~ '^[a-zA-Z0-9_-]+$'
+    OR p_version_id='latest' THEN
+   RAISE EXCEPTION 'Canonical document and version required' USING ERRCODE='23514';
+ END IF;
+ PERFORM 1 FROM convay_private.tenant_memberships m
+ JOIN convay_private.tenants t ON t.id=m.tenant_id
+ JOIN public.user_profiles p ON p.user_id=m.user_id
+ WHERE m.tenant_id=p_tenant_id AND m.user_id=v_actor
+   AND m.membership_state='active' AND m.revoked_at IS NULL AND m.revision>0
+   AND t.lifecycle_state='active' AND p.account_status='active'
+ FOR SHARE OF m,t,p NOWAIT;
+ IF NOT FOUND OR NOT coalesce(convay_private.registry_authorized('bms.documents','read'),false)
+    OR NOT coalesce(convay_private.registry_authorized('bms.docversions','read'),false)
+    OR NOT coalesce(convay_private.document_scope_authorized(p_document_id,'view'),false) THEN
+   RAISE EXCEPTION 'Document reference unavailable' USING ERRCODE='42501';
+ END IF;
+ PERFORM 1 FROM public.convay_entity_records d
+ JOIN public.convay_entity_records v ON v.entity_key='bms.docversions'
+    AND v.record_id=p_version_id AND v.tenant_id=d.tenant_id
+    AND v.payload->>'document_id'=d.record_id AND v.payload->>'version_id'=v.record_id
+ WHERE d.entity_key='bms.documents' AND d.record_id=p_document_id
+   AND d.tenant_id=p_tenant_id AND d.payload->>'doc_id'=p_document_id
+ FOR SHARE OF d,v NOWAIT;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Document reference unavailable' USING ERRCODE='42501'; END IF;
+ SELECT * INTO c FROM public.convay_document_content
+ WHERE id='file:'||p_document_id||':'||p_version_id
+   AND document_id=p_document_id AND version_id=p_version_id AND content_type='original_file'
+ FOR SHARE NOWAIT;
+ IF NOT FOUND OR c.storage_path IS NULL
+    OR split_part(c.storage_path,'/',1)<>p_document_id
+    OR split_part(c.storage_path,'/',2)<>p_version_id
+    OR split_part(c.storage_path,'/',3)<>'original'
+    OR split_part(c.storage_path,'/',4) !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    OR array_length(string_to_array(c.storage_path,'/'),1)<>4
+    OR NOT coalesce(convay_private.storage_tenant_member_active(c.storage_path),false) THEN
+   RAISE EXCEPTION 'Document content unavailable' USING ERRCODE='42501';
+ END IF;
+ SELECT * INTO o FROM storage.objects
+ WHERE bucket_id='convay-documents' AND name=c.storage_path
+ FOR SHARE NOWAIT;
+ IF NOT FOUND OR nullif(o.version,'') IS NULL OR o.metadata IS NULL
+    OR coalesce(o.metadata->>'size','') !~ '^[0-9]{1,12}$'
+    OR nullif(o.metadata->>'mimetype','') IS NULL
+    OR NOT EXISTS (SELECT 1 FROM storage.buckets b WHERE b.id='convay-documents' AND NOT b.public)
+ THEN RAISE EXCEPTION 'Private stored object unavailable' USING ERRCODE='42501'; END IF;
+ -- EntryForm file default: max 5 files, 2 MB each. The authoritative
+ -- object metadata (not user metadata or request fields) must match content.
+ IF (o.metadata->>'size')::bigint NOT BETWEEN 1 AND 2097152
+    OR c.size IS DISTINCT FROM (o.metadata->>'size')::bigint
+    OR c.mime_type IS DISTINCT FROM o.metadata->>'mimetype' THEN
+   RAISE EXCEPTION 'Stored file metadata or size invalid' USING ERRCODE='23514';
+ END IF;
+ RETURN pg_catalog.jsonb_build_object('document_id',p_document_id,'version_id',p_version_id,
+   'content_id',c.id,'storage_path',c.storage_path,'storage_version',o.version);
+END $file$;
+REVOKE ALL ON FUNCTION convay_private.resolve_staged_file_reference(uuid,text,text) FROM PUBLIC,anon,authenticated;
+
+-- Narrow read-only lookup for Gemini; no write, download or extra access grant.
+CREATE OR REPLACE FUNCTION public.convay_read_staged_file_reference(
+ p_tenant_id uuid,p_document_id text,p_version_id text
+) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $fn$
+BEGIN
+ RETURN convay_private.resolve_staged_file_reference(p_tenant_id,p_document_id,p_version_id);
+END $fn$;
+REVOKE ALL ON FUNCTION public.convay_read_staged_file_reference(uuid,text,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.convay_read_staged_file_reference(uuid,text,text) TO authenticated;
+
+CREATE OR REPLACE FUNCTION convay_private.validate_staged_file_references(p_value jsonb,p_tenant_id uuid)
+RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $fn$
+DECLARE item jsonb; canonical jsonb;
+BEGIN
+ IF pg_catalog.jsonb_typeof(p_value) IS DISTINCT FROM 'array' THEN
+   RAISE EXCEPTION 'Canonical stored file references required' USING ERRCODE='23514';
+ END IF;
+ IF pg_catalog.jsonb_array_length(p_value)>5 THEN
+   RAISE EXCEPTION 'Too many stored files' USING ERRCODE='23514';
+ END IF;
+ FOR item IN SELECT a.value FROM pg_catalog.jsonb_array_elements(p_value) a
+             ORDER BY a.value->>'document_id',a.value->>'version_id' LOOP
+   IF pg_catalog.jsonb_typeof(item) IS DISTINCT FROM 'object'
+      OR EXISTS(SELECT 1 FROM unnest(ARRAY['document_id','version_id','content_id','storage_path','storage_version']) k
+                WHERE pg_catalog.jsonb_typeof(item->k) IS DISTINCT FROM 'string')
+      OR (SELECT count(*) FROM pg_catalog.jsonb_object_keys(item))<>5 THEN
+     RAISE EXCEPTION 'Invalid stored file reference' USING ERRCODE='23514';
+   END IF;
+   canonical:=convay_private.resolve_staged_file_reference(p_tenant_id,item->>'document_id',item->>'version_id');
+   IF canonical IS DISTINCT FROM item THEN
+     RAISE EXCEPTION 'Stored file reference has changed' USING ERRCODE='23514';
+   END IF;
+ END LOOP;
+ IF (SELECT count(DISTINCT a.value->>'content_id') FROM pg_catalog.jsonb_array_elements(p_value) a)
+    <>pg_catalog.jsonb_array_length(p_value) THEN
+   RAISE EXCEPTION 'Duplicate stored file reference' USING ERRCODE='23514';
+ END IF;
+END $fn$;
+REVOKE ALL ON FUNCTION convay_private.validate_staged_file_references(jsonb,uuid) FROM PUBLIC,anon,authenticated;
+
 create or replace function convay_private.validate_meeting_template_values(
  p_definition jsonb,p_values jsonb,p_partial boolean,p_tenant_id uuid
 ) returns void language plpgsql volatile security invoker set search_path='' as $fn$
@@ -280,6 +390,13 @@ begin
    if source='static' and typ='participants' then
      perform convay_private.validate_staged_participant_roster(x,p_tenant_id,
        active and not p_partial and (coalesce((f->>'required')::boolean,false) or not missing));
+     continue;
+   end if;
+   if source='static' and typ='file' then
+     if active and not missing and coalesce(rules->>'pattern','')<>'' then
+       raise exception 'Custom regex requires certified cross-runtime validation' using errcode='23514';
+     end if;
+     perform convay_private.validate_staged_file_references(x,p_tenant_id);
      continue;
    end if;
    -- Never accept a fake linked record for an uncertified source.
