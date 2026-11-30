@@ -167,6 +167,15 @@ BEGIN
    uid:=(item->>'user_id')::uuid;
    IF pg_catalog.jsonb_array_length(item->'selection_sources')=0 THEN
      RAISE EXCEPTION 'Participant provenance required' USING ERRCODE='23514'; END IF;
+   IF (item->'voting_eligible'='true'::jsonb OR item->'quorum_eligible'='true'::jsonb)
+      AND NOT EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(item->'selection_sources') a
+        WHERE a.value->>'type' IN ('quorum','general')) THEN
+     RAISE EXCEPTION 'Governance eligibility requires tenant membership provenance' USING ERRCODE='42501';
+   END IF;
+   IF item->'allow_proxy'='true'::jsonb
+      AND p_context->'allow_proxy_attendance' IS DISTINCT FROM 'true'::jsonb THEN
+     RAISE EXCEPTION 'Participant proxy is not enabled by meeting policy' USING ERRCODE='23514';
+   END IF;
    FOR src IN SELECT a.value FROM pg_catalog.jsonb_array_elements(item->'selection_sources') a
               ORDER BY a.value->>'type',a.value->>'source_id' LOOP
      kind:=src->>'type';sid:=src->>'source_id';
@@ -200,7 +209,13 @@ BEGIN
             (m.payload->>'end_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND m.payload->>'end_date'>=day))
          ORDER BY m.record_id FOR SHARE NOWAIT LOOP
          matches:=matches+1;
-         category_ok:=coalesce((kind='quorum')=(member_row->'counts_for_quorum'='true'::jsonb AND member_row->>'membership_role'<>'observer'),false);
+         category_ok:=coalesce(
+           (kind='quorum')=(member_row->'counts_for_quorum'='true'::jsonb AND member_row->>'membership_role'<>'observer')
+           AND item->>'member_category'=kind
+           AND (item->'voting_eligible'<>'true'::jsonb OR member_row->'is_voting_member'='true'::jsonb)
+           AND (item->'quorum_eligible'<>'true'::jsonb OR
+                (member_row->'counts_for_quorum'='true'::jsonb AND member_row->>'membership_role'<>'observer')),
+           false);
        END LOOP;
        IF matches<>1 OR NOT category_ok THEN
          RAISE EXCEPTION 'Effective governance membership unavailable' USING ERRCODE='42501'; END IF;

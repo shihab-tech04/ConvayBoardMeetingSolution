@@ -317,7 +317,13 @@ VALUES
   '{tenant_id}','{legacy['id']}','{legacy['id']}'),
  ('bms.agenda','sql03-agenda-other',
   '{{"id":"sql03-agenda-other","agenda_id":"agenda-201","agenda_title":"Other Company Agenda","approval_status":"Approved"}}',
-  '{second_id}','{outsider['id']}','{outsider['id']}');
+  '{second_id}','{outsider['id']}','{outsider['id']}'),
+ ('bms.governance_memberships','sql04-effective-member',
+  '{{"id":"sql04-effective-member","user_id":"{legacy['id']}","gov_body_id":"sql03-gov-active","membership_role":"member","is_voting_member":true,"counts_for_quorum":true,"start_date":"2026-01-01","end_date":"2026-12-31","status":"active"}}',
+  '{tenant_id}','{legacy['id']}','{legacy['id']}'),
+ ('bms.governance_memberships','sql04-general-member',
+  '{{"id":"sql04-general-member","user_id":"{root['id']}","gov_body_id":"sql03-gov-active","membership_role":"member","is_voting_member":true,"counts_for_quorum":false,"start_date":"2026-01-01","end_date":"2026-12-31","status":"active"}}',
+  '{tenant_id}','{legacy['id']}','{legacy['id']}');
 COMMIT;
 """)
 
@@ -408,7 +414,12 @@ manage("publish",{"template_id":file_template["template_id"],"expected_revision"
 assert stage_choice(file_template["template_id"],"file_id",[{}],(400,))["code"]=="23514"
 
 participant_field={"id":"participant_id","type":"participants","label":"Participants","required":False}
-participant_definition={"steps":[step("step_one",[participant_field])]}
+participant_context_fields=[participant_field,
+    {"id":"meeting_date","type":"date","label":"Meeting date","required":False},
+    {"id":"committee","type":"text","label":"Committee","required":False},
+    {"id":"allow_proxy_attendance","type":"checkbox","label":"Allow proxy","required":False},
+    {"id":"proxy_cutoff_hours","type":"number","label":"Proxy cutoff","required":False}]
+participant_definition={"steps":[step("step_one",participant_context_fields)]}
 participant_template=manage("create",{"tenant_id":tenant_id,"template_key":"sql03-participant-fail-closed","title":"Participant field fail-closed","definition":participant_definition})
 manage("publish",{"template_id":participant_template["template_id"],"expected_revision":1})
 assert stage_choice(participant_template["template_id"],"participant_id",'[{"user_id":"00000000-0000-4000-8000-000000000001","user_name":"Unverified label"}]',(400,))["code"]=="23514"
@@ -423,16 +434,27 @@ def roster_link(uid, **patch):
             "selection_sources":[{"type":"individual","source_id":uid,"source_label":"Individual"}],**patch}
 def roster_value(rows):
     return json.dumps(rows,separators=(",",":"))
-def stage_roster(rows,expected=(200,),partial=False):
-    return stage_choice(participant_template["template_id"],"participant_id",roster_value(rows),expected,partial)
-member=roster_link(legacy["id"])
+def roster_values(rows,overrides=None):
+    values={"participant_id":roster_value(rows),"meeting_date":"2026-12-01",
+            "committee":"sql03-gov-active","allow_proxy_attendance":False}
+    values.update(overrides or {})
+    return values
+def stage_roster(rows,expected=(200,),partial=False,context=None):
+    payload={"request_id":rid(),"template_id":participant_template["template_id"],
+             "template_revision":1,"meeting_title":"Participant roster",
+             "values":roster_values(rows,context)}
+    if partial: payload.update({"wizard_step_id":"step_one","partial_save":True})
+    return rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,"p_payload":payload},expected)
+member=roster_link(legacy["id"],selection_sources=[{"type":"quorum","source_id":"sql03-gov-active","source_label":"Board"}])
 assert_choice_readback(stage_roster([member]),"participant_id",roster_value([member]))
 assert_choice_readback(stage_roster([],partial=True),"participant_id","[]")
 observer=roster_link(root["id"],member_category="general",participant_type="Observer",
     is_required=False,attendance_requirement="Optional",voting_eligible=False,quorum_eligible=False)
 assert_choice_readback(stage_roster([member,observer]),"participant_id",roster_value([member,observer]))
 proxy=roster_link(legacy["id"],allow_proxy=True)
-assert_choice_readback(stage_roster([proxy]),"participant_id",roster_value([proxy]))
+assert stage_roster([proxy],(400,))["code"]=="23514"
+assert stage_roster([proxy],context={"allow_proxy_attendance":True,"proxy_cutoff_hours":24})["meeting_activation_enabled"] is False
+assert stage_roster([member],(400,),context={"allow_proxy_attendance":"true"})["code"]=="23514"
 for rows in [[member,member],
              [{**member,"is_required":False,"attendance_requirement":"Optional"}],
              [member,{**observer,"voting_eligible":True}],
@@ -444,6 +466,7 @@ for rows in [[member,member],
              [{**member,"participant_type":"Unknown"}]]:
     assert stage_roster(rows,(400,))["code"]=="23514"
 assert stage_roster([roster_link(outsider["id"])],(401,403))["code"]=="42501"
+assert stage_roster([{**member,"selection_sources":[{"type":"individual","source_id":legacy["id"],"source_label":"Individual"}]}],(401,403))["code"]=="42501"
 assert stage_roster([roster_link(rid())],(401,403))["code"]=="42501"
 # This exact actor was revoked by the real RPC in the earlier linked-member test.
 # Preserve the denial and verify the durable state rather than revoking twice.
@@ -457,15 +480,17 @@ print("SQL04_STAGED_ROSTER_IDENTITY_ATTENDANCE_PROXY_REVOCATION_PASS",flush=True
 concurrent_create=rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,
     "p_payload":{"request_id":rid(),"template_id":participant_template["template_id"],
       "template_revision":1,"meeting_title":"Concurrent roster fixture",
-      "values":{"participant_id":roster_value([member])}}})
+      "values":roster_values([member])}})
 concurrent_id=concurrent_create["draft_id"]
 winner_a=[member]
 winner_b=[member,observer]
+# PostgREST reports the intentional SQLSTATE 40001 stale-revision conflict as HTTP 500.
+# Accept that transport status, then assert one SQLSTATE 40001 and one exact revision-2 winner.
 def update_roster_concurrently(rows):
     return rpc("convay_company_draft_lifecycle",lt,{"p_action":"update","p_tenant_id":tenant_id,
         "p_payload":{"request_id":rid(),"draft_id":concurrent_id,"expected_revision":1,
-          "meeting_title":"Concurrent roster fixture","values":{"participant_id":roster_value(rows)}}},
-        expected=(200,400,409))
+          "meeting_title":"Concurrent roster fixture","values":roster_values(rows)}},
+        expected=(200,400,409,500))
 with ThreadPoolExecutor(max_workers=2) as pool:
     concurrent_results=list(pool.map(update_roster_concurrently,[winner_a,winner_b]))
 successes=[r for r in concurrent_results if r.get("action")=="update" and r.get("edit_revision")==2]
@@ -569,6 +594,8 @@ print("SQL03_FILE_VERSION_STORAGE_AUTH_REST_PASS",flush=True)
 # roster and file tests retained; no provisioning tenant activation.
 assert stage_roster([{**member,"selection_sources":[]}],(400,))["code"]=="23514"
 role_fields=[{"id":"participant_id","type":"participants","label":"Participants","required":True},
+ {"id":"meeting_date","type":"date","label":"Meeting date","required":True},
+ {"id":"committee","type":"text","label":"Committee","required":True},
  {"id":"chairperson","type":"text","label":"Chairperson","required":True},
  {"id":"secretary","type":"text","label":"Secretary","required":True},
  {"id":"organizer","type":"text","label":"Organizer","required":True},
@@ -579,6 +606,7 @@ manage("publish",{"template_id":role_template["template_id"],"expected_revision"
 def role_stage(rows,expected=(200,),partial=False,**patch):
     payload={"request_id":rid(),"template_id":role_template["template_id"],"template_revision":1,
       "meeting_title":"Leadership roster draft","values":{"participant_id":roster_value(rows),
+      "meeting_date":"2026-12-01","committee":"sql03-gov-active",
       "chairperson":legacy["id"],"secretary":legacy["id"],"organizer":legacy["id"],
       "allow_proxy_attendance":True,"proxy_cutoff_hours":24,**patch}}
     if partial: payload.update({"wizard_step_id":"step_one","partial_save":True})
@@ -593,21 +621,27 @@ gov_fields=[{"id":"participant_id","type":"participants","label":"Participants",
  {"id":"committee","type":"text","label":"Committee","required":True}]
 gov_template=manage("create",{"tenant_id":tenant_id,"template_key":"sql04-roster-governance","title":"Governance roster","definition":{"steps":[step("step_one",gov_fields)]}})
 manage("publish",{"template_id":gov_template["template_id"],"expected_revision":1})
-sql(f"""
-BEGIN;
-SET LOCAL session_replication_role=replica;
-INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by,updated_by)
-VALUES ('bms.governance_memberships','sql04-effective-member',
- '{{"id":"sql04-effective-member","user_id":"{legacy['id']}","gov_body_id":"sql03-gov-active","membership_role":"member","is_voting_member":true,"counts_for_quorum":true,"start_date":"2026-01-01","end_date":"2026-12-31","status":"active"}}',
- '{tenant_id}','{legacy['id']}','{legacy['id']}');
-COMMIT;
-""")
+
 gov_member={**member,"selection_sources":[{"type":"quorum","source_id":"sql03-gov-active","source_label":"Board"}]}
 def gov_roster(row,day="2026-12-01",expected=(200,)):
+    rows=row if isinstance(row,list) else [row]
     return rpc("convay_company_meeting_drafts",lt,{"p_action":"create","p_tenant_id":tenant_id,"p_payload":{
        "request_id":rid(),"template_id":gov_template["template_id"],"template_revision":1,"meeting_title":"Governance roster",
-       "values":{"participant_id":roster_value([row]),"meeting_date":day,"committee":"sql03-gov-active"}}},expected)
+       "values":{"participant_id":roster_value(rows),"meeting_date":day,"committee":"sql03-gov-active"}}},expected)
 assert gov_roster(gov_member)["meeting_activation_enabled"] is False
+general_member=roster_link(root["id"],member_category="general",is_required=False,
+    attendance_requirement="Optional",voting_eligible=True,quorum_eligible=False,
+    selection_sources=[{"type":"general","source_id":"sql03-gov-active","source_label":"Board"}])
+assert gov_roster([gov_member,general_member])["meeting_activation_enabled"] is False
+sql("BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{is_voting_member}','false'::jsonb) WHERE entity_key='bms.governance_memberships' AND record_id='sql04-effective-member'; COMMIT;")
+assert gov_roster(gov_member,expected=(401,403))["code"]=="42501"
+sql("BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{is_voting_member}','true'::jsonb) WHERE entity_key='bms.governance_memberships' AND record_id='sql04-effective-member'; COMMIT;")
+sql("BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{counts_for_quorum}','false'::jsonb) WHERE entity_key='bms.governance_memberships' AND record_id='sql04-effective-member'; COMMIT;")
+assert gov_roster(gov_member,expected=(401,403))["code"]=="42501"
+sql("BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{counts_for_quorum}','true'::jsonb) WHERE entity_key='bms.governance_memberships' AND record_id='sql04-effective-member'; COMMIT;")
+sql("BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{status}','\"inactive\"'::jsonb) WHERE entity_key='bms.governance_memberships' AND record_id='sql04-effective-member'; COMMIT;")
+assert gov_roster(gov_member,expected=(401,403))["code"]=="42501"
+sql("BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{status}','\"active\"'::jsonb) WHERE entity_key='bms.governance_memberships' AND record_id='sql04-effective-member'; COMMIT;")
 assert gov_roster(gov_member,"2027-01-01",(401,403))["code"]=="42501"
 assert gov_roster({**gov_member,"selection_sources":[{"type":"general","source_id":"sql03-gov-active","source_label":"Wrong category"}]},expected=(401,403))["code"]=="42501"
 def availability(token,tenant,users,day="2026-12-01",start="10:30",end="11:30",expected=(200,),exclude=None):
