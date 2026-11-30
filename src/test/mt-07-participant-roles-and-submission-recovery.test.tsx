@@ -9,6 +9,9 @@ import {
   clearSubmissionIntent,
   saveSubmissionIntent,
   resetSubmissionCapabilityCache,
+  ensurePendingNewMeetingIdentity,
+  getPendingNewMeetingIdentity,
+  clearPendingNewMeetingIdentity,
   type FrozenSubmissionIntent,
   type DeterministicChildIds,
 } from "../app/services/meetings/submissionIntentRecovery";
@@ -533,8 +536,16 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
     ).rejects.toThrow(/Not found/i);
     expect(applyBatchSpy).not.toHaveBeenCalled();
 
-    // Structured PGRST202 falls back safely before any write
+    // Structured PGRST202 falls back safely before any write (fresh un-attempted intent)
     resetSubmissionCapabilityCache();
+    const freshFallbackIntent = prepareSubmissionIntent({
+      meetingId: "MTG-99-FRESH",
+      tenantId: "tenant-1",
+      actorUserId: "user-100",
+      operations: dummyOps,
+      childIds: dummyChildIds,
+      rawValues: { meeting_title: "Audit Fresh Fallback" },
+    });
     vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async () =>
       new Response(
         JSON.stringify({ code: "PGRST202", message: "function convay_apply_meeting_submission does not exist" }),
@@ -546,7 +557,7 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
     const onRefreshRegistries = vi.fn().mockResolvedValue(undefined);
 
     const receipt = await executeDurableMeetingSubmission({
-      intent,
+      intent: freshFallbackIntent,
       onVerifyReadback,
       onRefreshRegistries,
     });
@@ -554,10 +565,10 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
     expect(receipt.success).toBe(true);
     expect(receipt.confirmedViaRpc).toBe(false);
     expect(receipt.appliedOperationsCount).toBe(dummyOps.length);
-    expect(applyBatchSpy).toHaveBeenCalledWith(intent.operations);
+    expect(applyBatchSpy).toHaveBeenCalledWith(freshFallbackIntent.operations);
     expect(onRefreshRegistries).toHaveBeenCalled();
     expect(onVerifyReadback).toHaveBeenCalled();
-    expect(getSubmissionIntent("tenant-1", "user-100", "MTG-99")).toBeNull();
+    expect(getSubmissionIntent("tenant-1", "user-100", "MTG-99-FRESH")).toBeNull();
   });
 
   it("prevents concurrent in-flight submissions with the same requestId", async () => {
@@ -869,8 +880,16 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
     ).rejects.toThrow(/Not Found/i);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
 
-    // 2. Structured PGRST202 via real fetch transport falls back cleanly to convay_apply_entity_batch + readback
+    // 2. Structured PGRST202 via real fetch transport falls back cleanly to convay_apply_entity_batch + readback on fresh intent
     resetSubmissionCapabilityCache();
+    const freshRealFallbackIntent = prepareSubmissionIntent({
+      meetingId: "MTG-99-REAL-FRESH",
+      tenantId: null,
+      actorUserId: "user-100",
+      operations: dummyOps,
+      childIds: dummyChildIds,
+      rawValues: { meeting_title: "Real Transport Fresh" },
+    });
     fetchSpy.mockReset();
     fetchSpy
       .mockResolvedValueOnce(
@@ -894,7 +913,7 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
 
     const readbackSpy = vi.fn().mockResolvedValue(true);
     const fallbackReceipt = await executeDurableMeetingSubmission({
-      intent,
+      intent: freshRealFallbackIntent,
       onVerifyReadback: readbackSpy,
     });
     expect(fallbackReceipt.confirmedViaRpc).toBe(false);
@@ -997,5 +1016,158 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
     fireEvent.click(proxyCheckbox);
     const updated = JSON.parse(onValuesChange.mock.calls.at(-1)![0].participant_links_json);
     expect(updated.find((p: any) => p.user_id === "user-3").allow_proxy).toBe(false);
+  });
+
+  it("releases in-flight lock inside try/finally when storage persistence fails before dispatch", async () => {
+    const intent = prepareSubmissionIntent({
+      meetingId: "MTG-LOCK-1",
+      tenantId: "tenant-1",
+      actorUserId: "user-100",
+      operations: dummyOps,
+      childIds: dummyChildIds,
+      rawValues: { meeting_title: "Lock Release Test" },
+    });
+
+    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest");
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("QuotaExceededError");
+    });
+
+    await expect(
+      executeDurableMeetingSubmission({
+        intent,
+        onVerifyReadback: vi.fn().mockResolvedValue(true),
+      }),
+    ).rejects.toThrow(/storage/i);
+
+    expect(authReqSpy).not.toHaveBeenCalled();
+    expect(intent.status).toBe("frozen");
+    expect(intent.ambiguous).toBe(false);
+    setItemSpy.mockRestore();
+
+    // Immediately retrying with the same requestId MUST NOT be blocked by a stale in-flight lock
+    const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockResolvedValue(dummyOps.length);
+    const receipt = await executeDurableMeetingSubmission({
+      intent,
+      onVerifyReadback: vi.fn().mockResolvedValue(true),
+    });
+    expect(receipt.success).toBe(true);
+    expect(applyBatchSpy).toHaveBeenCalledTimes(1);
+    expect(getSubmissionIntent("tenant-1", "user-100", "MTG-LOCK-1")).toBeNull();
+  });
+
+  it("blocks legacy applyBatch fallback after any previously ambiguous submission even on PGRST202", async () => {
+    const intent = prepareSubmissionIntent({
+      meetingId: "MTG-AMB-2",
+      tenantId: "tenant-1",
+      actorUserId: "user-100",
+      operations: dummyOps,
+      childIds: dummyChildIds,
+      rawValues: { meeting_title: "Ambiguous Fallback Guard" },
+    });
+
+    const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockResolvedValue(dummyOps.length);
+
+    // Attempt 1 fails ambiguously with a dropped response / network timeout
+    vi.spyOn(convayAuth, "authenticatedRequest").mockRejectedValueOnce(new Error("Socket hang up"));
+    await expect(
+      executeDurableMeetingSubmission({
+        intent,
+        onVerifyReadback: vi.fn().mockResolvedValue(true),
+      }),
+    ).rejects.toThrow(/Socket hang up/i);
+
+    const persisted = getSubmissionIntent("tenant-1", "user-100", "MTG-AMB-2");
+    expect(persisted?.status).toBe("failed");
+    expect(persisted?.ambiguous).toBe(true);
+
+    // Even if subsequent retry encounters PGRST202 (missing RPC) on apply, legacy applyBatch MUST NEVER run
+    const retriedIntent = prepareSubmissionIntent({
+      meetingId: "MTG-AMB-2",
+      tenantId: "tenant-1",
+      actorUserId: "user-100",
+      operations: dummyOps,
+      childIds: dummyChildIds,
+      rawValues: { meeting_title: "Ambiguous Fallback Guard" },
+    });
+    expect(retriedIntent.ambiguous).toBe(true);
+    expect(retriedIntent.requestId).toBe(intent.requestId);
+
+    vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ code: "PGRST202", message: "function convay_apply_meeting_submission not found" }),
+        { status: 404 },
+      ),
+    );
+
+    await expect(
+      executeDurableMeetingSubmission({
+        intent: retriedIntent,
+        onVerifyReadback: vi.fn().mockResolvedValue(true),
+      }),
+    ).rejects.toThrow(/legacy batch retry is blocked/i);
+
+    expect(applyBatchSpy).not.toHaveBeenCalled();
+
+    // Also test a stored intent interrupted mid-flight ("submitting") when applyRpcAvailable is already false
+    resetSubmissionCapabilityCache();
+    saveSubmissionIntent({
+      ...retriedIntent,
+      status: "submitting",
+      ambiguous: false,
+    });
+    vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ code: "PGRST202", message: "function convay_apply_meeting_submission not found" }),
+        { status: 404 },
+      ),
+    );
+    await expect(
+      executeDurableMeetingSubmission({
+        intent: getSubmissionIntent("tenant-1", "user-100", "MTG-AMB-2")!,
+        onVerifyReadback: vi.fn().mockResolvedValue(true),
+      }),
+    ).rejects.toThrow(/legacy batch retry is blocked/i);
+    expect(applyBatchSpy).not.toHaveBeenCalled();
+  });
+
+  it("isolates and preserves pending new-meeting identity by actor and tenant across refresh", () => {
+    const allocator = vi.fn().mockReturnValueOnce("MTG-011").mockReturnValueOnce("MTG-012");
+    const created = ensurePendingNewMeetingIdentity({
+      tenantId: "tenant-a",
+      actorUserId: "user-1",
+      allocateMeetingId: allocator,
+      templateId: "tpl-1",
+      templateRevision: 2,
+    });
+    expect(created.meetingId).toBe("MTG-011");
+
+    // Re-reading after refresh preserves exact meetingId + requestId without calling allocator again
+    const recovered = ensurePendingNewMeetingIdentity({
+      tenantId: "tenant-a",
+      actorUserId: "user-1",
+      allocateMeetingId: allocator,
+      templateId: "tpl-1",
+      templateRevision: 2,
+    });
+    expect(allocator).toHaveBeenCalledTimes(1);
+    expect(recovered.meetingId).toBe("MTG-011");
+    expect(recovered.requestId).toBe(created.requestId);
+
+    // Other tenant or other actor receives completely isolated identity
+    expect(getPendingNewMeetingIdentity("tenant-b", "user-1")).toBeNull();
+    expect(getPendingNewMeetingIdentity("tenant-a", "user-2")).toBeNull();
+
+    const otherTenant = ensurePendingNewMeetingIdentity({
+      tenantId: "tenant-b",
+      actorUserId: "user-1",
+      allocateMeetingId: allocator,
+    });
+    expect(otherTenant.meetingId).toBe("MTG-012");
+    expect(otherTenant.requestId).not.toBe(created.requestId);
+
+    clearPendingNewMeetingIdentity("tenant-a", "user-1");
+    expect(getPendingNewMeetingIdentity("tenant-a", "user-1")).toBeNull();
+    expect(getPendingNewMeetingIdentity("tenant-b", "user-1")?.meetingId).toBe("MTG-012");
   });
 });
