@@ -78,3 +78,63 @@ assert archived["archived_minutes"]==[{"minutes_id":mn,"revision":nr+1}]
 assert lifecycle("archive",mid,req,mr,archive_intent)["replayed"] is True
 assert sql("select count(*) from convay_private.entity_changes where entity_key='bms.meetings' and record_id='"+mid+"' and new_payload->>'approval_status'='Archived' and actor_id='"+root["id"]+"';",tuples=True)=="1"
 print("SQL09_MINUTES_QUEUE_ARCHIVE_AUDIT_REPLAY_PASS",flush=True)
+
+# Exercise trusted live attendance through actual service-role REST in the
+# disposable instance only. This verifies SQL closure, not actual LiveKit.
+for mode in ("Virtual","Hybrid"):
+    online="sql09-online-"+rid()
+    ol=online+"-link"; op=online+"-person"; ors=online+"-rsvp"; osess=online+"-session"
+    fixture_insert([
+     ("bms.meetings",online,{"id":online,"meeting_id":online,"meeting_title":"Online closure fixture","approval_status":"In Progress","mode":mode,
+       "organizer_user_id":root["id"],"chairperson_user_id":root["id"],"secretary_user_id":root["id"]}),
+     ("bms.liveSessions",osess,{"id":osess,"meeting_id":online,"session_status":"active"}),
+     ("bms.meetingParticipantLinks",ol,{"id":ol,"meeting_id":online,"user_id":root["id"],"participant_type":"Organizer",
+      "member_category":"quorum","selection_source_type":"individual","selection_source_id":root["id"],"selection_sources_json":source_json,
+      "is_required":True,"attendance_requirement":"Mandatory","quorum_eligible":True,"voting_eligible":True}),
+     ("bms.participants",op,{"id":op,"participant_id":op,"meeting_id":online,"user_id":root["id"],"role":"Organizer",
+      "attendance_requirement":"Mandatory","quorum_eligible":"Yes","voting_eligible":"Yes","rsvp_status":"Accepted"}),
+     ("bms.rsvp",ors,{"id":ors,"rsvp_id":ors,"meeting_id":online,"participant_id":op,"response":"Accepted","response_date":future_day})],"NULL")
+    online_intent={"seal_attendance":True,"note":"Verified online closure"}
+    assert lifecycle("adjourn",online,rid(),1,online_intent,expected=(401,403))["code"]=="42501"
+    sql("update convay_private.live_attendance_release_gate set enabled=true where singleton=true;")
+    try:
+        worker_params={"p_actor_id":root["id"],"p_meeting_id":online,"p_participant_id":root["id"],
+            "p_next_status":"Present","p_expected_revision":0,"p_request_id":rid(),"p_provider_confirmed":True,"p_attendance_mode":"Online"}
+        evidence=call("/rest/v1/rpc/convay_commit_live_attendance",service,worker_params,expected=(200,),service_call=True)
+        assert evidence["status"]=="Present"
+        assert lifecycle("adjourn",online,rid(),1,online_intent,token=lt,expected=(401,403))["code"]=="42501"
+        assert lifecycle("adjourn",online,rid(),1,{"seal_attendance":False,"note":""},expected=(400,))["code"]=="23514"
+        req=rid()
+        close=lifecycle("adjourn",online,req,1,online_intent)
+        assert close["attendance_sealed"]==1 and close["sessions_ended"]==1
+        assert lifecycle("adjourn",online,req,1,online_intent)["replayed"] is True
+        assert sql("select payload->>'attendance_status' from public.convay_entity_records where record_id='"+evidence["attendanceId"]+"';",tuples=True)=="Left"
+        assert sql("select met::text from convay_private.live_quorum_snapshots where meeting_id='"+online+"';",tuples=True)=="false"
+        rejected=call("/rest/v1/rpc/convay_commit_live_attendance",service,{**worker_params,"p_request_id":rid(),"p_expected_revision":2},expected=(400,),service_call=True)
+        assert rejected["code"]=="23514"
+    finally:
+        sql("update convay_private.live_attendance_release_gate set enabled=false where singleton=true;")
+    print("SQL09_"+mode.upper()+"_TRUSTED_ATTENDANCE_SQL_CLOSURE_PASS",flush=True)
+
+# Existing tenant scope and effective governance membership; fixture minutes
+# are not evidence of signing. Publication is the actual authenticated operation.
+am="sql09-audience-"+rid(); an=am+"-minutes"
+audience_rows=[]
+for entity,record,payload in tenant_payloads:
+    if entity in ("bms.meetings","bms.meetingParticipantLinks","bms.participants","bms.rsvp"):
+        fresh=record.replace(tenant_meeting,am)
+        value=json.loads(json.dumps(payload).replace(tenant_meeting,am))
+        if entity=="bms.meetings": value["approval_status"]="Completed"
+        audience_rows.append((entity,fresh,value))
+audience_rows.append(("bms.minutes",an,{"id":an,"minutes_id":an,"meeting_id":am,"meeting_title":"Audience fixture",
+ "meeting_date":future_day,"approval_status":"Signed","version":"1.0","signed_by":root["id"],"signed_at":future_day+"T00:00:00Z"}))
+fixture_insert(audience_rows,"'"+file_tenant+"'")
+for audience in ("Board & Committee Members Only","Governance Leadership Only"):
+    aud_intent={"minutes_record_id":an,"minutes_revision":1,"audience":audience,"note":"Scoped audience"}
+    req=rid()
+    accepted=lifecycle("publish_minutes",am,req,1,aud_intent,tenant=file_tenant)
+    assert accepted["delivery_status"]=="Queued" and accepted["recipient_count"]==1
+    assert lifecycle("publish_minutes",am,req,1,aud_intent,tenant=file_tenant)["replayed"] is True
+    assert sql("select payload->'recipient_user_ids'->>0 from public.convay_entity_records where record_id='"+accepted["delivery_id"]+"';",tuples=True)==root["id"]
+    assert lifecycle("publish_minutes",am,rid(),1,aud_intent,token=lt,tenant=file_tenant,expected=(401,403))["code"]=="42501"
+print("SQL09_TENANT_SPECIALIZED_AUDIENCE_QUEUE_REPLAY_SCOPE_PASS",flush=True)
