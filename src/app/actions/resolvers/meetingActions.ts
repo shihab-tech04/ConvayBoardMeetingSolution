@@ -4,7 +4,8 @@ import {
   Clock, Users, Video, ArrowRightCircle, CalendarDays,
   Play, FileText, Plus, Archive, BookOpen,
   AlertTriangle, BarChart2, UserCheck, UserPlus,
-  Package, Bell, FileCheck2, ShieldAlert,
+  Package, Bell, FileCheck2, ShieldAlert, Scale,
+  ClipboardCheck, DoorClosed, MessageSquare, ShieldCheck,
 } from "lucide-react";
 import type { ResolvedAction, ActionContext, MeetingRole } from "../types";
 import { meetingStartWindowState } from "../../utils/meetingStartWindow";
@@ -735,6 +736,61 @@ export function resolveMeetingActions(ctx: ActionContext): ResolvedAction[] {
         enabled: true,
         color: "#6366f1",
       },
+      {
+        id: "record_attendance",
+        label: "Record Attendance",
+        icon: UserCheck,
+        tone: "neutral",
+        placement: "more",
+        priority: 3,
+        visible: isHost || isSecretary,
+        enabled: true,
+        color: "#10b981",
+      },
+      {
+        id: "verify_quorum",
+        label: "Verify Live Quorum",
+        icon: ShieldCheck,
+        tone: "neutral",
+        placement: "more",
+        priority: 4,
+        visible: isHost || isSecretary,
+        enabled: true,
+        color: "#2563eb",
+      },
+      {
+        id: "add_conflict_declaration",
+        label: "Conflict Disclosure",
+        icon: Scale,
+        tone: "neutral",
+        placement: "more",
+        priority: 5,
+        visible: isHost || isSecretary,
+        enabled: true,
+        color: "#d97706",
+      },
+      {
+        id: "assign_action_item",
+        label: "Assign Action Item",
+        icon: ClipboardCheck,
+        tone: "neutral",
+        placement: "more",
+        priority: 6,
+        visible: isHost || isSecretary,
+        enabled: true,
+        color: "#0284c7",
+      },
+      {
+        id: "end_meeting",
+        label: "End Meeting",
+        icon: DoorClosed,
+        tone: "danger",
+        placement: "more",
+        priority: 7,
+        visible: isHost,
+        enabled: true,
+        color: "#ef4444",
+      },
     ];
   }
 
@@ -832,6 +888,8 @@ export function resolveMeetingActions(ctx: ActionContext): ResolvedAction[] {
   // ── Awaiting Minutes ──────────────────────────────────────────────────────
   if (status === "Awaiting Minutes") {
     const isSecretary = hasRole(roles, "secretary");
+    const canManagePost = hasRole(roles, "organizer", "host", "secretary", "approver");
+    const isParticipant = hasRole(roles, "participant", "organizer", "host", "secretary");
     const hasMinutes = (ctx.relationships?.minutes ?? [])
       .some(m => m.meeting_id === str(ctx.record.meeting_id));
     return [
@@ -869,11 +927,57 @@ export function resolveMeetingActions(ctx: ActionContext): ResolvedAction[] {
         enabled: true,
         color: "#6b7280",
       },
+      {
+        id: "review_minutes",
+        label: "Review & Approve Minutes",
+        icon: CheckCircle2,
+        tone: "primary",
+        placement: "more",
+        priority: 3,
+        visible: canManagePost,
+        enabled: true,
+        color: "#10b981",
+      },
+      {
+        id: "publish_minutes",
+        label: "Publish Minutes",
+        icon: Send,
+        tone: "primary",
+        placement: "more",
+        priority: 4,
+        visible: canManagePost,
+        enabled: true,
+        color: "#2563eb",
+      },
+      {
+        id: "action_followup",
+        label: "Action Follow-up",
+        icon: ClipboardCheck,
+        tone: "neutral",
+        placement: "more",
+        priority: 5,
+        visible: canManagePost,
+        enabled: true,
+        color: "#0284c7",
+      },
+      {
+        id: "meeting_feedback",
+        label: "Meeting Feedback",
+        icon: MessageSquare,
+        tone: "neutral",
+        placement: "more",
+        priority: 6,
+        visible: isParticipant,
+        enabled: true,
+        color: "#8b5cf6",
+      },
     ];
   }
 
   // ── Completed ─────────────────────────────────────────────────────────────
   if (status === "Completed") {
+    const canManagePost = hasRole(roles, "organizer", "host", "secretary", "approver");
+    const isParticipant = hasRole(roles, "participant", "organizer", "host", "secretary");
     return [
       {
         id: "view_record",
@@ -896,6 +1000,61 @@ export function resolveMeetingActions(ctx: ActionContext): ResolvedAction[] {
         visible: hasRole(roles, "organizer", "host", "secretary"),
         enabled: true,
         color: "#3b82f6",
+      },
+      {
+        id: "review_minutes",
+        label: "Review & Approve Minutes",
+        icon: CheckCircle2,
+        tone: "neutral",
+        placement: "more",
+        priority: 3,
+        visible: canManagePost,
+        enabled: true,
+        color: "#10b981",
+      },
+      {
+        id: "publish_minutes",
+        label: "Publish Minutes",
+        icon: Send,
+        tone: "neutral",
+        placement: "more",
+        priority: 4,
+        visible: canManagePost,
+        enabled: true,
+        color: "#2563eb",
+      },
+      {
+        id: "action_followup",
+        label: "Action Follow-up",
+        icon: ClipboardCheck,
+        tone: "neutral",
+        placement: "more",
+        priority: 5,
+        visible: canManagePost,
+        enabled: true,
+        color: "#0284c7",
+      },
+      {
+        id: "meeting_feedback",
+        label: "Meeting Feedback",
+        icon: MessageSquare,
+        tone: "neutral",
+        placement: "more",
+        priority: 6,
+        visible: isParticipant,
+        enabled: true,
+        color: "#8b5cf6",
+      },
+      {
+        id: "archive_meeting",
+        label: "Archive Meeting",
+        icon: Archive,
+        tone: "neutral",
+        placement: "more",
+        priority: 7,
+        visible: canManagePost,
+        enabled: true,
+        color: "#64748b",
       },
     ];
   }

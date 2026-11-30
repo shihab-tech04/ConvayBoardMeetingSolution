@@ -1029,6 +1029,37 @@ export function DynamicMeetingWizard({
         </div>
       );
     }
+    if (
+      currentTemplateStep.phase === "during_meeting" ||
+      currentTemplateStep.phase === "post_meeting"
+    ) {
+      const phaseHint =
+        currentTemplateStep.phase === "during_meeting"
+          ? "during-meeting policy settings save with the meeting and govern live session execution in Live Meeting & Meeting Details."
+          : "post-meeting workflow settings save with the meeting and govern minutes, follow-up, feedback, and archival actions in Meeting Details.";
+      return () => (
+        <div
+          role="status"
+          style={{
+            display: "flex",
+            alignItems: "flex-start",
+            gap: 8,
+            padding: "10px 12px",
+            borderRadius: 10,
+            border: "1px solid var(--border)",
+            background: "var(--surface)",
+            marginBottom: 12,
+            fontSize: 12.5,
+            color: "var(--muted-foreground)",
+          }}
+        >
+          <Info size={15} style={{ color: "var(--primary)", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          <span>
+            <strong>{currentTemplateStep.title}</strong> — {phaseHint}
+          </span>
+        </div>
+      );
+    }
     return undefined;
   };
 

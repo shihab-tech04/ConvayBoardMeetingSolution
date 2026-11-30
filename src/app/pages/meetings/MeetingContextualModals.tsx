@@ -3,7 +3,7 @@ import {
   Users, UserPlus, UserCheck, RefreshCw, AlertTriangle,
   Calendar, Clock, BarChart2, ListChecks, FileText, Package, Upload,
   CheckCircle2, XCircle, Send, UploadCloud, Scale, FileCheck2,
-  ClipboardList, BookOpen, Bell, ShieldCheck,
+  ClipboardList, BookOpen, Bell, ShieldCheck, DoorClosed, MessageSquare, Archive,
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppModal } from "../../components/modals/AppModal";
@@ -24,7 +24,8 @@ import {
   useDecisionRegistry, useResolutionRegistry, useActionItemRegistry,
   useMinutesRegistry, useMeetingParticipantLinkRegistry, useMeetingAgendaLinkRegistry,
   useAgendaDocumentLinkRegistry, useMeetingDocumentLinkRegistry, useDocumentVersionRegistry,
-  useQuorumRuleRegistry, useDeliveryRegistry,
+  useQuorumRuleRegistry, useDeliveryRegistry, useAttendanceRegistry, useQuorumEventRegistry,
+  useReviewRegistry, useProgressUpdateRegistry, useAuditEventRegistry,
   generateId,
   MEETING_ROLES, CONFIDENTIALITY_LEVELS, DOCUMENT_TYPES,
 } from "../../data/boardMeetingData";
@@ -1796,14 +1797,19 @@ export function ViewActionsModal({ meeting, onClose }: { meeting: TableRow; onCl
   );
 }
 
-// ─── 18. Prepare Minutes ──────────────────────────────────────────────────────
+// ─── 18. Prepare Minutes (MT-34) ──────────────────────────────────────────────
 
 export function PrepareMinutesModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
-  const { items: minutesList, add } = useMinutesRegistry();
+  const { items: minutesList, add, refresh } = useMinutesRegistry();
   const { meetingId, meetingTitle } = meetingRef(meeting);
   const existing = minutesList.filter(m => m.meeting_id === meetingId);
   const [taker, setTaker] = useState(String(meeting.secretary ?? ""));
-  const [template, setTemplate] = useState("Standard");
+  const defaultTemplate = String(meeting.minutes_default_template ?? "Standard");
+  const [template, setTemplate] = useState(
+    ["Standard", "Condensed", "Verbatim", "Action-Only"].includes(defaultTemplate)
+      ? defaultTemplate
+      : "Standard",
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const inFlight = useRef(false);
@@ -1822,6 +1828,7 @@ export function PrepareMinutesModal({ meeting, onClose }: { meeting: TableRow; o
         closing_time: "", version: "1.0", approval_status: "Draft", created_at: new Date().toISOString(),
       } as never);
       if (ok !== true) throw new Error("Minutes draft could not be saved to SQL.");
+      await refresh?.();
       toast.success("Minutes record created — Draft.");
       onClose();
     } catch (err) {
@@ -1832,7 +1839,7 @@ export function PrepareMinutesModal({ meeting, onClose }: { meeting: TableRow; o
       inFlight.current = false;
       setSaving(false);
     }
-  }, [taker, template, meetingId, meetingTitle, minutesList, add, onClose]);
+  }, [taker, template, meetingId, meetingTitle, minutesList, add, refresh, onClose]);
 
   return (
     <AppModal open onClose={saving ? () => undefined : onClose} title="Prepare Minutes" icon={<BookOpen size={16} />} size="md"
@@ -1860,6 +1867,1016 @@ export function PrepareMinutesModal({ meeting, onClose }: { meeting: TableRow; o
   );
 }
 
+// ─── 19. Record Attendance (MT-27) ────────────────────────────────────────────
+
+export function RecordAttendanceModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const { items: participants } = useParticipantRegistry();
+  const { items: attendanceList, add, update, refresh } = useAttendanceRegistry();
+  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const localParticipants = participants.filter(p => p.meeting_id === meetingId);
+  const localAttendance = attendanceList.filter(a => a.meeting_id === meetingId);
+
+  const [selectedParticipantId, setSelectedParticipantId] = useState(localParticipants[0]?.participant_id ?? "");
+  const [participantName, setParticipantName] = useState(localParticipants[0]?.name ?? "");
+  const [mode, setMode] = useState("Present");
+  const [notes, setNotes] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const inFlight = useRef(false);
+
+  const handleRecord = useCallback(async () => {
+    if (inFlight.current) return;
+    const matched = localParticipants.find(p => p.participant_id === selectedParticipantId);
+    const resolvedName = (matched?.name || participantName).trim();
+    if (!resolvedName) {
+      setError("Select or enter a participant name to record attendance.");
+      return;
+    }
+    inFlight.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      const now = new Date().toISOString();
+      const existing = localAttendance.find(
+        a => (matched?.participant_id && a.participant_id === matched.participant_id) || a.participant_name === resolvedName,
+      );
+      if (existing) {
+        const ok = await update(existing.id, {
+          attendance_mode: mode,
+          notes: notes.trim() || existing.notes,
+          signed: "Yes",
+        } as never);
+        if (ok !== true) throw new Error("Attendance update was not confirmed by SQL.");
+      } else {
+        const attId = generateId("ATT", attendanceList.map(a => a.attendance_id));
+        const ok = await add({
+          id: attId,
+          attendance_id: attId,
+          meeting_id: meetingId,
+          meeting_title: meetingTitle,
+          participant_id: matched?.participant_id ?? attId,
+          participant_name: resolvedName,
+          designation: matched?.designation ?? "",
+          role: matched?.role ?? "Member",
+          check_in_time: now,
+          check_out_time: "",
+          attendance_mode: mode,
+          quorum_eligible: matched?.role === "Observer" || matched?.role === "Presenter" ? "No" : "Yes",
+          signed: "Yes",
+          notes: notes.trim(),
+          created_at: now,
+        } as never);
+        if (ok !== true) throw new Error("Attendance record could not be saved to SQL.");
+      }
+      await refresh?.();
+      toast.success(`Attendance recorded for ${resolvedName} (${mode}).`);
+      setNotes("");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not record attendance.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }, [localParticipants, selectedParticipantId, participantName, localAttendance, mode, notes, update, add, attendanceList, meetingId, meetingTitle, refresh]);
+
+  return (
+    <AppModal
+      open
+      onClose={saving ? () => undefined : onClose}
+      title="Record Live Attendance"
+      icon={<UserCheck size={16} />}
+      size="md"
+      footer={
+        <>
+          <SecondaryButton onClick={onClose} disabled={saving}>Close</SecondaryButton>
+          <PrimaryButton onClick={() => { void handleRecord(); }} loading={saving} disabled={saving}>
+            Save Attendance Entry
+          </PrimaryButton>
+        </>
+      }
+    >
+      <div className="mcm-stack mcm-stack--md">
+        <div className="mcm-box">
+          <strong>{localAttendance.length}</strong> attendance record{localAttendance.length !== 1 ? "s" : ""} logged for {meetingTitle || meetingId}.
+        </div>
+        {localParticipants.length > 0 ? (
+          <Field label="Participant">
+            <select
+              className="entry-form__select"
+              disabled={saving}
+              value={selectedParticipantId}
+              onChange={e => {
+                setSelectedParticipantId(e.target.value);
+                const found = localParticipants.find(p => p.participant_id === e.target.value);
+                setParticipantName(found?.name ?? "");
+              }}
+            >
+              {localParticipants.map(p => (
+                <option key={p.participant_id} value={p.participant_id}>
+                  {p.name} ({p.role})
+                </option>
+              ))}
+            </select>
+          </Field>
+        ) : (
+          <Field label="Participant Name *">
+            <Input disabled={saving} value={participantName} onChange={e => setParticipantName(e.target.value)} placeholder="Enter attendee name" />
+          </Field>
+        )}
+        <div className="mcm-grid2">
+          <Field label="Attendance Status">
+            <Select
+              disabled={saving}
+              value={mode}
+              onChange={e => setMode(e.target.value)}
+              options={["Present", "Remote", "Arrived Late", "Proxy", "Excused"]}
+            />
+          </Field>
+          <Field label="Notes">
+            <Input disabled={saving} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Optional check-in remark" />
+          </Field>
+        </div>
+        {localAttendance.length > 0 && (
+          <UnifiedDataTable
+            variant="compact"
+            cols={[fc("participant_name", "Attendee"), fc("role", "Role"), BADGE("attendance_mode", "Status")]}
+            rows={localAttendance.map(a => ({ id: a.id, participant_name: a.participant_name, role: a.role, attendance_mode: a.attendance_mode }))}
+            totalCount={localAttendance.length}
+          />
+        )}
+        {error && <p role="alert" style={{ color: "var(--color-danger, #dc2626)", fontSize: "0.813rem", margin: 0 }}>{error}</p>}
+      </div>
+    </AppModal>
+  );
+}
+
+// ─── 20. Verify Live Quorum (MT-28) ───────────────────────────────────────────
+
+export function VerifyQuorumModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
+  const { items: attendanceList } = useAttendanceRegistry();
+  const { items: participantLinks } = useMeetingParticipantLinkRegistry();
+  const { items: govBodies } = useGovernanceRegistry();
+  const { items: quorumRules } = useQuorumRuleRegistry();
+  const { items: quorumEvents, add, refresh } = useQuorumEventRegistry();
+  const { meetingId, meetingTitle, committee } = meetingRef(meeting);
+
+  const localAttendance = attendanceList.filter(a => a.meeting_id === meetingId);
+  const localLinks = participantLinks.filter(l => l.meeting_id === meetingId);
+  const localEvents = quorumEvents.filter(e => e.meeting_id === meetingId);
+
+  const presentCount = localAttendance.filter(a =>
+    ["Present", "Remote", "Arrived Late", "Proxy"].includes(a.attendance_mode) && a.quorum_eligible !== "No",
+  ).length;
+
+  const calc = calculateMeetingQuorum({
+    meetingId,
+    boardCommitteeId: committee,
+    boardCommitteeName: committee,
+    participantLinks: localLinks,
+    governanceBodies: govBodies,
+    quorumRules,
+  });
+
+  const requiredCount = Math.max(1, calc.requiredCount || 1);
+  const effectivePresent = localAttendance.length > 0 ? presentCount : calc.eligibleCount;
+  const quorumMet = effectivePresent >= requiredCount;
+
+  const [checkpointType, setCheckpointType] = useState("Opening Quorum Check");
+  const [notes, setNotes] = useState(String(meeting.quorum_attestation_note ?? ""));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const inFlight = useRef(false);
+
+  const handleLogCheckpoint = useCallback(async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      const now = new Date().toISOString();
+      const evId = generateId("QRM", quorumEvents.map(q => q.event_id));
+      const ok = await add({
+        id: evId,
+        event_id: evId,
+        meeting_id: meetingId,
+        meeting_title: meetingTitle,
+        event_type: checkpointType,
+        quorum_required: String(requiredCount),
+        quorum_present: String(effectivePresent),
+        quorum_met: quorumMet ? "Yes" : "No",
+        recorded_at: now,
+        recorded_by: currentUser?.name || "Chairperson",
+        notes: notes.trim(),
+        created_at: now,
+      } as never);
+      if (ok !== true) throw new Error("Quorum checkpoint could not be persisted to SQL.");
+      await refresh?.();
+      toast.success(`Quorum checkpoint logged (${quorumMet ? "Quorum Met" : "Quorum Not Met"}).`);
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not log quorum verification.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }, [quorumEvents, add, meetingId, meetingTitle, checkpointType, requiredCount, effectivePresent, quorumMet, currentUser, notes, refresh, onClose]);
+
+  return (
+    <AppModal
+      open
+      onClose={saving ? () => undefined : onClose}
+      title="Verify Live Quorum"
+      icon={<ShieldCheck size={16} />}
+      size="md"
+      footer={
+        <>
+          <SecondaryButton onClick={onClose} disabled={saving}>Cancel</SecondaryButton>
+          <PrimaryButton onClick={() => { void handleLogCheckpoint(); }} loading={saving} disabled={saving}>
+            Log Quorum Checkpoint
+          </PrimaryButton>
+        </>
+      }
+    >
+      <div className="mcm-stack mcm-stack--md">
+        <div className={`mcm-alert ${quorumMet ? "mcm-alert--ok" : "mcm-alert--err"}`}>
+          {quorumMet
+            ? <><CheckCircle2 size={16} style={{ color: "var(--color-success)" }} /> <strong>Quorum Satisfied</strong> — {effectivePresent} present of {requiredCount} required.</>
+            : <><XCircle size={16} style={{ color: "var(--color-error)" }} /> <strong>Quorum Not Met</strong> — {effectivePresent} present of {requiredCount} required.</>}
+        </div>
+        <Field label="Checkpoint Type">
+          <Select
+            disabled={saving}
+            value={checkpointType}
+            onChange={e => setCheckpointType(e.target.value)}
+            options={["Opening Quorum Check", "Pre-Vote Re-Verification", "Post-Recusal Re-Check", "Closing Verification"]}
+          />
+        </Field>
+        <Field label="Attestation Note">
+          <Textarea disabled={saving} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Record quorum verification note for the audit ledger" rows={2} />
+        </Field>
+        {localEvents.length > 0 && (
+          <div className="mcm-muted">Previous checkpoints logged: <strong>{localEvents.length}</strong></div>
+        )}
+        {error && <p role="alert" style={{ color: "var(--color-danger, #dc2626)", fontSize: "0.813rem", margin: 0 }}>{error}</p>}
+      </div>
+    </AppModal>
+  );
+}
+
+// ─── 21. Assign Action Item (MT-32) ───────────────────────────────────────────
+
+export function AssignActionItemModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const { items: actions, add, refresh } = useActionItemRegistry();
+  const { items: participants } = useParticipantRegistry();
+  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const localParticipants = participants.filter(p => p.meeting_id === meetingId);
+
+  const defaultDueDays = Number(meeting.action_default_due_days) || 14;
+  const defaultDueDate = new Date(Date.now() + defaultDueDays * 86_400_000).toISOString().slice(0, 10);
+
+  const [title, setTitle] = useState("");
+  const [owner, setOwner] = useState(localParticipants[0]?.name ?? "");
+  const [priority, setPriority] = useState("High");
+  const [dueDate, setDueDate] = useState(defaultDueDate);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const inFlight = useRef(false);
+
+  const handleAssign = useCallback(async () => {
+    if (inFlight.current) return;
+    if (!title.trim()) { setError("Action title is required."); return; }
+    if (!owner.trim()) { setError("Assigned owner is required."); return; }
+    if (!dueDate) { setError("Due date is required."); return; }
+
+    inFlight.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      const now = new Date().toISOString();
+      const actId = generateId("ACT", actions.map(a => a.action_id));
+      const ok = await add({
+        id: actId,
+        action_id: actId,
+        action_title: title.trim(),
+        source_meeting: meetingId,
+        meeting_id: meetingId,
+        source_decision: "",
+        assigned_to: owner.trim(),
+        action_owner: owner.trim(),
+        priority,
+        due_date: dueDate,
+        completion_date: "",
+        progress: "0%",
+        implementation_status: "Open",
+        action_status: "Open",
+        completion_status: "Open",
+        approval_status: "Approved",
+        created_at: now,
+        activity_history: [],
+      } as never);
+      if (ok !== true) throw new Error("Action item could not be persisted to SQL.");
+      await refresh?.();
+      toast.success(`Action item ${actId} assigned to ${owner.trim()}.`);
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not assign action item.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }, [title, owner, priority, dueDate, actions, add, meetingId, refresh, onClose]);
+
+  return (
+    <AppModal
+      open
+      onClose={saving ? () => undefined : onClose}
+      title="Assign Action Item"
+      icon={<ClipboardList size={16} />}
+      size="md"
+      footer={
+        <>
+          <SecondaryButton onClick={onClose} disabled={saving}>Cancel</SecondaryButton>
+          <PrimaryButton onClick={() => { void handleAssign(); }} loading={saving} disabled={saving}>
+            Assign Action
+          </PrimaryButton>
+        </>
+      }
+    >
+      <div className="mcm-stack">
+        <div className="mcm-muted--md">Meeting: <strong>{meetingTitle || meetingId}</strong></div>
+        <Field label="Action Title *">
+          <Input aria-label="Action Title" disabled={saving} value={title} onChange={e => setTitle(e.target.value)} placeholder="e.g. Deliver updated capital adequacy memo" />
+        </Field>
+        <div className="mcm-grid2">
+          <Field label="Assigned Owner *">
+            <Input aria-label="Assigned Owner" disabled={saving} value={owner} onChange={e => setOwner(e.target.value)} placeholder="Responsible officer" />
+          </Field>
+          <Field label="Priority">
+            <Select disabled={saving} value={priority} onChange={e => setPriority(e.target.value)} options={["Critical", "High", "Medium", "Low"]} />
+          </Field>
+        </div>
+        <Field label="Due Date *">
+          <Input aria-label="Due Date" type="date" disabled={saving} value={dueDate} onChange={e => setDueDate(e.target.value)} />
+        </Field>
+        {error && <p role="alert" style={{ color: "var(--color-danger, #dc2626)", fontSize: "0.813rem", margin: 0 }}>{error}</p>}
+      </div>
+    </AppModal>
+  );
+}
+
+// ─── 22. End Meeting (MT-33) ──────────────────────────────────────────────────
+
+export function EndMeetingModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const meetingReg = useMeetingRegistry();
+  const attendanceReg = useAttendanceRegistry();
+  const { recordId, meetingId, meetingTitle } = meetingRef(meeting);
+  const openAttendance = attendanceReg.items.filter(a => a.meeting_id === meetingId && !a.check_out_time);
+
+  const [closingNote, setClosingNote] = useState(String(meeting.adjournment_closing_note ?? ""));
+  const [sealAttendance, setSealAttendance] = useState(meeting.seal_attendance_on_end !== false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const inFlight = useRef(false);
+
+  const handleEnd = useCallback(async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      const now = new Date().toISOString();
+      if (sealAttendance && openAttendance.length > 0) {
+        for (const att of openAttendance) {
+          const attOk = await attendanceReg.update(att.id, { check_out_time: now, signed: "Yes" } as never);
+          if (attOk !== true) throw new Error(`Could not seal attendance for ${att.participant_name}.`);
+        }
+        await attendanceReg.refresh?.();
+      }
+      const ok = await meetingReg.update(recordId, {
+        approval_status: "Awaiting Minutes",
+        ended_at: now,
+        adjournment_closing_note: closingNote.trim(),
+        updated_at: now,
+      } as never);
+      if (ok !== true) throw new Error("Meeting adjournment was not confirmed by SQL.");
+      await meetingReg.refresh?.();
+      toast.success("Meeting adjourned — transitioned to Awaiting Minutes.");
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not adjourn the meeting.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }, [sealAttendance, openAttendance, attendanceReg, meetingReg, recordId, closingNote, onClose]);
+
+  return (
+    <AppModal
+      open
+      onClose={saving ? () => undefined : onClose}
+      title="End Meeting & Adjourn"
+      icon={<DoorClosed size={16} />}
+      size="sm"
+      footer={
+        <>
+          <SecondaryButton onClick={onClose} disabled={saving}>Cancel</SecondaryButton>
+          <PrimaryButton onClick={() => { void handleEnd(); }} loading={saving} disabled={saving}>
+            Confirm Adjournment
+          </PrimaryButton>
+        </>
+      }
+    >
+      <div className="mcm-stack">
+        <p className="mcm-muted--md">
+          Adjourn <strong>{meetingTitle || meetingId}</strong> and move it into post-meeting minutes preparation.
+        </p>
+        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "0.813rem" }}>
+          <input type="checkbox" disabled={saving} checked={sealAttendance} onChange={e => setSealAttendance(e.target.checked)} />
+          Seal open attendance check-outs ({openAttendance.length} open)
+        </label>
+        <Field label="Adjournment Closing Note">
+          <Textarea disabled={saving} value={closingNote} onChange={e => setClosingNote(e.target.value)} placeholder="Optional closing remark or motion to adjourn" rows={2} />
+        </Field>
+        {error && <p role="alert" style={{ color: "var(--color-danger, #dc2626)", fontSize: "0.813rem", margin: 0 }}>{error}</p>}
+      </div>
+    </AppModal>
+  );
+}
+
+// ─── 23. Minutes Review & Approval (MT-35 / MT-36) ────────────────────────────
+
+export function MinutesReviewModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
+  const minutesReg = useMinutesRegistry();
+  const reviewReg = useReviewRegistry();
+  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const localMinutes = minutesReg.items.filter(m => m.meeting_id === meetingId);
+  const activeMinutes = localMinutes[0];
+
+  const [comment, setComment] = useState("");
+  const [attestation, setAttestation] = useState(
+    String(meeting.minutes_attestation_statement ?? "Confirmed as a true and accurate record of the proceedings."),
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const inFlight = useRef(false);
+
+  const handleDecision = useCallback(async (decision: "approve" | "revision") => {
+    if (inFlight.current || !activeMinutes) return;
+    if (decision === "revision" && comment.trim().length < 10) {
+      setError("Please provide at least 10 characters of revision instructions.");
+      return;
+    }
+    inFlight.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      const now = new Date().toISOString();
+      const reviewId = `REV-${meetingId}-${Date.now()}`;
+      const revOk = await reviewReg.add({
+        id: reviewId,
+        review_id: reviewId,
+        entity_type: "minutes_review",
+        meeting_id: meetingId,
+        minutes_id: activeMinutes.minutes_id,
+        reviewer: currentUser?.name || "Chairperson",
+        decision: decision === "approve" ? "Approved" : "Revision Requested",
+        comments: decision === "approve" ? attestation.trim() : comment.trim(),
+        created_at: now,
+      } as never);
+      if (revOk !== true) throw new Error("Review record could not be saved to SQL.");
+
+      const nextStatus = decision === "approve" ? "Approved" : "Revision Requested";
+      const minOk = await minutesReg.update(activeMinutes.id, {
+        approval_status: nextStatus,
+        ...(decision === "revision" ? { revision_instructions: comment.trim() } : { approved_at: now, approved_by: currentUser?.name || "Chairperson" }),
+      } as never);
+      if (minOk !== true) throw new Error("Minutes status update was not confirmed by SQL.");
+      await Promise.all([minutesReg.refresh?.(), reviewReg.refresh?.()]);
+      toast.success(decision === "approve" ? "Minutes approved and signed off." : "Revision requested on draft minutes.");
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not complete minutes review action.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }, [activeMinutes, comment, attestation, meetingId, currentUser, reviewReg, minutesReg, onClose]);
+
+  return (
+    <AppModal
+      open
+      onClose={saving ? () => undefined : onClose}
+      title="Minutes Review & Approval"
+      icon={<CheckCircle2 size={16} />}
+      size="md"
+      footer={
+        <>
+          <SecondaryButton onClick={onClose} disabled={saving}>Close</SecondaryButton>
+          {activeMinutes && (
+            <>
+              <SecondaryButton onClick={() => { void handleDecision("revision"); }} disabled={saving}>
+                Request Revision
+              </SecondaryButton>
+              <PrimaryButton onClick={() => { void handleDecision("approve"); }} loading={saving} disabled={saving}>
+                Approve & Sign Off
+              </PrimaryButton>
+            </>
+          )}
+        </>
+      }
+    >
+      <div className="mcm-stack">
+        {!activeMinutes ? (
+          <div className="mcm-alert mcm-alert--warn">
+            <AlertTriangle size={16} /> No draft minutes exist yet for {meetingTitle || meetingId}. Prepare Minutes first.
+          </div>
+        ) : (
+          <>
+            <div className="mcm-box">
+              <strong>{activeMinutes.minutes_id}</strong> (v{activeMinutes.version || "1.0"}) — Status: <strong>{activeMinutes.approval_status}</strong>
+            </div>
+            <Field label="Sign-Off Attestation">
+              <Textarea disabled={saving} value={attestation} onChange={e => setAttestation(e.target.value)} rows={2} />
+            </Field>
+            <Field label="Review / Revision Comments (min 10 chars to request revision)">
+              <Textarea aria-label="Revision Comments" disabled={saving} value={comment} onChange={e => setComment(e.target.value)} placeholder="Enter review remarks or requested corrections" rows={3} />
+            </Field>
+          </>
+        )}
+        {error && <p role="alert" style={{ color: "var(--color-danger, #dc2626)", fontSize: "0.813rem", margin: 0 }}>{error}</p>}
+      </div>
+    </AppModal>
+  );
+}
+
+// ─── 24. Publish Minutes (MT-37) ──────────────────────────────────────────────
+
+export function PublishMinutesModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
+  const minutesReg = useMinutesRegistry();
+  const deliveryReg = useDeliveryRegistry();
+  const meetingReg = useMeetingRegistry();
+  const { items: participants } = useParticipantRegistry();
+  const { recordId, meetingId, meetingTitle } = meetingRef(meeting);
+  const localMinutes = minutesReg.items.filter(m => m.meeting_id === meetingId);
+  const activeMinutes = localMinutes[0];
+  const localParticipants = participants.filter(p => p.meeting_id === meetingId);
+
+  const [scope, setScope] = useState(
+    String(meeting.minutes_distribution_scope ?? "All Meeting Participants"),
+  );
+  const [note, setNote] = useState(String(meeting.minutes_publish_note ?? ""));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const inFlight = useRef(false);
+
+  const isApprovable =
+    activeMinutes && ["Approved", "Signed", "Published"].includes(String(activeMinutes.approval_status ?? ""));
+
+  const handlePublish = useCallback(async () => {
+    if (inFlight.current) return;
+    if (!activeMinutes || !isApprovable) {
+      setError("Minutes must be Approved or Signed before publishing.");
+      return;
+    }
+    inFlight.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      const now = new Date().toISOString();
+      const minOk = await minutesReg.update(activeMinutes.id, {
+        approval_status: "Published",
+        published_at: now,
+        distribution_scope: scope,
+      } as never);
+      if (minOk !== true) throw new Error("Minutes publication was not confirmed by SQL.");
+
+      const delId = `DLV-MIN-${meetingId}-${Date.now()}`;
+      const delOk = await deliveryReg.add({
+        id: delId,
+        delivery_id: delId,
+        meeting_id: meetingId,
+        meeting_title: meetingTitle,
+        delivery_type: "minutes_publication",
+        audience: scope,
+        recipient_count: localParticipants.length,
+        sent_by: currentUser?.name || "Company Secretary",
+        notes: note.trim(),
+        created_at: now,
+      } as never);
+      if (delOk !== true) throw new Error("Minutes distribution log was not confirmed by SQL.");
+
+      if (String(meeting.approval_status ?? "") === "Awaiting Minutes") {
+        const mtgOk = await meetingReg.update(recordId, { approval_status: "Completed", updated_at: now } as never);
+        if (mtgOk !== true) throw new Error("Meeting completion status was not confirmed by SQL.");
+        await meetingReg.refresh?.();
+      }
+      await Promise.all([minutesReg.refresh?.(), deliveryReg.refresh?.()]);
+      toast.success("Approved minutes published and distribution logged.");
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not publish minutes.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }, [activeMinutes, isApprovable, minutesReg, scope, deliveryReg, meetingId, meetingTitle, localParticipants.length, currentUser, note, meeting.approval_status, meetingReg, recordId, onClose]);
+
+  return (
+    <AppModal
+      open
+      onClose={saving ? () => undefined : onClose}
+      title="Publish Minutes"
+      icon={<Send size={16} />}
+      size="md"
+      footer={
+        <>
+          <SecondaryButton onClick={onClose} disabled={saving}>Cancel</SecondaryButton>
+          <PrimaryButton onClick={() => { void handlePublish(); }} loading={saving} disabled={saving || !isApprovable}>
+            Publish & Distribute
+          </PrimaryButton>
+        </>
+      }
+    >
+      <div className="mcm-stack">
+        {!activeMinutes ? (
+          <div className="mcm-alert mcm-alert--warn"><AlertTriangle size={16} /> No minutes exist for this meeting yet.</div>
+        ) : !isApprovable ? (
+          <div className="mcm-alert mcm-alert--warn">
+            <AlertTriangle size={16} /> Current minutes status is <strong>{activeMinutes.approval_status}</strong>. Approve minutes before publishing.
+          </div>
+        ) : (
+          <div className="mcm-box">
+            Ready to publish <strong>{activeMinutes.minutes_id}</strong> to <strong>{localParticipants.length}</strong> recorded participant{localParticipants.length !== 1 ? "s" : ""}.
+          </div>
+        )}
+        <Field label="Distribution Audience">
+          <Select
+            disabled={saving}
+            value={scope}
+            onChange={e => setScope(e.target.value)}
+            options={["All Meeting Participants", "Board & Committee Members Only", "Governance Leadership Only"]}
+          />
+        </Field>
+        <Field label="Publication Cover Note">
+          <Textarea disabled={saving} value={note} onChange={e => setNote(e.target.value)} placeholder="Optional distribution notice" rows={2} />
+        </Field>
+        {error && <p role="alert" style={{ color: "var(--color-danger, #dc2626)", fontSize: "0.813rem", margin: 0 }}>{error}</p>}
+      </div>
+    </AppModal>
+  );
+}
+
+// ─── 25. Action Follow-up (MT-38) ─────────────────────────────────────────────
+
+export function ActionFollowUpModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
+  const actionReg = useActionItemRegistry();
+  const progressReg = useProgressUpdateRegistry();
+  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const localActions = actionReg.items.filter(a => matchesSource(a.source_meeting, meetingId, meetingTitle));
+
+  const [selectedActionId, setSelectedActionId] = useState(localActions[0]?.id ?? "");
+  const [progressPct, setProgressPct] = useState("50");
+  const [nextStatus, setNextStatus] = useState("In Progress");
+  const [updateNote, setUpdateNote] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const inFlight = useRef(false);
+
+  const handleLogUpdate = useCallback(async () => {
+    if (inFlight.current) return;
+    const target = localActions.find(a => a.id === selectedActionId);
+    if (!target) { setError("Select an action item to update."); return; }
+    if (!updateNote.trim()) { setError("Enter a progress follow-up note."); return; }
+    const pct = Math.min(100, Math.max(0, Number(progressPct) || 0));
+
+    inFlight.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      const now = new Date().toISOString();
+      const updId = `PRG-${target.action_id || target.id}-${Date.now()}`;
+      const prgOk = await progressReg.add({
+        id: updId,
+        update_id: updId,
+        meeting_id: meetingId,
+        action_id: target.action_id || target.id,
+        updated_by: currentUser?.name || "Company Secretary",
+        progress: `${pct}%`,
+        status: nextStatus,
+        notes: updateNote.trim(),
+        created_at: now,
+      } as never);
+      if (prgOk !== true) throw new Error("Follow-up update could not be saved to SQL.");
+
+      const actOk = await actionReg.update(target.id, {
+        progress: `${pct}%`,
+        implementation_status: nextStatus,
+        action_status: nextStatus,
+        completion_status: nextStatus,
+        ...(nextStatus === "Completed" ? { completion_date: now.slice(0, 10) } : {}),
+        updated_at: now,
+      } as never);
+      if (actOk !== true) throw new Error("Action item update was not confirmed by SQL.");
+      await Promise.all([actionReg.refresh?.(), progressReg.refresh?.()]);
+      toast.success(`Action follow-up saved (${nextStatus}, ${pct}%).`);
+      setUpdateNote("");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not record action follow-up.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }, [localActions, selectedActionId, updateNote, progressPct, progressReg, meetingId, currentUser, nextStatus, actionReg]);
+
+  return (
+    <AppModal
+      open
+      onClose={saving ? () => undefined : onClose}
+      title="Action Follow-up"
+      icon={<ListChecks size={16} />}
+      size="md"
+      footer={
+        <>
+          <SecondaryButton onClick={onClose} disabled={saving}>Close</SecondaryButton>
+          {localActions.length > 0 && (
+            <PrimaryButton onClick={() => { void handleLogUpdate(); }} loading={saving} disabled={saving}>
+              Log Progress Update
+            </PrimaryButton>
+          )}
+        </>
+      }
+    >
+      <div className="mcm-stack mcm-stack--md">
+        {localActions.length === 0 ? (
+          <div className="mcm-muted--md">No action items are linked to {meetingTitle || meetingId} yet.</div>
+        ) : (
+          <>
+            <Field label="Action Item">
+              <select
+                className="entry-form__select"
+                disabled={saving}
+                value={selectedActionId}
+                onChange={e => setSelectedActionId(e.target.value)}
+              >
+                {localActions.map(a => (
+                  <option key={a.id} value={a.id}>
+                    {a.action_title} — {a.assigned_to || a.action_owner || "Unassigned"} (Due {a.due_date || "TBD"})
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <div className="mcm-grid2">
+              <Field label="Status">
+                <Select disabled={saving} value={nextStatus} onChange={e => setNextStatus(e.target.value)} options={["Open", "In Progress", "Overdue", "Completed", "Deferred"]} />
+              </Field>
+              <Field label="Completion %">
+                <Input aria-label="Completion Percent" type="number" min={0} max={100} disabled={saving} value={progressPct} onChange={e => setProgressPct(e.target.value)} />
+              </Field>
+            </div>
+            <Field label="Follow-up Progress Note *">
+              <Textarea aria-label="Follow-up Progress Note" disabled={saving} value={updateNote} onChange={e => setUpdateNote(e.target.value)} placeholder="Summarize status, deliverables, or escalation details" rows={2} />
+            </Field>
+            <UnifiedDataTable
+              variant="compact"
+              cols={[fc("action_title", "Action"), fc("progress", "Progress"), BADGE("status", "Status")]}
+              rows={localActions.map(a => ({ id: a.id, action_title: a.action_title, progress: a.progress || "0%", status: String(a.implementation_status ?? a.action_status ?? "Open") }))}
+              totalCount={localActions.length}
+            />
+          </>
+        )}
+        {error && <p role="alert" style={{ color: "var(--color-danger, #dc2626)", fontSize: "0.813rem", margin: 0 }}>{error}</p>}
+      </div>
+    </AppModal>
+  );
+}
+
+// ─── 26. Meeting Feedback (MT-39) ─────────────────────────────────────────────
+
+export function MeetingFeedbackModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
+  const reviewReg = useReviewRegistry();
+  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const existingFeedback = reviewReg.items.filter(
+    (r: { entity_type?: string; meeting_id?: string }) =>
+      r.entity_type === "meeting_feedback" && r.meeting_id === meetingId,
+  );
+
+  const allowAnon = meeting.feedback_anonymous !== false;
+  const promptText =
+    String(meeting.feedback_prompt_question ?? "").trim() ||
+    "How effective were the briefing papers, time allocation, and discussion quality?";
+
+  const [rating, setRating] = useState("5");
+  const [anonymous, setAnonymous] = useState(allowAnon);
+  const [comments, setComments] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const inFlight = useRef(false);
+
+  const handleSubmit = useCallback(async () => {
+    if (inFlight.current) return;
+    if (!comments.trim()) { setError("Please enter feedback comments before submitting."); return; }
+    const numRating = Math.min(5, Math.max(1, Number(rating) || 5));
+
+    inFlight.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      const now = new Date().toISOString();
+      const fbId = `FBK-${meetingId}-${Date.now()}`;
+      const ok = await reviewReg.add({
+        id: fbId,
+        review_id: fbId,
+        entity_type: "meeting_feedback",
+        meeting_id: meetingId,
+        meeting_title: meetingTitle,
+        rating: numRating,
+        anonymous: allowAnon ? anonymous : false,
+        reviewer: allowAnon && anonymous ? "Anonymous Director" : (currentUser?.name || "Participant"),
+        comments: comments.trim(),
+        created_at: now,
+      } as never);
+      if (ok !== true) throw new Error("Meeting feedback could not be persisted to SQL.");
+      await reviewReg.refresh?.();
+      toast.success("Meeting effectiveness feedback recorded.");
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not submit meeting feedback.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }, [comments, rating, meetingId, meetingTitle, allowAnon, anonymous, currentUser, reviewReg, onClose]);
+
+  return (
+    <AppModal
+      open
+      onClose={saving ? () => undefined : onClose}
+      title="Meeting Effectiveness Feedback"
+      icon={<MessageSquare size={16} />}
+      size="md"
+      footer={
+        <>
+          <SecondaryButton onClick={onClose} disabled={saving}>Close</SecondaryButton>
+          <PrimaryButton onClick={() => { void handleSubmit(); }} loading={saving} disabled={saving}>
+            Submit Feedback
+          </PrimaryButton>
+        </>
+      }
+    >
+      <div className="mcm-stack">
+        <div className="mcm-box">{promptText}</div>
+        <div className="mcm-grid2">
+          <Field label="Overall Effectiveness Rating (1–5)">
+            <Select disabled={saving} value={rating} onChange={e => setRating(e.target.value)} options={["5", "4", "3", "2", "1"]} />
+          </Field>
+          {allowAnon && (
+            <Field label="Privacy">
+              <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, fontSize: "0.813rem" }}>
+                <input type="checkbox" disabled={saving} checked={anonymous} onChange={e => setAnonymous(e.target.checked)} />
+                Submit anonymously
+              </label>
+            </Field>
+          )}
+        </div>
+        <Field label="Feedback Comments *">
+          <Textarea aria-label="Feedback Comments" disabled={saving} value={comments} onChange={e => setComments(e.target.value)} placeholder="Share observations on papers, agenda pacing, and governance effectiveness" rows={3} />
+        </Field>
+        {existingFeedback.length > 0 && (
+          <div className="mcm-muted">Total feedback responses recorded: <strong>{existingFeedback.length}</strong></div>
+        )}
+        {error && <p role="alert" style={{ color: "var(--color-danger, #dc2626)", fontSize: "0.813rem", margin: 0 }}>{error}</p>}
+      </div>
+    </AppModal>
+  );
+}
+
+// ─── 27. Archive Meeting (MT-40) ──────────────────────────────────────────────
+
+export function ArchiveMeetingModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
+  const meetingReg = useMeetingRegistry();
+  const minutesReg = useMinutesRegistry();
+  const auditReg = useAuditEventRegistry();
+  const { recordId, meetingId, meetingTitle } = meetingRef(meeting);
+
+  const localMinutes = minutesReg.items.filter(m => m.meeting_id === meetingId);
+  const hasApprovedMinutes = localMinutes.some(m =>
+    ["Approved", "Signed", "Published", "Archived"].includes(String(m.approval_status ?? "")),
+  );
+  const requireApprovedMinutes = meeting.archive_require_approved_minutes !== false;
+  const retentionYears = Number(meeting.archive_retention_years) || 7;
+
+  const [legalHoldNote, setLegalHoldNote] = useState(String(meeting.archive_legal_hold_note ?? ""));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const inFlight = useRef(false);
+
+  const canArchive = !requireApprovedMinutes || hasApprovedMinutes || String(meeting.approval_status ?? "") === "Cancelled";
+
+  const handleArchive = useCallback(async () => {
+    if (inFlight.current) return;
+    if (!canArchive) {
+      setError("Approved or published minutes are required before sealing this meeting into archive.");
+      return;
+    }
+    inFlight.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      const now = new Date().toISOString();
+      const mtgOk = await meetingReg.update(recordId, {
+        approval_status: "Archived",
+        archived_at: now,
+        archive_retention_years: retentionYears,
+        archive_legal_hold_note: legalHoldNote.trim(),
+        updated_at: now,
+      } as never);
+      if (mtgOk !== true) throw new Error("Meeting archival was not confirmed by SQL.");
+
+      const auditId = `AUD-ARC-${meetingId}-${Date.now()}`;
+      const audOk = await auditReg.add({
+        id: auditId,
+        event_id: auditId,
+        meeting_id: meetingId,
+        timestamp: now,
+        actor: currentUser?.name || "Company Secretary",
+        action: "Archive Meeting",
+        entity_type: "Meeting",
+        details: `Sealed meeting package into ${retentionYears}-year retention archive.${legalHoldNote.trim() ? ` Note: ${legalHoldNote.trim()}` : ""}`,
+      } as never);
+      if (audOk !== true) throw new Error("Archive audit record was not confirmed by SQL.");
+      await Promise.all([meetingReg.refresh?.(), auditReg.refresh?.()]);
+      toast.success(`Meeting archived (${retentionYears}-year retention policy).`);
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not archive meeting.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }, [canArchive, meetingReg, recordId, retentionYears, legalHoldNote, auditReg, meetingId, currentUser, onClose]);
+
+  return (
+    <AppModal
+      open
+      onClose={saving ? () => undefined : onClose}
+      title="Archive Meeting Package"
+      icon={<Archive size={16} />}
+      size="md"
+      footer={
+        <>
+          <SecondaryButton onClick={onClose} disabled={saving}>Cancel</SecondaryButton>
+          <PrimaryButton onClick={() => { void handleArchive(); }} loading={saving} disabled={saving || !canArchive}>
+            Seal & Archive Meeting
+          </PrimaryButton>
+        </>
+      }
+    >
+      <div className="mcm-stack">
+        <div className="mcm-box">
+          Archiving <strong>{meetingTitle || meetingId}</strong> under a <strong>{retentionYears}-year</strong> statutory retention policy.
+        </div>
+        {!canArchive ? (
+          <div className="mcm-alert mcm-alert--err">
+            <XCircle size={16} /> Policy requires Approved or Published minutes before archiving this meeting.
+          </div>
+        ) : (
+          <div className="mcm-alert mcm-alert--ok">
+            <CheckCircle2 size={16} /> Archival prerequisites satisfied. Minutes, attendance, and resolutions will be sealed.
+          </div>
+        )}
+        <Field label="Retention / Legal Hold Note">
+          <Textarea disabled={saving} value={legalHoldNote} onChange={e => setLegalHoldNote(e.target.value)} placeholder="Optional compliance or legal hold reference" rows={2} />
+        </Field>
+        {error && <p role="alert" style={{ color: "var(--color-danger, #dc2626)", fontSize: "0.813rem", margin: 0 }}>{error}</p>}
+      </div>
+    </AppModal>
+  );
+}
+
 // ─── Dispatcher ────────────────────────────────────────────────────────────────
 
 const MODAL_MAP: Record<string, React.ComponentType<{ meeting: TableRow; onClose: () => void }>> = {
@@ -1883,6 +2900,15 @@ const MODAL_MAP: Record<string, React.ComponentType<{ meeting: TableRow; onClose
   view_resolutions: ViewResolutionsModal,
   view_actions: ViewActionsModal,
   prepare_minutes: PrepareMinutesModal,
+  record_attendance: RecordAttendanceModal,
+  verify_quorum: VerifyQuorumModal,
+  assign_action_item: AssignActionItemModal,
+  end_meeting: EndMeetingModal,
+  review_minutes: MinutesReviewModal,
+  publish_minutes: PublishMinutesModal,
+  action_followup: ActionFollowUpModal,
+  meeting_feedback: MeetingFeedbackModal,
+  archive_meeting: ArchiveMeetingModal,
 };
 
 export function MeetingContextualModals({ meeting, actionId, onClose, onMeetingUpdate }: {

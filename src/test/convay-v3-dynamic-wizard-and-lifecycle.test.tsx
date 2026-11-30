@@ -455,42 +455,35 @@ describe("Gate 4 planning and lifecycle catalog readiness", () => {
     expect(screen.getByLabelText(/Board Pack Release Date/i)).toBeInTheDocument();
   });
 
-  it("keeps remaining 15 backend_required steps (MT-26..40) blocked while Batch A modules are enabled", () => {
+  it("unlocks all 41 canonical steps across Batches A, B (MT-26..33), and C (MT-34..41) while still blocking any synthetic backend_required step", () => {
     const backendSteps = MEETING_STEP_CATALOG.filter(
       (item) => item.capabilityStatus === "backend_required",
     );
-    expect(backendSteps.map((s) => s.catalogId)).toEqual([
-      "MT-26",
-      "MT-27",
-      "MT-28",
-      "MT-29",
-      "MT-30",
-      "MT-31",
-      "MT-32",
-      "MT-33",
-      "MT-34",
-      "MT-35",
-      "MT-36",
-      "MT-37",
-      "MT-38",
-      "MT-39",
-      "MT-40",
-    ]);
+    expect(backendSteps).toEqual([]);
+    expect(MEETING_STEP_CATALOG).toHaveLength(41);
 
-    for (const item of backendSteps) {
-      expect(canAddCatalogStep(item, []).allowed).toBe(false);
-      const fakeStep = {
-        ...cloneStepFromCatalog("MT-41", []),
-        catalogId: item.catalogId,
-        title: item.title,
-        capabilityStatus: "backend_required" as const,
-      };
-      expect(
-        validateTemplatePublishReadiness({ steps: [fakeStep] }).some((msg) =>
-          /requires backend integration/i.test(msg),
-        ),
-      ).toBe(true);
+    const batchBCIds = [
+      "MT-26", "MT-27", "MT-28", "MT-29", "MT-30", "MT-31", "MT-32", "MT-33",
+      "MT-34", "MT-35", "MT-36", "MT-37", "MT-38", "MT-39", "MT-40",
+    ];
+    for (const id of batchBCIds) {
+      const opt = MEETING_STEP_CATALOG.find((s) => s.catalogId === id);
+      expect(opt?.capabilityStatus).toBe("supported");
+      expect(canAddCatalogStep(opt!, []).allowed).toBe(true);
     }
+
+    // Synthetic backend_required steps must still fail closed on publish readiness
+    const fakeStep = {
+      ...cloneStepFromCatalog("MT-41", []),
+      catalogId: "MT-99",
+      title: "Unreleased Step",
+      capabilityStatus: "backend_required" as const,
+    };
+    expect(
+      validateTemplatePublishReadiness({ steps: [fakeStep] }).some((msg) =>
+        /requires backend integration/i.test(msg),
+      ),
+    ).toBe(true);
 
     render(
       <AddStepModal
@@ -506,8 +499,8 @@ describe("Gate 4 planning and lifecycle catalog readiness", () => {
     expect(mt19Card.querySelector("button")).not.toBeDisabled();
 
     const mt33Card = screen.getByTestId("catalog-option-MT-33");
-    expect(mt33Card).toHaveTextContent("Backend integration required");
-    expect(mt33Card.querySelector("button")).toBeDisabled();
+    expect(mt33Card).not.toHaveTextContent("Backend integration required");
+    expect(mt33Card.querySelector("button")).not.toBeDisabled();
   });
 });
 

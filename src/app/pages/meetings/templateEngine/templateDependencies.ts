@@ -535,6 +535,101 @@ export function validateTemplateWorkflowDependencies(
       }
     }
 
+    // Batch B (MT-26..33) During-Meeting policy validations
+    if (keys.has("early_join_minutes")) {
+      const raw = String(values.early_join_minutes ?? "").trim();
+      if (raw !== "") {
+        const mins = Number(raw);
+        if (!Number.isFinite(mins) || mins < 0 || mins > 120) {
+          blockers.push({ label: "Early join window must be between 0 and 120 minutes.", stepIndex });
+        }
+      }
+    }
+    if (keys.has("late_arrival_threshold_mins")) {
+      const raw = String(values.late_arrival_threshold_mins ?? "").trim();
+      if (raw !== "") {
+        const mins = Number(raw);
+        if (!Number.isFinite(mins) || mins < 1 || mins > 120) {
+          blockers.push({ label: "Late arrival threshold must be between 1 and 120 minutes.", stepIndex });
+        }
+      }
+    }
+    if (keys.has("default_speaker_limit_mins")) {
+      const raw = String(values.default_speaker_limit_mins ?? "").trim();
+      if (raw !== "") {
+        const mins = Number(raw);
+        if (!Number.isFinite(mins) || mins < 1 || mins > 60) {
+          blockers.push({ label: "Default speaker time limit must be between 1 and 60 minutes.", stepIndex });
+        }
+      }
+    }
+    if (keys.has("resolution_code_prefix")) {
+      const prefix = String(values.resolution_code_prefix ?? "").trim();
+      if (prefix && !/^[A-Z0-9-]{2,12}$/.test(prefix)) {
+        blockers.push({
+          label: "Resolution reference prefix must be 2–12 uppercase letters, numbers, or hyphens.",
+          stepIndex,
+        });
+      }
+    }
+    if (keys.has("action_default_due_days")) {
+      const raw = String(values.action_default_due_days ?? "").trim();
+      if (raw !== "") {
+        const days = Number(raw);
+        if (!Number.isFinite(days) || days < 1 || days > 365) {
+          blockers.push({ label: "Default action due window must be between 1 and 365 days.", stepIndex });
+        }
+      }
+    }
+
+    // Batch C (MT-34..40) Post-Meeting policy validations
+    if (keys.has("minutes_draft_due_days")) {
+      const raw = String(values.minutes_draft_due_days ?? "").trim();
+      if (raw !== "") {
+        const days = Number(raw);
+        if (!Number.isFinite(days) || days < 1 || days > 60) {
+          blockers.push({ label: "Minutes draft turnaround SLA must be between 1 and 60 days.", stepIndex });
+        }
+      }
+    }
+    if (keys.has("minutes_review_window_days")) {
+      const raw = String(values.minutes_review_window_days ?? "").trim();
+      if (raw !== "") {
+        const days = Number(raw);
+        if (!Number.isFinite(days) || days < 1 || days > 60) {
+          blockers.push({ label: "Minutes review window must be between 1 and 60 days.", stepIndex });
+        }
+      }
+    }
+    if (keys.has("followup_overdue_escalation_days")) {
+      const raw = String(values.followup_overdue_escalation_days ?? "").trim();
+      if (raw !== "") {
+        const days = Number(raw);
+        if (!Number.isFinite(days) || days < 1 || days > 90) {
+          blockers.push({ label: "Overdue action escalation threshold must be between 1 and 90 days.", stepIndex });
+        }
+      }
+    }
+    if (keys.has("feedback_window_days")) {
+      const enabled = values.feedback_enabled === true || values.feedback_enabled === "true";
+      const raw = String(values.feedback_window_days ?? "").trim();
+      if (enabled && raw !== "") {
+        const days = Number(raw);
+        if (!Number.isFinite(days) || days < 1 || days > 90) {
+          blockers.push({ label: "Feedback collection window must be between 1 and 90 days.", stepIndex });
+        }
+      }
+    }
+    if (keys.has("archive_retention_years")) {
+      const raw = String(values.archive_retention_years ?? "").trim();
+      if (raw !== "") {
+        const yrs = Number(raw);
+        if (!Number.isFinite(yrs) || yrs < 1 || yrs > 99) {
+          blockers.push({ label: "Archival retention period must be between 1 and 99 years.", stepIndex });
+        }
+      }
+    }
+
     // 2. Validate component-specific prerequisites
     if (step.componentId === "participant_selector") {
       const links = ctx.participantLinks ?? [];
