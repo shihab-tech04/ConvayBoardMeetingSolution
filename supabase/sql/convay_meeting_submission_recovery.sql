@@ -49,6 +49,12 @@ begin
    or v_context->>'record_id' is distinct from new.record_id
    or v_context->>'actor_id' is distinct from v_actor::text
    or nullif(new.payload->>'meeting_id','') is null
+   or v_context->>'batch_hash' is distinct from pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((v_context->'ops')::text,'UTF8')),'hex')
+   or (v_context->>'batch_size')::integer is distinct from pg_catalog.jsonb_array_length(v_context->'ops')
+   or v_context->'ops'->0->>'entity_key' is distinct from new.entity_key
+   or v_context->'ops'->0->>'action' is distinct from (case when tg_op='INSERT' then 'create' else 'update' end)
+   or coalesce(v_context->'ops'->0->>'record_id',v_context->'ops'->0->>'id',v_context->'ops'->0->'payload'->>'id') is distinct from new.record_id
+   or not coalesce(new.payload @> (v_context->'ops'->0->'payload'),false)
  ) then raise exception 'Submission context mismatch' using errcode='22023'; end if;
  insert into convay_private.meeting_submission_receipts(actor_id,request_id,tenant_id,record_id,record_created_at,operation,batch_hash,meeting_id,batch_size)
  values(v_actor,v_request_text::uuid,new.tenant_id,new.record_id,new.created_at,
@@ -121,7 +127,8 @@ begin
  v_op:=v_context->'ops'->(v_receipt.child_events+1);
  if v_op->>'entity_key' is distinct from v_row.entity_key
  or v_op->>'action' is distinct from v_action
- or coalesce(v_op->>'record_id',v_op->>'id',v_op->'payload'->>'id') is distinct from v_row.record_id then
+ or coalesce(v_op->>'record_id',v_op->>'id',v_op->'payload'->>'id') is distinct from v_row.record_id
+ or (v_action<>'delete' and not coalesce(v_row.payload @> (v_op->'payload'),false)) then
    raise exception 'Submission child operation mismatch' using errcode='22023';
  end if;
  update convay_private.meeting_submission_receipts
@@ -238,3 +245,21 @@ begin
 end $$;
 revoke all on function public.convay_apply_meeting_submission(uuid,uuid,jsonb) from public,anon,authenticated;
 grant execute on function public.convay_apply_meeting_submission(uuid,uuid,jsonb) to authenticated;
+
+-- Even a caller with raw SQL access cannot commit a partial context receipt.
+-- The deferred check is independent of the RPC return path.
+create function convay_private.require_complete_meeting_submission()
+returns trigger language plpgsql security definer set search_path='' as $$
+begin
+ if new.batch_hash is not null and not exists(
+   select 1 from convay_private.meeting_submission_receipts r
+   where r.actor_id=new.actor_id and r.request_id=new.request_id
+   and r.batch_size between 1 and 500 and r.child_events=r.batch_size-1
+ ) then raise exception 'Incomplete meeting submission receipt' using errcode='23514'; end if;
+ return null;
+end $$;
+revoke all on function convay_private.require_complete_meeting_submission() from public,anon,authenticated;
+create constraint trigger convay_complete_meeting_submission
+after insert on convay_private.meeting_submission_receipts
+deferrable initially deferred for each row
+execute function convay_private.require_complete_meeting_submission();
