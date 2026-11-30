@@ -455,21 +455,11 @@ describe("Gate 4 planning and lifecycle catalog readiness", () => {
     expect(screen.getByLabelText(/Board Pack Release Date/i)).toBeInTheDocument();
   });
 
-  it("keeps all 25 backend_required steps blocked from template addition and publication", () => {
+  it("keeps remaining 15 backend_required steps (MT-26..40) blocked while Batch A modules are enabled", () => {
     const backendSteps = MEETING_STEP_CATALOG.filter(
       (item) => item.capabilityStatus === "backend_required",
     );
     expect(backendSteps.map((s) => s.catalogId)).toEqual([
-      "MT-05",
-      "MT-12",
-      "MT-17",
-      "MT-19",
-      "MT-20",
-      "MT-21",
-      "MT-22",
-      "MT-23",
-      "MT-24",
-      "MT-25",
       "MT-26",
       "MT-27",
       "MT-28",
@@ -512,8 +502,12 @@ describe("Gate 4 planning and lifecycle catalog readiness", () => {
     );
 
     const mt19Card = screen.getByTestId("catalog-option-MT-19");
-    expect(mt19Card).toHaveTextContent("Backend integration required");
-    expect(mt19Card.querySelector("button")).toBeDisabled();
+    expect(mt19Card).not.toHaveTextContent("Backend integration required");
+    expect(mt19Card.querySelector("button")).not.toBeDisabled();
+
+    const mt33Card = screen.getByTestId("catalog-option-MT-33");
+    expect(mt33Card).toHaveTextContent("Backend integration required");
+    expect(mt33Card.querySelector("button")).toBeDisabled();
   });
 });
 

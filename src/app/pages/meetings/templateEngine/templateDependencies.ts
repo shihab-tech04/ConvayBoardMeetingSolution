@@ -471,6 +471,70 @@ export function validateTemplateWorkflowDependencies(
       }
     }
 
+    // MT-05 Availability Check dates & candidate slots
+    if (keys.has("availability_deadline") || keys.has("create_availability_poll_on_save")) {
+      const deadline = String(values.availability_deadline ?? "").trim();
+      if (deadline) {
+        if (!isValidIsoDateString(deadline)) {
+          blockers.push({ label: "Enter a valid availability response deadline.", stepIndex });
+        } else if (validMeetingDate && deadline > validMeetingDate) {
+          blockers.push({ label: "Availability deadline cannot be after the meeting date.", stepIndex });
+        }
+      }
+      const openPoll =
+        values.create_availability_poll_on_save === true ||
+        values.create_availability_poll_on_save === "true";
+      const hasSlot = [values.candidate_slot_1, values.candidate_slot_2, values.candidate_slot_3].some(
+        (s) => String(s ?? "").trim().length > 0,
+      );
+      if (openPoll && !hasSlot) {
+        blockers.push({ label: "Add at least one candidate slot when opening an availability poll.", stepIndex });
+      }
+    }
+
+    // MT-12 Previous Meeting Review validation
+    if (keys.has("previous_meeting_id")) {
+      const prevId = String(values.previous_meeting_id ?? "").trim();
+      const currentMid = String(values.meeting_id ?? values._draft_meeting_id ?? "").trim();
+      if (prevId && currentMid && prevId === currentMid) {
+        blockers.push({ label: "A meeting cannot reference itself as the previous meeting.", stepIndex });
+      }
+    }
+
+    // MT-20 RSVP cutoff hours
+    if (keys.has("rsvp_cutoff_hours")) {
+      const rawCutoff = String(values.rsvp_cutoff_hours ?? "").trim();
+      if (rawCutoff !== "") {
+        const hrs = Number(rawCutoff);
+        if (!Number.isFinite(hrs) || hrs < 0 || hrs > 720) {
+          blockers.push({ label: "RSVP cutoff lead time must be between 0 and 720 hours.", stepIndex });
+        }
+      }
+    }
+
+    // MT-21 Proxy cutover hours
+    if (keys.has("confirm_proxy_cutover_hours")) {
+      const rawCutover = String(values.confirm_proxy_cutover_hours ?? "").trim();
+      if (rawCutover !== "") {
+        const hrs = Number(rawCutover);
+        if (!Number.isFinite(hrs) || hrs < 0 || hrs > 168) {
+          blockers.push({ label: "Alternate cutover lead time must be between 0 and 168 hours.", stepIndex });
+        }
+      }
+    }
+
+    // MT-24 Meeting Reminders validation
+    if (keys.has("reminder_hours_before")) {
+      const enabled = values.reminder_enabled === true || values.reminder_enabled === "true";
+      const rawLead = String(values.reminder_hours_before ?? "").trim();
+      if (enabled && rawLead !== "") {
+        const hrs = Number(rawLead);
+        if (!Number.isFinite(hrs) || hrs < 1 || hrs > 720) {
+          blockers.push({ label: "Reminder lead time must be between 1 and 720 hours.", stepIndex });
+        }
+      }
+    }
+
     // 2. Validate component-specific prerequisites
     if (step.componentId === "participant_selector") {
       const links = ctx.participantLinks ?? [];

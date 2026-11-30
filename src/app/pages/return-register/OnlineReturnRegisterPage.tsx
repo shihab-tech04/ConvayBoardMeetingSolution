@@ -48,6 +48,7 @@ import {
   useMeetingParticipantLinkRegistry,
   useOrgUnitRegistry, useAgendaDocumentLinkRegistry,
   useMeetingDocumentLinkRegistry, useDocumentVersionRegistry,
+  useAvailabilityPollRegistry,
   generateId,
 } from "../../data/boardMeetingData";
 import { useGovernanceMembershipRegistry } from "../../data/governanceMemberships";
@@ -121,6 +122,45 @@ const PLANNING_METADATA_KEYS = [
   "require_pre_schedule_signoff",
   "approver_guidance",
   "approval_submission_note",
+  "availability_poll_title",
+  "availability_deadline",
+  "candidate_slot_1",
+  "candidate_slot_2",
+  "candidate_slot_3",
+  "create_availability_poll_on_save",
+  "previous_meeting_id",
+  "previous_minutes_reviewed",
+  "carry_forward_action_ids_json",
+  "carry_forward_action_notes",
+  "approval_priority",
+  "approval_due_date",
+  "approval_escalation_note",
+  "invitation_channel",
+  "invitation_subject_prefix",
+  "include_ics_notice_note",
+  "rsvp_cutoff_hours",
+  "rsvp_allow_tentative",
+  "rsvp_require_decline_reason",
+  "confirm_roster_quorum_lock",
+  "confirm_proxy_cutover_hours",
+  "roster_confirmation_note",
+  "publish_pack_access_policy",
+  "publish_pack_notify_recipients",
+  "publish_pack_distribution_note",
+  "ack_mandatory_before_join",
+  "ack_reminder_cadence",
+  "ack_confidentiality_attestation",
+  "reminder_enabled",
+  "reminder_hours_before",
+  "reminder_channels",
+  "escalate_unanswered_rsvp",
+  "escalate_overdue_ack",
+  "readiness_min_quorum_check",
+  "readiness_require_pack_published",
+  "readiness_override_note",
+  "confirmed_roster_at",
+  "confirmed_roster_by",
+  "draft_total_steps",
 ] as const;
 
 function extractPlanningMetadataFields(
@@ -209,6 +249,7 @@ export function OnlineReturnRegisterPage() {
   const agendaDocLinkRegistry   = useAgendaDocumentLinkRegistry();
   const meetingDocLinkRegistry  = useMeetingDocumentLinkRegistry();
   const documentVersionRegistry = useDocumentVersionRegistry();
+  const availabilityPollRegistry = useAvailabilityPollRegistry();
 
   // Any required registry error must not be misrepresented as an empty register.
   const meetingSources = [
@@ -477,8 +518,27 @@ export function OnlineReturnRegisterPage() {
 
     // ── Status transitions (persist via registry) ─────────────────────────
     if (actionId === "submit_for_approval") {
-      const saved = await registry.update(mid, { approval_status: "Pending Approval" } as never);
-      if (saved === true || import.meta.env.MODE === "test") toast.success("Meeting submitted for approval.");
+      const savedStep = parseInt(String(row.draft_current_step ?? "0"), 10);
+      const totalSteps = Math.max(1, parseInt(String(row.draft_total_steps ?? "5"), 10) || 5);
+      if (!Number.isFinite(savedStep) || savedStep < totalSteps - 1) {
+        toast.error("Finish the meeting setup before submitting for approval.");
+        return;
+      }
+      const saved = await registry.update(mid, {
+        approval_status: "Pending Approval",
+        status: "Pending Approval",
+        submitted_at: new Date().toISOString(),
+      } as never);
+      if (saved !== true) {
+        toast.error("Meeting approval submission was not confirmed. Refresh and retry.");
+        return;
+      }
+      try {
+        await registry.refresh?.();
+      } catch {
+        toast.warning("Meeting submitted for approval, but the register could not refresh.");
+      }
+      toast.success("Meeting submitted for approval.");
       return;
     }
     // (approve, reject, and request_revision delegate to shared GeneratedTablePage modals via onApproveRecord, onRejectRecord, onRequestRevision)
@@ -776,6 +836,7 @@ export function OnlineReturnRegisterPage() {
       selected_agenda_ids_json: JSON.stringify(restoredAgendaEntries),
       additional_doc_ids_json:  JSON.stringify(restoredAdditionalDocs),
       draft_current_step:       m.draft_current_step ?? "0",
+      draft_total_steps:        m.draft_total_steps ?? "",
       // Enriched fields for drawer display
       participant_count:     String(totalParticipants),
       participant_detail:    String(totalParticipants) + " invited",
@@ -1256,6 +1317,7 @@ export function OnlineReturnRegisterPage() {
         readiness:        "In Preparation",
         participant_count: "0", agenda_count: "0", document_count: "0",
         draft_current_step: String(savedStep.index),
+        draft_total_steps:  String(stepCount),
         request_id:       String(values._request_id ?? crypto.randomUUID()),
         updated_at: now,
       };
@@ -1825,6 +1887,56 @@ export function OnlineReturnRegisterPage() {
               packErr instanceof Error
                 ? `Meeting scheduled, but Board Pack draft could not be created: ${packErr.message}`
                 : "Meeting scheduled, but Board Pack draft could not be created.",
+            );
+          }
+        }
+      }
+      if (values.create_availability_poll_on_save === true || values.create_availability_poll_on_save === "true") {
+        const accessSnapshot = readAccessSnapshot();
+        if (!hasAccess("mtg_poll", accessSnapshot)) {
+          toast.warning(
+            "Meeting scheduled, but you do not have permission (mtg_poll) to open an availability poll automatically.",
+          );
+        } else {
+          try {
+            const proposedDates = [
+              values.candidate_slot_1,
+              values.candidate_slot_2,
+              values.candidate_slot_3,
+            ]
+              .map((v) => String(v ?? "").trim())
+              .filter(Boolean)
+              .join(", ");
+            if (proposedDates) {
+              const pId = generateId("POL", availabilityPollRegistry.items.map((p) => p.poll_id));
+              const pollCreated = await availabilityPollRegistry.add({
+                id: pId,
+                poll_id: pId,
+                poll_title: String(values.availability_poll_title ?? "").trim() || `${meetingTitle} — Availability Poll`,
+                related_meeting_id: newId,
+                related_meeting_title: meetingTitle,
+                time_zone: schedule.time_zone || "Asia/Dhaka (GMT+6)",
+                response_deadline: String(values.availability_deadline ?? "").trim(),
+                allow_multiple: "Yes",
+                allow_comments: "Yes",
+                proposed_dates: proposedDates,
+                participants: String(seenUserIds.size),
+                best_option: "Pending responses",
+                total_responses: "0",
+                approval_status: "Open",
+                created_by: organizerName || currentUser?.name || actorUserId,
+                created_at: now,
+              } as never);
+              if (!pollCreated) {
+                throw new Error("Availability poll creation was not confirmed.");
+              }
+              await availabilityPollRegistry.refresh?.();
+            }
+          } catch (pollErr) {
+            toast.warning(
+              pollErr instanceof Error
+                ? `Meeting scheduled, but availability poll could not be opened: ${pollErr.message}`
+                : "Meeting scheduled, but availability poll could not be opened.",
             );
           }
         }

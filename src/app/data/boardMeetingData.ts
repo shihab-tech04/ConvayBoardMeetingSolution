@@ -173,6 +173,7 @@ export interface Meeting {
   updated_at: string;
   activity_history: ActivityEntry[];
   draft_current_step?: string;
+  draft_total_steps?: string;
   status?: string;
   meeting_mode?: string;
   company_secretary?: string;
@@ -1298,6 +1299,7 @@ export interface MeetingParticipant {
   conflict_declared: string;
   created_at: string;
   participant_name?: string;
+  user_id?: string;
 }
 
 export interface RSVPRecord {
@@ -2797,7 +2799,7 @@ export interface MeetingParticipantLink extends EntityRecord {
   quorum_eligible: boolean;
   voting_eligible: boolean;
   is_required: boolean;
-  invitation_status: "pending" | "accepted" | "declined" | "tentative";
+  invitation_status: "pending" | "sent" | "responded" | "accepted" | "declined" | "tentative";
 }
 
 export const useMeetingParticipantLinkRegistry = createEntityRegistry<MeetingParticipantLink>(

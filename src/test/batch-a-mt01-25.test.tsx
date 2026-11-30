@@ -1,0 +1,640 @@
+import React from "react";
+import "@testing-library/jest-dom/vitest";
+import { readFileSync } from "node:fs";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Provider } from "react-redux";
+import { store } from "../app/store/store";
+import { setCurrentUser } from "../app/store/currentUserSlice";
+import {
+  MEETING_STEP_CATALOG,
+  canAddCatalogStep,
+  cloneStepFromCatalog,
+  getCatalogOption,
+} from "../app/pages/meetings/templateEngine/meetingStepCatalog";
+import {
+  hydrateFromSqlDefinition,
+  serializeToSqlDefinition,
+} from "../app/pages/meetings/templateEngine/templateSchema";
+import { validateSingleTemplateStep } from "../app/pages/meetings/templateEngine/templateDependencies";
+import { resolveMeetingActions } from "../app/actions/resolvers/meetingActions";
+import { permissionForAction } from "../app/services/supabase/actionPermissions";
+import { PERM_GROUPS } from "../app/data/permissions";
+import { AvailabilityCheckPanel } from "../app/components/forms/AvailabilityCheckPanel";
+import { PreviousMeetingReviewPanel } from "../app/components/forms/PreviousMeetingReviewPanel";
+
+const toastMock = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  warning: vi.fn(),
+  info: vi.fn(),
+}));
+
+vi.mock("sonner", () => ({ toast: toastMock }));
+
+const mockRegistries = vi.hoisted(() => ({
+  participants: [] as Record<string, unknown>[],
+  participantLinks: [] as Record<string, unknown>[],
+  rsvps: [] as Record<string, unknown>[],
+  deliveries: [] as Record<string, unknown>[],
+  meetings: [] as Record<string, unknown>[],
+  agendas: [] as Record<string, unknown>[],
+  agendaLinks: [] as Record<string, unknown>[],
+  agendaDocLinks: [] as Record<string, unknown>[],
+  meetingDocLinks: [] as Record<string, unknown>[],
+  documents: [] as Record<string, unknown>[],
+  docVersions: [] as Record<string, unknown>[],
+  boardPacks: [] as Record<string, unknown>[],
+  packLinks: [] as Record<string, unknown>[],
+  acks: [] as Record<string, unknown>[],
+  govBodies: [] as Record<string, unknown>[],
+  quorumRules: [] as Record<string, unknown>[],
+  polls: [] as Record<string, unknown>[],
+  minutes: [] as Record<string, unknown>[],
+  actions: [] as Record<string, unknown>[],
+  addParticipant: vi.fn(),
+  updateParticipant: vi.fn(),
+  removeParticipant: vi.fn(),
+  updateLink: vi.fn(),
+  addRsvp: vi.fn(),
+  updateRsvp: vi.fn(),
+  addDelivery: vi.fn(),
+  updateMeeting: vi.fn(),
+  addDoc: vi.fn(),
+  updateDoc: vi.fn(),
+  addMeetingDocLink: vi.fn(),
+  addDocVersion: vi.fn(),
+  addBoardPack: vi.fn(),
+  updateBoardPack: vi.fn(),
+  addAck: vi.fn(),
+  refreshAck: vi.fn(),
+  getAckById: vi.fn(),
+  addPoll: vi.fn(),
+  refreshGeneric: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("../app/data/boardMeetingData", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../app/data/boardMeetingData")>();
+  return {
+    ...actual,
+    useParticipantRegistry: () => ({
+      items: mockRegistries.participants,
+      add: mockRegistries.addParticipant,
+      update: mockRegistries.updateParticipant,
+      remove: mockRegistries.removeParticipant,
+      getById: (id: string) => mockRegistries.participants.find((p) => p.id === id),
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useMeetingParticipantLinkRegistry: () => ({
+      items: mockRegistries.participantLinks,
+      add: vi.fn(),
+      update: mockRegistries.updateLink,
+      remove: vi.fn(),
+      getById: (id: string) => mockRegistries.participantLinks.find((l) => l.id === id),
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useRSVPRegistry: () => ({
+      items: mockRegistries.rsvps,
+      add: mockRegistries.addRsvp,
+      update: mockRegistries.updateRsvp,
+      remove: vi.fn(),
+      getById: (id: string) => mockRegistries.rsvps.find((r) => r.id === id),
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useDeliveryRegistry: () => ({
+      items: mockRegistries.deliveries,
+      add: mockRegistries.addDelivery,
+      update: vi.fn(),
+      remove: vi.fn(),
+      getById: (id: string) => mockRegistries.deliveries.find((d) => d.id === id),
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useMeetingRegistry: () => ({
+      items: mockRegistries.meetings,
+      add: vi.fn(),
+      update: mockRegistries.updateMeeting,
+      remove: vi.fn(),
+      getById: (id: string) => mockRegistries.meetings.find((m) => m.id === id),
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useAgendaRegistry: () => ({
+      items: mockRegistries.agendas,
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      getById: (id: string) => mockRegistries.agendas.find((a) => a.id === id),
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useMeetingAgendaLinkRegistry: () => ({
+      items: mockRegistries.agendaLinks,
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      getById: () => undefined,
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useAgendaDocumentLinkRegistry: () => ({
+      items: mockRegistries.agendaDocLinks,
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      getById: () => undefined,
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useMeetingDocumentLinkRegistry: () => ({
+      items: mockRegistries.meetingDocLinks,
+      add: mockRegistries.addMeetingDocLink,
+      update: vi.fn(),
+      remove: vi.fn(),
+      getById: () => undefined,
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useDocumentRegistry: () => ({
+      items: mockRegistries.documents,
+      add: mockRegistries.addDoc,
+      update: mockRegistries.updateDoc,
+      remove: vi.fn(),
+      getById: (id: string) => mockRegistries.documents.find((d) => d.id === id),
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useDocumentVersionRegistry: () => ({
+      items: mockRegistries.docVersions,
+      add: mockRegistries.addDocVersion,
+      update: vi.fn(),
+      remove: vi.fn(),
+      getById: () => undefined,
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useBoardPackRegistry: () => ({
+      items: mockRegistries.boardPacks,
+      add: mockRegistries.addBoardPack,
+      update: mockRegistries.updateBoardPack,
+      remove: vi.fn(),
+      getById: (id: string) => mockRegistries.boardPacks.find((b) => b.id === id),
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useGovernanceRegistry: () => ({
+      items: mockRegistries.govBodies,
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      getById: () => undefined,
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useQuorumRuleRegistry: () => ({
+      items: mockRegistries.quorumRules,
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      getById: () => undefined,
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useAvailabilityPollRegistry: () => ({
+      items: mockRegistries.polls,
+      add: mockRegistries.addPoll,
+      update: vi.fn(),
+      remove: vi.fn(),
+      getById: () => undefined,
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useMinutesRegistry: () => ({
+      items: mockRegistries.minutes,
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      getById: () => undefined,
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useActionItemRegistry: () => ({
+      items: mockRegistries.actions,
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      getById: () => undefined,
+      refresh: mockRegistries.refreshGeneric,
+    }),
+  };
+});
+
+vi.mock("../app/data/documentWorkspaceData", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../app/data/documentWorkspaceData")>();
+  return {
+    ...actual,
+    useBoardPackDocumentLinkRegistry: () => ({
+      items: mockRegistries.packLinks,
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      getById: () => undefined,
+      refresh: mockRegistries.refreshGeneric,
+    }),
+    useDocumentAcknowledgementRegistry: () => ({
+      items: mockRegistries.acks,
+      add: mockRegistries.addAck,
+      update: vi.fn(),
+      remove: vi.fn(),
+      getById: mockRegistries.getAckById,
+      refresh: mockRegistries.refreshAck,
+    }),
+  };
+});
+
+import {
+  SendInvitationsModal,
+  ConfirmParticipantsModal,
+  PublishBoardPackModal,
+  UploadNewVersionModal,
+  DocumentAcknowledgementsModal,
+  MeetingRemindersModal,
+  ResolveReadinessModal,
+  ReviewQuorumModal,
+} from "../app/pages/meetings/MeetingContextualModals";
+
+const renderWithStore = (ui: React.ReactElement) => render(<Provider store={store}>{ui}</Provider>);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  store.dispatch(
+    setCurrentUser({
+      id: "usr-sec",
+      name: "Karim Ahmed",
+      shortName: "KA",
+      designation: "Company Secretary",
+      email: "karim@meridian.org",
+      circle: "HQ",
+      zone: "HQ",
+      employeeId: "EMP-1",
+      role: "admin",
+    }),
+  );
+  mockRegistries.participants = [];
+  mockRegistries.participantLinks = [];
+  mockRegistries.rsvps = [];
+  mockRegistries.deliveries = [];
+  mockRegistries.meetings = [];
+  mockRegistries.agendas = [];
+  mockRegistries.agendaLinks = [];
+  mockRegistries.agendaDocLinks = [];
+  mockRegistries.meetingDocLinks = [];
+  mockRegistries.documents = [];
+  mockRegistries.docVersions = [];
+  mockRegistries.boardPacks = [];
+  mockRegistries.packLinks = [];
+  mockRegistries.acks = [];
+  mockRegistries.govBodies = [];
+  mockRegistries.quorumRules = [];
+  mockRegistries.polls = [];
+  mockRegistries.minutes = [];
+  mockRegistries.actions = [];
+  mockRegistries.addParticipant.mockResolvedValue(true);
+  mockRegistries.updateParticipant.mockResolvedValue(true);
+  mockRegistries.updateLink.mockResolvedValue(true);
+  mockRegistries.addRsvp.mockResolvedValue(true);
+  mockRegistries.updateRsvp.mockResolvedValue(true);
+  mockRegistries.addDelivery.mockResolvedValue(true);
+  mockRegistries.updateMeeting.mockResolvedValue(true);
+  mockRegistries.addDocVersion.mockResolvedValue(true);
+  mockRegistries.updateDoc.mockResolvedValue(true);
+  mockRegistries.updateBoardPack.mockResolvedValue(true);
+  mockRegistries.addAck.mockImplementation(async (rec: Record<string, unknown>) => {
+    mockRegistries.acks.push(rec);
+    return true;
+  });
+  mockRegistries.refreshAck.mockResolvedValue(undefined);
+  mockRegistries.getAckById.mockImplementation((id: string) =>
+    mockRegistries.acks.find((a) => a.id === id),
+  );
+});
+
+describe("Batch A (MT-01–25) catalog, permissions, and validation", () => {
+  it("unlocks all MT-01–25 steps for template composition and round-trips via SQL serializer", () => {
+    const batchACatalogIds = Array.from({ length: 25 }, (_, i) => `MT-${String(i + 1).padStart(2, "0")}`);
+    for (const id of batchACatalogIds) {
+      const opt = getCatalogOption(id);
+      expect(opt, `${id} missing`).toBeTruthy();
+      expect(opt!.capabilityStatus).not.toBe("backend_required");
+      expect(canAddCatalogStep(opt!, []).allowed).toBe(true);
+    }
+
+    const step1 = cloneStepFromCatalog("MT-01", []);
+    const mt05 = cloneStepFromCatalog("MT-05", [step1]);
+    const mt12 = cloneStepFromCatalog("MT-12", [step1, mt05]);
+    const mt19 = cloneStepFromCatalog("MT-19", [step1, mt05, mt12]);
+    const mt24 = cloneStepFromCatalog("MT-24", [step1, mt05, mt12, mt19]);
+    const hydrated = hydrateFromSqlDefinition(
+      serializeToSqlDefinition({ steps: [step1, mt05, mt12, mt19, mt24] }),
+    );
+    expect(hydrated.steps.map((s) => s.catalogId)).toEqual(["MT-01", "MT-05", "MT-12", "MT-19", "MT-24"]);
+  });
+
+  it("maps all meeting action permissions to canonical PERM_GROUPS keys", () => {
+    const validKeys = new Set(PERM_GROUPS.flatMap((g) => g.permissions.map((p) => p.id)));
+    const statuses = [
+      "Draft", "Pending Approval", "Approved", "Scheduled", "Published",
+      "In Progress", "Paused", "On Break", "Adjourned", "Awaiting Minutes",
+      "Completed", "Archived", "Cancelled", "Revision Requested", "Postponed",
+    ];
+    for (const status of statuses) {
+      const actions = resolveMeetingActions({
+        entity: "meeting",
+        record: { id: "MTG-PERM", meeting_id: "MTG-PERM", approval_status: status },
+        currentUser: { id: "u1", name: "User" },
+        userRole: "Super Admin",
+        permissions: [...validKeys],
+        meetingRoles: ["organizer", "host", "secretary", "participant", "approver"],
+        now: new Date("2026-11-30T10:00:00Z"),
+      });
+      for (const action of actions) {
+        const perm = permissionForAction("meeting", action.id);
+        expect(perm, `Missing permission mapping for meeting.${action.id}`).toBeTruthy();
+        expect(validKeys.has(perm!)).toBe(true);
+      }
+    }
+  });
+
+  it("validates MT-05 availability deadline and candidate slot when opening poll, plus MT-12 self-reference", () => {
+    const step1 = cloneStepFromCatalog("MT-01", []);
+    const mt05 = cloneStepFromCatalog("MT-05", [step1]);
+    const mt12 = cloneStepFromCatalog("MT-12", [step1, mt05]);
+    const def = { steps: [step1, mt05, mt12] };
+
+    expect(
+      validateSingleTemplateStep(mt05, 1, def, {
+        meeting_date: "2026-12-10",
+        availability_deadline: "2026-12-15",
+      }),
+    ).toMatch(/cannot be after the meeting date/i);
+
+    expect(
+      validateSingleTemplateStep(mt05, 1, def, {
+        create_availability_poll_on_save: true,
+      }),
+    ).toMatch(/at least one candidate slot/i);
+
+    expect(
+      validateSingleTemplateStep(mt12, 2, def, {
+        meeting_id: "MTG-2026-099",
+        previous_meeting_id: "MTG-2026-099",
+      }),
+    ).toMatch(/cannot reference itself as the previous meeting/i);
+  });
+
+  it("exposes Batch A pre-meeting actions on Scheduled & Published meetings for authorized roles", () => {
+    const actions = resolveMeetingActions({
+      entity: "meeting",
+      record: { id: "MTG-1", meeting_id: "MTG-1", approval_status: "Scheduled" },
+      currentUser: { id: "u1", name: "Secretary" },
+      userRole: "User",
+      permissions: ["mtg_rsvp", "mtg_participants", "doc_view", "pack_publish", "mtg_update", "mtg_view"],
+      meetingRoles: ["secretary"],
+      now: new Date("2026-11-30T10:00:00Z"),
+    });
+    const ids = new Set(actions.filter((a) => a.visible && a.enabled).map((a) => a.id));
+    expect(ids.has("send_invitations")).toBe(true);
+    expect(ids.has("confirm_participants")).toBe(true);
+    expect(ids.has("track_acknowledgements")).toBe(true);
+    expect(ids.has("send_reminders")).toBe(true);
+    expect(ids.has("publish_board_pack")).toBe(true);
+    expect(ids.has("review_quorum")).toBe(true);
+    expect(ids.has("resolve_readiness")).toBe(true);
+  });
+});
+
+describe("Batch A MT-05 AvailabilityCheckPanel & MT-12 PreviousMeetingReviewPanel", () => {
+  it("applies candidate slot to meeting date and time in AvailabilityCheckPanel", () => {
+    const onValuesChange = vi.fn();
+    renderWithStore(
+      <AvailabilityCheckPanel
+        values={{
+          meeting_id: "MTG-500",
+          candidate_slot_1: "2027-03-18T14:30",
+        }}
+        onValuesChange={onValuesChange}
+        polls={[
+          {
+            id: "POL-1",
+            poll_id: "POL-1",
+            poll_title: "Q1 Availability",
+            related_meeting_id: "MTG-500",
+            related_meeting_title: "Q1 Board",
+            time_zone: "Asia/Dhaka (GMT+6)",
+            response_deadline: "2027-03-10",
+            allow_multiple: "Yes",
+            allow_comments: "Yes",
+            proposed_dates: "2027-03-18",
+            participants: "4",
+            best_option: "2027-03-18",
+            total_responses: "3",
+            approval_status: "Open",
+            created_by: "Secretary",
+            created_at: "2027-03-01",
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText(/Linked Poll: POL-1 \(Open\)/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Use/i }));
+    expect(onValuesChange).toHaveBeenCalledWith({
+      meeting_date: "2027-03-18",
+      start_time: "14:30",
+    });
+  });
+
+  it("links prior completed meeting, displays minutes status, and populates carry-forward action notes", () => {
+    const onValuesChange = vi.fn();
+    renderWithStore(
+      <PreviousMeetingReviewPanel
+        values={{
+          meeting_id: "MTG-NEW",
+          committee: "Board of Directors",
+          previous_meeting_id: "MTG-OLD",
+          carry_forward_action_ids_json: JSON.stringify(["ACT-1"]),
+        }}
+        onValuesChange={onValuesChange}
+        meetings={[
+          {
+            id: "MTG-OLD",
+            meeting_id: "MTG-OLD",
+            meeting_title: "Prior Q4 Board",
+            committee: "Board of Directors",
+            meeting_date: "2026-09-15",
+            approval_status: "Completed",
+          } as never,
+        ]}
+        minutes={[
+          {
+            id: "MIN-9",
+            minutes_id: "MIN-9",
+            meeting_id: "MTG-OLD",
+            meeting_title: "Prior Q4 Board",
+            minutes_template: "Standard",
+            minute_taker: "Company Secretary",
+            co_authors: "",
+            quorum_statement: "Met",
+            discussion_summary: "",
+            next_meeting_date: "",
+            closing_time: "",
+            version: "1.0",
+            approval_status: "Approved",
+            created_at: "2026-09-16",
+          },
+        ]}
+        actionItems={[
+          {
+            id: "ACT-1",
+            action_id: "ACT-1",
+            action_title: "Finalize Capital Plan",
+            source_meeting: "MTG-OLD",
+            action_owner: "CFO",
+            priority: "High",
+            due_date: "2026-10-30",
+            completion_status: "In Progress",
+            approval_status: "Active",
+            created_at: "2026-09-16",
+          } as never,
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("MIN-9")).toBeInTheDocument();
+    expect(screen.getByText(/Finalize Capital Plan/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Add 1 to Carry-Forward Notes/i }));
+    expect(onValuesChange).toHaveBeenCalledWith({
+      carry_forward_action_notes: expect.stringContaining("[ACT-1] Finalize Capital Plan"),
+    });
+  });
+});
+
+describe("Batch A pre-meeting modals (no setTimeout mocks, real SQL ACK handling)", () => {
+  const baseMeeting = {
+    id: "MTG-100",
+    meeting_id: "MTG-100",
+    meeting_title: "Annual Board Session",
+    committee: "Board of Directors",
+    meeting_date: "2027-02-15",
+    start_time: "10:00",
+    end_time: "12:00",
+    chairperson: "Fatima Begum",
+    secretary: "Karim Ahmed",
+    venue: "Board Room A",
+    approval_status: "Scheduled",
+  };
+
+  it("SendInvitationsModal awaits SQL writes and stays open on failure", async () => {
+    mockRegistries.participants = [
+      { id: "P1", participant_id: "P1", meeting_id: "MTG-100", name: "Fatima Begum", role: "Chairperson", user_id: "u-1" },
+    ];
+    mockRegistries.participantLinks = [
+      { id: "L1", meeting_id: "MTG-100", user_id: "u-1", invitation_status: "pending" },
+    ];
+    mockRegistries.meetings = [baseMeeting];
+
+    const onClose = vi.fn();
+    mockRegistries.addDelivery.mockResolvedValueOnce(false);
+    renderWithStore(<SendInvitationsModal meeting={baseMeeting} onClose={onClose} />);
+    fireEvent.click(screen.getByRole("button", { name: /Send to 1 Participant/i }));
+
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith("Invitation dispatch log could not be saved to SQL."));
+    expect(onClose).not.toHaveBeenCalled();
+
+    mockRegistries.addDelivery.mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByRole("button", { name: /Send to 1 Participant/i }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(mockRegistries.addRsvp).toHaveBeenCalled();
+    expect(mockRegistries.updateLink).toHaveBeenCalledWith("L1", { invitation_status: "sent" });
+  });
+
+  it("ConfirmParticipantsModal (MT-21) validates quorum/override and awaits SQL update", async () => {
+    mockRegistries.participants = [
+      { id: "P1", participant_id: "P1", meeting_id: "MTG-100", name: "Fatima Begum", role: "Chairperson", rsvp_status: "Accepted" },
+    ];
+    const onClose = vi.fn();
+    renderWithStore(<ConfirmParticipantsModal meeting={baseMeeting} onClose={onClose} />);
+    fireEvent.click(screen.getByRole("button", { name: /Confirm & Lock Roster/i }));
+    await waitFor(() => expect(mockRegistries.updateMeeting).toHaveBeenCalled());
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("PublishBoardPackModal & UploadNewVersionModal (MT-22) await SQL writes cleanly", async () => {
+    mockRegistries.boardPacks = [
+      { id: "BPK-1", pack_id: "BPK-1", pack_title: "Board Pack", related_meeting: "MTG-100", version: "V1", approval_status: "Draft" },
+    ];
+    mockRegistries.documents = [
+      { id: "DOC-1", doc_id: "DOC-1", doc_name: "Annual Report", related_meeting: "MTG-100", version: "1.0", approval_status: "Approved" },
+    ];
+    const onClosePack = vi.fn();
+    renderWithStore(<PublishBoardPackModal meeting={baseMeeting} onClose={onClosePack} />);
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(mockRegistries.updateBoardPack).toHaveBeenCalledWith("BPK-1", expect.objectContaining({ approval_status: "Published" })));
+    expect(onClosePack).toHaveBeenCalledOnce();
+
+    const onCloseVer = vi.fn();
+    renderWithStore(<UploadNewVersionModal meeting={baseMeeting} onClose={onCloseVer} />);
+    fireEvent.click(screen.getByRole("button", { name: "Upload Version" }));
+    await waitFor(() => expect(mockRegistries.addDocVersion).toHaveBeenCalledWith(expect.objectContaining({ document_id: "DOC-1", version_number: "1.1" })));
+    expect(mockRegistries.updateDoc).toHaveBeenCalledWith("DOC-1", expect.objectContaining({ version: "1.1", approval_status: "Draft" }));
+    expect(onCloseVer).toHaveBeenCalledOnce();
+  });
+
+  it("DocumentAcknowledgementsModal (MT-23) records versioned acknowledgement with SQL readback", async () => {
+    mockRegistries.meetingDocLinks = [
+      { id: "MDL-1", meeting_id: "MTG-100", document_id: "DOC-1", version: "1.0", source: "additional", display_order: 1 },
+    ];
+    mockRegistries.documents = [
+      { id: "DOC-1", doc_id: "DOC-1", doc_name: "Financial Summary", version: "1.0", related_meeting: "MTG-100", related_agenda: "", original_file_ref: "doc.pdf" },
+    ];
+    renderWithStore(<DocumentAcknowledgementsModal meeting={baseMeeting} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
+    await waitFor(() => expect(mockRegistries.addAck).toHaveBeenCalledWith(
+      expect.objectContaining({ document_id: "DOC-1", acknowledged_by: "Karim Ahmed", version_id: "1.0" }),
+    ));
+    expect(toastMock.success).toHaveBeenCalledWith('Acknowledged "Financial Summary" (v1.0).');
+  });
+
+  it("MeetingRemindersModal (MT-24) validates lead hours and persists reminder queue entry", async () => {
+    const onClose = vi.fn();
+    renderWithStore(<MeetingRemindersModal meeting={baseMeeting} onClose={onClose} />);
+    fireEvent.click(screen.getByRole("button", { name: /Save & Queue Reminder/i }));
+    await waitFor(() => expect(mockRegistries.updateMeeting).toHaveBeenCalledWith(
+      "MTG-100",
+      expect.objectContaining({ reminder_enabled: true, reminder_hours_before: 24 }),
+    ));
+    expect(mockRegistries.addDelivery).toHaveBeenCalledWith(
+      expect.objectContaining({ delivery_type: "reminder", meeting_id: "MTG-100", delivery_status: "Queued" }),
+    );
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("ReviewQuorumModal & ResolveReadinessModal (MT-25) use canonical rules and persist readiness", async () => {
+    mockRegistries.govBodies = [{ id: "GB-1", body_id: "GB-1", body_name: "Board of Directors" }];
+    mockRegistries.quorumRules = [{ id: "QR-1", status: "Active", governance_body_id: "GB-1", minimum_members: "1", quorum_percent: "50" }];
+    mockRegistries.participantLinks = [
+      { id: "L1", meeting_id: "MTG-100", user_id: "u1", quorum_eligible: true, participant_type: "Chairperson" },
+    ];
+    renderWithStore(<ReviewQuorumModal meeting={baseMeeting} onClose={vi.fn()} />);
+    expect(screen.getByText(/Met \(1\/1\)/)).toBeInTheDocument();
+
+    const onCloseReady = vi.fn();
+    renderWithStore(<ResolveReadinessModal meeting={baseMeeting} onClose={onCloseReady} />);
+    fireEvent.change(screen.getByPlaceholderText(/Explain why the meeting is ready/i), {
+      target: { value: "Chair authorized pre-read override" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Override & Mark Ready/i }));
+    await waitFor(() => expect(mockRegistries.updateMeeting).toHaveBeenCalledWith(
+      "MTG-100",
+      expect.objectContaining({ readiness: "Ready" }),
+    ));
+    expect(onCloseReady).toHaveBeenCalledOnce();
+  });
+
+  it("has zero simulated setTimeout delays and zero excluded personal names", () => {
+    const modalSrc = readFileSync("src/app/pages/meetings/MeetingContextualModals.tsx", "utf8");
+    const rsvpSrc = readFileSync("src/app/pages/return-register/RSVPManagementPage.tsx", "utf8");
+    const registerSrc = readFileSync("src/app/pages/return-register/OnlineReturnRegisterPage.tsx", "utf8");
+    expect(modalSrc).not.toMatch(/setTimeout\s*\(/);
+    for (const src of [modalSrc, rsvpSrc, registerSrc]) {
+      expect(src).not.toMatch(/\bnadia\b/i);
+    }
+  });
+});

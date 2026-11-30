@@ -127,8 +127,8 @@ test("cloning is immutable, prevents duplicate canonical system bindings across 
   assert.equal(dupCheck.allowed, false);
   assert.match(dupCheck.reason ?? "", /already provides/i);
 
-  // Backend-required options remain unavailable
-  const unsupported = getCatalogOption("MT-24");
+  // Backend-required options remain unavailable (during/post-meeting steps pending Batch B/C)
+  const unsupported = getCatalogOption("MT-26");
   assert.equal(unsupported?.capabilityStatus, "backend_required");
   const backendCheck = canAddCatalogStep(unsupported!, []);
   assert.equal(backendCheck.allowed, false);
