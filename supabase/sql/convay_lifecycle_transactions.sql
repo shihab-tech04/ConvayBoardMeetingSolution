@@ -49,6 +49,49 @@ REVOKE ALL ON FUNCTION convay_private.audit_minutes_distribution() FROM PUBLIC,a
 DROP TRIGGER IF EXISTS convay_minutes_distribution_audit ON convay_private.minutes_distribution_jobs;
 CREATE TRIGGER convay_minutes_distribution_audit AFTER INSERT OR UPDATE ON convay_private.minutes_distribution_jobs
  FOR EACH ROW EXECUTE FUNCTION convay_private.audit_minutes_distribution();
+-- Reuse the exact authoritative recipient resolution at publication and claim.
+CREATE OR REPLACE FUNCTION convay_private.minutes_distribution_recipients(
+ m public.convay_entity_records, roster jsonb, p_audience text
+) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $audience$
+DECLARE recipients jsonb; leadership text[]; body_id text; day text; matched_count integer; recipient jsonb;
+BEGIN
+ IF p_audience IS NULL OR p_audience NOT IN ('All Meeting Participants','Board & Committee Members Only','Governance Leadership Only')
+ THEN RAISE EXCEPTION 'Invalid minutes distribution audience' USING ERRCODE='22023'; END IF;
+  IF p_audience='All Meeting Participants' THEN
+  SELECT jsonb_agg(v->>'user_id' ORDER BY v->>'user_id') INTO recipients FROM jsonb_array_elements(roster) v;
+  ELSIF p_audience='Governance Leadership Only' THEN
+   leadership:=ARRAY[m.payload->>'chairperson_user_id',m.payload->>'secretary_user_id',m.payload->>'organizer_user_id'];
+   IF EXISTS(SELECT 1 FROM unnest(leadership) u WHERE u IS NULL OR NOT EXISTS(
+       SELECT 1 FROM jsonb_array_elements(roster) v WHERE v->>'user_id'=u))
+   THEN RAISE EXCEPTION 'Canonical leadership recipients incomplete' USING ERRCODE='23514'; END IF;
+   SELECT jsonb_agg(v->>'user_id' ORDER BY v->>'user_id') INTO recipients FROM jsonb_array_elements(roster) v WHERE v->>'user_id'=ANY(leadership);
+  ELSE
+   day:=m.payload->>'meeting_date';
+   IF coalesce(day,'') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN RAISE EXCEPTION 'Meeting date required for membership audience' USING ERRCODE='23514'; END IF;
+   PERFORM day::date;
+   SELECT count(*) INTO matched_count FROM public.convay_entity_records b WHERE b.entity_key='bms.govbodies'
+     AND b.tenant_id IS NOT DISTINCT FROM m.tenant_id AND (b.record_id=m.payload->>'committee' OR b.payload->>'body_id'=m.payload->>'committee');
+   IF matched_count<>1 THEN RAISE EXCEPTION 'Canonical governance body required' USING ERRCODE='23514'; END IF;
+   SELECT coalesce(b.payload->>'body_id',b.record_id) INTO body_id FROM public.convay_entity_records b WHERE b.entity_key='bms.govbodies'
+     AND b.tenant_id IS NOT DISTINCT FROM m.tenant_id AND (b.record_id=m.payload->>'committee' OR b.payload->>'body_id'=m.payload->>'committee') FOR SHARE NOWAIT;
+   recipients:='[]'::jsonb;
+   FOR recipient IN SELECT value FROM jsonb_array_elements(roster) ORDER BY value->>'user_id' LOOP
+    PERFORM 1 FROM public.convay_entity_records gm WHERE gm.entity_key='bms.governance_memberships'
+     AND gm.tenant_id IS NOT DISTINCT FROM m.tenant_id AND gm.payload->>'gov_body_id'=body_id AND gm.payload->>'user_id'=recipient->>'user_id'
+     ORDER BY gm.record_id FOR SHARE NOWAIT;
+    SELECT count(*) INTO matched_count FROM public.convay_entity_records gm WHERE gm.entity_key='bms.governance_memberships'
+     AND gm.tenant_id IS NOT DISTINCT FROM m.tenant_id AND gm.payload->>'gov_body_id'=body_id AND gm.payload->>'user_id'=recipient->>'user_id'
+     AND gm.payload->>'status'='active' AND gm.payload->>'start_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND gm.payload->>'start_date'<=day
+     AND (coalesce(gm.payload->>'end_date','')='' OR (gm.payload->>'end_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND gm.payload->>'end_date'>=day))
+     AND gm.payload->>'membership_role' IN ('member','chair','secretary','vice_chair');
+    IF matched_count>1 THEN RAISE EXCEPTION 'Ambiguous effective governance membership' USING ERRCODE='23514'; END IF;
+    IF matched_count=1 THEN recipients:=recipients||jsonb_build_array(recipient->>'user_id'); END IF;
+   END LOOP;
+  END IF;
+  IF coalesce(jsonb_array_length(recipients),0)=0 THEN RAISE EXCEPTION 'Verified recipients required' USING ERRCODE='23514'; END IF;
+ RETURN recipients;
+END $audience$;
+REVOKE ALL ON FUNCTION convay_private.minutes_distribution_recipients(public.convay_entity_records,jsonb,text) FROM PUBLIC,anon,authenticated,service_role;
 CREATE OR REPLACE FUNCTION convay_private.commit_lifecycle_action(
  p_action text,p_tenant_id uuid,p_record_id text,p_request_id uuid,p_expected_revision bigint,p_payload jsonb
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $fn$
@@ -221,38 +264,7 @@ BEGIN
   IF coalesce(child.payload->>'approval_status','') NOT IN ('Approved','Signed','Archived') THEN
    RAISE EXCEPTION 'Approved or signed minutes required' USING ERRCODE='23514'; END IF;
   roster:=convay_private.premeeting_roster(m);
-  IF p_payload->>'audience'='All Meeting Participants' THEN
-  SELECT jsonb_agg(v->>'user_id' ORDER BY v->>'user_id') INTO recipients FROM jsonb_array_elements(roster) v;
-  ELSIF p_payload->>'audience'='Governance Leadership Only' THEN
-   leadership:=ARRAY[m.payload->>'chairperson_user_id',m.payload->>'secretary_user_id',m.payload->>'organizer_user_id'];
-   IF EXISTS(SELECT 1 FROM unnest(leadership) u WHERE u IS NULL OR NOT EXISTS(
-       SELECT 1 FROM jsonb_array_elements(roster) v WHERE v->>'user_id'=u))
-   THEN RAISE EXCEPTION 'Canonical leadership recipients incomplete' USING ERRCODE='23514'; END IF;
-   SELECT jsonb_agg(v->>'user_id' ORDER BY v->>'user_id') INTO recipients FROM jsonb_array_elements(roster) v WHERE v->>'user_id'=ANY(leadership);
-  ELSE
-   day:=m.payload->>'meeting_date';
-   IF coalesce(day,'') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN RAISE EXCEPTION 'Meeting date required for membership audience' USING ERRCODE='23514'; END IF;
-   PERFORM day::date;
-   SELECT count(*) INTO matched_count FROM public.convay_entity_records b WHERE b.entity_key='bms.govbodies'
-     AND b.tenant_id IS NOT DISTINCT FROM p_tenant_id AND (b.record_id=m.payload->>'committee' OR b.payload->>'body_id'=m.payload->>'committee');
-   IF matched_count<>1 THEN RAISE EXCEPTION 'Canonical governance body required' USING ERRCODE='23514'; END IF;
-   SELECT coalesce(b.payload->>'body_id',b.record_id) INTO body_id FROM public.convay_entity_records b WHERE b.entity_key='bms.govbodies'
-     AND b.tenant_id IS NOT DISTINCT FROM p_tenant_id AND (b.record_id=m.payload->>'committee' OR b.payload->>'body_id'=m.payload->>'committee') FOR SHARE NOWAIT;
-   recipients:='[]'::jsonb;
-   FOR recipient IN SELECT value FROM jsonb_array_elements(roster) ORDER BY value->>'user_id' LOOP
-    PERFORM 1 FROM public.convay_entity_records gm WHERE gm.entity_key='bms.governance_memberships'
-     AND gm.tenant_id IS NOT DISTINCT FROM p_tenant_id AND gm.payload->>'gov_body_id'=body_id AND gm.payload->>'user_id'=recipient->>'user_id'
-     ORDER BY gm.record_id FOR SHARE NOWAIT;
-    SELECT count(*) INTO matched_count FROM public.convay_entity_records gm WHERE gm.entity_key='bms.governance_memberships'
-     AND gm.tenant_id IS NOT DISTINCT FROM p_tenant_id AND gm.payload->>'gov_body_id'=body_id AND gm.payload->>'user_id'=recipient->>'user_id'
-     AND gm.payload->>'status'='active' AND gm.payload->>'start_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND gm.payload->>'start_date'<=day
-     AND (coalesce(gm.payload->>'end_date','')='' OR (gm.payload->>'end_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND gm.payload->>'end_date'>=day))
-     AND gm.payload->>'membership_role' IN ('member','chair','chairperson','secretary','vice_chair');
-    IF matched_count>1 THEN RAISE EXCEPTION 'Ambiguous effective governance membership' USING ERRCODE='23514'; END IF;
-    IF matched_count=1 THEN recipients:=recipients||jsonb_build_array(recipient->>'user_id'); END IF;
-   END LOOP;
-  END IF;
-  IF coalesce(jsonb_array_length(recipients),0)=0 THEN RAISE EXCEPTION 'Verified recipients required' USING ERRCODE='23514'; END IF;
+  recipients:=convay_private.minutes_distribution_recipients(m,roster,p_payload->>'audience');
   IF child.payload->>'approval_status'='Approved' THEN
    UPDATE public.convay_entity_records SET payload=payload||'{"approval_status":"Signed"}'::jsonb
     WHERE entity_key='bms.minutes' AND record_id=child_id AND tenant_id IS NOT DISTINCT FROM p_tenant_id AND revision=child_rev RETURNING * INTO child;
@@ -357,7 +369,7 @@ GRANT EXECUTE ON FUNCTION convay_private.read_minutes_distribution(uuid,text,tex
 CREATE OR REPLACE FUNCTION public.convay_minutes_delivery_worker(p_action text,p_provider text,p_payload jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $worker$
 DECLARE j convay_private.minutes_distribution_jobs%ROWTYPE; m public.convay_entity_records%ROWTYPE; n public.convay_entity_records%ROWTYPE;
- email text; lease uuid; ns text; msg text; evt text; allowed boolean:=true;
+ email text; lease uuid; ns text; msg text; evt text; audience text; roster jsonb; recipients jsonb; allowed boolean:=true;
 BEGIN
  IF current_setting('request.jwt.claim.role',true) IS DISTINCT FROM 'service_role' AND coalesce(auth.jwt()->>'role','')<>'service_role'
  THEN RAISE EXCEPTION 'Trusted delivery service required' USING ERRCODE='42501'; END IF;
@@ -387,6 +399,20 @@ BEGIN
   IF allowed THEN
    BEGIN PERFORM convay_private.premeeting_member(j.tenant_id,j.user_id);
    EXCEPTION WHEN insufficient_privilege THEN allowed:=false; END;
+  END IF;
+  IF allowed THEN
+   -- Persisted command intent is the authority; do not trust a provider's audience.
+   SELECT c.intent->'payload'->>'audience' INTO audience
+   FROM convay_private.lifecycle_commands c
+   WHERE c.actor_id=j.queued_by AND c.tenant_id IS NOT DISTINCT FROM j.tenant_id
+     AND c.intent->>'action'='publish_minutes' AND c.intent->>'record_id'=j.meeting_record_id
+     AND c.receipt->>'delivery_id'=j.delivery_id AND c.receipt->>'minutes_id'=j.minutes_record_id;
+   BEGIN
+    roster:=convay_private.premeeting_roster(m);
+    recipients:=convay_private.minutes_distribution_recipients(m,roster,audience);
+    allowed:=coalesce(recipients ? j.user_id::text,false);
+   EXCEPTION WHEN insufficient_privilege OR check_violation OR invalid_parameter_value THEN allowed:=false;
+   END;
   END IF;
   SELECT u.email INTO email FROM auth.users u JOIN public.user_profiles p ON p.user_id=u.id
    WHERE u.id=j.user_id AND u.email_confirmed_at IS NOT NULL AND p.account_status='active';

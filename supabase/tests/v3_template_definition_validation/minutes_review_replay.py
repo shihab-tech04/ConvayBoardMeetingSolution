@@ -46,3 +46,41 @@ assert review(rid(),6)["approval_status"]=="Approved"
 assert review(rid(),7)["approval_status"]=="Signed"
 assert review(rid(),8,expected=(400,))["code"]=="23514"
 print("SQL09_MINUTES_REVIEW_ATOMIC_REPLAY_CONFLICT_ROLLBACK_LIFECYCLE_PASS",flush=True)
+
+# Independent real Auth identities, same explicit permission role, different
+# assigned meeting positions. Root success is not role acceptance.
+secretary=principal("sql09-secretary")
+chair=principal("sql09-chair")
+review_role=rid()
+sql(f"""
+INSERT INTO public.user_profiles(user_id,username,display_name,account_role,account_status,email)
+VALUES ('{secretary["id"]}','fixture-sql09-secretary','Fixture Secretary','user','active','{secretary["email"]}'),
+       ('{chair["id"]}','fixture-sql09-chair','Fixture Chairperson','user','active','{chair["email"]}');
+INSERT INTO public.convay_roles(id,name) VALUES ('{review_role}','SQL09 fixture reviewer');
+INSERT INTO public.convay_role_permissions(role_id,permission_id)
+SELECT '{review_role}',id FROM public.convay_permissions
+WHERE id IN ('mtg_view','mtg_update','arc_view','min_create','min_approve','rep_meeting');
+INSERT INTO public.convay_user_roles(user_id,role_id,assigned_by)
+VALUES ('{secretary["id"]}','{review_role}','{root["id"]}'),('{chair["id"]}','{review_role}','{root["id"]}');
+""")
+st=login(secretary); ct=login(chair)
+rm="sql09-role-"+rid(); rn=rm+"-minutes"
+fixture_insert([("bms.meetings",rm,{"id":rm,"meeting_id":rm,"meeting_title":"SQL09 role acceptance",
+ "meeting_date":future_day,"approval_status":"Awaiting Minutes","organizer_user_id":root["id"],
+ "secretary_user_id":secretary["id"],"chairperson_user_id":chair["id"]})],"NULL")
+rd={"id":rn,"minutes_id":rn,"meeting_id":rm,"meeting_title":"SQL09 role acceptance","meeting_date":future_day,
+ "approval_status":"Draft","version":"1.0"}
+assert rpc("convay_apply_entity_batch",st,{"p_ops":[{"entity_key":"bms.minutes","action":"create","record_id":rn,"payload":rd}]})==1
+def role_review(token,rev,expected=(200,)):
+    return rpc("convay_commit_minutes_review",token,{"p_tenant_id":None,"p_record_id":rm,"p_minutes_id":rn,
+      "p_request_id":rid(),"p_expected_revision":rev,"p_decision":"advance","p_comment":""},expected)
+assert role_review(ct,1,(401,403))["code"]=="42501"
+assert role_review(st,1)["approval_status"]=="Under Secretary Review"
+assert role_review(ct,2,(401,403))["code"]=="42501"
+assert role_review(st,2)["approval_status"]=="Under Chairperson Review"
+assert role_review(st,3,(401,403))["code"]=="42501"
+assert role_review(ct,3)["approval_status"]=="Member Review"
+sql(f"delete from public.convay_user_roles where user_id='{chair['id']}' and role_id='{review_role}';")
+assert role_review(ct,4,(401,403))["code"]=="42501"
+assert sql("select revision::text||':'||(payload->>'approval_status') from public.convay_entity_records where record_id='"+rn+"';",tuples=True)=="4:Member Review"
+print("SQL09_SEPARATE_AUTH_SECRETARY_CHAIR_PERMISSION_REVOCATION_PASS",flush=True)
