@@ -10,6 +10,7 @@ import { EntryForm, type FormField, type EntryFormValue } from "../../components
 import { PrimaryButton } from "../../components/buttons/PrimaryButton";
 import { SecondaryButton } from "../../components/buttons/SecondaryButton";
 import { Button } from "../../components/buttons/Button";
+import { createActionRequestId, stableRecordId } from "../../services/meetings/durableActionRecovery";
 
 export interface LiveMotionItem {
   id: string;
@@ -185,7 +186,7 @@ export function LiveAgendaMotionsSection({
         onClick={() => {
           if (!form.text.trim()) return;
           onSubmitMotion({
-            id: `aim-${Date.now()}`,
+            id: stableRecordId("AIM", agendaKey || "general", createActionRequestId()),
             agendaKey,
             title: form.text.trim(),
             proposedBy: form.proposedBy || currentUserName,

@@ -5,12 +5,14 @@ import type { TableRow } from "../../modulePageUtils";
 import {
   type DurableActionIntent,
   type DurableActionScope,
+  acquireDurableActionLease,
   beginDurableActionIntent,
   clearDurableActionIntent,
   computeActionFingerprint,
   createActionRequestId,
   markDurableActionFailed,
   readDurableActionIntent,
+  releaseDurableActionLease,
   resolveActorScopeId,
   resolveMeetingTenantId,
   subscribeDurableActionChanges,
@@ -230,9 +232,16 @@ export function useIdempotentModalAction(scopeConfig?: ModalActionScopeConfig) {
 
       const activeScope = scopeRef.current;
       let activeRequestId = requestIdRef.current;
+      let leaseAcquired = false;
 
       try {
         if (activeScope) {
+          if (!acquireDurableActionLease(activeScope)) {
+            throw new Error(
+              "This action is currently being submitted in another browser tab. Wait for it to finish before retrying.",
+            );
+          }
+          leaseAcquired = true;
           const intent = beginDurableActionIntent(activeScope, {
             payloadFingerprint:
               options?.payload !== undefined ? computeActionFingerprint(options.payload) : undefined,
@@ -253,7 +262,7 @@ export function useIdempotentModalAction(scopeConfig?: ModalActionScopeConfig) {
         requestIdRef.current = createActionRequestId();
         return result;
       } catch (err) {
-        if (activeScope) {
+        if (activeScope && leaseAcquired) {
           const failedIntent = markDurableActionFailed(activeScope, err);
           setRecoveredIntent(failedIntent);
           if (failedIntent?.requestId) {
@@ -265,6 +274,9 @@ export function useIdempotentModalAction(scopeConfig?: ModalActionScopeConfig) {
         toast.error(msg);
         return undefined;
       } finally {
+        if (activeScope && leaseAcquired) {
+          releaseDurableActionLease(activeScope);
+        }
         inFlight.current = false;
         setSaving(false);
       }
