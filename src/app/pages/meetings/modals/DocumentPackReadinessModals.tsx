@@ -26,15 +26,17 @@ import {
   useBoardPackDocumentLinkRegistry,
   useDocumentAcknowledgementRegistry,
 } from "../../../data/documentWorkspaceData";
-import {
-  preMeetingRpcService,
-  type PreMeetingReadinessSnapshot,
-} from "../../../services/meetings/preMeetingRpcService";
+import { type PreMeetingReadinessSnapshot } from "../../../services/meetings/preMeetingRpcService";
 import {
   addMeetingDocumentAtomic,
   publishBoardPackAtomic,
+  acknowledgeBoardPack,
+  readBoardPackAcknowledgements,
   uploadDocumentVersionAtomic,
   queueMeetingReminderAtomic,
+  readMeetingReminders,
+  retryMeetingReminder,
+  readMeetingReadiness,
   stableRecordId,
 } from "../../../services/meetings/meetingLifecycleService";
 import {
@@ -128,6 +130,7 @@ export function ReviewQuorumModal({ meeting, onClose }: { meeting: TableRow; onC
 // ─── 2. Resolve Readiness Issues (MT-25) ──────────────────────────────────────
 
 export function ResolveReadinessModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
   const { items: participants } = useParticipantRegistry();
   const { items: participantLinks } = useMeetingParticipantLinkRegistry();
   const { items: rsvpRecords } = useRSVPRegistry();
@@ -143,24 +146,28 @@ export function ResolveReadinessModal({ meeting, onClose }: { meeting: TableRow;
   const { items: acks } = useDocumentAcknowledgementRegistry();
   const { items: deliveries } = useDeliveryRegistry();
   const meetingReg = useMeetingRegistry();
-  const action = useIdempotentModalAction();
-  const { recordId, meetingId, committee } = meetingRef(meeting);
+  const { recordId, meetingId, committee, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "resolve_readiness",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
 
   const [overrideNote, setOverrideNote] = useState(String(meeting.readiness_override_note ?? ""));
   const [rpcReadiness, setRpcReadiness] = useState<PreMeetingReadinessSnapshot | null>(null);
 
   useEffect(() => {
     let active = true;
-    void preMeetingRpcService
-      .readReadiness(meetingId)
-      .then((res) => {
-        if (active && res.status === "ok") setRpcReadiness(res.data);
+    void readMeetingReadiness({ tenantId, recordId: recordId || meetingId })
+      .then((snap) => {
+        if (active && snap) setRpcReadiness(snap);
       })
       .catch(() => {
-        // Non-blocking enrichment when unauthenticated or RPC unavailable in unit tests
+        // Non-blocking enrichment when unauthenticated or RPC unavailable
       });
     return () => { active = false; };
-  }, [meetingId]);
+  }, [tenantId, recordId, meetingId]);
 
   const localParticipants = participants.filter((p) => p.meeting_id === meetingId);
   const localLinks = participantLinks.filter((l) => l.meeting_id === meetingId);
@@ -204,7 +211,10 @@ export function ResolveReadinessModal({ meeting, onClose }: { meeting: TableRow;
     { label: "Governance body & leadership confirmed", done: !!(meeting.committee && meeting.chairperson && meeting.secretary) },
     { label: "Venue / LiveKit virtual link configured", done: !!(meeting.venue || meeting.virtual_link) },
     { label: `Participants assigned (${localLinks.length || localParticipants.length})`, done: (localLinks.length || localParticipants.length) > 0 },
-    { label: "Confirmed participant roster locked", done: Boolean(rpcReadiness?.roster_confirmed || meeting.confirmed_roster_at) },
+    {
+      label: rpcReadiness?.roster_finalized ? "Participant roster finalized & locked" : "Confirmed participant roster locked",
+      done: Boolean(rpcReadiness?.roster_finalized || rpcReadiness?.roster_confirmed || meeting.confirmed_roster_at),
+    },
     {
       label: invitationsDelivered
         ? "Invitations delivered & confirmed"
@@ -214,7 +224,7 @@ export function ResolveReadinessModal({ meeting, onClose }: { meeting: TableRow;
       done: invitationsDelivered,
     },
     { label: `Linked meeting documents verified (${docReadiness.length} total, ${unavailableDocs} issues)`, done: unavailableDocs === 0 && (docReadiness.length > 0 || localAgendaLinks.length > 0) },
-    { label: requirePackPublished ? "Board Pack published" : "Board Pack created", done: Boolean(rpcReadiness?.pack_published || packOk) },
+    { label: requirePackPublished ? "Board Pack published / frozen" : "Board Pack created", done: Boolean(rpcReadiness?.pack_frozen || rpcReadiness?.pack_published || packOk) },
     ...(ackRequired ? [{ label: `Mandatory document acknowledgements (${unackedRequired} pending)`, done: unackedRequired === 0 }] : []),
     { label: `Quorum policy satisfied (${quorumStatusLabel(quorumCalc)})`, done: Boolean(rpcReadiness?.quorum_met || quorumCalc.status === "expected") },
   ];
@@ -226,16 +236,20 @@ export function ResolveReadinessModal({ meeting, onClose }: { meeting: TableRow;
       action.setError("Resolve pending readiness blockers or enter an override justification note.");
       return;
     }
-    await action.run(async () => {
-      const ok = await meetingReg.update(recordId, {
-        readiness: "Ready",
-        readiness_override_note: overrideNote.trim(),
-      } as never);
-      if (ok !== true) throw new Error("Meeting readiness update was not confirmed by SQL.");
-      await refreshRegistries(meetingReg);
-      toast.success("Meeting marked as Ready.");
-      onClose();
-    }, "Could not save readiness status.");
+    await action.run(
+      async () => {
+        const ok = await meetingReg.update(recordId, {
+          readiness: "Ready",
+          readiness_override_note: overrideNote.trim(),
+        } as never);
+        if (ok !== true) throw new Error("Meeting readiness update was not confirmed by SQL.");
+        await refreshRegistries(meetingReg);
+        toast.success("Meeting marked as Ready.");
+        onClose();
+      },
+      "Could not save readiness status.",
+      { payload: { readiness: "Ready", overrideNote: overrideNote.trim() } },
+    );
   }, [allPassed, overrideNote, meetingReg, recordId, action, onClose]);
 
   return (
@@ -282,7 +296,7 @@ export function ResolveReadinessModal({ meeting, onClose }: { meeting: TableRow;
             </Field>
           </div>
         )}
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
@@ -291,10 +305,16 @@ export function ResolveReadinessModal({ meeting, onClose }: { meeting: TableRow;
 // ─── 3. Add Document (MT-22) ──────────────────────────────────────────────────
 
 export function AddDocumentModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
   const docReg = useDocumentRegistry();
   const linkReg = useMeetingDocumentLinkRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId } = meetingRef(meeting);
+  const { recordId, meetingId, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "add_document",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
   const [docName, setDocName] = useState("");
   const [docType, setDocType] = useState("Board Paper");
   const [owner, setOwner] = useState("");
@@ -303,20 +323,24 @@ export function AddDocumentModal({ meeting, onClose }: { meeting: TableRow; onCl
   const handleSave = useCallback(async () => {
     if (!docName.trim()) { action.setError("Document name is required."); toast.error("Document name is required."); return; }
     const order = linkReg.items.filter((l) => l.meeting_id === meetingId).length + 1;
-    await action.run(async (requestId) => {
-      await addMeetingDocumentAtomic({
-        meetingId,
-        requestId,
-        docName,
-        docType,
-        owner,
-        confidentiality: conf,
-        displayOrder: order,
-      });
-      await refreshRegistries(docReg, linkReg);
-      toast.success("Document added.");
-      onClose();
-    }, "Could not add document.");
+    await action.run(
+      async (requestId) => {
+        await addMeetingDocumentAtomic({
+          meetingId,
+          requestId,
+          docName,
+          docType,
+          owner,
+          confidentiality: conf,
+          displayOrder: order,
+        });
+        await refreshRegistries(docReg, linkReg);
+        toast.success("Document added.");
+        onClose();
+      },
+      "Could not add document.",
+      { payload: { docName: docName.trim(), docType, owner: owner.trim(), conf } },
+    );
   }, [docName, docType, owner, conf, meetingId, docReg, linkReg, action, onClose]);
 
   return (
@@ -338,7 +362,7 @@ export function AddDocumentModal({ meeting, onClose }: { meeting: TableRow; onCl
         <Field label="Document Type"><Select disabled={action.saving} value={docType} onChange={(e) => setDocType(e.target.value)} options={DOCUMENT_TYPES} /></Field>
         <Field label="Owner"><Input disabled={action.saving} value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="e.g. CFO" /></Field>
         <Field label="Confidentiality"><Select disabled={action.saving} value={conf} onChange={(e) => setConf(e.target.value)} options={CONFIDENTIALITY_LEVELS} /></Field>
-        <div className="mcm-span"><ErrorAlert message={action.error} /></div>
+        <div className="mcm-span"><ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} /></div>
       </div>
     </AppModal>
   );
@@ -347,9 +371,15 @@ export function AddDocumentModal({ meeting, onClose }: { meeting: TableRow; onCl
 // ─── 4. Create Board Pack (MT-22) ─────────────────────────────────────────────
 
 export function CreateBoardPackModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
   const { items: boardPacks, add } = useBoardPackRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId, meetingTitle, committee } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, committee, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "create_board_pack",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
   const existing = boardPacks.filter((bp) => bp.related_meeting === meetingId);
   const [title, setTitle] = useState(`Board Pack — ${meetingTitle}`);
   const [pubDate, setPubDate] = useState("");
@@ -357,20 +387,24 @@ export function CreateBoardPackModal({ meeting, onClose }: { meeting: TableRow; 
 
   const handleSave = useCallback(async () => {
     if (!title.trim()) { action.setError("Board Pack title is required."); toast.error("Board Pack title is required."); return; }
-    await action.run(async (requestId) => {
-      const bId = stableRecordId("BPK", meetingId, requestId);
-      const version = `V${existing.length + 1}`;
-      const ok = await add({
-        id: bId, pack_id: bId, pack_title: title.trim(), related_meeting: meetingId,
-        meeting_title: meetingTitle, committee, version, document_count: "0", review_completion: "0%",
-        publication_date: pubDate, change_summary: changeSummary.trim(), access_policy: "Board Members Only",
-        approval_status: "Draft", request_id: requestId, created_at: new Date().toISOString(), created_by: "Meeting Secretary",
-      } as never);
-      if (ok !== true) throw new Error("Board Pack creation was not confirmed by SQL.");
-      toast.success(`Board Pack ${version} created.`);
-      onClose();
-    }, "Could not create Board Pack.");
-  }, [title, pubDate, changeSummary, meetingId, meetingTitle, committee, existing.length, add, action, onClose]);
+    await action.run(
+      async (requestId) => {
+        const bId = stableRecordId("BPK", meetingId, requestId);
+        const version = `V${existing.length + 1}`;
+        const ok = await add({
+          id: bId, pack_id: bId, pack_title: title.trim(), related_meeting: meetingId,
+          meeting_title: meetingTitle, committee, version, document_count: "0", review_completion: "0%",
+          publication_date: pubDate, change_summary: changeSummary.trim(), access_policy: "Board Members Only",
+          approval_status: "Draft", request_id: requestId, created_at: new Date().toISOString(), created_by: currentUser?.name || "Meeting Secretary",
+        } as never);
+        if (ok !== true) throw new Error("Board Pack creation was not confirmed by SQL.");
+        toast.success(`Board Pack ${version} created.`);
+        onClose();
+      },
+      "Could not create Board Pack.",
+      { payload: { title: title.trim(), pubDate, changeSummary: changeSummary.trim() } },
+    );
+  }, [title, pubDate, changeSummary, meetingId, meetingTitle, committee, existing.length, add, currentUser, action, onClose]);
 
   return (
     <AppModal
@@ -391,13 +425,13 @@ export function CreateBoardPackModal({ meeting, onClose }: { meeting: TableRow; 
         <Field label="Publication Date"><Input type="date" disabled={action.saving} value={pubDate} onChange={(e) => setPubDate(e.target.value)} /></Field>
         <Field label="Change Summary"><Textarea disabled={action.saving} value={changeSummary} onChange={(e) => setChangeSummary(e.target.value)} rows={2} /></Field>
         {existing.length > 0 && <p className="mcm-muted">{existing.length} existing version{existing.length !== 1 ? "s" : ""} for this meeting. This will create version V{existing.length + 1}.</p>}
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
 }
 
-// ─── 5. Publish Board Pack (MT-22) ────────────────────────────────────────────
+// ─── 5. Publish / Freeze Board Pack (MT-22) ───────────────────────────────────
 
 export function PublishBoardPackModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
   const currentUser = useCurrentUser();
@@ -406,10 +440,16 @@ export function PublishBoardPackModal({ meeting, onClose }: { meeting: TableRow;
   const { items: meetingDocLinks } = useMeetingDocumentLinkRegistry();
   const { items: documents } = useDocumentRegistry();
   const deliveryReg = useDeliveryRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
   const drafts = boardPackReg.items.filter((bp) => bp.related_meeting === meetingId && bp.approval_status !== "Published");
   const [selectedId, setSelectedId] = useState(drafts[0]?.id ?? "");
+
+  const action = useIdempotentModalAction({
+    actionKey: "publish_board_pack",
+    recordId: selectedId || recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
 
   const attachedCount =
     packLinks.filter((l) => l.board_pack_id === selectedId && l.link_status === "active").length ||
@@ -422,23 +462,28 @@ export function PublishBoardPackModal({ meeting, onClose }: { meeting: TableRow;
       action.setError("Attach at least one document to the meeting or board pack before publishing.");
       return;
     }
-    await action.run(async (requestId) => {
-      await publishBoardPackAtomic({
-        meetingId,
-        meetingTitle,
-        packId: selectedId,
-        requestId,
-        attachedCount,
-        accessPolicy: String(meeting.publish_pack_access_policy || "Confirmed Participants Only"),
-        notifyRecipients: meeting.publish_pack_notify_recipients !== false,
-        distributionNote: String(meeting.publish_pack_distribution_note ?? ""),
-        actorName: currentUser?.name || "Meeting Secretary",
-      });
-      await refreshRegistries(boardPackReg, deliveryReg);
-      toast.success("Board Pack published successfully.");
-      onClose();
-    }, "Could not publish Board Pack.");
-  }, [selectedId, attachedCount, meetingId, meetingTitle, meeting, currentUser, boardPackReg, deliveryReg, action, onClose]);
+    await action.run(
+      async (requestId) => {
+        await publishBoardPackAtomic({
+          tenantId,
+          meetingId,
+          meetingTitle,
+          packId: selectedId,
+          requestId,
+          attachedCount,
+          accessPolicy: String(meeting.publish_pack_access_policy || "Confirmed Participants Only"),
+          notifyRecipients: meeting.publish_pack_notify_recipients !== false,
+          distributionNote: String(meeting.publish_pack_distribution_note ?? ""),
+          actorName: currentUser?.name || "Meeting Secretary",
+        });
+        await refreshRegistries(boardPackReg, deliveryReg);
+        toast.success("Board Pack published successfully.");
+        onClose();
+      },
+      "Could not publish Board Pack.",
+      { payload: { packId: selectedId, attachedCount } },
+    );
+  }, [selectedId, attachedCount, tenantId, meetingId, meetingTitle, meeting, currentUser, boardPackReg, deliveryReg, action, onClose]);
 
   return (
     <AppModal
@@ -459,14 +504,14 @@ export function PublishBoardPackModal({ meeting, onClose }: { meeting: TableRow;
       ) : (
         <div className="mcm-stack">
           <p className="mcm-muted--md">
-            Select a board pack to mark Published in SQL ({attachedCount} linked document{attachedCount === 1 ? "" : "s"}). Note: sealed ZIP download generation requires a backend worker.
+            Freeze &amp; publish the selected board pack in SQL ({attachedCount} linked document{attachedCount === 1 ? "" : "s"}).
           </p>
           <Field label="Board Pack">
             <select className="entry-form__select" disabled={action.saving} value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>
               {drafts.map((bp) => <option key={bp.id} value={bp.id}>{bp.pack_title} ({bp.version}) — {bp.approval_status}</option>)}
             </select>
           </Field>
-          <ErrorAlert message={action.error} />
+          <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
         </div>
       )}
     </AppModal>
@@ -479,11 +524,16 @@ export function UploadNewVersionModal({ meeting, onClose }: { meeting: TableRow;
   const currentUser = useCurrentUser();
   const docReg = useDocumentRegistry();
   const versionReg = useDocumentVersionRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId } = meetingRef(meeting);
+  const { recordId, meetingId, tenantId } = meetingRef(meeting);
   const local = docReg.items.filter((d) => d.related_meeting === meetingId);
   const [selectedId, setSelectedId] = useState(local[0]?.id ?? "");
   const [note, setNote] = useState("");
+  const action = useIdempotentModalAction({
+    actionKey: "upload_document_version",
+    recordId: selectedId || recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
 
   const handleSave = useCallback(async () => {
     if (!selectedId) { action.setError("Select a document first."); toast.error("Select a document first."); return; }
@@ -492,21 +542,25 @@ export function UploadNewVersionModal({ meeting, onClose }: { meeting: TableRow;
     const parts = String(doc.version ?? "1.0").split(".");
     const newVersion = `${parts[0]}.${parseInt(parts[1] ?? "0", 10) + 1}`;
 
-    await action.run(async (requestId) => {
-      await uploadDocumentVersionAtomic({
-        meetingId,
-        documentRecordId: selectedId,
-        documentId: doc.doc_id || doc.id,
-        documentName: doc.doc_name,
-        newVersion,
-        note,
-        actorName: currentUser?.name || "Meeting Secretary",
-        requestId,
-      });
-      await refreshRegistries(docReg, versionReg);
-      toast.success(`Version ${newVersion} recorded for "${doc.doc_name}".`);
-      onClose();
-    }, "Could not record new version.");
+    await action.run(
+      async (requestId) => {
+        await uploadDocumentVersionAtomic({
+          meetingId,
+          documentRecordId: selectedId,
+          documentId: doc.doc_id || doc.id,
+          documentName: doc.doc_name,
+          newVersion,
+          note,
+          actorName: currentUser?.name || "Meeting Secretary",
+          requestId,
+        });
+        await refreshRegistries(docReg, versionReg);
+        toast.success(`Version ${newVersion} recorded for "${doc.doc_name}".`);
+        onClose();
+      },
+      "Could not record new version.",
+      { payload: { selectedId, newVersion, note: note.trim() } },
+    );
   }, [selectedId, note, docReg, versionReg, meetingId, currentUser, action, onClose]);
 
   return (
@@ -534,14 +588,14 @@ export function UploadNewVersionModal({ meeting, onClose }: { meeting: TableRow;
             </select>
           </Field>
           <Field label="Version Notes (optional)"><Textarea disabled={action.saving} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What changed in this version?" rows={2} /></Field>
-          <ErrorAlert message={action.error} />
+          <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
         </div>
       )}
     </AppModal>
   );
 }
 
-// ─── 7. Track Document Acknowledgements (MT-23) ───────────────────────────────
+// ─── 7. Track Document & Pack Acknowledgements (MT-23) ────────────────────────
 
 export function DocumentAcknowledgementsModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
   const currentUser = useCurrentUser();
@@ -552,9 +606,16 @@ export function DocumentAcknowledgementsModal({ meeting, onClose }: { meeting: T
   const { items: meetingDocLinks } = useMeetingDocumentLinkRegistry();
   const { items: documents } = useDocumentRegistry();
   const { items: docVersions } = useDocumentVersionRegistry();
+  const { items: boardPacks } = useBoardPackRegistry();
   const ackReg = useDocumentAcknowledgementRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId } = meetingRef(meeting);
+  const { recordId, meetingId, tenantId } = meetingRef(meeting);
+  const localPack = boardPacks.find((bp) => bp.related_meeting === meetingId);
+  const action = useIdempotentModalAction({
+    actionKey: "acknowledge_materials",
+    recordId: localPack?.id || recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
 
   const materials = readDocumentReadiness(
     meetingId, agendaItems, agendaLinks.filter((l) => l.meeting_id === meetingId),
@@ -565,30 +626,60 @@ export function DocumentAcknowledgementsModal({ meeting, onClose }: { meeting: T
 
   const [ackingDocId, setAckingDocId] = useState<string | null>(null);
   const [ackNote, setAckNote] = useState("");
+  const [packAckCount, setPackAckCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!localPack?.id) return;
+    let active = true;
+    void readBoardPackAcknowledgements({ tenantId, packId: localPack.id })
+      .then((receipt) => {
+        if (active && receipt?.items) setPackAckCount(receipt.items.length);
+      })
+      .catch(() => { /* Non-blocking enrichment */ });
+    return () => { active = false; };
+  }, [tenantId, localPack?.id]);
 
   const handleAck = useCallback(async (docId: string, title: string, version: string) => {
     setAckingDocId(docId);
     try {
-      await action.run(async (requestId) => {
-        const ackId = stableRecordId("ACK", `${docId}:${version}`, requestId);
-        await confirmDocumentAcknowledgement(
-          () => ackReg.add({
-            id: ackId, ack_id: ackId, document_id: docId, document_name: title,
-            acknowledged_by: actorName, acknowledged_at: new Date().toISOString(),
-            version_id: version,
-            note: ackNote.trim() || String(meeting.ack_confidentiality_attestation ?? ""),
-            request_id: requestId,
-          } as never),
-          () => ackReg.refresh?.(),
-          () => ackReg.getById(ackId),
-          { id: ackId, documentId: docId, actorName, versionId: version },
-        );
-        toast.success(`Acknowledged "${title}" (v${version}).`);
-      }, "Could not record acknowledgement.");
+      await action.run(
+        async (requestId) => {
+          const noteText = ackNote.trim() || String(meeting.ack_confidentiality_attestation ?? "");
+          if (localPack?.id) {
+            const packAck = await acknowledgeBoardPack({
+              tenantId,
+              packId: localPack.id,
+              requestId,
+              documentId: docId,
+              version,
+              note: noteText,
+            });
+            if (packAck.viaRpc) {
+              setPackAckCount((prev) => (prev === null ? 1 : prev + 1));
+            }
+          }
+          const ackId = stableRecordId("ACK", `${docId}:${version}`, requestId);
+          await confirmDocumentAcknowledgement(
+            () => ackReg.add({
+              id: ackId, ack_id: ackId, document_id: docId, document_name: title,
+              acknowledged_by: actorName, acknowledged_at: new Date().toISOString(),
+              version_id: version,
+              note: noteText,
+              request_id: requestId,
+            } as never),
+            () => ackReg.refresh?.(),
+            () => ackReg.getById(ackId),
+            { id: ackId, documentId: docId, actorName, versionId: version },
+          );
+          toast.success(`Acknowledged "${title}" (v${version}).`);
+        },
+        "Could not record acknowledgement.",
+        { payload: { docId, version, ackNote: ackNote.trim() } },
+      );
     } finally {
       setAckingDocId(null);
     }
-  }, [ackReg, actorName, ackNote, meeting.ack_confidentiality_attestation, action]);
+  }, [ackReg, actorName, ackNote, meeting.ack_confidentiality_attestation, localPack?.id, tenantId, action]);
 
   return (
     <AppModal open onClose={onClose} title="Document Acknowledgements" icon={<FileCheck2 size={16} />} size="lg" footer={<SecondaryButton onClick={onClose}>Close</SecondaryButton>}>
@@ -597,6 +688,11 @@ export function DocumentAcknowledgementsModal({ meeting, onClose }: { meeting: T
           <div className="mcm-alert mcm-alert--warn">
             <Clock size={15} />
             <span>Acknowledgement deadline: <strong>{String(meeting.pack_ack_deadline)}</strong></span>
+          </div>
+        )}
+        {packAckCount !== null && (
+          <div className="mcm-box">
+            Server-confirmed board pack acknowledgements: <strong>{packAckCount}</strong>
           </div>
         )}
         {materials.length === 0 ? (
@@ -646,7 +742,7 @@ export function DocumentAcknowledgementsModal({ meeting, onClose }: { meeting: T
             aria-label="Document Acknowledgement Receipts"
           />
         )}
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
@@ -660,8 +756,13 @@ export function MeetingRemindersModal({ meeting, onClose }: { meeting: TableRow;
   const rsvpReg = useRSVPRegistry();
   const deliveryReg = useDeliveryRegistry();
   const meetingReg = useMeetingRegistry();
-  const action = useIdempotentModalAction();
-  const { recordId, meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "meeting_reminders",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
 
   const localParticipants = participantReg.items.filter((p) => p.meeting_id === meetingId);
   const pendingRsvpCount = rsvpReg.items.filter((r) => r.meeting_id === meetingId && r.response === "Pending").length;
@@ -670,7 +771,22 @@ export function MeetingRemindersModal({ meeting, onClose }: { meeting: TableRow;
   const [channel, setChannel] = useState(String(meeting.reminder_channels ?? "In-App + Email Queue"));
   const [targetScope, setTargetScope] = useState("Pending RSVPs");
   const [message, setMessage] = useState("");
+  const [serverReminders, setServerReminders] = useState<Record<string, unknown>[]>([]);
   const targetCount = targetScope === "Pending RSVPs" ? pendingRsvpCount : localParticipants.length;
+
+  useEffect(() => {
+    let active = true;
+    void readMeetingReminders({ tenantId, recordId: recordId || meetingId })
+      .then((receipt) => {
+        if (active && receipt?.items) setServerReminders(receipt.items);
+      })
+      .catch(() => { /* Non-blocking enrichment */ });
+    return () => { active = false; };
+  }, [tenantId, recordId, meetingId]);
+
+  const failedReminder = serverReminders.find(
+    (r) => r.status === "failed" || r.delivery_status === "Failed",
+  );
 
   const handleQueue = useCallback(async () => {
     const parsedHours = Number(hoursBefore);
@@ -678,24 +794,47 @@ export function MeetingRemindersModal({ meeting, onClose }: { meeting: TableRow;
       action.setError("Reminder lead hours must be between 1 and 720.");
       return;
     }
-    await action.run(async (requestId) => {
-      await queueMeetingReminderAtomic({
-        recordId,
-        meetingId,
-        meetingTitle,
-        hoursBefore: parsedHours,
-        channel,
-        targetScope,
-        targetCount,
-        message,
-        actorName: currentUser?.name || "Meeting Secretary",
-        requestId,
-      });
-      await refreshRegistries(meetingReg, deliveryReg);
-      toast.success(`Reminder rule saved and queued (${targetCount} recipient${targetCount === 1 ? "" : "s"}).`);
-      onClose();
-    }, "Could not schedule reminder.");
-  }, [hoursBefore, channel, targetScope, targetCount, message, meetingReg, deliveryReg, recordId, meetingId, meetingTitle, currentUser, action, onClose]);
+    await action.run(
+      async (requestId) => {
+        await queueMeetingReminderAtomic({
+          tenantId,
+          recordId,
+          meetingId,
+          meetingTitle,
+          hoursBefore: parsedHours,
+          channel,
+          targetScope,
+          targetCount,
+          message,
+          actorName: currentUser?.name || "Meeting Secretary",
+          requestId,
+        });
+        await refreshRegistries(meetingReg, deliveryReg);
+        toast.success(`Reminder rule saved and queued (${targetCount} recipient${targetCount === 1 ? "" : "s"}).`);
+        onClose();
+      },
+      "Could not schedule reminder.",
+      { payload: { parsedHours, channel, targetScope, message: message.trim() } },
+    );
+  }, [hoursBefore, channel, targetScope, targetCount, message, meetingReg, deliveryReg, tenantId, recordId, meetingId, meetingTitle, currentUser, action, onClose]);
+
+  const handleRetryFailed = useCallback(async () => {
+    await action.run(
+      async (requestId) => {
+        await retryMeetingReminder({
+          tenantId,
+          recordId: recordId || meetingId,
+          requestId,
+          reminderId: failedReminder?.id ? String(failedReminder.id) : undefined,
+        });
+        await refreshRegistries(meetingReg, deliveryReg);
+        toast.success("Failed reminder re-queued.");
+        onClose();
+      },
+      "Could not retry failed reminder.",
+      { payload: { retryReminderId: failedReminder?.id ?? null } },
+    );
+  }, [tenantId, recordId, meetingId, failedReminder, meetingReg, deliveryReg, action, onClose]);
 
   return (
     <AppModal
@@ -707,6 +846,11 @@ export function MeetingRemindersModal({ meeting, onClose }: { meeting: TableRow;
       footer={
         <>
           <SecondaryButton onClick={onClose} disabled={action.saving}>Cancel</SecondaryButton>
+          {failedReminder && (
+            <SecondaryButton onClick={() => { void handleRetryFailed(); }} disabled={action.saving}>
+              Retry Failed Reminder
+            </SecondaryButton>
+          )}
           <PrimaryButton onClick={() => { void handleQueue(); }} loading={action.saving} disabled={action.saving}>
             Save &amp; Queue Reminder
           </PrimaryButton>
@@ -735,7 +879,7 @@ export function MeetingRemindersModal({ meeting, onClose }: { meeting: TableRow;
             </Field>
           </div>
         </div>
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );

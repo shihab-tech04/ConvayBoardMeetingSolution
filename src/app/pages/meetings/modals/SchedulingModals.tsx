@@ -5,6 +5,7 @@ import { AppModal } from "../../../components/modals/AppModal";
 import { PrimaryButton } from "../../../components/buttons/PrimaryButton";
 import { SecondaryButton } from "../../../components/buttons/SecondaryButton";
 import type { TableRow } from "../../modulePageUtils";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useAvailabilityPollRegistry } from "../../../data/boardMeetingData";
 import { stableRecordId } from "../../../services/meetings/meetingLifecycleService";
 import {
@@ -14,9 +15,15 @@ import {
 // ─── 1. Create Availability Poll (MT-05) ──────────────────────────────────────
 
 export function CreateAvailabilityPollModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
   const { add } = useAvailabilityPollRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "create_availability_poll",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
   const [title, setTitle] = useState(`Scheduling Poll — ${meetingTitle}`);
   const [deadline, setDeadline] = useState(String(meeting.availability_deadline ?? ""));
   const [dates, setDates] = useState<string[]>(() => {
@@ -31,21 +38,25 @@ export function CreateAvailabilityPollModal({ meeting, onClose }: { meeting: Tab
     const proposedDates = dates.filter(Boolean).join(", ");
     if (!proposedDates) { action.setError("Add at least one proposed date."); toast.error("Add at least one proposed date."); return; }
 
-    await action.run(async (requestId) => {
-      const pId = stableRecordId("POL", meetingId, requestId);
-      const ok = await add({
-        id: pId, poll_id: pId, poll_title: title.trim(), related_meeting_id: meetingId,
-        related_meeting_title: meetingTitle, time_zone: String(meeting.time_zone ?? "Asia/Dhaka (GMT+6)"),
-        response_deadline: deadline, allow_multiple: "Yes", allow_comments: "Yes",
-        proposed_dates: proposedDates, participants: String(meeting.participant_count ?? "0"),
-        best_option: "Pending responses", total_responses: "0", approval_status: "Open",
-        created_by: "Meeting Secretary", request_id: requestId, created_at: new Date().toISOString(),
-      } as never);
-      if (ok !== true) throw new Error("Availability poll creation was not saved.");
-      toast.success("Availability poll created.");
-      onClose();
-    }, "Could not create availability poll.");
-  }, [title, deadline, dates, meetingId, meetingTitle, meeting.time_zone, meeting.participant_count, add, action, onClose]);
+    await action.run(
+      async (requestId) => {
+        const pId = stableRecordId("POL", meetingId, requestId);
+        const ok = await add({
+          id: pId, poll_id: pId, poll_title: title.trim(), related_meeting_id: meetingId,
+          related_meeting_title: meetingTitle, time_zone: String(meeting.time_zone ?? "Asia/Dhaka (GMT+6)"),
+          response_deadline: deadline, allow_multiple: "Yes", allow_comments: "Yes",
+          proposed_dates: proposedDates, participants: String(meeting.participant_count ?? "0"),
+          best_option: "Pending responses", total_responses: "0", approval_status: "Open",
+          created_by: currentUser?.name || "Meeting Secretary", request_id: requestId, created_at: new Date().toISOString(),
+        } as never);
+        if (ok !== true) throw new Error("Availability poll creation was not saved.");
+        toast.success("Availability poll created.");
+        onClose();
+      },
+      "Could not create availability poll.",
+      { payload: { title: title.trim(), deadline, proposedDates } },
+    );
+  }, [title, deadline, dates, meetingId, meetingTitle, meeting.time_zone, meeting.participant_count, add, currentUser, action, onClose]);
 
   return (
     <AppModal
@@ -83,7 +94,7 @@ export function CreateAvailabilityPollModal({ meeting, onClose }: { meeting: Tab
             </div>
           ))}
         </div>
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
@@ -100,7 +111,12 @@ export function RescheduleMeetingModal({
   onClose: () => void;
   onUpdate: (id: string, values: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }) {
-  const action = useIdempotentModalAction();
+  const { recordId, meetingId, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "reschedule_meeting",
+    recordId: recordId || meetingId,
+    tenantId,
+  });
   const [date, setDate] = useState(String(meeting.meeting_date ?? ""));
   const [start, setStart] = useState(String(meeting.start_time ?? "").slice(0, 5));
   const [end, setEnd] = useState(String(meeting.end_time ?? "").slice(0, 5));
@@ -122,11 +138,15 @@ export function RescheduleMeetingModal({
     const id = String(meeting.meeting_id ?? meeting.id ?? "").trim();
     if (!id) { action.setError("A meeting ID is required."); return; }
 
-    await action.run(async () => {
-      await onUpdate(id, { meeting_date: date, start_time: start, end_time: end, reschedule_reason: cleanReason });
-      toast.success("Meeting rescheduled.");
-      onClose();
-    }, "The meeting could not be rescheduled.");
+    await action.run(
+      async () => {
+        await onUpdate(id, { meeting_date: date, start_time: start, end_time: end, reschedule_reason: cleanReason });
+        toast.success("Meeting rescheduled.");
+        onClose();
+      },
+      "The meeting could not be rescheduled.",
+      { payload: { date, start, end, cleanReason } },
+    );
   }, [date, start, end, reason, meeting, onUpdate, action, onClose]);
 
   return (
@@ -163,7 +183,7 @@ export function RescheduleMeetingModal({
             rows={2}
           />
         </Field>
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );

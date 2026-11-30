@@ -105,10 +105,16 @@ export function ViewActionsModal({ meeting, onClose }: { meeting: TableRow; onCl
 // ─── 4. Assign Action Item (MT-32) ────────────────────────────────────────────
 
 export function AssignActionItemModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
   const actionReg = useActionItemRegistry();
   const { items: participants } = useParticipantRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "assign_action_item",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
   const localParticipants = participants.filter((p) => p.meeting_id === meetingId);
 
   const defaultDueDays = Number(meeting.action_default_due_days) || 14;
@@ -175,7 +181,7 @@ export function AssignActionItemModal({ meeting, onClose }: { meeting: TableRow;
         <Field label="Due Date *">
           <Input aria-label="Due Date" type="date" disabled={action.saving} value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
         </Field>
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
@@ -187,8 +193,13 @@ export function ActionFollowUpModal({ meeting, onClose }: { meeting: TableRow; o
   const currentUser = useCurrentUser();
   const actionReg = useActionItemRegistry();
   const progressReg = useProgressUpdateRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "action_follow_up",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
   const localActions = actionReg.items.filter((a) => matchesSource(a.source_meeting, meetingId, meetingTitle));
 
   const [selectedActionId, setSelectedActionId] = useState(localActions[0]?.id ?? "");
@@ -273,7 +284,7 @@ export function ActionFollowUpModal({ meeting, onClose }: { meeting: TableRow; o
             />
           </>
         )}
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
@@ -284,8 +295,13 @@ export function ActionFollowUpModal({ meeting, onClose }: { meeting: TableRow; o
 export function MeetingFeedbackModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
   const currentUser = useCurrentUser();
   const reviewReg = useReviewRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "meeting_feedback",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
   const existingFeedback = reviewReg.items.filter(
     (r: { entity_type?: string; meeting_id?: string }) =>
       r.entity_type === "meeting_feedback" && r.meeting_id === meetingId,
@@ -355,7 +371,7 @@ export function MeetingFeedbackModal({ meeting, onClose }: { meeting: TableRow; 
         {existingFeedback.length > 0 && (
           <div className="mcm-muted">Total feedback responses recorded: <strong>{existingFeedback.length}</strong></div>
         )}
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
@@ -368,8 +384,13 @@ export function ArchiveMeetingModal({ meeting, onClose }: { meeting: TableRow; o
   const meetingReg = useMeetingRegistry();
   const minutesReg = useMinutesRegistry();
   const auditReg = useAuditEventRegistry();
-  const action = useIdempotentModalAction();
-  const { recordId, meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "archive_meeting",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
 
   const localMinutes = minutesReg.items.filter((m) => m.meeting_id === meetingId);
   const signedMinutes = localMinutes.filter((m) => String(m.approval_status ?? "") === "Signed");
@@ -439,7 +460,7 @@ export function ArchiveMeetingModal({ meeting, onClose }: { meeting: TableRow; o
         <Field label="Retention / Legal Hold Note">
           <Textarea disabled={action.saving} value={legalHoldNote} onChange={(e) => setLegalHoldNote(e.target.value)} placeholder="Optional compliance or legal hold reference" rows={2} />
         </Field>
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );

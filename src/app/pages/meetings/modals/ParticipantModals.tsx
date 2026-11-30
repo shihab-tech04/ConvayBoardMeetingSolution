@@ -1,5 +1,5 @@
-import React, { useState, useCallback } from "react";
-import { Users, UserPlus, UserCheck, RefreshCw, Send, ShieldCheck, CheckCircle2, XCircle } from "lucide-react";
+import React, { useState, useCallback, useEffect } from "react";
+import { Users, UserPlus, UserCheck, RefreshCw, Send, ShieldCheck, CheckCircle2, XCircle, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { AppModal } from "../../../components/modals/AppModal";
 import { PrimaryButton } from "../../../components/buttons/PrimaryButton";
@@ -18,10 +18,16 @@ import {
 } from "../../../data/boardMeetingData";
 import {
   queueMeetingInvitationsAtomic,
+  retryMeetingInvitations,
+  readPreMeetingInvitations,
+  readMyPreMeetingRsvp,
   updateParticipantRsvpAtomic,
   addExternalInviteeAtomic,
   assignAlternateAtomic,
+  readPreMeetingRoster,
+  readRosterFinalization,
   confirmParticipantRosterAtomic,
+  reopenParticipantRoster,
   stableRecordId,
 } from "../../../services/meetings/meetingLifecycleService";
 import {
@@ -35,8 +41,12 @@ export function ManageParticipantsModal({ meeting, onClose }: { meeting: TableRo
   const participantRegistry = useParticipantRegistry();
   const { items: participants, add, remove } = participantRegistry;
   const meetingRegistry = useMeetingRegistry();
-  const action = useIdempotentModalAction();
-  const { recordId, meetingId, meetingTitle, committee } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, committee, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "manage_participants",
+    recordId: recordId || meetingId,
+    tenantId,
+  });
   const local = participants.filter((p) => p.meeting_id === meetingId);
 
   const [name, setName] = useState("");
@@ -45,19 +55,23 @@ export function ManageParticipantsModal({ meeting, onClose }: { meeting: TableRo
 
   const handleAdd = useCallback(async () => {
     if (!name.trim()) { toast.error("Name is required."); return; }
-    await action.run(async (requestId) => {
-      const pId = stableRecordId("PRT", meetingId, requestId);
-      const accepted = await add({
-        id: pId, participant_id: pId, meeting_id: meetingId, meeting_title: meetingTitle,
-        name: name.trim(), designation: "", organization: committee,
-        role, attendance_requirement: req, email: "", phone: "", rsvp_status: "Pending",
-        attendance_status: "Not Yet", joined_at: "", left_at: "", proxy_for: "",
-        conflict_declared: "No", request_id: requestId, created_at: new Date().toISOString(),
-      } as never);
-      if (accepted !== true) throw new Error("Participant was not saved. Review and retry.");
-      setName("");
-      toast.success("Participant added.");
-    }, "Participant was not saved. Review and retry.");
+    await action.run(
+      async (requestId) => {
+        const pId = stableRecordId("PRT", meetingId, requestId);
+        const accepted = await add({
+          id: pId, participant_id: pId, meeting_id: meetingId, meeting_title: meetingTitle,
+          name: name.trim(), designation: "", organization: committee,
+          role, attendance_requirement: req, email: "", phone: "", rsvp_status: "Pending",
+          attendance_status: "Not Yet", joined_at: "", left_at: "", proxy_for: "",
+          conflict_declared: "No", request_id: requestId, created_at: new Date().toISOString(),
+        } as never);
+        if (accepted !== true) throw new Error("Participant was not saved. Review and retry.");
+        setName("");
+        toast.success("Participant added.");
+      },
+      "Participant was not saved. Review and retry.",
+      { payload: { name: name.trim(), role, req } },
+    );
   }, [name, role, req, meetingId, meetingTitle, committee, add, action]);
 
   const handleRemove = async (rowId: string) => {
@@ -122,6 +136,7 @@ export function ManageParticipantsModal({ meeting, onClose }: { meeting: TableRo
           emptyLabel="No participants added yet."
           aria-label="Participants"
         />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
@@ -136,39 +151,82 @@ export function SendInvitationsModal({ meeting, onClose }: { meeting: TableRow; 
   const rsvpReg = useRSVPRegistry();
   const deliveryReg = useDeliveryRegistry();
   const meetingReg = useMeetingRegistry();
-  const action = useIdempotentModalAction();
-  const { recordId, meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "queue_invitations",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
 
   const local = participantReg.items.filter((p) => p.meeting_id === meetingId);
   const localLinks = linkReg.items.filter((l) => l.meeting_id === meetingId);
   const [channel, setChannel] = useState(String(meeting.invitation_channel ?? "In-App + Calendar Queue"));
   const [note, setNote] = useState(String(meeting.include_ics_notice_note ?? ""));
+  const [serverInvitations, setServerInvitations] = useState<Record<string, unknown>[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void readPreMeetingInvitations({ tenantId, recordId: recordId || meetingId })
+      .then((receipt) => {
+        if (active && receipt?.items) setServerInvitations(receipt.items);
+      })
+      .catch(() => { /* Non-blocking read enrichment */ });
+    return () => { active = false; };
+  }, [tenantId, recordId, meetingId]);
+
+  const hasRetryable = serverInvitations.some(
+    (inv) => inv.status === "failed" || inv.delivery_status === "Failed",
+  );
 
   const handleQueue = useCallback(async () => {
     if (local.length === 0) return;
-    await action.run(async (requestId) => {
-      const result = await queueMeetingInvitationsAtomic({
-        recordId,
-        meetingId,
-        meetingTitle,
-        requestId,
-        channel,
-        note,
-        actorName: currentUser?.name || "Meeting Secretary",
-        participants: local.map((p) => ({ id: p.id, participant_id: p.participant_id, name: p.name })),
-        participantLinks: localLinks.map((l) => ({ id: l.id, invitation_status: l.invitation_status })),
-        existingRsvps: rsvpReg.items,
-        hasMeetingRecord: Boolean(meetingReg.getById(recordId)),
-      });
-      await refreshRegistries(rsvpReg, linkReg, deliveryReg, meetingReg);
-      toast.success(
-        result.deliveryStatus === "Delivered"
-          ? `Invitations delivered to ${result.queuedCount} participant${result.queuedCount !== 1 ? "s" : ""}.`
-          : `Invitations queued for ${result.queuedCount} participant${result.queuedCount !== 1 ? "s" : ""} (awaiting delivery confirmation).`,
-      );
-      onClose();
-    }, "Failed to save and queue invitations.");
-  }, [local, localLinks, rsvpReg, linkReg, deliveryReg, meetingReg, recordId, meetingId, meetingTitle, channel, note, currentUser, action, onClose]);
+    await action.run(
+      async (requestId) => {
+        const result = await queueMeetingInvitationsAtomic({
+          tenantId,
+          recordId,
+          meetingId,
+          meetingTitle,
+          requestId,
+          channel,
+          note,
+          actorName: currentUser?.name || "Meeting Secretary",
+          participants: local.map((p) => ({ id: p.id, participant_id: p.participant_id, name: p.name })),
+          participantLinks: localLinks.map((l) => ({ id: l.id, invitation_status: l.invitation_status })),
+          existingRsvps: rsvpReg.items,
+          hasMeetingRecord: Boolean(meetingReg.getById(recordId)),
+        });
+        await refreshRegistries(rsvpReg, linkReg, deliveryReg, meetingReg);
+        toast.success(
+          result.deliveryStatus === "Delivered"
+            ? `Invitations delivered to ${result.queuedCount} participant${result.queuedCount !== 1 ? "s" : ""}.`
+            : `Invitations queued for ${result.queuedCount} participant${result.queuedCount !== 1 ? "s" : ""} (awaiting delivery confirmation).`,
+        );
+        onClose();
+      },
+      "Failed to save and queue invitations.",
+      { payload: { channel, note: note.trim(), count: local.length } },
+    );
+  }, [local, localLinks, rsvpReg, linkReg, deliveryReg, meetingReg, tenantId, recordId, meetingId, meetingTitle, channel, note, currentUser, action, onClose]);
+
+  const handleRetryFailed = useCallback(async () => {
+    await action.run(
+      async (requestId) => {
+        await retryMeetingInvitations({
+          tenantId,
+          recordId: recordId || meetingId,
+          requestId,
+          note,
+        });
+        await refreshRegistries(rsvpReg, linkReg, deliveryReg, meetingReg);
+        toast.success("Failed invitations re-queued for delivery.");
+        onClose();
+      },
+      "Could not retry failed invitations.",
+      { payload: { retry: true, note: note.trim() } },
+    );
+  }, [tenantId, recordId, meetingId, note, rsvpReg, linkReg, deliveryReg, meetingReg, action, onClose]);
 
   return (
     <AppModal
@@ -180,6 +238,11 @@ export function SendInvitationsModal({ meeting, onClose }: { meeting: TableRow; 
       footer={
         <>
           <SecondaryButton onClick={onClose} disabled={action.saving}>Cancel</SecondaryButton>
+          {hasRetryable && (
+            <SecondaryButton onClick={() => { void handleRetryFailed(); }} disabled={action.saving}>
+              Retry Failed
+            </SecondaryButton>
+          )}
           <PrimaryButton
             onClick={() => { void handleQueue(); }}
             loading={action.saving}
@@ -222,7 +285,7 @@ export function SendInvitationsModal({ meeting, onClose }: { meeting: TableRow; 
               </li>
             ))}
           </ul>
-          <ErrorAlert message={action.error} />
+          <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
         </div>
       )}
     </AppModal>
@@ -232,17 +295,36 @@ export function SendInvitationsModal({ meeting, onClose }: { meeting: TableRow; 
 // ─── 3. Manage RSVP (MT-20) ───────────────────────────────────────────────────
 
 export function ManageRSVPModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
   const rsvpReg = useRSVPRegistry();
   const participantReg = useParticipantRegistry();
   const linkReg = useMeetingParticipantLinkRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId } = meetingRef(meeting);
+  const { recordId, meetingId, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "manage_rsvp",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
   const local = rsvpReg.items.filter((r) => r.meeting_id === meetingId);
   const allowTentative = meeting.rsvp_allow_tentative !== false && meeting.rsvp_allow_tentative !== "false";
   const requireDeclineReason = Boolean(meeting.rsvp_require_decline_reason);
 
   const [declinePrompt, setDeclinePrompt] = useState<{ id: string; reason: string; proxy: string } | null>(null);
+  const [myRsvpStatus, setMyRsvpStatus] = useState<string | null>(null);
   const responseOptions = ["Pending", "Accepted", "Declined", ...(allowTentative ? ["Tentative"] : []), "Proxy"];
+
+  useEffect(() => {
+    let active = true;
+    void readMyPreMeetingRsvp({ tenantId, recordId: recordId || meetingId })
+      .then((receipt) => {
+        if (active && receipt?.raw && typeof receipt.raw.response === "string") {
+          setMyRsvpStatus(receipt.raw.response);
+        }
+      })
+      .catch(() => { /* Non-blocking read enrichment */ });
+    return () => { active = false; };
+  }, [tenantId, recordId, meetingId]);
 
   const commitChange = useCallback(async (id: string, response: string, declineReason = "", proxyNominee = "") => {
     const record = rsvpReg.items.find((r) => r.id === id);
@@ -258,24 +340,30 @@ export function ManageRSVPModal({ meeting, onClose }: { meeting: TableRow; onClo
       ? linkReg.items.find((l) => l.meeting_id === meetingId && l.user_id === matchingParticipant.user_id)
       : undefined;
 
-    await action.run(async (requestId) => {
-      await updateParticipantRsvpAtomic({
-        meetingId,
-        requestId,
-        rsvpId: id,
-        response,
-        declineReason,
-        proxyNominee,
-        participantId: matchingParticipant?.id,
-        participantLink: matchingLink
-          ? { id: matchingLink.id, invitation_status: matchingLink.invitation_status }
-          : undefined,
-      });
-      await refreshRegistries(rsvpReg, participantReg, linkReg);
-      setDeclinePrompt(null);
-      toast.success(`RSVP updated to ${response} for ${record.participant_name}.`);
-    }, "Could not update RSVP.");
-  }, [rsvpReg, participantReg, linkReg, meetingId, requireDeclineReason, action]);
+    await action.run(
+      async (requestId) => {
+        await updateParticipantRsvpAtomic({
+          tenantId,
+          recordId: recordId || meetingId,
+          meetingId,
+          requestId,
+          rsvpId: id,
+          response,
+          declineReason,
+          proxyNominee,
+          participantId: matchingParticipant?.id,
+          participantLink: matchingLink
+            ? { id: matchingLink.id, invitation_status: matchingLink.invitation_status }
+            : undefined,
+        });
+        await refreshRegistries(rsvpReg, participantReg, linkReg);
+        setDeclinePrompt(null);
+        toast.success(`RSVP updated to ${response} for ${record.participant_name}.`);
+      },
+      "Could not update RSVP.",
+      { payload: { id, response, declineReason, proxyNominee } },
+    );
+  }, [rsvpReg, participantReg, linkReg, tenantId, recordId, meetingId, requireDeclineReason, action]);
 
   const rsvpCols: ColDef[] = [
     fc("participant_name", "Participant"),
@@ -314,6 +402,11 @@ export function ManageRSVPModal({ meeting, onClose }: { meeting: TableRow; onClo
       footer={<SecondaryButton onClick={onClose}>Close</SecondaryButton>}
     >
       <div className="mcm-stack">
+        {myRsvpStatus && (
+          <div className="mcm-box">
+            Your server-verified RSVP status: <strong>{myRsvpStatus}</strong>
+          </div>
+        )}
         {declinePrompt && (
           <div className="mcm-box" style={{ display: "grid", gap: "0.5rem" }}>
             <strong style={{ fontSize: "0.875rem" }}>Decline Reason Required</strong>
@@ -348,7 +441,7 @@ export function ManageRSVPModal({ meeting, onClose }: { meeting: TableRow; onClo
           emptyLabel="No RSVP records for this meeting. Queue invitations first."
           aria-label="RSVP Management"
         />
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
@@ -357,10 +450,16 @@ export function ManageRSVPModal({ meeting, onClose }: { meeting: TableRow; onClo
 // ─── 4. Add External Invitee ──────────────────────────────────────────────────
 
 export function AddExternalInviteeModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
   const participantReg = useParticipantRegistry();
   const rsvpReg = useRSVPRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "add_external_invitee",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -369,20 +468,24 @@ export function AddExternalInviteeModal({ meeting, onClose }: { meeting: TableRo
 
   const handleAdd = useCallback(async () => {
     if (!name.trim()) { action.setError("Name is required."); toast.error("Name is required."); return; }
-    await action.run(async (requestId) => {
-      await addExternalInviteeAtomic({
-        meetingId,
-        meetingTitle,
-        requestId,
-        name,
-        email,
-        organization: org,
-        role,
-      });
-      await refreshRegistries(participantReg, rsvpReg);
-      toast.success("External invitee added.");
-      onClose();
-    }, "Could not add external invitee.");
+    await action.run(
+      async (requestId) => {
+        await addExternalInviteeAtomic({
+          meetingId,
+          meetingTitle,
+          requestId,
+          name,
+          email,
+          organization: org,
+          role,
+        });
+        await refreshRegistries(participantReg, rsvpReg);
+        toast.success("External invitee added.");
+        onClose();
+      },
+      "Could not add external invitee.",
+      { payload: { name: name.trim(), email: email.trim(), org: org.trim(), role } },
+    );
   }, [name, email, org, role, meetingId, meetingTitle, participantReg, rsvpReg, action, onClose]);
 
   return (
@@ -406,7 +509,7 @@ export function AddExternalInviteeModal({ meeting, onClose }: { meeting: TableRo
         <Field label="Email"><Input type="email" disabled={action.saving} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="email@example.com" /></Field>
         <Field label="Organization"><Input disabled={action.saving} value={org} onChange={(e) => setOrg(e.target.value)} placeholder="Company or institution" /></Field>
         <Field label="Role"><Select disabled={action.saving} value={role} onChange={(e) => setRole(e.target.value)} options={["External Invitee", "Observer", "Advisor", "Guest"]} /></Field>
-        <div className="mcm-span"><ErrorAlert message={action.error} /></div>
+        <div className="mcm-span"><ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} /></div>
       </div>
     </AppModal>
   );
@@ -415,10 +518,16 @@ export function AddExternalInviteeModal({ meeting, onClose }: { meeting: TableRo
 // ─── 5. Assign Alternate ──────────────────────────────────────────────────────
 
 export function AssignAlternateModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
   const participantReg = useParticipantRegistry();
   const rsvpReg = useRSVPRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "assign_alternate",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
   const local = participantReg.items.filter((p) => p.meeting_id === meetingId);
   const [forPart, setForPart] = useState(local[0]?.participant_id ?? "");
   const [altName, setAltName] = useState("");
@@ -430,23 +539,27 @@ export function AssignAlternateModal({ meeting, onClose }: { meeting: TableRow; 
     const matchingRsvp = rsvpReg.items.find(
       (r) => r.meeting_id === meetingId && (r.participant_id === original.participant_id || r.participant_name === original.name),
     );
-    await action.run(async (requestId) => {
-      await assignAlternateAtomic({
-        meetingId,
-        meetingTitle,
-        requestId,
-        originalParticipant: {
-          participant_id: original.participant_id,
-          name: original.name,
-          organization: String(original.organization ?? ""),
-        },
-        alternateName: altName,
-        matchingRsvpId: matchingRsvp?.id,
-      });
-      await refreshRegistries(participantReg, rsvpReg);
-      toast.success(`Alternate assigned for ${original.name}.`);
-      onClose();
-    }, "Could not assign alternate.");
+    await action.run(
+      async (requestId) => {
+        await assignAlternateAtomic({
+          meetingId,
+          meetingTitle,
+          requestId,
+          originalParticipant: {
+            participant_id: original.participant_id,
+            name: original.name,
+            organization: String(original.organization ?? ""),
+          },
+          alternateName: altName,
+          matchingRsvpId: matchingRsvp?.id,
+        });
+        await refreshRegistries(participantReg, rsvpReg);
+        toast.success(`Alternate assigned for ${original.name}.`);
+        onClose();
+      },
+      "Could not assign alternate.",
+      { payload: { forPart, altName: altName.trim() } },
+    );
   }, [altName, forPart, meetingId, meetingTitle, participantReg, rsvpReg, action, onClose]);
 
   return (
@@ -475,14 +588,14 @@ export function AssignAlternateModal({ meeting, onClose }: { meeting: TableRow; 
             </select>
           </Field>
           <Field label="Alternate Name *"><Input disabled={action.saving} value={altName} onChange={(e) => setAltName(e.target.value)} placeholder="Full name of the alternate" /></Field>
-          <ErrorAlert message={action.error} />
+          <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
         </div>
       )}
     </AppModal>
   );
 }
 
-// ─── 6. Confirm / Finalize Participants Roster (MT-21) ────────────────────────
+// ─── 6. Confirm / Finalize / Reopen Participants Roster (MT-21) ───────────────
 
 export function ConfirmParticipantsModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
   const currentUser = useCurrentUser();
@@ -492,8 +605,13 @@ export function ConfirmParticipantsModal({ meeting, onClose }: { meeting: TableR
   const govReg = useGovernanceRegistry();
   const quorumRuleReg = useQuorumRuleRegistry();
   const meetingReg = useMeetingRegistry();
-  const action = useIdempotentModalAction();
-  const { recordId, meetingId, committee } = meetingRef(meeting);
+  const { recordId, meetingId, committee, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "confirm_roster",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
 
   const localParticipants = participantReg.items.filter((p) => p.meeting_id === meetingId);
   const localLinks = linkReg.items.filter((l) => l.meeting_id === meetingId);
@@ -513,6 +631,35 @@ export function ConfirmParticipantsModal({ meeting, onClose }: { meeting: TableR
   const requireQuorumLock = meeting.confirm_roster_quorum_lock !== false && meeting.confirm_roster_quorum_lock !== "false";
   const [note, setNote] = useState(String(meeting.roster_confirmation_note ?? ""));
   const [finalizeRoster, setFinalizeRoster] = useState(Boolean(meeting.confirmed_roster_at));
+  const [serverMeta, setServerMeta] = useState<{
+    revision: number | null;
+    rosterHash: string | null;
+    confirmationId: string | null;
+    finalizedAt: string | null;
+  }>({
+    revision: null,
+    rosterHash: null,
+    confirmationId: null,
+    finalizedAt: typeof meeting.finalized_roster_at === "string" ? meeting.finalized_roster_at : null,
+  });
+
+  useEffect(() => {
+    let active = true;
+    const canonicalId = recordId || meetingId;
+    void Promise.all([
+      readPreMeetingRoster({ tenantId, recordId: canonicalId }).catch(() => null),
+      readRosterFinalization({ tenantId, recordId: canonicalId }).catch(() => null),
+    ]).then(([roster, fin]) => {
+      if (!active) return;
+      setServerMeta((prev) => ({
+        revision: fin?.revision ?? roster?.revision ?? prev.revision,
+        rosterHash: roster?.roster_hash ?? fin?.roster_hash ?? prev.rosterHash,
+        confirmationId: fin?.confirmation_id ?? roster?.confirmation_id ?? prev.confirmationId,
+        finalizedAt: fin?.finalized_at ?? roster?.finalized_at ?? prev.finalizedAt,
+      }));
+    });
+    return () => { active = false; };
+  }, [tenantId, recordId, meetingId]);
 
   const handleConfirm = useCallback(async () => {
     if (localParticipants.length === 0 && localLinks.length === 0) {
@@ -525,21 +672,53 @@ export function ConfirmParticipantsModal({ meeting, onClose }: { meeting: TableR
       action.setError("Quorum is not yet met on the assigned roster. Adjust participants or enter a confirmation override note.");
       return;
     }
-    await action.run(async (requestId) => {
-      await confirmParticipantRosterAtomic({
-        recordId,
-        meetingId,
-        requestId,
-        actorName: currentUser?.name || "Meeting Secretary",
-        note,
-        overrideQuorum: quorumMissing,
-        finalize: finalizeRoster,
-      });
-      await refreshRegistries(meetingReg);
-      toast.success(finalizeRoster ? "Participant roster finalized and locked." : "Confirmed participant roster locked.");
-      onClose();
-    }, "Could not confirm participant roster.");
-  }, [localParticipants.length, localLinks.length, requireQuorumLock, quorumCalc.status, quorumCalc.requiredCount, note, finalizeRoster, recordId, meetingId, currentUser, meetingReg, action, onClose]);
+    await action.run(
+      async (requestId) => {
+        await confirmParticipantRosterAtomic({
+          tenantId,
+          recordId,
+          meetingId,
+          requestId,
+          actorName: currentUser?.name || "Meeting Secretary",
+          note,
+          overrideQuorum: quorumMissing,
+          expectedRevision: serverMeta.revision,
+          expectedRosterHash: serverMeta.rosterHash,
+          confirmationId: serverMeta.confirmationId,
+          write: true,
+          finalize: finalizeRoster,
+        });
+        await refreshRegistries(meetingReg);
+        toast.success(finalizeRoster ? "Participant roster finalized and locked." : "Confirmed participant roster locked.");
+        onClose();
+      },
+      "Could not confirm participant roster.",
+      {
+        payload: { finalizeRoster, note: note.trim(), revision: serverMeta.revision, rosterHash: serverMeta.rosterHash },
+        expectedRevision: serverMeta.revision,
+      },
+    );
+  }, [localParticipants.length, localLinks.length, requireQuorumLock, quorumCalc.status, quorumCalc.requiredCount, note, finalizeRoster, serverMeta, tenantId, recordId, meetingId, currentUser, meetingReg, action, onClose]);
+
+  const handleReopen = useCallback(async () => {
+    await action.run(
+      async (requestId) => {
+        await reopenParticipantRoster({
+          tenantId,
+          recordId: recordId || meetingId,
+          requestId,
+          expectedRevision: serverMeta.revision,
+          confirmationId: serverMeta.confirmationId,
+          reason: note,
+        });
+        await refreshRegistries(meetingReg);
+        toast.success("Finalized participant roster reopened.");
+        onClose();
+      },
+      "Could not reopen finalized roster.",
+      { payload: { reopen: true, note: note.trim(), revision: serverMeta.revision }, expectedRevision: serverMeta.revision },
+    );
+  }, [tenantId, recordId, meetingId, serverMeta, note, meetingReg, action, onClose]);
 
   return (
     <AppModal
@@ -551,6 +730,11 @@ export function ConfirmParticipantsModal({ meeting, onClose }: { meeting: TableR
       footer={
         <>
           <SecondaryButton onClick={onClose} disabled={action.saving}>Close</SecondaryButton>
+          {serverMeta.finalizedAt && (
+            <SecondaryButton onClick={() => { void handleReopen(); }} disabled={action.saving}>
+              <RotateCcw size={14} style={{ marginRight: 4 }} /> Reopen Finalized Roster
+            </SecondaryButton>
+          )}
           <PrimaryButton onClick={() => { void handleConfirm(); }} loading={action.saving} disabled={action.saving}>
             {finalizeRoster ? "Finalize & Lock Roster" : meeting.confirmed_roster_at ? "Re-Confirm Roster" : "Confirm & Lock Roster"}
           </PrimaryButton>
@@ -572,12 +756,13 @@ export function ConfirmParticipantsModal({ meeting, onClose }: { meeting: TableR
           ))}
         </div>
 
-        {meeting.confirmed_roster_at && (
+        {(meeting.confirmed_roster_at || serverMeta.finalizedAt) && (
           <div className="mcm-alert mcm-alert--ok">
             <CheckCircle2 size={16} style={{ color: "var(--color-success)" }} />
             <span>
-              Roster previously confirmed by <strong>{String(meeting.confirmed_roster_by || "Secretary")}</strong> on{" "}
-              {String(meeting.confirmed_roster_at).slice(0, 10)}.
+              {serverMeta.finalizedAt
+                ? `Roster finalized on ${serverMeta.finalizedAt.slice(0, 10)}.`
+                : `Roster previously confirmed by ${String(meeting.confirmed_roster_by || "Secretary")} on ${String(meeting.confirmed_roster_at).slice(0, 10)}.`}
             </span>
           </div>
         )}
@@ -604,19 +789,19 @@ export function ConfirmParticipantsModal({ meeting, onClose }: { meeting: TableR
             checked={finalizeRoster}
             onChange={(e) => setFinalizeRoster(e.target.checked)}
           />
-          Finalize roster for meeting start (locks pre-meeting attendance roster)
+          Finalize roster for meeting start (locks pre-meeting attendance roster via SQL RPC)
         </label>
 
-        <Field label="Confirmation Notes / Override Rationale">
+        <Field label="Confirmation Notes / Override or Reopen Rationale">
           <Textarea
             disabled={action.saving}
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            placeholder="Record quorum notes, excused absences, or alternate approvals"
+            placeholder="Record quorum notes, excused absences, alternate approvals, or reopen reason"
             rows={2}
           />
         </Field>
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );

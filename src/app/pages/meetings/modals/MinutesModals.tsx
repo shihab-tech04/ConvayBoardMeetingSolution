@@ -25,9 +25,15 @@ import {
 // ─── 1. Prepare Minutes (MT-34) ───────────────────────────────────────────────
 
 export function PrepareMinutesModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
   const minutesReg = useMinutesRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "prepare_minutes",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
   const existing = minutesReg.items.filter((m) => m.meeting_id === meetingId);
   const [taker, setTaker] = useState(String(meeting.secretary ?? ""));
   const defaultTemplate = String(meeting.minutes_default_template ?? "Standard");
@@ -113,7 +119,7 @@ export function PrepareMinutesModal({ meeting, onClose }: { meeting: TableRow; o
           <p className="mcm-muted--md">No minutes exist for this meeting yet. Create a draft to begin the minutes preparation workflow.</p>
           <Field label="Minute Taker"><Input disabled={action.saving} value={taker} onChange={(e) => setTaker(e.target.value)} placeholder="e.g. Company Secretary" /></Field>
           <Field label="Template"><Select disabled={action.saving} value={template} onChange={(e) => setTemplate(e.target.value)} options={["Standard", "Condensed", "Verbatim", "Action-Only"]} /></Field>
-          <ErrorAlert message={action.error} />
+          <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
         </div>
       )}
     </AppModal>
@@ -126,8 +132,13 @@ export function MinutesReviewModal({ meeting, onClose }: { meeting: TableRow; on
   const currentUser = useCurrentUser();
   const minutesReg = useMinutesRegistry();
   const reviewReg = useReviewRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "minutes_review",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
   const activeMinutes = minutesReg.items.find((m) => m.meeting_id === meetingId);
 
   const [comment, setComment] = useState("");
@@ -225,7 +236,7 @@ export function MinutesReviewModal({ meeting, onClose }: { meeting: TableRow; on
             )}
           </>
         )}
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
@@ -239,8 +250,13 @@ export function PublishMinutesModal({ meeting, onClose }: { meeting: TableRow; o
   const deliveryReg = useDeliveryRegistry();
   const meetingReg = useMeetingRegistry();
   const { items: participants } = useParticipantRegistry();
-  const action = useIdempotentModalAction();
-  const { recordId, meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "publish_minutes",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
   const activeMinutes = minutesReg.items.find((m) => m.meeting_id === meetingId);
   const localParticipants = participants.filter((p) => p.meeting_id === meetingId);
 
@@ -318,7 +334,7 @@ export function PublishMinutesModal({ meeting, onClose }: { meeting: TableRow; o
         <Field label="Publication Cover Note">
           <Textarea disabled={action.saving} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional distribution notice" rows={2} />
         </Field>
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );

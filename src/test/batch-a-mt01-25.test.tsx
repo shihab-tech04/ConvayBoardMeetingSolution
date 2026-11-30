@@ -254,6 +254,8 @@ const renderWithStore = (ui: React.ReactElement) => render(<Provider store={stor
 
 beforeEach(() => {
   vi.clearAllMocks();
+  sessionStorage.clear();
+  localStorage.clear();
   store.dispatch(
     setCurrentUser({
       id: "usr-sec",
@@ -526,8 +528,8 @@ describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delive
     const { resetPreMeetingRpcCapabilityCache } = await import("../app/services/meetings/preMeetingRpcService");
     resetPreMeetingRpcCapabilityCache();
 
-    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValue(
-      new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
+    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(
+      async () => new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
     );
     const applyBatchSpy = vi
       .spyOn(convayAuth, "applyBatch")
@@ -577,8 +579,8 @@ describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delive
     const { convayAuth } = await import("../app/services/supabase/convayAuth");
     const { resetPreMeetingRpcCapabilityCache } = await import("../app/services/meetings/preMeetingRpcService");
     resetPreMeetingRpcCapabilityCache();
-    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValue(
-      new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
+    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(
+      async () => new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
     );
     const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockImplementation(async (ops) => ops.length);
 
@@ -604,8 +606,8 @@ describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delive
     const { convayAuth } = await import("../app/services/supabase/convayAuth");
     const { resetPreMeetingRpcCapabilityCache } = await import("../app/services/meetings/preMeetingRpcService");
     resetPreMeetingRpcCapabilityCache();
-    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValue(
-      new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
+    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(
+      async () => new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
     );
     const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockImplementation(async (ops) => ops.length);
 
@@ -659,8 +661,8 @@ describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delive
     const { convayAuth } = await import("../app/services/supabase/convayAuth");
     const { resetPreMeetingRpcCapabilityCache } = await import("../app/services/meetings/preMeetingRpcService");
     resetPreMeetingRpcCapabilityCache();
-    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValue(
-      new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
+    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(
+      async () => new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
     );
     const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockImplementation(async (ops) => ops.length);
 
@@ -716,6 +718,9 @@ describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delive
       "src/app/pages/meetings/modals/MinutesModals.tsx",
       "src/app/pages/meetings/modals/OutcomesArchiveModals.tsx",
       "src/app/services/meetings/meetingLifecycleService.ts",
+      "src/app/services/meetings/durableActionRecovery.ts",
+      "src/app/services/meetings/preMeetingLifecycleService.ts",
+      "src/app/services/meetings/postMeetingLifecycleService.ts",
       "src/app/services/meetings/preMeetingRpcService.ts",
       "src/app/pages/return-register/RSVPManagementPage.tsx",
       "src/app/pages/return-register/OnlineReturnRegisterPage.tsx",
@@ -725,7 +730,13 @@ describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delive
       expect(src).not.toMatch(/setTimeout\s*\(/);
       expect(src).not.toMatch(/\bnadia\b/i);
     }
-    const lifecycleSrc = readFileSync("src/app/services/meetings/meetingLifecycleService.ts", "utf8");
-    expect(lifecycleSrc).not.toMatch(/Date\.now\s*\(/);
+    for (const svcFile of [
+      "src/app/services/meetings/meetingLifecycleService.ts",
+      "src/app/services/meetings/durableActionRecovery.ts",
+      "src/app/services/meetings/preMeetingLifecycleService.ts",
+      "src/app/services/meetings/postMeetingLifecycleService.ts",
+    ]) {
+      expect(readFileSync(svcFile, "utf8")).not.toMatch(/Date\.now\s*\(/);
+    }
   });
 });

@@ -28,11 +28,17 @@ import {
 // ─── 1. Add Conflict Declaration (MT-29) ──────────────────────────────────────
 
 export function AddConflictDeclarationModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
   const participantReg = useParticipantRegistry();
   const { items: agendaItems } = useAgendaRegistry();
   const conflictReg = useConflictRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "conflict_declaration",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
   const localParticipants = participantReg.items.filter((p) => p.meeting_id === meetingId);
   const localAgenda = agendaItems.filter((a) => a.meeting_id === meetingId);
 
@@ -116,7 +122,7 @@ export function AddConflictDeclarationModal({ meeting, onClose }: { meeting: Tab
             <Textarea disabled={action.saving} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Describe the nature of the conflict" rows={3} />
           </Field>
         </div>
-        <div className="mcm-span"><ErrorAlert message={action.error} /></div>
+        <div className="mcm-span"><ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} /></div>
       </div>
     </AppModal>
   );
@@ -125,10 +131,16 @@ export function AddConflictDeclarationModal({ meeting, onClose }: { meeting: Tab
 // ─── 2. Record Attendance (MT-27) ─────────────────────────────────────────────
 
 export function RecordAttendanceModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
   const { items: participants } = useParticipantRegistry();
   const attendanceReg = useAttendanceRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "record_attendance",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
   const localParticipants = participants.filter((p) => p.meeting_id === meetingId);
   const localAttendance = attendanceReg.items.filter((a) => a.meeting_id === meetingId);
 
@@ -243,7 +255,7 @@ export function RecordAttendanceModal({ meeting, onClose }: { meeting: TableRow;
             totalCount={localAttendance.length}
           />
         )}
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
@@ -258,8 +270,13 @@ export function VerifyQuorumModal({ meeting, onClose }: { meeting: TableRow; onC
   const { items: govBodies } = useGovernanceRegistry();
   const { items: quorumRules } = useQuorumRuleRegistry();
   const quorumEventReg = useQuorumEventRegistry();
-  const action = useIdempotentModalAction();
-  const { meetingId, meetingTitle, committee } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, committee, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "verify_quorum",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
 
   const localAttendance = attendanceList.filter((a) => a.meeting_id === meetingId);
   const localLinks = participantLinks.filter((l) => l.meeting_id === meetingId);
@@ -331,7 +348,7 @@ export function VerifyQuorumModal({ meeting, onClose }: { meeting: TableRow; onC
         {localEvents.length > 0 && (
           <div className="mcm-muted">Previous checkpoints logged: <strong>{localEvents.length}</strong></div>
         )}
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
@@ -344,8 +361,13 @@ export function EndMeetingModal({ meeting, onClose }: { meeting: TableRow; onClo
   const meetingReg = useMeetingRegistry();
   const attendanceReg = useAttendanceRegistry();
   const liveSessionReg = useLiveMeetingSessionRegistry();
-  const action = useIdempotentModalAction();
-  const { recordId, meetingId, meetingTitle } = meetingRef(meeting);
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "end_meeting",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
   const openAttendance = attendanceReg.items.filter((a) => a.meeting_id === meetingId && !a.check_out_time);
   const activeSessions = liveSessionReg.items.filter(
     (s) => s.meeting_id === meetingId && (s.session_status === "active" || s.session_status === "paused"),
@@ -401,7 +423,7 @@ export function EndMeetingModal({ meeting, onClose }: { meeting: TableRow; onClo
         <Field label="Adjournment Closing Note">
           <Textarea disabled={action.saving} value={closingNote} onChange={(e) => setClosingNote(e.target.value)} placeholder="Optional closing remark or motion to adjourn" rows={2} />
         </Field>
-        <ErrorAlert message={action.error} />
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );

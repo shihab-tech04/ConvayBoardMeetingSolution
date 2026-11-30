@@ -299,10 +299,20 @@ export const convayAuth = {
       const sqlState = rawCode && /^[A-Z0-9]{5}$/.test(rawCode) ? rawCode : undefined;
       const structuredCode =
         rawCode && (/^PGRST[0-9]{3}$/.test(rawCode) || sqlState) ? rawCode : undefined;
+      const hint =
+        typeof body?.hint === "string" && body.hint.trim()
+          ? body.hint.trim().slice(0, 300)
+          : undefined;
+      const details =
+        typeof body?.details === "string" && body.details.trim()
+          ? body.details.trim().slice(0, 300)
+          : undefined;
       throw Object.assign(new Error(errorMessage(body, "Request failed (" + res.status + ")")), {
         httpStatus: res.status,
         sqlState,
         ...(structuredCode ? { code: structuredCode } : {}),
+        ...(hint ? { hint } : {}),
+        ...(details ? { details } : {}),
       });
     }
     return res;
