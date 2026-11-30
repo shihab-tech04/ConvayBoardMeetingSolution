@@ -444,7 +444,7 @@ GRANT EXECUTE ON FUNCTION public.convay_premeeting_delivery_worker(text,text,jso
 -- BEFORE trigger. A restored existing tenant record can be scheduled only with
 -- current membership, permission, and its original approval requirement.
 CREATE OR REPLACE FUNCTION convay_private.guard_scoped_premeeting_schedule()
-RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE old_status text; required_before text; required_after text;
 BEGIN
  IF new.entity_key<>'bms.meetings' OR new.tenant_id IS NULL
@@ -463,14 +463,14 @@ BEGIN
  IF convay_private.meeting_window(new.payload->>'meeting_date',new.payload->>'start_time',new.payload->>'end_time',new.payload->>'time_zone') IS NULL THEN
    RAISE EXCEPTION 'Valid canonical meeting window required' USING ERRCODE='23514'; END IF;
  RETURN new;
-END $;
+END $$;
 CREATE TRIGGER convay_a8_scoped_premeeting_schedule BEFORE INSERT OR UPDATE OF payload ON public.convay_entity_records
  FOR EACH ROW EXECUTE FUNCTION convay_private.guard_scoped_premeeting_schedule();
 
 -- Final-state validation is deferred so the existing atomic parent-first
 -- submission can complete all its children before checking the invariant.
 CREATE OR REPLACE FUNCTION convay_private.check_scoped_scheduled_roster()
-RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE m public.convay_entity_records%ROWTYPE; tenant uuid; mid text; key text;
 BEGIN
  IF TG_OP='DELETE' THEN tenant:=old.tenant_id;mid:=old.payload->>'meeting_id';key:=old.entity_key;
@@ -496,7 +496,7 @@ BEGIN
  PERFORM convay_private.premeeting_actor(tenant,'mtg_view');
  PERFORM convay_private.premeeting_roster(m);
  RETURN NULL;
-END $;
+END $$;
 CREATE CONSTRAINT TRIGGER convay_z9_scoped_scheduled_roster
  AFTER INSERT OR UPDATE OR DELETE ON public.convay_entity_records
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION convay_private.check_scoped_scheduled_roster();
@@ -506,7 +506,7 @@ CREATE CONSTRAINT TRIGGER convay_z9_scoped_scheduled_roster
 -- Only the exact SECURITY DEFINER owner of premeeting_manage may execute a
 -- protected RSVP mutation, and the request still binds auth.uid() to self.
 CREATE OR REPLACE FUNCTION convay_private.guard_scoped_rsvp_response()
-RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 DECLARE owner_name name; user_text text; mid text;
 BEGIN
  IF new.tenant_id IS NULL OR new.entity_key NOT IN ('bms.rsvp','bms.participants') THEN RETURN new; END IF;
@@ -532,7 +532,7 @@ BEGIN
  ELSE user_text:=new.payload->>'user_id'; END IF;
  IF user_text IS DISTINCT FROM auth.uid()::text THEN RAISE EXCEPTION 'RSVP actor mismatch' USING ERRCODE='42501'; END IF;
  RETURN new;
-END $;
+END $$;
 CREATE TRIGGER convay_a8_scoped_rsvp_response BEFORE UPDATE OF payload ON public.convay_entity_records
  FOR EACH ROW EXECUTE FUNCTION convay_private.guard_scoped_rsvp_response();
 
@@ -550,7 +550,7 @@ ALTER TABLE convay_private.meeting_roster_confirmations ENABLE ROW LEVEL SECURIT
 REVOKE ALL ON convay_private.meeting_roster_confirmations FROM PUBLIC,anon,authenticated,service_role;
 
 CREATE OR REPLACE FUNCTION convay_private.premeeting_quorum_forecast(m public.convay_entity_records,roster jsonb)
-RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $$
 DECLARE q public.convay_entity_records%ROWTYPE; chosen public.convay_entity_records%ROWTYPE;
  n int:=0; eligible int; accepted int; required int; minimum int; pct numeric; roles text[];
  role_name text; missing_roles text[]:='{}'; required_unaccepted int; mid text:=m.payload->>'meeting_id';
@@ -594,10 +594,10 @@ BEGIN
  RETURN pg_catalog.jsonb_build_object('state',CASE WHEN accepted>=required AND required_unaccepted=0 AND cardinality(missing_roles)=0 THEN 'expected' ELSE 'not_expected' END,
   'eligible',eligible,'accepted',accepted,'required',required,'required_unaccepted',required_unaccepted,
   'missing_roles',to_jsonb(missing_roles),'rule_id',chosen.record_id,'rule_revision',chosen.revision,'live_quorum_verified',false);
-END $;
+END $$;
 
 CREATE OR REPLACE FUNCTION convay_private.confirm_premeeting_roster(p_tenant_id uuid,p_record_id text,p_request_id uuid,p_expected_revision bigint,p_expected_roster_hash text,p_write boolean)
-RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $$
 DECLARE m public.convay_entity_records%ROWTYPE; r jsonb; q jsonb; rh text; qh text;
  old_row convay_private.meeting_roster_confirmations%ROWTYPE; current_row convay_private.meeting_roster_confirmations%ROWTYPE;
 BEGIN
@@ -630,11 +630,11 @@ BEGIN
  END IF;
  RETURN pg_catalog.jsonb_build_object('meeting_revision',m.revision,'roster_hash',rh,'quorum',q,'state','confirmed',
     'confirmation_id',current_row.id,'confirmed_by',current_row.confirmed_by,'confirmed_at',current_row.confirmed_at);
-END $;
+END $$;
 CREATE OR REPLACE FUNCTION public.convay_confirm_premeeting_roster(p_tenant_id uuid,p_record_id text,p_request_id uuid,p_expected_revision bigint,p_expected_roster_hash text,p_write boolean)
-RETURNS jsonb LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path='' AS $
+RETURNS jsonb LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path='' AS $$
  SELECT convay_private.confirm_premeeting_roster(p_tenant_id,p_record_id,p_request_id,p_expected_revision,p_expected_roster_hash,p_write)
-$;
+$$;
 REVOKE ALL ON FUNCTION convay_private.guard_scoped_premeeting_schedule(),convay_private.check_scoped_scheduled_roster(),
  convay_private.guard_scoped_rsvp_response(),convay_private.premeeting_quorum_forecast(public.convay_entity_records,jsonb)
  FROM PUBLIC,anon,authenticated,service_role;
