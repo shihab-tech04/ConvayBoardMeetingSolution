@@ -1,8 +1,17 @@
 /** Direct wizard scheduling is not an approval transition. Keep configured
  * sign-off meetings in the draft/approval workflow until the server approves them. */
-export function meetingApprovalSchedulingBlocker(values: Record<string, unknown>): string | undefined {
-  const required = values.require_pre_schedule_signoff;
-  if (required === true || required === "true") {
+export function meetingApprovalSchedulingBlocker(
+  values: Record<string, unknown>,
+  persistedDraft?: Record<string, unknown>,
+): string | undefined {
+  const requiresSignoff = (value: unknown) =>
+    value === true || (typeof value === "string" && ["true", "yes"].includes(value.trim().toLowerCase()));
+  // A resumed draft must not bypass its saved approval configuration by
+  // omitting or toggling a form field during the scheduling request.
+  if (requiresSignoff(persistedDraft?.require_pre_schedule_signoff)) {
+    return "The saved draft requires approval. Submit it for approval from Meeting Details, or explicitly save any permitted configuration change before scheduling.";
+  }
+  if (requiresSignoff(values.require_pre_schedule_signoff)) {
     return "Pre-schedule approval is required. Save the meeting as a draft, then submit it for approval from Meeting Details.";
   }
   return undefined;
@@ -50,8 +59,8 @@ export function assertMeetingApprovalConfiguration(
   for (const key of CONFIGURATION_KEYS) {
     if (expected[key] === undefined || expected[key] === null) continue;
     const normalize = (value: unknown) => key === "require_pre_schedule_signoff"
-      ? value === true || value === "true" ? true :
-        value === false || value === "false" ? false : value
+      ? value === true || (typeof value === "string" && ["true", "yes"].includes(value.trim().toLowerCase())) ? true :
+        value === false || (typeof value === "string" && ["false", "no"].includes(value.trim().toLowerCase())) ? false : value
       : value;
     if (normalize(saved[key]) !== normalize(expected[key])) {
       throw new Error("Approval configuration write was acknowledged but readback did not match. Reopen the saved draft before submitting.");
