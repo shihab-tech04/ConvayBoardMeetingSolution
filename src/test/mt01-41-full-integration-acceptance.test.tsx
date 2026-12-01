@@ -1035,6 +1035,7 @@ describe("Full Acceptance: Exact 627d6d3d SQL Contracts, Durable Recovery, Atomi
       meeting_title: "Tenant A Board Meeting",
       approval_status: "Scheduled",
       roster_hash: "hash-v1",
+      meeting_date: "2026-12-15",
     });
     harness.seed("bms.boardpacks", "BPK-A-1", "tenant-a", {
       id: "BPK-A-1",
@@ -1244,7 +1245,7 @@ describe("Full Acceptance: Exact 627d6d3d SQL Contracts, Durable Recovery, Atomi
       meetingTitle: "Tenant A Board Meeting",
       hoursBefore: 24,
       channel: "In-App + Email Queue",
-      targetScope: "Pending RSVPs",
+      targetScope: "All Participants",
       targetCount: 1,
       message: "Please confirm RSVP",
       actorName: "Secretary A",
@@ -1262,6 +1263,40 @@ describe("Full Acceptance: Exact 627d6d3d SQL Contracts, Durable Recovery, Atomi
       reminderId: "REM-req-rem-1",
     });
     expect(remRetry.action).toBe("retry");
+
+    // Negative recipient scope probes (comments 7297065260 & 7297144924)
+    await expect(
+      queueMeetingInvitationsAtomic({
+        tenantId: "tenant-a",
+        recordId: "MTG-A-1",
+        meetingId: "MTG-A-1",
+        meetingTitle: "Tenant A Board Meeting",
+        requestId: "req-inv-unknown",
+        channel: "Email",
+        note: "Invalid recipient",
+        actorName: "Secretary A",
+        participants: [{ id: "UNKNOWN-PARTICIPANT", participant_id: "UNKNOWN-PARTICIPANT", name: "Unknown" }],
+        participantLinks: [],
+        existingRsvps: [],
+        hasMeetingRecord: true,
+      }),
+    ).rejects.toThrow(/Unknown or unmapped invitation recipient/i);
+
+    await expect(
+      queueMeetingReminderAtomic({
+        tenantId: "tenant-a",
+        recordId: "MTG-A-1",
+        meetingId: "MTG-A-1",
+        meetingTitle: "Tenant A Board Meeting",
+        hoursBefore: 24,
+        channel: "Email",
+        targetScope: "Pending RSVPs",
+        targetCount: 0,
+        message: "No pending reminder",
+        actorName: "Secretary A",
+        requestId: "req-rem-empty",
+      }),
+    ).rejects.toThrow(/Empty target audience for reminder scope/i);
 
     // 7. convay_read_meeting_readiness(p_tenant_id, p_record_id)
     const readiness = await readMeetingReadiness({ tenantId: "tenant-a", recordId: "MTG-A-1" });

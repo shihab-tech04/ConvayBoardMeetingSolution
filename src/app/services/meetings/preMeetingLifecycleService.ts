@@ -125,48 +125,45 @@ export async function queueMeetingInvitationsAtomic(params: QueueInvitationsPara
     ? params.userIds.map((u) => String(u).trim()).filter(Boolean)
     : [];
 
-  if (meetingRevision === null || userIds.length === 0) {
-    const rosterRes = await preMeetingRpcService.readRoster({
-      tenantId,
-      recordId: canonicalRecordId,
-    });
-    const roster = requireRpcAvailable(rosterRes, "Reading pre-meeting roster for invitation queue");
+  const rosterRes = await preMeetingRpcService.readRoster({
+    tenantId,
+    recordId: canonicalRecordId,
+  });
+  const roster = requireRpcAvailable(rosterRes, "Reading pre-meeting roster for invitation queue");
+  if (meetingRevision === null) {
+    meetingRevision = roster.revision ?? null;
     if (meetingRevision === null) {
-      meetingRevision = roster.revision ?? 1;
+      throw new Error("Meeting revision required for invitation queue.");
     }
-    if (userIds.length === 0) {
-      const rosterParticipants = roster.participants ?? [];
-      const matched: string[] = [];
-      for (const p of params.participants) {
-        if (typeof p.user_id === "string" && p.user_id.trim()) {
-          matched.push(p.user_id.trim());
-          continue;
-        }
-        const key = (p.participant_id || p.id || "").trim();
-        const found = rosterParticipants.find(
-          (rp) =>
-            String(rp.participant_id ?? "") === key ||
-            String(rp.user_id ?? "") === key ||
-            String(rp.link_id ?? "") === key,
-        );
-        if (found && typeof found.user_id === "string" && found.user_id.trim()) {
-          matched.push(found.user_id.trim());
-        }
-      }
-      if (matched.length === 0 && rosterParticipants.length > 0) {
-        for (const rp of rosterParticipants) {
-          const uid = String(rp.user_id ?? rp.participant_id ?? "").trim();
-          if (uid) matched.push(uid);
-        }
-      }
-      if (matched.length === 0) {
-        for (const p of params.participants) {
-          const uid = String(p.user_id || p.participant_id || p.id || "").trim();
-          if (uid) matched.push(uid);
-        }
-      }
-      userIds = matched;
+  }
+
+  if (userIds.length === 0) {
+    const rosterParticipants = roster.participants ?? [];
+    if (!Array.isArray(params.participants) || params.participants.length === 0) {
+      throw new Error("No invitation participants specified.");
     }
+    const matched: string[] = [];
+    for (const p of params.participants) {
+      const key = (p.user_id || p.participant_id || p.id || "").trim();
+      const found = rosterParticipants.find(
+        (rp) =>
+          String(rp.participant_id ?? "") === key ||
+          String(rp.user_id ?? "") === key ||
+          String(rp.link_id ?? "") === key ||
+          String(rp.name ?? "").toLowerCase() === String(p.name ?? "").toLowerCase(),
+      );
+      if (found) {
+        const uid = String(found.user_id ?? found.participant_id ?? "").trim();
+        if (uid) matched.push(uid);
+      } else {
+        throw new Error(`Unknown or unmapped invitation recipient: ${key || p.name}`);
+      }
+    }
+    userIds = matched;
+  }
+
+  if (userIds.length === 0) {
+    throw new Error("No valid invitation recipients matched on roster.");
   }
 
   const uniqueUserIds = Array.from(new Set(userIds)).sort();
@@ -177,7 +174,7 @@ export async function queueMeetingInvitationsAtomic(params: QueueInvitationsPara
     recordId: canonicalRecordId,
     requestId: params.requestId,
     payload: {
-      meeting_revision: meetingRevision ?? 1,
+      meeting_revision: meetingRevision,
       user_ids: uniqueUserIds,
     },
   });
@@ -892,21 +889,39 @@ export async function queueMeetingReminderAtomic(params: {
     ? params.userIds.map((u) => String(u).trim()).filter(Boolean)
     : [];
 
-  if (meetingRevision === null || userIds.length === 0) {
-    const rosterRes = await preMeetingRpcService.readRoster({
-      tenantId,
-      recordId: canonicalRecordId,
-    });
-    const roster = requireRpcAvailable(rosterRes, "Reading pre-meeting roster for reminder queue");
+  const rosterRes = await preMeetingRpcService.readRoster({
+    tenantId,
+    recordId: canonicalRecordId,
+  });
+  const roster = requireRpcAvailable(rosterRes, "Reading pre-meeting roster for reminder queue");
+  if (meetingRevision === null) {
+    meetingRevision = roster.revision ?? null;
     if (meetingRevision === null) {
-      meetingRevision = roster.revision ?? 1;
+      throw new Error("Meeting revision required for reminder queue.");
     }
-    if (userIds.length === 0) {
-      const fromRoster = (roster.participants ?? [])
+  }
+
+  const rosterParticipants = roster.participants ?? [];
+  if (userIds.length === 0) {
+    if (params.targetScope === "Pending RSVPs") {
+      userIds = rosterParticipants
+        .filter((p) => String(p.response ?? "Pending").toLowerCase() === "pending")
         .map((p) => String(p.user_id ?? p.participant_id ?? "").trim())
         .filter(Boolean);
-      userIds = fromRoster.length > 0 ? fromRoster : ["00000000-0000-0000-0000-000000000001"];
+    } else if (params.targetScope === "Unacknowledged Documents") {
+      userIds = rosterParticipants
+        .filter((p) => Boolean(p.unacknowledged) || String(p.response ?? "") !== "Accepted")
+        .map((p) => String(p.user_id ?? p.participant_id ?? "").trim())
+        .filter(Boolean);
+    } else {
+      userIds = rosterParticipants
+        .map((p) => String(p.user_id ?? p.participant_id ?? "").trim())
+        .filter(Boolean);
     }
+  }
+
+  if (userIds.length === 0) {
+    throw new Error(`Empty target audience for reminder scope "${params.targetScope}". No queue mutation or success receipt.`);
   }
 
   let scheduledFor =
@@ -915,22 +930,20 @@ export async function queueMeetingReminderAtomic(params: {
       : "";
 
   if (!scheduledFor) {
-    const nowMs = new Date().getTime();
     const meetingMeta = await readEntityRecordMeta("bms.meetings", canonicalRecordId, tenantId);
     const meetingDate =
       typeof meetingMeta?.payload?.meeting_date === "string"
         ? meetingMeta.payload.meeting_date.trim()
-        : "";
-    if (/^\d{4}-\d{2}-\d{2}$/.test(meetingDate)) {
-      const earliestWindowStartMs = Date.parse(`${meetingDate}T03:00:00Z`);
+        : typeof meetingMeta?.payload?.start_time === "string"
+          ? meetingMeta.payload.start_time.trim()
+          : "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(meetingDate.slice(0, 10))) {
+      const earliestWindowStartMs = Date.parse(`${meetingDate.slice(0, 10)}T03:00:00Z`);
       const leadMs = Math.max(1, Number(params.hoursBefore) || 24) * 3_600_000;
       let dueMs = earliestWindowStartMs - leadMs;
-      if (dueMs <= nowMs + 60_000) {
-        dueMs = Math.max(nowMs + 300_000, Math.floor((nowMs + earliestWindowStartMs) / 2));
-      }
       scheduledFor = formatUtcSecondsIso(dueMs);
     } else {
-      scheduledFor = formatUtcSecondsIso(nowMs + 24 * 3_600_000);
+      throw new Error("Meeting schedule required for reminder scheduling. Cannot invent reminder time.");
     }
   }
 
@@ -942,7 +955,7 @@ export async function queueMeetingReminderAtomic(params: {
     recordId: canonicalRecordId,
     requestId: params.requestId,
     payload: {
-      meeting_revision: meetingRevision ?? 1,
+      meeting_revision: meetingRevision,
       user_ids: uniqueUserIds,
       scheduled_for: scheduledFor,
     },
