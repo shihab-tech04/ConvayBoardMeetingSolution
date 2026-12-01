@@ -9,7 +9,8 @@ const before = cloneStepFromCatalog("MT-01", []);
 const live = cloneStepFromCatalog("MT-26", [before]);
 const after = cloneStepFromCatalog("MT-34", [before, live]);
 const custom = cloneStepFromCatalog("MT-41", [before, live, after], { title: "Custom closure", phase: "post_meeting" });
-const key = custom.sections[0].fields[0].key;
+const key = "custom_closure_answer";
+custom.sections[0].fields.push({ id: key, key, label: "Closure note", uiType: "text", sqlType: "text", width: "full", required: false });
 const record = {
   template_id: "original-template", template_revision: 2, template_title: "Approved board template", created_by: "organizer-id",
   template_snapshot_json: JSON.stringify({ steps: [before, live, custom, after] }),
