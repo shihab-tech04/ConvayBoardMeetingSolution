@@ -8,6 +8,10 @@ on:
       - 'supabase/sql/convay_minutes_review_transaction.sql'
       - 'supabase/sql/convay_lifecycle_transactions.sql'
       - 'supabase/tests/v3_template_definition_validation/**'
+      - 'src/app/services/meetings/preMeetingLifecycleService.ts'
+      - 'src/app/services/meetings/preMeetingRpcService.ts'
+      - 'src/test/batch-a-mt01-25.test.tsx'
+      - 'src/test/mt01-41-full-integration-acceptance.test.tsx'
       - '.github/workflows/convay-v3-template-definition-validation.yml'
   workflow_dispatch:
 permissions:
@@ -97,6 +101,8 @@ jobs:
           # Composition is disposable only; do not add to automatic migration discovery.
       - name: Install frontend dependencies for real REST lane
         run: pnpm install --frozen-lockfile
+      - name: Targeted recipient and meeting lifecycle frontend regression
+        run: pnpm exec vitest run src/test/batch-a-mt01-25.test.tsx src/test/mt01-41-full-integration-acceptance.test.tsx
       - name: Replay SQL01–10 with genuine local Auth REST
         run: python3 supabase/tests/v3_template_definition_validation/auth_replay.py "$RUNNER_TEMP/convay-local.env" "$RUNNER_TEMP/convay-candidates/scoped-attendance.sql"
       - name: Stop isolated services and remove ephemeral credentials
