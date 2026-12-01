@@ -192,7 +192,7 @@ export async function queueMeetingInvitationsAtomic(params: QueueInvitationsPara
     if (!ids.length) throw new Error("Missing invitation recipient identity.");
     const users = ids.map(id => seenAliases.get(requiredIdentity(id, "Invitation recipient identity")));
     if (!users[0] || users.some(uid => uid !== users[0])) {
-      throw new Error("Unknown or unmatched invitation recipient. Refresh and retry.");
+      throw new Error("Unknown or unmapped invitation recipient. Refresh and retry.");
     }
     return users[0];
   });
@@ -921,6 +921,9 @@ export async function queueMeetingReminderAtomic(params: {
     default:
       throw new Error("Unsupported reminder recipient scope.");
   }
+  if (eligible.length === 0) {
+    throw new Error(`Empty target audience for reminder scope "${params.targetScope}". No eligible recipients; no reminder was queued.`);
+  }
   const allowed = new Set(eligible.map(p => p.userId));
   const eligibleIds = exactUserIds(eligible.map(p => p.userId), allowed);
   const uniqueUserIds = params.userIds === undefined ? eligibleIds : exactUserIds(params.userIds, allowed);
@@ -934,22 +937,20 @@ export async function queueMeetingReminderAtomic(params: {
       : "";
 
   if (!scheduledFor) {
-    const nowMs = new Date().getTime();
     const meetingMeta = await readEntityRecordMeta("bms.meetings", canonicalRecordId, tenantId);
     const meetingDate =
       typeof meetingMeta?.payload?.meeting_date === "string"
         ? meetingMeta.payload.meeting_date.trim()
-        : "";
-    if (/^\d{4}-\d{2}-\d{2}$/.test(meetingDate)) {
-      const earliestWindowStartMs = Date.parse(`${meetingDate}T03:00:00Z`);
+        : typeof meetingMeta?.payload?.start_time === "string"
+          ? meetingMeta.payload.start_time.trim()
+          : "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(meetingDate.slice(0, 10))) {
+      const earliestWindowStartMs = Date.parse(`${meetingDate.slice(0, 10)}T03:00:00Z`);
       const leadMs = Math.max(1, Number(params.hoursBefore) || 24) * 3_600_000;
       let dueMs = earliestWindowStartMs - leadMs;
-      if (dueMs <= nowMs + 60_000) {
-        dueMs = Math.max(nowMs + 300_000, Math.floor((nowMs + earliestWindowStartMs) / 2));
-      }
       scheduledFor = formatUtcSecondsIso(dueMs);
     } else {
-      scheduledFor = formatUtcSecondsIso(nowMs + 24 * 3_600_000);
+      throw new Error("Meeting schedule required for reminder scheduling. Cannot invent reminder time.");
     }
   }
 

@@ -1035,6 +1035,7 @@ describe("Full Acceptance: Exact 627d6d3d SQL Contracts, Durable Recovery, Atomi
       meeting_title: "Tenant A Board Meeting",
       approval_status: "Scheduled",
       roster_hash: "hash-v1",
+      meeting_date: "2026-12-15",
     });
     harness.seed("bms.boardpacks", "BPK-A-1", "tenant-a", {
       id: "BPK-A-1",
@@ -1091,7 +1092,7 @@ describe("Full Acceptance: Exact 627d6d3d SQL Contracts, Durable Recovery, Atomi
     expect(queued.viaRpc).toBe(true);
     expect(queued.deliveryStatus).toBe("Queued");
 
-    // A definitive provider failure is required for an implicit retry target.
+    // Reflect the actual SQL precondition: a definitively failed attempt.
     const invitationRows = harness.get("bms.meetings", "MTG-A-1")!.payload._invitations as Record<string, unknown>[];
     invitationRows[0].state = "failed";
     const retried = await retryMeetingInvitations({
@@ -1249,7 +1250,7 @@ describe("Full Acceptance: Exact 627d6d3d SQL Contracts, Durable Recovery, Atomi
       channel: "In-App + Email Queue",
       targetScope: "All Participants",
       targetCount: 1,
-      message: "Meeting reminder",
+      message: "Please confirm RSVP",
       actorName: "Secretary A",
       requestId: "req-rem-1",
     });
@@ -1265,6 +1266,40 @@ describe("Full Acceptance: Exact 627d6d3d SQL Contracts, Durable Recovery, Atomi
       reminderId: "REM-req-rem-1",
     });
     expect(remRetry.action).toBe("retry");
+
+    // Negative recipient scope probes (comments 7297065260 & 7297144924)
+    await expect(
+      queueMeetingInvitationsAtomic({
+        tenantId: "tenant-a",
+        recordId: "MTG-A-1",
+        meetingId: "MTG-A-1",
+        meetingTitle: "Tenant A Board Meeting",
+        requestId: "req-inv-unknown",
+        channel: "Email",
+        note: "Invalid recipient",
+        actorName: "Secretary A",
+        participants: [{ id: "UNKNOWN-PARTICIPANT", participant_id: "UNKNOWN-PARTICIPANT", name: "Unknown" }],
+        participantLinks: [],
+        existingRsvps: [],
+        hasMeetingRecord: true,
+      }),
+    ).rejects.toThrow(/Unknown or unmapped invitation recipient/i);
+
+    await expect(
+      queueMeetingReminderAtomic({
+        tenantId: "tenant-a",
+        recordId: "MTG-A-1",
+        meetingId: "MTG-A-1",
+        meetingTitle: "Tenant A Board Meeting",
+        hoursBefore: 24,
+        channel: "Email",
+        targetScope: "Pending RSVPs",
+        targetCount: 0,
+        message: "No pending reminder",
+        actorName: "Secretary A",
+        requestId: "req-rem-empty",
+      }),
+    ).rejects.toThrow(/Empty target audience for reminder scope/i);
 
     // 7. convay_read_meeting_readiness(p_tenant_id, p_record_id)
     const readiness = await readMeetingReadiness({ tenantId: "tenant-a", recordId: "MTG-A-1" });
@@ -1300,10 +1335,10 @@ describe("Full Acceptance: Exact 627d6d3d SQL Contracts, Durable Recovery, Atomi
     await expect(queueMeetingInvitationsAtomic({
       ...invitation, participants: [...invitation.participants,
         { id: "unknown", participant_id: "unknown", name: "Unknown", user_id: "user-sec-b" }],
-    })).rejects.toThrow(/unknown|unmatched/i);
+    })).rejects.toThrow(/unknown|unmapped/i);
     await expect(queueMeetingInvitationsAtomic({
       ...invitation, participants: [{ ...invitation.participants[0], user_id: "user-sec-b" }],
-    })).rejects.toThrow(/unknown|unmatched/i);
+    })).rejects.toThrow(/unknown|unmapped/i);
     await expect(queueMeetingInvitationsAtomic({ ...invitation, userIds: ["user-sec-b"] })).rejects.toThrow(/unknown|ineligible/i);
     await expect(queueMeetingInvitationsAtomic({ ...invitation, participants: [] })).rejects.toThrow(/no eligible/i);
     await expect(queueMeetingInvitationsAtomic({ ...invitation, meetingRevision: 99 })).rejects.toThrow(/revision changed/i);
