@@ -56,6 +56,7 @@ import type { BmsUser } from "../../data/bmsUsers";
 import { liveMeetingInvitation, liveMeetingUrl } from "../../utils/liveMeetingLink";
 import {
   buildTemplateDefaultValues,
+  isTemplateFieldVisible,
   validateSingleTemplateStep,
 } from "../meetings/templateEngine/templateDependencies";
 import {
@@ -65,6 +66,7 @@ import {
 } from "../meetings/templateEngine/templateSchema";
 import { resolveTemplateIcon } from "../meetings/template-builder/templateIcons";
 import { hasInvalidAttendanceRequirement } from "./attendanceRequirement";
+import { meetingApprovalSchedulingBlocker } from "./meetingApprovalPrerequisite";
 import { validateLeadershipRoster } from "./leadershipRoster";
 import { meetingAccessBlockers } from "./meetingAccess";
 import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "./meetingAgendaSelection";
@@ -196,6 +198,9 @@ export function DynamicMeetingWizard({
     rejectionCode?: string;
   } | null>(null);
   const [crossTabActiveSubmit, setCrossTabActiveSubmit] = useState(false);
+  const [requiresSignoffSubmit, setRequiresSignoffSubmit] = useState(() =>
+    Boolean(meetingApprovalSchedulingBlocker(stepValues)),
+  );
   const submitLock = useRef(false);
   const submitRequestIdRef = useRef<string>(crypto.randomUUID());
   const pendingMeetingIdRef = useRef<string | null>(null);
@@ -423,6 +428,7 @@ export function DynamicMeetingWizard({
     setCurrentStep(restoredStep);
     setStepValues(mergedInit);
     latestValuesRef.current = mergedInit;
+    setRequiresSignoffSubmit(Boolean(meetingApprovalSchedulingBlocker(mergedInit)));
     setRecoveryGeneration((g) => g + 1);
   }, [
     open,
@@ -510,6 +516,9 @@ export function DynamicMeetingWizard({
                       ? true
                       : (f.condition.value ?? ""),
                 }
+              : undefined,
+            visibleWhen: f.condition
+              ? (vals) => isTemplateFieldVisible(definition, f.key, vals)
               : undefined,
           };
           mappedFields.push(converted);
@@ -1194,6 +1203,21 @@ export function DynamicMeetingWizard({
       }
     }
 
+    // Configured sign-off must use the saved draft and review workflow, not the
+    // direct scheduling mutation. Keep the existing draft/recovery path.
+    if (meetingApprovalSchedulingBlocker(merged)) {
+      if (!onSaveDraft) {
+        toast.error("Pre-schedule approval is required. Save the meeting as a draft before scheduling.");
+        return;
+      }
+      const preserved = merged as Record<string, EntryFormValue>;
+      latestValuesRef.current = preserved;
+      setStepValues(preserved);
+      persistPendingDraftSnapshot(preserved, currentStep);
+      await handleSaveDraftClick();
+      return;
+    }
+
     const targetMeetingKey = (wizardDraftId || pendingMeetingIdRef.current || "").trim();
     if (hasAuthenticatedActor && targetMeetingKey) {
       try {
@@ -1338,9 +1362,11 @@ export function DynamicMeetingWizard({
                 ? "Finish Preview"
                 : saving
                   ? "Saving..."
-                  : crossTabActiveSubmit
-                    ? "Submitting in Another Tab..."
-                    : "Schedule Meeting"}
+                    : crossTabActiveSubmit
+                      ? "Submitting in Another Tab..."
+                      : requiresSignoffSubmit || Boolean(meetingApprovalSchedulingBlocker(stepValues))
+                        ? "Save Draft for Approval"
+                        : "Schedule Meeting"}
             </PrimaryButton>
           ) : (
             <PrimaryButton type="submit" form="dynamic-meeting-wizard-form">
@@ -1464,6 +1490,8 @@ export function DynamicMeetingWizard({
           isLastStep={isLastStep}
           onValuesSync={(vals) => {
             latestValuesRef.current = vals;
+            const signoffActive = Boolean(meetingApprovalSchedulingBlocker(vals));
+            setRequiresSignoffSubmit((prev) => (prev === signoffActive ? prev : signoffActive));
             persistPendingDraftSnapshot(vals, currentStep);
           }}
           onNext={(vals) => {
