@@ -141,7 +141,7 @@ export function AddStepModal({
       onClose={onClose}
       footer={
         customConfigOpen ? (
-          <div style={{ display: "flex", justifyContent: "space-between", width: "100%" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, width: "100%" }}>
             <Button variant="secondary" size="sm" onClick={() => setCustomConfigOpen(false)}>
               Back to Step Library
             </Button>
@@ -155,8 +155,8 @@ export function AddStepModal({
             </div>
           </div>
         ) : (
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%" }}>
-            <span style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, width: "100%" }}>
+            <span role="status" aria-live="polite" style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
               Showing {filteredCatalog.length} of {MEETING_STEP_CATALOG.length} step options
             </span>
             <Button variant="secondary" size="sm" onClick={onClose}>
@@ -173,7 +173,7 @@ export function AddStepModal({
               {customError}
             </p>
           )}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 12 }}>
             <AppTextField
               id="custom-step-title"
               label="Step Title"
@@ -191,7 +191,7 @@ export function AddStepModal({
               onChange={setCustomShortTitle}
             />
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 12 }}>
             <AppSelectField
               id="custom-step-phase"
               label="Lifecycle Phase"
@@ -217,7 +217,7 @@ export function AddStepModal({
         </div>
       ) : (
         <div style={{ display: "grid", gap: 14, padding: 4 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 12, alignItems: "end" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 12, alignItems: "end" }}>
             <div style={{ display: "grid", gap: 6 }}>
               <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--foreground)" }}>
                 Search step library
@@ -240,12 +240,13 @@ export function AddStepModal({
           </div>
 
           <div
-            role="tablist"
+            role="group"
             aria-label="Filter step catalog by meeting lifecycle phase"
             style={{ display: "flex", flexWrap: "wrap", gap: 6 }}
           >
             <Button
               variant={phaseFilter === "all" ? "primary" : "secondary"}
+              aria-pressed={phaseFilter === "all"}
               size="sm"
               onClick={() => setPhaseFilter("all")}
             >
@@ -257,6 +258,7 @@ export function AddStepModal({
                 <Button
                   key={phase}
                   variant={phaseFilter === phase ? "primary" : "secondary"}
+                  aria-pressed={phaseFilter === phase}
                   size="sm"
                   onClick={() => setPhaseFilter(phase)}
                 >
@@ -291,10 +293,11 @@ export function AddStepModal({
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "flex-start",
+                      flexWrap: "wrap",
                       gap: 14,
                     }}
                   >
-                    <div style={{ display: "flex", gap: 12, minWidth: 0, flex: 1 }}>
+                    <div style={{ display: "flex", gap: 12, minWidth: 0, flex: "1 1 200px" }}>
                       <span
                         aria-hidden="true"
                         style={{
@@ -355,6 +358,7 @@ export function AddStepModal({
                         variant={availability.allowed ? "primary" : "secondary"}
                         size="sm"
                         disabled={!availability.allowed}
+                        aria-label={`${option.catalogId === "MT-41" ? "Configure Custom" : alreadyAdded && !option.allowMultiple ? "Added" : isBackendRequired ? "Unavailable" : "Add Step"}: ${option.title}`}
                         title={availability.reason}
                         onClick={() => handleSelectOption(option)}
                       >
