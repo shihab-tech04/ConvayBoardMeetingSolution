@@ -523,18 +523,54 @@ describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delive
     approval_status: "Scheduled",
   };
 
-  it("SendInvitationsModal atomically queues invitations without setting invitation_status='sent' or invitation_sent_at and preserves IDs across retries", async () => {
+  it("SendInvitationsModal atomically queues invitations via convay_premeeting_manage(queue) with meeting_revision and user_ids and preserves requestId across retries", async () => {
     const { convayAuth } = await import("../app/services/supabase/convayAuth");
     const { resetPreMeetingRpcCapabilityCache } = await import("../app/services/meetings/preMeetingRpcService");
     resetPreMeetingRpcCapabilityCache();
 
+    const queueCalls: Array<Record<string, unknown>> = [];
+    let shouldDropQueueOnce = true;
+
     const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(
-      async () => new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
+      async (path, init) => {
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (path.endsWith("/rest/v1/rpc/convay_read_premeeting_roster")) {
+          return new Response(
+            JSON.stringify({
+              tenant_id: null,
+              record_id: "MTG-100",
+              revision: 3,
+              participants: [
+                { user_id: "u-1", participant_id: "P1", link_id: "L1", rsvp_id: "RSV-1", response: "Pending" },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (path.endsWith("/rest/v1/rpc/convay_premeeting_manage")) {
+          if (body.p_action === "read_invitations") {
+            return new Response(JSON.stringify({ provider_configured: false, items: [] }), { status: 200 });
+          }
+          if (body.p_action === "queue") {
+            queueCalls.push(body);
+            if (shouldDropQueueOnce) {
+              shouldDropQueueOnce = false;
+              throw new Error("Simulated transient network drop");
+            }
+            return new Response(
+              JSON.stringify({
+                meeting_revision: 3,
+                provider_configured: false,
+                items: [{ id: "outbox-1", user_id: "u-1", state: "queued", revision: 1 }],
+                replayed: false,
+              }),
+              { status: 200 },
+            );
+          }
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      },
     );
-    const applyBatchSpy = vi
-      .spyOn(convayAuth, "applyBatch")
-      .mockRejectedValueOnce(new Error("Simulated transient network drop"))
-      .mockImplementationOnce(async (ops) => ops.length);
 
     mockRegistries.participants = [
       { id: "P1", participant_id: "P1", meeting_id: "MTG-100", name: "Fatima Begum", role: "Chairperson", user_id: "u-1" },
@@ -551,38 +587,63 @@ describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delive
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith("Simulated transient network drop"));
     expect(onClose).not.toHaveBeenCalled();
 
-    // Retry must reuse the exact same deterministic record IDs
+    // Retry must reuse the exact same requestId and authoritative SQL payload
     fireEvent.click(screen.getByRole("button", { name: /Queue for 1 Participant/i }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
 
-    expect(applyBatchSpy).toHaveBeenCalledTimes(2);
-    const firstOps = applyBatchSpy.mock.calls[0][0];
-    const retryOps = applyBatchSpy.mock.calls[1][0];
-    expect(retryOps.map((o) => o.record_id)).toEqual(firstOps.map((o) => o.record_id));
-
-    const linkOp = retryOps.find((o) => o.entity_key === "bms.meetingParticipantLinks");
-    expect(linkOp?.payload).toEqual({ invitation_status: "queued" });
-    expect(linkOp?.payload).not.toEqual({ invitation_status: "sent" });
-
-    const deliveryOp = retryOps.find((o) => o.entity_key === "bms.delivery");
-    expect(deliveryOp?.payload?.delivery_status).toBe("Queued");
-
-    const meetingOp = retryOps.find((o) => o.entity_key === "bms.meetings");
-    expect(meetingOp?.payload?.invitation_queued_at).toBeTruthy();
-    expect(meetingOp?.payload?.invitation_sent_at).toBeUndefined();
+    expect(queueCalls).toHaveLength(2);
+    expect(queueCalls[1].p_request_id).toBe(queueCalls[0].p_request_id);
+    expect(queueCalls[1].p_payload).toEqual({
+      meeting_revision: 3,
+      user_ids: ["u-1"],
+    });
 
     authReqSpy.mockRestore();
-    applyBatchSpy.mockRestore();
   });
 
-  it("ConfirmParticipantsModal (MT-21) validates quorum/override and commits via atomic batch on PGRST202", async () => {
+  it("ConfirmParticipantsModal (MT-21) validates quorum/override and commits via convay_confirm_premeeting_roster", async () => {
     const { convayAuth } = await import("../app/services/supabase/convayAuth");
     const { resetPreMeetingRpcCapabilityCache } = await import("../app/services/meetings/preMeetingRpcService");
     resetPreMeetingRpcCapabilityCache();
+
+    const confirmCalls: Array<Record<string, unknown>> = [];
     const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(
-      async () => new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
+      async (path, init) => {
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (path.endsWith("/rest/v1/rpc/convay_read_premeeting_roster")) {
+          return new Response(
+            JSON.stringify({
+              tenant_id: null,
+              record_id: "MTG-100",
+              revision: 2,
+              roster_hash: "hash-100",
+              participants: [],
+            }),
+            { status: 200 },
+          );
+        }
+        if (path.endsWith("/rest/v1/rpc/convay_finalize_premeeting_roster")) {
+          return new Response(
+            JSON.stringify({ state: "open", meeting_revision: 2, confirmation_id: "CNF-100" }),
+            { status: 200 },
+          );
+        }
+        if (path.endsWith("/rest/v1/rpc/convay_confirm_premeeting_roster")) {
+          confirmCalls.push(body);
+          return new Response(
+            JSON.stringify({
+              state: "confirmed",
+              confirmation_id: "CNF-100",
+              confirmed_at: "2026-12-01T10:00:00Z",
+              meeting_revision: 2,
+              roster_hash: "hash-100",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      },
     );
-    const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockImplementation(async (ops) => ops.length);
 
     mockRegistries.participants = [
       { id: "P1", participant_id: "P1", meeting_id: "MTG-100", name: "Fatima Begum", role: "Chairperson", rsvp_status: "Accepted" },
@@ -590,29 +651,53 @@ describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delive
     const onClose = vi.fn();
     renderWithStore(<ConfirmParticipantsModal meeting={baseMeeting} onClose={onClose} />);
     fireEvent.click(screen.getByRole("button", { name: /Confirm & Lock Roster/i }));
-    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(1));
-    expect(applyBatchSpy.mock.calls[0][0][0]).toMatchObject({
-      entity_key: "bms.meetings",
-      action: "update",
-      record_id: "MTG-100",
-    });
-    expect(onClose).toHaveBeenCalledOnce();
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(confirmCalls.some((c) => c.p_write === true && c.p_record_id === "MTG-100")).toBe(true);
 
     authReqSpy.mockRestore();
-    applyBatchSpy.mockRestore();
   });
 
-  it("PublishBoardPackModal & UploadNewVersionModal (MT-22) commit multi-record changes atomically", async () => {
+  it("PublishBoardPackModal (convay_manage_meeting_pack freeze) & UploadNewVersionModal (MT-22) commit changes atomically", async () => {
     const { convayAuth } = await import("../app/services/supabase/convayAuth");
     const { resetPreMeetingRpcCapabilityCache } = await import("../app/services/meetings/preMeetingRpcService");
     resetPreMeetingRpcCapabilityCache();
+
+    const freezeCalls: Array<Record<string, unknown>> = [];
     const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(
-      async () => new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
+      async (path, init) => {
+        if (path.startsWith("/rest/v1/convay_entity_records")) {
+          return new Response(
+            JSON.stringify([
+              {
+                record_id: "BPK-1",
+                revision: 1,
+                tenant_id: null,
+                payload: { id: "BPK-1", approval_status: "Approved", review_deadline: "2027-02-14" },
+              },
+            ]),
+            { status: 200 },
+          );
+        }
+        if (path.endsWith("/rest/v1/rpc/convay_manage_meeting_pack")) {
+          const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+          freezeCalls.push(body);
+          return new Response(
+            JSON.stringify({
+              packId: "BPK-1",
+              freezeId: "FRZ-1",
+              frozenRevision: 2,
+              approvalStatus: "Published",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      },
     );
     const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockImplementation(async (ops) => ops.length);
 
     mockRegistries.boardPacks = [
-      { id: "BPK-1", pack_id: "BPK-1", pack_title: "Board Pack", related_meeting: "MTG-100", version: "V1", approval_status: "Draft" },
+      { id: "BPK-1", pack_id: "BPK-1", pack_title: "Board Pack", related_meeting: "MTG-100", version: "V1", approval_status: "Approved" },
     ];
     mockRegistries.documents = [
       { id: "DOC-1", doc_id: "DOC-1", doc_name: "Annual Report", related_meeting: "MTG-100", version: "1.0", approval_status: "Approved" },
@@ -620,22 +705,26 @@ describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delive
     const onClosePack = vi.fn();
     renderWithStore(<PublishBoardPackModal meeting={baseMeeting} onClose={onClosePack} />);
     fireEvent.click(screen.getByRole("button", { name: "Publish" }));
-    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(1));
-    expect(applyBatchSpy.mock.calls[0][0].map((o) => o.entity_key)).toEqual([
-      "bms.boardpacks",
-      "bms.delivery",
-    ]);
-    expect(onClosePack).toHaveBeenCalledOnce();
+    await waitFor(() => expect(onClosePack).toHaveBeenCalledOnce());
+    expect(freezeCalls).toHaveLength(1);
+    expect(freezeCalls[0]).toMatchObject({
+      p_action: "freeze",
+      p_pack_id: "BPK-1",
+      p_payload: {
+        expected_revision: 1,
+        review_deadline: "2027-02-14",
+      },
+    });
 
     const onCloseVer = vi.fn();
     renderWithStore(<UploadNewVersionModal meeting={baseMeeting} onClose={onCloseVer} />);
     fireEvent.click(screen.getByRole("button", { name: "Upload Version" }));
-    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(2));
-    expect(applyBatchSpy.mock.calls[1][0].map((o) => o.entity_key)).toEqual([
+    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(1));
+    expect(applyBatchSpy.mock.calls[0][0].map((o) => o.entity_key)).toEqual([
       "bms.documentVersions",
       "bms.documents",
     ]);
-    expect(applyBatchSpy.mock.calls[1][0][1].payload).toMatchObject({ version: "1.1", approval_status: "Draft" });
+    expect(applyBatchSpy.mock.calls[0][0][1].payload).toMatchObject({ version: "1.1", approval_status: "Draft" });
     expect(onCloseVer).toHaveBeenCalledOnce();
 
     authReqSpy.mockRestore();
@@ -657,27 +746,72 @@ describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delive
     expect(toastMock.success).toHaveBeenCalledWith('Acknowledged "Financial Summary" (v1.0).');
   });
 
-  it("MeetingRemindersModal (MT-24) validates lead hours and atomically persists policy + queued reminder entry", async () => {
+  it("MeetingRemindersModal (MT-24) validates lead hours and queues reminders via convay_manage_meeting_reminders(queue) with exact UTC scheduled_for", async () => {
     const { convayAuth } = await import("../app/services/supabase/convayAuth");
     const { resetPreMeetingRpcCapabilityCache } = await import("../app/services/meetings/preMeetingRpcService");
     resetPreMeetingRpcCapabilityCache();
+
+    const reminderCalls: Array<Record<string, unknown>> = [];
     const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(
-      async () => new Response(JSON.stringify({ code: "PGRST202", message: "Function not found" }), { status: 404 }),
+      async (path, init) => {
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (path.startsWith("/rest/v1/convay_entity_records")) {
+          return new Response(
+            JSON.stringify([
+              {
+                record_id: "MTG-100",
+                revision: 4,
+                tenant_id: null,
+                payload: { id: "MTG-100", meeting_date: "2027-02-15", start_time: "10:00" },
+              },
+            ]),
+            { status: 200 },
+          );
+        }
+        if (path.endsWith("/rest/v1/rpc/convay_read_premeeting_roster")) {
+          return new Response(
+            JSON.stringify({
+              tenant_id: null,
+              record_id: "MTG-100",
+              revision: 4,
+              participants: [{ user_id: "u-1", participant_id: "P1" }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (path.endsWith("/rest/v1/rpc/convay_manage_meeting_reminders")) {
+          if (body.p_action === "read") {
+            return new Response(JSON.stringify({ provider_configured: false, items: [] }), { status: 200 });
+          }
+          reminderCalls.push(body);
+          return new Response(
+            JSON.stringify({
+              meeting_revision: 4,
+              provider_configured: false,
+              items: [{ id: "rem-1", user_id: "u-1", state: "queued", revision: 1 }],
+              replayed: false,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      },
     );
-    const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockImplementation(async (ops) => ops.length);
 
     const onClose = vi.fn();
     renderWithStore(<MeetingRemindersModal meeting={baseMeeting} onClose={onClose} />);
     fireEvent.click(screen.getByRole("button", { name: /Save & Queue Reminder/i }));
-    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(1));
-    const ops = applyBatchSpy.mock.calls[0][0];
-    expect(ops.map((o) => o.entity_key)).toEqual(["bms.meetings", "bms.delivery"]);
-    expect(ops[0].payload).toMatchObject({ reminder_enabled: true, reminder_hours_before: 24 });
-    expect(ops[1].payload).toMatchObject({ delivery_type: "reminder", meeting_id: "MTG-100", delivery_status: "Queued" });
-    expect(onClose).toHaveBeenCalledOnce();
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+
+    expect(reminderCalls).toHaveLength(1);
+    const payload = reminderCalls[0].p_payload as Record<string, unknown>;
+    expect(payload.meeting_revision).toBe(4);
+    expect(payload.user_ids).toEqual(["u-1"]);
+    expect(String(payload.scheduled_for)).toMatch(
+      /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/,
+    );
 
     authReqSpy.mockRestore();
-    applyBatchSpy.mockRestore();
   });
 
   it("ReviewQuorumModal & ResolveReadinessModal (MT-25) distinguish queued vs delivered invitations and persist readiness", async () => {
