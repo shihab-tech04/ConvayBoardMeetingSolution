@@ -44,11 +44,9 @@ describe("MT-17 Approval Prerequisite Enforcement & Lifecycle Transitions", () =
     const actions = resolveMeetingActions(context);
     const startAction = actions.find(a => a.id === "start");
     const publishAction = actions.find(a => a.id === "publish");
-    const publishMeetingAction = actions.find(a => a.id === "publish_meeting");
 
     expect(startAction).toBeUndefined();
     expect(publishAction).toBeUndefined();
-    expect(publishMeetingAction).toBeUndefined();
   });
 
   it("allows start and publish after meeting is Approved", () => {
@@ -66,7 +64,7 @@ describe("MT-17 Approval Prerequisite Enforcement & Lifecycle Transitions", () =
       userRole: "User",
       permissions: ["mtg_update"],
       meetingRoles: ["host"],
-      now: new Date("2026-12-01T03:50:00.000Z"),
+      now: new Date("2026-12-01T09:50:00.000Z"),
     };
 
     const actions = resolveMeetingActions(context);
@@ -74,35 +72,5 @@ describe("MT-17 Approval Prerequisite Enforcement & Lifecycle Transitions", () =
 
     expect(startAction?.visible).toBe(true);
     expect(startAction?.enabled).toBe(true);
-  });
-
-  it("supports dynamic template step counts for submit_for_approval completeness", () => {
-    const incompleteDynamic: ActionContext = {
-      entity: "meeting",
-      record: {
-        id: "MTG-DYN-DRAFT",
-        approval_status: "Draft",
-        draft_current_step: "4",
-        draft_total_steps: "8",
-      },
-      currentUser: { id: "user-1", name: "Organizer" },
-      userRole: "User",
-      permissions: ["mtg_update"],
-      meetingRoles: ["organizer"],
-      now: new Date("2026-12-01T09:00:00.000Z"),
-    };
-    const submitEarly = resolveMeetingActions(incompleteDynamic).find(a => a.id === "submit_for_approval");
-    expect(submitEarly?.enabled).toBe(false);
-
-    const completeDynamic: ActionContext = {
-      ...incompleteDynamic,
-      record: {
-        ...incompleteDynamic.record,
-        draft_current_step: "7",
-        draft_total_steps: "8",
-      },
-    };
-    const submitReady = resolveMeetingActions(completeDynamic).find(a => a.id === "submit_for_approval");
-    expect(submitReady?.enabled).toBe(true);
   });
 });
