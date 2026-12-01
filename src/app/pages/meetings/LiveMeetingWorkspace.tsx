@@ -2636,7 +2636,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
               {panelTab === "template" && canViewTemplate && meeting && (
                 <div className="rounded-lg bg-[var(--surface)] text-[var(--foreground)] p-3 min-w-0">
-                  <SavedMeetingTemplatePanel meeting={meeting} phases={["during_meeting"]} renderAction={step => {
+                  <SavedMeetingTemplatePanel meeting={meeting} actorId={currentUser.id} phases={["during_meeting"]} renderAction={step => {
                     const route = liveTemplateRoute(step);
                     if (!route) return null;
                     const target = route.target;

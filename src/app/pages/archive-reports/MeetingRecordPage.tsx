@@ -135,7 +135,7 @@ function SavedRecordTemplate({ meeting }: { meeting: SavedMeetingTemplateRecord 
   const actor = useCurrentUser();
   const access = useAccessSnapshot();
   if (!mayViewSavedTemplate(meeting, actor.id, access)) return null;
-  return <SectionCard title="Saved workflow"><SavedMeetingTemplatePanel meeting={meeting} phases={["planning", "invitations", "during_meeting", "post_meeting"]} /></SectionCard>;
+  return <SectionCard title="Saved workflow"><SavedMeetingTemplatePanel meeting={meeting} actorId={actor.id} readOnly phases={["planning", "invitations", "during_meeting", "post_meeting"]} /></SectionCard>;
 }
 
 // ── page ──────────────────────────────────────────────────────────────────────

@@ -1006,7 +1006,7 @@ export function OnlineReturnRegisterPage() {
     drawerTitle:   "Meeting Details",
     drawerCols:    MEETING_DRAWER_COLS,
     drawerBodyRenderer: (row, openCustomAction) => hasSavedTemplateMetadata(row) && mayViewSavedTemplate(row, currentActorId, templateAccess)
-      ? <SavedMeetingTemplatePanel meeting={row} phases={["planning", "invitations", "during_meeting", "post_meeting"]} renderAction={step => {
+      ? <SavedMeetingTemplatePanel meeting={row} actorId={currentActorId} phases={["planning", "invitations", "during_meeting", "post_meeting"]} renderAction={step => {
           const postAction = postTemplateAction(step);
           const actionIds: readonly string[] = postAction ? [postAction] : preTemplateActions(step);
           const resolved = resolveMeetingActions(row);

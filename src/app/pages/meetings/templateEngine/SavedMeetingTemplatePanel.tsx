@@ -1,10 +1,12 @@
 import React from "react";
 import { SafeText } from "../../../components/shared/SafeText";
+import { CustomLifecycleAnswers } from "./CustomLifecycleAnswers";
+import { isCustomLifecycleStep } from "./phaseAnswerFields";
 import { PHASE_LABELS, type StepPhaseId, type TemplateBuilderStep } from "./templateSchema";
 import { projectSavedMeetingTemplate, selectSavedTemplateSteps, savedTemplateValue, type SavedMeetingTemplateRecord } from "./savedMeetingTemplate";
 
 /** Saved readback is not a completion receipt. Optional actions enter existing native controls. */
-export function SavedMeetingTemplatePanel({ meeting, phases, renderAction }: { meeting: SavedMeetingTemplateRecord; phases: readonly StepPhaseId[]; renderAction?: (step: TemplateBuilderStep) => React.ReactNode }) {
+export function SavedMeetingTemplatePanel({ meeting, phases, renderAction, actorId, readOnly }: { meeting: SavedMeetingTemplateRecord; phases: readonly StepPhaseId[]; renderAction?: (step: TemplateBuilderStep) => React.ReactNode; actorId?: string; readOnly?: boolean }) {
   const projection = projectSavedMeetingTemplate(meeting);
   if (projection.status === "legacy") return null;
   if (projection.status === "invalid") return (
@@ -25,7 +27,7 @@ export function SavedMeetingTemplatePanel({ meeting, phases, renderAction }: { m
             {position}. <SafeText value={step.title} mode="break" />
           </h4>
           <p className="text-xs mb-2">{PHASE_LABELS[step.phase]}</p>
-          {sections.map(section => (
+          {actorId && isCustomLifecycleStep(step) ? <CustomLifecycleAnswers key={JSON.stringify([actorId,meeting.id,meeting.meeting_id,meeting.template_id,meeting.template_revision,step.id])} meeting={meeting} step={step} actorId={actorId} readOnly={readOnly}/> : sections.map(section => (
             <div key={section.id} className="mb-3">
               <h5 className="text-sm font-medium mb-2"><SafeText value={section.title} mode="break" /></h5>
               <div className="drawer-field-grid">

@@ -2,6 +2,8 @@ import { validateBuilderDefinition, type StepPhaseId, type TemplateBuilderStep }
 import { isFieldConditionMet } from "./templateDependencies";
 
 export interface SavedMeetingTemplateRecord {
+  id?: unknown;
+  meeting_id?: unknown;
   template_id?: unknown;
   template_key?: unknown;
   template_title?: unknown;
