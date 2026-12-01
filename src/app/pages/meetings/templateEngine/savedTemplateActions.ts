@@ -14,6 +14,28 @@ const liveRoutes: Record<string, { handler: string; target: LiveTemplateTarget; 
   "MT-33": { handler: "end_meeting_action", target: "end", label: "Review meeting closure" },
 };
 
+export type PreTemplateAction = "approve" | "schedule_meeting" | "publish_meeting" | "send_invitations" | "manage_rsvp" | "confirm_participants" | "publish_board_pack" | "track_acknowledgements" | "send_reminders" | "resolve_readiness";
+
+const preRoutes: Record<string, { handler: string; actions: readonly PreTemplateAction[] }> = {
+  "MT-17": { handler: "meeting_approval_action", actions: ["approve"] },
+  "MT-18": { handler: "schedule_meeting_action", actions: ["schedule_meeting", "publish_meeting"] },
+  "MT-19": { handler: "send_invitation_action", actions: ["send_invitations"] },
+  "MT-20": { handler: "rsvp_tracking_wait", actions: ["manage_rsvp"] },
+  "MT-21": { handler: "confirm_participants_action", actions: ["confirm_participants"] },
+  "MT-22": { handler: "publish_materials_action", actions: ["publish_board_pack"] },
+  "MT-23": { handler: "document_ack_wait", actions: ["track_acknowledgements"] },
+  "MT-24": { handler: "meeting_reminders_action", actions: ["send_reminders"] },
+  "MT-25": { handler: "readiness_check_action", actions: ["resolve_readiness"] },
+};
+
+/** Partial catalogue steps can open their native management UI without claiming external delivery. */
+export function preTemplateActions(step: TemplateBuilderStep): readonly PreTemplateAction[] {
+  if (step.phase !== "invitations" || !["supported", "partial"].includes(step.capabilityStatus) ||
+      !Object.prototype.hasOwnProperty.call(preRoutes, step.catalogId)) return [];
+  const route = preRoutes[step.catalogId];
+  return step.handler === route.handler ? route.actions : [];
+}
+
 const postRoutes: Record<string, { handler: string; action: PostTemplateAction }> = {
   "MT-34": { handler: "prepare_minutes_action", action: "prepare_minutes" },
   "MT-35": { handler: "minutes_review_wait", action: "review_minutes" },

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { cloneStepFromCatalog } from "../app/pages/meetings/templateEngine/meetingStepCatalog";
 import { projectSavedMeetingTemplate, selectSavedTemplateSteps, mayViewSavedTemplate, savedTemplateValue } from "../app/pages/meetings/templateEngine/savedMeetingTemplate";
 import { SavedMeetingTemplatePanel } from "../app/pages/meetings/templateEngine/SavedMeetingTemplatePanel";
-import { liveTemplateRoute, postTemplateAction } from "../app/pages/meetings/templateEngine/savedTemplateActions";
+import { liveTemplateRoute, preTemplateActions, postTemplateAction } from "../app/pages/meetings/templateEngine/savedTemplateActions";
 
 const before = cloneStepFromCatalog("MT-01", []);
 const live = cloneStepFromCatalog("MT-26", [before]);
@@ -89,5 +89,29 @@ describe("Saved template native action routing", () => {
     expect(open).toHaveBeenCalledExactlyOnceWith("prepare_minutes");
     view.rerender(<SavedMeetingTemplatePanel meeting={{ ...record, template_snapshot_json: "invalid" }} phases={["post_meeting"]} renderAction={() => <button>Must not open</button>} />);
     expect(screen.queryByRole("button", { name: "Must not open" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Saved invitation-stage native routing", () => {
+  it.each([
+    ["MT-17", ["approve"]],
+    ["MT-18", ["schedule_meeting", "publish_meeting"]],
+    ["MT-19", ["send_invitations"]],
+    ["MT-20", ["manage_rsvp"]],
+    ["MT-21", ["confirm_participants"]],
+    ["MT-22", ["publish_board_pack"]],
+    ["MT-23", ["track_acknowledgements"]],
+    ["MT-24", ["send_reminders"]],
+    ["MT-25", ["resolve_readiness"]],
+  ] as const)("maps %s only to existing native actions", (id, actions) => {
+    expect(preTemplateActions(cloneStepFromCatalog(id, []))).toEqual(actions);
+  });
+  it("rejects wrong phase, unsupported steps, altered handlers and unknown catalog entries", () => {
+    const invite = cloneStepFromCatalog("MT-19", []);
+    expect(preTemplateActions({ ...invite, phase: "planning" })).toEqual([]);
+    expect(preTemplateActions({ ...invite, capabilityStatus: "backend_required" })).toEqual([]);
+    expect(preTemplateActions({ ...invite, handler: "delete" })).toEqual([]);
+    expect(preTemplateActions({ ...invite, catalogId: "constructor" })).toEqual([]);
+    expect(preTemplateActions(custom)).toEqual([]);
   });
 });
