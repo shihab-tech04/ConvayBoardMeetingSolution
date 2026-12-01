@@ -395,9 +395,41 @@ describe("Batch B (MT-26..33) During-Meeting Catalog, Validations, Actions & SQL
     expect(onCloseAction).not.toHaveBeenCalled();
     unmountAction();
 
-    // 4. EndMeetingModal atomically seals open attendance, closes active live sessions, and transitions meeting to Awaiting Minutes
+    // 4. EndMeetingModal atomically seals open attendance, closes active live sessions, and transitions meeting to Awaiting Minutes via convay_commit_lifecycle_action(adjourn)
     const { convayAuth } = await import("../app/services/supabase/convayAuth");
-    const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockImplementation(async (ops) => ops.length);
+    const { resetPreMeetingRpcCapabilityCache } = await import("../app/services/meetings/preMeetingRpcService");
+    resetPreMeetingRpcCapabilityCache();
+    const adjournCalls: Array<Record<string, unknown>> = [];
+    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(
+      async (path, init) => {
+        if (path.startsWith("/rest/v1/convay_entity_records")) {
+          return new Response(
+            JSON.stringify([{ record_id: "MTG-B-01", revision: 1, tenant_id: null, payload: { id: "MTG-B-01", mode: "Physical" } }]),
+            { status: 200 },
+          );
+        }
+        if (path.endsWith("/rest/v1/rpc/convay_commit_lifecycle_action")) {
+          const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+          adjournCalls.push(body);
+          return new Response(
+            JSON.stringify({
+              state: "committed",
+              action: "adjourn",
+              request_id: body.p_request_id,
+              tenant_id: null,
+              record_id: "MTG-B-01",
+              meeting_revision: 2,
+              attendance_sealed: 1,
+              sessions_ended: 1,
+              approval_status: "Awaiting Minutes",
+              replayed: false,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      },
+    );
     const onCloseEnd = vi.fn();
     render(
       <Provider store={store}>
@@ -405,25 +437,20 @@ describe("Batch B (MT-26..33) During-Meeting Catalog, Validations, Actions & SQL
       </Provider>,
     );
     fireEvent.click(screen.getByRole("button", { name: /Confirm Adjournment/i }));
-    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(1));
-    const endOps = applyBatchSpy.mock.calls[0][0];
-    expect(endOps.map((o) => o.entity_key)).toEqual([
-      "bms.attendance",
-      "bms.liveSessions",
-      "bms.meetings",
-    ]);
-    expect(endOps[0]).toMatchObject({ record_id: "ATT-001", payload: expect.objectContaining({ signed: "Yes" }) });
-    expect(endOps[1]).toMatchObject({
-      record_id: "LVS-B-01",
-      payload: expect.objectContaining({ session_status: "ended", ended_by: "usr-chair" }),
-    });
-    expect(endOps[2]).toMatchObject({
-      record_id: "MTG-B-01",
-      payload: expect.objectContaining({ approval_status: "Awaiting Minutes" }),
+    await waitFor(() => expect(adjournCalls).toHaveLength(1));
+    expect(adjournCalls[0]).toMatchObject({
+      p_action: "adjourn",
+      p_tenant_id: null,
+      p_record_id: "MTG-B-01",
+      p_expected_revision: 1,
+      p_payload: {
+        note: "",
+        seal_attendance: true,
+      },
     });
     expect(registryMocks.liveSessionRefresh).toHaveBeenCalledTimes(1);
     expect(onCloseEnd).toHaveBeenCalledTimes(1);
-    applyBatchSpy.mockRestore();
+    authReqSpy.mockRestore();
   });
 
   it("enforces zero setTimeout mocks and zero occurrences of excluded names across Batch B source files", () => {

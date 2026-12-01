@@ -352,8 +352,103 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
     expect(onClosePrep).toHaveBeenCalledTimes(1);
     unmountPrep();
 
-    // 2. MinutesReviewModal executes atomic batch (bms.minutes + bms.reviews) with deterministic ID and zero forged server columns
+    // 2. MinutesReviewModal executes convay_commit_minutes_review with exact SQL contract and committed receipt
     const { convayAuth } = await import("../app/services/supabase/convayAuth");
+    const { resetPreMeetingRpcCapabilityCache } = await import("../app/services/meetings/preMeetingRpcService");
+    resetPreMeetingRpcCapabilityCache();
+
+    const rpcCalls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const authReqSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(
+      async (path, init) => {
+        if (path.startsWith("/rest/v1/convay_entity_records")) {
+          const url = new URL(path, "https://convay.local");
+          const recId = (url.searchParams.get("record_id") || "").replace(/^eq\./, "");
+          return new Response(
+            JSON.stringify([{ record_id: recId || "MTG-C-01", revision: 1, tenant_id: null, payload: {} }]),
+            { status: 200 },
+          );
+        }
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        rpcCalls.push({ path, body });
+        if (path.endsWith("/rest/v1/rpc/convay_commit_minutes_review")) {
+          return new Response(
+            JSON.stringify({
+              state: "committed",
+              request_id: body.p_request_id,
+              tenant_id: null,
+              record_id: body.p_record_id,
+              minutes_id: body.p_minutes_id,
+              minutes_revision: 2,
+              approval_status: "Approved",
+              version: "1.0",
+              review_id: `REV-usr-sec-${String(body.p_request_id)}`,
+              replayed: false,
+            }),
+            { status: 200 },
+          );
+        }
+        if (path.endsWith("/rest/v1/rpc/convay_commit_lifecycle_action")) {
+          const act = String(body.p_action);
+          if (act === "publish_minutes") {
+            return new Response(
+              JSON.stringify({
+                state: "committed",
+                action: "publish_minutes",
+                request_id: body.p_request_id,
+                tenant_id: null,
+                record_id: body.p_record_id,
+                meeting_revision: 2,
+                delivery_id: `DLV-MIN-${String(body.p_request_id)}`,
+                delivery_status: "Queued",
+                minutes_id: "MIN-001",
+                minutes_revision: 2,
+                minutes_status: "Signed",
+                recipient_count: 1,
+                replayed: false,
+              }),
+              { status: 200 },
+            );
+          }
+          if (act === "progress") {
+            return new Response(
+              JSON.stringify({
+                state: "committed",
+                action: "progress",
+                request_id: body.p_request_id,
+                tenant_id: null,
+                record_id: body.p_record_id,
+                meeting_revision: 1,
+                progress_id: `PRG-usr-sec-${String(body.p_request_id)}`,
+                action_record_id: "ACT-C-01",
+                action_revision: 2,
+                action_status: "In Progress",
+                progress_pct: 50,
+                replayed: false,
+              }),
+              { status: 200 },
+            );
+          }
+          if (act === "archive") {
+            return new Response(
+              JSON.stringify({
+                state: "committed",
+                action: "archive",
+                request_id: body.p_request_id,
+                tenant_id: null,
+                record_id: body.p_record_id,
+                meeting_revision: 3,
+                approval_status: "Archived",
+                retention_years: 10,
+                archived_minutes: [{ minutes_id: "MIN-001", revision: 2 }],
+                replayed: false,
+              }),
+              { status: 200 },
+            );
+          }
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      },
+    );
     const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockImplementation(async (ops) => ops.length);
 
     registryMocks.minutesItems = [
@@ -366,17 +461,19 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
       </Provider>,
     );
     fireEvent.click(screen.getByRole("button", { name: /Approve Minutes/i }));
-    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(1));
-    const revOps = applyBatchSpy.mock.calls[0][0];
-    expect(revOps.map((o) => o.entity_key)).toEqual(["bms.minutes", "bms.reviews"]);
-    expect(revOps[0].payload).toEqual({ approval_status: "Approved" });
-    expect(revOps[0].payload).not.toHaveProperty("approved_by");
-    expect(revOps[0].payload).not.toHaveProperty("approved_at");
-    expect(String(revOps[1].record_id)).toMatch(/^REV-MTG-C-01-[0-9A-F]{12}$/);
+    await waitFor(() => expect(rpcCalls).toHaveLength(1));
+    expect(rpcCalls[0].path).toBe("/rest/v1/rpc/convay_commit_minutes_review");
+    expect(rpcCalls[0].body).toMatchObject({
+      p_tenant_id: null,
+      p_record_id: "MTG-C-01",
+      p_minutes_id: "MIN-001",
+      p_expected_revision: 1,
+      p_decision: "advance",
+    });
     expect(onCloseRev).toHaveBeenCalledTimes(1);
     unmountRev();
 
-    // 3. PublishMinutesModal executes atomic batch (Approved -> Signed + delivery log + meeting -> Minutes Approved)
+    // 3. PublishMinutesModal executes convay_commit_lifecycle_action(publish_minutes)
     registryMocks.minutesItems = [
       { id: "MIN-001", minutes_id: "MIN-001", meeting_id: "MTG-C-01", version: "1.0", approval_status: "Approved" },
     ];
@@ -387,16 +484,23 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
       </Provider>,
     );
     fireEvent.click(screen.getByRole("button", { name: /Publish & Distribute/i }));
-    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(2));
-    const pubOps = applyBatchSpy.mock.calls[1][0];
-    expect(pubOps.map((o) => o.entity_key)).toEqual(["bms.minutes", "bms.delivery", "bms.meetings"]);
-    expect(pubOps[0].payload).toEqual({ approval_status: "Signed" });
-    expect(String(pubOps[1].record_id)).toMatch(/^DLV-MIN-MTG-C-01-[0-9A-F]{12}$/);
-    expect(pubOps[2].payload).toMatchObject({ approval_status: "Minutes Approved" });
+    await waitFor(() => expect(rpcCalls).toHaveLength(2));
+    expect(rpcCalls[1].path).toBe("/rest/v1/rpc/convay_commit_lifecycle_action");
+    expect(rpcCalls[1].body).toMatchObject({
+      p_action: "publish_minutes",
+      p_record_id: "MTG-C-01",
+      p_expected_revision: 1,
+      p_payload: {
+        minutes_record_id: "MIN-001",
+        minutes_revision: 1,
+        audience: "All Meeting Participants",
+        note: "",
+      },
+    });
     expect(onClosePub).toHaveBeenCalledTimes(1);
     unmountPub();
 
-    // 4. ActionFollowUpModal executes atomic batch (bms.progress + bms.actionitems)
+    // 4. ActionFollowUpModal executes convay_commit_lifecycle_action(progress)
     const onCloseFup = vi.fn();
     const { unmount: unmountFup } = render(
       <Provider store={store}>
@@ -407,8 +511,19 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
       target: { value: "Drafted memo and circulated for CFO sign-off" },
     });
     fireEvent.click(screen.getByRole("button", { name: /Log Progress Update/i }));
-    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(3));
-    expect(applyBatchSpy.mock.calls[2][0].map((o) => o.entity_key)).toEqual(["bms.progress", "bms.actionitems"]);
+    await waitFor(() => expect(rpcCalls).toHaveLength(3));
+    expect(rpcCalls[2].body).toMatchObject({
+      p_action: "progress",
+      p_record_id: "MTG-C-01",
+      p_expected_revision: 1,
+      p_payload: {
+        action_record_id: "ACT-C-01",
+        action_revision: 1,
+        status: "In Progress",
+        progress_pct: 50,
+        note: "Drafted memo and circulated for CFO sign-off",
+      },
+    });
     unmountFup();
 
     // 5. MeetingFeedbackModal persists director effectiveness feedback with deterministic ID
@@ -422,12 +537,12 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
       target: { value: "Board pack was concise and well structured." },
     });
     fireEvent.click(screen.getByRole("button", { name: /Submit Feedback/i }));
-    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(4));
-    expect(String(applyBatchSpy.mock.calls[3][0][0].record_id)).toMatch(/^FBK-MTG-C-01-[0-9A-F]{12}$/);
+    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(1));
+    expect(String(applyBatchSpy.mock.calls[0][0][0].record_id)).toMatch(/^FBK-MTG-C-01-[0-9A-F]{12}$/);
     expect(onCloseFb).toHaveBeenCalledTimes(1);
     unmountFb();
 
-    // 6. ArchiveMeetingModal blocks when minutes are only Draft, then atomically seals Signed minutes + meeting + audit
+    // 6. ArchiveMeetingModal blocks when minutes are only Draft, then commits via convay_commit_lifecycle_action(archive) with zero unauthorized bms.audit writes
     registryMocks.minutesItems = [
       { id: "MIN-001", minutes_id: "MIN-001", meeting_id: "MTG-C-01", version: "1.0", approval_status: "Draft" },
     ];
@@ -450,16 +565,18 @@ describe("Batch C (MT-34..41) Post-Meeting Workflows, Custom Steps & SQL Modals"
       </Provider>,
     );
     fireEvent.click(screen.getByRole("button", { name: /Seal & Archive Meeting/i }));
-    await waitFor(() => expect(applyBatchSpy).toHaveBeenCalledTimes(5));
-    const arcOps = applyBatchSpy.mock.calls[4][0];
-    expect(arcOps.map((o) => o.entity_key)).toEqual(["bms.minutes", "bms.meetings", "bms.audit"]);
-    expect(arcOps[0]).toMatchObject({ record_id: "MIN-001", payload: { approval_status: "Archived" } });
-    expect(arcOps[1]).toMatchObject({
-      record_id: "MTG-C-01",
-      payload: expect.objectContaining({ approval_status: "Archived", archive_retention_years: 10 }),
+    await waitFor(() => expect(rpcCalls).toHaveLength(4));
+    expect(rpcCalls[3].body).toMatchObject({
+      p_action: "archive",
+      p_record_id: "MTG-C-01",
+      p_expected_revision: 1,
+      p_payload: {
+        minutes_revisions: { "MIN-001": 1 },
+        note: "",
+      },
     });
-    expect(String(arcOps[2].record_id)).toMatch(/^AUD-ARC-MTG-C-01-[0-9A-F]{12}$/);
     expect(onCloseArc).toHaveBeenCalledTimes(1);
+    authReqSpy.mockRestore();
     applyBatchSpy.mockRestore();
   });
 

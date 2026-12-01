@@ -377,9 +377,11 @@ export function EndMeetingModal({ meeting, onClose }: { meeting: TableRow; onClo
   const [sealAttendance, setSealAttendance] = useState(meeting.seal_attendance_on_end !== false);
 
   const handleEnd = useCallback(async () => {
-    await action.run(async () => {
+    await action.run(async (requestId) => {
       await endMeetingAtomically({
-        recordId,
+        tenantId,
+        recordId: recordId || meetingId,
+        requestId,
         actorUserId: currentUser?.id || "",
         closingNote,
         sealAttendance,
@@ -394,7 +396,7 @@ export function EndMeetingModal({ meeting, onClose }: { meeting: TableRow; onClo
       toast.success("Meeting adjourned — transitioned to Awaiting Minutes.");
       onClose();
     }, "Could not adjourn the meeting.");
-  }, [recordId, currentUser, closingNote, sealAttendance, openAttendance, activeSessions, meetingReg, attendanceReg, liveSessionReg, action, onClose]);
+  }, [tenantId, recordId, meetingId, currentUser, closingNote, sealAttendance, openAttendance, activeSessions, meetingReg, attendanceReg, liveSessionReg, action, onClose]);
 
   return (
     <AppModal

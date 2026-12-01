@@ -92,6 +92,23 @@ async function run(){
  await probe("archive",()=>archiveMeetingAtomically({recordId:fixtures.archive_meeting,meetingId:fixtures.archive_meeting,
   signedMinutesIds:[fixtures.archive_minutes],retentionYears:7,legalHoldNote:"Preserve retention",
   actorName:"Local fixture",requestId:fixtures.requests.archive}));
+ // Negative selection probes: a failed or empty mapping must never widen
+ // the recipient set to every saved participant. Real queue is local-only.
+ async function rejectRecipientIntent(label:string,fn:()=>Promise<unknown>) {
+  try { await fn(); failures++; console.error("SQL10_RECIPIENT_SCOPE_FAIL",label,"unexpected mutation"); }
+  catch { console.log("SQL10_RECIPIENT_SCOPE_REJECTED",label); }
+ }
+ await rejectRecipientIntent("unknown_invitation_recipient",()=>queueMeetingInvitationsAtomic({
+  tenantId:null,recordId,meetingId:recordId,meetingTitle:"Local SQL10",
+  requestId:fixtures.requests.invitation_unknown,channel:"Email",note:"SQL10 invalid recipient",
+  actorName:"Local fixture",participants:[{id:"UNKNOWN-LOCAL-PARTICIPANT",participant_id:"UNKNOWN-LOCAL-PARTICIPANT",name:"Unknown fixture"}],
+  participantLinks:[],existingRsvps:[],hasMeetingRecord:true
+ }));
+ await rejectRecipientIntent("empty_pending_rsvp_reminder",()=>queueMeetingReminderAtomic({
+  tenantId:null,recordId,meetingId:recordId,meetingTitle:"Local SQL10",
+  requestId:fixtures.requests.reminder_no_pending,hoursBefore:24,channel:"Email",
+  targetScope:"Pending RSVPs",targetCount:0,message:"SQL10 invalid empty scope",actorName:"Local fixture"
+ }));
  if(failures) process.exitCode=1;
 }
 run().catch(error=>{console.error("SQL10_REAL_CLIENT_FAIL",error instanceof Error?error.message:"unknown");process.exitCode=1;})

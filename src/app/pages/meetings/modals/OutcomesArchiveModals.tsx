@@ -215,6 +215,8 @@ export function ActionFollowUpModal({ meeting, onClose }: { meeting: TableRow; o
 
     await action.run(async (requestId) => {
       await logActionFollowUpAtomically({
+        tenantId,
+        recordId: recordId || meetingId,
         meetingId,
         actionRecordId: target.id,
         actionId: target.action_id || target.id,
@@ -228,7 +230,7 @@ export function ActionFollowUpModal({ meeting, onClose }: { meeting: TableRow; o
       toast.success(`Action follow-up saved (${nextStatus}, ${pct}%).`);
       setUpdateNote("");
     }, "Could not record action follow-up.");
-  }, [localActions, selectedActionId, updateNote, progressPct, nextStatus, meetingId, currentUser, actionReg, progressReg, action]);
+  }, [localActions, selectedActionId, updateNote, progressPct, nextStatus, tenantId, recordId, meetingId, currentUser, actionReg, progressReg, action]);
 
   return (
     <AppModal
@@ -410,7 +412,8 @@ export function ArchiveMeetingModal({ meeting, onClose }: { meeting: TableRow; o
     }
     await action.run(async (requestId) => {
       await archiveMeetingAtomically({
-        recordId,
+        tenantId,
+        recordId: recordId || meetingId,
         meetingId,
         signedMinutesIds: signedMinutes.map((m) => m.id),
         retentionYears,
@@ -426,7 +429,7 @@ export function ArchiveMeetingModal({ meeting, onClose }: { meeting: TableRow; o
       toast.success(`Meeting archived (${retentionYears}-year retention policy).`);
       onClose();
     }, "Could not archive meeting.");
-  }, [canArchive, recordId, meetingId, signedMinutes, retentionYears, legalHoldNote, currentUser, meetingReg, auditReg, minutesReg, action, onClose]);
+  }, [canArchive, tenantId, recordId, meetingId, signedMinutes, retentionYears, legalHoldNote, currentUser, meetingReg, auditReg, minutesReg, action, onClose]);
 
   return (
     <AppModal

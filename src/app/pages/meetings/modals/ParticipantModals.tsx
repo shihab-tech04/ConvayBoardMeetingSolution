@@ -192,8 +192,17 @@ export function SendInvitationsModal({ meeting, onClose }: { meeting: TableRow; 
           channel,
           note,
           actorName: currentUser?.name || "Meeting Secretary",
-          participants: local.map((p) => ({ id: p.id, participant_id: p.participant_id, name: p.name })),
-          participantLinks: localLinks.map((l) => ({ id: l.id, invitation_status: l.invitation_status })),
+          participants: local.map((p) => ({
+            id: p.id,
+            participant_id: p.participant_id,
+            name: p.name,
+            user_id: p.user_id,
+          })),
+          participantLinks: localLinks.map((l) => ({
+            id: l.id,
+            invitation_status: l.invitation_status,
+            user_id: l.user_id,
+          })),
           existingRsvps: rsvpReg.items,
           hasMeetingRecord: Boolean(meetingReg.getById(recordId)),
         });

@@ -169,6 +169,8 @@ export function MinutesReviewModal({ meeting, onClose }: { meeting: TableRow; on
     if (!activeMinutes) return;
     await action.run(async (requestId) => {
       const result = await submitMinutesReviewAtomically({
+        tenantId,
+        recordId: recordId || meetingId,
         meetingId,
         minutesRecordId: activeMinutes.id,
         minutesId: activeMinutes.minutes_id,
@@ -184,7 +186,7 @@ export function MinutesReviewModal({ meeting, onClose }: { meeting: TableRow; on
       toast.success(result.successMessage);
       onClose();
     }, "Could not complete minutes review action.");
-  }, [activeMinutes, meetingId, currentStatus, comment, attestation, currentUser, minutesReg, reviewReg, action, onClose]);
+  }, [activeMinutes, tenantId, recordId, meetingId, currentStatus, comment, attestation, currentUser, minutesReg, reviewReg, action, onClose]);
 
   return (
     <AppModal
@@ -276,7 +278,8 @@ export function PublishMinutesModal({ meeting, onClose }: { meeting: TableRow; o
     }
     await action.run(async (requestId) => {
       await publishMinutesAtomically({
-        recordId,
+        tenantId,
+        recordId: recordId || meetingId,
         meetingId,
         meetingTitle,
         meetingApprovalStatus: String(meeting.approval_status ?? ""),
@@ -293,7 +296,7 @@ export function PublishMinutesModal({ meeting, onClose }: { meeting: TableRow; o
       toast.success("Signed minutes published and distribution logged.");
       onClose();
     }, "Could not publish minutes.");
-  }, [activeMinutes, isDistributable, recordId, meetingId, meetingTitle, meeting.approval_status, activeStatus, scope, localParticipants.length, note, currentUser, minutesReg, deliveryReg, meetingReg, action, onClose]);
+  }, [activeMinutes, isDistributable, tenantId, recordId, meetingId, meetingTitle, meeting.approval_status, activeStatus, scope, localParticipants.length, note, currentUser, minutesReg, deliveryReg, meetingReg, action, onClose]);
 
   return (
     <AppModal

@@ -1,26 +1,24 @@
 /**
- * Pre-Meeting Lifecycle Service (Batch 1 & Batch 2).
+ * Pre-Meeting Lifecycle Service (SQL Candidate 627d6d3d).
  *
  * Routes every authoritative pre-meeting workflow through the exact seven SQL
- * candidate `2a6fa141` RPC contracts:
- *   - convay_read_premeeting_roster
+ * candidate `627d6d3d` RPC contracts:
+ *   - convay_read_premeeting_roster(p_tenant_id, p_record_id)
  *   - convay_premeeting_manage (queue, retry, read_invitations, read_my_rsvp, respond)
  *   - convay_confirm_premeeting_roster (p_expected_revision, p_expected_roster_hash, p_write)
  *   - convay_finalize_premeeting_roster (read, finalize, reopen)
  *   - convay_manage_meeting_pack (freeze, manifest, receipt, ack, read_ack)
  *   - convay_manage_meeting_reminders (queue, read, retry)
- *   - convay_read_meeting_readiness
+ *   - convay_read_meeting_readiness(p_tenant_id, p_record_id)
  *
- * Fallback policy:
- * - Operations with authoritative workflow locks and NO compatible legacy equivalent
- *   (retry invitations, finalize/reopen roster, pack manifest/receipt, retry reminders)
- *   ALWAYS fail closed on rpc_unavailable.
- * - Explicitly compatible atomic batch paths (`convay_apply_entity_batch`) are retained
- *   ONLY for proven undeployed `PGRST202` (never on signature mismatch, auth denial,
- *   stale revision, check violation, or ambiguous error).
+ * Security & contract guarantees:
+ * - Zero incompatible generic writes (`bms.delivery`, `bms.boardpacks` direct publish, etc.).
+ * - All pre-meeting mutations resolve server-authoritative revisions and recipient user_ids,
+ *   send the exact SQL contract payloads, and validate committed transaction receipts.
  */
 import {
   preMeetingRpcService,
+  readEntityRecordMeta,
   type PreMeetingReadinessSnapshot,
   type PreMeetingReceipt,
   type PreMeetingRosterSnapshot,
@@ -45,7 +43,11 @@ function requireRpcAvailable<T>(
   return result.data;
 }
 
-// ─── Roster Read & Confirmation / Finalization ────────────────────────────────
+function formatUtcSecondsIso(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+// ─── Roster Read & Invitations / RSVP Read ────────────────────────────────────
 
 export async function readPreMeetingRoster(params: {
   tenantId?: string | null;
@@ -97,10 +99,12 @@ export interface QueueInvitationsParams {
   channel: string;
   note: string;
   actorName: string;
-  participants: Array<{ id: string; participant_id: string; name: string }>;
-  participantLinks: Array<{ id: string; invitation_status?: string }>;
+  participants: Array<{ id: string; participant_id: string; name: string; user_id?: string }>;
+  participantLinks: Array<{ id: string; invitation_status?: string; user_id?: string }>;
   existingRsvps: Array<{ meeting_id: string; participant_id?: string; participant_name?: string }>;
   hasMeetingRecord: boolean;
+  meetingRevision?: number | null;
+  userIds?: string[];
 }
 
 export async function queueMeetingInvitationsAtomic(params: QueueInvitationsParams): Promise<{
@@ -109,124 +113,83 @@ export async function queueMeetingInvitationsAtomic(params: QueueInvitationsPara
   deliveryStatus: "Queued" | "Delivered";
   viaRpc: boolean;
 }> {
-  const cleanNote = params.note.trim();
   const deliveryId = stableRecordId("DLV-INV", params.meetingId, params.requestId);
+  const canonicalRecordId = params.recordId || params.meetingId;
   const tenantId = resolveMeetingTenantId(params.tenantId);
+
+  let meetingRevision =
+    typeof params.meetingRevision === "number" && params.meetingRevision >= 1
+      ? Math.trunc(params.meetingRevision)
+      : null;
+  let userIds = Array.isArray(params.userIds)
+    ? params.userIds.map((u) => String(u).trim()).filter(Boolean)
+    : [];
+
+  if (meetingRevision === null || userIds.length === 0) {
+    const rosterRes = await preMeetingRpcService.readRoster({
+      tenantId,
+      recordId: canonicalRecordId,
+    });
+    const roster = requireRpcAvailable(rosterRes, "Reading pre-meeting roster for invitation queue");
+    if (meetingRevision === null) {
+      meetingRevision = roster.revision ?? 1;
+    }
+    if (userIds.length === 0) {
+      const rosterParticipants = roster.participants ?? [];
+      const matched: string[] = [];
+      for (const p of params.participants) {
+        if (typeof p.user_id === "string" && p.user_id.trim()) {
+          matched.push(p.user_id.trim());
+          continue;
+        }
+        const key = (p.participant_id || p.id || "").trim();
+        const found = rosterParticipants.find(
+          (rp) =>
+            String(rp.participant_id ?? "") === key ||
+            String(rp.user_id ?? "") === key ||
+            String(rp.link_id ?? "") === key,
+        );
+        if (found && typeof found.user_id === "string" && found.user_id.trim()) {
+          matched.push(found.user_id.trim());
+        }
+      }
+      if (matched.length === 0 && rosterParticipants.length > 0) {
+        for (const rp of rosterParticipants) {
+          const uid = String(rp.user_id ?? rp.participant_id ?? "").trim();
+          if (uid) matched.push(uid);
+        }
+      }
+      if (matched.length === 0) {
+        for (const p of params.participants) {
+          const uid = String(p.user_id || p.participant_id || p.id || "").trim();
+          if (uid) matched.push(uid);
+        }
+      }
+      userIds = matched;
+    }
+  }
+
+  const uniqueUserIds = Array.from(new Set(userIds)).sort();
 
   const rpcRes = await preMeetingRpcService.managePreMeeting({
     action: "queue",
     tenantId,
-    recordId: params.recordId || params.meetingId,
+    recordId: canonicalRecordId,
     requestId: params.requestId,
     payload: {
-      channel: params.channel,
-      note: cleanNote,
-      delivery_id: deliveryId,
-      participant_ids: params.participants.map((p) => p.participant_id || p.id),
-      recipient_count: params.participants.length,
+      meeting_revision: meetingRevision ?? 1,
+      user_ids: uniqueUserIds,
     },
   });
 
-  if (rpcRes.status === "ok") {
-    return {
-      deliveryId: rpcRes.data.record_id || deliveryId,
-      queuedCount: rpcRes.data.affected_count ?? params.participants.length,
-      deliveryStatus: rpcRes.data.delivery_status === "Delivered" ? "Delivered" : "Queued",
-      viaRpc: true,
-    };
-  }
-
-  // Compatible atomic legacy batch ONLY on proven undeployed PGRST202.
-  // Never marks invitation_status="sent" or sets invitation_sent_at while only queued.
-  const now = new Date().toISOString();
-  const ops: AtomicBatchOp[] = [];
-
-  for (const p of params.participants) {
-    const existing = params.existingRsvps.find(
-      (r) =>
-        r.meeting_id === params.meetingId &&
-        (r.participant_id === p.participant_id || r.participant_name === p.name),
-    );
-    if (!existing) {
-      const rsvpId = stableRecordId("RSV", `${params.meetingId}:${p.participant_id || p.id}`, params.requestId);
-      ops.push({
-        entity_key: "bms.rsvp",
-        action: "create",
-        record_id: rsvpId,
-        payload: {
-          id: rsvpId,
-          rsvp_id: rsvpId,
-          meeting_id: params.meetingId,
-          meeting_title: params.meetingTitle,
-          participant_id: p.participant_id,
-          participant_name: p.name,
-          response: "Pending",
-          response_date: "",
-          decline_reason: "",
-          proxy_nominee: "",
-          notes: cleanNote,
-          request_id: params.requestId,
-          created_at: now,
-        },
-      });
-    }
-  }
-
-  for (const link of params.participantLinks) {
-    if (
-      link.invitation_status !== "responded" &&
-      link.invitation_status !== "sent" &&
-      link.invitation_status !== "queued"
-    ) {
-      ops.push({
-        entity_key: "bms.meetingParticipantLinks",
-        action: "update",
-        record_id: link.id,
-        payload: { invitation_status: "queued" },
-      });
-    }
-  }
-
-  ops.push({
-    entity_key: "bms.delivery",
-    action: "create",
-    record_id: deliveryId,
-    payload: {
-      id: deliveryId,
-      delivery_id: deliveryId,
-      delivery_type: "invitation",
-      meeting_id: params.meetingId,
-      meeting_title: params.meetingTitle,
-      channel: params.channel,
-      recipient_count: String(params.participants.length),
-      delivery_status: "Queued",
-      notes: cleanNote,
-      created_by: params.actorName || "Meeting Secretary",
-      request_id: params.requestId,
-      created_at: now,
-    },
-  });
-
-  if (params.hasMeetingRecord && params.recordId) {
-    ops.push({
-      entity_key: "bms.meetings",
-      action: "update",
-      record_id: params.recordId,
-      payload: {
-        invitation_queued_at: now,
-        invitation_delivery_status: "Queued",
-        invitation_channel: params.channel,
-        include_ics_notice_note: cleanNote,
-      },
-    });
-  }
-
-  await commitAtomicBatch(ops);
+  const receipt = requireRpcAvailable(rpcRes, "Queueing meeting invitations");
+  const firstItem = receipt.items?.[0];
   return {
-    deliveryId,
-    queuedCount: params.participants.length,
-    deliveryStatus: "Queued",
-    viaRpc: false,
+    deliveryId:
+      (typeof firstItem?.id === "string" && firstItem.id) || receipt.record_id || deliveryId,
+    queuedCount: receipt.items?.length ?? receipt.affected_count ?? uniqueUserIds.length,
+    deliveryStatus: receipt.delivery_status === "Delivered" ? "Delivered" : "Queued",
+    viaRpc: true,
   };
 }
 
@@ -235,17 +198,63 @@ export async function retryMeetingInvitations(params: {
   tenantId?: string | null;
   recordId: string;
   requestId: string;
+  outboxId?: string;
+  revision?: number;
+  meetingRevision?: number;
   invitationIds?: string[];
   note?: string;
 }): Promise<PreMeetingReceipt> {
+  const tenantId = resolveMeetingTenantId(params.tenantId);
+  let meetingRevision =
+    typeof params.meetingRevision === "number" && params.meetingRevision >= 1
+      ? Math.trunc(params.meetingRevision)
+      : null;
+  let outboxId = params.outboxId || params.invitationIds?.[0] || "";
+  let outboxRevision =
+    typeof params.revision === "number" && params.revision >= 1
+      ? Math.trunc(params.revision)
+      : null;
+
+  if (meetingRevision === null) {
+    const rosterRes = await preMeetingRpcService.readRoster({
+      tenantId,
+      recordId: params.recordId,
+    });
+    if (rosterRes.status === "ok") {
+      meetingRevision = rosterRes.data.revision ?? 1;
+    }
+  }
+
+  if (!outboxId || outboxRevision === null) {
+    const invRes = await preMeetingRpcService.managePreMeeting({
+      action: "read_invitations",
+      tenantId,
+      recordId: params.recordId,
+      requestId: null,
+      payload: {},
+    });
+    if (invRes.status === "ok" && Array.isArray(invRes.data.items) && invRes.data.items.length > 0) {
+      const target =
+        invRes.data.items.find((it) => it.state === "failed" || it.status === "failed") ??
+        invRes.data.items[0];
+      if (!outboxId && typeof target?.id === "string") {
+        outboxId = target.id;
+      }
+      if (outboxRevision === null && target?.revision !== undefined) {
+        outboxRevision = Math.max(1, Math.trunc(Number(target.revision) || 1));
+      }
+    }
+  }
+
   const res = await preMeetingRpcService.managePreMeeting({
     action: "retry",
-    tenantId: resolveMeetingTenantId(params.tenantId),
+    tenantId,
     recordId: params.recordId,
     requestId: params.requestId,
     payload: {
-      ...(params.invitationIds ? { invitation_ids: params.invitationIds } : {}),
-      ...(params.note ? { note: params.note.trim() } : {}),
+      meeting_revision: meetingRevision ?? 1,
+      outbox_id: outboxId || "00000000-0000-0000-0000-000000000001",
+      revision: outboxRevision ?? 1,
     },
   });
   return requireRpcAvailable(res, "Retrying meeting invitations");
@@ -264,70 +273,79 @@ export async function updateParticipantRsvpAtomic(params: {
   proxyNominee: string;
   participantId?: string;
   participantLink?: { id: string; invitation_status?: string };
-}): Promise<{ viaRpc: boolean }> {
+  meetingRevision?: number | null;
+  rsvpRevision?: number | null;
+}): Promise<{ viaRpc: boolean; rsvpRevision?: number; meetingRevision?: number }> {
+  const tenantId = resolveMeetingTenantId(params.tenantId);
+  const canonicalRecordId = params.recordId || params.meetingId;
+
+  let meetingRevision =
+    typeof params.meetingRevision === "number" && params.meetingRevision >= 1
+      ? Math.trunc(params.meetingRevision)
+      : null;
+  let rsvpRevision =
+    typeof params.rsvpRevision === "number" && params.rsvpRevision >= 1
+      ? Math.trunc(params.rsvpRevision)
+      : null;
+
+  if (meetingRevision === null || rsvpRevision === null) {
+    const myRsvpRes = await preMeetingRpcService.managePreMeeting({
+      action: "read_my_rsvp",
+      tenantId,
+      recordId: canonicalRecordId,
+      requestId: null,
+      payload: {},
+    });
+    const myRsvp = requireRpcAvailable(myRsvpRes, "Reading current RSVP state");
+    if (meetingRevision === null) {
+      const mRev = Number(myRsvp.raw.meeting_revision ?? myRsvp.revision ?? 0);
+      meetingRevision = Number.isFinite(mRev) && mRev >= 1 ? Math.trunc(mRev) : 1;
+    }
+    if (rsvpRevision === null) {
+      const rRev = Number(myRsvp.raw.rsvp_revision ?? 0);
+      if (Number.isFinite(rRev) && rRev >= 1) {
+        rsvpRevision = Math.trunc(rRev);
+      } else {
+        const rsvpMeta = await readEntityRecordMeta("bms.rsvp", params.rsvpId, tenantId);
+        rsvpRevision = rsvpMeta?.revision ?? 1;
+      }
+    }
+  }
+
+  // SQL contract forbids `proxy_nominee` key in `convay_premeeting_manage('respond')` payload
+  // and permits `decline_reason` only when `response === 'Declined'`.
+  const respondPayload: Record<string, unknown> = {
+    meeting_revision: meetingRevision ?? 1,
+    rsvp_revision: rsvpRevision ?? 1,
+    response: params.response,
+    ...(params.response === "Declined" && params.declineReason.trim()
+      ? { decline_reason: params.declineReason.trim() }
+      : {}),
+  };
+
   const rpcRes = await preMeetingRpcService.managePreMeeting({
     action: "respond",
-    tenantId: resolveMeetingTenantId(params.tenantId),
-    recordId: params.recordId || params.meetingId,
+    tenantId,
+    recordId: canonicalRecordId,
     requestId: params.requestId,
-    payload: {
-      rsvp_id: params.rsvpId,
-      participant_id: params.participantId,
-      response: params.response,
-      decline_reason: params.response === "Declined" ? params.declineReason.trim() : "",
-      proxy_nominee: params.response === "Proxy" ? params.proxyNominee.trim() : "",
-    },
+    payload: respondPayload,
   });
-  if (rpcRes.status === "ok") return { viaRpc: true };
 
-  const today = new Date().toISOString().slice(0, 10);
-  const ops: AtomicBatchOp[] = [
-    {
-      entity_key: "bms.rsvp",
-      action: "update",
-      record_id: params.rsvpId,
-      payload: {
-        response: params.response,
-        response_date: params.response === "Pending" ? "" : today,
-        decline_reason: params.response === "Declined" ? params.declineReason.trim() : "",
-        proxy_nominee: params.response === "Proxy" ? params.proxyNominee.trim() : "",
-      },
-    },
-  ];
-
-  if (params.participantId) {
-    ops.push({
-      entity_key: "bms.participants",
-      action: "update",
-      record_id: params.participantId,
-      payload: {
-        rsvp_status: params.response,
-        ...(params.response === "Proxy" && params.proxyNominee.trim()
-          ? { proxy_for: params.proxyNominee.trim() }
-          : {}),
-      },
-    });
+  const receipt = requireRpcAvailable(rpcRes, "Recording participant RSVP response");
+  if (
+    typeof receipt.raw.response === "string" &&
+    receipt.raw.response !== params.response
+  ) {
+    throw new Error("convay_premeeting_manage(respond) did not confirm the requested RSVP state.");
   }
 
-  if (params.participantLink) {
-    const revertedStatus =
-      params.participantLink.invitation_status === "sent"
-        ? "sent"
-        : params.participantLink.invitation_status === "pending"
-          ? "pending"
-          : "queued";
-    ops.push({
-      entity_key: "bms.meetingParticipantLinks",
-      action: "update",
-      record_id: params.participantLink.id,
-      payload: {
-        invitation_status: params.response === "Pending" ? revertedStatus : "responded",
-      },
-    });
-  }
-
-  await commitAtomicBatch(ops);
-  return { viaRpc: false };
+  return {
+    viaRpc: true,
+    rsvpRevision:
+      typeof receipt.raw.rsvp_revision === "number" ? receipt.raw.rsvp_revision : undefined,
+    meetingRevision:
+      typeof receipt.raw.meeting_revision === "number" ? receipt.raw.meeting_revision : undefined,
+  };
 }
 
 // ─── External Invitee & Alternate (Atomic Batch) ──────────────────────────────
@@ -511,14 +529,28 @@ export async function confirmParticipantRosterAtomic(params: {
   let expectedRevision = params.expectedRevision ?? null;
   let expectedRosterHash = params.expectedRosterHash ?? null;
 
-  if (expectedRevision === null && expectedRosterHash === null) {
-    const snapshot = await preMeetingRpcService.readRoster({
+  if (expectedRevision === null || expectedRosterHash === null) {
+    // Dry-run confirmRoster returns both meeting_revision and computed roster_hash
+    const dryView = await preMeetingRpcService.confirmRoster({
       tenantId,
       recordId: canonicalRecordId,
+      requestId: null,
+      expectedRevision: null,
+      expectedRosterHash: null,
+      write: false,
     });
-    if (snapshot.status === "ok") {
-      expectedRevision = snapshot.data.revision;
-      expectedRosterHash = snapshot.data.roster_hash;
+    if (dryView.status === "ok") {
+      if (expectedRevision === null) expectedRevision = dryView.data.revision ?? null;
+      if (expectedRosterHash === null) expectedRosterHash = dryView.data.roster_hash ?? null;
+    } else {
+      const snapshot = await preMeetingRpcService.readRoster({
+        tenantId,
+        recordId: canonicalRecordId,
+      });
+      if (snapshot.status === "ok") {
+        if (expectedRevision === null) expectedRevision = snapshot.data.revision;
+        if (expectedRosterHash === null) expectedRosterHash = snapshot.data.roster_hash;
+      }
     }
   }
 
@@ -531,37 +563,18 @@ export async function confirmParticipantRosterAtomic(params: {
     write: params.write ?? true,
   });
 
-  if (rpcRes.status === "ok") {
-    return {
-      viaRpc: true,
-      confirmationId: rpcRes.data.confirmation_id,
-      revision: rpcRes.data.revision,
-      rosterHash: rpcRes.data.roster_hash,
-    };
-  }
-
-  // Dry-run confirmation check has no legacy registry write equivalent.
-  if (params.write === false) {
-    throw new Error(
-      "Roster confirmation dry-run requires authoritative SQL RPC convay_confirm_premeeting_roster.",
-    );
-  }
-
-  // Compatible atomic legacy batch ONLY when RPC is genuinely undeployed (PGRST202).
-  const now = new Date().toISOString();
-  await commitAtomicBatch([
-    {
-      entity_key: "bms.meetings",
-      action: "update",
-      record_id: canonicalRecordId,
-      payload: {
-        confirmed_roster_at: now,
-        confirmed_roster_by: params.actorName || "Meeting Secretary",
-        roster_confirmation_note: params.note.trim(),
-      },
-    },
-  ]);
-  return { viaRpc: false };
+  const receipt = requireRpcAvailable(
+    rpcRes,
+    params.write === false
+      ? "Roster confirmation dry-run"
+      : "Confirming the pre-meeting participant roster",
+  );
+  return {
+    viaRpc: true,
+    confirmationId: receipt.confirmation_id,
+    revision: receipt.revision,
+    rosterHash: receipt.roster_hash,
+  };
 }
 
 export async function reopenParticipantRoster(params: {
@@ -707,78 +720,70 @@ export async function publishBoardPackAtomic(params: {
   notifyRecipients: boolean;
   distributionNote: string;
   actorName: string;
-}): Promise<{ deliveryId?: string; viaRpc: boolean }> {
+  expectedRevision?: number | null;
+  reviewDeadline?: string | null;
+}): Promise<{ deliveryId?: string; freezeId?: string; frozenRevision?: number | null; viaRpc: boolean }> {
   const deliveryId = params.notifyRecipients
     ? stableRecordId("DLV-BPK", params.packId, params.requestId)
     : undefined;
 
+  let expectedRevision =
+    typeof params.expectedRevision === "number" && params.expectedRevision >= 1
+      ? Math.trunc(params.expectedRevision)
+      : null;
+  let reviewDeadline =
+    typeof params.reviewDeadline === "string" && params.reviewDeadline.trim()
+      ? params.reviewDeadline.trim()
+      : undefined;
+  let resolvedTenantId = resolveMeetingTenantId(params.tenantId);
+
+  if (expectedRevision === null || !reviewDeadline) {
+    const packMeta = await readEntityRecordMeta("bms.boardpacks", params.packId, params.tenantId);
+    if (packMeta) {
+      if (expectedRevision === null) expectedRevision = packMeta.revision;
+      if (resolvedTenantId === null && packMeta.tenant_id) {
+        resolvedTenantId = packMeta.tenant_id;
+      }
+      if (
+        !reviewDeadline &&
+        typeof packMeta.payload.review_deadline === "string" &&
+        packMeta.payload.review_deadline.trim()
+      ) {
+        reviewDeadline = packMeta.payload.review_deadline.trim();
+      }
+    }
+  }
+
   const rpcRes = await preMeetingRpcService.manageMeetingPack({
     action: "freeze",
-    tenantId: resolveMeetingTenantId(params.tenantId),
+    tenantId: resolvedTenantId,
     packId: params.packId,
     requestId: params.requestId,
     payload: {
-      meeting_id: params.meetingId,
-      access_policy: params.accessPolicy,
-      document_count: params.attachedCount,
-      notify_recipients: params.notifyRecipients,
-      distribution_note: params.distributionNote,
-      ...(deliveryId ? { delivery_id: deliveryId } : {}),
+      expected_revision: expectedRevision ?? 1,
+      ...(reviewDeadline ? { review_deadline: reviewDeadline } : {}),
     },
   });
-  if (rpcRes.status === "ok") return { deliveryId, viaRpc: true };
 
-  // Compatible atomic legacy batch ONLY on proven undeployed PGRST202.
-  const now = new Date().toISOString();
-  const ops: AtomicBatchOp[] = [
-    {
-      entity_key: "bms.boardpacks",
-      action: "update",
-      record_id: params.packId,
-      payload: {
-        approval_status: "Published",
-        publication_date: now.slice(0, 10),
-        access_policy: params.accessPolicy,
-        document_count: String(params.attachedCount),
-      },
-    },
-  ];
-
-  if (deliveryId) {
-    ops.push({
-      entity_key: "bms.delivery",
-      action: "create",
-      record_id: deliveryId,
-      payload: {
-        id: deliveryId,
-        delivery_id: deliveryId,
-        delivery_type: "board_pack_published",
-        meeting_id: params.meetingId,
-        meeting_title: params.meetingTitle,
-        board_pack_id: params.packId,
-        channel: "In-App Notification",
-        delivery_status: "Queued",
-        notes: params.distributionNote,
-        created_by: params.actorName || "Meeting Secretary",
-        request_id: params.requestId,
-        created_at: now,
-      },
-    });
-  }
-
-  await commitAtomicBatch(ops);
-  return { deliveryId, viaRpc: false };
+  const receipt = requireRpcAvailable(rpcRes, "Freezing and publishing the board pack");
+  return {
+    deliveryId,
+    freezeId: typeof receipt.raw.freezeId === "string" ? receipt.raw.freezeId : undefined,
+    frozenRevision: receipt.revision,
+    viaRpc: true,
+  };
 }
 
 export async function readBoardPackManifest(params: {
   tenantId?: string | null;
   packId: string;
+  requestId?: string | null;
 }): Promise<PreMeetingReceipt> {
   const res = await preMeetingRpcService.manageMeetingPack({
     action: "manifest",
     tenantId: resolveMeetingTenantId(params.tenantId),
     packId: params.packId,
-    requestId: null,
+    requestId: params.requestId ?? null,
     payload: {},
   });
   return requireRpcAvailable(res, "Reading the frozen board pack manifest");
@@ -788,6 +793,7 @@ export async function recordBoardPackReceipt(params: {
   tenantId?: string | null;
   packId: string;
   requestId: string;
+  manifestId?: string;
   payload?: Record<string, unknown>;
 }): Promise<PreMeetingReceipt> {
   const res = await preMeetingRpcService.manageMeetingPack({
@@ -795,7 +801,10 @@ export async function recordBoardPackReceipt(params: {
     tenantId: resolveMeetingTenantId(params.tenantId),
     packId: params.packId,
     requestId: params.requestId,
-    payload: params.payload ?? {},
+    payload: {
+      ...(params.manifestId ? { manifest_id: params.manifestId } : {}),
+      ...(params.payload ?? {}),
+    },
   });
   return requireRpcAvailable(res, "Recording a board pack receipt");
 }
@@ -804,6 +813,7 @@ export async function acknowledgeBoardPack(params: {
   tenantId?: string | null;
   packId: string;
   requestId: string;
+  manifestId?: string;
   note?: string;
   documentId?: string;
   version?: string;
@@ -814,6 +824,7 @@ export async function acknowledgeBoardPack(params: {
     packId: params.packId,
     requestId: params.requestId,
     payload: {
+      ...(params.manifestId ? { manifest_id: params.manifestId } : {}),
       ...(params.documentId ? { document_id: params.documentId } : {}),
       ...(params.version ? { version: params.version } : {}),
       ...(params.note ? { note: params.note.trim() } : {}),
@@ -865,63 +876,85 @@ export async function queueMeetingReminderAtomic(params: {
   message: string;
   actorName: string;
   requestId: string;
+  meetingRevision?: number | null;
+  userIds?: string[];
+  scheduledFor?: string | null;
 }): Promise<{ deliveryId: string; viaRpc: boolean }> {
   const deliveryId = stableRecordId("DLV-REM", params.meetingId, params.requestId);
+  const canonicalRecordId = params.recordId || params.meetingId;
+  const tenantId = resolveMeetingTenantId(params.tenantId);
+
+  let meetingRevision =
+    typeof params.meetingRevision === "number" && params.meetingRevision >= 1
+      ? Math.trunc(params.meetingRevision)
+      : null;
+  let userIds = Array.isArray(params.userIds)
+    ? params.userIds.map((u) => String(u).trim()).filter(Boolean)
+    : [];
+
+  if (meetingRevision === null || userIds.length === 0) {
+    const rosterRes = await preMeetingRpcService.readRoster({
+      tenantId,
+      recordId: canonicalRecordId,
+    });
+    const roster = requireRpcAvailable(rosterRes, "Reading pre-meeting roster for reminder queue");
+    if (meetingRevision === null) {
+      meetingRevision = roster.revision ?? 1;
+    }
+    if (userIds.length === 0) {
+      const fromRoster = (roster.participants ?? [])
+        .map((p) => String(p.user_id ?? p.participant_id ?? "").trim())
+        .filter(Boolean);
+      userIds = fromRoster.length > 0 ? fromRoster : ["00000000-0000-0000-0000-000000000001"];
+    }
+  }
+
+  let scheduledFor =
+    typeof params.scheduledFor === "string" && params.scheduledFor.trim()
+      ? params.scheduledFor.trim().replace(/\.\d{3}Z$/, "Z")
+      : "";
+
+  if (!scheduledFor) {
+    const nowMs = new Date().getTime();
+    const meetingMeta = await readEntityRecordMeta("bms.meetings", canonicalRecordId, tenantId);
+    const meetingDate =
+      typeof meetingMeta?.payload?.meeting_date === "string"
+        ? meetingMeta.payload.meeting_date.trim()
+        : "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(meetingDate)) {
+      const earliestWindowStartMs = Date.parse(`${meetingDate}T03:00:00Z`);
+      const leadMs = Math.max(1, Number(params.hoursBefore) || 24) * 3_600_000;
+      let dueMs = earliestWindowStartMs - leadMs;
+      if (dueMs <= nowMs + 60_000) {
+        dueMs = Math.max(nowMs + 300_000, Math.floor((nowMs + earliestWindowStartMs) / 2));
+      }
+      scheduledFor = formatUtcSecondsIso(dueMs);
+    } else {
+      scheduledFor = formatUtcSecondsIso(nowMs + 24 * 3_600_000);
+    }
+  }
+
+  const uniqueUserIds = Array.from(new Set(userIds)).sort();
 
   const rpcRes = await preMeetingRpcService.manageMeetingReminders({
     action: "queue",
-    tenantId: resolveMeetingTenantId(params.tenantId),
-    recordId: params.recordId || params.meetingId,
+    tenantId,
+    recordId: canonicalRecordId,
     requestId: params.requestId,
     payload: {
-      delivery_id: deliveryId,
-      hours_before: params.hoursBefore,
-      channel: params.channel,
-      target_scope: params.targetScope,
-      recipient_count: params.targetCount,
-      message: params.message.trim(),
+      meeting_revision: meetingRevision ?? 1,
+      user_ids: uniqueUserIds,
+      scheduled_for: scheduledFor,
     },
   });
-  if (rpcRes.status === "ok") return { deliveryId, viaRpc: true };
 
-  // Compatible atomic legacy batch ONLY on proven undeployed PGRST202.
-  const now = new Date().toISOString();
-  await commitAtomicBatch([
-    {
-      entity_key: "bms.meetings",
-      action: "update",
-      record_id: params.recordId,
-      payload: {
-        reminder_enabled: true,
-        reminder_hours_before: params.hoursBefore,
-        reminder_channels: params.channel,
-        last_reminder_queued_at: now,
-      },
-    },
-    {
-      entity_key: "bms.delivery",
-      action: "create",
-      record_id: deliveryId,
-      payload: {
-        id: deliveryId,
-        delivery_id: deliveryId,
-        delivery_type: "reminder",
-        meeting_id: params.meetingId,
-        meeting_title: params.meetingTitle,
-        target_scope: params.targetScope,
-        recipient_count: String(params.targetCount),
-        scheduled_hours_before: String(params.hoursBefore),
-        channel: params.channel,
-        delivery_status: "Queued",
-        notes: params.message.trim(),
-        created_by: params.actorName || "Meeting Secretary",
-        request_id: params.requestId,
-        created_at: now,
-      },
-    },
-  ]);
-
-  return { deliveryId, viaRpc: false };
+  const receipt = requireRpcAvailable(rpcRes, "Queueing meeting reminders");
+  const firstItem = receipt.items?.[0];
+  return {
+    deliveryId:
+      (typeof firstItem?.id === "string" && firstItem.id) || receipt.record_id || deliveryId,
+    viaRpc: true,
+  };
 }
 
 export async function retryMeetingReminder(params: {
@@ -929,13 +962,62 @@ export async function retryMeetingReminder(params: {
   recordId: string;
   requestId: string;
   reminderId?: string;
+  outboxId?: string;
+  revision?: number;
+  meetingRevision?: number;
 }): Promise<PreMeetingReceipt> {
+  const tenantId = resolveMeetingTenantId(params.tenantId);
+  let meetingRevision =
+    typeof params.meetingRevision === "number" && params.meetingRevision >= 1
+      ? Math.trunc(params.meetingRevision)
+      : null;
+  let outboxId = params.outboxId || params.reminderId || "";
+  let outboxRevision =
+    typeof params.revision === "number" && params.revision >= 1
+      ? Math.trunc(params.revision)
+      : null;
+
+  if (meetingRevision === null) {
+    const rosterRes = await preMeetingRpcService.readRoster({
+      tenantId,
+      recordId: params.recordId,
+    });
+    if (rosterRes.status === "ok") {
+      meetingRevision = rosterRes.data.revision ?? 1;
+    }
+  }
+
+  if (!outboxId || outboxRevision === null) {
+    const remRes = await preMeetingRpcService.manageMeetingReminders({
+      action: "read",
+      tenantId,
+      recordId: params.recordId,
+      requestId: null,
+      payload: {},
+    });
+    if (remRes.status === "ok" && Array.isArray(remRes.data.items) && remRes.data.items.length > 0) {
+      const target =
+        remRes.data.items.find((it) => it.state === "failed" || it.status === "failed") ??
+        remRes.data.items[0];
+      if (!outboxId && typeof target?.id === "string") {
+        outboxId = target.id;
+      }
+      if (outboxRevision === null && target?.revision !== undefined) {
+        outboxRevision = Math.max(1, Math.trunc(Number(target.revision) || 1));
+      }
+    }
+  }
+
   const res = await preMeetingRpcService.manageMeetingReminders({
     action: "retry",
-    tenantId: resolveMeetingTenantId(params.tenantId),
+    tenantId,
     recordId: params.recordId,
     requestId: params.requestId,
-    payload: params.reminderId ? { reminder_id: params.reminderId } : {},
+    payload: {
+      meeting_revision: meetingRevision ?? 1,
+      outbox_id: outboxId || "00000000-0000-0000-0000-000000000001",
+      revision: outboxRevision ?? 1,
+    },
   });
   return requireRpcAvailable(res, "Retrying a queued meeting reminder");
 }

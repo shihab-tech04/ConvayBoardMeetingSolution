@@ -1073,6 +1073,7 @@ exec(compile((ROOT/"supabase/tests/v3_template_definition_validation/lifecycle_r
 # Independent restored test fixtures: a failure in one service cannot mask another.
 import os
 requests={k:rid() for k in ("invitation","rsvp","reminder","pack","progress","review","publish","archive")}
+requests.update({k:rid() for k in ('invitation_unknown','reminder_no_pending')})
 fx={"requests":requests,"rsvp":bulk_rsvp,"pack_tenant":file_tenant,"pack_meeting":tenant_meeting}
 def sql10_meeting(label,status):
     k="sql10-"+label+"-"+rid()
@@ -1256,6 +1257,11 @@ for k in ("progress","publish","archive"):
     checks[k]=sql("select count(*) from convay_private.lifecycle_commands where actor_id='"+root["id"]+"' and request_id='"+requests[k]+"';",tuples=True)=="1"
 checks["review"]=sql("select count(*) from convay_private.minutes_review_commands where actor_id='"+root["id"]+"' and request_id='"+requests["review"]+"';",tuples=True)=="1"
 checks["adjourn"]=sql("select count(*) from convay_private.lifecycle_commands where actor_id='"+root["id"]+"' and intent->>'record_id'='"+fx["adjourn_meeting"]+"' and intent->>'action'='adjourn';",tuples=True)=="1"
+# Negative request IDs must not commit a receipt, even if a caller throws
+# after a widened queue operation. The fixture roster RSVP is Accepted.
+assert bulk_roster()["participants"][0]["response"]=="Accepted"
+for k in ("invitation_unknown","reminder_no_pending"):
+    checks[k+"_no_receipt"]=sql("select count(*) from convay_private.meeting_premeeting_requests where actor_id='"+root["id"]+"' and request_id='"+requests[k]+"';",tuples=True)=="0"
 for key, ok in checks.items():
     print("SQL10_PERSISTED_RECEIPT_"+("PASS" if ok else "FAIL"),key,flush=True)
 assert native_recovery_ok and lane_result.returncode==0 and all(checks.values()), "Native recovery or SQL10 frontend contract/durable readback failed; see individual markers"
