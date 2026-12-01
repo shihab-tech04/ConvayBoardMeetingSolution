@@ -1366,7 +1366,7 @@ assert scoped_dependency.name=="scoped-attendance.sql"
 sql(scoped_dependency.read_text())
 sql("NOTIFY pgrst,'reload schema';")
 for attempt in range(30):
-    if "/rpc/convay_commit_live_attendance_scoped" in call("/rest/v1/",rt).get("paths",{}): break
+    if "/rpc/convay_commit_live_attendance_scoped" in call("/rest/v1/",service,service_call=True).get("paths",{}): break
     if attempt==29: raise AssertionError("Scoped attendance RPC schema cache not ready")
     time.sleep(1)
 assert sql("select enabled::text from convay_private.live_attendance_company_gate where singleton=true;",tuples=True)=="false"
