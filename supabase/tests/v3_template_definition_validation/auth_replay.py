@@ -1127,6 +1127,27 @@ missing_registry=sql("select coalesce(string_agg(distinct r.entity_key,', '),'')
 assert missing_registry=="", "Unregistered entity keys: "+missing_registry
 assert sql("select read_permission||':'||create_permission||':'||update_permission||':'||delete_permission from convay_private.registry_types where entity_key='bms.governance_memberships';",tuples=True)=="gov_body_view:gov_body_manage:gov_body_manage:gov_body_manage"
 print("SQL04_CANONICAL_GOVERNANCE_REGISTRY_FOREIGN_KEY_PASS",flush=True)
+# Preserve native event-trigger definitions, enabled state, comments and both
+# owners. Supabase's patched Postgres requires the event-trigger creator and
+# function owner to be in the same superuser class at CREATE time. Use the
+# archive's original ownership context, never change a platform role.
+event_trigger_catalog = """
+SELECT coalesce(jsonb_agg(jsonb_build_object(
+ 'name',e.evtname,'event',e.evtevent,'tags',e.evttags,'enabled',e.evtenabled,
+ 'owner',er.rolname,'owner_super',er.rolsuper,'function_owner',fr.rolname,
+ 'function_owner_super',fr.rolsuper,'function',format('%I.%I(%s)',n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)),
+ 'definition',pg_get_functiondef(p.oid),'acl',p.proacl,'security_definer',p.prosecdef,
+ 'config',p.proconfig,'comment',obj_description(e.oid,'pg_event_trigger')
+) ORDER BY e.evtname),'[]'::jsonb)::text
+FROM pg_event_trigger e
+JOIN pg_roles er ON er.oid=e.evtowner
+JOIN pg_proc p ON p.oid=e.evtfoid
+JOIN pg_roles fr ON fr.oid=p.proowner
+JOIN pg_namespace n ON n.oid=p.pronamespace;
+"""
+native_event_source=json.loads(sql(event_trigger_catalog,tuples=True,local_restore_admin=True))
+assert native_event_source, "No platform event triggers in source recovery fixture"
+assert all(e["owner_super"]==e["function_owner_super"] for e in native_event_source), "Source has incompatible platform event-trigger ownership"
 native_source=[sql(q,tuples=True,local_restore_admin=True) for q in fingerprint_queries]
 assert all(re.fullmatch(r"[0-9a-f]{64}",h) for h in native_source)
 native_bytes=storage_http("object/authenticated/convay-documents/"+object_path,rt)
@@ -1144,14 +1165,42 @@ with tempfile.TemporaryDirectory(prefix="convay-native-fixture-") as recovery:
         digest=hashlib.sha256(archive.read_bytes()).hexdigest()
         sql("CREATE DATABASE convay_native_fixture TEMPLATE template0 OWNER supabase_admin;",local_restore_admin=True)
         try:
-            with archive.open("rb") as inp:
-                restored=subprocess.run(["docker","exec","-i",db,"pg_restore","-U","supabase_admin",
-                  "--exit-on-error","-d","convay_native_fixture"],stdin=inp,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-            if restored.returncode:
-                # Emit only the first server error, never SQL commands or row data.
-                diagnostic=next((x for x in restored.stderr.decode("utf-8","replace").splitlines() if "error:" in x.lower()),"no server error captured")
-                diagnostic=re.sub(r"[A-Za-z0-9_./+-]{48,}","[redacted]",diagnostic)[:240]
-                raise AssertionError("Native local pg_restore failed (exit "+str(restored.returncode)+"): "+diagnostic)
+            # Use a native TOC split so all non-event objects are restored
+            # normally, with owner/ACL and FK validation intact. Restore only
+            # event triggers and their comments in their original order using
+            # the archive's session authorization, not the admin creator.
+            remote_archive="/tmp/convay-native-"+rid()+".dump"
+            remote_main=remote_archive+".main.list"
+            remote_events=remote_archive+".events.list"
+            subprocess.run(["docker","cp",str(archive),db+":"+remote_archive],check=True,stdout=subprocess.DEVNULL)
+            def run_restore(args,stage):
+                result=subprocess.run(["docker","exec",db,"pg_restore","-U","supabase_admin",*args],
+                  stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+                if result.returncode:
+                    diagnostic=next((x for x in result.stderr.decode("utf-8","replace").splitlines() if "error:" in x.lower()),"no server error captured")
+                    diagnostic=re.sub(r"[A-Za-z0-9_./+-]{48,}","[redacted]",diagnostic)[:240]
+                    raise AssertionError("Native local pg_restore "+stage+" failed (exit "+str(result.returncode)+"): "+diagnostic)
+                return result.stdout
+            try:
+                toc=run_restore(["--list",remote_archive],"inventory").decode("utf-8").splitlines()
+                # PostgreSQL TOC uses a dash as the namespace for event triggers.
+                event_pattern=re.compile(r"^\d+;\s+\d+\s+\d+\s+(?:EVENT TRIGGER\s+-\s+|(?:COMMENT|SECURITY LABEL)\s+-\s+EVENT TRIGGER\s+)")
+                event_rows=[row for row in toc if event_pattern.match(row)]
+                trigger_rows=[row for row in event_rows if re.search(r"^\d+;\s+\d+\s+\d+\s+EVENT TRIGGER\s+-\s+",row)]
+                assert trigger_rows, "Archive event trigger entries missing"
+                assert len(trigger_rows)<=len(native_event_source), "Archive event trigger inventory unexpected"
+                for label,rows,remote in (("main",[row for row in toc if row not in event_rows],remote_main),("events",event_rows,remote_events)):
+                    local=Path(recovery)/(label+".list")
+                    local.write_text("\n".join(rows)+"\n")
+                    subprocess.run(["docker","cp",str(local),db+":"+remote],check=True,stdout=subprocess.DEVNULL)
+                run_restore(["--exit-on-error","--use-list="+remote_main,"-d","convay_native_fixture",remote_archive],"objects")
+                run_restore(["--exit-on-error","--use-list="+remote_events,"--use-set-session-authorization","-d","convay_native_fixture",remote_archive],"event triggers")
+                native_event_target=json.loads(sql(event_trigger_catalog,dbname="convay_native_fixture",tuples=True,local_restore_admin=True))
+                assert native_event_target==native_event_source, "Event trigger/function owner, definition, grants or enabled state mismatch"
+                print("NATIVE_LOCAL_EVENT_TRIGGER_SECURITY_PARITY_PASS",flush=True)
+            finally:
+                subprocess.run(["docker","exec",db,"rm","-f",remote_archive,remote_main,remote_events],check=True,stdout=subprocess.DEVNULL)
+
             assert hashlib.sha256(archive.read_bytes()).hexdigest()==digest
             native_target=[sql(q,dbname="convay_native_fixture",tuples=True,local_restore_admin=True) for q in fingerprint_queries]
             assert native_target==native_source, "Native restored data fingerprint mismatch"
