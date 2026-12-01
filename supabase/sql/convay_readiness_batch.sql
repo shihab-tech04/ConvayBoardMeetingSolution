@@ -11,7 +11,7 @@ SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('convay-readiness-ba
 -- same meeting lock. No raw document contents, names, or acknowledgement
 -- records belonging to another tenant are returned.
 CREATE OR REPLACE FUNCTION convay_private.reminder_recipient_preview(
- m public.convay_entity_records, roster jsonb, p_scope text, p_hours numeric
+ m public.convay_entity_records, p_roster jsonb, p_scope text, p_hours numeric
 ) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $preview$
 DECLARE w tstzrange; due timestamptz; ids jsonb; missing_ids jsonb:='[]'::jsonb;
  pack_row public.convay_entity_records%ROWTYPE; f convay_private.meeting_pack_freezes%ROWTYPE;
@@ -35,8 +35,8 @@ BEGIN
     OR NOT EXISTS(SELECT 1 FROM convay_private.meeting_roster_confirmations c
       WHERE c.id=(convay_private.active_roster_finalization(m)).confirmation_id
        AND c.tenant_id=m.tenant_id AND c.meeting_record_id=m.record_id AND c.meeting_revision=m.revision
-       AND c.roster_hash=encode(sha256(convert_to(roster::text,'UTF8')),'hex')
-       AND c.policy_hash=encode(sha256(convert_to(convay_private.premeeting_quorum_forecast(m,roster)::text,'UTF8')),'hex'))
+       AND c.roster_hash=encode(sha256(convert_to(p_roster::text,'UTF8')),'hex')
+       AND c.policy_hash=encode(sha256(convert_to(convay_private.premeeting_quorum_forecast(m,p_roster)::text,'UTF8')),'hex'))
   THEN RAISE EXCEPTION 'Current finalized participant confirmation required' USING ERRCODE='23514'; END IF;
   FOR pack_row IN SELECT * FROM public.convay_entity_records x WHERE x.entity_key='bms.boardpacks'
    AND x.tenant_id=m.tenant_id AND x.payload->>'meeting_id'=m.payload->>'meeting_id'
@@ -51,7 +51,7 @@ BEGIN
    pack_count:=pack_count+1;
    IF f.ack_required THEN
     SELECT missing_ids||coalesce(jsonb_agg(v.value->'user_id'),'[]'::jsonb) INTO missing_ids
-    FROM jsonb_array_elements(roster) v WHERE v.value->>'response'='Accepted'
+    FROM jsonb_array_elements(p_roster) v WHERE v.value->>'response'='Accepted'
       AND NOT EXISTS(SELECT 1 FROM convay_private.meeting_pack_acknowledgements a
                      WHERE a.freeze_id=f.id AND a.actor_id::text=v.value->>'user_id');
    END IF;
@@ -60,7 +60,7 @@ BEGIN
   SELECT coalesce(jsonb_agg(DISTINCT value ORDER BY value),'[]'::jsonb) INTO ids FROM jsonb_array_elements(missing_ids);
  ELSE
   SELECT coalesce(jsonb_agg(v.value->'user_id' ORDER BY v.value->'user_id'),'[]'::jsonb) INTO ids
-  FROM jsonb_array_elements(roster) v
+  FROM jsonb_array_elements(p_roster) v
   WHERE p_scope='All Meeting Participants' OR v.value->>'response'='Pending';
  END IF;
  RETURN jsonb_build_object('tenant_id',m.tenant_id,'record_id',m.record_id,'meeting_revision',m.revision,
