@@ -1,5 +1,5 @@
 import React from "react";
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X, Check, ChevronRight } from "lucide-react";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
@@ -48,14 +48,6 @@ const SIZE_CLASS: Record<string, string> = {
   xl: "app-modal--xl",
 };
 
-/** Match the existing backdrop layer order; only the visible top AppModal handles Escape. */
-function isTopAppModal(panel: HTMLDivElement | null): boolean {
-  if (!panel) return false;
-  const panels = Array.from(document.querySelectorAll<HTMLDivElement>(".app-modal-panel"));
-  const topLayer = panels.filter((candidate) => candidate.parentElement?.classList.contains("app-modal-backdrop--top"));
-  return panel === (topLayer.at(-1) ?? panels.at(-1));
-}
-
 export function AppModal({
   open,
   title,
@@ -76,7 +68,6 @@ export function AppModal({
   stepErrors,
   stepShortLabels,
 }: AppModalProps) {
-  const titleId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -93,11 +84,7 @@ export function AppModal({
   // Escape key
   useEffect(() => {
     if (!open) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || !isTopAppModal(panelRef.current)) return;
-      e.preventDefault();
-      handleClose();
-    };
+    const handler = (e: KeyboardEvent) => { if (e.key === "Escape") handleClose(); };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -106,9 +93,7 @@ export function AppModal({
   // Auto-focus close button
   useEffect(() => {
     if (open) {
-      const t = setTimeout(() => {
-        if (isTopAppModal(panelRef.current)) closeRef.current?.focus();
-      }, 60);
+      const t = setTimeout(() => closeRef.current?.focus(), 60);
       return () => clearTimeout(t);
     }
   }, [open]);
@@ -150,7 +135,7 @@ export function AppModal({
         ref={panelRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={titleId}
+        aria-labelledby="app-modal-title"
         aria-describedby={describedBy}
         className={panelClass}
         onClick={(e) => e.stopPropagation()}
@@ -160,7 +145,7 @@ export function AppModal({
           <div className="app-modal-header__leading">
             {icon && <span className="app-modal-header__icon" aria-hidden="true">{icon}</span>}
             <div className="app-modal-header__title-group">
-              <h2 id={titleId} className="app-modal-header__title">{title}</h2>
+              <h2 id="app-modal-title" className="app-modal-header__title">{title}</h2>
               {subtitle && <p className="app-modal-header__subtitle">{subtitle}</p>}
             </div>
           </div>

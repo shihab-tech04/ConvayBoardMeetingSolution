@@ -376,15 +376,13 @@ describe("41 catalogue options & dynamic field configurations end-to-end", () =>
     const onSubmitMeeting = vi.fn().mockResolvedValue(true);
 
     render(
-      <Provider store={store}>
-        <DynamicMeetingWizard
-          open
-          mode="create"
-          definition={{ steps: [step] }}
-          onClose={vi.fn()}
-          onSubmitMeeting={onSubmitMeeting}
-        />
-      </Provider>,
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        definition={{ steps: [step] }}
+        onClose={vi.fn()}
+        onSubmitMeeting={onSubmitMeeting}
+      />,
     );
 
     // Conditional field is hidden while Reference Code is empty

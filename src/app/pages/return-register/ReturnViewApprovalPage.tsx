@@ -24,21 +24,12 @@ export function ReturnViewApprovalPage() {
       navigate(`/meetings/${mid}/live?entry=start_meeting`);
       return;
     }
-    if (actionId === "join" || actionId === "join_live" || actionId === "join_meeting" || actionId === "rejoin") {
+    if (actionId === "join_live" || actionId === "join_meeting") {
       navigate(`/meetings/${mid}/live?entry=join_meeting`);
       return;
     }
-    if (
-      actionId === "continue_meeting" ||
-      actionId === "resume_meeting" ||
-      actionId === "resume_break" ||
-      actionId === "resume_adjourned"
-    ) {
+    if (actionId === "resume_meeting") {
       navigate(`/meetings/${mid}/live?entry=resume_meeting`);
-      return;
-    }
-    if (actionId === "view_record") {
-      navigate(`/meetings/${mid}/record`);
       return;
     }
     setCtxMeeting(row);

@@ -464,6 +464,31 @@ export const ATTENDANCE_DRAWER_COLS: ColDef[] = [
   ]),
 ];
 
+// ─── Poll Details ─────────────────────────────────────────────────────────────
+export const POLL_DRAWER_COLS: ColDef[] = [
+  dg("Summary", [
+    { key: "poll_id",       label: "Reference" },
+    { key: "poll_title",    label: "Poll Title" },
+    { key: "poll_type",     label: "Type" },
+    { key: "poll_status",   label: "Status", badge: true },
+  ]),
+  dg("Meeting & Scope", [
+    { key: "meeting_id",     label: "Meeting Reference" },
+    { key: "meeting_title",  label: "Meeting" },
+    { key: "committee",      label: "Governance Body" },
+  ]),
+  dg("Schedule & Responses", [
+    { key: "open_date",        label: "Open Date" },
+    { key: "close_date",       label: "Close Date" },
+    { key: "total_responses",  label: "Total Responses" },
+    { key: "description",      label: "Description" },
+  ]),
+  dg("Activity", [
+    { key: "created_by",  label: "Created By" },
+    { key: "created_at",  label: "Created At" },
+  ]),
+];
+
 // ─── Security Policy Details ──────────────────────────────────────────────────
 export const SECURITY_POLICY_DRAWER_COLS: ColDef[] = [
   dg("Summary", [

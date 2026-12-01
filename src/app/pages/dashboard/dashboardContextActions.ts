@@ -45,31 +45,7 @@ export function resolveDashboardMeetingDestination(
   switch (actionId) {
     case "prepare_minutes":
     case "review_minutes":
-    case "publish_minutes":
-      return {
-        kind: "route",
-        path: "/archive-reports/minutes",
-        label:
-          actionId === "prepare_minutes"
-            ? "Prepare minutes"
-            : actionId === "publish_minutes"
-              ? "Publish minutes"
-              : "Review minutes",
-      };
-    case "action_followup":
-    case "assign_action_item":
-      return { kind: "route", path: "/governance/action-items", label: actionId === "assign_action_item" ? "Assign action item" : "Action follow-up" };
-    case "record_attendance":
-    case "verify_quorum":
-    case "end_meeting":
-      return meetingId.trim()
-        ? { kind: "live", entryAction: "continue_meeting", label: "Open live meeting" }
-        : { kind: "route", path: "/meetings/all-meetings", label: "Manage meeting" };
-    case "meeting_feedback":
-    case "archive_meeting":
-      return meetingId.trim()
-        ? { kind: "route", path: recordPath, label: actionId === "archive_meeting" ? "Archive meeting" : "Meeting feedback" }
-        : { kind: "route", path: "/meetings/all-meetings", label: "Manage meeting" };
+      return { kind: "route", path: "/archive-reports/minutes", label: actionId === "prepare_minutes" ? "Prepare minutes" : "Review minutes" };
     case "approve":
     case "reject":
     case "request_revision":
