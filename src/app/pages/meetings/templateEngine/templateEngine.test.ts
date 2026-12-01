@@ -570,4 +570,58 @@ test("each catalog option MT-01 through MT-41 clones into a valid publish-ready 
   }
 });
 
+test("validateTemplatePublishReadiness and validateBuilderDefinition reject circular chains, reversed bounds, and strip raw File objects", () => {
+  const step = cloneStepFromCatalog("MT-41", [], { title: "Validation Hardening" });
+  step.sections[0].fields = [
+    {
+      id: "field_a",
+      key: "field_a",
+      label: "Field A",
+      uiType: "text",
+      sqlType: "text",
+      width: "half",
+      required: false,
+      condition: { fieldKey: "field_b", operator: "truthy" },
+    },
+    {
+      id: "field_b",
+      key: "field_b",
+      label: "Field B",
+      uiType: "number",
+      sqlType: "number",
+      width: "half",
+      required: false,
+      condition: { fieldKey: "field_a", operator: "truthy" },
+      validation: { min: 10, max: 2 },
+    },
+    {
+      id: "field_file",
+      key: "field_file",
+      label: "Attachment",
+      uiType: "file",
+      sqlType: "file",
+      width: "full",
+      required: false,
+    },
+  ];
+  const readiness = validateTemplatePublishReadiness({ steps: [step] });
+  assert.ok(readiness.some((m) => /circular conditional dependency/i.test(m)));
+  assert.ok(readiness.some((m) => /minimum value greater than maximum value/i.test(m)));
+
+  assert.throws(
+    () => validateBuilderDefinition({ steps: [step] }),
+    /min exceeds max/i,
+  );
+
+  if (typeof File !== "undefined") {
+    const cleanStep = cloneStepFromCatalog("MT-41", [], { title: "File Filter" });
+    cleanStep.sections[0].fields = [step.sections[0].fields[2]];
+    const mockFile = new File(["pdf"], "minutes.pdf", { type: "application/pdf" });
+    assert.deepEqual(
+      filterVisibleCustomAnswers({ steps: [cleanStep] }, { field_file: [mockFile] }),
+      {},
+    );
+  }
+});
+
 

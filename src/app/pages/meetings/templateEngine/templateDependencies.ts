@@ -197,7 +197,15 @@ export function filterVisibleCustomAnswers(
   for (const step of definition.steps) {
     for (const field of collectStepFields(step)) {
       if (visibleKeys.has(field.key) && values[field.key] !== undefined) {
-        out[field.key] = values[field.key];
+        const val = values[field.key];
+        if (
+          field.uiType === "file" &&
+          Array.isArray(val) &&
+          val.some((item) => typeof File !== "undefined" && item instanceof File)
+        ) {
+          continue;
+        }
+        out[field.key] = val;
       }
     }
   }
@@ -293,6 +301,20 @@ export function validateTemplatePublishReadiness(
         }
       }
 
+      if (
+        field.validation?.minLength !== undefined &&
+        field.validation?.maxLength !== undefined &&
+        field.validation.minLength > field.validation.maxLength
+      ) {
+        errors.push(`Field "${field.label}" in "${step.title}" has minimum length greater than maximum length.`);
+      }
+      if (
+        field.validation?.min !== undefined &&
+        field.validation?.max !== undefined &&
+        field.validation.min > field.validation.max
+      ) {
+        errors.push(`Field "${field.label}" in "${step.title}" has minimum value greater than maximum value.`);
+      }
       if (field.validation?.pattern) {
         try {
           new RegExp(field.validation.pattern);
@@ -300,6 +322,13 @@ export function validateTemplatePublishReadiness(
           errors.push(`Field "${field.label}" in "${step.title}" has an invalid validation regex pattern.`);
         }
       }
+    }
+  }
+
+  const fieldByKey = new Map<string, TemplateBuilderField>();
+  for (const step of definition.steps) {
+    for (const field of collectStepFields(step)) {
+      fieldByKey.set(field.key, field);
     }
   }
 
@@ -312,6 +341,17 @@ export function validateTemplatePublishReadiness(
           errors.push(
             `Field "${field.label}" references missing conditional field "${field.condition.fieldKey}".`,
           );
+        } else {
+          const visited = new Set<string>([field.key]);
+          let depKey: string | undefined = field.condition.fieldKey;
+          while (depKey) {
+            if (visited.has(depKey)) {
+              errors.push(`Field "${field.label}" has a circular conditional dependency chain.`);
+              break;
+            }
+            visited.add(depKey);
+            depKey = fieldByKey.get(depKey)?.condition?.fieldKey;
+          }
         }
       }
     }

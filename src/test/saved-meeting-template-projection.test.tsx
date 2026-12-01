@@ -53,6 +53,26 @@ describe("Saved meeting template lifecycle readback", () => {
     expect(mayViewSavedTemplate(record, "organizer-id", { ...access, loaded: false })).toBe(false);
     expect(mayViewSavedTemplate(record, "organizer-id", { ...access, effective_permissions: ["mtg_view"] })).toBe(false);
   });
+  it("suppresses multi-hop hidden descendants and cycles in selectSavedTemplateSteps", () => {
+    const conditionalStep = cloneStepFromCatalog("MT-41", [], { title: "Conditional Closure", phase: "post_meeting" });
+    conditionalStep.sections[0].fields = [
+      { id: "gate_a", key: "gate_a", label: "Gate A", uiType: "toggle", sqlType: "checkbox", width: "half", required: false },
+      { id: "child_b", key: "child_b", label: "Child B", uiType: "number", sqlType: "number", width: "half", required: false, condition: { fieldKey: "gate_a", operator: "equals", value: true } },
+      { id: "grand_c", key: "grand_c", label: "Grandchild C", uiType: "text", sqlType: "text", width: "full", required: false, condition: { fieldKey: "child_b", operator: "equals", value: 0 } },
+    ];
+    const chainedRecord = {
+      template_id: "tpl-chain",
+      template_revision: 1,
+      template_title: "Chained Closure",
+      template_snapshot_json: JSON.stringify({ steps: [conditionalStep] }),
+      custom_fields_json: JSON.stringify({ gate_a: false, child_b: 0, grand_c: "Stale hidden note" }),
+    };
+    const projected = projectSavedMeetingTemplate(chainedRecord);
+    expect(projected.status).toBe("ready");
+    if (projected.status !== "ready") throw new Error("invalid projection");
+    const rendered = selectSavedTemplateSteps(projected, ["post_meeting"]);
+    expect(rendered[0].sections[0].fields.map(f => f.key)).toEqual(["gate_a"]);
+  });
 });
 
 

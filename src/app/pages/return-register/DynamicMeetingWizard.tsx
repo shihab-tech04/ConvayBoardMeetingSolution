@@ -493,6 +493,7 @@ export function DynamicMeetingWizard({
           else if (f.optionsSource === "bms_users") options = userSelectorOptions;
           else if (f.optionsSource === "approved_agendas") options = approvedAgendaOptions;
 
+          const isUnbackedFile = f.uiType === "file";
           const converted: FormField = {
             key: f.key,
             initialValueKey: f.initialValueKey,
@@ -500,9 +501,12 @@ export function DynamicMeetingWizard({
             type: f.uiType as EntryFieldType,
             options,
             span: f.width === "full",
-            required: isPreview ? false : Boolean(f.required),
+            required: isPreview || isUnbackedFile ? false : Boolean(f.required),
+            disabled: isUnbackedFile,
             placeholder: f.placeholder,
-            helper: f.helper,
+            helper: isUnbackedFile
+              ? f.helper || "Custom file attachment storage is not connected yet; upload supporting documents in the Agendas step."
+              : f.helper,
             defaultValue: f.defaultValue,
             rows: f.rows,
             step: stepIdx,

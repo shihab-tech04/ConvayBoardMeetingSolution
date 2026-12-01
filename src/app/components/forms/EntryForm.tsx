@@ -42,7 +42,7 @@ export interface FormField {
   required?: boolean;
   placeholder?: string;
   helper?: string;
-  defaultValue?: string | string[] | boolean;
+  defaultValue?: string | string[] | boolean | number;
   maxFiles?: number;
   maxSizeMB?: number;
   accept?: string[];
@@ -50,7 +50,7 @@ export interface FormField {
   rows?: number;
   disabled?: boolean;
   readOnly?: boolean;
-  condition?: { field: string; value: string | string[] | boolean };
+  condition?: { field: string; value: string | string[] | boolean | number };
   /** Opt-in typed visibility for dynamic forms with an authoritative condition contract. */
   visibleWhen?: (values: Readonly<Record<string, EntryFormValue>>) => boolean;
   subFields?: FormField[];
@@ -295,6 +295,11 @@ export function EntryForm({
       if (Array.isArray(srcVal)) return srcVal.length > 0;
       if (typeof srcVal === "string") return srcVal.trim().length > 0 && srcVal !== "false";
       return Boolean(srcVal);
+    }
+    if (typeof cond === "number") {
+      if (typeof srcVal === "number") return srcVal === cond;
+      if (typeof srcVal === "string" && srcVal.trim() !== "") return Number(srcVal) === cond;
+      return false;
     }
     return srcVal === cond;
   }, [allValues]);
