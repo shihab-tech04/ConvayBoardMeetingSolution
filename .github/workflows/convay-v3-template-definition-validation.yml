@@ -87,10 +87,18 @@ jobs:
           git show refs/remotes/convay/sql02:supabase/sql/convay_template_version_metadata.sql > "$RUNNER_TEMP/convay-candidates/sql02.sql"
           cmp "$RUNNER_TEMP/convay-candidates/sql01.sql" supabase/sql/convay_meeting_submission_recovery.sql
           cmp "$RUNNER_TEMP/convay-candidates/sql02.sql" supabase/sql/convay_template_version_metadata.sql
+      - name: Fetch exact existing staged scoped-attendance dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin a564edc240614aaeb1348d982a9aa3032e4edf72
+          test "$(git rev-parse FETCH_HEAD)" = "a564edc240614aaeb1348d982a9aa3032e4edf72"
+          git show FETCH_HEAD:supabase/tests/live_attendance_scoped/activation_candidate.sql > "$RUNNER_TEMP/convay-candidates/scoped-attendance.sql"
+          # Composition is disposable only; do not add to automatic migration discovery.
       - name: Install frontend dependencies for real REST lane
         run: pnpm install --frozen-lockfile
       - name: Replay SQL01–10 with genuine local Auth REST
-        run: python3 supabase/tests/v3_template_definition_validation/auth_replay.py "$RUNNER_TEMP/convay-local.env"
+        run: python3 supabase/tests/v3_template_definition_validation/auth_replay.py "$RUNNER_TEMP/convay-local.env" "$RUNNER_TEMP/convay-candidates/scoped-attendance.sql"
       - name: Stop isolated services and remove ephemeral credentials
         if: always()
         run: |

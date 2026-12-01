@@ -100,7 +100,7 @@ DECLARE a uuid; m public.convay_entity_records%ROWTYPE; child public.convay_enti
  mid text; actor_name text; at_time timestamptz; note text; target text; child_id text; event_id text;
  pct numeric; child_rev bigint; affected integer:=0; session_count integer:=0; retention integer;
  roster jsonb; recipients jsonb; signed_revisions jsonb; child_receipts jsonb:='[]'::jsonb;
- permission_code text; required_entity text; action_status text; mode_value text; prior_attendance_flag text; body_id text; day text; matched_count integer; recipient jsonb; leadership text[];
+ permission_code text; required_entity text; action_status text; mode_value text; prior_attendance_flag text; scoped_session_id text; body_id text; day text; matched_count integer; recipient jsonb; leadership text[];
 BEGIN
  IF coalesce(p_action,'') NOT IN ('progress','adjourn','publish_minutes','archive')
  OR p_request_id IS NULL OR p_expected_revision IS NULL OR p_expected_revision<1
@@ -194,7 +194,47 @@ BEGIN
    OR (coalesce(m.payload->>'mode','')<>'' AND coalesce(m.payload->>'meeting_mode','')<>'' AND m.payload->>'mode'<>m.payload->>'meeting_mode')
   THEN RAISE EXCEPTION 'Meeting mode invalid or ambiguous' USING ERRCODE='23514'; END IF;
   IF mode_value IN ('Virtual','Hybrid') THEN
-   IF p_tenant_id IS NOT NULL THEN RAISE EXCEPTION 'Tenant online closure requires tenant-scoped live worker' USING ERRCODE='55000'; END IF;
+   IF p_tenant_id IS NOT NULL THEN
+    -- Depend on the existing coordinated PR311 scoped attendance contract.
+    -- Do not install its schema or enable either gate here.
+    IF to_regclass('convay_private.live_attendance_company_gate') IS NULL
+      OR to_regprocedure('convay_private.resolve_live_attendance_scope(uuid,text,text)') IS NULL
+      OR to_regprocedure('public.convay_commit_live_attendance_scoped(uuid,text,text,text,bigint,text,boolean,text,uuid,text)') IS NULL
+    THEN RAISE EXCEPTION 'Tenant online closure requires approved scoped live worker' USING ERRCODE='55000'; END IF;
+    PERFORM 1 FROM convay_private.live_attendance_release_gate WHERE singleton=true AND enabled FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Authoritative attendance not enabled' USING ERRCODE='42501'; END IF;
+    PERFORM 1 FROM convay_private.live_attendance_company_gate WHERE singleton=true AND enabled FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Company attendance not enabled' USING ERRCODE='42501'; END IF;
+    SELECT active_session_id INTO STRICT scoped_session_id FROM convay_private.resolve_live_attendance_scope(p_tenant_id,p_record_id,NULL);
+    IF scoped_session_id IS NULL THEN RAISE EXCEPTION 'Scoped live session required' USING ERRCODE='23514'; END IF;
+    roster:=convay_private.premeeting_roster(m);
+    PERFORM 1 FROM public.convay_entity_records WHERE entity_key='bms.attendance' AND tenant_id=p_tenant_id
+     AND payload->>'meeting_id'=mid AND payload->>'live_session_id'=scoped_session_id
+     ORDER BY record_id FOR UPDATE;
+    -- Earlier session attendance is historical. Never inherit or rewrite it.
+    IF EXISTS(SELECT 1 FROM public.convay_entity_records ar WHERE ar.entity_key='bms.attendance' AND ar.tenant_id=p_tenant_id
+     AND ar.payload->>'meeting_id'=mid AND ar.payload->>'live_session_id'=scoped_session_id AND
+       (NOT EXISTS(SELECT 1 FROM jsonb_array_elements(roster) rr WHERE rr->>'user_id'=ar.payload->>'participant_id')
+        OR NOT EXISTS(SELECT 1 FROM convay_private.live_attendance_commands c
+          WHERE c.tenant_id=p_tenant_id AND c.session_id=scoped_session_id AND c.meeting_id=mid
+           AND c.participant_id=ar.payload->>'participant_id' AND c.receipt->>'attendanceId'=ar.record_id
+           AND c.receipt->>'attendanceRevision'=ar.revision::text AND c.next_status=ar.payload->>'attendance_status'
+           AND c.receipt->>'attendanceMode'=ar.payload->>'attendance_mode')
+        OR coalesce(ar.payload->>'attendance_mode','') NOT IN ('Online','In-Person')
+        OR (mode_value='Virtual' AND ar.payload->>'attendance_mode'<>'Online')))
+    THEN RAISE EXCEPTION 'Unverified scoped live attendance evidence' USING ERRCODE='23514'; END IF;
+    IF EXISTS(SELECT 1 FROM public.convay_entity_records ar WHERE ar.entity_key='bms.attendance' AND ar.tenant_id=p_tenant_id
+     AND ar.payload->>'meeting_id'=mid AND ar.payload->>'live_session_id'=scoped_session_id
+     GROUP BY ar.payload->>'participant_id' HAVING count(*)>1)
+    THEN RAISE EXCEPTION 'Duplicate scoped attendance identity' USING ERRCODE='23514'; END IF;
+    IF EXISTS(SELECT 1 FROM public.convay_entity_records q WHERE q.entity_key IN ('bms.polls','bms.motions') AND q.tenant_id=p_tenant_id
+       AND q.payload->>'meeting_id'=mid
+       AND lower(coalesce(q.payload->>'poll_status',q.payload->>'motion_status',q.payload->>'status',q.payload->>'approval_status','')) IN ('open','active','voting','in progress'))
+    THEN RAISE EXCEPTION 'Close active ballot before adjournment' USING ERRCODE='23514'; END IF;
+    IF NOT (p_payload->>'seal_attendance')::boolean THEN RAISE EXCEPTION 'Online attendance must be sealed' USING ERRCODE='23514'; END IF;
+   ELSE
+    -- Existing accepted legacy-only closure; unchanged.
+
    PERFORM 1 FROM convay_private.live_attendance_release_gate WHERE singleton=true AND enabled FOR SHARE;
    IF NOT FOUND THEN RAISE EXCEPTION 'Authoritative attendance not enabled' USING ERRCODE='42501'; END IF;
    IF (SELECT count(*) FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND (record_id=mid OR payload->>'meeting_id'=mid))<>1
@@ -219,6 +259,7 @@ BEGIN
       AND lower(coalesce(q.payload->>'poll_status',q.payload->>'motion_status',q.payload->>'status',q.payload->>'approval_status','')) IN ('open','active','voting','in progress'))
    THEN RAISE EXCEPTION 'Close active ballot before adjournment' USING ERRCODE='23514'; END IF;
    IF NOT (p_payload->>'seal_attendance')::boolean THEN RAISE EXCEPTION 'Online attendance must be sealed' USING ERRCODE='23514'; END IF;
+   END IF;
   END IF;
   IF (p_payload->>'seal_attendance')::boolean THEN
    IF NOT convay_private.registry_authorized('bms.attendance','update') THEN RAISE EXCEPTION 'Attendance permission required' USING ERRCODE='42501'; END IF;
@@ -230,7 +271,8 @@ BEGIN
       ||CASE WHEN payload->>'attendance_status' IN ('Present','Temporarily Away') THEN
        jsonb_build_object('attendance_status','Left','check_out_time',at_time,'recorded_by_user_id',a)
        ELSE '{}'::jsonb END
-     WHERE entity_key='bms.attendance' AND tenant_id IS NULL AND payload->>'meeting_id'=mid;
+     WHERE entity_key='bms.attendance' AND tenant_id IS NOT DISTINCT FROM p_tenant_id AND payload->>'meeting_id'=mid
+       AND (p_tenant_id IS NULL OR payload->>'live_session_id'=scoped_session_id);
     GET DIAGNOSTICS affected=ROW_COUNT;
     PERFORM set_config('convay.authorized_live_attendance_write',coalesce(prior_attendance_flag,''),true);
    ELSE
@@ -242,13 +284,21 @@ BEGIN
   END IF;
   UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('session_status','ended','ended_at',at_time,'ended_by',a)
    WHERE entity_key='bms.liveSessions' AND tenant_id IS NOT DISTINCT FROM p_tenant_id AND payload->>'meeting_id'=mid
-   AND payload->>'session_status' IN ('active','paused');
+   AND payload->>'session_status' IN ('active','paused')
+   AND (scoped_session_id IS NULL OR record_id=scoped_session_id);
   GET DIAGNOSTICS session_count=ROW_COUNT;
+  IF scoped_session_id IS NOT NULL THEN
+   IF session_count<>1 THEN RAISE EXCEPTION 'Scoped session changed during adjournment' USING ERRCODE='40001'; END IF;
+   -- Invalidate only this session's quorum, retaining historical counts.
+   UPDATE convay_private.live_quorum_snapshots SET met=false,revision=revision+1,updated_at=clock_timestamp()
+    WHERE tenant_id=p_tenant_id AND meeting_id=mid AND session_id=scoped_session_id AND met=true;
+  END IF;
   UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('approval_status','Awaiting Minutes',
    'ended_at',at_time,'adjournment_closing_note',note,'updated_at',at_time)
    WHERE entity_key='bms.meetings' AND record_id=p_record_id AND tenant_id IS NOT DISTINCT FROM p_tenant_id AND revision=p_expected_revision RETURNING * INTO m;
   IF NOT FOUND THEN RAISE EXCEPTION 'Adjournment incomplete' USING ERRCODE='55000'; END IF;
   result:=jsonb_build_object('attendance_sealed',affected,'sessions_ended',session_count,'approval_status','Awaiting Minutes');
+  IF scoped_session_id IS NOT NULL THEN result:=result||jsonb_build_object('session_id',scoped_session_id); END IF;
  ELSIF p_action='publish_minutes' THEN
   IF p_payload - ARRAY['minutes_record_id','minutes_revision','audience','note'] <> '{}'::jsonb
    OR coalesce(p_payload->>'minutes_revision','') !~ '^[1-9][0-9]{0,17}$'

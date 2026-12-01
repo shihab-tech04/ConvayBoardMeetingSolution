@@ -1356,4 +1356,104 @@ for k in ("invitation_unknown","reminder_no_pending"):
     checks[k+"_no_receipt"]=sql("select count(*) from convay_private.meeting_premeeting_requests where actor_id='"+root["id"]+"' and request_id='"+requests[k]+"';",tuples=True)=="0"
 for key, ok in checks.items():
     print("SQL10_PERSISTED_RECEIPT_"+("PASS" if ok else "FAIL"),key,flush=True)
+# Compose the existing exact PR311 staged schema after the accepted base
+# native recovery and genuine frontend lane. No tenant activation trigger is
+# removed. Existing tenant-owned attendance records are restored fixtures;
+# actual trusted scoped worker updates and actual authenticated closure follow.
+assert len(sys.argv)==3, "Exact scoped dependency path required"
+scoped_dependency=Path(sys.argv[2])
+assert scoped_dependency.name=="scoped-attendance.sql"
+sql(scoped_dependency.read_text())
+sql("NOTIFY pgrst,'reload schema';")
+for attempt in range(30):
+    if "/rpc/convay_commit_live_attendance_scoped" in call("/rest/v1/",rt).get("paths",{}): break
+    if attempt==29: raise AssertionError("Scoped attendance RPC schema cache not ready")
+    time.sleep(1)
+assert sql("select enabled::text from convay_private.live_attendance_company_gate where singleton=true;",tuples=True)=="false"
+
+other_leader=principal("sql09-company-closure")
+other_role=rid(); other_tenant=rid()
+sql(f"""
+INSERT INTO public.user_profiles(user_id,username,display_name,account_role,account_status,email)
+VALUES ('{other_leader["id"]}','fixture-sql09-company-closure','Fixture Company Leader','user','active','{other_leader["email"]}');
+INSERT INTO convay_private.tenants(id,display_name,lifecycle_state)
+VALUES ('{other_tenant}','Existing second active company snapshot','active');
+INSERT INTO convay_private.tenant_memberships(tenant_id,user_id,membership_role,membership_state)
+VALUES ('{other_tenant}','{other_leader["id"]}','tenant_admin','active');
+INSERT INTO public.convay_roles(id,name) VALUES ('{other_role}','SQL09 company leader permissions');
+INSERT INTO public.convay_role_permissions(role_id,permission_id)
+SELECT '{other_role}',id FROM public.convay_permissions WHERE id IN ('mtg_view','mtg_start','mtg_update','mtg_join','mtg_attendance');
+INSERT INTO public.convay_user_roles(user_id,role_id,assigned_by)
+VALUES ('{other_leader["id"]}','{other_role}','{root["id"]}');
+""")
+other_token=login(other_leader)
+shared_mid="sql09-shared-business-"+rid()
+def existing_online_scope(tenant,uid,suffix,mode):
+    rec=shared_mid+"-"+suffix
+    sid=rec+"-session"; att=rec+"-attendance"; board=rec+"-board"; gm=rec+"-member"
+    link=rec+"-link"; participant=rec+"-participant"; rsvp=rec+"-rsvp"
+    src=json.dumps([{"type":"quorum","source_id":board,"source_label":"Board"}],separators=(",",":"))
+    fixture_insert([
+      ("bms.govbodies",board,{"id":board,"body_id":board,"body_name":"Scoped Board "+suffix,"status":"Active"}),
+      ("bms.governance_memberships",gm,{"id":gm,"gov_body_id":board,"user_id":uid,"membership_role":"member",
+         "status":"active","counts_for_quorum":True,"is_voting_member":True,"start_date":"2020-01-01","end_date":"2099-12-31"}),
+      ("bms.meetings",rec,{"id":rec,"meeting_id":shared_mid,"meeting_title":"Existing company live "+suffix,
+         "approval_status":"In Progress","mode":mode,"meeting_date":future_day,"start_time":"12:00","end_time":"13:00",
+         "time_zone":"Asia/Dhaka (GMT+6)","committee":board,"chairperson_user_id":uid,"secretary_user_id":uid,
+         "organizer_user_id":uid,"allow_proxy_attendance":False}),
+      ("bms.liveSessions",sid,{"id":sid,"meeting_id":shared_mid,"session_status":"active"}),
+      ("bms.meetingParticipantLinks",link,{"id":link,"meeting_id":shared_mid,"user_id":uid,"participant_type":"Chairperson",
+         "member_category":"quorum","is_required":True,"attendance_requirement":"Mandatory","quorum_eligible":True,
+         "voting_eligible":True,"allow_proxy":False,"selection_source_type":"quorum","selection_source_id":board,"selection_sources_json":src}),
+      ("bms.participants",participant,{"id":participant,"participant_id":participant,"meeting_id":shared_mid,"user_id":uid,
+         "role":"Chairperson","attendance_requirement":"Mandatory","quorum_eligible":"Yes","voting_eligible":"Yes","rsvp_status":"Accepted"}),
+      ("bms.rsvp",rsvp,{"id":rsvp,"rsvp_id":rsvp,"meeting_id":shared_mid,"participant_id":participant,"response":"Accepted"}),
+      ("bms.attendance",att,{"id":att,"attendance_id":att,"meeting_id":shared_mid,"live_session_id":sid,"participant_id":uid,
+         "attendance_status":"Not Joined","attendance_mode":"Online","check_in_time":"","check_out_time":"","signed":"No"})
+    ],"'"+tenant+"'")
+    return rec,sid,att
+ar,asession,aa=existing_online_scope(file_tenant,root["id"],"a","Virtual")
+br,bsession,ba=existing_online_scope(other_tenant,other_leader["id"],"b","Hybrid")
+close_intent={"seal_attendance":True,"note":"Scoped online adjournment"}
+sql("update convay_private.live_attendance_release_gate set enabled=true where singleton=true;")
+assert lifecycle("adjourn",ar,rid(),1,close_intent,tenant=file_tenant,expected=(401,403))["code"]=="42501"
+sql("update convay_private.live_attendance_company_gate set enabled=true where singleton=true;")
+try:
+    def scoped_attend(tenant,rec,session,uid,request):
+        return call("/rest/v1/rpc/convay_commit_live_attendance_scoped",service,{
+          "p_actor_id":uid,"p_meeting_id":rec,"p_participant_id":uid,"p_next_status":"Present",
+          "p_expected_revision":1,"p_request_id":request,"p_provider_confirmed":True,
+          "p_attendance_mode":"Online","p_tenant_id":tenant,"p_session_id":session},expected=(200,),service_call=True)
+    # No quorum rule in these restored fixtures, so the worker updates existing
+    # attendance and private snapshots without introducing tenant registry rows.
+    shared_request=rid()
+    av=scoped_attend(file_tenant,ar,asession,root["id"],shared_request)
+    bv=scoped_attend(other_tenant,br,bsession,other_leader["id"],shared_request)
+    assert av["tenantId"]==file_tenant and av["sessionId"]==asession and av["attendanceId"]==aa
+    assert bv["tenantId"]==other_tenant and bv["sessionId"]==bsession and bv["attendanceId"]==ba
+    assert sql("select count(*) from convay_private.live_attendance_commands where request_id='"+shared_request+"';",tuples=True)=="2"
+    assert lifecycle("adjourn",br,rid(),1,close_intent,tenant=other_tenant,expected=(401,403))["code"]=="42501"
+    assert lifecycle("adjourn",ar,rid(),1,close_intent,token=other_token,tenant=file_tenant,expected=(401,403))["code"]=="42501"
+    assert lifecycle("adjourn",ar,rid(),1,{"seal_attendance":False,"note":""},tenant=file_tenant,expected=(400,))["code"]=="23514"
+    b_before=sql("select revision::text||':'||(payload->>'attendance_status') from public.convay_entity_records where record_id='"+ba+"';",tuples=True)
+    bq_before=sql("select revision::text||':'||met::text from convay_private.live_quorum_snapshots where tenant_id='"+other_tenant+"' and meeting_id='"+shared_mid+"';",tuples=True)
+    close_req=rid()
+    closed=lifecycle("adjourn",ar,close_req,1,close_intent,tenant=file_tenant)
+    assert closed["session_id"]==asession and closed["attendance_sealed"]==1 and closed["sessions_ended"]==1
+    assert lifecycle("adjourn",ar,close_req,1,close_intent,tenant=file_tenant)["replayed"] is True
+    assert sql("select payload->>'attendance_status' from public.convay_entity_records where record_id='"+aa+"';",tuples=True)=="Left"
+    assert sql("select payload->>'session_status' from public.convay_entity_records where record_id='"+asession+"';",tuples=True)=="ended"
+    assert sql("select revision::text||':'||(payload->>'attendance_status') from public.convay_entity_records where record_id='"+ba+"';",tuples=True)==b_before
+    assert sql("select revision::text||':'||met::text from convay_private.live_quorum_snapshots where tenant_id='"+other_tenant+"' and meeting_id='"+shared_mid+"';",tuples=True)==bq_before
+    assert sql("select payload->>'session_status' from public.convay_entity_records where record_id='"+bsession+"';",tuples=True)=="active"
+    bclosed=lifecycle("adjourn",br,rid(),1,close_intent,token=other_token,tenant=other_tenant)
+    assert bclosed["session_id"]==bsession and bclosed["attendance_sealed"]==1
+    assert sql("select payload->>'attendance_status' from public.convay_entity_records where record_id='"+ba+"';",tuples=True)=="Left"
+    # Ownership trigger remains enabled throughout (never activate new tenant rows).
+    assert sql("select tgenabled from pg_trigger where tgname='convay_a0_ten_staging_guard';",tuples=True)=="O"
+finally:
+    sql("update convay_private.live_attendance_company_gate set enabled=false where singleton=true;")
+    sql("update convay_private.live_attendance_release_gate set enabled=false where singleton=true;")
+print("SQL09_SCOPED_COMPANY_ONLINE_ADJOURN_TWO_ACTORS_TWO_TENANTS_REPLAY_PASS",flush=True)
+
 assert native_recovery_ok and lane_result.returncode==0 and all(checks.values()), "Native recovery or SQL10 frontend contract/durable readback failed; see individual markers"
