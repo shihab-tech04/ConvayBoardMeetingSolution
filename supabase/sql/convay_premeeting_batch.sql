@@ -186,6 +186,8 @@ CREATE TABLE convay_private.meeting_invitation_outbox (
  queued_by uuid NOT NULL, queued_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','dispatching','sent','delivered','failed','unknown','cancelled')),
  message_kind text NOT NULL DEFAULT 'invitation' CHECK(message_kind IN ('invitation','reminder')),
+ reminder_target_scope text CHECK(reminder_target_scope IS NULL OR (message_kind='reminder' AND reminder_target_scope IN ('All Meeting Participants','Pending RSVPs','Unacknowledged Documents'))),
+ reminder_freeze_ids uuid[] NOT NULL DEFAULT '{}',
  not_before timestamptz NOT NULL DEFAULT '-infinity',
  attempt integer NOT NULL DEFAULT 0 CHECK(attempt BETWEEN 0 AND 5),
  revision bigint NOT NULL DEFAULT 1 CHECK(revision>0),
@@ -365,7 +367,7 @@ $$;
 CREATE OR REPLACE FUNCTION public.convay_premeeting_delivery_worker(p_action text,p_provider text,p_payload jsonb)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $$
 DECLARE o convay_private.meeting_invitation_outbox%ROWTYPE; m public.convay_entity_records%ROWTYPE;
- email text; next_state text; event_id text; msg text; lease uuid; item jsonb;
+ email text; next_state text; event_id text; msg text; lease uuid; item jsonb; roster_evidence jsonb;
 BEGIN
  IF current_setting('request.jwt.claim.role',true) IS DISTINCT FROM 'service_role'
     AND coalesce(auth.jwt()->>'role','')<>'service_role' THEN
@@ -401,10 +403,13 @@ BEGIN
    -- granting a lease. A recipient link alone cannot certify an old queue
    -- after participant adapters, leadership, or membership have changed.
    BEGIN
-     SELECT value INTO item FROM jsonb_array_elements(convay_private.premeeting_roster(m))
+     roster_evidence:=convay_private.premeeting_roster(m);
+     SELECT value INTO item FROM jsonb_array_elements(roster_evidence)
        WHERE value->>'user_id'=o.user_id::text AND value->>'link_id'=o.link_id
          AND (value->>'link_revision')::bigint=o.link_revision;
      IF NOT FOUND THEN RAISE EXCEPTION 'Canonical recipient changed' USING ERRCODE='23514'; END IF;
+     IF o.reminder_target_scope IS NOT NULL AND NOT coalesce(convay_private.reminder_scope_still_eligible(m,o,item,roster_evidence),false)
+     THEN RAISE EXCEPTION 'Reminder scope no longer eligible' USING ERRCODE='23514'; END IF;
    EXCEPTION WHEN insufficient_privilege OR check_violation OR invalid_parameter_value THEN
      UPDATE convay_private.meeting_invitation_outbox SET state='cancelled',revision=revision+1,
        failure_code='recipient_roster_unavailable',updated_at=clock_timestamp() WHERE id=o.id;

@@ -15,7 +15,7 @@ CREATE OR REPLACE FUNCTION convay_private.reminder_recipient_preview(
 ) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $preview$
 DECLARE w tstzrange; due timestamptz; ids jsonb; missing_ids jsonb:='[]'::jsonb;
  pack_row public.convay_entity_records%ROWTYPE; f convay_private.meeting_pack_freezes%ROWTYPE;
- pack_count int:=0;
+ pack_count int:=0; freeze_ids uuid[]:='{}';
 BEGIN
  PERFORM convay_private.premeeting_manager(m);
  IF p_scope IS NULL OR p_scope NOT IN ('All Meeting Participants','Pending RSVPs','Unacknowledged Documents')
@@ -41,7 +41,7 @@ BEGIN
   FOR pack_row IN SELECT * FROM public.convay_entity_records x WHERE x.entity_key='bms.boardpacks'
    AND x.tenant_id=m.tenant_id AND x.payload->>'meeting_id'=m.payload->>'meeting_id'
    AND x.payload->>'approval_status'='Published' ORDER BY x.record_id FOR SHARE NOWAIT LOOP
-   IF pack_row.payload->>'related_meeting' IS DISTINCT FROM m.payload->>'meeting_id'
+   IF pack_row.payload ? 'related_meeting' AND pack_row.payload->>'related_meeting' IS DISTINCT FROM m.payload->>'meeting_id'
    THEN RAISE EXCEPTION 'Pack meeting identity changed' USING ERRCODE='23514'; END IF;
    SELECT * INTO f FROM convay_private.meeting_pack_freezes x WHERE x.pack_record_id=pack_row.record_id
     AND x.pack_revision=pack_row.revision AND x.tenant_id=m.tenant_id AND x.meeting_record_id=m.record_id
@@ -49,6 +49,7 @@ BEGIN
    IF NOT FOUND OR f.pins IS DISTINCT FROM convay_private.pack_pins(pack_row)
    THEN RAISE EXCEPTION 'Verified document acknowledgement recipients are unavailable' USING ERRCODE='23514'; END IF;
    pack_count:=pack_count+1;
+   freeze_ids:=array_append(freeze_ids,f.id);
    IF f.ack_required THEN
     SELECT missing_ids||coalesce(jsonb_agg(v.value->'user_id'),'[]'::jsonb) INTO missing_ids
     FROM jsonb_array_elements(p_roster) v WHERE v.value->>'response'='Accepted'
@@ -64,10 +65,68 @@ BEGIN
   WHERE p_scope='All Meeting Participants' OR v.value->>'response'='Pending';
  END IF;
  RETURN jsonb_build_object('tenant_id',m.tenant_id,'record_id',m.record_id,'meeting_revision',m.revision,
-  'target_scope',p_scope,'hours_before',p_hours,'user_ids',ids,
+  'target_scope',p_scope,'hours_before',p_hours,'user_ids',ids,'freeze_ids',to_jsonb(freeze_ids),
   'scheduled_for',to_char(due AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'));
 END $preview$;
 REVOKE ALL ON FUNCTION convay_private.reminder_recipient_preview(public.convay_entity_records,jsonb,text,numeric) FROM PUBLIC,anon,authenticated,service_role;
+
+-- Private lease-time scope guard. This is not an actor's document access
+-- endpoint: it returns only eligibility to the existing trusted worker.
+-- No service-role or client grant is added to this helper.
+CREATE OR REPLACE FUNCTION convay_private.reminder_scope_still_eligible(
+ m public.convay_entity_records,o convay_private.meeting_invitation_outbox,item jsonb,p_roster jsonb
+) RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $scope$
+DECLARE p public.convay_entity_records%ROWTYPE; f convay_private.meeting_pack_freezes%ROWTYPE;
+ pin jsonb; current_ids uuid[]:='{}'; missing boolean:=false;
+BEGIN
+ IF o.reminder_target_scope='All Meeting Participants' THEN RETURN true; END IF;
+ IF o.reminder_target_scope='Pending RSVPs' THEN RETURN item->>'response'='Pending'; END IF;
+ IF o.reminder_target_scope IS DISTINCT FROM 'Unacknowledged Documents' OR m.tenant_id IS NULL
+    OR item->>'response' IS DISTINCT FROM 'Accepted' OR cardinality(o.reminder_freeze_ids)=0 THEN RETURN false; END IF;
+ IF (convay_private.active_roster_finalization(m)).action IS DISTINCT FROM 'finalize'
+    OR NOT EXISTS(SELECT 1 FROM convay_private.meeting_roster_confirmations c
+      WHERE c.id=(convay_private.active_roster_finalization(m)).confirmation_id
+       AND c.tenant_id=m.tenant_id AND c.meeting_record_id=m.record_id AND c.meeting_revision=m.revision
+       AND c.roster_hash=encode(sha256(convert_to(p_roster::text,'UTF8')),'hex')
+       AND c.policy_hash=encode(sha256(convert_to(convay_private.premeeting_quorum_forecast(m,p_roster)::text,'UTF8')),'hex'))
+ THEN RETURN false; END IF;
+ FOR p IN SELECT * FROM public.convay_entity_records x WHERE x.entity_key='bms.boardpacks'
+   AND x.tenant_id=m.tenant_id AND x.payload->>'meeting_id'=m.payload->>'meeting_id'
+   AND x.payload->>'approval_status'='Published' ORDER BY x.record_id FOR SHARE NOWAIT LOOP
+   IF p.payload ? 'related_meeting' AND p.payload->>'related_meeting' IS DISTINCT FROM m.payload->>'meeting_id' THEN RETURN false; END IF;
+   SELECT * INTO f FROM convay_private.meeting_pack_freezes x WHERE x.pack_record_id=p.record_id
+    AND x.pack_revision=p.revision AND x.tenant_id=m.tenant_id AND x.meeting_record_id=m.record_id
+    AND x.meeting_revision=m.revision FOR SHARE NOWAIT;
+   IF NOT FOUND OR NOT(f.id=ANY(o.reminder_freeze_ids)) THEN RETURN false; END IF;
+   current_ids:=array_append(current_ids,f.id);
+   -- Confirm immutable version and object identity; never expose file data.
+   IF (SELECT count(*) FROM public.convay_entity_records x WHERE x.entity_key='bms.doc.pack_links'
+     AND x.tenant_id=m.tenant_id AND x.payload->>'board_pack_id' IN (p.record_id,p.payload->>'pack_id')
+     AND x.payload->>'link_status'='active')<>jsonb_array_length(f.pins) THEN RETURN false; END IF;
+   FOR pin IN SELECT value FROM jsonb_array_elements(f.pins) LOOP
+     PERFORM 1 FROM public.convay_entity_records l
+      JOIN public.convay_entity_records d ON d.entity_key='bms.documents' AND d.tenant_id=l.tenant_id AND d.record_id=pin->>'document_id'
+      JOIN public.convay_entity_records v ON v.entity_key='bms.docversions' AND v.tenant_id=l.tenant_id AND v.record_id=pin->>'version_id'
+      JOIN public.convay_document_content c ON c.id=pin->>'content_id' AND c.document_id=d.record_id AND c.version_id=v.record_id
+      JOIN storage.objects obj ON obj.bucket_id='convay-documents' AND obj.name=c.storage_path
+      JOIN storage.buckets b ON b.id=obj.bucket_id AND NOT b.public
+      WHERE l.entity_key='bms.doc.pack_links' AND l.tenant_id=m.tenant_id AND l.record_id=pin->>'link_id'
+        AND l.revision=(pin->>'link_revision')::bigint AND l.payload->>'board_pack_id' IN (p.record_id,p.payload->>'pack_id')
+        AND l.payload->>'link_status'='active' AND l.payload->>'document_id'=d.record_id AND l.payload->>'linked_version_id'=v.record_id
+        AND d.payload->>'doc_id'=d.record_id AND d.payload->>'approval_status' IN ('Approved','Published')
+        AND v.payload->>'document_id'=d.record_id AND v.payload->>'version_id'=v.record_id
+        AND c.content_type='original_file' AND c.storage_path=pin->>'storage_path'
+        AND c.file_name=pin->>'fileName' AND c.size=(pin->>'sizeBytes')::bigint
+        AND obj.version=pin->>'storage_version' AND obj.metadata->>'size'=c.size::text AND obj.metadata->>'mimetype'=c.mime_type
+      FOR SHARE OF l,d,v,c,obj,b NOWAIT;
+     IF NOT FOUND THEN RETURN false; END IF;
+   END LOOP;
+   IF f.ack_required AND NOT EXISTS(SELECT 1 FROM convay_private.meeting_pack_acknowledgements a
+     WHERE a.freeze_id=f.id AND a.actor_id=o.user_id) THEN missing:=true; END IF;
+ END LOOP;
+ RETURN current_ids=o.reminder_freeze_ids AND missing;
+END $scope$;
+REVOKE ALL ON FUNCTION convay_private.reminder_scope_still_eligible(public.convay_entity_records,convay_private.meeting_invitation_outbox,jsonb,jsonb) FROM PUBLIC,anon,authenticated,service_role;
 
 CREATE OR REPLACE FUNCTION convay_private.manage_meeting_reminders(p_action text,p_tenant_id uuid,p_record_id text,p_request_id uuid,p_payload jsonb)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $reminder$
@@ -141,12 +200,14 @@ BEGIN
      AND x.link_id=item->>'link_id' AND x.link_revision=(item->>'link_revision')::bigint
      AND x.message_kind='invitation' AND x.state IN ('sent','delivered'))
      THEN RAISE EXCEPTION 'Verified invitation required for reminder' USING ERRCODE='23514'; END IF;
-    INSERT INTO convay_private.meeting_invitation_outbox(tenant_id,meeting_record_id,meeting_revision,user_id,link_id,link_revision,queued_by,message_kind,not_before)
-     VALUES(p_tenant_id,m.record_id,m.revision,uid::uuid,item->>'link_id',(item->>'link_revision')::bigint,a,'reminder',due_at)
+    INSERT INTO convay_private.meeting_invitation_outbox(tenant_id,meeting_record_id,meeting_revision,user_id,link_id,link_revision,queued_by,message_kind,not_before,reminder_target_scope,reminder_freeze_ids)
+     VALUES(p_tenant_id,m.record_id,m.revision,uid::uuid,item->>'link_id',(item->>'link_revision')::bigint,a,'reminder',due_at,p_payload->>'target_scope',ARRAY(SELECT value::uuid FROM jsonb_array_elements_text(coalesce(preview->'freeze_ids','[]'::jsonb))))
      ON CONFLICT(meeting_record_id,meeting_revision,user_id,message_kind,not_before) DO NOTHING;
     SELECT * INTO STRICT o FROM convay_private.meeting_invitation_outbox x WHERE x.meeting_record_id=m.record_id AND x.meeting_revision=m.revision
      AND x.tenant_id IS NOT DISTINCT FROM p_tenant_id AND x.user_id=uid::uuid AND x.message_kind='reminder' AND x.not_before=due_at;
-    IF o.link_id IS DISTINCT FROM item->>'link_id' OR o.link_revision<>(item->>'link_revision')::bigint THEN
+    IF o.link_id IS DISTINCT FROM item->>'link_id' OR o.link_revision<>(item->>'link_revision')::bigint
+      OR o.reminder_target_scope IS DISTINCT FROM p_payload->>'target_scope'
+      OR o.reminder_freeze_ids IS DISTINCT FROM ARRAY(SELECT value::uuid FROM jsonb_array_elements_text(coalesce(preview->'freeze_ids','[]'::jsonb))) THEN
      RAISE EXCEPTION 'Reminder recipient changed' USING ERRCODE='40001'; END IF;
     result:=result||pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('id',o.id,'user_id',o.user_id,'state',o.state,
       'revision',o.revision,'scheduled_for',o.not_before));

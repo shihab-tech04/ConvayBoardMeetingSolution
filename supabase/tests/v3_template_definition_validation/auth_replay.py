@@ -1052,6 +1052,17 @@ doc_stale_req=rid()
 assert doc_remind("queue",doc_queue,doc_stale_req,expected=(400,409,500))["code"]=="40001"
 assert sql("select count(*) from convay_private.meeting_premeeting_requests where request_id='"+doc_stale_req+"';",tuples=True)=="0"
 print("SQL09_MANAGER_DOCUMENT_ACK_AUDIENCE_EXACT_TIMEZONE_STALE_QUEUE_PASS",flush=True)
+# Simulate the reminder's due instant in the disposable outbox only. No real
+# provider is configured or called. A now-acknowledged actor must not get a lease.
+doc_outbox_id=doc_receipt["items"][0]["id"]
+sql("update convay_private.meeting_invitation_outbox set not_before=clock_timestamp()-interval '1 second' where id='"+doc_outbox_id+"';")
+sql("insert into convay_private.meeting_invitation_adapters(provider_key,enabled) values ('isolated-adapter',true);")
+try:
+    assert worker("claim",{})=={"state":"cancelled","id":doc_outbox_id}
+    assert sql("select state||':'||attempt::text from convay_private.meeting_invitation_outbox where id='"+doc_outbox_id+"';",tuples=True)=="cancelled:0"
+finally:
+    sql("delete from convay_private.meeting_invitation_adapters where provider_key='isolated-adapter';")
+print("SQL09_DOCUMENT_ACK_AFTER_QUEUE_NO_DISPATCH_LEASE_PASS",flush=True)
 # Version replacement/deletion invalidates access to the exact frozen pins.
 storage_http("object/convay-documents/"+object_path,rt,method="DELETE",expected=(200,204))
 assert pack_action("manifest",{},rid(),expected=(401,403))["code"]=="42501"
