@@ -26,10 +26,11 @@ import { meetingAccessBlockers, meetingWizardAccess } from "../../pages/return-r
 import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "../../pages/return-register/meetingAgendaSelection";
 import {
   resolveReviewStepMapping,
+  resolveVisibleTemplateFieldKeys,
   validateCustomFieldValue,
   validateTemplateWorkflowDependencies,
 } from "../../pages/meetings/templateEngine/templateDependencies";
-import { collectStepFields, type TemplateBuilderDefinition } from "../../pages/meetings/templateEngine/templateSchema";
+import { collectStepFields, type TemplateBuilderDefinition, type TemplateBuilderField } from "../../pages/meetings/templateEngine/templateSchema";
 
 // ── Props ──────────────────────────────────────────────────────────────────────
 
@@ -206,12 +207,19 @@ export function MeetingReviewPanel({
   const hasAgendas = stepMapping.agendasStep !== null;
   const hasModeQuorum = stepMapping.modeQuorumStep !== null;
 
+  const visibleTemplateKeys = useMemo(() => {
+    if (!template) return null;
+    return resolveVisibleTemplateFieldKeys(template, values);
+  }, [template, values]);
+
   const customStepSummaries = useMemo(() => {
     if (!template) return [];
     return template.steps
       .map((step, stepIndex) => {
         if (step.componentId === "review_schedule") return null;
-        const extraFields = collectStepFields(step).filter(f => !CORE_REVIEW_FIELD_KEYS.has(f.key));
+        const extraFields = collectStepFields(step).filter(
+          f => !CORE_REVIEW_FIELD_KEYS.has(f.key) && (!visibleTemplateKeys || visibleTemplateKeys.has(f.key)),
+        );
         if (extraFields.length === 0) return null;
         return {
           stepIndex,
@@ -221,7 +229,7 @@ export function MeetingReviewPanel({
         };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
-  }, [template]);
+  }, [template, visibleTemplateKeys]);
 
   // ── Parse canonical blobs ──────────────────────────────────────────────────
   const relationshipState = useMemo(() => {
@@ -386,7 +394,7 @@ export function MeetingReviewPanel({
         if (step.componentId === "review_schedule") return;
         for (const field of collectStepFields(step)) {
           if (CORE_REVIEW_FIELD_KEYS.has(field.key)) continue;
-          const err = validateCustomFieldValue(field, values);
+          const err = validateCustomFieldValue(field, values, visibleTemplateKeys ?? undefined);
           const key = `${idx}:${err ?? ""}`;
           if (err && !seenLabels.has(key)) {
             seenLabels.add(key);
@@ -401,7 +409,7 @@ export function MeetingReviewPanel({
     stepMapping, hasDetails, hasLeadership, hasParticipants, hasAgendas, hasModeQuorum,
     identity, schedule, governanceBodies, leadership, relationshipState, participants,
     participantStats, documentPlan, values, agendaEntries, allAgendas, docStats.missingAccess,
-    access, template, bmsUsers,
+    access, template, visibleTemplateKeys, bmsUsers,
   ]);
 
   const isReady = blockers.length === 0;
@@ -668,23 +676,44 @@ export function MeetingReviewPanel({
         )}
 
         {/* Additional / Custom template steps */}
-        {customStepSummaries.map(cs => (
-          <SummaryCard
-            key={cs.stepId}
-            icon={<Settings2 size={13} strokeWidth={2} />}
-            title={cs.title}
-            step={cs.stepIndex}
-            onEdit={onGoToStep}
-          >
-            {cs.fields.every(f => !v(values, f.key)) ? (
-              <Empty text="No entries provided yet" />
-            ) : (
-              cs.fields.map(f => (
-                <Row key={f.id} label={f.label} value={v(values, f.key)} />
-              ))
-            )}
-          </SummaryCard>
-        ))}
+        {customStepSummaries.map(cs => {
+          const formatCustomFieldValue = (f: TemplateBuilderField): string => {
+            const raw = values[f.key];
+            if (raw == null || raw === "") return "";
+            const resolveOne = (item: string): string => {
+              if (f.optionsSource === "governance_bodies") return resolveBodyName(item, governanceBodies);
+              if (f.optionsSource === "bms_users") {
+                const u = bmsUsers.find(user => user.id === item);
+                return u ? [u.name, u.designation].filter(Boolean).join(" — ") : item;
+              }
+              if (f.optionsSource === "approved_agendas") {
+                const ag = allAgendas.find(a => (a.agenda_id ?? a.id) === item);
+                return ag ? `${ag.agenda_id ?? ag.id} — ${(ag as { agenda_title?: string }).agenda_title ?? "Untitled"}` : item;
+              }
+              return item;
+            };
+            if (Array.isArray(raw)) return raw.map(item => (item instanceof File ? item.name : resolveOne(String(item)))).join(", ");
+            if (typeof raw === "boolean") return raw ? "Yes" : "No";
+            return resolveOne(String(raw));
+          };
+          return (
+            <SummaryCard
+              key={cs.stepId}
+              icon={<Settings2 size={13} strokeWidth={2} />}
+              title={cs.title}
+              step={cs.stepIndex}
+              onEdit={onGoToStep}
+            >
+              {cs.fields.every(f => !v(values, f.key)) ? (
+                <Empty text="No entries provided yet" />
+              ) : (
+                cs.fields.map(f => (
+                  <Row key={f.id} label={f.label} value={formatCustomFieldValue(f)} />
+                ))
+              )}
+            </SummaryCard>
+          );
+        })}
 
         {/* Readiness summary */}
         <div className="border border-[var(--border)] rounded-xl overflow-hidden bg-[var(--surface)] shadow-sm">

@@ -58,7 +58,7 @@ export type TemplateOptionsSource =
 export interface TemplateFieldCondition {
   fieldKey: string;
   operator: "equals" | "in" | "truthy";
-  value?: string | string[] | boolean;
+  value?: string | number | string[] | boolean;
 }
 
 export interface TemplateFieldValidation {
@@ -77,7 +77,7 @@ export interface TemplateBuilderField {
   sqlType: MeetingFieldType;
   width: "full" | "half";
   required: boolean;
-  defaultValue?: string | string[] | boolean;
+  defaultValue?: string | number | string[] | boolean;
   placeholder?: string;
   helper?: string;
   options?: string[];
@@ -543,12 +543,26 @@ export function validateBuilderDefinition(
           ) {
             throw new Error(`Template layout validation failed: invalid condition on "${fLabel}".`);
           }
+          let validatedCondVal: TemplateFieldCondition["value"];
+          if (rawField.condition.value !== undefined) {
+            const cv = rawField.condition.value;
+            if (typeof cv === "number") {
+              if (!Number.isFinite(cv)) {
+                throw new Error(`Template layout validation failed: invalid condition value on "${fLabel}".`);
+              }
+              validatedCondVal = cv;
+            } else if (typeof cv === "string" || typeof cv === "boolean") {
+              validatedCondVal = cv;
+            } else if (Array.isArray(cv) && cv.every((item) => typeof item === "string")) {
+              validatedCondVal = cv;
+            } else {
+              throw new Error(`Template layout validation failed: invalid condition value type on "${fLabel}".`);
+            }
+          }
           validatedCondition = {
             fieldKey: rawField.condition.fieldKey.trim(),
             operator: rawField.condition.operator as TemplateFieldCondition["operator"],
-            ...(rawField.condition.value !== undefined
-              ? { value: rawField.condition.value as TemplateFieldCondition["value"] }
-              : {}),
+            ...(validatedCondVal !== undefined ? { value: validatedCondVal } : {}),
           };
         }
 
@@ -566,6 +580,20 @@ export function validateBuilderDefinition(
               }
               valObj[numKey] = v;
             }
+          }
+          if (
+            valObj.minLength !== undefined &&
+            valObj.maxLength !== undefined &&
+            valObj.minLength > valObj.maxLength
+          ) {
+            throw new Error(`Template layout validation failed: minLength exceeds maxLength on "${fLabel}".`);
+          }
+          if (
+            valObj.min !== undefined &&
+            valObj.max !== undefined &&
+            valObj.min > valObj.max
+          ) {
+            throw new Error(`Template layout validation failed: min exceeds max on "${fLabel}".`);
           }
           if (rawField.validation.pattern !== undefined) {
             if (typeof rawField.validation.pattern !== "string") {

@@ -166,6 +166,8 @@ export function TemplateBuilderModal({
   const [templatesTrayOpen, setTemplatesTrayOpen] = useState(false);
   const [templateSearch, setTemplateSearch] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [selectedRevision, setSelectedRevision] = useState<string>("");
+  const [loadingRevision, setLoadingRevision] = useState(false);
   const [stepOptionsOpen, setStepOptionsOpen] = useState(false);
   const [keyTouched, setKeyTouched] = useState(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
@@ -209,6 +211,7 @@ export function TemplateBuilderModal({
       setScopeValue(nextScope);
       setBuilderDef(hydrated);
       setSourceTemplateId(initialTemplate.source_template_id ?? null);
+      setSelectedRevision(String(initialTemplate.revision));
       setActiveStepIndex(0);
       setInitialSnapshot(
         buildSnapshot({
@@ -369,6 +372,33 @@ export function TemplateBuilderModal({
       toast.error(err instanceof Error ? err.message : "Could not load starter template.");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleLoadRevision = async () => {
+    if (!activeVersion || busy || loadingRevision) return;
+    const rev = Number(selectedRevision);
+    if (!Number.isSafeInteger(rev) || rev < 1 || rev > activeVersion.current_revision) return;
+    setLoadingRevision(true);
+    setFormError("");
+    try {
+      const detail = await readManagedTemplate(activeVersion.id, rev);
+      const hydrated = hydrateFromSqlDefinition(detail.definition);
+      setTitle(detail.title);
+      setDescription(detail.description ?? "");
+      setBuilderDef(hydrated);
+      setActiveStepIndex(0);
+      toast.success(
+        editorMode === "view"
+          ? `Loaded template revision v${rev}.`
+          : `Loaded revision v${rev} into the editor. Save Draft to create a new revision.`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `Unable to load revision v${rev}.`;
+      setFormError(msg);
+      toast.error(msg);
+    } finally {
+      setLoadingRevision(false);
     }
   };
 
@@ -629,6 +659,7 @@ export function TemplateBuilderModal({
       const saved = await saveTemplateVersion(action, payload);
       const hydratedSaved = hydrateFromSqlDefinition(saved.definition);
       setActiveVersion(saved);
+      setSelectedRevision(String(saved.revision));
       setEditorMode("edit");
       setBuilderDef(hydratedSaved);
       setInitialSnapshot(
@@ -864,6 +895,38 @@ export function TemplateBuilderModal({
                   onChange={setDescription}
                 />
               </div>
+              {activeVersion && activeVersion.current_revision >= 1 && (
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: 10 }}>
+                  <div style={{ minWidth: 220, flex: "0 1 280px" }}>
+                    <AppSelectField
+                      id="v3-template-revision-history"
+                      label="Revision History"
+                      value={selectedRevision || String(activeVersion.revision)}
+                      disabled={busy || loadingRevision}
+                      onChange={setSelectedRevision}
+                      options={Array.from({ length: activeVersion.current_revision }, (_, i) => {
+                        const revNum = activeVersion.current_revision - i;
+                        const tags: string[] = [];
+                        if (revNum === activeVersion.published_revision) tags.push("Live");
+                        if (revNum === activeVersion.current_revision) tags.push("Latest");
+                        return {
+                          value: String(revNum),
+                          label: tags.length > 0 ? `v${revNum} (${tags.join(", ")})` : `v${revNum}`,
+                        };
+                      })}
+                    />
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy || loadingRevision}
+                    loading={loadingRevision}
+                    onClick={() => void handleLoadRevision()}
+                  >
+                    Load Revision
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 

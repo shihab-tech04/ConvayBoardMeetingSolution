@@ -1,5 +1,5 @@
 import { validateBuilderDefinition, type StepPhaseId, type TemplateBuilderStep } from "./templateSchema";
-import { isFieldConditionMet } from "./templateDependencies";
+import { resolveVisibleTemplateFieldKeys } from "./templateDependencies";
 
 export interface SavedMeetingTemplateRecord {
   id?: unknown;
@@ -70,9 +70,10 @@ export function projectSavedMeetingTemplate(row: SavedMeetingTemplateRecord): Sa
 }
 
 export function selectSavedTemplateSteps(projection: Extract<SavedTemplateProjection, { status: "ready" }>, phases: readonly StepPhaseId[]) {
+  const visibleKeys = resolveVisibleTemplateFieldKeys({ steps: projection.steps }, projection.answers);
   return projection.steps.flatMap((step, index) => phases.includes(step.phase)
     ? [{ step, position: index + 1, sections: step.sections.map(section => ({
-        ...section, fields: section.fields.filter(field => isFieldConditionMet(field.condition, projection.answers)),
+        ...section, fields: section.fields.filter(field => visibleKeys.has(field.key)),
       })) }] : []);
 }
 

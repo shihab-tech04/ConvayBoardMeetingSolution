@@ -32,6 +32,7 @@ vi.mock("sonner", () => ({
 }));
 
 import { DynamicMeetingWizard } from "../app/pages/return-register/DynamicMeetingWizard";
+import { MeetingReviewPanel } from "../app/components/forms/MeetingReviewPanel";
 import { AddStepModal } from "../app/pages/meetings/template-builder/AddStepModal";
 import {
   MEETING_STEP_CATALOG,
@@ -844,5 +845,112 @@ describe("DynamicMeetingWizard actor/tenant session scoping and new unsaved meet
     expect(onSubmitAfterRefresh.mock.calls[0][0]._request_id).toBe(firstSubmittedReqId);
     await waitFor(() => expect(onCloseAfterRefresh).toHaveBeenCalledOnce());
     expect(getPendingNewMeetingIdentity("tenant-1", "user-alpha")).toBeNull();
+  });
+
+  it("suppresses hidden multi-hop custom fields and resolves dynamic optionsSource labels in MeetingReviewPanel", () => {
+    const customStep = cloneStepFromCatalog("MT-41", [], { title: "Governance Intake" });
+    customStep.sections[0].fields = [
+      {
+        id: "enable_sponsor",
+        key: "enable_sponsor",
+        label: "Require Sponsor",
+        uiType: "toggle",
+        sqlType: "checkbox",
+        width: "half",
+        required: false,
+      },
+      {
+        id: "sponsor_user",
+        key: "sponsor_user",
+        label: "Executive Sponsor",
+        uiType: "select",
+        sqlType: "select",
+        width: "half",
+        required: false,
+        optionsSource: "bms_users",
+      },
+      {
+        id: "sponsor_tier",
+        key: "sponsor_tier",
+        label: "Sponsor Tier",
+        uiType: "number",
+        sqlType: "number",
+        width: "half",
+        required: true,
+        condition: { fieldKey: "enable_sponsor", operator: "equals", value: true },
+      },
+      {
+        id: "hidden_descendant_note",
+        key: "hidden_descendant_note",
+        label: "Hidden Descendant Note",
+        uiType: "text",
+        sqlType: "text",
+        width: "full",
+        required: true,
+        condition: { fieldKey: "sponsor_tier", operator: "equals", value: 0 },
+      },
+    ];
+    const reviewStep = cloneStepFromCatalog("MT-16", [customStep]);
+    render(
+      <MeetingReviewPanel
+        template={{ steps: [customStep, reviewStep] }}
+        values={{
+          enable_sponsor: false,
+          sponsor_tier: 0,
+          hidden_descendant_note: "Stale hidden leak",
+          sponsor_user: "USR-42",
+        }}
+        bmsUsers={[
+          {
+            id: "USR-42",
+            name: "Ayesha Rahman",
+            designation: "Company Secretary",
+            email: "ayesha@convay.example",
+            role: "admin",
+            circle: "HQ",
+            zone: "HQ",
+            employeeId: "EMP-42",
+            shortName: "AR",
+            status: "Active",
+          },
+        ]}
+        onGoToStep={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Ayesha Rahman — Company Secretary/)).toBeInTheDocument();
+    expect(screen.queryByText("Stale hidden leak")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Hidden Descendant Note is required/i)).not.toBeInTheDocument();
+  });
+
+  it("renders custom file fields disabled with an honest helper instead of silent empty persistence", () => {
+    const fileStep = cloneStepFromCatalog("MT-41", [], { title: "Document Request" });
+    fileStep.sections[0].fields = [
+      {
+        id: "custom_doc",
+        key: "custom_doc",
+        label: "Supplemental Brief",
+        uiType: "file",
+        sqlType: "file",
+        width: "full",
+        required: true,
+      },
+    ];
+
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        definition={{ steps: [fileStep] }}
+        onClose={vi.fn()}
+        onSubmitMeeting={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+
+    expect(
+      screen.getByText(/Custom file attachment storage is not connected yet/i),
+    ).toBeInTheDocument();
+    const input = document.getElementById("custom_doc") as HTMLInputElement;
+    expect(input).toBeDisabled();
   });
 });

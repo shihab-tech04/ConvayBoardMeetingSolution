@@ -81,7 +81,7 @@ import { DynamicMeetingWizard } from "./DynamicMeetingWizard";
 import { readManagedTemplate } from "../../services/saas/meetingTemplateControl";
 import { buildClassicBoardMeetingDefinition } from "../meetings/templateEngine/meetingStepCatalog";
 import { collectStepFields, hydrateFromSqlDefinition, validateBuilderDefinition, type TemplateBuilderDefinition } from "../meetings/templateEngine/templateSchema";
-import { filterVisibleCustomAnswers, validateCustomFieldValue, validateTemplateWorkflowDependencies } from "../meetings/templateEngine/templateDependencies";
+import { filterVisibleCustomAnswers, resolveVisibleTemplateFieldKeys, validateCustomFieldValue, validateTemplateWorkflowDependencies } from "../meetings/templateEngine/templateDependencies";
 import {
   assertMeetingApprovalConfiguration,
   meetingApprovalSchedulingBlocker,
@@ -1629,9 +1629,10 @@ export function OnlineReturnRegisterPage() {
               blockers.push(dep.label);
             }
           }
+          const visibleCustomKeys = resolveVisibleTemplateFieldKeys(activeTemplateDef, values);
           for (const step of activeTemplateDef.steps) {
             for (const field of collectStepFields(step)) {
-              const customErr = validateCustomFieldValue(field, values);
+              const customErr = validateCustomFieldValue(field, values, visibleCustomKeys);
               if (customErr && !seenBlockers.has(customErr)) {
                 seenBlockers.add(customErr);
                 blockers.push(customErr);
