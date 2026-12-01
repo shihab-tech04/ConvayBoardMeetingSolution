@@ -13,10 +13,12 @@ import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "./m
 import { resolveMeetingDraftTarget } from "./meetingDraftTarget";
 import { readMeetingDraftSnapshot, restoreMeetingDraftRow, assertResumedDraftRevision, assertDraftRelationshipReadback } from "./meetingDraftResume";
 import { matchesFrozenTemplateReadback } from "./meetingTemplateReadback";
+import { SavedMeetingTemplatePanel } from "../meetings/templateEngine/SavedMeetingTemplatePanel";
+import { hasSavedTemplateMetadata, mayViewSavedTemplate } from "../meetings/templateEngine/savedMeetingTemplate";
 import { normalizeDraftRelationships } from "./draftRelationshipPayload";
 import { buildMeetingDocumentPlan } from "./meetingDocumentPlan";
 import { readDraftWizardStep } from "../../components/forms/draftWizardStep";
-import { readAccessSnapshot, hasAccess } from "../../services/supabase/convayAccess";
+import { readAccessSnapshot, hasAccess, useAccessSnapshot } from "../../services/supabase/convayAccess";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { deleteDraftMeeting, loadDraftDeletionSnapshot } from "./meetingDraftDeletion";
 import {
@@ -238,6 +240,7 @@ function extractPlanningMetadataFields(
 export function OnlineReturnRegisterPage() {
   const navigate = useNavigate();
   const currentUser = useCurrentUser();
+  const templateAccess = useAccessSnapshot();
   const [searchParams, setSearchParams] = useSearchParams();
   const autoOpenCreate =
     searchParams.get("create") === "1" || searchParams.get("resumeTemplateSelect") === "1";
@@ -1000,6 +1003,8 @@ export function OnlineReturnRegisterPage() {
         }),
     drawerTitle:   "Meeting Details",
     drawerCols:    MEETING_DRAWER_COLS,
+    drawerBodyRenderer: row => hasSavedTemplateMetadata(row) && mayViewSavedTemplate(row, currentActorId, templateAccess)
+      ? <SavedMeetingTemplatePanel meeting={row} phases={["planning", "invitations", "during_meeting", "post_meeting"]} /> : null,
     rows: tableRows,
     kpis,
     entryBtn:      "Create Meeting",

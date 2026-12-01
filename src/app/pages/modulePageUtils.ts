@@ -40,6 +40,8 @@ export interface PageCfg {
   cols: ColDef[];
   /** Optional separate column definitions for the details drawer (supports groups). If absent, drawer auto-generates from cols. */
   drawerCols?: ColDef[];
+  /** Optional read-only content for the selected authoritative row. */
+  drawerBodyRenderer?: (row: TableRow) => React.ReactNode;
   filters: FilterDef[];
   actions: RowAction[];
   drawerActions?: RowAction[];

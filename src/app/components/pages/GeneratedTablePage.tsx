@@ -1084,6 +1084,7 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
         }
         columns={drawerColumns}
         rowData={drawer}
+        extraBodyContent={drawer && cfg.drawerBodyRenderer ? cfg.drawerBodyRenderer(drawer) : undefined}
         showActions={true}
         extraFooterActions={
           <>

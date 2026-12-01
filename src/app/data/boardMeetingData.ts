@@ -181,6 +181,12 @@ export interface Meeting {
   quorum_required?: string;
   rsvp_deadline?: string;
   quorum?: string;
+  template_id?: string;
+  template_key?: string;
+  template_title?: string;
+  template_revision?: number | string;
+  template_snapshot_json?: string;
+  custom_fields_json?: string;
 }
 
 export interface AgendaApprovalEntry {

@@ -34,6 +34,8 @@ import { DocumentWorkspaceRouter } from "../../components/documents/DocumentWork
 import { getEditorProvider } from "../../components/documents/editor/DocumentEditorProvider";
 import type { BoardDocument, Decision, Resolution, ActionItem, Minutes, LiveMeetingSession } from "../../data/boardMeetingData";
 import { AppModal } from "../../components/modals/AppModal";
+import { SavedMeetingTemplatePanel } from "./templateEngine/SavedMeetingTemplatePanel";
+import { hasSavedTemplateMetadata, mayViewSavedTemplate } from "./templateEngine/savedMeetingTemplate";
 import { PrimaryButton } from "../../components/buttons/PrimaryButton";
 import { SecondaryButton } from "../../components/buttons/SecondaryButton";
 import { Button } from "../../components/buttons/Button";
@@ -75,7 +77,7 @@ type AttendanceStatus  = "Not Joined" | "Present" | "Temporarily Away" | "Left" 
 const EMPTY_ATTENDANCE: Record<string, AttendanceStatus> = Object.freeze({});
 type AgendaStatus      = "Not Started" | "In Discussion" | "Completed" | "Deferred" | "Skipped";
 type ViewMode          = "speaker" | "grid" | "document";
-type PanelTab          = "agenda" | "documents" | "participants" | "motions" | "decisions" | "minutes";
+type PanelTab          = "agenda" | "documents" | "participants" | "motions" | "decisions" | "minutes" | "template";
 type ConnectionQuality = "excellent" | "good" | "poor" | "offline";
 type MyRole            = RegularMeetingRole;
 
@@ -910,6 +912,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     return () => window.removeEventListener("keydown", closeOnEscape, { capture: true });
   }, [panelOpen]);
   const [panelTab, setPanelTab]       = useState<PanelTab>("agenda");
+  const canViewTemplate = hasSavedTemplateMetadata(meeting) && mayViewSavedTemplate(meeting, currentUser.id, access);
+  useEffect(() => { if (!canViewTemplate && panelTab === "template") setPanelTab("agenda"); }, [canViewTemplate, panelTab]);
   const [chatOpen, setChatOpen]       = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(false);
   const [speakingQueue, setSpeakingQueue] = useState<string[]>([]);
@@ -1890,6 +1894,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     { id: "motions"      as PanelTab, label: "Motions",      icon: <Gavel      size={13} /> },
     { id: "decisions"    as PanelTab, label: "Decisions",    icon: <CheckCircle size={13} /> },
     { id: "minutes"      as PanelTab, label: "Minutes",      icon: <FileText   size={13} /> },
+    ...(canViewTemplate ? [{ id: "template" as PanelTab, label: "Template", icon: <Layers size={13} /> }] : []),
   ];
 
   // Agenda-specific recusal for active agenda item (Section 14)
@@ -2628,6 +2633,11 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
             <div className="convay-live-sidebar-body" role="tabpanel" style={{ flex: 1, display: "flex", flexDirection: "column", overflowY: panelTab === "agenda" && (agendaDetailIdx !== null || agendaChildListParentIdx !== null) ? "hidden" : "auto", padding: "0.75rem" }}>
 
+              {panelTab === "template" && canViewTemplate && meeting && (
+                <div className="rounded-lg bg-[var(--surface)] text-[var(--foreground)] p-3 min-w-0">
+                  <SavedMeetingTemplatePanel meeting={meeting} phases={["during_meeting"]} />
+                </div>
+              )}
               {/* ── AGENDA TAB ───────────────────────────────────────────── */}
               {panelTab === "agenda" && (() => {
                 const activeItem = agendaItems[activeIdx];
