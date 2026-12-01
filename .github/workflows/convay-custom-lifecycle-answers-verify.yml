@@ -5,12 +5,20 @@ on:
     paths:
       - 'supabase/sql/convay_custom_lifecycle_answers_candidate.sql'
       - 'supabase/tests/v3_template_definition_validation/phase_answers_replay.py'
+      - 'supabase/tests/v3_template_definition_validation/phase_answer_client_lane.ts'
+      - 'src/app/services/meetings/phaseAnswerService.ts'
+      - 'src/app/pages/meetings/templateEngine/CustomLifecycleAnswers.tsx'
+      - 'src/app/pages/meetings/templateEngine/phaseAnswerFields.ts'
       - '.github/workflows/convay-custom-lifecycle-answers-verify.yml'
   pull_request:
     branches: [sql/v3-template-definition-validation]
     paths:
       - 'supabase/sql/convay_custom_lifecycle_answers_candidate.sql'
       - 'supabase/tests/v3_template_definition_validation/phase_answers_replay.py'
+      - 'supabase/tests/v3_template_definition_validation/phase_answer_client_lane.ts'
+      - 'src/app/services/meetings/phaseAnswerService.ts'
+      - 'src/app/pages/meetings/templateEngine/CustomLifecycleAnswers.tsx'
+      - 'src/app/pages/meetings/templateEngine/phaseAnswerFields.ts'
       - '.github/workflows/convay-custom-lifecycle-answers-verify.yml'
 permissions:
   contents: read

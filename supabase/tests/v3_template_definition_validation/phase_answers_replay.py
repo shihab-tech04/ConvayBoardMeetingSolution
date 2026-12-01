@@ -110,3 +110,23 @@ assert sql("select count(*) from convay_private.meeting_phase_answer_receipts wh
 assert sql("select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='convay_private' and c.relname in ('meeting_phase_answers','meeting_phase_answer_receipts') and c.relrowsecurity;",tuples=True)=="2"
 assert sql("select has_table_privilege('authenticated','convay_private.meeting_phase_answers','insert') or has_table_privilege('authenticated','convay_private.meeting_phase_answers','select');",tuples=True)=="f"
 print("PHASE_ANSWERS_NATIVE_CLOSURE_POST_READBACK_PRESERVED_PLANNING_PASS",flush=True)
+
+# Exercise the actual production TypeScript service (not just equivalent Python
+# REST payloads). Independently verify the database after client return.
+import os
+import subprocess
+client_request=rid()
+client_env={**os.environ,"CONVAY_DISPOSABLE_SUPABASE_URL":"http://127.0.0.1:54321",
+ "CONVAY_DISPOSABLE_SUPABASE_ANON_KEY":ctx["anon"],"CONVAY_SQL10_EMAIL":root["email"],
+ "CONVAY_SQL10_PASSWORD":root["password"],
+ "CONVAY_PHASE_FIXTURE":json.dumps({"recordId":mid,"templateId":tid,"tenantId":file_tenant,
+ "actorId":root["id"],"requestId":client_request})}
+client=subprocess.run(["pnpm","exec","tsx","supabase/tests/v3_template_definition_validation/phase_answer_client_lane.ts"],cwd=ROOT,env=client_env,check=False)
+assert client.returncode==0, "Actual phase-answer frontend client failed"
+assert phase("read","custom_post")["answers"]=={"post_note":"Real client saved post-meeting answer"}
+assert phase("read","custom_post")["phase_revision"]==3
+assert phase("read")["answers"]==answers
+assert sql("select count(*) from convay_private.meeting_phase_answer_receipts where meeting_record_id='"+mid+"';",tuples=True)=="3"
+assert sql("select count(*) from convay_private.meeting_phase_answer_receipts where request_id='"+client_request+"';",tuples=True)=="1"
+assert json.loads(sql("select payload->>'custom_fields_json' from public.convay_entity_records where record_id='"+mid+"';",tuples=True))==baseline
+print("PHASE_ANSWERS_REAL_CLIENT_INDEPENDENT_PERSISTED_RECEIPT_PASS",flush=True)
