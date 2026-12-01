@@ -1,9 +1,20 @@
 /**
- * Pre-Meeting Lifecycle Service (SQL Candidate 627d6d3d / 3c344c44).
+ * Pre-Meeting Lifecycle Service (SQL Candidate 627d6d3d).
  *
  * Routes every authoritative pre-meeting workflow through the exact seven SQL
- * RPC contracts with exact identifier-only recipient validation, authoritative
- * board pack acknowledgement evidence, and persisted meeting schedule timing.
+ * candidate `627d6d3d` RPC contracts:
+ *   - convay_read_premeeting_roster(p_tenant_id, p_record_id)
+ *   - convay_premeeting_manage (queue, retry, read_invitations, read_my_rsvp, respond)
+ *   - convay_confirm_premeeting_roster (p_expected_revision, p_expected_roster_hash, p_write)
+ *   - convay_finalize_premeeting_roster (read, finalize, reopen)
+ *   - convay_manage_meeting_pack (freeze, manifest, receipt, ack, read_ack)
+ *   - convay_manage_meeting_reminders (queue, read, retry)
+ *   - convay_read_meeting_readiness(p_tenant_id, p_record_id)
+ *
+ * Security & contract guarantees:
+ * - Zero incompatible generic writes (`bms.delivery`, `bms.boardpacks` direct publish, etc.).
+ * - All pre-meeting mutations resolve server-authoritative revisions and recipient user_ids,
+ *   send the exact SQL contract payloads, and validate committed transaction receipts.
  */
 import {
   preMeetingRpcService,
@@ -32,17 +43,69 @@ function requireRpcAvailable<T>(
   return result.data;
 }
 
-function formatUtcSecondsIso(ms: number): string {
-  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+// Resolve recipient intent against the current, tenant-bound SQL roster.
+// Local registry IDs are aliases, never fallback user identities.
+function requiredRevision(value: unknown, label: string): number {
+  const n = typeof value === "number" ? value :
+    typeof value === "string" && /^[1-9][0-9]*$/.test(value) ? Number(value) : NaN;
+  if (!Number.isSafeInteger(n) || n < 1) {
+    throw new Error(`${label} is unavailable or invalid. Refresh and retry.`);
+  }
+  return n;
 }
 
-function parseTimezoneOffsetMinutes(tzRaw: string): number {
-  const match = tzRaw.match(/(?:GMT|UTC)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?/i);
-  if (!match) return 0;
-  const sign = match[1] === "-" ? -1 : 1;
-  const hours = Number(match[2]) || 0;
-  const mins = Number(match[3]) || 0;
-  return sign * (hours * 60 + mins);
+function requiredIdentity(value: unknown, label: string): string {
+  if (typeof value !== "string" || !value.trim() || value !== value.trim()) {
+    throw new Error(`${label} is missing or invalid. Refresh and retry.`);
+  }
+  return value;
+}
+
+type CanonicalRecipient = { userId: string; participantId: string; linkId: string; response: unknown };
+
+async function readRecipientRoster(
+  tenantId: string | null, recordId: string, expectedRevision?: number | null,
+) {
+  const roster = requireRpcAvailable(
+    await preMeetingRpcService.readRoster({ tenantId, recordId }),
+    "Reading authoritative recipient roster",
+  );
+  const revision = requiredRevision(roster.revision, "Meeting revision");
+  if (expectedRevision != null && requiredRevision(expectedRevision, "Expected meeting revision") !== revision) {
+    throw new Error("Meeting revision changed. Refresh and retry.");
+  }
+  if (roster.record_id !== recordId || roster.tenant_id !== tenantId) {
+    throw new Error("Recipient roster scope mismatch.");
+  }
+  const seenUsers = new Set<string>();
+  const seenAliases = new Map<string, string>();
+  const recipients: CanonicalRecipient[] = roster.participants.map(p => {
+    const userId = requiredIdentity(p.user_id, "Roster user identity");
+    const participantId = requiredIdentity(p.participant_id, "Roster participant identity");
+    const linkId = requiredIdentity(p.link_id, "Roster link identity");
+    if (seenUsers.has(userId)) throw new Error("Ambiguous recipient roster.");
+    seenUsers.add(userId);
+    for (const id of [userId, participantId, linkId]) {
+      const owner = seenAliases.get(id);
+      if (owner !== undefined && owner !== userId) throw new Error("Ambiguous recipient alias.");
+      seenAliases.set(id, userId);
+    }
+    return { userId, participantId, linkId, response: p.response };
+  });
+  if (!recipients.length) throw new Error("No eligible meeting recipients.");
+  return { revision, recipients, seenAliases };
+}
+
+function exactUserIds(values: string[], allowed: Set<string>): string[] {
+  if (!values.length) throw new Error("No eligible meeting recipients.");
+  const ids = values.map(v => requiredIdentity(v, "Recipient user identity"));
+  if (ids.some(id => !allowed.has(id))) throw new Error("Unknown or ineligible recipient. Refresh and retry.");
+  if (new Set(ids).size !== ids.length) throw new Error("Duplicate recipient selection. Refresh and retry.");
+  return [...ids].sort();
+}
+
+function sameRecipientSet(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
 // ─── Roster Read & Invitations / RSVP Read ────────────────────────────────────
@@ -115,72 +178,26 @@ export async function queueMeetingInvitationsAtomic(params: QueueInvitationsPara
   const canonicalRecordId = params.recordId || params.meetingId;
   const tenantId = resolveMeetingTenantId(params.tenantId);
 
-  let meetingRevision =
-    typeof params.meetingRevision === "number" && params.meetingRevision >= 1
-      ? Math.trunc(params.meetingRevision)
-      : null;
-  let userIds = Array.isArray(params.userIds)
-    ? params.userIds.map((u) => String(u).trim()).filter(Boolean)
-    : [];
-
-  const rosterRes = await preMeetingRpcService.readRoster({
-    tenantId,
-    recordId: canonicalRecordId,
+  const { revision: meetingRevision, recipients, seenAliases } = await readRecipientRoster(
+    tenantId, canonicalRecordId, params.meetingRevision,
+  );
+  const allowed = new Set(recipients.map(p => p.userId));
+  const mapped = params.participants.map(p => {
+    // Every supplied identity must resolve to the same saved participant.
+    const ids = [p.id, p.participant_id, p.user_id].filter(v => v !== undefined && v !== "");
+    if (!ids.length) throw new Error("Missing invitation recipient identity.");
+    const users = ids.map(id => seenAliases.get(requiredIdentity(id, "Invitation recipient identity")));
+    if (!users[0] || users.some(uid => uid !== users[0])) {
+      throw new Error("Unknown or unmapped invitation recipient. Refresh and retry.");
+    }
+    return users[0];
   });
-  const roster = requireRpcAvailable(rosterRes, "Reading pre-meeting roster for invitation queue");
-  if (meetingRevision === null) {
-    meetingRevision = roster.revision ?? null;
-    if (meetingRevision === null) {
-      throw new Error("Meeting revision required for invitation queue.");
-    }
+  const mappedIds = mapped.length ? exactUserIds(mapped, allowed) : [];
+  const explicitIds = params.userIds === undefined ? null : exactUserIds(params.userIds, allowed);
+  if (explicitIds && mappedIds.length && !sameRecipientSet(mappedIds, explicitIds)) {
+    throw new Error("Invitation recipient selection differs from the saved roster.");
   }
-
-  const rosterParticipants = roster.participants ?? [];
-
-  if (userIds.length === 0) {
-    if (!Array.isArray(params.participants) || params.participants.length === 0) {
-      throw new Error("No invitation participants specified.");
-    }
-    const matched: string[] = [];
-    for (const p of params.participants) {
-      const key = (p.user_id || p.participant_id || p.id || "").trim();
-      if (!key) {
-        throw new Error(`Unknown or unmapped invitation recipient: ${p.name || "(missing ID)"}`);
-      }
-      const found = rosterParticipants.find(
-        (rp) =>
-          String(rp.participant_id ?? "") === key ||
-          String(rp.user_id ?? "") === key ||
-          String(rp.link_id ?? "") === key,
-      );
-      if (found) {
-        const uid = String(found.user_id ?? found.participant_id ?? "").trim();
-        if (uid) matched.push(uid);
-        else throw new Error(`Unknown or unmapped invitation recipient: ${key}`);
-      } else {
-        throw new Error(`Unknown or unmapped invitation recipient: ${key}`);
-      }
-    }
-    userIds = matched;
-  } else {
-    // Validate explicit userIds against roster
-    for (const uid of userIds) {
-      const exists = rosterParticipants.some(
-        (rp) =>
-          String(rp.user_id ?? "") === uid ||
-          String(rp.participant_id ?? "") === uid,
-      );
-      if (!exists) {
-        throw new Error(`Unknown or unmapped invitation recipient: ${uid}`);
-      }
-    }
-  }
-
-  if (userIds.length === 0) {
-    throw new Error("No valid invitation recipients matched on roster.");
-  }
-
-  const uniqueUserIds = Array.from(new Set(userIds)).sort();
+  const uniqueUserIds = explicitIds ?? exactUserIds(mappedIds, allowed);
 
   const rpcRes = await preMeetingRpcService.managePreMeeting({
     action: "queue",
@@ -188,7 +205,7 @@ export async function queueMeetingInvitationsAtomic(params: QueueInvitationsPara
     recordId: canonicalRecordId,
     requestId: params.requestId,
     payload: {
-      meeting_revision: meetingRevision,
+      meeting_revision: requiredRevision(meetingRevision, "Meeting revision"),
       user_ids: uniqueUserIds,
     },
   });
@@ -204,7 +221,7 @@ export async function queueMeetingInvitationsAtomic(params: QueueInvitationsPara
   };
 }
 
-/** Authoritative retry of queued/failed invitations (no synthetic UUIDs or fabricated revisions). */
+/** Authoritative retry of queued/failed invitations (no generic registry fallback). */
 export async function retryMeetingInvitations(params: {
   tenantId?: string | null;
   recordId: string;
@@ -217,52 +234,28 @@ export async function retryMeetingInvitations(params: {
 }): Promise<PreMeetingReceipt> {
   const tenantId = resolveMeetingTenantId(params.tenantId);
   let meetingRevision =
-    typeof params.meetingRevision === "number" && params.meetingRevision >= 1
-      ? Math.trunc(params.meetingRevision)
-      : null;
-  let outboxId = (params.outboxId || params.invitationIds?.[0] || "").trim();
+    params.meetingRevision == null ? null : requiredRevision(params.meetingRevision, "Meeting revision");
+  let outboxId = params.outboxId || params.invitationIds?.[0] || "";
   let outboxRevision =
-    typeof params.revision === "number" && params.revision >= 1
-      ? Math.trunc(params.revision)
-      : null;
+    params.revision == null ? null : requiredRevision(params.revision, "Outbox revision");
 
   if (meetingRevision === null) {
-    const rosterRes = await preMeetingRpcService.readRoster({
-      tenantId,
-      recordId: params.recordId,
-    });
-    const roster = requireRpcAvailable(rosterRes, "Reading roster revision for invitation retry");
-    meetingRevision = roster.revision;
-  }
-
-  if (!outboxId || outboxRevision === null) {
-    const invRes = await preMeetingRpcService.managePreMeeting({
-      action: "read_invitations",
-      tenantId,
-      recordId: params.recordId,
-      requestId: null,
-      payload: {},
-    });
-    const invReceipt = requireRpcAvailable(invRes, "Reading invitation outbox for retry");
-    const items = Array.isArray(invReceipt.items) ? invReceipt.items : [];
-    const target =
-      items.find((it) => it.state === "failed" || it.status === "failed") ?? items[0];
-    if (!outboxId && typeof target?.id === "string") {
-      outboxId = target.id.trim();
-    }
-    if (outboxRevision === null && target?.revision !== undefined) {
-      const parsedRev = Number(target.revision);
-      if (Number.isFinite(parsedRev) && parsedRev >= 1) {
-        outboxRevision = Math.trunc(parsedRev);
-      }
-    }
-  }
-
-  if (meetingRevision === null) {
-    throw new Error("Persisted meeting revision is required to retry invitations.");
+    const roster = requireRpcAvailable(await preMeetingRpcService.readRoster({
+      tenantId, recordId: params.recordId,
+    }), "Reading meeting revision for retry");
+    meetingRevision = requiredRevision(roster.revision, "Meeting revision");
   }
   if (!outboxId || outboxRevision === null) {
-    throw new Error("Persisted invitation outbox ID and revision are required to retry.");
+    const receipt = requireRpcAvailable(await preMeetingRpcService.managePreMeeting({
+      action: "read_invitations", tenantId, recordId: params.recordId, requestId: null, payload: {},
+    }), "Reading invitation retry target");
+    const targets = (receipt.items ?? []).filter(item =>
+      (outboxId ? item.id === outboxId : (item.state === "failed" || item.status === "failed")),
+    );
+    if (targets.length !== 1) throw new Error("Invitation retry target is unavailable or ambiguous.");
+    const target = targets[0];
+    outboxId = requiredIdentity(target.id, "Invitation outbox identity");
+    outboxRevision = requiredRevision(target.revision, "Invitation revision");
   }
 
   const res = await preMeetingRpcService.managePreMeeting({
@@ -271,9 +264,9 @@ export async function retryMeetingInvitations(params: {
     recordId: params.recordId,
     requestId: params.requestId,
     payload: {
-      meeting_revision: meetingRevision,
-      outbox_id: outboxId,
-      revision: outboxRevision,
+      meeting_revision: requiredRevision(meetingRevision, "Meeting revision"),
+      outbox_id: requiredIdentity(outboxId, "Outbox identity"),
+      revision: requiredRevision(outboxRevision, "Outbox revision"),
     },
   });
   return requireRpcAvailable(res, "Retrying meeting invitations");
@@ -299,9 +292,7 @@ export async function updateParticipantRsvpAtomic(params: {
   const canonicalRecordId = params.recordId || params.meetingId;
 
   let meetingRevision =
-    typeof params.meetingRevision === "number" && params.meetingRevision >= 1
-      ? Math.trunc(params.meetingRevision)
-      : null;
+    params.meetingRevision == null ? null : requiredRevision(params.meetingRevision, "Meeting revision");
   let rsvpRevision =
     typeof params.rsvpRevision === "number" && params.rsvpRevision >= 1
       ? Math.trunc(params.rsvpRevision)
@@ -318,26 +309,24 @@ export async function updateParticipantRsvpAtomic(params: {
     const myRsvp = requireRpcAvailable(myRsvpRes, "Reading current RSVP state");
     if (meetingRevision === null) {
       const mRev = Number(myRsvp.raw.meeting_revision ?? myRsvp.revision ?? 0);
-      if (Number.isFinite(mRev) && mRev >= 1) meetingRevision = Math.trunc(mRev);
+      meetingRevision = requiredRevision(mRev, "Meeting revision");
     }
     if (rsvpRevision === null) {
       const rRev = Number(myRsvp.raw.rsvp_revision ?? 0);
       if (Number.isFinite(rRev) && rRev >= 1) {
         rsvpRevision = Math.trunc(rRev);
-      } else if (params.rsvpId) {
+      } else {
         const rsvpMeta = await readEntityRecordMeta("bms.rsvp", params.rsvpId, tenantId);
-        if (rsvpMeta?.revision) rsvpRevision = rsvpMeta.revision;
+        rsvpRevision = requiredRevision(rsvpMeta?.revision, "RSVP revision");
       }
     }
   }
 
-  if (meetingRevision === null || rsvpRevision === null) {
-    throw new Error("Authoritative meeting and RSVP revisions are required to respond.");
-  }
-
+  // SQL contract forbids `proxy_nominee` key in `convay_premeeting_manage('respond')` payload
+  // and permits `decline_reason` only when `response === 'Declined'`.
   const respondPayload: Record<string, unknown> = {
-    meeting_revision: meetingRevision,
-    rsvp_revision: rsvpRevision,
+    meeting_revision: requiredRevision(meetingRevision, "Meeting revision"),
+    rsvp_revision: requiredRevision(rsvpRevision, "RSVP revision"),
     response: params.response,
     ...(params.response === "Declined" && params.declineReason.trim()
       ? { decline_reason: params.declineReason.trim() }
@@ -551,6 +540,7 @@ export async function confirmParticipantRosterAtomic(params: {
   let expectedRosterHash = params.expectedRosterHash ?? null;
 
   if (expectedRevision === null || expectedRosterHash === null) {
+    // Dry-run confirmRoster returns both meeting_revision and computed roster_hash
     const dryView = await preMeetingRpcService.confirmRoster({
       tenantId,
       recordId: canonicalRecordId,
@@ -774,17 +764,13 @@ export async function publishBoardPackAtomic(params: {
     }
   }
 
-  if (expectedRevision === null) {
-    throw new Error("Persisted board pack revision is required to freeze and publish.");
-  }
-
   const rpcRes = await preMeetingRpcService.manageMeetingPack({
     action: "freeze",
     tenantId: resolvedTenantId,
     packId: params.packId,
     requestId: params.requestId,
     payload: {
-      expected_revision: expectedRevision,
+      expected_revision: requiredRevision(expectedRevision, "Board pack revision"),
       ...(reviewDeadline ? { review_deadline: reviewDeadline } : {}),
     },
   });
@@ -896,130 +882,62 @@ export async function queueMeetingReminderAtomic(params: {
   hoursBefore: number;
   channel: string;
   targetScope: string;
-  targetCount: number;
+  targetCount?: number;
   message: string;
   actorName: string;
   requestId: string;
   meetingRevision?: number | null;
   userIds?: string[];
   scheduledFor?: string | null;
-  packId?: string | null;
-}): Promise<{ deliveryId: string; viaRpc: boolean }> {
+ }): Promise<{ deliveryId: string; viaRpc: boolean; queuedCount: number }> {
   const deliveryId = stableRecordId("DLV-REM", params.meetingId, params.requestId);
   const canonicalRecordId = params.recordId || params.meetingId;
   const tenantId = resolveMeetingTenantId(params.tenantId);
 
-  let meetingRevision =
-    typeof params.meetingRevision === "number" && params.meetingRevision >= 1
-      ? Math.trunc(params.meetingRevision)
-      : null;
-  let userIds = Array.isArray(params.userIds)
-    ? params.userIds.map((u) => String(u).trim()).filter(Boolean)
-    : [];
-
-  const rosterRes = await preMeetingRpcService.readRoster({
-    tenantId,
-    recordId: canonicalRecordId,
-  });
-  const roster = requireRpcAvailable(rosterRes, "Reading pre-meeting roster for reminder queue");
-  if (meetingRevision === null) {
-    meetingRevision = roster.revision ?? null;
-    if (meetingRevision === null) {
-      throw new Error("Meeting revision required for reminder queue.");
-    }
+  const { revision: meetingRevision, recipients } = await readRecipientRoster(
+    tenantId, canonicalRecordId, params.meetingRevision,
+  );
+  const scope = params.targetScope === "All Participants" ? "All Meeting Participants" : params.targetScope;
+  if (!["All Meeting Participants", "Pending RSVPs", "Unacknowledged Documents"].includes(scope)) {
+    throw new Error("Unsupported reminder recipient scope.");
   }
-
-  const rosterParticipants = roster.participants ?? [];
-  if (userIds.length === 0) {
-    if (params.targetScope === "Pending RSVPs") {
-      userIds = rosterParticipants
-        .filter((p) => String(p.response ?? "Pending").toLowerCase() === "pending")
-        .map((p) => String(p.user_id ?? p.participant_id ?? "").trim())
-        .filter(Boolean);
-    } else if (params.targetScope === "Unacknowledged Documents") {
-      const candidatePackId = params.packId?.trim() || `BPK-${canonicalRecordId}`;
-      const ackReceipt = await readBoardPackAcknowledgements({ tenantId, packId: candidatePackId });
-      const acknowledgedActors = new Set<string>();
-      const collectAcks = (entries: unknown) => {
-        if (!Array.isArray(entries)) return;
-        for (const entry of entries) {
-          if (!entry || typeof entry !== "object") continue;
-          const row = entry as Record<string, unknown>;
-          if (typeof row.user_id === "string" && row.user_id.trim()) acknowledgedActors.add(row.user_id.trim());
-          if (typeof row.actor === "string" && row.actor.trim()) acknowledgedActors.add(row.actor.trim());
-          if (typeof row.participant_id === "string" && row.participant_id.trim()) acknowledgedActors.add(row.participant_id.trim());
-        }
-      };
-      collectAcks(ackReceipt?.items);
-      collectAcks((ackReceipt?.raw as Record<string, unknown> | undefined)?.acknowledgements);
-
-      userIds = rosterParticipants
-        .filter((p) => {
-          const uid = String(p.user_id ?? "").trim();
-          const pid = String(p.participant_id ?? "").trim();
-          const isAcked = (uid && acknowledgedActors.has(uid)) || (pid && acknowledgedActors.has(pid));
-          return !isAcked;
-        })
-        .map((p) => String(p.user_id ?? p.participant_id ?? "").trim())
-        .filter(Boolean);
-    } else {
-      userIds = rosterParticipants
-        .map((p) => String(p.user_id ?? p.participant_id ?? "").trim())
-        .filter(Boolean);
-    }
+  if (!Number.isFinite(params.hoursBefore) || params.hoursBefore < 1 || params.hoursBefore > 720 ||
+      !Number.isSafeInteger(params.hoursBefore * 3600)) {
+    throw new Error("Reminder lead hours must be between 1 and 720.");
   }
-
-  if (userIds.length === 0) {
-    throw new Error(
-      `Empty target audience for reminder scope "${params.targetScope}". No queue mutation or success receipt.`,
-    );
+  const preview = requireRpcAvailable(await preMeetingRpcService.manageMeetingReminders({
+    action: "read", tenantId, recordId: canonicalRecordId, requestId: null,
+    payload: { target_scope: scope, hours_before: params.hoursBefore },
+  }), "Reading authoritative reminder recipients");
+  const raw = preview.raw;
+  if (raw.record_id !== canonicalRecordId || raw.tenant_id !== tenantId ||
+      requiredRevision(raw.meeting_revision, "Reminder meeting revision") !== meetingRevision ||
+      raw.target_scope !== scope || Number(raw.hours_before) !== params.hoursBefore ||
+      !Array.isArray(raw.user_ids)) {
+    throw new Error("Reminder recipient evidence changed. Refresh and retry.");
   }
-
-  let scheduledFor =
-    typeof params.scheduledFor === "string" && params.scheduledFor.trim()
-      ? params.scheduledFor.trim().replace(/\.\d{3}Z$/, "Z")
-      : "";
-
-  if (!scheduledFor) {
-    const meetingMeta = await readEntityRecordMeta("bms.meetings", canonicalRecordId, tenantId);
-    const meetingDate =
-      typeof meetingMeta?.payload?.meeting_date === "string"
-        ? meetingMeta.payload.meeting_date.trim()
-        : "";
-    const rawStartTime =
-      typeof meetingMeta?.payload?.start_time === "string"
-        ? meetingMeta.payload.start_time.trim()
-        : "";
-    const tzLabel =
-      typeof meetingMeta?.payload?.time_zone === "string"
-        ? meetingMeta.payload.time_zone.trim()
-        : typeof meetingMeta?.payload?.timezone === "string"
-          ? meetingMeta.payload.timezone.trim()
-          : "UTC";
-
-    if (/^\d{4}-\d{2}-\d{2}$/.test(meetingDate.slice(0, 10))) {
-      const timeMatch = rawStartTime.match(/(\d{2}:\d{2}(?::\d{2})?)/);
-      const timePart = timeMatch
-        ? timeMatch[1].length === 5
-          ? `${timeMatch[1]}:00`
-          : timeMatch[1]
-        : "09:00:00";
-      const utcLocalMs = Date.parse(`${meetingDate.slice(0, 10)}T${timePart}Z`);
-      if (!Number.isFinite(utcLocalMs)) {
-        throw new Error("Persisted meeting schedule timestamp is invalid for reminder scheduling.");
-      }
-      const offsetMs = parseTimezoneOffsetMinutes(tzLabel) * 60_000;
-      const actualStartUtcMs = utcLocalMs - offsetMs;
-      const leadMs = Math.max(1, Number(params.hoursBefore) || 24) * 3_600_000;
-      scheduledFor = formatUtcSecondsIso(actualStartUtcMs - leadMs);
-    } else {
-      throw new Error(
-        "Meeting schedule required for reminder scheduling. Cannot invent reminder time.",
-      );
-    }
+  const eligible = scope === "Pending RSVPs" ? recipients.filter(p => p.response === "Pending") :
+    scope === "Unacknowledged Documents" ? recipients.filter(p => p.response === "Accepted") : recipients;
+  const allowed = new Set(eligible.map(p => p.userId));
+  if (raw.user_ids.length === 0) {
+    throw new Error(`Empty target audience for reminder scope "${params.targetScope}". No eligible recipients; no reminder was queued.`);
   }
-
-  const uniqueUserIds = Array.from(new Set(userIds)).sort();
+  const eligibleIds = exactUserIds(raw.user_ids as string[], allowed);
+  if (scope !== "Unacknowledged Documents" && !sameRecipientSet(eligibleIds, eligible.map(p => p.userId).sort())) {
+    throw new Error("Reminder recipient evidence changed. Refresh and retry.");
+  }
+  const uniqueUserIds = params.userIds === undefined ? eligibleIds : exactUserIds(params.userIds, allowed);
+  if (!sameRecipientSet(uniqueUserIds, eligibleIds)) {
+    throw new Error("Reminder recipient selection differs from the selected scope. Refresh and retry.");
+  }
+  const scheduledFor = raw.scheduled_for;
+  if (typeof scheduledFor !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(scheduledFor) ||
+      !Number.isFinite(Date.parse(scheduledFor))) {
+    throw new Error("Verified reminder schedule is unavailable.");
+  }
+  if (params.scheduledFor != null && Date.parse(params.scheduledFor) !== Date.parse(scheduledFor)) {
+    throw new Error("Requested reminder time differs from the saved meeting schedule.");
+  }
 
   const rpcRes = await preMeetingRpcService.manageMeetingReminders({
     action: "queue",
@@ -1027,18 +945,23 @@ export async function queueMeetingReminderAtomic(params: {
     recordId: canonicalRecordId,
     requestId: params.requestId,
     payload: {
-      meeting_revision: meetingRevision,
+      meeting_revision: requiredRevision(meetingRevision, "Meeting revision"),
       user_ids: uniqueUserIds,
       scheduled_for: scheduledFor,
+      target_scope: scope,
+      hours_before: params.hoursBefore,
     },
   });
 
   const receipt = requireRpcAvailable(rpcRes, "Queueing meeting reminders");
+  const actualIds = exactUserIds((receipt.items ?? []).map(item => requiredIdentity(item.user_id, "Queued recipient")), allowed);
+  if (!sameRecipientSet(actualIds, uniqueUserIds)) throw new Error("Reminder receipt recipient mismatch.");
   const firstItem = receipt.items?.[0];
   return {
     deliveryId:
       (typeof firstItem?.id === "string" && firstItem.id) || receipt.record_id || deliveryId,
     viaRpc: true,
+    queuedCount: actualIds.length,
   };
 }
 
@@ -1053,52 +976,28 @@ export async function retryMeetingReminder(params: {
 }): Promise<PreMeetingReceipt> {
   const tenantId = resolveMeetingTenantId(params.tenantId);
   let meetingRevision =
-    typeof params.meetingRevision === "number" && params.meetingRevision >= 1
-      ? Math.trunc(params.meetingRevision)
-      : null;
-  let outboxId = (params.outboxId || params.reminderId || "").trim();
+    params.meetingRevision == null ? null : requiredRevision(params.meetingRevision, "Meeting revision");
+  let outboxId = params.outboxId || params.reminderId || "";
   let outboxRevision =
-    typeof params.revision === "number" && params.revision >= 1
-      ? Math.trunc(params.revision)
-      : null;
+    params.revision == null ? null : requiredRevision(params.revision, "Outbox revision");
 
   if (meetingRevision === null) {
-    const rosterRes = await preMeetingRpcService.readRoster({
-      tenantId,
-      recordId: params.recordId,
-    });
-    const roster = requireRpcAvailable(rosterRes, "Reading roster revision for reminder retry");
-    meetingRevision = roster.revision;
-  }
-
-  if (!outboxId || outboxRevision === null) {
-    const remRes = await preMeetingRpcService.manageMeetingReminders({
-      action: "read",
-      tenantId,
-      recordId: params.recordId,
-      requestId: null,
-      payload: {},
-    });
-    const remReceipt = requireRpcAvailable(remRes, "Reading reminder outbox for retry");
-    const items = Array.isArray(remReceipt.items) ? remReceipt.items : [];
-    const target =
-      items.find((it) => it.state === "failed" || it.status === "failed") ?? items[0];
-    if (!outboxId && typeof target?.id === "string") {
-      outboxId = target.id.trim();
-    }
-    if (outboxRevision === null && target?.revision !== undefined) {
-      const parsedRev = Number(target.revision);
-      if (Number.isFinite(parsedRev) && parsedRev >= 1) {
-        outboxRevision = Math.trunc(parsedRev);
-      }
-    }
-  }
-
-  if (meetingRevision === null) {
-    throw new Error("Persisted meeting revision is required to retry a reminder.");
+    const roster = requireRpcAvailable(await preMeetingRpcService.readRoster({
+      tenantId, recordId: params.recordId,
+    }), "Reading meeting revision for retry");
+    meetingRevision = requiredRevision(roster.revision, "Meeting revision");
   }
   if (!outboxId || outboxRevision === null) {
-    throw new Error("Persisted reminder outbox ID and revision are required to retry.");
+    const receipt = requireRpcAvailable(await preMeetingRpcService.manageMeetingReminders({
+      action: "read", tenantId, recordId: params.recordId, requestId: null, payload: {},
+    }), "Reading reminder retry target");
+    const targets = (receipt.items ?? []).filter(item =>
+      (outboxId ? item.id === outboxId : (item.state === "failed" || item.status === "failed")),
+    );
+    if (targets.length !== 1) throw new Error("Reminder retry target is unavailable or ambiguous.");
+    const target = targets[0];
+    outboxId = requiredIdentity(target.id, "Reminder outbox identity");
+    outboxRevision = requiredRevision(target.revision, "Reminder revision");
   }
 
   const res = await preMeetingRpcService.manageMeetingReminders({
@@ -1107,9 +1006,9 @@ export async function retryMeetingReminder(params: {
     recordId: params.recordId,
     requestId: params.requestId,
     payload: {
-      meeting_revision: meetingRevision,
-      outbox_id: outboxId,
-      revision: outboxRevision,
+      meeting_revision: requiredRevision(meetingRevision, "Meeting revision"),
+      outbox_id: requiredIdentity(outboxId, "Outbox identity"),
+      revision: requiredRevision(outboxRevision, "Outbox revision"),
     },
   });
   return requireRpcAvailable(res, "Retrying a queued meeting reminder");

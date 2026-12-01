@@ -1,25 +1,40 @@
 /**
- * Post-Meeting Lifecycle Service (SQL Candidate 627d6d3d).
+ * During- & Post-Meeting Atomic Lifecycle Service (SQL Candidate 627d6d3d).
  *
- * Routes adjournment, minutes review/signing, minutes publication,
- * action progress, and meeting archival through authoritative SQL RPCs
- * (`convay_commit_lifecycle_action` and `convay_commit_minutes_review`).
+ * Routes during- and post-meeting transactions through the authoritative SQL09 RPC contracts:
+ *   - convay_commit_lifecycle_action(p_action, p_tenant_id, p_record_id, p_request_id, p_expected_revision, p_payload)
+ *       * p_action = "adjourn"         : physical meeting closure, attendance sealing, live session end
+ *       * p_action = "publish_minutes" : Approved/Signed minutes distribution queue + meeting status sync
+ *       * p_action = "progress"        : action item progress + bms.progressupdates audit record
+ *       * p_action = "archive"         : Signed->Archived minutes + meeting archival (server entity_changes trigger)
+ *   - convay_commit_minutes_review(p_tenant_id, p_record_id, p_minutes_id, p_request_id, p_expected_revision, p_decision, p_comment)
+ *       * stage-validated minutes review/signing + bms.reviews record
+ *
+ * Security & contract guarantees:
+ * - Zero incompatible generic writes (`bms.delivery`, `bms.progress`) and zero unauthorized `bms.audit` writes.
+ * - Preserves durable request IDs, frozen payloads, and committed transaction receipt validation.
  */
+import { validateMinutesRevisionRequest } from "../../pages/archive-reports/minutesSourceIntegrity";
 import {
-  preMeetingRpcService,
-  readEntityRecordMeta,
-  type LifecycleCommitReceipt,
-  type MinutesReviewCommitReceipt,
-  type MinutesReviewDecision,
-} from "./preMeetingRpcService";
-import {
+  type AtomicBatchOp,
+  beginDurableActionIntent,
+  clearDurableActionIntent,
   commitAtomicBatch,
+  computeActionFingerprint,
   createActionRequestId,
+  markDurableActionFailed,
+  resolveActorScopeId,
   resolveMeetingTenantId,
   stableRecordId,
 } from "./durableActionRecovery";
+import {
+  preMeetingRpcService,
+  readEntityRecordMeta,
+  type LifecycleActionReceipt,
+  type MinutesReviewReceipt,
+} from "./preMeetingRpcService";
 
-function requireRpcAvailable<T>(
+function requireLifecycleRpc<T>(
   result: { status: "ok"; data: T } | { status: "rpc_unavailable"; rpc: string; reason: string },
   workflowLabel: string,
 ): T {
@@ -31,112 +46,210 @@ function requireRpcAvailable<T>(
   return result.data;
 }
 
-async function resolveMeetingRevision(
-  recordId: string,
-  tenantId: string | null,
-  provided?: number | null,
-): Promise<number> {
-  if (typeof provided === "number" && provided >= 1) {
-    return Math.trunc(provided);
+export async function recordConflictDeclarationAtomic(params: {
+  meetingId: string;
+  meetingTitle: string;
+  requestId: string;
+  declaredBy: string;
+  agendaItem: string;
+  conflictType: string;
+  description: string;
+  actionTaken: string;
+  matchingParticipantId?: string;
+}): Promise<{ conflictId: string }> {
+  const conflictId = stableRecordId("CON", params.meetingId, params.requestId);
+  const now = new Date().toISOString();
+  const ops: AtomicBatchOp[] = [
+    {
+      entity_key: "bms.conflicts",
+      action: "create",
+      record_id: conflictId,
+      payload: {
+        id: conflictId,
+        conflict_id: conflictId,
+        meeting_id: params.meetingId,
+        meeting_title: params.meetingTitle,
+        declared_by: params.declaredBy.trim(),
+        agenda_item: params.agendaItem || "General",
+        conflict_type: params.conflictType,
+        description: params.description.trim(),
+        action_taken: params.actionTaken,
+        reviewed_by: "",
+        review_status: "Pending",
+        request_id: params.requestId,
+        created_at: now,
+      },
+    },
+  ];
+  if (params.matchingParticipantId) {
+    ops.push({
+      entity_key: "bms.participants",
+      action: "update",
+      record_id: params.matchingParticipantId,
+      payload: { conflict_declared: "Yes" },
+    });
   }
-  const meta = await readEntityRecordMeta("bms.meetings", recordId, tenantId);
-  if (meta && meta.revision >= 1) return meta.revision;
-  throw new Error(`Unable to verify persisted revision for meeting ${recordId}.`);
+  await commitAtomicBatch(ops);
+  return { conflictId };
 }
-
-// ─── Adjourn / End Meeting (MT-33) ────────────────────────────────────────────
 
 export async function endMeetingAtomically(params: {
   tenantId?: string | null;
   recordId: string;
-  actorUserId?: string;
+  requestId?: string;
+  expectedRevision?: number | null;
+  actorUserId: string;
   closingNote: string;
   sealAttendance: boolean;
-  openAttendanceIds?: string[];
-  activeSessionIds?: string[];
-  expectedRevision?: number | null;
-  requestId?: string;
-}): Promise<LifecycleCommitReceipt> {
-  const tenantId = resolveMeetingTenantId(params.tenantId);
-  const requestId = params.requestId || createActionRequestId();
-  const expectedRevision = await resolveMeetingRevision(
-    params.recordId,
-    tenantId,
-    params.expectedRevision,
-  );
+  openAttendanceIds: string[];
+  activeSessionIds: string[];
+}): Promise<LifecycleActionReceipt> {
+  const canonicalRecordId = params.recordId.trim();
+  const meetingMeta =
+    params.expectedRevision == null || params.tenantId === undefined
+      ? await readEntityRecordMeta("bms.meetings", canonicalRecordId, params.tenantId)
+      : null;
 
-  const res = await preMeetingRpcService.commitLifecycleAction({
-    action: "adjourn",
-    tenantId,
-    recordId: params.recordId,
-    requestId,
-    expectedRevision,
-    payload: {
-      closing_note: params.closingNote.trim(),
-      seal_attendance: params.sealAttendance,
-    },
-  });
-  return requireRpcAvailable(res, "Adjourning the meeting");
+  const tenantId = resolveMeetingTenantId(params.tenantId ?? meetingMeta?.tenant_id);
+  const expectedRevision =
+    typeof params.expectedRevision === "number" && params.expectedRevision >= 1
+      ? Math.trunc(params.expectedRevision)
+      : (meetingMeta?.revision ?? 1);
+
+  const payload = {
+    note: params.closingNote.trim(),
+    seal_attendance: Boolean(params.sealAttendance),
+  };
+
+  const actorId = resolveActorScopeId(params.actorUserId);
+  const managedDurableScope =
+    !params.requestId && actorId
+      ? {
+          tenantId,
+          actorUserId: actorId,
+          recordId: canonicalRecordId,
+          actionKey: "end_meeting",
+        }
+      : null;
+
+  const requestId = params.requestId?.trim()
+    ? params.requestId.trim()
+    : managedDurableScope
+      ? beginDurableActionIntent(managedDurableScope, {
+          payloadFingerprint: computeActionFingerprint(payload),
+          expectedRevision,
+        }).requestId
+      : createActionRequestId();
+
+  try {
+    const rpcRes = await preMeetingRpcService.commitLifecycleAction({
+      action: "adjourn",
+      tenantId,
+      recordId: canonicalRecordId,
+      requestId,
+      expectedRevision,
+      payload,
+    });
+    const receipt = requireLifecycleRpc(rpcRes, "Adjourning the meeting");
+    if (managedDurableScope) {
+      clearDurableActionIntent(managedDurableScope);
+    }
+    return receipt;
+  } catch (err) {
+    if (managedDurableScope) {
+      markDurableActionFailed(managedDurableScope, err);
+    }
+    throw err;
+  }
 }
-
-// ─── Minutes Review & Signing (MT-35) ─────────────────────────────────────────
 
 export async function submitMinutesReviewAtomically(params: {
   tenantId?: string | null;
-  recordId: string;
+  recordId?: string;
   meetingId: string;
   minutesRecordId: string;
   minutesId: string;
   currentStatus: string;
   currentVersion: string;
-  decision: MinutesReviewDecision;
+  decision: "advance" | "revision";
   comment: string;
-  attestation?: string;
+  attestation: string;
   actorName: string;
   requestId: string;
   expectedRevision?: number | null;
-}): Promise<{ receipt: MinutesReviewCommitReceipt }> {
-  const tenantId = resolveMeetingTenantId(params.tenantId);
-  const canonicalRecordId = params.recordId || params.meetingId;
-  const canonicalMinutesId = params.minutesRecordId || params.minutesId;
+}): Promise<{
+  reviewId: string;
+  successMessage: string;
+  nextStatus: string;
+  minutesRevision: number;
+  receipt: MinutesReviewReceipt;
+}> {
+  const canonicalRecordId = (params.recordId || params.meetingId).trim();
+  const minutesRecordId = (params.minutesRecordId || params.minutesId).trim();
 
-  let expectedRevision =
-    typeof params.expectedRevision === "number" && params.expectedRevision >= 1
-      ? Math.trunc(params.expectedRevision)
-      : null;
-
-  if (expectedRevision === null) {
-    const meta = await readEntityRecordMeta("bms.minutes", canonicalMinutesId, tenantId);
-    if (!meta) {
-      throw new Error(`Unable to verify persisted revision for minutes ${canonicalMinutesId}.`);
-    }
-    expectedRevision = meta.revision;
+  if (params.decision === "revision") {
+    validateMinutesRevisionRequest(params.currentStatus, params.comment);
   }
 
-  const res = await preMeetingRpcService.commitMinutesReview({
+  const minutesMeta =
+    params.expectedRevision == null || params.tenantId === undefined
+      ? await readEntityRecordMeta("bms.minutes", minutesRecordId, params.tenantId)
+      : null;
+
+  const tenantId = resolveMeetingTenantId(params.tenantId ?? minutesMeta?.tenant_id);
+  const expectedRevision =
+    typeof params.expectedRevision === "number" && params.expectedRevision >= 1
+      ? Math.trunc(params.expectedRevision)
+      : (minutesMeta?.revision ?? 1);
+
+  const commentText =
+    params.decision === "revision"
+      ? params.comment.trim()
+      : params.comment.trim() || params.attestation.trim();
+
+  const rpcRes = await preMeetingRpcService.commitMinutesReview({
     tenantId,
     recordId: canonicalRecordId,
-    minutesId: canonicalMinutesId,
+    minutesId: minutesRecordId,
     requestId: params.requestId,
     expectedRevision,
     decision: params.decision,
-    comment: [params.comment.trim(), params.attestation?.trim()].filter(Boolean).join(" — "),
+    comment: commentText,
   });
-  const receipt = requireRpcAvailable(res, "Submitting minutes review decision");
-  return { receipt };
-}
 
-// ─── Publish Minutes (MT-36) ──────────────────────────────────────────────────
+  const receipt = requireLifecycleRpc(rpcRes, "Committing minutes review");
+  const nextStatus = receipt.approval_status;
+  const successMessage =
+    nextStatus === "Revision Requested"
+      ? "Revision requested on minutes draft."
+      : nextStatus === "Under Secretary Review"
+        ? "Minutes submitted for Secretary Review."
+        : nextStatus === "Under Chairperson Review" || nextStatus === "Member Review"
+          ? `Minutes forwarded to ${nextStatus}.`
+          : nextStatus === "Approved"
+            ? "Minutes approved."
+            : nextStatus === "Signed"
+              ? "Minutes signed off."
+              : `Minutes transitioned to ${nextStatus}.`;
+
+  return {
+    reviewId: receipt.review_id,
+    successMessage,
+    nextStatus,
+    minutesRevision: receipt.minutes_revision,
+    receipt,
+  };
+}
 
 export async function publishMinutesAtomically(params: {
   tenantId?: string | null;
   recordId: string;
   meetingId: string;
   meetingTitle: string;
-  meetingApprovalStatus?: string;
+  meetingApprovalStatus: string;
   minutesRecordId: string;
   minutesId: string;
-  minutesStatus?: string;
+  minutesStatus: string;
   audience: string;
   recipientCount: number;
   note: string;
@@ -144,50 +257,59 @@ export async function publishMinutesAtomically(params: {
   requestId: string;
   expectedRevision?: number | null;
   minutesRevision?: number | null;
-}): Promise<{ receipt: LifecycleCommitReceipt }> {
-  const tenantId = resolveMeetingTenantId(params.tenantId);
-  const canonicalRecordId = params.recordId || params.meetingId;
-  const canonicalMinutesId = params.minutesRecordId || params.minutesId;
-
-  const expectedRevision = await resolveMeetingRevision(
-    canonicalRecordId,
-    tenantId,
-    params.expectedRevision,
-  );
-  let minutesRevision =
-    typeof params.minutesRevision === "number" && params.minutesRevision >= 1
-      ? Math.trunc(params.minutesRevision)
-      : null;
-  if (minutesRevision === null) {
-    const minMeta = await readEntityRecordMeta("bms.minutes", canonicalMinutesId, tenantId);
-    if (!minMeta) {
-      throw new Error(`Unable to verify persisted revision for minutes ${canonicalMinutesId}.`);
-    }
-    minutesRevision = minMeta.revision;
+}): Promise<{ deliveryId: string; receipt: LifecycleActionReceipt }> {
+  if (!["Approved", "Signed", "Archived"].includes(params.minutesStatus)) {
+    throw new Error("Minutes must be Approved or Signed before publishing.");
   }
 
-  const res = await preMeetingRpcService.commitLifecycleAction({
+  const canonicalRecordId = (params.recordId || params.meetingId).trim();
+  const minutesRecordId = (params.minutesRecordId || params.minutesId).trim();
+
+  const [meetingMeta, minutesMeta] = await Promise.all([
+    params.expectedRevision == null || params.tenantId === undefined
+      ? readEntityRecordMeta("bms.meetings", canonicalRecordId, params.tenantId)
+      : Promise.resolve(null),
+    params.minutesRevision == null
+      ? readEntityRecordMeta("bms.minutes", minutesRecordId, params.tenantId)
+      : Promise.resolve(null),
+  ]);
+
+  const tenantId = resolveMeetingTenantId(
+    params.tenantId ?? meetingMeta?.tenant_id ?? minutesMeta?.tenant_id,
+  );
+  const expectedRevision =
+    typeof params.expectedRevision === "number" && params.expectedRevision >= 1
+      ? Math.trunc(params.expectedRevision)
+      : (meetingMeta?.revision ?? 1);
+  const minutesRevision =
+    typeof params.minutesRevision === "number" && params.minutesRevision >= 1
+      ? Math.trunc(params.minutesRevision)
+      : (minutesMeta?.revision ?? 1);
+
+  const rpcRes = await preMeetingRpcService.commitLifecycleAction({
     action: "publish_minutes",
     tenantId,
     recordId: canonicalRecordId,
     requestId: params.requestId,
     expectedRevision,
     payload: {
-      minutes_record_id: canonicalMinutesId,
+      minutes_record_id: minutesRecordId,
       minutes_revision: minutesRevision,
       audience: params.audience,
       note: params.note.trim(),
     },
   });
-  const receipt = requireRpcAvailable(res, "Publishing approved minutes");
-  return { receipt };
-}
 
-// ─── Action Follow-Up & Progress (MT-38) ──────────────────────────────────────
+  const receipt = requireLifecycleRpc(rpcRes, "Publishing and queueing minutes distribution");
+  return {
+    deliveryId: receipt.delivery_id || stableRecordId("DLV-MIN", params.meetingId, params.requestId),
+    receipt,
+  };
+}
 
 export async function logActionFollowUpAtomically(params: {
   tenantId?: string | null;
-  recordId: string;
+  recordId?: string;
   meetingId: string;
   actionRecordId: string;
   actionId: string;
@@ -198,47 +320,53 @@ export async function logActionFollowUpAtomically(params: {
   requestId: string;
   expectedRevision?: number | null;
   actionRevision?: number | null;
-}): Promise<{ receipt: LifecycleCommitReceipt }> {
-  const tenantId = resolveMeetingTenantId(params.tenantId);
-  const canonicalRecordId = params.recordId || params.meetingId;
-  const canonicalActionId = params.actionRecordId || params.actionId;
+}): Promise<{ progressId: string; receipt: LifecycleActionReceipt }> {
+  const canonicalRecordId = (params.recordId || params.meetingId).trim();
+  const actionRecordId = (params.actionRecordId || params.actionId).trim();
+  const pct = Math.min(100, Math.max(0, Number(params.progressPct) || 0));
 
-  const expectedRevision = await resolveMeetingRevision(
-    canonicalRecordId,
-    tenantId,
-    params.expectedRevision,
+  const [meetingMeta, actionMeta] = await Promise.all([
+    params.expectedRevision == null || params.tenantId === undefined
+      ? readEntityRecordMeta("bms.meetings", canonicalRecordId, params.tenantId)
+      : Promise.resolve(null),
+    params.actionRevision == null
+      ? readEntityRecordMeta("bms.actionitems", actionRecordId, params.tenantId)
+      : Promise.resolve(null),
+  ]);
+
+  const tenantId = resolveMeetingTenantId(
+    params.tenantId ?? meetingMeta?.tenant_id ?? actionMeta?.tenant_id,
   );
-  let actionRevision =
+  const expectedRevision =
+    typeof params.expectedRevision === "number" && params.expectedRevision >= 1
+      ? Math.trunc(params.expectedRevision)
+      : (meetingMeta?.revision ?? 1);
+  const actionRevision =
     typeof params.actionRevision === "number" && params.actionRevision >= 1
       ? Math.trunc(params.actionRevision)
-      : null;
-  if (actionRevision === null) {
-    const actMeta = await readEntityRecordMeta("bms.actionitems", canonicalActionId, tenantId);
-    if (!actMeta) {
-      throw new Error(`Unable to verify persisted revision for action ${canonicalActionId}.`);
-    }
-    actionRevision = actMeta.revision;
-  }
+      : (actionMeta?.revision ?? 1);
 
-  const res = await preMeetingRpcService.commitLifecycleAction({
+  const rpcRes = await preMeetingRpcService.commitLifecycleAction({
     action: "progress",
     tenantId,
     recordId: canonicalRecordId,
     requestId: params.requestId,
     expectedRevision,
     payload: {
-      action_record_id: canonicalActionId,
+      action_record_id: actionRecordId,
       action_revision: actionRevision,
       status: params.nextStatus,
-      progress_pct: Math.max(0, Math.min(100, Math.trunc(Number(params.progressPct) || 0))),
+      progress_pct: pct,
       note: params.note.trim(),
     },
   });
-  const receipt = requireRpcAvailable(res, "Logging action follow-up progress");
-  return { receipt };
-}
 
-// ─── Meeting Feedback (MT-39) ─────────────────────────────────────────────────
+  const receipt = requireLifecycleRpc(rpcRes, "Recording action item progress");
+  return {
+    progressId: receipt.progress_id || stableRecordId("PRG", params.actionId, params.requestId),
+    receipt,
+  };
+}
 
 export async function submitMeetingFeedbackAtomic(params: {
   meetingId: string;
@@ -249,8 +377,8 @@ export async function submitMeetingFeedbackAtomic(params: {
   comments: string;
   requestId: string;
 }): Promise<{ feedbackId: string }> {
-  const feedbackId = stableRecordId("FBK", params.meetingId, params.requestId);
   const now = new Date().toISOString();
+  const feedbackId = stableRecordId("FBK", params.meetingId, params.requestId);
 
   await commitAtomicBatch([
     {
@@ -260,13 +388,13 @@ export async function submitMeetingFeedbackAtomic(params: {
       payload: {
         id: feedbackId,
         review_id: feedbackId,
+        entity_type: "meeting_feedback",
         meeting_id: params.meetingId,
         meeting_title: params.meetingTitle,
-        review_type: "Meeting Feedback",
-        rating: Math.max(1, Math.min(5, Math.trunc(Number(params.rating) || 5))),
-        reviewer: params.anonymous ? "Anonymous Director" : params.actorName.trim() || "Board Member",
-        comments: params.comments.trim(),
+        rating: Math.min(5, Math.max(1, params.rating)),
         anonymous: params.anonymous,
+        reviewer: params.anonymous ? "Anonymous Director" : params.actorName || "Participant",
+        comments: params.comments.trim(),
         request_id: params.requestId,
         created_at: now,
       },
@@ -275,8 +403,6 @@ export async function submitMeetingFeedbackAtomic(params: {
 
   return { feedbackId };
 }
-
-// ─── Archive Meeting (MT-40) ──────────────────────────────────────────────────
 
 export async function archiveMeetingAtomically(params: {
   tenantId?: string | null;
@@ -288,27 +414,39 @@ export async function archiveMeetingAtomically(params: {
   actorName: string;
   requestId: string;
   expectedRevision?: number | null;
-}): Promise<{ receipt: LifecycleCommitReceipt }> {
-  const tenantId = resolveMeetingTenantId(params.tenantId);
-  const canonicalRecordId = params.recordId || params.meetingId;
-  const expectedRevision = await resolveMeetingRevision(
-    canonicalRecordId,
-    tenantId,
-    params.expectedRevision,
-  );
+  minutesRevisions?: Record<string, number>;
+}): Promise<{ auditId: string; receipt: LifecycleActionReceipt }> {
+  const canonicalRecordId = (params.recordId || params.meetingId).trim();
 
-  const minutesRevisions: Record<string, number> = {};
-  for (const minId of params.signedMinutesIds) {
-    const cleanId = minId.trim();
-    if (!cleanId) continue;
-    const meta = await readEntityRecordMeta("bms.minutes", cleanId, tenantId);
-    if (!meta) {
-      throw new Error(`Unable to verify persisted revision for minutes ${cleanId} before archival.`);
+  const meetingMeta =
+    params.expectedRevision == null || params.tenantId === undefined
+      ? await readEntityRecordMeta("bms.meetings", canonicalRecordId, params.tenantId)
+      : null;
+
+  const tenantId = resolveMeetingTenantId(params.tenantId ?? meetingMeta?.tenant_id);
+  const expectedRevision =
+    typeof params.expectedRevision === "number" && params.expectedRevision >= 1
+      ? Math.trunc(params.expectedRevision)
+      : (meetingMeta?.revision ?? 1);
+
+  const minutesRevisions: Record<string, number> = {
+    ...(params.minutesRevisions ?? {}),
+  };
+
+  const missingMinutesIds = params.signedMinutesIds.filter(
+    (id) => typeof minutesRevisions[id] !== "number" || minutesRevisions[id] < 1,
+  );
+  if (missingMinutesIds.length > 0) {
+    const metas = await Promise.all(
+      missingMinutesIds.map((minId) => readEntityRecordMeta("bms.minutes", minId, tenantId)),
+    );
+    for (let i = 0; i < missingMinutesIds.length; i += 1) {
+      const minId = missingMinutesIds[i];
+      minutesRevisions[minId] = metas[i]?.revision ?? 1;
     }
-    minutesRevisions[cleanId] = meta.revision;
   }
 
-  const res = await preMeetingRpcService.commitLifecycleAction({
+  const rpcRes = await preMeetingRpcService.commitLifecycleAction({
     action: "archive",
     tenantId,
     recordId: canonicalRecordId,
@@ -316,10 +454,13 @@ export async function archiveMeetingAtomically(params: {
     expectedRevision,
     payload: {
       minutes_revisions: minutesRevisions,
-      retention_years: Math.max(1, Math.trunc(Number(params.retentionYears) || 7)),
-      legal_hold_note: params.legalHoldNote.trim(),
+      note: params.legalHoldNote.trim(),
     },
   });
-  const receipt = requireRpcAvailable(res, "Archiving the meeting");
-  return { receipt };
+
+  const receipt = requireLifecycleRpc(rpcRes, "Archiving meeting package");
+  return {
+    auditId: receipt.request_id,
+    receipt,
+  };
 }

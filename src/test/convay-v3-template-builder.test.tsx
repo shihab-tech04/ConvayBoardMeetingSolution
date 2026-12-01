@@ -1,6 +1,6 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const apiMocks = vi.hoisted(() => ({
   saveTemplateVersion: vi.fn(),
@@ -134,16 +134,16 @@ describe("V3 Meeting Template Builder restored UI & shared journeys", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Add Step" }));
     expect(screen.getByRole("heading", { name: "Add Meeting Step" })).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole("button", { name: "Add Step" })[1]);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Add Meeting Step" })).getByRole("button", { name: "Add Step: Details" }));
     expect(screen.getByRole("button", { name: "Step 1: Details" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Add Step" }));
-    const catalogButtons = screen.getAllByRole("button", { name: "Add Step" });
+    const catalogButtons = within(screen.getByRole("dialog", { name: "Add Meeting Step" })).getAllByRole("button", { name: /^Add Step:/ });
     // Add a non-overlapping supported step (e.g. Participants)
     const participantsCard = screen.getByTestId("catalog-option-MT-06");
-    const addParticipantsBtn = participantsCard.querySelector("button");
-    expect(addParticipantsBtn).not.toBeNull();
-    fireEvent.click(addParticipantsBtn!);
+    const addParticipantsBtn = within(participantsCard).getByRole("button", { name: "Add Step: Participants" });
+    expect(addParticipantsBtn).toBeEnabled();
+    fireEvent.click(addParticipantsBtn);
 
     // Reorder Steps modal is now enabled and opens independently
     const reorderBtn = screen.getByRole("button", { name: "Reorder Steps" });

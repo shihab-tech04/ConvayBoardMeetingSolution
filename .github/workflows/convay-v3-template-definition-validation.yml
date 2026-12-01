@@ -1,0 +1,115 @@
+name: Convay SQL-03 — isolated definition validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/sql/convay_template_definition_validation.sql'
+      - 'supabase/sql/convay_template_runtime_validation.sql'
+      - 'supabase/sql/convay_minutes_review_transaction.sql'
+      - 'supabase/sql/convay_lifecycle_transactions.sql'
+      - 'supabase/tests/v3_template_definition_validation/**'
+      - 'src/app/services/meetings/preMeetingLifecycleService.ts'
+      - 'src/app/services/meetings/preMeetingRpcService.ts'
+      - 'src/test/batch-a-mt01-25.test.tsx'
+      - 'src/test/mt01-41-full-integration-acceptance.test.tsx'
+      - '.github/workflows/convay-v3-template-definition-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-schema-auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: supabase/setup-cli@v2
+        with:
+          version: 2.122.1
+      - name: Start unlinked disposable Supabase PostgreSQL 17 and Auth
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_REF DATABASE_URL
+          mkdir -p "$RUNNER_TEMP/convay-sql03-auth"
+          cd "$RUNNER_TEMP/convay-sql03-auth"
+          supabase init
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path("supabase/config.toml")
+          s=p.read_text()
+          s,n=re.subn(r'(?m)^project_id\s*=.*$', 'project_id = "convay-sql03-auth"',s)
+          assert n==1
+          s,n=re.subn(r'(?m)^major_version\s*=\s*\d+\s*$', 'major_version = 17',s)
+          assert n==1
+          p.write_text(s)
+          PY
+          # Keep health checks. Exclude only UI/analytics services not used by this lane.
+          # Record diagnostics before cleanup and bound retries to a fresh local stack.
+          df -h / "$RUNNER_TEMP"
+          free -m
+          for attempt in 1 2; do
+            if supabase start -x studio,imgproxy,logflare,vector > "$RUNNER_TEMP/convay-local-start.log" 2>&1; then
+              echo "Disposable Supabase startup passed on attempt $attempt"
+              break
+            fi
+            echo "::warning::Disposable startup failed (attempt $attempt)"
+            python3 - "$RUNNER_TEMP/convay-local-start.log" <<'PY'
+          import re,sys
+          from pathlib import Path
+          for line in Path(sys.argv[1]).read_text(errors="replace").splitlines()[-120:]:
+              if not re.search(r"(?i)error|failed|unhealthy|no space|timeout|denied|health check|starting|stopping",line): continue
+              if re.search(r"(?i)password|secret|token|authorization|api.?key|jwt|credential|postgres(?:ql)?://",line): continue
+              line=re.sub(r"https?://[^\s]+","[url]",line)
+              line=re.sub(r"[A-Za-z0-9_-]{32,}","[redacted]",line)
+              print(line[:400])
+          PY
+            docker ps -a --format '{{.Names}} {{.Status}}' | grep 'convay-sql03-auth' || true
+            if [ "$attempt" = 2 ]; then exit 1; fi
+            supabase stop --no-backup >/dev/null 2>&1 || true
+          done
+          supabase status -o env > "$RUNNER_TEMP/convay-local.env"
+          chmod 600 "$RUNNER_TEMP/convay-local.env"
+      - name: Verify exact SQL-01 and SQL-02 candidate copies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin +refs/pull/331/head:refs/remotes/convay/sql01
+          git fetch --no-tags --depth=1 origin +refs/pull/332/head:refs/remotes/convay/sql02
+          test "$(git rev-parse refs/remotes/convay/sql01)" = "6869426f06d0ae921f5b6b4b175c7354f0a16975"
+          test "$(git rev-parse refs/remotes/convay/sql02)" = "465859e6ba8d0024f6995442f36bbdd4b72cd050"
+          mkdir -p "$RUNNER_TEMP/convay-candidates"
+          git show refs/remotes/convay/sql01:supabase/sql/convay_meeting_submission_recovery.sql > "$RUNNER_TEMP/convay-candidates/sql01.sql"
+          git show refs/remotes/convay/sql02:supabase/sql/convay_template_version_metadata.sql > "$RUNNER_TEMP/convay-candidates/sql02.sql"
+          cmp "$RUNNER_TEMP/convay-candidates/sql01.sql" supabase/sql/convay_meeting_submission_recovery.sql
+          cmp "$RUNNER_TEMP/convay-candidates/sql02.sql" supabase/sql/convay_template_version_metadata.sql
+      - name: Fetch exact existing staged scoped-attendance dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin a564edc240614aaeb1348d982a9aa3032e4edf72
+          test "$(git rev-parse FETCH_HEAD)" = "a564edc240614aaeb1348d982a9aa3032e4edf72"
+          git show FETCH_HEAD:supabase/tests/live_attendance_scoped/activation_candidate.sql > "$RUNNER_TEMP/convay-candidates/scoped-attendance.sql"
+          # Composition is disposable only; do not add to automatic migration discovery.
+      - name: Install frontend dependencies for real REST lane
+        run: pnpm install --frozen-lockfile
+      - name: Targeted recipient and meeting lifecycle frontend regression
+        run: pnpm exec vitest run src/test/batch-a-mt01-25.test.tsx src/test/mt01-41-full-integration-acceptance.test.tsx
+      - name: Replay SQL01–10 with genuine local Auth REST
+        run: python3 supabase/tests/v3_template_definition_validation/auth_replay.py "$RUNNER_TEMP/convay-local.env" "$RUNNER_TEMP/convay-candidates/scoped-attendance.sql"
+      - name: Stop isolated services and remove ephemeral credentials
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/convay-sql03-auth/supabase/config.toml" ]; then
+            cd "$RUNNER_TEMP/convay-sql03-auth"
+            supabase stop --no-backup >/dev/null 2>&1 || true
+          fi
+          rm -f "$RUNNER_TEMP/convay-local.env" "$RUNNER_TEMP/convay-local-start.log"

@@ -1,0 +1,46 @@
+name: Convay Meeting Widget — verification only
+on:
+  pull_request:
+    branches: [sql/v3-template-definition-validation]
+  push:
+    branches: [fix/meeting-widget-catalog-a11y-20261201]
+permissions:
+  contents: read
+concurrency:
+  group: convay-widget-verification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsc --noEmit --project tsconfig.release.json
+      - run: pnpm exec vitest run src/test/meeting-widget-catalog-accessibility.test.tsx
+      - run: pnpm test
+      - run: pnpm exec vitest run src/test/pages-router-basename.test.ts --config vite.pages.test.config.ts
+      - name: Build without deployment
+        env:
+          VITE_CONVAY_REGULAR_LIVE_ENABLED: "true"
+          VITE_CONVAY_QUICK_MEETING_ENABLED: "false"
+        run: pnpm exec vite build --config vite.figma.config.ts --base /ConvayBoardMeetingSolution/
+      - name: Reject accidental public AI Studio prompt exports
+        run: |
+          if [ -d dist/assets/aistudio ]; then
+            if find dist/assets/aistudio -type f \( -iname '*master*prompt*' -o -iname '*closure*prompt*' \) -print -quit | grep -q .; then
+              echo "::error::Internal AI Studio instruction artifact must not be published"
+              exit 1
+            fi
+          fi
+          touch dist/.nojekyll
+          test -f dist/.nojekyll

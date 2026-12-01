@@ -1,0 +1,59 @@
+name: Convay reconciled widget recovery checkpoint
+on:
+  push:
+    branches: [fix/meeting-widget-catalog-a11y-20261201]
+    paths:
+      - '.github/workflows/convay-widget-release-recovery.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  exact-source-recovery:
+    if: github.ref == 'refs/heads/fix/meeting-widget-catalog-a11y-20261201'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out exact candidate with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Capture complete Git history and verify a fresh restoration
+        env:
+          EXPECTED_MAIN: '049490bf7556d9ceb9dc8d136b1ce9bfd6aebb48'
+          EXPECTED_ACCEPTED: '6e639695f51e509193e1b7ca7f3b2f4265aca23b'
+        run: |
+          set -euo pipefail
+          git fetch --force --prune origin '+refs/heads/*:refs/remotes/origin/*'
+          git fetch --force origin '+refs/tags/*:refs/tags/*'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse refs/remotes/origin/main)" = "$EXPECTED_MAIN"
+          test "$(git rev-parse refs/remotes/origin/fix/meeting-widget-catalog-a11y-20261201)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$EXPECTED_MAIN" "$GITHUB_SHA"
+          git merge-base --is-ancestor "$EXPECTED_ACCEPTED" "$GITHUB_SHA"
+          mkdir -p recovery
+          git bundle create recovery/convay-reconciled-full-history.bundle --all
+          git bundle verify recovery/convay-reconciled-full-history.bundle
+          git clone --mirror recovery/convay-reconciled-full-history.bundle "$RUNNER_TEMP/convay-restore.git"
+          git --git-dir="$RUNNER_TEMP/convay-restore.git" fsck --full --strict --no-reflogs
+          for sha in "$EXPECTED_MAIN" "$EXPECTED_ACCEPTED" "$GITHUB_SHA"; do
+            git --git-dir="$RUNNER_TEMP/convay-restore.git" cat-file -e "$sha^{commit}"
+            test "$(git rev-parse "$sha^{tree}")" = "$(git --git-dir="$RUNNER_TEMP/convay-restore.git" rev-parse "$sha^{tree}")"
+          done
+          git --git-dir="$RUNNER_TEMP/convay-restore.git" merge-base --is-ancestor "$EXPECTED_MAIN" "$GITHUB_SHA"
+          git --git-dir="$RUNNER_TEMP/convay-restore.git" merge-base --is-ancestor "$EXPECTED_ACCEPTED" "$GITHUB_SHA"
+          git archive --format=tar "$GITHUB_SHA" > recovery/convay-candidate-source.tar
+          git --git-dir="$RUNNER_TEMP/convay-restore.git" archive --format=tar "$GITHUB_SHA" > "$RUNNER_TEMP/restored-source.tar"
+          cmp recovery/convay-candidate-source.tar "$RUNNER_TEMP/restored-source.tar"
+          git fetch --force origin '+refs/heads/main:refs/remotes/origin/main'
+          test "$(git rev-parse refs/remotes/origin/main)" = "$EXPECTED_MAIN"
+          printf 'MAIN_SHA=%s\nACCEPTED_SHA=%s\nCANDIDATE_SHA=%s\nRESTORE_PASS=true\n' "$EXPECTED_MAIN" "$EXPECTED_ACCEPTED" "$GITHUB_SHA" > recovery/RESTORE_CHECK.txt
+          (cd recovery && sha256sum convay-reconciled-full-history.bundle convay-candidate-source.tar RESTORE_CHECK.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
+          cat recovery/RESTORE_CHECK.txt recovery/SHA256SUMS
+      - name: Export verified recovery bundle for independent storage
+        uses: actions/upload-artifact@v4
+        with:
+          name: convay-reconciled-recovery
+          path: recovery/
+          retention-days: 30
+          if-no-files-found: error

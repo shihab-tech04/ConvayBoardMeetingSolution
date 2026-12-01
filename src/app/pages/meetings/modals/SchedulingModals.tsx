@@ -1,141 +1,106 @@
-/**
- * Scheduling Contextual Modals:
- *  - CreateAvailabilityPollModal
- *  - RescheduleMeetingModal
- */
-import React, { useRef, useState } from "react";
+import React, { useState, useCallback } from "react";
+import { Calendar, Clock } from "lucide-react";
 import { toast } from "sonner";
 import { AppModal } from "../../../components/modals/AppModal";
 import { PrimaryButton } from "../../../components/buttons/PrimaryButton";
 import { SecondaryButton } from "../../../components/buttons/SecondaryButton";
 import type { TableRow } from "../../modulePageUtils";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useAvailabilityPollRegistry } from "../../../data/boardMeetingData";
-import { createActionRequestId, stableRecordId } from "../../../services/meetings/durableActionRecovery";
-import { meetingIdOf, meetingRecordIdOf, meetingTitleOf, ModalErrorBanner } from "./modalShared";
+import { stableRecordId } from "../../../services/meetings/meetingLifecycleService";
+import {
+  meetingRef, Field, Input, Textarea, ErrorAlert, useIdempotentModalAction,
+} from "./modalShared";
 
-// ─── 1. Create Availability Poll Modal ────────────────────────────────────────
+// ─── 1. Create Availability Poll (MT-05) ──────────────────────────────────────
 
-export function CreateAvailabilityPollModal({
-  meeting,
-  onClose,
-}: {
-  meeting: TableRow;
-  onClose: () => void;
-}) {
-  const pollReg = useAvailabilityPollRegistry();
-  const mid = meetingIdOf(meeting);
-  const title = meetingTitleOf(meeting);
+export function CreateAvailabilityPollModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
+  const { add } = useAvailabilityPollRegistry();
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "create_availability_poll",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
+  const [title, setTitle] = useState(`Scheduling Poll — ${meetingTitle}`);
+  const [deadline, setDeadline] = useState(String(meeting.availability_deadline ?? ""));
+  const [dates, setDates] = useState<string[]>(() => {
+    const pre = [meeting.candidate_slot_1, meeting.candidate_slot_2, meeting.candidate_slot_3]
+      .map((v) => String(v ?? "").slice(0, 10))
+      .filter(Boolean);
+    return pre.length > 0 ? pre : ["", "", ""];
+  });
 
-  const [pollTitle, setPollTitle] = useState(`${title} — Availability Poll`);
-  const [deadline, setDeadline] = useState("");
-  const [slot1, setSlot1] = useState("");
-  const [slot2, setSlot2] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const busyRef = useRef(false);
+  const handleSave = useCallback(async () => {
+    if (!title.trim()) { action.setError("Poll title is required."); toast.error("Poll title is required."); return; }
+    const proposedDates = dates.filter(Boolean).join(", ");
+    if (!proposedDates) { action.setError("Add at least one proposed date."); toast.error("Add at least one proposed date."); return; }
 
-  const handleCreate = async () => {
-    if (!pollTitle.trim()) {
-      setError("Poll title is required.");
-      return;
-    }
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      const reqId = createActionRequestId();
-      const pollId = stableRecordId("POLL", mid, reqId);
-      const ok = await pollReg.add({
-        id: pollId,
-        poll_id: pollId,
-        poll_title: pollTitle.trim(),
-        related_meeting: mid,
-        committee: String(meeting.committee ?? ""),
-        deadline,
-        proposed_slots: [slot1, slot2].filter(Boolean).join(", "),
-        responses_count: 0,
-        status: "Open",
-        created_at: new Date().toISOString(),
-      } as never);
-      if (!ok) {
-        setError("Unable to create availability poll.");
-        return;
-      }
-      toast.success("Availability poll created.");
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to create availability poll.");
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  };
+    await action.run(
+      async (requestId) => {
+        const pId = stableRecordId("POL", meetingId, requestId);
+        const ok = await add({
+          id: pId, poll_id: pId, poll_title: title.trim(), related_meeting_id: meetingId,
+          related_meeting_title: meetingTitle, time_zone: String(meeting.time_zone ?? "Asia/Dhaka (GMT+6)"),
+          response_deadline: deadline, allow_multiple: "Yes", allow_comments: "Yes",
+          proposed_dates: proposedDates, participants: String(meeting.participant_count ?? "0"),
+          best_option: "Pending responses", total_responses: "0", approval_status: "Open",
+          created_by: currentUser?.name || "Meeting Secretary", request_id: requestId, created_at: new Date().toISOString(),
+        } as never);
+        if (ok !== true) throw new Error("Availability poll creation was not saved.");
+        toast.success("Availability poll created.");
+        onClose();
+      },
+      "Could not create availability poll.",
+      { payload: { title: title.trim(), deadline, proposedDates } },
+    );
+  }, [title, deadline, dates, meetingId, meetingTitle, meeting.time_zone, meeting.participant_count, add, currentUser, action, onClose]);
 
   return (
     <AppModal
       open
+      onClose={action.saving ? () => undefined : onClose}
       title="Create Availability Poll"
-      subtitle={title}
+      icon={<Calendar size={16} />}
       size="md"
-      onClose={onClose}
       footer={
         <>
-          <SecondaryButton onClick={onClose} disabled={busy}>
-            Cancel
-          </SecondaryButton>
-          <PrimaryButton onClick={() => void handleCreate()} disabled={busy}>
-            {busy ? "Creating…" : "Create Poll"}
+          <SecondaryButton onClick={onClose} disabled={action.saving}>Cancel</SecondaryButton>
+          <PrimaryButton onClick={() => { void handleSave(); }} loading={action.saving} disabled={action.saving}>
+            Create Poll
           </PrimaryButton>
         </>
       }
     >
-      <ModalErrorBanner message={error} />
-      <div className="space-y-3 text-sm">
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">Poll Title</span>
-          <input
-            type="text"
-            value={pollTitle}
-            onChange={(e) => setPollTitle(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          />
-        </label>
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">Response Deadline</span>
-          <input
-            type="date"
-            value={deadline}
-            onChange={(e) => setDeadline(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          />
-        </label>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <label className="block space-y-1">
-            <span className="text-xs font-semibold">Candidate Slot 1</span>
-            <input
-              type="datetime-local"
-              value={slot1}
-              onChange={(e) => setSlot1(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-semibold">Candidate Slot 2</span>
-            <input
-              type="datetime-local"
-              value={slot2}
-              onChange={(e) => setSlot2(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-            />
-          </label>
+      <div className="mcm-stack">
+        <Field label="Poll Title *"><Input disabled={action.saving} value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
+        <Field label="Response Deadline"><Input type="date" disabled={action.saving} value={deadline} onChange={(e) => setDeadline(e.target.value)} /></Field>
+        <div>
+          <label className="entry-form__label">Proposed Dates</label>
+          {dates.map((d, i) => (
+            <div key={i} style={{ display: "flex", gap: "0.5rem", marginBottom: "0.5rem", alignItems: "center" }}>
+              <Input
+                type="date"
+                disabled={action.saving}
+                value={d}
+                onChange={(e) => setDates((prev) => prev.map((v, j) => (j === i ? e.target.value : v)))}
+                style={{ flex: 1 }}
+              />
+              {i === dates.length - 1 && dates.length < 6 && (
+                <button type="button" className="mcm-add-btn" onClick={() => setDates((prev) => [...prev, ""])}>+ Add</button>
+              )}
+            </div>
+          ))}
         </div>
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
 }
 
-// ─── 2. Reschedule Meeting Modal ──────────────────────────────────────────────
+// ─── 2. Reschedule Meeting ────────────────────────────────────────────────────
 
 export function RescheduleMeetingModal({
   meeting,
@@ -146,116 +111,79 @@ export function RescheduleMeetingModal({
   onClose: () => void;
   onUpdate: (id: string, values: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }) {
-  const recordId = meetingRecordIdOf(meeting);
-  const title = meetingTitleOf(meeting);
-
-  const [meetingDate, setMeetingDate] = useState(String(meeting.meeting_date ?? ""));
-  const [startTime, setStartTime] = useState(String(meeting.start_time ?? "10:00").slice(0, 5));
-  const [endTime, setEndTime] = useState(String(meeting.end_time ?? "11:00").slice(0, 5));
+  const { recordId, meetingId, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "reschedule_meeting",
+    recordId: recordId || meetingId,
+    tenantId,
+  });
+  const [date, setDate] = useState(String(meeting.meeting_date ?? ""));
+  const [start, setStart] = useState(String(meeting.start_time ?? "").slice(0, 5));
+  const [end, setEnd] = useState(String(meeting.end_time ?? "").slice(0, 5));
   const [reason, setReason] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const busyRef = useRef(false);
 
-  const handleReschedule = async () => {
-    if (busyRef.current) return;
-    if (!meetingDate.trim() || !startTime.trim() || !endTime.trim()) {
-      setError("A new date, start time and end time are required.");
+  const handleSave = useCallback(async () => {
+    const cleanReason = reason.trim();
+    if (!date || !start || !end) { action.setError("New date, start time and end time are required."); return; }
+    if (start >= end) { action.setError("End time must be later than start time."); return; }
+    if (cleanReason.length < 5) { action.setError("Please provide a reason of at least 5 characters."); return; }
+    if (
+      date === String(meeting.meeting_date ?? "") &&
+      start === String(meeting.start_time ?? "").slice(0, 5) &&
+      end === String(meeting.end_time ?? "").slice(0, 5)
+    ) {
+      action.setError("Choose a new date or time before rescheduling.");
       return;
     }
-    if (startTime >= endTime) {
-      setError("Meeting end time must be later than start time.");
-      return;
-    }
-    if (reason.trim().length < 5) {
-      setError("Please provide a rescheduling reason (at least 5 characters).");
-      return;
-    }
+    const id = String(meeting.meeting_id ?? meeting.id ?? "").trim();
+    if (!id) { action.setError("A meeting ID is required."); return; }
 
-    busyRef.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      await onUpdate(recordId, {
-        meeting_date: meetingDate.trim(),
-        start_time: startTime.trim(),
-        end_time: endTime.trim(),
-        reschedule_reason: reason.trim(),
-        reason: reason.trim(),
-      });
-      toast.success("Meeting rescheduled.");
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to reschedule meeting.");
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  };
+    await action.run(
+      async () => {
+        await onUpdate(id, { meeting_date: date, start_time: start, end_time: end, reschedule_reason: cleanReason });
+        toast.success("Meeting rescheduled.");
+        onClose();
+      },
+      "The meeting could not be rescheduled.",
+      { payload: { date, start, end, cleanReason } },
+    );
+  }, [date, start, end, reason, meeting, onUpdate, action, onClose]);
 
   return (
     <AppModal
       open
+      onClose={action.saving ? () => undefined : onClose}
       title="Reschedule Meeting"
-      subtitle={title}
-      size="md"
-      onClose={onClose}
+      icon={<Clock size={16} />}
+      size="sm"
       footer={
         <>
-          <SecondaryButton onClick={onClose} disabled={busy}>
-            Cancel
-          </SecondaryButton>
-          <PrimaryButton onClick={() => void handleReschedule()} disabled={busy}>
-            {busy ? "Saving…" : "Reschedule"}
+          <SecondaryButton onClick={onClose} disabled={action.saving}>Cancel</SecondaryButton>
+          <PrimaryButton onClick={() => { void handleSave(); }} disabled={action.saving}>
+            {action.saving ? "Saving…" : "Reschedule"}
           </PrimaryButton>
         </>
       }
     >
-      <ModalErrorBanner message={error} />
-      <div className="space-y-3 text-sm">
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">New Date</span>
-          <input
-            type="date"
-            aria-label="New Date"
-            value={meetingDate}
-            onChange={(e) => setMeetingDate(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          />
-        </label>
-        <div className="grid grid-cols-2 gap-3">
-          <label className="block space-y-1">
-            <span className="text-xs font-semibold">Start Time</span>
-            <input
-              type="time"
-              aria-label="Start Time"
-              value={startTime}
-              onChange={(e) => setStartTime(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-semibold">End Time</span>
-            <input
-              type="time"
-              aria-label="End Time"
-              value={endTime}
-              onChange={(e) => setEndTime(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-            />
-          </label>
+      <div className="mcm-stack">
+        <Field label="New Date *"><Input aria-label="New Date" type="date" required disabled={action.saving} value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+        <div className="mcm-grid2">
+          <Field label="Start Time *"><Input aria-label="Start Time" type="time" required disabled={action.saving} value={start} onChange={(e) => setStart(e.target.value)} /></Field>
+          <Field label="End Time *"><Input aria-label="End Time" type="time" required disabled={action.saving} value={end} onChange={(e) => setEnd(e.target.value)} /></Field>
         </div>
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">Reason for Rescheduling</span>
-          <textarea
-            rows={3}
+        <Field label="Reason for Rescheduling *">
+          <Textarea
             aria-label="Reason for Rescheduling"
+            required
+            disabled={action.saving}
+            minLength={5}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="Explain why the meeting schedule is changing"
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
+            placeholder="Enter the reason for the audit trail"
+            rows={2}
           />
-        </label>
+        </Field>
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );

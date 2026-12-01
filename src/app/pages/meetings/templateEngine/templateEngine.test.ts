@@ -16,7 +16,11 @@ import {
   validateBuilderDefinition,
 } from "./templateSchema";
 import {
+  filterVisibleCustomAnswers,
+  isFieldConditionMet,
+  isTemplateFieldVisible,
   resolveReviewStepMapping,
+  resolveVisibleTemplateFieldKeys,
   validateCustomFieldValue,
   validateTemplatePublishReadiness,
   validateTemplateWorkflowDependencies,
@@ -455,4 +459,115 @@ test("cross-field validation enforces MT-18 timeline ordering, MT-13 ack deadlin
   assert.ok(blockers.some((b) => b.stepIndex === 7 && /on or before the RSVP deadline/i.test(b.label)));
   assert.ok(blockers.some((b) => b.stepIndex === 7 && /Board pack release date must be on or before/i.test(b.label)));
 });
+
+test("resolveVisibleTemplateFieldKeys and filterVisibleCustomAnswers propagate ancestor hiding, handle numeric 0 and string booleans, and break cycles safely", () => {
+  const customStep = cloneStepFromCatalog("MT-41", [], { title: "Conditional Rules" });
+  customStep.sections[0].fields = [
+    {
+      id: "parent_toggle",
+      key: "parent_toggle",
+      label: "Parent Toggle",
+      uiType: "toggle",
+      sqlType: "checkbox",
+      width: "half",
+      required: false,
+      defaultValue: false,
+    },
+    {
+      id: "tier_count",
+      key: "tier_count",
+      label: "Tier Count",
+      uiType: "number",
+      sqlType: "number",
+      width: "half",
+      required: true,
+      condition: { fieldKey: "parent_toggle", operator: "equals", value: true },
+    },
+    {
+      id: "zero_tier_note",
+      key: "zero_tier_note",
+      label: "Zero Tier Note",
+      uiType: "text",
+      sqlType: "text",
+      width: "full",
+      required: true,
+      condition: { fieldKey: "tier_count", operator: "equals", value: "0" },
+    },
+    {
+      id: "cycle_a",
+      key: "cycle_a",
+      label: "Cycle A",
+      uiType: "text",
+      sqlType: "text",
+      width: "half",
+      required: false,
+      condition: { fieldKey: "cycle_b", operator: "truthy" },
+    },
+    {
+      id: "cycle_b",
+      key: "cycle_b",
+      label: "Cycle B",
+      uiType: "text",
+      sqlType: "text",
+      width: "half",
+      required: false,
+      condition: { fieldKey: "cycle_a", operator: "truthy" },
+    },
+  ];
+  const def = { steps: [customStep] };
+
+  // Empty string does not equal numeric 0; string "0" and number 0 match cleanly
+  assert.equal(isFieldConditionMet({ fieldKey: "tier_count", operator: "equals", value: "0" }, { tier_count: "" }), false);
+  assert.equal(isFieldConditionMet({ fieldKey: "tier_count", operator: "equals", value: "0" }, { tier_count: 0 }), true);
+  assert.equal(isFieldConditionMet({ fieldKey: "tier_count", operator: "equals", value: "0" }, { tier_count: "0" }), true);
+  assert.equal(isFieldConditionMet({ fieldKey: "parent_toggle", operator: "equals", value: true }, { parent_toggle: "YES" }), true);
+  assert.equal(isFieldConditionMet({ fieldKey: "parent_toggle", operator: "equals", value: false }, { parent_toggle: "False" }), true);
+
+  // When parent_toggle is string "false", stale child tier_count="0" and zero_tier_note are hidden & stripped
+  const hiddenValues = {
+    parent_toggle: "false",
+    tier_count: "0",
+    zero_tier_note: "stale value",
+    cycle_a: "loop",
+    cycle_b: "loop",
+  };
+  const visibleHidden = resolveVisibleTemplateFieldKeys(def, hiddenValues);
+  assert.equal(visibleHidden.has("parent_toggle"), true);
+  assert.equal(visibleHidden.has("tier_count"), false);
+  assert.equal(visibleHidden.has("zero_tier_note"), false);
+  assert.equal(visibleHidden.has("cycle_a"), false);
+  assert.equal(visibleHidden.has("cycle_b"), false);
+  assert.equal(isTemplateFieldVisible(def, "zero_tier_note", hiddenValues), false);
+  assert.deepEqual(filterVisibleCustomAnswers(def, hiddenValues), { parent_toggle: "false" });
+  // Hidden required fields must not block validation
+  assert.equal(validateCustomFieldValue(customStep.sections[0].fields[1], hiddenValues), null);
+  assert.equal(validateCustomFieldValue(customStep.sections[0].fields[2], hiddenValues), null);
+
+  // When parent_toggle is true and tier_count is "0", both child and grandchild become visible
+  const activeValues = {
+    parent_toggle: true,
+    tier_count: "0",
+    zero_tier_note: "exempt",
+  };
+  const visibleActive = resolveVisibleTemplateFieldKeys(def, activeValues);
+  assert.equal(visibleActive.has("tier_count"), true);
+  assert.equal(visibleActive.has("zero_tier_note"), true);
+  assert.deepEqual(filterVisibleCustomAnswers(def, activeValues), activeValues);
+});
+
+test("each catalog option MT-01 through MT-41 clones into a valid publish-ready template step without duplicate field keys", () => {
+  for (const option of MEETING_STEP_CATALOG) {
+    assert.ok(
+      option.capabilityStatus === "supported" || option.capabilityStatus === "partial",
+      `${option.catalogId} must not be backend_required`,
+    );
+    const cloned = cloneStepFromCatalog(option.catalogId, []);
+    assert.equal(cloned.catalogId, option.catalogId);
+    const keys = collectStepFields(cloned).map((f) => f.key);
+    assert.equal(new Set(keys).size, keys.length, `${option.catalogId} has duplicate field keys`);
+    const errors = validateTemplatePublishReadiness({ steps: [cloned] });
+    assert.deepEqual(errors, [], `${option.catalogId} failed single-step readiness: ${errors.join("; ")}`);
+  }
+});
+
 

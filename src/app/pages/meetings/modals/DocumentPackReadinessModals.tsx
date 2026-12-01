@@ -1,685 +1,632 @@
-/**
- * Document, Board Pack, Readiness, Quorum & Reminders Modals:
- *  - ReviewQuorumModal
- *  - ResolveReadinessModal
- *  - AddDocumentModal
- *  - CreateBoardPackModal
- *  - PublishBoardPackModal
- *  - UploadNewVersionModal
- *  - DocumentAcknowledgementsModal
- *  - MeetingRemindersModal
- */
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useState, useCallback, useEffect } from "react";
+import {
+  BarChart2, ListChecks, FileText, Package, Upload, UploadCloud,
+  CheckCircle2, XCircle, AlertTriangle, FileCheck2, Bell, Clock,
+} from "lucide-react";
 import { toast } from "sonner";
 import { AppModal } from "../../../components/modals/AppModal";
 import { PrimaryButton } from "../../../components/buttons/PrimaryButton";
 import { SecondaryButton } from "../../../components/buttons/SecondaryButton";
+import { UnifiedDataTable } from "../../../components/tables";
+import { fc } from "../../modulePageUtils";
 import type { TableRow } from "../../modulePageUtils";
-import {
-  useAgendaDocumentLinkRegistry,
-  useAgendaRegistry,
-  useBoardPackRegistry,
-  useDocumentRegistry,
-  useDocumentVersionRegistry,
-  useMeetingAgendaLinkRegistry,
-  useMeetingDocumentLinkRegistry,
-  useParticipantRegistry,
-  useRSVPRegistry,
-} from "../../../data/boardMeetingData";
-import { useDocumentAcknowledgementRegistry } from "../../../data/documentWorkspaceData";
 import { readDocumentReadiness, materialStatusLabel } from "../../return-register/documentReadiness";
+import { confirmDocumentAcknowledgement, isCurrentVersionAcknowledged } from "../../../components/documents/documentAcknowledgementAck";
+import { calculateMeetingQuorum, quorumStatusLabel } from "../../../utils/quorumCalculation";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import {
-  acknowledgeBoardPack,
+  useParticipantRegistry, useMeetingRegistry, useRSVPRegistry,
+  useDocumentRegistry, useBoardPackRegistry, useGovernanceRegistry, useAgendaRegistry,
+  useMeetingParticipantLinkRegistry, useMeetingAgendaLinkRegistry,
+  useAgendaDocumentLinkRegistry, useMeetingDocumentLinkRegistry, useDocumentVersionRegistry,
+  useQuorumRuleRegistry, useDeliveryRegistry,
+  CONFIDENTIALITY_LEVELS, DOCUMENT_TYPES,
+} from "../../../data/boardMeetingData";
+import {
+  useBoardPackDocumentLinkRegistry,
+  useDocumentAcknowledgementRegistry,
+} from "../../../data/documentWorkspaceData";
+import { type PreMeetingReadinessSnapshot } from "../../../services/meetings/preMeetingRpcService";
+import {
   addMeetingDocumentAtomic,
   publishBoardPackAtomic,
-  queueMeetingReminderAtomic,
+  acknowledgeBoardPack,
   readBoardPackAcknowledgements,
-  readMeetingReadiness,
   uploadDocumentVersionAtomic,
-} from "../../../services/meetings/preMeetingLifecycleService";
-import { createActionRequestId, stableRecordId } from "../../../services/meetings/durableActionRecovery";
+  queueMeetingReminderAtomic,
+  readMeetingReminders,
+  retryMeetingReminder,
+  readMeetingReadiness,
+  stableRecordId,
+} from "../../../services/meetings/meetingLifecycleService";
 import {
-  meetingIdOf,
-  meetingRecordIdOf,
-  meetingTenantOf,
-  meetingTitleOf,
-  ModalErrorBanner,
-  useCurrentActor,
-  useIdempotentModalAction,
+  meetingRef, Field, Input, Select, Textarea, StatusBadge,
+  EmptyState, ErrorAlert, refreshRegistries, useIdempotentModalAction,
 } from "./modalShared";
 
-// ─── 1. Review Quorum Modal ───────────────────────────────────────────────────
+// ─── 1. Review Quorum (MT-25) ─────────────────────────────────────────────────
 
-export function ReviewQuorumModal({
-  meeting,
-  onClose,
-}: {
-  meeting: TableRow;
-  onClose: () => void;
-}) {
-  const partReg = useParticipantRegistry();
-  const rsvpReg = useRSVPRegistry();
-  const mid = meetingIdOf(meeting);
-  const title = meetingTitleOf(meeting);
+export function ReviewQuorumModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const { items: participants } = useParticipantRegistry();
+  const { items: participantLinks } = useMeetingParticipantLinkRegistry();
+  const { items: rsvpRecords } = useRSVPRegistry();
+  const { items: govBodies } = useGovernanceRegistry();
+  const { items: quorumRules } = useQuorumRuleRegistry();
+  const { meetingId, committee } = meetingRef(meeting);
 
-  const participants = useMemo(
-    () => partReg.items.filter((p) => p.meeting_id === mid),
-    [partReg.items, mid],
+  const local = participants.filter((p) => p.meeting_id === meetingId);
+  const localLinks = participantLinks.filter((l) => l.meeting_id === meetingId);
+  const localRSVP = rsvpRecords.filter((r) => r.meeting_id === meetingId);
+
+  const acceptedNames = new Set(
+    localRSVP.filter((r) => r.response === "Accepted" || r.response === "Proxy").map((r) => r.participant_name),
   );
-  const acceptedCount = useMemo(() => {
-    const rsvps = rsvpReg.items.filter((r) => r.meeting_id === mid && r.response === "Accepted");
-    if (rsvps.length > 0) return rsvps.length;
-    return participants.filter((p) => p.rsvp_status === "Accepted").length;
-  }, [rsvpReg.items, participants, mid]);
+  const presentUserIds = new Set(
+    local
+      .filter((p) => p.user_id && (p.rsvp_status === "Accepted" || p.rsvp_status === "Proxy" || acceptedNames.has(p.name)))
+      .map((p) => String(p.user_id)),
+  );
 
-  const requiredQuorum = Math.max(1, Math.floor(participants.length / 2) + 1);
-  const forecastMet = acceptedCount >= requiredQuorum;
+  const policyQuorum = calculateMeetingQuorum({
+    meetingId, boardCommitteeId: committee, boardCommitteeName: committee,
+    participantLinks: localLinks, governanceBodies: govBodies, quorumRules,
+  });
+
+  const projectedQuorum = calculateMeetingQuorum({
+    meetingId, boardCommitteeId: committee, boardCommitteeName: committee,
+    participantLinks: localLinks,
+    presentUserIds: localRSVP.length > 0 ? presentUserIds : undefined,
+    governanceBodies: govBodies, quorumRules,
+  });
+
+  const accepted = localRSVP.filter((r) => r.response === "Accepted" || r.response === "Proxy").length;
+  const pending = localRSVP.filter((r) => r.response === "Pending").length;
+  const declined = localRSVP.filter((r) => r.response === "Declined").length;
+  const isMet = projectedQuorum.status === "expected";
+  const isAtRisk = projectedQuorum.status === "at_risk" || (!isMet && accepted + pending >= projectedQuorum.requiredCount && projectedQuorum.requiredCount > 0);
 
   return (
-    <AppModal
-      open
-      title="Review Quorum Forecast"
-      subtitle={title}
-      size="md"
-      onClose={onClose}
-      footer={<SecondaryButton onClick={onClose}>Close</SecondaryButton>}
-    >
-      <div className="space-y-3 text-sm">
-        <div className="grid grid-cols-3 gap-2">
-          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] p-3">
-            <div className="text-[11px] text-[var(--muted-foreground)]">Assigned</div>
-            <div className="text-lg font-bold">{participants.length}</div>
-          </div>
-          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] p-3">
-            <div className="text-[11px] text-[var(--muted-foreground)]">Confirmed</div>
-            <div className="text-lg font-bold">{acceptedCount}</div>
-          </div>
-          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] p-3">
-            <div className="text-[11px] text-[var(--muted-foreground)]">Threshold</div>
-            <div className="text-lg font-bold">{requiredQuorum}</div>
+    <AppModal open onClose={onClose} title="Review Quorum" icon={<BarChart2 size={16} />} size="md" footer={<SecondaryButton onClick={onClose}>Close</SecondaryButton>}>
+      <div className="mcm-stack mcm-stack--md">
+        <div className="mcm-box">
+          <div style={{ marginBottom: "0.5rem", fontWeight: 600 }}>{committee || "Governance Body"}</div>
+          <div className="mcm-grid3">
+            {[
+              ["Quorum Policy", policyQuorum.selectedRule ? `${policyQuorum.requiredPercent || 0}% / min ${policyQuorum.requiredCount}` : "Not Configured"],
+              ["Eligible Assigned", policyQuorum.selectedEligibleCount],
+              ["Forecast Status", quorumStatusLabel(projectedQuorum)],
+            ].map(([k, v]) => (
+              <div key={String(k)}><div className="mcm-stat__lbl">{k}</div><strong>{v}</strong></div>
+            ))}
           </div>
         </div>
-        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 text-xs">
-          Forecast status:{" "}
-          <strong className={forecastMet ? "text-emerald-600" : "text-amber-600"}>
-            {forecastMet ? "Quorum Projected Met" : "Quorum At Risk"}
-          </strong>
+
+        <div className="mcm-grid4">
+          {[
+            { label: "Invited", value: local.length || localLinks.length, color: "var(--color-primary)" },
+            { label: "Accepted / Proxy", value: accepted, color: "var(--color-success)" },
+            { label: "Pending", value: pending, color: "var(--color-warning)" },
+            { label: "Declined", value: declined, color: "var(--color-error)" },
+          ].map((s) => (
+            <div key={s.label} className="mcm-stat">
+              <div className="mcm-stat__val" style={{ color: s.color }}>{s.value}</div>
+              <div className="mcm-stat__lbl">{s.label}</div>
+            </div>
+          ))}
+        </div>
+
+        <div className={`mcm-alert ${isMet ? "mcm-alert--ok" : isAtRisk ? "mcm-alert--warn" : "mcm-alert--err"}`}>
+          {isMet
+            ? <><CheckCircle2 size={16} style={{ color: "var(--color-success)" }} /> <strong>Quorum Projected Met</strong> — {projectedQuorum.eligibleCount} of {projectedQuorum.requiredCount} required members confirmed.</>
+            : isAtRisk
+              ? <><AlertTriangle size={16} style={{ color: "var(--color-warning)" }} /> <strong>Quorum at Risk</strong> — {projectedQuorum.reasons.join("; ") || `${accepted} confirmed, ${pending} pending.`}</>
+              : <><XCircle size={16} style={{ color: "var(--color-error)" }} /> <strong>Quorum Not Achievable</strong> — {projectedQuorum.reasons.join("; ")}</>}
         </div>
       </div>
     </AppModal>
   );
 }
 
-// ─── 2. Resolve Readiness Modal ───────────────────────────────────────────────
+// ─── 2. Resolve Readiness Issues (MT-25) ──────────────────────────────────────
 
-export function ResolveReadinessModal({
-  meeting,
-  onClose,
-}: {
-  meeting: TableRow;
-  onClose: () => void;
-}) {
-  const recordId = meetingRecordIdOf(meeting);
-  const title = meetingTitleOf(meeting);
-  const tenantId = meetingTenantOf(meeting);
-  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof readMeetingReadiness>>>(null);
-  const [loading, setLoading] = useState(true);
+export function ResolveReadinessModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
+  const { items: participants } = useParticipantRegistry();
+  const { items: participantLinks } = useMeetingParticipantLinkRegistry();
+  const { items: rsvpRecords } = useRSVPRegistry();
+  const { items: agendaItems } = useAgendaRegistry();
+  const { items: agendaLinks } = useMeetingAgendaLinkRegistry();
+  const { items: agendaDocLinks } = useAgendaDocumentLinkRegistry();
+  const { items: meetingDocLinks } = useMeetingDocumentLinkRegistry();
+  const { items: documents } = useDocumentRegistry();
+  const { items: docVersions } = useDocumentVersionRegistry();
+  const { items: boardPacks } = useBoardPackRegistry();
+  const { items: govBodies } = useGovernanceRegistry();
+  const { items: quorumRules } = useQuorumRuleRegistry();
+  const { items: acks } = useDocumentAcknowledgementRegistry();
+  const { items: deliveries } = useDeliveryRegistry();
+  const meetingReg = useMeetingRegistry();
+  const { recordId, meetingId, committee, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "resolve_readiness",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
+
+  const [overrideNote, setOverrideNote] = useState(String(meeting.readiness_override_note ?? ""));
+  const [rpcReadiness, setRpcReadiness] = useState<PreMeetingReadinessSnapshot | null>(null);
 
   useEffect(() => {
     let active = true;
-    void readMeetingReadiness({ tenantId, recordId })
-      .then((res) => {
-        if (active) setSnapshot(res);
+    void readMeetingReadiness({ tenantId, recordId: recordId || meetingId })
+      .then((snap) => {
+        if (active && snap) setRpcReadiness(snap);
       })
       .catch(() => {
-        // Non-blocking readiness load
-      })
-      .finally(() => {
-        if (active) setLoading(false);
+        // Non-blocking enrichment when unauthenticated or RPC unavailable
       });
-    return () => {
-      active = false;
-    };
-  }, [tenantId, recordId]);
+    return () => { active = false; };
+  }, [tenantId, recordId, meetingId]);
 
-  const items = [
-    { label: "Invitations Queued", ok: snapshot?.invitations_queued ?? Boolean(meeting.invitation_queued_at) },
-    { label: "Roster Confirmed", ok: snapshot?.roster_confirmed ?? Boolean(meeting.confirmed_roster_at) },
-    { label: "Roster Finalized", ok: snapshot?.roster_finalized ?? Boolean(meeting.finalized_roster_at) },
-    { label: "Board Pack Frozen / Published", ok: snapshot?.pack_published ?? Boolean(meeting.pack_published) },
-    { label: "Quorum Forecast Met", ok: snapshot?.quorum_met ?? String(meeting.quorum_forecast ?? "") === "Met" },
+  const localParticipants = participants.filter((p) => p.meeting_id === meetingId);
+  const localLinks = participantLinks.filter((l) => l.meeting_id === meetingId);
+  const localRsvps = rsvpRecords.filter((r) => r.meeting_id === meetingId);
+  const localAgendaLinks = agendaLinks.filter((a) => a.meeting_id === meetingId);
+  const localPack = boardPacks.find((bp) => bp.related_meeting === meetingId);
+  const docReadiness = readDocumentReadiness(
+    meetingId, agendaItems, localAgendaLinks, meetingDocLinks, agendaDocLinks, documents, docVersions,
+  );
+  const unavailableDocs = docReadiness.filter((d) => d.status !== "reference_present").length;
+
+  const quorumCalc = calculateMeetingQuorum({
+    meetingId, boardCommitteeId: committee, boardCommitteeName: committee,
+    participantLinks: localLinks, governanceBodies: govBodies, quorumRules,
+  });
+
+  // Truthful invitation delivery semantics: queued != delivered.
+  const invitationDeliveries = deliveries.filter(
+    (d) => d.meeting_id === meetingId && d.delivery_type === "invitation",
+  );
+  const invitationsDelivered =
+    Boolean(rpcReadiness?.invitations_delivered) ||
+    Boolean(meeting.invitation_sent_at) ||
+    invitationDeliveries.some((d) => d.delivery_status === "Delivered" || d.delivery_status === "Sent") ||
+    localLinks.some((l) => l.invitation_status === "sent" || l.invitation_status === "responded") ||
+    localRsvps.some((r) => r.response !== "Pending");
+  const invitationsQueued =
+    Boolean(rpcReadiness?.invitations_queued) ||
+    Boolean(meeting.invitation_queued_at) ||
+    invitationDeliveries.some((d) => d.delivery_status === "Queued") ||
+    localLinks.some((l) => l.invitation_status === "queued");
+
+  const ackRequired = Boolean(meeting.pack_ack_required || meeting.ack_mandatory_before_join);
+  const ackedDocIds = new Set(acks.map((a) => a.document_id));
+  const unackedRequired = ackRequired ? docReadiness.filter((d) => !ackedDocIds.has(d.documentId)).length : 0;
+  const requirePackPublished = Boolean(meeting.readiness_require_pack_published);
+  const packOk = requirePackPublished ? localPack?.approval_status === "Published" : Boolean(localPack);
+
+  const checks = [
+    { label: "Meeting title, date & schedule configured", done: !!(meeting.meeting_title && meeting.meeting_date && meeting.start_time) },
+    { label: "Governance body & leadership confirmed", done: !!(meeting.committee && meeting.chairperson && meeting.secretary) },
+    { label: "Venue / LiveKit virtual link configured", done: !!(meeting.venue || meeting.virtual_link) },
+    { label: `Participants assigned (${localLinks.length || localParticipants.length})`, done: (localLinks.length || localParticipants.length) > 0 },
+    {
+      label: rpcReadiness?.roster_finalized ? "Participant roster finalized & locked" : "Confirmed participant roster locked",
+      done: Boolean(rpcReadiness?.roster_finalized || rpcReadiness?.roster_confirmed || meeting.confirmed_roster_at),
+    },
+    {
+      label: invitationsDelivered
+        ? "Invitations delivered & confirmed"
+        : invitationsQueued
+          ? "Invitations queued (awaiting confirmed delivery)"
+          : "Invitations not yet queued",
+      done: invitationsDelivered,
+    },
+    { label: `Linked meeting documents verified (${docReadiness.length} total, ${unavailableDocs} issues)`, done: unavailableDocs === 0 && (docReadiness.length > 0 || localAgendaLinks.length > 0) },
+    { label: requirePackPublished ? "Board Pack published / frozen" : "Board Pack created", done: Boolean(rpcReadiness?.pack_frozen || rpcReadiness?.pack_published || packOk) },
+    ...(ackRequired ? [{ label: `Mandatory document acknowledgements (${unackedRequired} pending)`, done: unackedRequired === 0 }] : []),
+    { label: `Quorum policy satisfied (${quorumStatusLabel(quorumCalc)})`, done: Boolean(rpcReadiness?.quorum_met || quorumCalc.status === "expected") },
   ];
+  const doneCount = checks.filter((i) => i.done).length;
+  const allPassed = doneCount === checks.length;
+
+  const handleMarkReady = useCallback(async () => {
+    if (!allPassed && !overrideNote.trim()) {
+      action.setError("Resolve pending readiness blockers or enter an override justification note.");
+      return;
+    }
+    await action.run(
+      async () => {
+        const ok = await meetingReg.update(recordId, {
+          readiness: "Ready",
+          readiness_override_note: overrideNote.trim(),
+        } as never);
+        if (ok !== true) throw new Error("Meeting readiness update was not confirmed by SQL.");
+        await refreshRegistries(meetingReg);
+        toast.success("Meeting marked as Ready.");
+        onClose();
+      },
+      "Could not save readiness status.",
+      { payload: { readiness: "Ready", overrideNote: overrideNote.trim() } },
+    );
+  }, [allPassed, overrideNote, meetingReg, recordId, action, onClose]);
 
   return (
     <AppModal
       open
-      title="Pre-Meeting Readiness"
-      subtitle={title}
+      onClose={action.saving ? () => undefined : onClose}
+      title="Readiness Checklist"
+      icon={<ListChecks size={16} />}
       size="md"
-      onClose={onClose}
-      footer={<SecondaryButton onClick={onClose}>Close</SecondaryButton>}
+      footer={
+        <>
+          <SecondaryButton onClick={onClose} disabled={action.saving}>Close</SecondaryButton>
+          <PrimaryButton onClick={() => { void handleMarkReady(); }} loading={action.saving} disabled={action.saving}>
+            {allPassed ? "Mark Meeting Ready" : "Override & Mark Ready"}
+          </PrimaryButton>
+        </>
+      }
     >
-      <div className="space-y-2 text-sm">
-        {loading && <p className="text-xs text-[var(--muted-foreground)]">Checking readiness…</p>}
-        <ul className="space-y-2">
-          {items.map((item) => (
-            <li
-              key={item.label}
-              className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs"
-            >
-              <span className="font-medium text-[var(--foreground)]">{item.label}</span>
-              <span className={item.ok ? "font-semibold text-emerald-600" : "font-semibold text-amber-600"}>
-                {item.ok ? "Complete" : "Pending"}
-              </span>
-            </li>
-          ))}
-        </ul>
+      <div className="mcm-stack mcm-stack--sm">
+        <div className="mcm-muted--md" style={{ marginBottom: "0.5rem" }}>
+          <strong>{doneCount}/{checks.length}</strong> readiness checks passed.
+          {meeting.readiness === "Ready" && (
+            <span style={{ marginLeft: "0.5rem", color: "var(--color-success)", fontWeight: 600 }}>(Currently Ready)</span>
+          )}
+        </div>
+        {checks.map((item, i) => (
+          <div key={i} className={`mcm-check${item.done ? " mcm-check--done" : ""}`}>
+            {item.done
+              ? <CheckCircle2 size={14} style={{ color: "var(--color-success)", flexShrink: 0 }} />
+              : <XCircle size={14} style={{ color: "var(--color-error)", flexShrink: 0 }} />}
+            <span style={{ color: item.done ? "inherit" : "var(--color-error)" }}>{item.label}</span>
+          </div>
+        ))}
+        {!allPassed && (
+          <div style={{ marginTop: "0.75rem" }}>
+            <Field label="Readiness Override Rationale">
+              <Textarea
+                disabled={action.saving}
+                value={overrideNote}
+                onChange={(e) => setOverrideNote(e.target.value)}
+                placeholder="Explain why the meeting is ready despite remaining warnings"
+                rows={2}
+              />
+            </Field>
+          </div>
+        )}
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
 }
 
-// ─── 3. Add Document Modal ────────────────────────────────────────────────────
+// ─── 3. Add Document (MT-22) ──────────────────────────────────────────────────
 
-export function AddDocumentModal({
-  meeting,
-  onClose,
-}: {
-  meeting: TableRow;
-  onClose: () => void;
-}) {
-  const actor = useCurrentActor();
+export function AddDocumentModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
+  const docReg = useDocumentRegistry();
   const linkReg = useMeetingDocumentLinkRegistry();
-  const mid = meetingIdOf(meeting);
-  const title = meetingTitleOf(meeting);
-
-  const [docName, setDocName] = useState("");
-  const [docType, setDocType] = useState("Board Paper");
-  const [confidentiality, setConfidentiality] = useState("Confidential");
-
+  const { recordId, meetingId, tenantId } = meetingRef(meeting);
   const action = useIdempotentModalAction({
     actionKey: "add_document",
-    recordId: meetingRecordIdOf(meeting),
-    tenantId: meetingTenantOf(meeting),
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
   });
+  const [docName, setDocName] = useState("");
+  const [docType, setDocType] = useState("Board Paper");
+  const [owner, setOwner] = useState("");
+  const [conf, setConf] = useState("Confidential");
 
-  const existingCount = linkReg.items.filter((l) => l.meeting_id === mid).length;
-
-  const handleAdd = async () => {
-    if (!docName.trim()) {
-      action.setError("Document title is required.");
-      return;
-    }
-    const res = await action.run(
-      (requestId) =>
-        addMeetingDocumentAtomic({
-          meetingId: mid,
+  const handleSave = useCallback(async () => {
+    if (!docName.trim()) { action.setError("Document name is required."); toast.error("Document name is required."); return; }
+    const order = linkReg.items.filter((l) => l.meeting_id === meetingId).length + 1;
+    await action.run(
+      async (requestId) => {
+        await addMeetingDocumentAtomic({
+          meetingId,
           requestId,
           docName,
           docType,
-          owner: actor?.name || "Meeting Secretary",
-          confidentiality,
-          displayOrder: existingCount + 1,
-        }),
-      "Unable to add meeting document.",
+          owner,
+          confidentiality: conf,
+          displayOrder: order,
+        });
+        await refreshRegistries(docReg, linkReg);
+        toast.success("Document added.");
+        onClose();
+      },
+      "Could not add document.",
+      { payload: { docName: docName.trim(), docType, owner: owner.trim(), conf } },
     );
-    if (res) {
-      toast.success("Meeting document added.");
-      onClose();
-    }
-  };
+  }, [docName, docType, owner, conf, meetingId, docReg, linkReg, action, onClose]);
 
   return (
     <AppModal
       open
-      title="Add Meeting Document"
-      subtitle={title}
+      onClose={action.saving ? () => undefined : onClose}
+      title="Add Document"
+      icon={<FileText size={16} />}
       size="md"
-      onClose={onClose}
       footer={
         <>
-          <SecondaryButton onClick={onClose} disabled={action.busy}>
-            Cancel
-          </SecondaryButton>
-          <PrimaryButton onClick={() => void handleAdd()} disabled={action.busy}>
-            {action.busy ? "Saving…" : "Add Document"}
-          </PrimaryButton>
+          <SecondaryButton onClick={onClose} disabled={action.saving}>Cancel</SecondaryButton>
+          <PrimaryButton onClick={() => { void handleSave(); }} loading={action.saving} disabled={action.saving}>Add Document</PrimaryButton>
         </>
       }
     >
-      <ModalErrorBanner message={action.error} />
-      <div className="space-y-3 text-sm">
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">Document Title</span>
-          <input
-            type="text"
-            value={docName}
-            onChange={(e) => setDocName(e.target.value)}
-            placeholder="e.g. Q4 Financial Risk Assessment"
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          />
-        </label>
-        <div className="grid grid-cols-2 gap-3">
-          <label className="block space-y-1">
-            <span className="text-xs font-semibold">Document Type</span>
-            <select
-              value={docType}
-              onChange={(e) => setDocType(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-            >
-              <option value="Board Paper">Board Paper</option>
-              <option value="Presentation">Presentation</option>
-              <option value="Policy Draft">Policy Draft</option>
-              <option value="Reference">Reference</option>
-            </select>
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-semibold">Confidentiality</span>
-            <select
-              value={confidentiality}
-              onChange={(e) => setConfidentiality(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-            >
-              <option value="Confidential">Confidential</option>
-              <option value="Restricted">Restricted</option>
-              <option value="Internal">Internal</option>
-            </select>
-          </label>
-        </div>
+      <div className="mcm-grid2">
+        <div className="mcm-span"><Field label="Document Name *"><Input disabled={action.saving} value={docName} onChange={(e) => setDocName(e.target.value)} placeholder="e.g. Compliance Report Q2 2026" /></Field></div>
+        <Field label="Document Type"><Select disabled={action.saving} value={docType} onChange={(e) => setDocType(e.target.value)} options={DOCUMENT_TYPES} /></Field>
+        <Field label="Owner"><Input disabled={action.saving} value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="e.g. CFO" /></Field>
+        <Field label="Confidentiality"><Select disabled={action.saving} value={conf} onChange={(e) => setConf(e.target.value)} options={CONFIDENTIALITY_LEVELS} /></Field>
+        <div className="mcm-span"><ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} /></div>
       </div>
     </AppModal>
   );
 }
 
-// ─── 4. Create Board Pack Modal ───────────────────────────────────────────────
+// ─── 4. Create Board Pack (MT-22) ─────────────────────────────────────────────
 
-export function CreateBoardPackModal({
-  meeting,
-  onClose,
-}: {
-  meeting: TableRow;
-  onClose: () => void;
-}) {
-  const actor = useCurrentActor();
-  const packReg = useBoardPackRegistry();
-  const linkReg = useMeetingDocumentLinkRegistry();
-  const mid = meetingIdOf(meeting);
-  const title = meetingTitleOf(meeting);
+export function CreateBoardPackModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
+  const { items: boardPacks, add } = useBoardPackRegistry();
+  const { recordId, meetingId, meetingTitle, committee, tenantId } = meetingRef(meeting);
+  const action = useIdempotentModalAction({
+    actionKey: "create_board_pack",
+    recordId: recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
+  const existing = boardPacks.filter((bp) => bp.related_meeting === meetingId);
+  const [title, setTitle] = useState(`Board Pack — ${meetingTitle}`);
+  const [pubDate, setPubDate] = useState("");
+  const [changeSummary, setChangeSummary] = useState(existing.length > 0 ? "Updated version" : "Initial version");
 
-  const [packTitle, setPackTitle] = useState(`${title} — Board Pack`);
-  const [reviewDeadline, setReviewDeadline] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const attachedCount = linkReg.items.filter((l) => l.meeting_id === mid).length;
-
-  const handleCreate = async () => {
-    if (!packTitle.trim()) {
-      setError("Board pack title is required.");
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      const reqId = createActionRequestId();
-      const packId = stableRecordId("BPK", mid, reqId);
-      const ok = await packReg.add({
-        id: packId,
-        pack_id: packId,
-        pack_title: packTitle.trim(),
-        related_meeting: mid,
-        meeting_title: title,
-        committee: String(meeting.committee ?? ""),
-        document_count: String(attachedCount),
-        version: "1.0",
-        compiled_by: actor?.name || "Meeting Secretary",
-        compiled_date: new Date().toISOString().slice(0, 10),
-        review_deadline: reviewDeadline,
-        approval_status: "Draft",
-        created_at: new Date().toISOString(),
-      } as never);
-      if (!ok) {
-        setError("Unable to create board pack.");
-        return;
-      }
-      toast.success("Board pack created.");
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to create board pack.");
-    } finally {
-      setBusy(false);
-    }
-  };
+  const handleSave = useCallback(async () => {
+    if (!title.trim()) { action.setError("Board Pack title is required."); toast.error("Board Pack title is required."); return; }
+    await action.run(
+      async (requestId) => {
+        const bId = stableRecordId("BPK", meetingId, requestId);
+        const version = `V${existing.length + 1}`;
+        const ok = await add({
+          id: bId, pack_id: bId, pack_title: title.trim(), related_meeting: meetingId,
+          meeting_title: meetingTitle, committee, version, document_count: "0", review_completion: "0%",
+          publication_date: pubDate, change_summary: changeSummary.trim(), access_policy: "Board Members Only",
+          approval_status: "Draft", request_id: requestId, created_at: new Date().toISOString(), created_by: currentUser?.name || "Meeting Secretary",
+        } as never);
+        if (ok !== true) throw new Error("Board Pack creation was not confirmed by SQL.");
+        toast.success(`Board Pack ${version} created.`);
+        onClose();
+      },
+      "Could not create Board Pack.",
+      { payload: { title: title.trim(), pubDate, changeSummary: changeSummary.trim() } },
+    );
+  }, [title, pubDate, changeSummary, meetingId, meetingTitle, committee, existing.length, add, currentUser, action, onClose]);
 
   return (
     <AppModal
       open
+      onClose={action.saving ? () => undefined : onClose}
       title="Create Board Pack"
-      subtitle={title}
+      icon={<Package size={16} />}
       size="md"
-      onClose={onClose}
       footer={
         <>
-          <SecondaryButton onClick={onClose} disabled={busy}>
-            Cancel
-          </SecondaryButton>
-          <PrimaryButton onClick={() => void handleCreate()} disabled={busy}>
-            {busy ? "Creating…" : "Create Pack"}
-          </PrimaryButton>
+          <SecondaryButton onClick={onClose} disabled={action.saving}>Cancel</SecondaryButton>
+          <PrimaryButton onClick={() => { void handleSave(); }} loading={action.saving} disabled={action.saving}>Create Board Pack</PrimaryButton>
         </>
       }
     >
-      <ModalErrorBanner message={error} />
-      <div className="space-y-3 text-sm">
-        <p className="text-xs text-[var(--muted-foreground)]">
-          Attached meeting documents: <strong>{attachedCount}</strong>
-        </p>
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">Board Pack Title</span>
-          <input
-            type="text"
-            value={packTitle}
-            onChange={(e) => setPackTitle(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          />
-        </label>
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">Review Deadline</span>
-          <input
-            type="date"
-            value={reviewDeadline}
-            onChange={(e) => setReviewDeadline(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          />
-        </label>
+      <div className="mcm-stack">
+        <Field label="Board Pack Title *"><Input disabled={action.saving} value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
+        <Field label="Publication Date"><Input type="date" disabled={action.saving} value={pubDate} onChange={(e) => setPubDate(e.target.value)} /></Field>
+        <Field label="Change Summary"><Textarea disabled={action.saving} value={changeSummary} onChange={(e) => setChangeSummary(e.target.value)} rows={2} /></Field>
+        {existing.length > 0 && <p className="mcm-muted">{existing.length} existing version{existing.length !== 1 ? "s" : ""} for this meeting. This will create version V{existing.length + 1}.</p>}
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
 }
 
-// ─── 5. Publish Board Pack Modal ──────────────────────────────────────────────
+// ─── 5. Publish / Freeze Board Pack (MT-22) ───────────────────────────────────
 
-export function PublishBoardPackModal({
-  meeting,
-  onClose,
-}: {
-  meeting: TableRow;
-  onClose: () => void;
-}) {
-  const actor = useCurrentActor();
-  const packReg = useBoardPackRegistry();
-  const linkReg = useMeetingDocumentLinkRegistry();
-  const mid = meetingIdOf(meeting);
-  const title = meetingTitleOf(meeting);
-  const tenantId = meetingTenantOf(meeting);
+export function PublishBoardPackModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
+  const boardPackReg = useBoardPackRegistry();
+  const { items: packLinks } = useBoardPackDocumentLinkRegistry();
+  const { items: meetingDocLinks } = useMeetingDocumentLinkRegistry();
+  const { items: documents } = useDocumentRegistry();
+  const deliveryReg = useDeliveryRegistry();
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
+  const drafts = boardPackReg.items.filter((bp) => bp.related_meeting === meetingId && bp.approval_status !== "Published");
+  const [selectedId, setSelectedId] = useState(drafts[0]?.id ?? "");
 
-  const localPack = useMemo(
-    () => packReg.items.find((p) => p.related_meeting === mid),
-    [packReg.items, mid],
-  );
-  const attachedCount = linkReg.items.filter((l) => l.meeting_id === mid).length;
-
-  const [accessPolicy, setAccessPolicy] = useState("Confirmed Participants Only");
-  const [notifyRecipients, setNotifyRecipients] = useState(true);
-  const [distributionNote, setDistributionNote] = useState("");
   const action = useIdempotentModalAction({
     actionKey: "publish_board_pack",
-    recordId: localPack?.id ?? meetingRecordIdOf(meeting),
+    recordId: selectedId || recordId || meetingId,
     tenantId,
+    actorUserId: currentUser?.id,
   });
 
-  const handlePublish = async () => {
-    if (!localPack?.id) {
-      action.setError("Create a board pack for this meeting before publishing.");
+  const attachedCount =
+    packLinks.filter((l) => l.board_pack_id === selectedId && l.link_status === "active").length ||
+    meetingDocLinks.filter((l) => l.meeting_id === meetingId).length ||
+    documents.filter((d) => d.related_meeting === meetingId).length;
+
+  const handlePublish = useCallback(async () => {
+    if (!selectedId) return;
+    if (attachedCount === 0) {
+      action.setError("Attach at least one document to the meeting or board pack before publishing.");
       return;
     }
-    const res = await action.run(
-      (requestId) =>
-        publishBoardPackAtomic({
+    await action.run(
+      async (requestId) => {
+        await publishBoardPackAtomic({
           tenantId,
-          meetingId: mid,
-          meetingTitle: title,
-          packId: localPack.id,
+          meetingId,
+          meetingTitle,
+          packId: selectedId,
           requestId,
           attachedCount,
-          accessPolicy,
-          notifyRecipients,
-          distributionNote,
-          actorName: actor?.name || "Meeting Secretary",
-        }),
-      "Unable to freeze and publish the board pack.",
+          accessPolicy: String(meeting.publish_pack_access_policy || "Confirmed Participants Only"),
+          notifyRecipients: meeting.publish_pack_notify_recipients !== false,
+          distributionNote: String(meeting.publish_pack_distribution_note ?? ""),
+          actorName: currentUser?.name || "Meeting Secretary",
+        });
+        await refreshRegistries(boardPackReg, deliveryReg);
+        toast.success("Board Pack published successfully.");
+        onClose();
+      },
+      "Could not publish Board Pack.",
+      { payload: { packId: selectedId, attachedCount } },
     );
-    if (res) {
-      toast.success("Board pack frozen and published.");
-      onClose();
-    }
-  };
+  }, [selectedId, attachedCount, tenantId, meetingId, meetingTitle, meeting, currentUser, boardPackReg, deliveryReg, action, onClose]);
 
   return (
     <AppModal
       open
-      title="Publish & Freeze Board Pack"
-      subtitle={title}
-      size="md"
-      onClose={onClose}
+      onClose={action.saving ? () => undefined : onClose}
+      title="Publish Board Pack"
+      icon={<Upload size={16} />}
+      size="sm"
       footer={
         <>
-          <SecondaryButton onClick={onClose} disabled={action.busy}>
-            Cancel
-          </SecondaryButton>
-          <PrimaryButton onClick={() => void handlePublish()} disabled={action.busy || !localPack}>
-            {action.busy ? "Publishing…" : "Freeze & Publish"}
-          </PrimaryButton>
+          <SecondaryButton onClick={onClose} disabled={action.saving}>Cancel</SecondaryButton>
+          <PrimaryButton onClick={() => { void handlePublish(); }} loading={action.saving} disabled={!selectedId || action.saving}>Publish</PrimaryButton>
         </>
       }
     >
-      <ModalErrorBanner message={action.error} />
-      <div className="space-y-3 text-sm">
-        <p className="text-xs text-[var(--muted-foreground)]">
-          Pack: <strong>{localPack ? localPack.pack_title || localPack.id : "None created yet"}</strong> ({attachedCount} documents)
-        </p>
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">Access Policy</span>
-          <select
-            value={accessPolicy}
-            onChange={(e) => setAccessPolicy(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          >
-            <option value="Confirmed Participants Only">Confirmed Participants Only</option>
-            <option value="All Assigned Participants">All Assigned Participants</option>
-            <option value="Board Leadership Only">Board Leadership Only</option>
-          </select>
-        </label>
-        <label className="flex items-center gap-2 text-xs font-medium">
-          <input
-            type="checkbox"
-            checked={notifyRecipients}
-            onChange={(e) => setNotifyRecipients(e.target.checked)}
-          />
-          Queue distribution notification to recipients
-        </label>
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">Distribution Note</span>
-          <textarea
-            rows={2}
-            value={distributionNote}
-            onChange={(e) => setDistributionNote(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          />
-        </label>
-      </div>
+      {drafts.length === 0 ? (
+        <EmptyState icon={Package} message="No unpublished board packs for this meeting. Create one first." />
+      ) : (
+        <div className="mcm-stack">
+          <p className="mcm-muted--md">
+            Freeze &amp; publish the selected board pack in SQL ({attachedCount} linked document{attachedCount === 1 ? "" : "s"}).
+          </p>
+          <Field label="Board Pack">
+            <select className="entry-form__select" disabled={action.saving} value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>
+              {drafts.map((bp) => <option key={bp.id} value={bp.id}>{bp.pack_title} ({bp.version}) — {bp.approval_status}</option>)}
+            </select>
+          </Field>
+          <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
+        </div>
+      )}
     </AppModal>
   );
 }
 
-// ─── 6. Upload New Version Modal ──────────────────────────────────────────────
+// ─── 6. Upload New Version (MT-22) ────────────────────────────────────────────
 
-export function UploadNewVersionModal({
-  meeting,
-  onClose,
-}: {
-  meeting: TableRow;
-  onClose: () => void;
-}) {
-  const actor = useCurrentActor();
+export function UploadNewVersionModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
   const docReg = useDocumentRegistry();
-  const mid = meetingIdOf(meeting);
-  const title = meetingTitleOf(meeting);
-
-  const meetingDocs = useMemo(
-    () => docReg.items.filter((d) => d.related_meeting === mid),
-    [docReg.items, mid],
-  );
-  const [selectedDocId, setSelectedDocId] = useState(meetingDocs[0]?.id ?? "");
-  const [newVersion, setNewVersion] = useState("1.1");
+  const versionReg = useDocumentVersionRegistry();
+  const { recordId, meetingId, tenantId } = meetingRef(meeting);
+  const local = docReg.items.filter((d) => d.related_meeting === meetingId);
+  const [selectedId, setSelectedId] = useState(local[0]?.id ?? "");
   const [note, setNote] = useState("");
   const action = useIdempotentModalAction({
-    actionKey: "upload_new_version",
-    recordId: selectedDocId || meetingRecordIdOf(meeting),
-    tenantId: meetingTenantOf(meeting),
+    actionKey: "upload_document_version",
+    recordId: selectedId || recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
   });
 
-  const handleUpload = async () => {
-    const doc = meetingDocs.find((d) => d.id === selectedDocId);
-    if (!doc) {
-      action.setError("Select a meeting document to version.");
-      return;
-    }
-    if (!newVersion.trim()) {
-      action.setError("Enter a version number.");
-      return;
-    }
-    const res = await action.run(
-      (requestId) =>
-        uploadDocumentVersionAtomic({
-          meetingId: mid,
-          documentRecordId: doc.id,
+  const handleSave = useCallback(async () => {
+    if (!selectedId) { action.setError("Select a document first."); toast.error("Select a document first."); return; }
+    const doc = docReg.items.find((d) => d.id === selectedId);
+    if (!doc) return;
+    const parts = String(doc.version ?? "1.0").split(".");
+    const newVersion = `${parts[0]}.${parseInt(parts[1] ?? "0", 10) + 1}`;
+
+    await action.run(
+      async (requestId) => {
+        await uploadDocumentVersionAtomic({
+          meetingId,
+          documentRecordId: selectedId,
           documentId: doc.doc_id || doc.id,
           documentName: doc.doc_name,
-          newVersion: newVersion.trim(),
+          newVersion,
           note,
-          actorName: actor?.name || "Meeting Secretary",
+          actorName: currentUser?.name || "Meeting Secretary",
           requestId,
-        }),
-      "Unable to upload new document version.",
+        });
+        await refreshRegistries(docReg, versionReg);
+        toast.success(`Version ${newVersion} recorded for "${doc.doc_name}".`);
+        onClose();
+      },
+      "Could not record new version.",
+      { payload: { selectedId, newVersion, note: note.trim() } },
     );
-    if (res) {
-      toast.success(`Uploaded version ${newVersion.trim()}.`);
-      onClose();
-    }
-  };
+  }, [selectedId, note, docReg, versionReg, meetingId, currentUser, action, onClose]);
 
   return (
     <AppModal
       open
-      title="Upload New Document Version"
-      subtitle={title}
+      onClose={action.saving ? () => undefined : onClose}
+      title="Upload New Version"
+      icon={<UploadCloud size={16} />}
       size="md"
-      onClose={onClose}
       footer={
         <>
-          <SecondaryButton onClick={onClose} disabled={action.busy}>
-            Cancel
-          </SecondaryButton>
-          <PrimaryButton onClick={() => void handleUpload()} disabled={action.busy || meetingDocs.length === 0}>
-            {action.busy ? "Uploading…" : "Upload Version"}
-          </PrimaryButton>
+          <SecondaryButton onClick={onClose} disabled={action.saving}>Cancel</SecondaryButton>
+          <PrimaryButton onClick={() => { void handleSave(); }} loading={action.saving} disabled={!selectedId || action.saving}>Upload Version</PrimaryButton>
         </>
       }
     >
-      <ModalErrorBanner message={action.error} />
-      <div className="space-y-3 text-sm">
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">Document</span>
-          <select
-            value={selectedDocId}
-            onChange={(e) => setSelectedDocId(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          >
-            {meetingDocs.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.doc_name} (v{d.version})
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">New Version Number</span>
-          <input
-            type="text"
-            value={newVersion}
-            onChange={(e) => setNewVersion(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          />
-        </label>
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">Change Summary</span>
-          <textarea
-            rows={2}
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          />
-        </label>
-      </div>
+      {local.length === 0 ? (
+        <EmptyState icon={FileText} message="No documents added to this meeting yet. Add a document first." />
+      ) : (
+        <div className="mcm-stack">
+          <p className="mcm-muted--md">Select a document to increment its version number. The document will revert to Draft status for re-approval.</p>
+          <Field label="Document">
+            <select className="entry-form__select" disabled={action.saving} value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>
+              {local.map((d) => <option key={d.id} value={d.id}>{d.doc_name} (v{d.version}) — {d.approval_status}</option>)}
+            </select>
+          </Field>
+          <Field label="Version Notes (optional)"><Textarea disabled={action.saving} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What changed in this version?" rows={2} /></Field>
+          <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
+        </div>
+      )}
     </AppModal>
   );
 }
 
-// ─── 7. Document Acknowledgements Modal ───────────────────────────────────────
+// ─── 7. Track Document & Pack Acknowledgements (MT-23) ────────────────────────
 
-export function DocumentAcknowledgementsModal({
-  meeting,
-  onClose,
-}: {
-  meeting: TableRow;
-  onClose: () => void;
-}) {
-  const agendaReg = useAgendaRegistry();
-  const agendaLinkReg = useMeetingAgendaLinkRegistry();
-  const meetingDocLinkReg = useMeetingDocumentLinkRegistry();
-  const agendaDocLinkReg = useAgendaDocumentLinkRegistry();
-  const docReg = useDocumentRegistry();
-  const docVerReg = useDocumentVersionRegistry();
-  const packReg = useBoardPackRegistry();
+export function DocumentAcknowledgementsModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
+  const actorName = currentUser?.name || currentUser?.email || "Meeting Participant";
+  const { items: agendaItems } = useAgendaRegistry();
+  const { items: agendaLinks } = useMeetingAgendaLinkRegistry();
+  const { items: agendaDocLinks } = useAgendaDocumentLinkRegistry();
+  const { items: meetingDocLinks } = useMeetingDocumentLinkRegistry();
+  const { items: documents } = useDocumentRegistry();
+  const { items: docVersions } = useDocumentVersionRegistry();
+  const { items: boardPacks } = useBoardPackRegistry();
   const ackReg = useDocumentAcknowledgementRegistry();
+  const { recordId, meetingId, tenantId } = meetingRef(meeting);
+  const localPack = boardPacks.find((bp) => bp.related_meeting === meetingId);
+  const action = useIdempotentModalAction({
+    actionKey: "acknowledge_materials",
+    recordId: localPack?.id || recordId || meetingId,
+    tenantId,
+    actorUserId: currentUser?.id,
+  });
 
-  const mid = meetingIdOf(meeting);
-  const title = meetingTitleOf(meeting);
-  const tenantId = meetingTenantOf(meeting);
-
-  const localPack = useMemo(
-    () => packReg.items.find((p) => p.related_meeting === mid),
-    [packReg.items, mid],
+  const materials = readDocumentReadiness(
+    meetingId, agendaItems, agendaLinks.filter((l) => l.meeting_id === meetingId),
+    meetingDocLinks, agendaDocLinks, documents, docVersions,
   );
+  const docIds = new Set(materials.map((m) => m.documentId));
+  const meetingAcks = ackReg.items.filter((a) => docIds.has(a.document_id));
 
-  const materials = useMemo(
-    () =>
-      readDocumentReadiness(
-        mid,
-        agendaReg.items,
-        agendaLinkReg.items.filter((l) => l.meeting_id === mid),
-        meetingDocLinkReg.items,
-        agendaDocLinkReg.items,
-        docReg.items,
-        docVerReg.items,
-      ),
-    [mid, agendaReg.items, agendaLinkReg.items, meetingDocLinkReg.items, agendaDocLinkReg.items, docReg.items, docVerReg.items],
-  );
-
-  const docIds = useMemo(() => new Set(materials.map((m) => m.documentId)), [materials]);
-  const meetingAcks = useMemo(
-    () => ackReg.items.filter((a) => docIds.has(a.document_id)),
-    [ackReg.items, docIds],
-  );
-
+  const [ackingDocId, setAckingDocId] = useState<string | null>(null);
   const [ackNote, setAckNote] = useState("");
   const [packAckCount, setPackAckCount] = useState<number | null>(null);
-  const action = useIdempotentModalAction({
-    actionKey: "acknowledge_document",
-    recordId: localPack?.id ?? meetingRecordIdOf(meeting),
-    tenantId,
-  });
 
   useEffect(() => {
     if (!localPack?.id) return;
@@ -688,227 +635,244 @@ export function DocumentAcknowledgementsModal({
       .then((receipt) => {
         if (active && receipt?.items) setPackAckCount(receipt.items.length);
       })
-      .catch(() => {
-        // Non-blocking enrichment
-      });
-    return () => {
-      active = false;
-    };
+      .catch(() => { /* Non-blocking enrichment */ });
+    return () => { active = false; };
   }, [tenantId, localPack?.id]);
 
-  const handleAck = async (docId: string, docVersion: string) => {
-    const res = await action.run(
-      async (requestId) => {
-        const noteText = ackNote.trim() || String(meeting.ack_confidentiality_attestation ?? "");
-        if (localPack?.id) {
-          const packAck = await acknowledgeBoardPack({
-            tenantId,
-            packId: localPack.id,
-            requestId,
-            documentId: docId,
-            version: docVersion,
-            note: noteText,
-          });
-          if (packAck.viaRpc) {
-            setPackAckCount((prev) => (prev === null ? 1 : prev + 1));
+  const handleAck = useCallback(async (docId: string, title: string, version: string) => {
+    setAckingDocId(docId);
+    try {
+      await action.run(
+        async (requestId) => {
+          const noteText = ackNote.trim() || String(meeting.ack_confidentiality_attestation ?? "");
+          if (localPack?.id) {
+            const packAck = await acknowledgeBoardPack({
+              tenantId,
+              packId: localPack.id,
+              requestId,
+              documentId: docId,
+              version,
+              note: noteText,
+            });
+            if (packAck.viaRpc) {
+              setPackAckCount((prev) => (prev === null ? 1 : prev + 1));
+            }
           }
-          return packAck;
-        }
-        return { viaRpc: false };
-      },
-      "Unable to record document acknowledgement.",
-    );
-    if (res) {
-      toast.success("Document acknowledgement recorded.");
+          const ackId = stableRecordId("ACK", `${docId}:${version}`, requestId);
+          await confirmDocumentAcknowledgement(
+            () => ackReg.add({
+              id: ackId, ack_id: ackId, document_id: docId, document_name: title,
+              acknowledged_by: actorName, acknowledged_at: new Date().toISOString(),
+              version_id: version,
+              note: noteText,
+              request_id: requestId,
+            } as never),
+            () => ackReg.refresh?.(),
+            () => ackReg.getById(ackId),
+            { id: ackId, documentId: docId, actorName, versionId: version },
+          );
+          toast.success(`Acknowledged "${title}" (v${version}).`);
+        },
+        "Could not record acknowledgement.",
+        { payload: { docId, version, ackNote: ackNote.trim() } },
+      );
+    } finally {
+      setAckingDocId(null);
     }
-  };
+  }, [ackReg, actorName, ackNote, meeting.ack_confidentiality_attestation, localPack?.id, tenantId, action]);
 
   return (
-    <AppModal
-      open
-      title="Document Acknowledgements"
-      subtitle={title}
-      size="lg"
-      onClose={onClose}
-      footer={<SecondaryButton onClick={onClose}>Close</SecondaryButton>}
-    >
-      <ModalErrorBanner message={action.error} />
-      <div className="space-y-3 text-sm">
-        <div className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
-          <span>Materials tracked: {materials.length}</span>
-          <span>
-            Acknowledgements recorded: {packAckCount !== null ? packAckCount : meetingAcks.length}
-          </span>
-        </div>
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">Attestation Note</span>
-          <input
-            type="text"
-            value={ackNote}
-            onChange={(e) => setAckNote(e.target.value)}
-            placeholder="Optional review attestation note"
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          />
-        </label>
-        <div className="space-y-2">
-          {materials.length === 0 ? (
-            <p className="text-xs text-[var(--muted-foreground)]">No meeting materials attached yet.</p>
-          ) : (
-            materials.map((m) => (
-              <div
-                key={m.key}
-                className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 text-xs"
-              >
-                <div className="min-w-0">
-                  <div className="truncate font-semibold text-[var(--foreground)]">
-                    {m.title} (v{m.version})
+    <AppModal open onClose={onClose} title="Document Acknowledgements" icon={<FileCheck2 size={16} />} size="lg" footer={<SecondaryButton onClick={onClose}>Close</SecondaryButton>}>
+      <div className="mcm-stack mcm-stack--md">
+        {meeting.pack_ack_deadline && (
+          <div className="mcm-alert mcm-alert--warn">
+            <Clock size={15} />
+            <span>Acknowledgement deadline: <strong>{String(meeting.pack_ack_deadline)}</strong></span>
+          </div>
+        )}
+        {packAckCount !== null && (
+          <div className="mcm-box">
+            Server-confirmed board pack acknowledgements: <strong>{packAckCount}</strong>
+          </div>
+        )}
+        {materials.length === 0 ? (
+          <EmptyState icon={FileText} message="No documents linked to this meeting yet." />
+        ) : (
+          <div className="mcm-stack mcm-stack--sm">
+            {materials.map((mat) => {
+              const acknowledged = isCurrentVersionAcknowledged(ackReg.items, mat.documentId, actorName, mat.version);
+              const count = ackReg.items.filter(
+                (a) => a.document_id === mat.documentId && (a.version_id === mat.version || (!a.version_id && mat.version === "1.0")),
+              ).length;
+              return (
+                <div key={mat.key} className="mcm-row-item" style={{ gap: "0.75rem" }}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontWeight: 600 }}>{mat.title} (v{mat.version})</div>
+                    <div className="mcm-muted">{mat.source} · {materialStatusLabel(mat.status)} · {count} receipt{count === 1 ? "" : "s"}</div>
                   </div>
-                  <div className="text-[11px] text-[var(--muted-foreground)]">
-                    {materialStatusLabel(m.status)}
-                  </div>
+                  {acknowledged ? (
+                    <StatusBadge value="Accepted" />
+                  ) : (
+                    <PrimaryButton
+                      disabled={ackingDocId !== null}
+                      loading={ackingDocId === mat.documentId}
+                      onClick={() => { void handleAck(mat.documentId, mat.title, mat.version); }}
+                    >
+                      Acknowledge
+                    </PrimaryButton>
+                  )}
                 </div>
-                <PrimaryButton
-                  onClick={() => void handleAck(m.documentId, m.version)}
-                  disabled={action.busy}
-                >
-                  Acknowledge
-                </PrimaryButton>
-              </div>
-            ))
-          )}
-        </div>
+              );
+            })}
+            <Field label="Attestation Note (optional)">
+              <Input value={ackNote} onChange={(e) => setAckNote(e.target.value)} placeholder="Optional review attestation note" />
+            </Field>
+          </div>
+        )}
+        {meetingAcks.length > 0 && (
+          <UnifiedDataTable
+            variant="compact"
+            cols={[fc("document_name", "Document"), fc("version_id", "Version"), fc("acknowledged_by", "Acknowledged By"), fc("acknowledged_at", "Timestamp")]}
+            rows={meetingAcks.map((a) => ({
+              id: a.id, document_name: a.document_name, version_id: a.version_id || "1.0",
+              acknowledged_by: a.acknowledged_by,
+              acknowledged_at: String(a.acknowledged_at ?? "").slice(0, 16).replace("T", " "),
+            }))}
+            totalCount={meetingAcks.length}
+            aria-label="Document Acknowledgement Receipts"
+          />
+        )}
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );
 }
 
-// ─── 8. Meeting Reminders Modal ───────────────────────────────────────────────
+// ─── 8. Meeting Reminders (MT-24) ─────────────────────────────────────────────
 
-export function MeetingRemindersModal({
-  meeting,
-  onClose,
-}: {
-  meeting: TableRow;
-  onClose: () => void;
-}) {
-  const actor = useCurrentActor();
-  const packReg = useBoardPackRegistry();
-  const recordId = meetingRecordIdOf(meeting);
-  const mid = meetingIdOf(meeting);
-  const title = meetingTitleOf(meeting);
-  const tenantId = meetingTenantOf(meeting);
-
-  const localPack = useMemo(
-    () => packReg.items.find((p) => p.related_meeting === mid),
-    [packReg.items, mid],
-  );
-
-  const [targetScope, setTargetScope] = useState<"Pending RSVPs" | "All Participants" | "Unacknowledged Documents">("Pending RSVPs");
-  const [hoursBefore, setHoursBefore] = useState(24);
-  const [channel, setChannel] = useState("In-App + Email Queue");
-  const [message, setMessage] = useState("Please review meeting materials and confirm your attendance.");
-
+export function MeetingRemindersModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
+  const currentUser = useCurrentUser();
+  const deliveryReg = useDeliveryRegistry();
+  const meetingReg = useMeetingRegistry();
+  const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
   const action = useIdempotentModalAction({
-    actionKey: "send_reminders",
-    recordId,
+    actionKey: "meeting_reminders",
+    recordId: recordId || meetingId,
     tenantId,
+    actorUserId: currentUser?.id,
   });
 
-  const handleQueue = async () => {
-    const res = await action.run(
-      (requestId) =>
-        queueMeetingReminderAtomic({
+  const [hoursBefore, setHoursBefore] = useState(String(meeting.reminder_hours_before ?? "24"));
+  const [channel, setChannel] = useState(String(meeting.reminder_channels ?? "In-App + Email Queue"));
+  const [targetScope, setTargetScope] = useState("Pending RSVPs");
+  const [message, setMessage] = useState("");
+  const [serverReminders, setServerReminders] = useState<Record<string, unknown>[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void readMeetingReminders({ tenantId, recordId: recordId || meetingId })
+      .then((receipt) => {
+        if (active && receipt?.items) setServerReminders(receipt.items);
+      })
+      .catch(() => { /* Non-blocking enrichment */ });
+    return () => { active = false; };
+  }, [tenantId, recordId, meetingId]);
+
+  const failedReminder = serverReminders.find(
+    (r) => r.status === "failed" || r.delivery_status === "Failed",
+  );
+
+  const handleQueue = useCallback(async () => {
+    const parsedHours = Number(hoursBefore);
+    if (!Number.isFinite(parsedHours) || parsedHours < 1 || parsedHours > 720) {
+      action.setError("Reminder lead hours must be between 1 and 720.");
+      return;
+    }
+    await action.run(
+      async (requestId) => {
+        const queued = await queueMeetingReminderAtomic({
           tenantId,
           recordId,
-          meetingId: mid,
-          meetingTitle: title,
-          hoursBefore,
+          meetingId,
+          meetingTitle,
+          hoursBefore: parsedHours,
           channel,
           targetScope,
-          targetCount: 0,
           message,
-          actorName: actor?.name || "Meeting Secretary",
+          actorName: currentUser?.name || "Meeting Secretary",
           requestId,
-          packId: localPack?.id ?? null,
-        }),
-      "Unable to queue meeting reminders.",
+        });
+        await refreshRegistries(meetingReg, deliveryReg);
+        toast.success(`Reminder rule saved and queued (${queued.queuedCount} recipient${queued.queuedCount === 1 ? "" : "s"}).`);
+        onClose();
+      },
+      "Could not schedule reminder.",
+      { payload: { parsedHours, channel, targetScope, message: message.trim() } },
     );
-    if (res) {
-      toast.success("Meeting reminder queued.");
-      onClose();
-    }
-  };
+  }, [hoursBefore, channel, targetScope, message, meetingReg, deliveryReg, tenantId, recordId, meetingId, meetingTitle, currentUser, action, onClose]);
+
+  const handleRetryFailed = useCallback(async () => {
+    await action.run(
+      async (requestId) => {
+        await retryMeetingReminder({
+          tenantId,
+          recordId: recordId || meetingId,
+          requestId,
+          reminderId: failedReminder?.id ? String(failedReminder.id) : undefined,
+        });
+        await refreshRegistries(meetingReg, deliveryReg);
+        toast.success("Failed reminder re-queued.");
+        onClose();
+      },
+      "Could not retry failed reminder.",
+      { payload: { retryReminderId: failedReminder?.id ?? null } },
+    );
+  }, [tenantId, recordId, meetingId, failedReminder, meetingReg, deliveryReg, action, onClose]);
 
   return (
     <AppModal
       open
-      title="Queue Meeting Reminders"
-      subtitle={title}
+      onClose={action.saving ? () => undefined : onClose}
+      title="Meeting Reminders"
+      icon={<Bell size={16} />}
       size="md"
-      onClose={onClose}
       footer={
         <>
-          <SecondaryButton onClick={onClose} disabled={action.busy}>
-            Cancel
-          </SecondaryButton>
-          <PrimaryButton onClick={() => void handleQueue()} disabled={action.busy}>
-            {action.busy ? "Queueing…" : "Queue Reminder"}
+          <SecondaryButton onClick={onClose} disabled={action.saving}>Cancel</SecondaryButton>
+          {failedReminder && (
+            <SecondaryButton onClick={() => { void handleRetryFailed(); }} disabled={action.saving}>
+              Retry Failed Reminder
+            </SecondaryButton>
+          )}
+          <PrimaryButton onClick={() => { void handleQueue(); }} loading={action.saving} disabled={action.saving}>
+            Save &amp; Queue Reminder
           </PrimaryButton>
         </>
       }
     >
-      <ModalErrorBanner message={action.error} />
-      <div className="space-y-3 text-sm">
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">Target Audience</span>
-          <select
-            value={targetScope}
-            onChange={(e) =>
-              setTargetScope(
-                e.target.value as "Pending RSVPs" | "All Participants" | "Unacknowledged Documents",
-              )
-            }
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          >
-            <option value="Pending RSVPs">Pending RSVPs</option>
-            <option value="All Participants">All Participants</option>
-            <option value="Unacknowledged Documents">Unacknowledged Documents</option>
-          </select>
-        </label>
-        <div className="grid grid-cols-2 gap-3">
-          <label className="block space-y-1">
-            <span className="text-xs font-semibold">Hours Before Meeting</span>
-            <input
-              type="number"
-              min={1}
-              max={168}
-              value={hoursBefore}
-              onChange={(e) => setHoursBefore(Number(e.target.value) || 24)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-semibold">Channel</span>
-            <select
-              value={channel}
-              onChange={(e) => setChannel(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-            >
-              <option value="In-App + Email Queue">In-App + Email Queue</option>
-              <option value="Email Queue">Email Queue</option>
-              <option value="In-App Notification">In-App Notification</option>
-            </select>
-          </label>
+      <div className="mcm-stack">
+        <p className="mcm-muted--md">
+          Atomically saves reminder cadence on the meeting record and logs a queued reminder job in SQL. Automated timed cron delivery requires a connected background worker.
+        </p>
+        <div className="mcm-grid2">
+          <Field label="Lead Time (Hours Before)">
+            <Input type="number" min={1} max={720} disabled={action.saving} value={hoursBefore} onChange={(e) => setHoursBefore(e.target.value)} />
+          </Field>
+          <Field label="Channel">
+            <Select disabled={action.saving} value={channel} onChange={(e) => setChannel(e.target.value)} options={["In-App + Email Queue", "In-App Notification", "In-App + SMS + Email Queue"]} />
+          </Field>
+          <div className="mcm-span">
+            <Field label="Recipient Scope">
+              <Select disabled={action.saving} value={targetScope} onChange={(e) => setTargetScope(e.target.value)} options={["Pending RSVPs", "All Participants", "Unacknowledged Documents"]} />
+            </Field>
+          </div>
+          <div className="mcm-span">
+            <Field label="Reminder Message (optional)">
+              <Textarea disabled={action.saving} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Please confirm attendance and review board papers before the deadline." rows={2} />
+            </Field>
+          </div>
         </div>
-        <label className="block space-y-1">
-          <span className="text-xs font-semibold">Reminder Message</span>
-          <textarea
-            rows={3}
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          />
-        </label>
+        <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>
   );

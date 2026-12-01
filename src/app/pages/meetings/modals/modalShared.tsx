@@ -1,148 +1,296 @@
-/**
- * Shared utilities & durable idempotent submission hook for Meeting Contextual Modals.
- */
-import React, { useCallback, useRef, useState } from "react";
-import { useSelector } from "react-redux";
-import type { RootState } from "../../../store/store";
+import React, { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { ReactReduxContext } from "react-redux";
+import { toast } from "sonner";
 import type { TableRow } from "../../modulePageUtils";
 import {
+  type DurableActionIntent,
+  type DurableActionScope,
   acquireDurableActionLease,
   beginDurableActionIntent,
   clearDurableActionIntent,
+  computeActionFingerprint,
   createActionRequestId,
   markDurableActionFailed,
   readDurableActionIntent,
   releaseDurableActionLease,
-  type DurableActionIntent,
-  type DurableActionScope,
+  resolveActorScopeId,
+  resolveMeetingTenantId,
+  subscribeDurableActionChanges,
 } from "../../../services/meetings/durableActionRecovery";
 
-const MODAL_TAB_ID =
-  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? `modal-tab-${crypto.randomUUID()}`
-    : `modal-tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+export const meetingRef = (m: TableRow) => ({
+  recordId: String(m.id ?? m.meeting_id ?? ""),
+  meetingId: String(m.meeting_id ?? m.id ?? ""),
+  meetingTitle: String(m.meeting_title ?? ""),
+  committee: String(m.committee ?? ""),
+  tenantId: resolveMeetingTenantId(undefined, m as Record<string, unknown>),
+});
 
-export function meetingRecordIdOf(meeting: TableRow): string {
-  return String(meeting.id ?? meeting.meeting_id ?? "").trim();
+export const matchesSource = (sourceMeeting: unknown, meetingId: string, meetingTitle: string) =>
+  sourceMeeting === meetingId ||
+  sourceMeeting === meetingTitle ||
+  String(sourceMeeting ?? "").includes(meetingId);
+
+export function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="entry-form__field">
+      <label className="entry-form__label">{label}</label>
+      {children}
+    </div>
+  );
 }
 
-export function meetingIdOf(meeting: TableRow): string {
-  return String(meeting.meeting_id ?? meeting.id ?? "").trim();
+export const Input = (props: React.InputHTMLAttributes<HTMLInputElement>) => (
+  <input
+    {...props}
+    className={`entry-form__input${props.className ? ` ${props.className}` : ""}`}
+  />
+);
+
+export const Select = ({
+  options,
+  ...props
+}: React.SelectHTMLAttributes<HTMLSelectElement> & { options: string[] }) => (
+  <select {...props} className="entry-form__select">
+    {options.map((o) => (
+      <option key={o} value={o}>
+        {o}
+      </option>
+    ))}
+  </select>
+);
+
+export const Textarea = (props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) => (
+  <textarea {...props} className="entry-form__textarea" rows={props.rows ?? 3} />
+);
+
+export function StatusBadge({ value }: { value: string }) {
+  const tone =
+    value === "Accepted" || value === "Published" || value === "Active" || value === "Ready"
+      ? "success"
+      : value === "Declined" || value === "Rejected"
+        ? "error"
+        : value === "Pending" || value === "Draft" || value === "Queued"
+          ? "neutral"
+          : "primary";
+  return <span className={`status-badge status-badge--${tone}`}>{value}</span>;
 }
 
-export function meetingTitleOf(meeting: TableRow): string {
-  return String(meeting.meeting_title ?? meeting.title ?? meetingIdOf(meeting)).trim();
+export function EmptyState({
+  icon: Icon,
+  message,
+}: {
+  icon: React.ComponentType<{ size?: number; className?: string }>;
+  message: string;
+}) {
+  return (
+    <div
+      className="empty-state"
+      style={{ padding: "2rem 0", textAlign: "center", color: "var(--color-text-secondary)" }}
+    >
+      <Icon size={32} className="empty-state__icon" />
+      <p className="mcm-muted--md" style={{ marginTop: "0.5rem" }}>
+        {message}
+      </p>
+    </div>
+  );
 }
 
-export function meetingTenantOf(meeting: TableRow): string | null {
-  const raw = meeting.tenant_id;
-  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+export function ErrorAlert({
+  message,
+  recoveredIntent,
+}: {
+  message: string;
+  recoveredIntent?: DurableActionIntent | null;
+}) {
+  const showRecovery =
+    recoveredIntent &&
+    (recoveredIntent.status === "ambiguous" || recoveredIntent.status === "submitting");
+  if (!message && !showRecovery) return null;
+  return (
+    <div style={{ display: "grid", gap: "0.35rem" }}>
+      {showRecovery && (
+        <p
+          role="status"
+          style={{
+            color: "var(--color-warning, #b45309)",
+            fontSize: "0.78rem",
+            margin: 0,
+          }}
+        >
+          Pending attempt detected (request {recoveredIntent.requestId.slice(0, 8)}…). Retrying will safely reuse the same request ID to prevent duplicate records.
+        </p>
+      )}
+      {message && (
+        <p
+          role="alert"
+          style={{ color: "var(--color-danger, #dc2626)", fontSize: "0.813rem", margin: 0 }}
+        >
+          {message}
+        </p>
+      )}
+    </div>
+  );
 }
 
-export function useCurrentActor() {
-  return useSelector((state: RootState) => state.currentUser);
+export async function refreshRegistries(
+  ...regs: Array<{ refresh?: () => Promise<void> | void } | undefined>
+): Promise<void> {
+  await Promise.all(regs.map((r) => (r?.refresh ? Promise.resolve(r.refresh()) : Promise.resolve())));
 }
 
-export interface UseIdempotentModalActionOptions {
+export interface ModalActionScopeConfig {
   actionKey: string;
   recordId: string;
   tenantId?: string | null;
   actorUserId?: string;
 }
 
-export function useIdempotentModalAction(options: UseIdempotentModalActionOptions) {
-  const currentUser = useSelector((state: RootState) => state.currentUser);
-  const actorUserId = (options.actorUserId || currentUser?.id || "anonymous").trim();
-
-  const scope: DurableActionScope = {
-    tenantId: options.tenantId ?? null,
-    actorUserId,
-    recordId: options.recordId,
-    actionKey: options.actionKey,
-  };
-
-  const initialRecovered = readDurableActionIntent(scope);
-  const [requestId, setRequestId] = useState<string>(
-    () => initialRecovered?.requestId || createActionRequestId(),
-  );
-  const [recoveredIntent, setRecoveredIntent] = useState<DurableActionIntent | null>(
-    () => initialRecovered,
-  );
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const busyRef = useRef(false);
-
-  const getRequestId = useCallback(() => requestId, [requestId]);
-
-  const run = useCallback(
-    async <T,>(
-      executor: (reqId: string) => Promise<T>,
-      fallbackErrorMessage: string,
-      payloadFingerprint?: string,
-    ): Promise<T | undefined> => {
-      if (busyRef.current) return undefined;
-
-      const leased = acquireDurableActionLease(scope, MODAL_TAB_ID);
-      if (!leased) {
-        setError(
-          "Another tab is currently submitting this action. Please wait for it to finish before retrying.",
-        );
-        return undefined;
-      }
-
-      busyRef.current = true;
-      setBusy(true);
-      setError(null);
-
-      const intent = beginDurableActionIntent(scope, {
-        requestId,
-        payloadFingerprint,
-      });
-      setRequestId(intent.requestId);
-
-      try {
-        const result = await executor(intent.requestId);
-        clearDurableActionIntent(scope);
-        setRecoveredIntent(null);
-        setRequestId(createActionRequestId());
-        return result;
-      } catch (err) {
-        const failed = markDurableActionFailed(scope, err);
-        if (failed) {
-          setRecoveredIntent(failed);
-          setRequestId(failed.requestId);
-        }
-        const message =
-          err instanceof Error && err.message ? err.message : fallbackErrorMessage;
-        setError(message);
-        return undefined;
-      } finally {
-        releaseDurableActionLease(scope, MODAL_TAB_ID);
-        busyRef.current = false;
-        setBusy(false);
-      }
-    },
-    [scope.tenantId, scope.actorUserId, scope.recordId, scope.actionKey, requestId],
-  );
-
+function buildDurableScope(config?: ModalActionScopeConfig): DurableActionScope | null {
+  if (!config || !config.actionKey.trim() || !config.recordId.trim()) return null;
+  const actorUserId = resolveActorScopeId(config.actorUserId);
+  if (!actorUserId) return null;
   return {
-    busy,
-    error,
-    setError,
-    recoveredIntent,
-    getRequestId,
-    run,
+    tenantId: config.tenantId ?? null,
+    actorUserId,
+    recordId: config.recordId.trim(),
+    actionKey: config.actionKey.trim(),
   };
 }
 
-export function ModalErrorBanner({ message }: { message: string | null }) {
-  if (!message) return null;
-  return (
-    <div
-      role="alert"
-      className="mb-3 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300"
-    >
-      {message}
-    </div>
+/**
+ * Centralized single-flight modal mutation hook with durable actor/tenant/record-scoped
+ * request-ID recovery across page reloads, modal reopenings, interrupted requests,
+ * and lost HTTP responses.
+ *
+ * - Persists the active `requestId` in sessionStorage + localStorage before the request
+ *   leaves the browser whenever a durable scope (tenantId, actorUserId, recordId, actionKey)
+ *   is provided.
+ * - Reuses the exact `requestId` on retry after failure, reload, or modal reopen.
+ * - Clears and rotates `requestId` ONLY upon confirmed server success.
+ */
+export function useIdempotentModalAction(scopeConfig?: ModalActionScopeConfig) {
+  const reduxCtx = useContext(ReactReduxContext);
+  const reduxUserId = (
+    reduxCtx?.store?.getState() as { currentUser?: { id?: string } } | undefined
+  )?.currentUser?.id;
+  const resolvedActorId = resolveActorScopeId(scopeConfig?.actorUserId ?? reduxUserId);
+  const effectiveConfig = scopeConfig
+    ? { ...scopeConfig, actorUserId: resolvedActorId || scopeConfig.actorUserId }
+    : undefined;
+
+  const scopeKey = effectiveConfig
+    ? `${effectiveConfig.tenantId ?? "__global__"}:${resolvedActorId}:${effectiveConfig.recordId}:${effectiveConfig.actionKey}`
+    : "";
+
+  const scopeRef = useRef<DurableActionScope | null>(buildDurableScope(effectiveConfig));
+  scopeRef.current = buildDurableScope(effectiveConfig);
+
+  const initialRecovered = scopeRef.current ? readDurableActionIntent(scopeRef.current) : null;
+
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [recoveredIntent, setRecoveredIntent] = useState<DurableActionIntent | null>(initialRecovered);
+  const inFlight = useRef(false);
+  const requestIdRef = useRef<string>(initialRecovered?.requestId || createActionRequestId());
+
+  useEffect(() => {
+    const sync = () => {
+      const activeScope = scopeRef.current;
+      if (!activeScope) {
+        setRecoveredIntent(null);
+        return;
+      }
+      const stored = readDurableActionIntent(activeScope);
+      setRecoveredIntent(stored);
+      if (stored?.requestId) {
+        requestIdRef.current = stored.requestId;
+      }
+    };
+    sync();
+    return subscribeDurableActionChanges(sync);
+  }, [scopeKey]);
+
+  const rotateRequestId = useCallback(() => {
+    if (scopeRef.current) {
+      clearDurableActionIntent(scopeRef.current);
+      setRecoveredIntent(null);
+    }
+    requestIdRef.current = createActionRequestId();
+  }, []);
+
+  const run = useCallback(
+    async <T,>(
+      executor: (requestId: string) => Promise<T>,
+      fallbackError: string,
+      options?: { payload?: unknown; expectedRevision?: number | null },
+    ): Promise<T | undefined> => {
+      if (inFlight.current) return undefined;
+      inFlight.current = true;
+      setSaving(true);
+      setError("");
+
+      const activeScope = scopeRef.current;
+      let activeRequestId = requestIdRef.current;
+      let leaseAcquired = false;
+
+      try {
+        if (activeScope) {
+          if (!acquireDurableActionLease(activeScope)) {
+            throw new Error(
+              "This action is currently being submitted in another browser tab. Wait for it to finish before retrying.",
+            );
+          }
+          leaseAcquired = true;
+          const intent = beginDurableActionIntent(activeScope, {
+            payloadFingerprint:
+              options?.payload !== undefined ? computeActionFingerprint(options.payload) : undefined,
+            expectedRevision: options?.expectedRevision,
+            fallbackRequestId: activeRequestId,
+          });
+          activeRequestId = intent.requestId;
+          requestIdRef.current = activeRequestId;
+          setRecoveredIntent(intent);
+        }
+
+        const result = await executor(activeRequestId);
+
+        if (activeScope) {
+          clearDurableActionIntent(activeScope);
+          setRecoveredIntent(null);
+        }
+        requestIdRef.current = createActionRequestId();
+        return result;
+      } catch (err) {
+        if (activeScope && leaseAcquired) {
+          const failedIntent = markDurableActionFailed(activeScope, err);
+          setRecoveredIntent(failedIntent);
+          if (failedIntent?.requestId) {
+            requestIdRef.current = failedIntent.requestId;
+          }
+        }
+        const msg = err instanceof Error ? err.message : fallbackError;
+        setError(msg);
+        toast.error(msg);
+        return undefined;
+      } finally {
+        if (activeScope && leaseAcquired) {
+          releaseDurableActionLease(activeScope);
+        }
+        inFlight.current = false;
+        setSaving(false);
+      }
+    },
+    [],
   );
+
+  return {
+    saving,
+    error,
+    setError,
+    recoveredIntent,
+    run,
+    rotateRequestId,
+    getRequestId: () => requestIdRef.current,
+  };
 }

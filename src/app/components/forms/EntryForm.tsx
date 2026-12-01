@@ -51,6 +51,8 @@ export interface FormField {
   disabled?: boolean;
   readOnly?: boolean;
   condition?: { field: string; value: string | string[] | boolean };
+  /** Opt-in typed visibility for dynamic forms with an authoritative condition contract. */
+  visibleWhen?: (values: Readonly<Record<string, EntryFormValue>>) => boolean;
   subFields?: FormField[];
   minRows?: number;
   maxRows?: number;
@@ -152,6 +154,16 @@ function initStrValues(
   return out;
 }
 
+function parseBoolValue(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const norm = value.trim().toLowerCase();
+    if (norm === "true" || norm === "yes") return true;
+    if (norm === "false" || norm === "no") return false;
+  }
+  return undefined;
+}
+
 function initBoolValues(
   fields: FormField[],
   initial?: Record<string, EntryFormValue>
@@ -161,7 +173,7 @@ function initBoolValues(
     if (f.type !== "toggle" && f.type !== "checkbox") return;
     const id = fieldId(f, i);
     const existing = initial?.[id] ?? initial?.[f.key ?? ""];
-    out[id] = (existing as boolean | undefined) ?? (f.defaultValue as boolean | undefined) ?? false;
+    out[id] = parseBoolValue(existing) ?? parseBoolValue(f.defaultValue) ?? false;
   });
   return out;
 }
@@ -271,6 +283,7 @@ export function EntryForm({
   }, [allValues]);
 
   const conditionMet = useCallback((f: FormField): boolean => {
+    if (f.visibleWhen) return f.visibleWhen(allValues);
     if (!f.condition) return true;
     const srcVal = allValues[f.condition.field];
     const cond = f.condition.value;

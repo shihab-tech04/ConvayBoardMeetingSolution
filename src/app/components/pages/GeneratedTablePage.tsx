@@ -1084,6 +1084,27 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
         }
         columns={drawerColumns}
         rowData={drawer}
+        extraBodyContent={drawer && cfg.drawerBodyRenderer && !cfg.dataLoading && !cfg.dataError ? (() => {
+          // A stale drawer snapshot is not permission to expose or operate on a meeting.
+          const matching = rows.filter(row => row.id === drawer.id && row.meeting_id === drawer.meeting_id);
+          if (matching.length !== 1) return null;
+          return cfg.drawerBodyRenderer(matching[0], actionId => {
+            if (resumePending || cfg.dataLoading || cfg.dataError) return;
+            const latest = rowsRef.current.filter(row => row.id === drawer.id && row.meeting_id === drawer.meeting_id);
+            if (latest.length !== 1) return;
+            const fresh = latest[0];
+            const action = (cfg.drawerActionsResolver?.(fresh) ?? cfg.drawerActions ?? []).find(item => item.id === actionId);
+            if (!action || action.enabled === false) return;
+            // Approval must use the existing confirmation and authorization flow.
+            if (actionId === "approve") {
+              if (cfg.onApproveRecord && cfg.approvalPermission) handleActionClick(actionId, fresh);
+              return;
+            }
+            if (!cfg.onCustomAction || ["edit", "continue_setup", "create_next_meeting", "post_meeting_review", "reject", "request_revision", "cancel", "delete", "delete_draft", "submit_for_approval"].includes(actionId)) return;
+            cfg.onCustomAction(actionId, fresh);
+            setDrawer(null);
+          });
+        })() : undefined}
         showActions={true}
         extraFooterActions={
           <>

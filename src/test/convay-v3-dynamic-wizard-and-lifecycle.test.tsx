@@ -164,6 +164,115 @@ describe("DynamicMeetingWizard confirmation, retry, validation, and preview guar
     expect(toastMock.success).toHaveBeenCalledWith("Meeting scheduled.");
   });
 
+  it("saves a configured sign-off meeting as a draft and never invokes direct scheduling", async () => {
+    const def = makeTwoStepCustomDefinition();
+    def.steps = [def.steps[0]];
+    def.steps[0].sections[0].fields.push({
+      id: "require_signoff",
+      key: "require_pre_schedule_signoff",
+      label: "Require Pre-Schedule Sign-off",
+      uiType: "toggle",
+      sqlType: "checkbox",
+      width: "half",
+      required: false,
+      defaultValue: false,
+    });
+    const onClose = vi.fn();
+    const onSaveDraft = vi.fn().mockResolvedValue("MTG-SIGNOFF");
+    const onSubmitMeeting = vi.fn().mockResolvedValue(true);
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        definition={def}
+        initialValues={{ require_pre_schedule_signoff: false }}
+        onClose={onClose}
+        onSaveDraft={onSaveDraft}
+        onSubmitMeeting={onSubmitMeeting}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Schedule Meeting" })).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Require Pre-Schedule Sign-off"));
+    expect(screen.getByRole("button", { name: "Save Draft for Approval" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Sponsor Code/i), { target: { value: "BD-901" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Draft for Approval" }));
+    await waitFor(() => expect(onSaveDraft).toHaveBeenCalledOnce());
+    expect(onSaveDraft.mock.calls[0][0]).toMatchObject({
+      require_pre_schedule_signoff: true,
+      sponsor_code: "BD-901",
+    });
+    expect(onSubmitMeeting).not.toHaveBeenCalled();
+    expect(toastMock.success).not.toHaveBeenCalledWith("Meeting scheduled.");
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  it("enforces chained conditional visibility and does not block submit on hidden descendants with stale values", async () => {
+    const step = cloneStepFromCatalog("MT-41", [], { title: "Conditional Intake" });
+    step.sections[0].fields = [
+      {
+        id: "enable_extra",
+        key: "enable_extra",
+        label: "Enable Extra",
+        uiType: "toggle",
+        sqlType: "checkbox",
+        width: "half",
+        required: false,
+        defaultValue: false,
+      },
+      {
+        id: "tier_count",
+        key: "tier_count",
+        label: "Tier Count",
+        uiType: "number",
+        sqlType: "number",
+        width: "half",
+        required: true,
+        condition: { fieldKey: "enable_extra", operator: "equals", value: true },
+      },
+      {
+        id: "zero_tier_note",
+        key: "zero_tier_note",
+        label: "Zero Tier Note",
+        uiType: "text",
+        sqlType: "text",
+        width: "full",
+        required: true,
+        condition: { fieldKey: "tier_count", operator: "equals", value: "0" },
+      },
+    ];
+    const onSubmitMeeting = vi.fn().mockResolvedValue(true);
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        definition={{ steps: [step] }}
+        initialValues={{ enable_extra: "false" as unknown as boolean }}
+        onClose={vi.fn()}
+        onSubmitMeeting={onSubmitMeeting}
+      />,
+    );
+
+    const toggleEl = screen.getByLabelText("Enable Extra") as HTMLInputElement;
+    expect(toggleEl.checked).toBe(false);
+    expect(screen.queryByLabelText(/Tier Count/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Zero Tier Note/i)).not.toBeInTheDocument();
+
+    // Activate parent -> numeric 0 condition activates grandchild -> deactivate parent hides both cleanly
+    fireEvent.click(toggleEl);
+    const tierInput = await screen.findByLabelText(/Tier Count/i);
+    fireEvent.change(tierInput, { target: { value: "0" } });
+    expect(await screen.findByLabelText(/Zero Tier Note/i)).toBeInTheDocument();
+
+    fireEvent.click(toggleEl);
+    await waitFor(() => {
+      expect(screen.queryByLabelText(/Tier Count/i)).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(/Zero Tier Note/i)).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Schedule Meeting" }));
+    await waitFor(() => expect(onSubmitMeeting).toHaveBeenCalledOnce());
+  });
+
   it("prevents concurrent duplicate submit requests while a confirmation is in flight", async () => {
     const def = makeTwoStepCustomDefinition();
     def.steps = [def.steps[0]];

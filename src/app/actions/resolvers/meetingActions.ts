@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import type { ResolvedAction, ActionContext, MeetingRole } from "../types";
 import { meetingStartWindowState } from "../../utils/meetingStartWindow";
+import { isMeetingApprovalReviewReached } from "../../pages/return-register/meetingApprovalPrerequisite";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -112,7 +113,7 @@ export function resolveMeetingActions(ctx: ActionContext): ResolvedAction[] {
     const savedStep = parseInt(str(ctx.record.draft_current_step || "0"), 10) || 0;
     const totalSteps = Math.max(1, parseInt(str(ctx.record.draft_total_steps || "5"), 10) || 5);
     const setupLabel = savedStep >= Math.min(2, totalSteps - 1) ? "Finish Setup" : "Continue Setup";
-    const isDraftComplete = savedStep >= totalSteps - 1;
+    const isDraftComplete = isMeetingApprovalReviewReached(ctx.record);
     return [
       {
         id: "continue_setup",

@@ -91,23 +91,117 @@ export function isFieldConditionMet(
   const current = values[condition.fieldKey];
   if (condition.operator === "truthy") {
     if (Array.isArray(current)) return current.length > 0;
-    if (typeof current === "string") return current.trim().length > 0 && current !== "false";
+    if (typeof current === "string") {
+      const trimmed = current.trim().toLowerCase();
+      return trimmed.length > 0 && trimmed !== "false" && trimmed !== "no";
+    }
     return Boolean(current);
   }
   if (condition.operator === "in" && Array.isArray(condition.value)) {
     if (Array.isArray(current)) {
-      return current.some((v) => condition.value !== undefined && Array.isArray(condition.value) && condition.value.includes(String(v)));
+      return current.some(
+        (v) =>
+          condition.value !== undefined &&
+          Array.isArray(condition.value) &&
+          condition.value.includes(String(v)),
+      );
     }
     return condition.value.includes(String(current ?? ""));
   }
   if (typeof condition.value === "boolean") {
     if (typeof current === "string") {
-      if (current === "true") return condition.value === true;
-      if (current === "false") return condition.value === false;
+      const norm = current.trim().toLowerCase();
+      if (norm === "true" || norm === "yes") return condition.value === true;
+      if (norm === "false" || norm === "no") return condition.value === false;
     }
     return current === condition.value;
   }
+  if (typeof condition.value === "number" || typeof current === "number") {
+    const rawCur = String(current ?? "").trim();
+    const rawExp = String(condition.value ?? "").trim();
+    if (rawCur !== "" && rawExp !== "") {
+      const nCur = Number(rawCur);
+      const nExp = Number(rawExp);
+      if (Number.isFinite(nCur) && Number.isFinite(nExp)) {
+        return nCur === nExp;
+      }
+    }
+  }
   return current === condition.value;
+}
+
+/**
+ * Resolve every visible field key across a template definition using acyclic
+ * ancestor propagation: if parent A hides B, B's stale value cannot activate C.
+ */
+export function resolveVisibleTemplateFieldKeys(
+  definition: TemplateBuilderDefinition,
+  values: Record<string, unknown>,
+): Set<string> {
+  const byKey = new Map<string, TemplateBuilderField>();
+  for (const step of definition.steps) {
+    for (const field of collectStepFields(step)) {
+      byKey.set(field.key, field);
+    }
+  }
+  const memo = new Map<string, boolean>();
+  const visiting = new Set<string>();
+
+  const check = (field: TemplateBuilderField): boolean => {
+    const cached = memo.get(field.key);
+    if (cached !== undefined) return cached;
+    if (visiting.has(field.key)) return false;
+    if (!field.condition) {
+      memo.set(field.key, true);
+      return true;
+    }
+    visiting.add(field.key);
+    const parent = byKey.get(field.condition.fieldKey);
+    let shown = false;
+    if (parent) {
+      shown = check(parent) && isFieldConditionMet(field.condition, values);
+    } else {
+      shown = isFieldConditionMet(field.condition, values);
+    }
+    visiting.delete(field.key);
+    memo.set(field.key, shown);
+    return shown;
+  };
+
+  for (const field of byKey.values()) {
+    check(field);
+  }
+  return new Set(
+    Array.from(memo.entries())
+      .filter(([, isShown]) => isShown)
+      .map(([k]) => k),
+  );
+}
+
+export function isTemplateFieldVisible(
+  definition: TemplateBuilderDefinition,
+  fieldKey: string,
+  values: Record<string, unknown>,
+): boolean {
+  return resolveVisibleTemplateFieldKeys(definition, values).has(fieldKey);
+}
+
+/** Return only visible field values from values so hidden conditional fields
+ *  never pollute persisted custom_fields_json payloads. */
+export function filterVisibleCustomAnswers(
+  definition: TemplateBuilderDefinition,
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  const visibleKeys = resolveVisibleTemplateFieldKeys(definition, values);
+  const out: Record<string, unknown> = {};
+  for (const step of definition.steps) {
+    for (const field of collectStepFields(step)) {
+      if (visibleKeys.has(field.key) && values[field.key] !== undefined) {
+        out[field.key] = values[field.key];
+      }
+    }
+  }
+  return out;
 }
 
 export function buildTemplateDefaultValues(
@@ -229,8 +323,11 @@ export function validateTemplatePublishReadiness(
 export function validateCustomFieldValue(
   field: TemplateBuilderField,
   values: Record<string, unknown>,
+  visibleKeys?: ReadonlySet<string>,
 ): string | null {
-  if (!isFieldConditionMet(field.condition, values)) return null;
+  if (visibleKeys ? !visibleKeys.has(field.key) : !isFieldConditionMet(field.condition, values)) {
+    return null;
+  }
   const raw = values[field.key];
   if (field.required) {
     if (field.uiType === "multiselect") {
@@ -307,12 +404,14 @@ export function validateTemplateWorkflowDependencies(
   const rawMeetingDate = String(values.meeting_date ?? "").trim();
   const validMeetingDate = isValidIsoDateString(rawMeetingDate) ? rawMeetingDate : "";
 
+  const visibleKeys = resolveVisibleTemplateFieldKeys(definition, values);
+
   definition.steps.forEach((step, stepIndex) => {
     const stepFields = collectStepFields(step);
 
     // 1. Validate all visible custom / standard fields on this step
     for (const field of stepFields) {
-      const fieldErr = validateCustomFieldValue(field, values);
+      const fieldErr = validateCustomFieldValue(field, values, visibleKeys);
       if (fieldErr) blockers.push({ label: fieldErr, stepIndex });
     }
 
@@ -698,9 +797,9 @@ export function validateSingleTemplateStep(
   const all = validateTemplateWorkflowDependencies(definition, values, ctx);
   const forThisStep = all.find((b) => b.stepIndex === stepIndex);
   if (forThisStep) return forThisStep.label;
-  // Also double-check direct step fields
+  const visibleKeys = resolveVisibleTemplateFieldKeys(definition, values);
   for (const field of collectStepFields(step)) {
-    const err = validateCustomFieldValue(field, values);
+    const err = validateCustomFieldValue(field, values, visibleKeys);
     if (err) return err;
   }
   return null;

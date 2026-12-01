@@ -12,10 +12,15 @@ import { meetingAccessBlockers, meetingUpdateAccessBlockers, meetingWizardAccess
 import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "./meetingAgendaSelection";
 import { resolveMeetingDraftTarget } from "./meetingDraftTarget";
 import { readMeetingDraftSnapshot, restoreMeetingDraftRow, assertResumedDraftRevision, assertDraftRelationshipReadback } from "./meetingDraftResume";
+import { matchesFrozenTemplateReadback } from "./meetingTemplateReadback";
+import { SavedMeetingTemplatePanel } from "../meetings/templateEngine/SavedMeetingTemplatePanel";
+import { preTemplateActions, postTemplateAction } from "../meetings/templateEngine/savedTemplateActions";
+import { Button } from "../../components/buttons/Button";
+import { hasSavedTemplateMetadata, mayViewSavedTemplate } from "../meetings/templateEngine/savedMeetingTemplate";
 import { normalizeDraftRelationships } from "./draftRelationshipPayload";
 import { buildMeetingDocumentPlan } from "./meetingDocumentPlan";
 import { readDraftWizardStep } from "../../components/forms/draftWizardStep";
-import { readAccessSnapshot, hasAccess } from "../../services/supabase/convayAccess";
+import { readAccessSnapshot, hasAccess, useAccessSnapshot } from "../../services/supabase/convayAccess";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { deleteDraftMeeting, loadDraftDeletionSnapshot } from "./meetingDraftDeletion";
 import {
@@ -75,8 +80,13 @@ import { SelectMeetingTemplateModal, type SelectedMeetingTemplate } from "./Sele
 import { DynamicMeetingWizard } from "./DynamicMeetingWizard";
 import { readManagedTemplate } from "../../services/saas/meetingTemplateControl";
 import { buildClassicBoardMeetingDefinition } from "../meetings/templateEngine/meetingStepCatalog";
-import { hydrateFromSqlDefinition, collectStepFields, validateBuilderDefinition, type TemplateBuilderDefinition } from "../meetings/templateEngine/templateSchema";
-import { validateCustomFieldValue, validateTemplateWorkflowDependencies } from "../meetings/templateEngine/templateDependencies";
+import { collectStepFields, hydrateFromSqlDefinition, validateBuilderDefinition, type TemplateBuilderDefinition } from "../meetings/templateEngine/templateSchema";
+import { filterVisibleCustomAnswers, validateCustomFieldValue, validateTemplateWorkflowDependencies } from "../meetings/templateEngine/templateDependencies";
+import {
+  assertMeetingApprovalConfiguration,
+  meetingApprovalSchedulingBlocker,
+  readMeetingApprovalRecord,
+} from "./meetingApprovalPrerequisite";
 
 // ─── Parse repeatable-group flat values (e.g. participants__0__user) ──────────
 function parseRepeatableGroup(
@@ -237,6 +247,7 @@ function extractPlanningMetadataFields(
 export function OnlineReturnRegisterPage() {
   const navigate = useNavigate();
   const currentUser = useCurrentUser();
+  const templateAccess = useAccessSnapshot();
   const [searchParams, setSearchParams] = useSearchParams();
   const autoOpenCreate =
     searchParams.get("create") === "1" || searchParams.get("resumeTemplateSelect") === "1";
@@ -577,30 +588,73 @@ export function OnlineReturnRegisterPage() {
 
     // ── Status transitions (persist via registry) ─────────────────────────
     if (actionId === "submit_for_approval") {
-      const savedStep = parseInt(String(row.draft_current_step ?? "0"), 10);
-      const totalSteps = Math.max(1, parseInt(String(row.draft_total_steps ?? "5"), 10) || 5);
-      if (!Number.isFinite(savedStep) || savedStep < totalSteps - 1) {
-        toast.error("Finish the meeting setup before submitting for approval.");
+      const access = readAccessSnapshot();
+      const recordId = String(row.id ?? "").trim();
+      if (!access.loaded || !hasAccess("mtg_update", access) || !recordId) {
+        toast.error("Meeting submission requires a verified session and meeting update permission.");
         return;
       }
-      const saved = await registry.update(mid, {
-        approval_status: "Pending Approval",
-        status: "Pending Approval",
-        submitted_at: new Date().toISOString(),
-      } as never);
-      if (saved !== true) {
-        toast.error("Meeting approval submission was not confirmed. Refresh and retry.");
-        return;
-      }
+      if (lifecycleTransitionsInFlight.current.has(recordId)) return;
+      lifecycleTransitionsInFlight.current.add(recordId);
       try {
-        await registry.refresh?.();
-      } catch {
-        toast.warning("Meeting submitted for approval, but the register could not refresh.");
+        const request = async (path: string, init?: RequestInit) => {
+          if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
+          const response = await convayAuth.authenticatedRequest(path, init);
+          if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
+          return response;
+        };
+        const current = await readMeetingApprovalRecord(request, recordId);
+        if (
+          current.payload.approval_status !== "Draft" ||
+          !resolveMeetingActions(current.payload)
+            .some((action) => action.id === "submit_for_approval" && action.visible && action.enabled)
+        ) {
+          throw new Error("This meeting is no longer an eligible draft. Refresh the meeting register.");
+        }
+        if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
+        await convayAuth.registry(
+          "bms.meetings",
+          "update",
+          {
+            ...current.payload,
+            approval_status: "Pending Approval",
+            status: "Pending Approval",
+            submitted_at: new Date().toISOString(),
+          },
+          current.revision,
+        );
+        const persisted = await readMeetingApprovalRecord(request, recordId);
+        if (
+          persisted.tenant_id !== current.tenant_id ||
+          persisted.revision <= current.revision ||
+          persisted.payload.approval_status !== "Pending Approval"
+        ) {
+          throw new Error(
+            "Submission write was acknowledged but readback did not confirm Pending Approval. Refresh before retrying.",
+          );
+        }
+        try {
+          await registry.refresh?.();
+        } catch {
+          toast.warning(
+            "Meeting submitted for approval, but the register could not refresh. Reload to see the saved status.",
+          );
+          return;
+        }
+        toast.success("Meeting submitted for approval.");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Unable to submit the meeting. Refresh and retry.");
+      } finally {
+        lifecycleTransitionsInFlight.current.delete(recordId);
       }
-      toast.success("Meeting submitted for approval.");
       return;
     }
-    // (approve, reject, and request_revision delegate to shared GeneratedTablePage modals via onApproveRecord, onRejectRecord, onRequestRevision)
+    if (actionId === "approve" || actionId === "reject" || actionId === "request_revision") {
+      // The shared confirmation flows perform permission checks, capture remarks
+      // and invoke the dedicated approval RPCs. Never patch lifecycle status here.
+      toast.error("Use the approval action in Meeting Details to confirm the decision.");
+      return;
+    }
     if (actionId === "publish") {
       setLifecycleConfirmation({ action: "publish_meeting", recordId: String(mid ?? "").trim() });
       return;
@@ -650,7 +704,7 @@ export function OnlineReturnRegisterPage() {
     // ── Contextual modals ─────────────────────────────────────────────────
     setCtxMeeting(row);
     setCtxAction(actionId);
-  }, [navigate, registry]);
+  }, [navigate, registry, resolveMeetingActions]);
 
   const handleCtxClose = useCallback(() => {
     setCtxMeeting(null);
@@ -999,6 +1053,18 @@ export function OnlineReturnRegisterPage() {
         }),
     drawerTitle:   "Meeting Details",
     drawerCols:    MEETING_DRAWER_COLS,
+    drawerBodyRenderer: (row, openCustomAction) => hasSavedTemplateMetadata(row) && mayViewSavedTemplate(row, currentActorId, templateAccess)
+      ? <SavedMeetingTemplatePanel meeting={row} actorId={currentActorId} phases={["planning", "invitations", "during_meeting", "post_meeting"]} renderAction={step => {
+          const postAction = postTemplateAction(step);
+          const actionIds: readonly string[] = postAction ? [postAction] : preTemplateActions(step);
+          const resolved = resolveMeetingActions(row);
+          return actionIds.map(actionId => {
+            const action = resolved.find(item => item.id === actionId && item.visible);
+            if (!action) return null;
+            return <Button key={actionId} variant="secondary" size="sm" disabled={!action.enabled} title={action.disabledReason}
+              onClick={() => { if (action.enabled) openCustomAction(actionId); }}>{action.label}</Button>;
+          });
+        }} /> : null,
     rows: tableRows,
     kpis,
     entryBtn:      "Create Meeting",
@@ -1112,7 +1178,7 @@ export function OnlineReturnRegisterPage() {
     ] satisfies StatusTabDef[],
     onCustomAction:  handleCustomAction,
     approvalPermission: "mtg_approve",
-    approvalStatusField: "approval_status",
+    approvalStatusField: "status",
     onApproveRecord: async (id, values) => {
       const approved = await convayAuth.approveMeeting(id, String(values.approval_remark ?? ""));
       try {
@@ -1343,12 +1409,7 @@ export function OnlineReturnRegisterPage() {
         throw new Error("Dynamic drafts require explicit template metadata and revision.");
       }
       if (activeTemplateDef) {
-        const customAns: Record<string, unknown> = {};
-        for (const s of activeTemplateDef.steps) {
-          for (const f of collectStepFields(s)) {
-            if (values[f.key] !== undefined) customAns[f.key] = values[f.key];
-          }
-        }
+        const customAns = filterVisibleCustomAnswers(activeTemplateDef, values);
         templatePayload.custom_fields_json = JSON.stringify(customAns);
       }
 
@@ -1449,6 +1510,7 @@ export function OnlineReturnRegisterPage() {
       try {
         const verified = await readCurrentDraft(draftTarget?.recordId ?? mid,mid,false);
         assertDraftRelationshipReadback(verified,relationships,savedStep.index);
+        assertMeetingApprovalConfiguration(verified.meeting as unknown as Record<string, unknown>, values);
         toast.success(`"${title}" saved as Draft.`);
       } catch (error) {
         toast.warning(error instanceof Error && error.message.includes("write was acknowledged")
@@ -1489,19 +1551,17 @@ export function OnlineReturnRegisterPage() {
         toast.warning("Warning: one person holds multiple meeting roles. Please verify with your governance policy.");
       }
 
-      const requireSignoff =
-        values.require_pre_schedule_signoff === true ||
-        values.require_pre_schedule_signoff === "true" ||
-        String(values.require_pre_schedule_signoff ?? "").toLowerCase() === "yes";
+      const approvalBlocker = meetingApprovalSchedulingBlocker(values);
+      if (approvalBlocker) {
+        toast.error(approvalBlocker);
+        return false;
+      }
 
       const existingDraftId = String(values._draft_meeting_id ?? "");
       const currentDraftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
       const matchingMeeting = existingDraftId ? registry.items.find(item => item.id === existingDraftId || item.meeting_id === existingDraftId) : null;
       const existingMeetingStatus = matchingMeeting ? String((matchingMeeting as { approval_status?: string; status?: string }).approval_status ?? (matchingMeeting as { status?: string }).status ?? "").trim() : "";
-      const approvalStatus =
-        requireSignoff && (!existingMeetingStatus || existingMeetingStatus === "Draft")
-          ? "Pending Approval"
-          : (existingMeetingStatus || "Scheduled");
+      const approvalStatus = existingMeetingStatus || "Scheduled";
       const relationships = normalizeDraftRelationships(values, !values._draft_meeting_id);
       const draftLinksRaw = relationships.participants;
       const agendaEntriesParsed = parseOptionalMeetingAgendas(JSON.stringify(relationships.agendas));
@@ -1588,7 +1648,17 @@ export function OnlineReturnRegisterPage() {
 
       const draftTarget = currentDraftTarget;
       const savedSnapshot = draftTarget ? await readCurrentDraft(draftTarget.recordId,draftTarget.meetingId) : undefined;
-      if (savedSnapshot) assertResumedDraftRevision(savedSnapshot,values.draft_revision);
+      if (savedSnapshot) {
+        assertResumedDraftRevision(savedSnapshot,values.draft_revision);
+        const persistedBlocker = meetingApprovalSchedulingBlocker(
+          values,
+          savedSnapshot.meeting as unknown as Record<string, unknown>,
+        );
+        if (persistedBlocker) {
+          toast.error(persistedBlocker);
+          return false;
+        }
+      }
       const pendingNewMeetingId =
         typeof values._pending_meeting_id === "string" && values._pending_meeting_id.trim()
           ? values._pending_meeting_id.trim()
@@ -1614,12 +1684,7 @@ export function OnlineReturnRegisterPage() {
         return false;
       }
       if (activeTemplateDef) {
-        const customAns: Record<string, unknown> = {};
-        for (const s of activeTemplateDef.steps) {
-          for (const f of collectStepFields(s)) {
-            if (values[f.key] !== undefined) customAns[f.key] = values[f.key];
-          }
-        }
+        const customAns = filterVisibleCustomAnswers(activeTemplateDef, values);
         templatePayload.custom_fields_json = JSON.stringify(customAns);
       }
 
@@ -1814,12 +1879,8 @@ export function OnlineReturnRegisterPage() {
             verifiedMeeting.approval_status !== approvalStatus ||
             (verifiedMeeting.request_id !== undefined &&
               verifiedMeeting.request_id !== frozenIntent.requestId) ||
-            (activeTemplateDef && (
-              verifiedMeeting.template_id !== templatePayload.template_id ||
-              (templatePayload.template_key &&
-                verifiedMeeting.template_key !== templatePayload.template_key) ||
-              Number(verifiedMeeting.template_revision) !== Number(templatePayload.template_revision)
-            ))
+            ((activeTemplateDef || frozenIntent.templateMetadata?.template_id) &&
+              !matchesFrozenTemplateReadback(verifiedMeeting, frozenIntent.templateMetadata))
           ) {
             return false;
           }
