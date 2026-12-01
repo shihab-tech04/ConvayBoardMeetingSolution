@@ -1238,6 +1238,8 @@ def sql10_roster(meeting):
 # Re-upload the exact file bytes deleted during the negative Storage test.
 storage_http("object/convay-documents/"+object_path,rt,file_bytes,"POST")
 assert storage_http("object/authenticated/convay-documents/"+object_path,rt)==file_bytes
+# Additional real two-actor document reminder fixture and authorization probes.
+exec(compile((ROOT/"supabase/tests/v3_template_definition_validation/document_reminder_replay.py").read_text(),"document_reminder_replay.py","exec"),globals())
 # Native fixture recovery exercise, independent of the SQL10 frontend results.
 # Full native DB dump, fresh database in the disposable local cluster, exact
 # Auth/registry/receipt/Storage metadata and authenticated byte restoration.
@@ -1394,6 +1396,25 @@ for k in ("invitation_unknown","reminder_no_pending"):
     checks[k+"_no_receipt"]=sql("select count(*) from convay_private.meeting_premeeting_requests where actor_id='"+root["id"]+"' and request_id='"+requests[k]+"';",tuples=True)=="0"
 for key, ok in checks.items():
     print("SQL10_PERSISTED_RECEIPT_"+("PASS" if ok else "FAIL"),key,flush=True)
+# Separate additive acceptance: do not replace or re-count any original SQL10 check.
+doc_fx=fx["document_reminder"]
+doc_result=sql("select result::text from convay_private.meeting_premeeting_requests where actor_id='"+root["id"]+"' and request_id='"+doc_fx["request_id"]+"' and action='reminder_queue';",tuples=True)
+assert doc_result, "Missing genuine frontend document reminder receipt"
+doc_items=json.loads(doc_result)["items"]
+assert [x["user_id"] for x in doc_items]==[extra_id] and len(doc_items)==1
+doc_lease_id=doc_items[0]["id"]
+assert sql("select count(*) from convay_private.meeting_invitation_outbox where id='"+doc_lease_id+"' and tenant_id='"+file_tenant+"' and meeting_record_id='"+doc_multi_mid+"' and user_id='"+extra_id+"' and reminder_target_scope='Unacknowledged Documents' and cardinality(reminder_freeze_ids)=2;",tuples=True)=="1"
+assert doc_multi_ack(doc_multi_packs[1],roster_token)["acknowledged"] is True
+assert doc_multi_reminder("read",doc_multi_scope)["user_ids"]==[]
+# Claim occurs in the isolated worker fixture only. No provider I/O.
+sql("update convay_private.meeting_invitation_outbox set not_before=clock_timestamp()-interval '1 second' where id='"+doc_lease_id+"';")
+sql("insert into convay_private.meeting_invitation_adapters(provider_key,enabled) values ('isolated-adapter',true);")
+try:
+    assert worker("claim",{})=={"state":"cancelled","id":doc_lease_id}
+    assert sql("select state||':'||attempt::text from convay_private.meeting_invitation_outbox where id='"+doc_lease_id+"';",tuples=True)=="cancelled:0"
+finally:
+    sql("delete from convay_private.meeting_invitation_adapters where provider_key='isolated-adapter';")
+print("SQL10_MULTI_ACTOR_DOCUMENT_REMINDER_EXACT_RECEIPT_AND_CANCEL_PASS",flush=True)
 # Compose the existing exact PR311 staged schema after the accepted base
 # native recovery and genuine frontend lane. No tenant activation trigger is
 # removed. Existing tenant-owned attendance records are restored fixtures;

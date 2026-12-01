@@ -109,6 +109,17 @@ async function run(){
   requestId:fixtures.requests.reminder_no_pending,hoursBefore:24,channel:"Email",
   targetScope:"Pending RSVPs",targetCount:0,message:"SQL10 invalid empty scope",actorName:"Local fixture"
  }));
+ // Additive journey: two real actors, two frozen packs, one outstanding recipient.
+ const doc=fixtures.document_reminder;
+ assert.ok(doc && doc.request_id);
+ await probe("multi_actor_document_reminder",async()=>{
+  const result=await queueMeetingReminderAtomic({tenantId:doc.tenant_id,recordId:doc.record_id,
+    meetingId:doc.record_id,meetingTitle:"Local SQL10 document acknowledgement",requestId:doc.request_id,
+    hoursBefore:24,channel:"Email",targetScope:"Unacknowledged Documents",
+    targetCount:1,message:"SQL10 exact document reminder",actorName:"Local fixture"});
+  assert.equal(result.viaRpc,true);
+  assert.equal(result.queuedCount,1);
+ });
  if(failures) process.exitCode=1;
 }
 run().catch(error=>{console.error("SQL10_REAL_CLIENT_FAIL",error instanceof Error?error.message:"unknown");process.exitCode=1;})
