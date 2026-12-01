@@ -10,6 +10,9 @@ import { useParams, useNavigate } from "react-router";
 import { toast } from "sonner";
 import { convayAuth } from "../../services/supabase/convayAuth";
 import { useAccessSnapshot } from "../../services/supabase/convayAccess";
+import { useCurrentUser } from "../../hooks/useCurrentUser";
+import { SavedMeetingTemplatePanel } from "../meetings/templateEngine/SavedMeetingTemplatePanel";
+import { hasSavedTemplateMetadata, mayViewSavedTemplate, type SavedMeetingTemplateRecord } from "../meetings/templateEngine/savedMeetingTemplate";
 import {
   ArrowLeft, Users, Calendar, FileText, Mic, Video,
   MessageSquare, Vote, CheckSquare, BookOpen, Clock,
@@ -127,6 +130,13 @@ const TABS = [
 ] as const;
 
 type TabId = typeof TABS[number]["id"];
+
+function SavedRecordTemplate({ meeting }: { meeting: SavedMeetingTemplateRecord }) {
+  const actor = useCurrentUser();
+  const access = useAccessSnapshot();
+  if (!mayViewSavedTemplate(meeting, actor.id, access)) return null;
+  return <SectionCard title="Saved workflow"><SavedMeetingTemplatePanel meeting={meeting} phases={["planning", "invitations", "during_meeting", "post_meeting"]} /></SectionCard>;
+}
 
 // ── page ──────────────────────────────────────────────────────────────────────
 
@@ -970,7 +980,7 @@ export function MeetingRecordPage() {
   );
 
   const tabContent: Record<TabId, React.ReactNode> = {
-    overview:      renderOverview(),
+    overview:      <>{renderOverview()}{hasSavedTemplateMetadata(meeting) && <SavedRecordTemplate meeting={meeting} />}</>,
     participants:  renderParticipants(),
     quorum:        renderQuorum(),
     agenda:        renderAgenda(),

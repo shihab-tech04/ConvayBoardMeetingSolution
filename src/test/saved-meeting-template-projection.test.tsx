@@ -1,9 +1,10 @@
 import React from "react";
-import { render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { cloneStepFromCatalog } from "../app/pages/meetings/templateEngine/meetingStepCatalog";
 import { projectSavedMeetingTemplate, selectSavedTemplateSteps, mayViewSavedTemplate, savedTemplateValue } from "../app/pages/meetings/templateEngine/savedMeetingTemplate";
 import { SavedMeetingTemplatePanel } from "../app/pages/meetings/templateEngine/SavedMeetingTemplatePanel";
+import { liveTemplateRoute, postTemplateAction } from "../app/pages/meetings/templateEngine/savedTemplateActions";
 
 const before = cloneStepFromCatalog("MT-01", []);
 const live = cloneStepFromCatalog("MT-26", [before]);
@@ -51,5 +52,42 @@ describe("Saved meeting template lifecycle readback", () => {
     expect(mayViewSavedTemplate(record, "Someone Else", access)).toBe(false);
     expect(mayViewSavedTemplate(record, "organizer-id", { ...access, loaded: false })).toBe(false);
     expect(mayViewSavedTemplate(record, "organizer-id", { ...access, effective_permissions: ["mtg_view"] })).toBe(false);
+  });
+});
+
+
+describe("Saved template native action routing", () => {
+  it.each([
+    ["MT-26", "start"], ["MT-27", "participants"], ["MT-28", "participants"],
+    ["MT-29", "participants"], ["MT-30", "agenda"], ["MT-31", "motions"],
+    ["MT-32", "decisions"], ["MT-33", "end"],
+  ])("maps %s to the existing live entry point %s", (id, target) => {
+    expect(liveTemplateRoute(cloneStepFromCatalog(id, []))?.target).toBe(target);
+  });
+  it.each([
+    ["MT-34", "prepare_minutes"], ["MT-35", "review_minutes"], ["MT-36", "review_minutes"],
+    ["MT-37", "publish_minutes"], ["MT-38", "action_followup"], ["MT-39", "meeting_feedback"], ["MT-40", "archive_meeting"],
+  ])("maps %s to the existing post-meeting action %s", (id, action) => {
+    expect(postTemplateAction(cloneStepFromCatalog(id, []))).toBe(action);
+  });
+  it("rejects wrong phases, unknown or edited handlers and unimplemented custom steps", () => {
+    expect(liveTemplateRoute({ ...live, handler: "delete" })).toBeUndefined();
+    expect(liveTemplateRoute({ ...live, phase: "post_meeting" })).toBeUndefined();
+    expect(postTemplateAction({ ...after, capabilityStatus: "backend_required" })).toBeUndefined();
+    expect(postTemplateAction({ ...after, catalogId: "constructor" })).toBeUndefined();
+    expect(postTemplateAction(custom)).toBeUndefined();
+  });
+  it("renders only configured phase actions and invokes the provided native callback on click", () => {
+    const open = vi.fn();
+    const view = render(<SavedMeetingTemplatePanel meeting={record} phases={["post_meeting"]} renderAction={step => {
+      const action = postTemplateAction(step);
+      return action ? <button onClick={() => open(action)}>Open {step.title}</button> : null;
+    }} />);
+    expect(screen.queryByRole("button", { name: "Open Start Meeting" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open Custom closure" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open Prepare Minutes" }));
+    expect(open).toHaveBeenCalledExactlyOnceWith("prepare_minutes");
+    view.rerender(<SavedMeetingTemplatePanel meeting={{ ...record, template_snapshot_json: "invalid" }} phases={["post_meeting"]} renderAction={() => <button>Must not open</button>} />);
+    expect(screen.queryByRole("button", { name: "Must not open" })).not.toBeInTheDocument();
   });
 });

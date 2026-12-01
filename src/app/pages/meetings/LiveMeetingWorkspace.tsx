@@ -35,6 +35,7 @@ import { getEditorProvider } from "../../components/documents/editor/DocumentEdi
 import type { BoardDocument, Decision, Resolution, ActionItem, Minutes, LiveMeetingSession } from "../../data/boardMeetingData";
 import { AppModal } from "../../components/modals/AppModal";
 import { SavedMeetingTemplatePanel } from "./templateEngine/SavedMeetingTemplatePanel";
+import { liveTemplateRoute } from "./templateEngine/savedTemplateActions";
 import { hasSavedTemplateMetadata, mayViewSavedTemplate } from "./templateEngine/savedMeetingTemplate";
 import { PrimaryButton } from "../../components/buttons/PrimaryButton";
 import { SecondaryButton } from "../../components/buttons/SecondaryButton";
@@ -2635,7 +2636,20 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
               {panelTab === "template" && canViewTemplate && meeting && (
                 <div className="rounded-lg bg-[var(--surface)] text-[var(--foreground)] p-3 min-w-0">
-                  <SavedMeetingTemplatePanel meeting={meeting} phases={["during_meeting"]} />
+                  <SavedMeetingTemplatePanel meeting={meeting} phases={["during_meeting"]} renderAction={step => {
+                    const route = liveTemplateRoute(step);
+                    if (!route) return null;
+                    const target = route.target;
+                    const permitted = target === "start" ? ctrlStatus === "not-started" && canControlMeeting && !startBusy
+                      : target === "end" ? ctrlStatus === "in-progress" && canControlMeeting
+                      : hasGrant("mtg_view");
+                    return <Button variant="secondary" size="sm" disabled={!permitted} onClick={() => {
+                      if (!permitted) return;
+                      if (target === "start") void handleStart();
+                      else if (target === "end") setClosureOpen(true);
+                      else { setPanelTab(target); setPanelOpen(true); }
+                    }}>{route.label}</Button>;
+                  }} />
                 </div>
               )}
               {/* ── AGENDA TAB ───────────────────────────────────────────── */}

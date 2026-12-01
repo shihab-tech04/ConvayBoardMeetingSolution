@@ -1,12 +1,10 @@
 import React from "react";
 import { SafeText } from "../../../components/shared/SafeText";
-import { PHASE_LABELS, type StepPhaseId } from "./templateSchema";
+import { PHASE_LABELS, type StepPhaseId, type TemplateBuilderStep } from "./templateSchema";
 import { projectSavedMeetingTemplate, selectSavedTemplateSteps, savedTemplateValue, type SavedMeetingTemplateRecord } from "./savedMeetingTemplate";
 
-/** Readback only: the saved template is not a runtime completion receipt.
- * Keep native attendance/voting/minutes actions and authorization unchanged.
- */
-export function SavedMeetingTemplatePanel({ meeting, phases }: { meeting: SavedMeetingTemplateRecord; phases: readonly StepPhaseId[] }) {
+/** Saved readback is not a completion receipt. Optional actions enter existing native controls. */
+export function SavedMeetingTemplatePanel({ meeting, phases, renderAction }: { meeting: SavedMeetingTemplateRecord; phases: readonly StepPhaseId[]; renderAction?: (step: TemplateBuilderStep) => React.ReactNode }) {
   const projection = projectSavedMeetingTemplate(meeting);
   if (projection.status === "legacy") return null;
   if (projection.status === "invalid") return (
@@ -40,6 +38,7 @@ export function SavedMeetingTemplatePanel({ meeting, phases }: { meeting: SavedM
               </div>
             </div>
           ))}
+          {renderAction?.(step)}
         </section>
       ))}
     </section>

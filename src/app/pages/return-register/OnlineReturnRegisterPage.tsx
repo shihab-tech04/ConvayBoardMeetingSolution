@@ -14,6 +14,8 @@ import { resolveMeetingDraftTarget } from "./meetingDraftTarget";
 import { readMeetingDraftSnapshot, restoreMeetingDraftRow, assertResumedDraftRevision, assertDraftRelationshipReadback } from "./meetingDraftResume";
 import { matchesFrozenTemplateReadback } from "./meetingTemplateReadback";
 import { SavedMeetingTemplatePanel } from "../meetings/templateEngine/SavedMeetingTemplatePanel";
+import { postTemplateAction } from "../meetings/templateEngine/savedTemplateActions";
+import { Button } from "../../components/buttons/Button";
 import { hasSavedTemplateMetadata, mayViewSavedTemplate } from "../meetings/templateEngine/savedMeetingTemplate";
 import { normalizeDraftRelationships } from "./draftRelationshipPayload";
 import { buildMeetingDocumentPlan } from "./meetingDocumentPlan";
@@ -1003,8 +1005,15 @@ export function OnlineReturnRegisterPage() {
         }),
     drawerTitle:   "Meeting Details",
     drawerCols:    MEETING_DRAWER_COLS,
-    drawerBodyRenderer: row => hasSavedTemplateMetadata(row) && mayViewSavedTemplate(row, currentActorId, templateAccess)
-      ? <SavedMeetingTemplatePanel meeting={row} phases={["planning", "invitations", "during_meeting", "post_meeting"]} /> : null,
+    drawerBodyRenderer: (row, openCustomAction) => hasSavedTemplateMetadata(row) && mayViewSavedTemplate(row, currentActorId, templateAccess)
+      ? <SavedMeetingTemplatePanel meeting={row} phases={["planning", "invitations", "during_meeting", "post_meeting"]} renderAction={step => {
+          const actionId = postTemplateAction(step);
+          if (!actionId) return null;
+          const action = resolveMeetingActions(row).find(item => item.id === actionId && item.visible);
+          if (!action) return null;
+          return <Button variant="secondary" size="sm" disabled={!action.enabled} title={action.disabledReason}
+            onClick={() => { if (action.enabled) openCustomAction(actionId); }}>{action.label}</Button>;
+        }} /> : null,
     rows: tableRows,
     kpis,
     entryBtn:      "Create Meeting",

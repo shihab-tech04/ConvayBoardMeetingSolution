@@ -1084,7 +1084,17 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
         }
         columns={drawerColumns}
         rowData={drawer}
-        extraBodyContent={drawer && cfg.drawerBodyRenderer ? cfg.drawerBodyRenderer(drawer) : undefined}
+        extraBodyContent={drawer && cfg.drawerBodyRenderer ? cfg.drawerBodyRenderer(drawer, actionId => {
+          // Re-resolve existing action availability against the current authoritative row.
+          // Only custom actions may use this path; shared edit/approval flows stay in the footer.
+          if (resumePending || !cfg.onCustomAction || ["edit", "continue_setup", "create_next_meeting", "post_meeting_review", "approve", "reject", "request_revision", "cancel", "delete", "delete_draft"].includes(actionId)) return;
+          const fresh = rows.find(row => row.id === drawer.id && row.meeting_id === drawer.meeting_id);
+          if (!fresh) return;
+          const action = (cfg.drawerActionsResolver?.(fresh) ?? cfg.drawerActions ?? []).find(item => item.id === actionId);
+          if (!action || action.enabled === false) return;
+          cfg.onCustomAction(actionId, fresh);
+          setDrawer(null);
+        }) : undefined}
         showActions={true}
         extraFooterActions={
           <>
