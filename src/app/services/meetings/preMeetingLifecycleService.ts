@@ -43,10 +43,6 @@ function requireRpcAvailable<T>(
   return result.data;
 }
 
-function formatUtcSecondsIso(ms: number): string {
-  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
-}
-
 // Resolve recipient intent against the current, tenant-bound SQL roster.
 // Local registry IDs are aliases, never fallback user identities.
 function requiredRevision(value: unknown, label: string): number {
@@ -886,14 +882,14 @@ export async function queueMeetingReminderAtomic(params: {
   hoursBefore: number;
   channel: string;
   targetScope: string;
-  targetCount: number;
+  targetCount?: number;
   message: string;
   actorName: string;
   requestId: string;
   meetingRevision?: number | null;
   userIds?: string[];
   scheduledFor?: string | null;
-}): Promise<{ deliveryId: string; viaRpc: boolean }> {
+ }): Promise<{ deliveryId: string; viaRpc: boolean; queuedCount: number }> {
   const deliveryId = stableRecordId("DLV-REM", params.meetingId, params.requestId);
   const canonicalRecordId = params.recordId || params.meetingId;
   const tenantId = resolveMeetingTenantId(params.tenantId);
@@ -901,57 +897,46 @@ export async function queueMeetingReminderAtomic(params: {
   const { revision: meetingRevision, recipients } = await readRecipientRoster(
     tenantId, canonicalRecordId, params.meetingRevision,
   );
-  let eligible: CanonicalRecipient[];
-  switch (params.targetScope) {
-    case "All Participants":
-    case "All Meeting Participants":
-      eligible = recipients;
-      break;
-    case "Pending RSVPs":
-      if (recipients.some(p => !["Pending", "Accepted", "Declined", "Tentative"].includes(String(p.response)))) {
-        throw new Error("Current RSVP eligibility is unavailable. Refresh and retry.");
-      }
-      eligible = recipients.filter(p => p.response === "Pending");
-      break;
-    case "Unacknowledged Documents":
-      // The current read_ack RPC is actor-scoped, not a manager-wide
-      // acknowledgement roster. Neither local display names nor an absent
-      // receipt can prove another person's acknowledgement eligibility.
-      throw new Error("Verified document acknowledgement recipients are unavailable. No reminder was queued.");
-    default:
-      throw new Error("Unsupported reminder recipient scope.");
+  const scope = params.targetScope === "All Participants" ? "All Meeting Participants" : params.targetScope;
+  if (!["All Meeting Participants", "Pending RSVPs", "Unacknowledged Documents"].includes(scope)) {
+    throw new Error("Unsupported reminder recipient scope.");
   }
-  if (eligible.length === 0) {
+  if (!Number.isFinite(params.hoursBefore) || params.hoursBefore < 1 || params.hoursBefore > 720 ||
+      !Number.isSafeInteger(params.hoursBefore * 3600)) {
+    throw new Error("Reminder lead hours must be between 1 and 720.");
+  }
+  const preview = requireRpcAvailable(await preMeetingRpcService.manageMeetingReminders({
+    action: "read", tenantId, recordId: canonicalRecordId, requestId: null,
+    payload: { target_scope: scope, hours_before: params.hoursBefore },
+  }), "Reading authoritative reminder recipients");
+  const raw = preview.raw;
+  if (raw.record_id !== canonicalRecordId || raw.tenant_id !== tenantId ||
+      requiredRevision(raw.meeting_revision, "Reminder meeting revision") !== meetingRevision ||
+      raw.target_scope !== scope || Number(raw.hours_before) !== params.hoursBefore ||
+      !Array.isArray(raw.user_ids)) {
+    throw new Error("Reminder recipient evidence changed. Refresh and retry.");
+  }
+  const eligible = scope === "Pending RSVPs" ? recipients.filter(p => p.response === "Pending") :
+    scope === "Unacknowledged Documents" ? recipients.filter(p => p.response === "Accepted") : recipients;
+  const allowed = new Set(eligible.map(p => p.userId));
+  if (raw.user_ids.length === 0) {
     throw new Error(`Empty target audience for reminder scope "${params.targetScope}". No eligible recipients; no reminder was queued.`);
   }
-  const allowed = new Set(eligible.map(p => p.userId));
-  const eligibleIds = exactUserIds(eligible.map(p => p.userId), allowed);
+  const eligibleIds = exactUserIds(raw.user_ids as string[], allowed);
+  if (scope !== "Unacknowledged Documents" && !sameRecipientSet(eligibleIds, eligible.map(p => p.userId).sort())) {
+    throw new Error("Reminder recipient evidence changed. Refresh and retry.");
+  }
   const uniqueUserIds = params.userIds === undefined ? eligibleIds : exactUserIds(params.userIds, allowed);
   if (!sameRecipientSet(uniqueUserIds, eligibleIds)) {
     throw new Error("Reminder recipient selection differs from the selected scope. Refresh and retry.");
   }
-
-  let scheduledFor =
-    typeof params.scheduledFor === "string" && params.scheduledFor.trim()
-      ? params.scheduledFor.trim().replace(/\.\d{3}Z$/, "Z")
-      : "";
-
-  if (!scheduledFor) {
-    const meetingMeta = await readEntityRecordMeta("bms.meetings", canonicalRecordId, tenantId);
-    const meetingDate =
-      typeof meetingMeta?.payload?.meeting_date === "string"
-        ? meetingMeta.payload.meeting_date.trim()
-        : typeof meetingMeta?.payload?.start_time === "string"
-          ? meetingMeta.payload.start_time.trim()
-          : "";
-    if (/^\d{4}-\d{2}-\d{2}$/.test(meetingDate.slice(0, 10))) {
-      const earliestWindowStartMs = Date.parse(`${meetingDate.slice(0, 10)}T03:00:00Z`);
-      const leadMs = Math.max(1, Number(params.hoursBefore) || 24) * 3_600_000;
-      let dueMs = earliestWindowStartMs - leadMs;
-      scheduledFor = formatUtcSecondsIso(dueMs);
-    } else {
-      throw new Error("Meeting schedule required for reminder scheduling. Cannot invent reminder time.");
-    }
+  const scheduledFor = raw.scheduled_for;
+  if (typeof scheduledFor !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(scheduledFor) ||
+      !Number.isFinite(Date.parse(scheduledFor))) {
+    throw new Error("Verified reminder schedule is unavailable.");
+  }
+  if (params.scheduledFor != null && Date.parse(params.scheduledFor) !== Date.parse(scheduledFor)) {
+    throw new Error("Requested reminder time differs from the saved meeting schedule.");
   }
 
   const rpcRes = await preMeetingRpcService.manageMeetingReminders({
@@ -963,15 +948,20 @@ export async function queueMeetingReminderAtomic(params: {
       meeting_revision: requiredRevision(meetingRevision, "Meeting revision"),
       user_ids: uniqueUserIds,
       scheduled_for: scheduledFor,
+      target_scope: scope,
+      hours_before: params.hoursBefore,
     },
   });
 
   const receipt = requireRpcAvailable(rpcRes, "Queueing meeting reminders");
+  const actualIds = exactUserIds((receipt.items ?? []).map(item => requiredIdentity(item.user_id, "Queued recipient")), allowed);
+  if (!sameRecipientSet(actualIds, uniqueUserIds)) throw new Error("Reminder receipt recipient mismatch.");
   const firstItem = receipt.items?.[0];
   return {
     deliveryId:
       (typeof firstItem?.id === "string" && firstItem.id) || receipt.record_id || deliveryId,
     viaRpc: true,
+    queuedCount: actualIds.length,
   };
 }
 

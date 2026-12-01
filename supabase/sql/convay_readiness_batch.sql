@@ -7,11 +7,73 @@ SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('convay-readiness-batch'));
 
+-- Exact manager-visible audience and due time, reused at queue inside the
+-- same meeting lock. No raw document contents, names, or acknowledgement
+-- records belonging to another tenant are returned.
+CREATE OR REPLACE FUNCTION convay_private.reminder_recipient_preview(
+ m public.convay_entity_records, roster jsonb, p_scope text, p_hours numeric
+) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $preview$
+DECLARE w tstzrange; due timestamptz; ids jsonb; missing_ids jsonb:='[]'::jsonb;
+ pack_row public.convay_entity_records%ROWTYPE; f convay_private.meeting_pack_freezes%ROWTYPE;
+ pack_count int:=0;
+BEGIN
+ PERFORM convay_private.premeeting_manager(m);
+ IF p_scope IS NULL OR p_scope NOT IN ('All Meeting Participants','Pending RSVPs','Unacknowledged Documents')
+  OR p_hours IS NULL OR p_hours NOT BETWEEN 1 AND 720 OR trunc(p_hours*3600)<>p_hours*3600
+ THEN RAISE EXCEPTION 'Invalid reminder scope or lead time' USING ERRCODE='22023'; END IF;
+ w:=convay_private.meeting_window(m.payload->>'meeting_date',m.payload->>'start_time',m.payload->>'end_time',m.payload->>'time_zone');
+ IF w IS NULL OR lower(w)<=clock_timestamp() OR coalesce(m.payload->>'approval_status','') NOT IN ('Scheduled','Published')
+ THEN RAISE EXCEPTION 'Upcoming scheduled meeting required' USING ERRCODE='23514'; END IF;
+ due:=lower(w)-make_interval(secs=>(p_hours*3600)::double precision);
+ IF due<=clock_timestamp() OR due>=lower(w)
+ THEN RAISE EXCEPTION 'Reminder lead time has elapsed; choose a shorter lead time' USING ERRCODE='23514'; END IF;
+ IF p_scope='Unacknowledged Documents' THEN
+  IF m.tenant_id IS NULL THEN RAISE EXCEPTION 'Verified document acknowledgement recipients are unavailable' USING ERRCODE='23514'; END IF;
+  PERFORM convay_private.premeeting_actor(m.tenant_id,'pack_view');
+  -- Match the existing freeze/manifest eligibility and finalization contract.
+  IF (convay_private.active_roster_finalization(m)).action IS DISTINCT FROM 'finalize'
+    OR NOT EXISTS(SELECT 1 FROM convay_private.meeting_roster_confirmations c
+      WHERE c.id=(convay_private.active_roster_finalization(m)).confirmation_id
+       AND c.tenant_id=m.tenant_id AND c.meeting_record_id=m.record_id AND c.meeting_revision=m.revision
+       AND c.roster_hash=encode(sha256(convert_to(roster::text,'UTF8')),'hex')
+       AND c.policy_hash=encode(sha256(convert_to(convay_private.premeeting_quorum_forecast(m,roster)::text,'UTF8')),'hex'))
+  THEN RAISE EXCEPTION 'Current finalized participant confirmation required' USING ERRCODE='23514'; END IF;
+  FOR pack_row IN SELECT * FROM public.convay_entity_records x WHERE x.entity_key='bms.boardpacks'
+   AND x.tenant_id=m.tenant_id AND x.payload->>'meeting_id'=m.payload->>'meeting_id'
+   AND x.payload->>'approval_status'='Published' ORDER BY x.record_id FOR SHARE NOWAIT LOOP
+   IF pack_row.payload->>'related_meeting' IS DISTINCT FROM m.payload->>'meeting_id'
+   THEN RAISE EXCEPTION 'Pack meeting identity changed' USING ERRCODE='23514'; END IF;
+   SELECT * INTO f FROM convay_private.meeting_pack_freezes x WHERE x.pack_record_id=pack_row.record_id
+    AND x.pack_revision=pack_row.revision AND x.tenant_id=m.tenant_id AND x.meeting_record_id=m.record_id
+    AND x.meeting_revision=m.revision;
+   IF NOT FOUND OR f.pins IS DISTINCT FROM convay_private.pack_pins(pack_row)
+   THEN RAISE EXCEPTION 'Verified document acknowledgement recipients are unavailable' USING ERRCODE='23514'; END IF;
+   pack_count:=pack_count+1;
+   IF f.ack_required THEN
+    SELECT missing_ids||coalesce(jsonb_agg(v.value->'user_id'),'[]'::jsonb) INTO missing_ids
+    FROM jsonb_array_elements(roster) v WHERE v.value->>'response'='Accepted'
+      AND NOT EXISTS(SELECT 1 FROM convay_private.meeting_pack_acknowledgements a
+                     WHERE a.freeze_id=f.id AND a.actor_id::text=v.value->>'user_id');
+   END IF;
+  END LOOP;
+  IF pack_count=0 THEN RAISE EXCEPTION 'Verified document acknowledgement recipients are unavailable' USING ERRCODE='23514'; END IF;
+  SELECT coalesce(jsonb_agg(DISTINCT value ORDER BY value),'[]'::jsonb) INTO ids FROM jsonb_array_elements(missing_ids);
+ ELSE
+  SELECT coalesce(jsonb_agg(v.value->'user_id' ORDER BY v.value->'user_id'),'[]'::jsonb) INTO ids
+  FROM jsonb_array_elements(roster) v
+  WHERE p_scope='All Meeting Participants' OR v.value->>'response'='Pending';
+ END IF;
+ RETURN jsonb_build_object('tenant_id',m.tenant_id,'record_id',m.record_id,'meeting_revision',m.revision,
+  'target_scope',p_scope,'hours_before',p_hours,'user_ids',ids,
+  'scheduled_for',to_char(due AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'));
+END $preview$;
+REVOKE ALL ON FUNCTION convay_private.reminder_recipient_preview(public.convay_entity_records,jsonb,text,numeric) FROM PUBLIC,anon,authenticated,service_role;
+
 CREATE OR REPLACE FUNCTION convay_private.manage_meeting_reminders(p_action text,p_tenant_id uuid,p_record_id text,p_request_id uuid,p_payload jsonb)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $reminder$
 DECLARE m public.convay_entity_records%ROWTYPE; roster jsonb; item jsonb; uid text;
  due_at timestamptz; w tstzrange; a uuid:=auth.uid(); prior convay_private.meeting_premeeting_requests%ROWTYPE;
- o convay_private.meeting_invitation_outbox%ROWTYPE; users jsonb; intent jsonb; result jsonb:='[]';
+ o convay_private.meeting_invitation_outbox%ROWTYPE; users jsonb; intent jsonb; result jsonb:='[]'; preview jsonb;
 BEGIN
  IF p_action NOT IN ('queue','read','retry') OR p_payload IS NULL OR pg_catalog.jsonb_typeof(p_payload) IS DISTINCT FROM 'object'
  OR octet_length(p_payload::text)>65536 THEN RAISE EXCEPTION 'Invalid reminder operation' USING ERRCODE='22023'; END IF;
@@ -19,6 +81,12 @@ BEGIN
  PERFORM convay_private.premeeting_manager(m);
  roster:=convay_private.premeeting_roster(m);
  IF p_action='read' THEN
+   IF p_payload<>'{}'::jsonb THEN
+    IF p_request_id IS NOT NULL OR p_payload-ARRAY['target_scope','hours_before']<>'{}'::jsonb
+      OR jsonb_typeof(p_payload->'hours_before') IS DISTINCT FROM 'number'
+    THEN RAISE EXCEPTION 'Invalid reminder preview request' USING ERRCODE='22023'; END IF;
+    RETURN convay_private.reminder_recipient_preview(m,roster,p_payload->>'target_scope',(p_payload->>'hours_before')::numeric);
+   END IF;
    RETURN pg_catalog.jsonb_build_object('meeting_revision',m.revision,'provider_configured',
      EXISTS(SELECT 1 FROM convay_private.meeting_invitation_adapters WHERE enabled),
      'items',coalesce((SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id',x.id,'user_id',x.user_id,
@@ -54,6 +122,16 @@ BEGIN
  THEN RAISE EXCEPTION 'Upcoming scheduled meeting required' USING ERRCODE='23514'; END IF;
  IF p_action='queue' THEN
   IF due_at<=clock_timestamp() OR due_at>=lower(w) THEN RAISE EXCEPTION 'Reminder must be before meeting start and in future' USING ERRCODE='23514'; END IF;
+  -- Keep the original explicit-user queue contract compatible. New scope-aware
+  -- clients bind the exact current audience and lead time to their request.
+  IF p_payload ? 'target_scope' OR p_payload ? 'hours_before' THEN
+   IF p_payload-ARRAY['meeting_revision','user_ids','scheduled_for','target_scope','hours_before']<>'{}'::jsonb
+      OR jsonb_typeof(p_payload->'hours_before') IS DISTINCT FROM 'number'
+   THEN RAISE EXCEPTION 'Invalid scoped reminder request' USING ERRCODE='22023'; END IF;
+   preview:=convay_private.reminder_recipient_preview(m,roster,p_payload->>'target_scope',(p_payload->>'hours_before')::numeric);
+   IF preview->'user_ids' IS DISTINCT FROM users OR (preview->>'scheduled_for')::timestamptz IS DISTINCT FROM due_at
+   THEN RAISE EXCEPTION 'Reminder audience or schedule changed; refresh and retry' USING ERRCODE='40001'; END IF;
+  END IF;
   FOR uid IN SELECT value#>>'{}' FROM pg_catalog.jsonb_array_elements(users) LOOP
     SELECT value INTO item FROM pg_catalog.jsonb_array_elements(roster) WHERE value->>'user_id'=uid;
     IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM auth.users u WHERE u.id=uid::uuid AND u.email_confirmed_at IS NOT NULL AND nullif(u.email,'') IS NOT NULL)

@@ -610,6 +610,17 @@ class MeetingSqlHarness {
             return this.err("22023", `Unsupported action ${action} for convay_manage_meeting_reminders`, 400);
           }
           if (action === "read") {
+            const intent = (body.p_payload ?? {}) as Record<string, unknown>;
+            if (intent.target_scope) {
+              if (intent.target_scope === "Unacknowledged Documents" && !Array.isArray(mtg.payload._verified_ack_missing)) {
+                return this.err("23514", "Verified document acknowledgement recipients are unavailable", 400);
+              }
+              const ids = intent.target_scope === "Unacknowledged Documents" ? mtg.payload._verified_ack_missing :
+                intent.target_scope === "Pending RSVPs" && (mtg.payload._my_rsvp ?? "Pending") !== "Pending" ? [] : ["user-sec-a"];
+              return this.json({ tenant_id: actor.tenantId, record_id: recordId, meeting_revision: mtg.revision,
+                target_scope: intent.target_scope, hours_before: intent.hours_before,
+                user_ids: ids, scheduled_for: "2026-12-14T04:00:00Z" });
+            }
             const list = Array.isArray(mtg.payload._reminders) ? mtg.payload._reminders : [];
             return this.json({
               ok: true,
@@ -627,7 +638,7 @@ class MeetingSqlHarness {
           const payload = (body.p_payload ?? {}) as Record<string, unknown>;
           if (action === "queue") {
             for (const k of Object.keys(payload)) {
-              if (k !== "meeting_revision" && k !== "user_ids" && k !== "scheduled_for") {
+              if (!["meeting_revision", "user_ids", "scheduled_for", "target_scope", "hours_before"].includes(k)) {
                 return this.err("22023", `Unsupported reminder queue payload key ${k}`, 400);
               }
             }
@@ -1345,7 +1356,7 @@ describe("Full Acceptance: Exact 627d6d3d SQL Contracts, Durable Recovery, Atomi
     const reminder = {
       tenantId: "tenant-a", recordId: "MTG-A-1", meetingId: "MTG-A-1", meetingTitle: "Tenant A Board Meeting",
       requestId: "req-bad-reminder", hoursBefore: 24, channel: "In-App", targetScope: "Pending RSVPs",
-      targetCount: 0, message: "", actorName: "Secretary A", scheduledFor: "2027-01-01T00:00:00Z",
+      targetCount: 0, message: "", actorName: "Secretary A", scheduledFor: "2026-12-14T04:00:00Z",
     };
     const mtg = harness.get("bms.meetings", "MTG-A-1")!;
     mtg.payload._my_rsvp = "Accepted";
@@ -1360,6 +1371,11 @@ describe("Full Acceptance: Exact 627d6d3d SQL Contracts, Durable Recovery, Atomi
     const calls = harness.requests.filter(r => r.body?.p_action === "queue");
     expect(calls).toHaveLength(1);
     expect(calls[0].body?.p_payload).toMatchObject({ meeting_revision: mtg.revision, user_ids: ["user-sec-a"] });
+    mtg.payload._my_rsvp = "Accepted";
+    mtg.payload._verified_ack_missing = ["user-sec-a"];
+    const doc = await queueMeetingReminderAtomic({ ...reminder, targetScope: "Unacknowledged Documents", requestId: "req-doc-valid", targetCount: 1 });
+    expect(doc.queuedCount).toBe(1);
+    expect(harness.requests.filter(r => r.body?.p_action === "queue").at(-1)?.body.p_payload).toMatchObject({ target_scope: "Unacknowledged Documents", user_ids: ["user-sec-a"], scheduled_for: "2026-12-14T04:00:00Z" });
   });
 
   it("never treats an RPC signature mismatch as backend unavailable and never falls back on locked workflows or 42501/cross-tenant denials", async () => {

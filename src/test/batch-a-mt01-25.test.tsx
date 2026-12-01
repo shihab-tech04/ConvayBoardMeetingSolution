@@ -781,6 +781,11 @@ describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delive
         }
         if (path.endsWith("/rest/v1/rpc/convay_manage_meeting_reminders")) {
           if (body.p_action === "read") {
+            const intent = body.p_payload as Record<string, unknown>;
+            if (intent.target_scope) return new Response(JSON.stringify({
+              tenant_id: null, record_id: "MTG-100", meeting_revision: 4, target_scope: intent.target_scope,
+              hours_before: intent.hours_before, user_ids: ["u-1"], scheduled_for: "2027-02-14T04:00:00Z",
+            }), { status: 200 });
             return new Response(JSON.stringify({ provider_configured: false, items: [] }), { status: 200 });
           }
           reminderCalls.push(body);
@@ -807,6 +812,7 @@ describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delive
     const payload = reminderCalls[0].p_payload as Record<string, unknown>;
     expect(payload.meeting_revision).toBe(4);
     expect(payload.user_ids).toEqual(["u-1"]);
+    expect(payload.scheduled_for).toBe("2027-02-14T04:00:00Z");
     expect(String(payload.scheduled_for)).toMatch(
       /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/,
     );

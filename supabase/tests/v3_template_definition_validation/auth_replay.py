@@ -1022,9 +1022,36 @@ assert pack_action("ack",{"manifest_id":manifest["manifestId"]},expected=(400,))
 assert pack_action("receipt",{"manifest_id":rid()},expected=(401,403))["code"]=="42501"
 receipt=pack_action("receipt",{"manifest_id":manifest["manifestId"]})
 assert receipt["authorizationOnly"] is True and pack_action("receipt",{"manifest_id":manifest["manifestId"]})==receipt
+# New manager-wide preview uses the exact frozen pack and saved meeting window.
+# Apply the existing readiness script before destroying any frozen Storage object.
+sql((ROOT/"supabase/sql/convay_readiness_batch.sql").read_text())
+sql("NOTIFY pgrst,'reload schema';")
+for attempt in range(30):
+    if "/rpc/convay_manage_meeting_reminders" in call("/rest/v1/",rt).get("paths",{}): break
+    if attempt==29: raise AssertionError("Reminder RPC schema cache not ready")
+    time.sleep(1)
+def doc_remind(action,payload,request=None,token=rt,tenant=file_tenant,expected=(200,)):
+    return rpc("convay_manage_meeting_reminders",token,{"p_action":action,"p_tenant_id":tenant,"p_record_id":tenant_meeting,
+       "p_request_id":request,"p_payload":payload},expected)
+doc_scope={"target_scope":"Unacknowledged Documents","hours_before":24}
+doc_preview=doc_remind("read",doc_scope)
+doc_due=sql("select to_char(((('"+future_day+"'::date-1)+time '12:00') at time zone 'Asia/Dhaka') at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"');",tuples=True)
+assert doc_preview["user_ids"]==[bulk_user] and doc_preview["scheduled_for"]==doc_due
+assert doc_preview["meeting_revision"]==trev and doc_preview["tenant_id"]==file_tenant
+assert doc_remind("read",doc_scope,token=lt,expected=(401,403))["code"]=="42501"
+assert doc_remind("read",doc_scope,tenant=tenant_id,expected=(401,403))["code"]=="42501"
+doc_queue={**doc_scope,"meeting_revision":trev,"user_ids":[bulk_user],"scheduled_for":doc_due}
+doc_receipt=doc_remind("queue",doc_queue,rid())
+assert [x["user_id"] for x in doc_receipt["items"]]==[bulk_user] and doc_receipt["provider_configured"] is False
+assert doc_remind("queue",{**doc_queue,"scheduled_for":future_day+"T00:00:00Z"},rid(),expected=(400,409,500))["code"]=="40001"
 ack=pack_action("ack",{"manifest_id":manifest["manifestId"]})
 assert ack["acknowledged"] is True and pack_action("ack",{"manifest_id":manifest["manifestId"]})==ack
 assert pack_action("read_ack")["acknowledgementId"]==ack["acknowledgementId"]
+assert doc_remind("read",doc_scope)["user_ids"]==[]
+doc_stale_req=rid()
+assert doc_remind("queue",doc_queue,doc_stale_req,expected=(400,409,500))["code"]=="40001"
+assert sql("select count(*) from convay_private.meeting_premeeting_requests where request_id='"+doc_stale_req+"';",tuples=True)=="0"
+print("SQL09_MANAGER_DOCUMENT_ACK_AUDIENCE_EXACT_TIMEZONE_STALE_QUEUE_PASS",flush=True)
 # Version replacement/deletion invalidates access to the exact frozen pins.
 storage_http("object/convay-documents/"+object_path,rt,method="DELETE",expected=(200,204))
 assert pack_action("manifest",{},rid(),expected=(401,403))["code"]=="42501"

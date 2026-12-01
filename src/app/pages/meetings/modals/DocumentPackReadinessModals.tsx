@@ -752,8 +752,6 @@ export function DocumentAcknowledgementsModal({ meeting, onClose }: { meeting: T
 
 export function MeetingRemindersModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
   const currentUser = useCurrentUser();
-  const participantReg = useParticipantRegistry();
-  const rsvpReg = useRSVPRegistry();
   const deliveryReg = useDeliveryRegistry();
   const meetingReg = useMeetingRegistry();
   const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
@@ -764,15 +762,11 @@ export function MeetingRemindersModal({ meeting, onClose }: { meeting: TableRow;
     actorUserId: currentUser?.id,
   });
 
-  const localParticipants = participantReg.items.filter((p) => p.meeting_id === meetingId);
-  const pendingRsvpCount = rsvpReg.items.filter((r) => r.meeting_id === meetingId && r.response === "Pending").length;
-
   const [hoursBefore, setHoursBefore] = useState(String(meeting.reminder_hours_before ?? "24"));
   const [channel, setChannel] = useState(String(meeting.reminder_channels ?? "In-App + Email Queue"));
   const [targetScope, setTargetScope] = useState("Pending RSVPs");
   const [message, setMessage] = useState("");
   const [serverReminders, setServerReminders] = useState<Record<string, unknown>[]>([]);
-  const targetCount = targetScope === "Pending RSVPs" ? pendingRsvpCount : localParticipants.length;
 
   useEffect(() => {
     let active = true;
@@ -796,7 +790,7 @@ export function MeetingRemindersModal({ meeting, onClose }: { meeting: TableRow;
     }
     await action.run(
       async (requestId) => {
-        await queueMeetingReminderAtomic({
+        const queued = await queueMeetingReminderAtomic({
           tenantId,
           recordId,
           meetingId,
@@ -804,19 +798,18 @@ export function MeetingRemindersModal({ meeting, onClose }: { meeting: TableRow;
           hoursBefore: parsedHours,
           channel,
           targetScope,
-          targetCount,
           message,
           actorName: currentUser?.name || "Meeting Secretary",
           requestId,
         });
         await refreshRegistries(meetingReg, deliveryReg);
-        toast.success(`Reminder rule saved and queued (${targetCount} recipient${targetCount === 1 ? "" : "s"}).`);
+        toast.success(`Reminder rule saved and queued (${queued.queuedCount} recipient${queued.queuedCount === 1 ? "" : "s"}).`);
         onClose();
       },
       "Could not schedule reminder.",
       { payload: { parsedHours, channel, targetScope, message: message.trim() } },
     );
-  }, [hoursBefore, channel, targetScope, targetCount, message, meetingReg, deliveryReg, tenantId, recordId, meetingId, meetingTitle, currentUser, action, onClose]);
+  }, [hoursBefore, channel, targetScope, message, meetingReg, deliveryReg, tenantId, recordId, meetingId, meetingTitle, currentUser, action, onClose]);
 
   const handleRetryFailed = useCallback(async () => {
     await action.run(
