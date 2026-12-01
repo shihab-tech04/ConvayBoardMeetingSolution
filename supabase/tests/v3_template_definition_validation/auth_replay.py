@@ -1238,8 +1238,6 @@ def sql10_roster(meeting):
 # Re-upload the exact file bytes deleted during the negative Storage test.
 storage_http("object/convay-documents/"+object_path,rt,file_bytes,"POST")
 assert storage_http("object/authenticated/convay-documents/"+object_path,rt)==file_bytes
-# Additional real two-actor document reminder fixture and authorization probes.
-exec(compile((ROOT/"supabase/tests/v3_template_definition_validation/document_reminder_replay.py").read_text(),"document_reminder_replay.py","exec"),globals())
 # Native fixture recovery exercise, independent of the SQL10 frontend results.
 # Full native DB dump, fresh database in the disposable local cluster, exact
 # Auth/registry/receipt/Storage metadata and authenticated byte restoration.
@@ -1350,6 +1348,10 @@ with tempfile.TemporaryDirectory(prefix="convay-native-fixture-") as recovery:
     assert hashlib.sha256(recovered).digest()==hashlib.sha256(native_bytes).digest()
     storage_http("object/authenticated/convay-documents/"+object_path,lt,expected=(400,401,403,404))
     print("NATIVE_LOCAL_STORAGE_BYTE_EXPORT_RESTORE_AUTHORIZATION_PASS",flush=True)
+# Native recovery intentionally reuploads the object and changes its immutable
+# storage version. Freeze the new multi-actor packs only AFTER that exercise.
+# Additional real two-actor document reminder fixture and authorization probes.
+exec(compile((ROOT/"supabase/tests/v3_template_definition_validation/document_reminder_replay.py").read_text(),"document_reminder_replay.py","exec"),globals())
 fx["pack"]="sql10-pack-"+rid()
 pk_link=fx["pack"]+"-link"
 fixture_insert([
