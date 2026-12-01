@@ -6,6 +6,9 @@ on:
       - 'supabase/sql/convay_custom_lifecycle_answers_candidate.sql'
       - 'supabase/tests/v3_template_definition_validation/phase_answers_replay.py'
       - 'supabase/tests/v3_template_definition_validation/phase_answer_client_lane.ts'
+      - 'supabase/tests/v3_template_definition_validation/phase_answer_browser.html'
+      - 'supabase/tests/v3_template_definition_validation/phase_answer_browser.tsx'
+      - 'supabase/tests/v3_template_definition_validation/phase_answer_browser_lane.cjs'
       - 'src/app/services/meetings/phaseAnswerService.ts'
       - 'src/app/pages/meetings/templateEngine/CustomLifecycleAnswers.tsx'
       - 'src/app/pages/meetings/templateEngine/phaseAnswerFields.ts'
@@ -16,6 +19,9 @@ on:
       - 'supabase/sql/convay_custom_lifecycle_answers_candidate.sql'
       - 'supabase/tests/v3_template_definition_validation/phase_answers_replay.py'
       - 'supabase/tests/v3_template_definition_validation/phase_answer_client_lane.ts'
+      - 'supabase/tests/v3_template_definition_validation/phase_answer_browser.html'
+      - 'supabase/tests/v3_template_definition_validation/phase_answer_browser.tsx'
+      - 'supabase/tests/v3_template_definition_validation/phase_answer_browser_lane.cjs'
       - 'src/app/services/meetings/phaseAnswerService.ts'
       - 'src/app/pages/meetings/templateEngine/CustomLifecycleAnswers.tsx'
       - 'src/app/pages/meetings/templateEngine/phaseAnswerFields.ts'
@@ -109,7 +115,13 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Targeted recipient and meeting lifecycle frontend regression
         run: pnpm exec vitest run src/test/batch-a-mt01-25.test.tsx src/test/mt01-41-full-integration-acceptance.test.tsx
+      - name: Install pinned Chromium for actual phase editor browser acceptance
+        run: |
+          npm install --prefix "$RUNNER_TEMP/convay-phase-browser" --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/convay-phase-browser/node_modules/.bin/playwright" install chromium
       - name: Replay SQL01–10 and custom lifecycle answers with genuine local Auth REST
+        env:
+          NODE_PATH: ${{ runner.temp }}/convay-phase-browser/node_modules
         run: python3 supabase/tests/v3_template_definition_validation/phase_answers_replay.py "$RUNNER_TEMP/convay-local.env" "$RUNNER_TEMP/convay-candidates/scoped-attendance.sql"
       - name: Stop isolated services and remove ephemeral credentials
         if: always()

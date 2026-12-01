@@ -130,3 +130,65 @@ assert sql("select count(*) from convay_private.meeting_phase_answer_receipts wh
 assert sql("select count(*) from convay_private.meeting_phase_answer_receipts where request_id='"+client_request+"';",tuples=True)=="1"
 assert json.loads(sql("select payload->>'custom_fields_json' from public.convay_entity_records where record_id='"+mid+"';",tuples=True))==baseline
 print("PHASE_ANSWERS_REAL_CLIENT_INDEPENDENT_PERSISTED_RECEIPT_PASS",flush=True)
+
+# Genuine same-tenant non-leadership denial, with a real previously created actor.
+assert phase("read",token=ctx["roster_token"],expected=(401,403))["code"]=="42501"
+assert phase("commit","custom_post",{"post_note":"unauthorized"},after["meeting_revision"],3,rid(),
+ token=ctx["roster_token"],expected=(401,403))["code"]=="42501"
+print("PHASE_ANSWERS_SAME_TENANT_NON_LEADER_DENIED_PASS",flush=True)
+
+# New isolated meeting for real browser saves before and after native closure.
+# Fixture insertion is only the starting record; UI writes use actual Auth/REST.
+from urllib.request import urlopen
+browser_mid="phase-browser-"+rid()
+browser_meeting={"id":browser_mid,"meeting_id":browser_mid,"meeting_title":"Browser phase acceptance",
+ "approval_status":"In Progress","mode":"Physical","organizer_user_id":root["id"],
+ "template_id":tid,"template_key":key,"template_title":"Custom phase acceptance",
+ "template_revision":1,"template_snapshot_json":json.dumps({"steps":layout["steps"]}),
+ "custom_fields_json":json.dumps(baseline)}
+fixture_insert([
+ ("bms.meetings",browser_mid,browser_meeting),
+ ("bms.liveSessions",browser_mid+"-session",{"id":browser_mid+"-session","meeting_id":browser_mid,"session_status":"active"}),
+ ("bms.attendance",browser_mid+"-attendance",{"id":browser_mid+"-attendance","meeting_id":browser_mid,"check_out_time":"","signed":"No"})],"'"+file_tenant+"'")
+browser_env={**os.environ,"VITE_SUPABASE_URL":"http://127.0.0.1:54321","VITE_SUPABASE_PUBLISHABLE_KEY":ctx["anon"]}
+vite=subprocess.Popen(["pnpm","exec","vite","--config","vite.figma.config.ts","--host","127.0.0.1","--port","4178","--strictPort"],
+ cwd=ROOT,env=browser_env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+def browser_run(which):
+    env={**browser_env,"CONVAY_PHASE_BROWSER_FIXTURE":json.dumps({"email":root["email"],"password":root["password"],
+      "actorId":root["id"],"meeting":browser_meeting,"phase":which})}
+    result=subprocess.run(["node","supabase/tests/v3_template_definition_validation/phase_answer_browser_lane.cjs"],cwd=ROOT,env=env,timeout=150,check=False)
+    assert result.returncode==0, "Actual phase editor browser lane failed"
+def browser_read(step_id):
+    return rpc("convay_meeting_phase_answers",rt,{"p_action":"read","p_tenant_id":file_tenant,
+      "p_record_id":browser_mid,"p_template_id":tid,"p_template_revision":1,"p_step_id":step_id,
+      "p_request_id":None,"p_expected_meeting_revision":None,"p_expected_phase_revision":None,"p_answers":None})
+try:
+    for attempt in range(45):
+        assert vite.poll() is None, "Disposable Vite process stopped"
+        try:
+            with urlopen("http://127.0.0.1:4178/supabase/tests/v3_template_definition_validation/phase_answer_browser.html",timeout=2) as response:
+                assert response.status==200
+            break
+        except OSError:
+            if attempt==44: raise AssertionError("Disposable browser server unavailable")
+            time.sleep(1)
+    browser_run("during_meeting")
+    live_read=browser_read("custom_live")
+    assert live_read["answers"]=={"live_note":"Browser verified live note","live_count":0,"live_flag":False}
+    assert live_read["step_revision"]==1 and live_read["phase_revision"]==1
+    closure=lifecycle("adjourn",browser_mid,rid(),live_read["meeting_revision"],{"seal_attendance":True,"note":"Browser phase native closure"},tenant=file_tenant)
+    assert closure["approval_status"]=="Awaiting Minutes"
+    browser_run("post_meeting")
+    assert browser_read("custom_post")["answers"]=={"post_note":"Browser verified post note"}
+    assert browser_read("custom_live")["answers"]==live_read["answers"]
+    assert sql("select count(*) from convay_private.meeting_phase_answer_receipts where meeting_record_id='"+browser_mid+"';",tuples=True)=="2"
+    assert json.loads(sql("select payload->>'custom_fields_json' from public.convay_entity_records where record_id='"+browser_mid+"';",tuples=True))==baseline
+    print("PHASE_ANSWERS_ACTUAL_BROWSER_NATIVE_CLOSURE_AND_DB_RECEIPTS_PASS",flush=True)
+finally:
+    import signal
+    try: os.killpg(vite.pid,signal.SIGTERM)
+    except ProcessLookupError: pass
+    try: vite.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(vite.pid,signal.SIGKILL)
+        vite.wait()
