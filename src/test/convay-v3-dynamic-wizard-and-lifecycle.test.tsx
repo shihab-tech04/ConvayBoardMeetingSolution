@@ -291,18 +291,21 @@ describe("DynamicMeetingWizard confirmation, retry, validation, and preview guar
         open
         mode="create"
         definition={def}
+        initialValues={{ require_pre_schedule_signoff: false, sponsor_code: "BD-901" }}
+        onSaveDraft={vi.fn().mockResolvedValue("draft-id")}
         onClose={onClose}
         onSubmitMeeting={onSubmitMeeting}
       />,
     );
 
     fireEvent.change(screen.getByLabelText(/Sponsor Code/i), {
-      target: { value: "BD-42" },
+      target: { value: "BD-901" },
     });
 
     const submitBtn = screen.getByRole("button", { name: "Schedule Meeting" });
     fireEvent.click(submitBtn);
     fireEvent.click(submitBtn);
+    await waitFor(() => expect(onSubmitMeeting).toHaveBeenCalledTimes(1));
     expect(onSubmitMeeting).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
 
