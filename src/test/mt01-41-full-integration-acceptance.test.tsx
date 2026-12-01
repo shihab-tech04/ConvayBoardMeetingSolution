@@ -1091,6 +1091,9 @@ describe("Full Acceptance: Exact 627d6d3d SQL Contracts, Durable Recovery, Atomi
     expect(queued.viaRpc).toBe(true);
     expect(queued.deliveryStatus).toBe("Queued");
 
+    // A definitive provider failure is required for an implicit retry target.
+    const invitationRows = harness.get("bms.meetings", "MTG-A-1")!.payload._invitations as Record<string, unknown>[];
+    invitationRows[0].state = "failed";
     const retried = await retryMeetingInvitations({
       tenantId: "tenant-a",
       recordId: "MTG-A-1",
@@ -1244,9 +1247,9 @@ describe("Full Acceptance: Exact 627d6d3d SQL Contracts, Durable Recovery, Atomi
       meetingTitle: "Tenant A Board Meeting",
       hoursBefore: 24,
       channel: "In-App + Email Queue",
-      targetScope: "Pending RSVPs",
+      targetScope: "All Participants",
       targetCount: 1,
-      message: "Please confirm RSVP",
+      message: "Meeting reminder",
       actorName: "Secretary A",
       requestId: "req-rem-1",
     });
@@ -1283,6 +1286,45 @@ describe("Full Acceptance: Exact 627d6d3d SQL Contracts, Durable Recovery, Atomi
       expect(calledPaths.has(`/rest/v1/rpc/${rpc}`)).toBe(true);
     }
     expect(calledPaths.has("/rest/v1/rpc/convay_apply_entity_batch")).toBe(false);
+  });
+
+  it("rejects mixed, unknown, empty and contradictory recipient intents before any queue mutation", async () => {
+    for (const rpc of PREMEETING_RPC_NAMES) harness.rpcDeployed.add(rpc);
+    setAuthSession("user-sec-a", "tok-sec-a");
+    const invitation = {
+      tenantId: "tenant-a", recordId: "MTG-A-1", meetingId: "MTG-A-1", meetingTitle: "Tenant A Board Meeting",
+      requestId: "req-bad-recipient", channel: "In-App", note: "", actorName: "Secretary A",
+      participants: [{ id: "P1", participant_id: "P1", name: "Chair A", user_id: "user-sec-a" }],
+      participantLinks: [], existingRsvps: [], hasMeetingRecord: true,
+    };
+    await expect(queueMeetingInvitationsAtomic({
+      ...invitation, participants: [...invitation.participants,
+        { id: "unknown", participant_id: "unknown", name: "Unknown", user_id: "user-sec-b" }],
+    })).rejects.toThrow(/unknown|unmatched/i);
+    await expect(queueMeetingInvitationsAtomic({
+      ...invitation, participants: [{ ...invitation.participants[0], user_id: "user-sec-b" }],
+    })).rejects.toThrow(/unknown|unmatched/i);
+    await expect(queueMeetingInvitationsAtomic({ ...invitation, userIds: ["user-sec-b"] })).rejects.toThrow(/unknown|ineligible/i);
+    await expect(queueMeetingInvitationsAtomic({ ...invitation, participants: [] })).rejects.toThrow(/no eligible/i);
+    await expect(queueMeetingInvitationsAtomic({ ...invitation, meetingRevision: 99 })).rejects.toThrow(/revision changed/i);
+    const reminder = {
+      tenantId: "tenant-a", recordId: "MTG-A-1", meetingId: "MTG-A-1", meetingTitle: "Tenant A Board Meeting",
+      requestId: "req-bad-reminder", hoursBefore: 24, channel: "In-App", targetScope: "Pending RSVPs",
+      targetCount: 0, message: "", actorName: "Secretary A", scheduledFor: "2027-01-01T00:00:00Z",
+    };
+    const mtg = harness.get("bms.meetings", "MTG-A-1")!;
+    mtg.payload._my_rsvp = "Accepted";
+    await expect(queueMeetingReminderAtomic(reminder)).rejects.toThrow(/no eligible/i);
+    await expect(queueMeetingReminderAtomic({ ...reminder, userIds: ["user-sec-a"] })).rejects.toThrow(/no eligible|ineligible/i);
+    await expect(queueMeetingReminderAtomic({ ...reminder, targetScope: "Unacknowledged Documents" })).rejects.toThrow(/acknowledgement recipients are unavailable/i);
+    await expect(queueMeetingReminderAtomic({ ...reminder, targetScope: "Unknown scope" })).rejects.toThrow(/unsupported/i);
+    expect(harness.requests.filter(r => r.body?.p_action === "queue")).toHaveLength(0);
+    mtg.payload._my_rsvp = "Pending";
+    const queued = await queueMeetingReminderAtomic({ ...reminder, requestId: "req-pending-valid", targetCount: 1 });
+    expect(queued.viaRpc).toBe(true);
+    const calls = harness.requests.filter(r => r.body?.p_action === "queue");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body?.p_payload).toMatchObject({ meeting_revision: mtg.revision, user_ids: ["user-sec-a"] });
   });
 
   it("never treats an RPC signature mismatch as backend unavailable and never falls back on locked workflows or 42501/cross-tenant denials", async () => {

@@ -774,7 +774,7 @@ describe("Batch A pre-meeting modals (atomic SQL batches, truthful queued delive
               tenant_id: null,
               record_id: "MTG-100",
               revision: 4,
-              participants: [{ user_id: "u-1", participant_id: "P1" }],
+              participants: [{ user_id: "u-1", participant_id: "P1", link_id: "L1", response: "Pending" }],
             }),
             { status: 200 },
           );
