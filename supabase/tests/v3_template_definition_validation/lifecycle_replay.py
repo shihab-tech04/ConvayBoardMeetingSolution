@@ -191,7 +191,7 @@ try:
     assert sql("select count(*) from public.convay_entity_records where entity_key='bms.attendance' and payload->>'meeting_id'='"+scope_mid+"';",tuples=True)=="0"
     # A legacy row with a colliding business ID must not allow a tenant root
     # or tenant participant/session into a privileged read/write.
-    fixture_insert([("bms.meetings",scope_mid+"-legacy",{"id":scope_mid,"meeting_id":scope_mid,
+    fixture_insert([("bms.meetings",scope_mid+"-legacy",{"id":scope_mid+"-legacy","meeting_id":scope_mid,
       "approval_status":"In Progress","mode":"Virtual","organizer_user_id":root["id"]})],"NULL")
     assert call("/rest/v1/rpc/convay_commit_live_attendance",service,{**scope_worker,"p_request_id":rid()},expected=(401,403),service_call=True)["code"]=="42501"
     assert call("/rest/v1/rpc/convay_read_live_attendance",service,{k:scope_worker[k] for k in ("p_actor_id","p_meeting_id","p_participant_id")},expected=(401,403),service_call=True)["code"]=="42501"
