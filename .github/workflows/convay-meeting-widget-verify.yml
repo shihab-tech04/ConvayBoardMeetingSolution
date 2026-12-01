@@ -34,3 +34,13 @@ jobs:
           VITE_CONVAY_REGULAR_LIVE_ENABLED: "true"
           VITE_CONVAY_QUICK_MEETING_ENABLED: "false"
         run: pnpm exec vite build --config vite.figma.config.ts --base /ConvayBoardMeetingSolution/
+      - name: Reject accidental public AI Studio prompt exports
+        run: |
+          if [ -d dist/assets/aistudio ]; then
+            if find dist/assets/aistudio -type f \( -iname '*master*prompt*' -o -iname '*closure*prompt*' \) -print -quit | grep -q .; then
+              echo "::error::Internal AI Studio instruction artifact must not be published"
+              exit 1
+            fi
+          fi
+          touch dist/.nojekyll
+          test -f dist/.nojekyll
