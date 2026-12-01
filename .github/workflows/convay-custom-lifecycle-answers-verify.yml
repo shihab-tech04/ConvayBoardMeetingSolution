@@ -2,17 +2,6 @@ name: Convay custom lifecycle answers — isolated verification only
 on:
   push:
     branches: [fix/meeting-widget-catalog-a11y-20261201]
-    paths:
-      - 'supabase/sql/convay_custom_lifecycle_answers_candidate.sql'
-      - 'supabase/tests/v3_template_definition_validation/phase_answers_replay.py'
-      - 'supabase/tests/v3_template_definition_validation/phase_answer_client_lane.ts'
-      - 'supabase/tests/v3_template_definition_validation/phase_answer_browser.html'
-      - 'supabase/tests/v3_template_definition_validation/phase_answer_browser.tsx'
-      - 'supabase/tests/v3_template_definition_validation/phase_answer_browser_lane.cjs'
-      - 'src/app/services/meetings/phaseAnswerService.ts'
-      - 'src/app/pages/meetings/templateEngine/CustomLifecycleAnswers.tsx'
-      - 'src/app/pages/meetings/templateEngine/phaseAnswerFields.ts'
-      - '.github/workflows/convay-custom-lifecycle-answers-verify.yml'
   pull_request:
     branches: [sql/v3-template-definition-validation]
     paths:

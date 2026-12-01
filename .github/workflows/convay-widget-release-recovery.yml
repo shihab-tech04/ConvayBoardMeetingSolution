@@ -2,8 +2,6 @@ name: Convay reconciled widget recovery checkpoint
 on:
   push:
     branches: [fix/meeting-widget-catalog-a11y-20261201]
-    paths:
-      - '.github/workflows/convay-widget-release-recovery.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,7 +18,7 @@ jobs:
           persist-credentials: false
       - name: Capture complete Git history and verify a fresh restoration
         env:
-          EXPECTED_MAIN: '049490bf7556d9ceb9dc8d136b1ce9bfd6aebb48'
+          EXPECTED_MAIN: 'f3d5234df7dbdb124698657b757229b41e673fdc'
           EXPECTED_ACCEPTED: '6e639695f51e509193e1b7ca7f3b2f4265aca23b'
         run: |
           set -euo pipefail

@@ -4,6 +4,8 @@ import { CustomLifecycleAnswers } from "./CustomLifecycleAnswers";
 import { isCustomLifecycleStep } from "./phaseAnswerFields";
 import { PHASE_LABELS, type StepPhaseId, type TemplateBuilderStep } from "./templateSchema";
 import { projectSavedMeetingTemplate, selectSavedTemplateSteps, savedTemplateValue, type SavedMeetingTemplateRecord } from "./savedMeetingTemplate";
+import { isStagedFileReference, downloadStagedTemplateFile, type StagedFileReference } from "../../../services/meetings/stagedFileService";
+import { Button } from "../../../components/buttons/Button";
 
 /** Saved readback is not a completion receipt. Optional actions enter existing native controls. */
 export function SavedMeetingTemplatePanel({ meeting, phases, renderAction, actorId, readOnly }: { meeting: SavedMeetingTemplateRecord; phases: readonly StepPhaseId[]; renderAction?: (step: TemplateBuilderStep) => React.ReactNode; actorId?: string; readOnly?: boolean }) {
@@ -31,12 +33,36 @@ export function SavedMeetingTemplatePanel({ meeting, phases, renderAction, actor
             <div key={section.id} className="mb-3">
               <h5 className="text-sm font-medium mb-2"><SafeText value={section.title} mode="break" /></h5>
               <div className="drawer-field-grid">
-                {section.fields.map(field => (
-                  <div key={field.id} className={`drawer-field${field.width === "full" ? " drawer-field--wide" : ""}`}>
-                    <span className="drawer-field__label"><SafeText value={field.label} mode="break" /></span>
-                    <div className="drawer-field__value"><SafeText value={savedTemplateValue(projection.answers[field.key])} mode="break" /></div>
-                  </div>
-                ))}
+                {section.fields.map(field => {
+                  const val = projection.answers[field.key];
+                  const fileRefs: StagedFileReference[] = isStagedFileReference(val)
+                    ? [val]
+                    : Array.isArray(val) && val.every(isStagedFileReference)
+                      ? (val as StagedFileReference[])
+                      : [];
+                  return (
+                    <div key={field.id} className={`drawer-field${field.width === "full" ? " drawer-field--wide" : ""}`}>
+                      <span className="drawer-field__label"><SafeText value={field.label} mode="break" /></span>
+                      <div className="drawer-field__value flex flex-col gap-1.5">
+                        <SafeText value={savedTemplateValue(val)} mode="break" />
+                        {fileRefs.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 mt-1">
+                            {fileRefs.map((ref, idx) => (
+                              <Button
+                                key={ref.content_id || idx}
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => void downloadStagedTemplateFile(ref)}
+                              >
+                                Download {ref.storage_path.split("/").pop() ?? `File ${idx + 1}`}
+                              </Button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           ))}

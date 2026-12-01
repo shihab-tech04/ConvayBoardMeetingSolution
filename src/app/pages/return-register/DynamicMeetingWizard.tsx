@@ -41,6 +41,7 @@ import {
   updatePendingNewMeetingDraftState,
   type SubmissionIntentStatus,
 } from "../../services/meetings/submissionIntentRecovery";
+import { stageTemplateFieldFile } from "../../services/meetings/stagedFileService";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import type {
   AgendaDocumentLink,
@@ -493,7 +494,7 @@ export function DynamicMeetingWizard({
           else if (f.optionsSource === "bms_users") options = userSelectorOptions;
           else if (f.optionsSource === "approved_agendas") options = approvedAgendaOptions;
 
-          const isUnbackedFile = f.uiType === "file";
+          const isFile = f.uiType === "file";
           const converted: FormField = {
             key: f.key,
             initialValueKey: f.initialValueKey,
@@ -501,11 +502,11 @@ export function DynamicMeetingWizard({
             type: f.uiType as EntryFieldType,
             options,
             span: f.width === "full",
-            required: isPreview || isUnbackedFile ? false : Boolean(f.required),
-            disabled: isUnbackedFile,
+            required: isPreview ? false : Boolean(f.required),
+            disabled: false,
             placeholder: f.placeholder,
-            helper: isUnbackedFile
-              ? f.helper || "Custom file attachment storage is not connected yet; upload supporting documents in the Agendas step."
+            helper: isFile
+              ? f.helper || "Upload a supporting document (up to 2MB). Staged securely with versioned retention."
               : f.helper,
             defaultValue: f.defaultValue,
             rows: f.rows,
@@ -1108,6 +1109,30 @@ export function DynamicMeetingWizard({
     onClose,
   ]);
 
+  const stageFilesIfNeeded = async (vals: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    if (!currentTenant) return vals;
+    const processed = { ...vals };
+    for (const step of definition.steps) {
+      for (const field of collectStepFields(step)) {
+        if (field.uiType === "file" && processed[field.key]) {
+          const raw = processed[field.key];
+          const files: File[] = Array.isArray(raw)
+            ? raw.filter((x): x is File => typeof File !== "undefined" && x instanceof File)
+            : [];
+          if (files.length > 0) {
+            const stagedRefs = [];
+            for (const f of files) {
+              const ref = await stageTemplateFieldFile({ file: f, tenantId: currentTenant });
+              stagedRefs.push(ref);
+            }
+            processed[field.key] = stagedRefs;
+          }
+        }
+      }
+    }
+    return processed;
+  };
+
   const handleSaveDraftClick = async () => {
     if (isPreview || !onSaveDraft || submitLock.current || saving || draftSaving || crossTabActiveSubmit) {
       return;
@@ -1154,7 +1179,8 @@ export function DynamicMeetingWizard({
         : {}),
     };
     try {
-      const savedId = await onSaveDraft(merged, wizardDraftId ?? undefined, templateContext);
+      const stagedMerged = await stageFilesIfNeeded(merged);
+      const savedId = await onSaveDraft(stagedMerged, wizardDraftId ?? undefined, templateContext);
       if (typeof savedId === "string" && savedId) {
         if (!wizardDraftId && hasAuthenticatedActor) {
           clearPendingNewMeetingIdentity(currentTenant, currentActorId, pendingTemplateScope);
@@ -1277,7 +1303,8 @@ export function DynamicMeetingWizard({
     submitLock.current = true;
     setSaving(true);
     try {
-      const receipt = await onSubmitMeeting(merged, templateContext);
+      const stagedMerged = await stageFilesIfNeeded(merged);
+      const receipt = await onSubmitMeeting(stagedMerged, templateContext);
       if (receipt !== true) {
         throw new Error("The meeting was not confirmed by server readback. Review and retry scheduling.");
       }

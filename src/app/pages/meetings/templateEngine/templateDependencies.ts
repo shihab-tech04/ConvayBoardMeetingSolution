@@ -197,7 +197,7 @@ export function filterVisibleCustomAnswers(
   for (const step of definition.steps) {
     for (const field of collectStepFields(step)) {
       if (visibleKeys.has(field.key) && values[field.key] !== undefined) {
-        const val = values[field.key];
+        let val = values[field.key];
         if (
           field.uiType === "file" &&
           Array.isArray(val) &&

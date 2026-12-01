@@ -270,10 +270,7 @@ export function EditFieldModal({
     const hasValidation = Object.keys(validationRule).length > 0;
 
     const effectiveKey = initialField?.locked ? initialField.key : cleanKey;
-    if (uiType === "file" && required && !initialField?.locked) {
-      setError("File attachment fields cannot be marked required until authenticated file storage is connected.");
-      return;
-    }
+
 
     const condParentKey = condFieldKey.trim();
     if (condParentKey === effectiveKey) {
@@ -328,7 +325,7 @@ export function EditFieldModal({
             return;
           }
         } else {
-          singleValue = parts[0] === "true" ? true : parts[0] === "false" ? false : parts[0];
+          singleValue = parts[0];
         }
         parsedCondition = {
           fieldKey: condParentKey,
