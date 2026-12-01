@@ -1069,6 +1069,98 @@ exec(compile((ROOT/"supabase/tests/v3_template_definition_validation/minutes_rev
 # SQL09 remaining lifecycle candidates.
 exec(compile((ROOT/"supabase/tests/v3_template_definition_validation/lifecycle_replay.py").read_text(),"lifecycle_replay.py","exec"),globals())
 
+# Canonical roster acceptance with a separate real, non-manager member.
+# Existing tenant snapshot only; no ownership activation or trigger changes.
+roster_actor=principal("sql04-recipient")
+roster_role=rid()
+sql(f"""
+INSERT INTO public.user_profiles(user_id,username,display_name,account_role,account_status,email)
+VALUES ('{roster_actor["id"]}','fixture-sql04-recipient','Fixture Recipient','user','active','{roster_actor["email"]}');
+INSERT INTO convay_private.tenant_memberships(tenant_id,user_id,membership_role,membership_state)
+VALUES ('{file_tenant}','{roster_actor["id"]}','member','active');
+INSERT INTO public.convay_roles(id,name) VALUES ('{roster_role}','SQL04 participant permission fixture');
+INSERT INTO public.convay_role_permissions(role_id,permission_id)
+SELECT '{roster_role}',id FROM public.convay_permissions WHERE id IN ('mtg_view','mtg_rsvp');
+INSERT INTO public.convay_user_roles(user_id,role_id,assigned_by)
+VALUES ('{roster_actor["id"]}','{roster_role}','{root["id"]}');
+""")
+roster_token=login(roster_actor)
+scoped_mid="sql04-canonical-two-"+rid()
+scoped_rows=[]
+for entity,record,payload in tenant_payloads:
+    if entity in ("bms.meetings","bms.meetingParticipantLinks","bms.participants","bms.rsvp"):
+        fresh=record.replace(tenant_meeting,scoped_mid)
+        value=json.loads(json.dumps(payload).replace(tenant_meeting,scoped_mid))
+        if entity=="bms.meetings":
+            value["approval_status"]="Approved"
+        scoped_rows.append((entity,fresh,value))
+extra_id=roster_actor["id"]
+extra_source=json.dumps([{"type":"individual","source_id":extra_id,"source_label":"Individual"}],separators=(",",":"))
+extra_link=scoped_mid+"-link-extra"; extra_person=scoped_mid+"-person-extra"; extra_rsvp=scoped_mid+"-rsvp-extra"
+scoped_rows.extend([
+ ("bms.meetingParticipantLinks",extra_link,{"id":extra_link,"meeting_id":scoped_mid,"user_id":extra_id,
+   "participant_type":"Invitee","member_category":"general","is_required":False,"attendance_requirement":"Optional",
+   "quorum_eligible":False,"voting_eligible":False,"allow_proxy":False,"selection_source_type":"individual",
+   "selection_source_id":extra_id,"selection_sources_json":extra_source}),
+ ("bms.participants",extra_person,{"id":extra_person,"participant_id":extra_person,"meeting_id":scoped_mid,
+   "user_id":extra_id,"role":"Invitee","attendance_requirement":"Optional","quorum_eligible":"No","voting_eligible":"No","rsvp_status":"Pending"}),
+ ("bms.rsvp",extra_rsvp,{"id":extra_rsvp,"rsvp_id":extra_rsvp,"meeting_id":scoped_mid,"participant_id":extra_person,
+    "response":"Pending","response_date":""})])
+fixture_insert(scoped_rows,"'"+file_tenant+"'")
+assert rpc("convay_schedule_meeting",rt,{"p_record_id":scoped_mid})["approval_status"]=="Scheduled"
+def scoped_roster(token=rt,tenant=file_tenant,expected=(200,)):
+    return rpc("convay_read_premeeting_roster",token,{"p_tenant_id":tenant,"p_record_id":scoped_mid},expected)
+def scoped_pre(action,payload=None,request=None,token=rt,tenant=file_tenant,expected=(200,)):
+    return rpc("convay_premeeting_manage",token,{"p_action":action,"p_tenant_id":tenant,"p_record_id":scoped_mid,
+        "p_request_id":request,"p_payload":payload or {}},expected)
+snap=scoped_roster()
+assert {p["user_id"] for p in snap["participants"]}=={root["id"],extra_id}
+assert scoped_roster(roster_token,expected=(401,403))["code"]=="42501"
+assert scoped_pre("read_my_rsvp",token=roster_token)["rsvp_id"]==extra_rsvp
+assert scoped_pre("read_my_rsvp",token=roster_token,tenant=second_id,expected=(401,403))["code"]=="42501"
+selection={"meeting_revision":snap["revision"],"user_ids":[extra_id]}
+assert scoped_pre("queue",selection,rid(),token=roster_token,expected=(401,403))["code"]=="42501"
+bad_request=rid()
+assert scoped_pre("queue",{**selection,"user_ids":[extra_id,rid()]},bad_request,expected=(401,403))["code"]=="42501"
+assert sql("select count(*) from convay_private.meeting_premeeting_requests where request_id='"+bad_request+"';",tuples=True)=="0"
+queued_member=scoped_pre("queue",selection,rid())["items"][0]
+assert queued_member["user_id"]==extra_id
+sql("insert into convay_private.meeting_invitation_adapters(provider_key,enabled) values ('isolated-adapter',true);")
+try:
+    c=worker("claim",{})
+    assert c["id"]==queued_member["id"] and c["recipient_email"]==roster_actor["email"]
+    assert worker("settle",{"id":c["id"],"lease_id":c["lease_id"],"state":"sent","provider_message_id":"isolated-member-"+rid()})["state"]=="sent"
+finally:
+    sql("delete from convay_private.meeting_invitation_adapters where provider_key='isolated-adapter';")
+member_intent={"meeting_revision":snap["revision"],"rsvp_revision":1,"response":"Accepted"}
+member_req=rid()
+assert scoped_pre("respond",{**member_intent,"user_id":root["id"]},rid(),token=roster_token,expected=(401,403))["code"]=="42501"
+assert scoped_pre("respond",member_intent,member_req,token=roster_token)["response"]=="Accepted"
+assert scoped_pre("respond",member_intent,member_req,token=roster_token)["replayed"] is True
+assert scoped_pre("read_my_rsvp",token=roster_token)["rsvp_revision"]==2
+assert {p["user_id"]:p["response"] for p in scoped_roster()["participants"]}=={root["id"]:"Pending",extra_id:"Accepted"}
+# A second queued recipient is cancelled if a previously consistent roster
+# becomes ambiguous. Inject restored-invalid data only in the local fixture.
+queued_root=scoped_pre("queue",{"meeting_revision":snap["revision"],"user_ids":[root["id"]]},rid())["items"][0]
+duplicate_id=scoped_mid+"-duplicate"
+duplicate_root=dict(scoped_rows[0][2],id=duplicate_id)
+fixture_insert([("bms.meetings",duplicate_id,duplicate_root)],"'"+file_tenant+"'")
+assert scoped_roster(expected=(400,))["code"]=="23514"
+sql("insert into convay_private.meeting_invitation_adapters(provider_key,enabled) values ('isolated-adapter',true);")
+try:
+    rejected=worker("claim",{})
+    assert rejected=={"state":"cancelled","id":queued_root["id"]}
+    assert sql("select state||':'||failure_code from convay_private.meeting_invitation_outbox where id='"+queued_root["id"]+"';",tuples=True)=="cancelled:recipient_roster_unavailable"
+finally:
+    sql("delete from convay_private.meeting_invitation_adapters where provider_key='isolated-adapter';")
+    sql("BEGIN; SET LOCAL session_replication_role=replica; DELETE FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND record_id='"+duplicate_id+"'; COMMIT;")
+# Revoke only the isolated participant's permission; an existing JWT is not
+# authority to write after permission removal. Preserve original receipt.
+sql(f"delete from public.convay_user_roles where user_id='{extra_id}' and role_id='{roster_role}';")
+assert scoped_pre("respond",{**member_intent,"rsvp_revision":2,"response":"Declined"},rid(),token=roster_token,expected=(401,403))["code"]=="42501"
+assert {p["user_id"]:p["response"] for p in scoped_roster()["participants"]}=={root["id"]:"Pending",extra_id:"Accepted"}
+print("SQL04_MULTI_ACTOR_TENANT_ROSTER_SELF_RSVP_AND_DISPATCH_REVALIDATION_PASS",flush=True)
+
 # SQL10: actual unmocked frontend request serialization; no credentials on command line.
 # Independent restored test fixtures: a failure in one service cannot mask another.
 import os

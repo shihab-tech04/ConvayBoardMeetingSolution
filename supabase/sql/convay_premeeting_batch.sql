@@ -57,6 +57,10 @@ BEGIN
  IF NOT FOUND THEN RAISE EXCEPTION 'Meeting unavailable' USING ERRCODE='42501'; END IF;
  IF m.payload->>'meeting_id' IS NULL OR m.payload->>'meeting_id'='' THEN
    RAISE EXCEPTION 'Missing canonical meeting ID' USING ERRCODE='23514'; END IF;
+ -- A business meeting identity is only meaningful within its tenant boundary.
+ IF (SELECT count(*) FROM public.convay_entity_records x WHERE x.entity_key='bms.meetings'
+     AND x.tenant_id IS NOT DISTINCT FROM p_tenant AND x.payload->>'meeting_id'=m.payload->>'meeting_id')<>1
+ THEN RAISE EXCEPTION 'Ambiguous canonical meeting identity' USING ERRCODE='23514'; END IF;
  RETURN m;
 END $$;
 
@@ -82,6 +86,9 @@ DECLARE l public.convay_entity_records%ROWTYPE; p public.convay_entity_records%R
  r public.convay_entity_records%ROWTYPE; uid uuid; n int; mid text:=m.payload->>'meeting_id';
  result jsonb:='[]'; staged jsonb:='[]'; src jsonb; ctx jsonb; key text; role_id text;
 BEGIN
+ IF coalesce(mid,'')='' OR (SELECT count(*) FROM public.convay_entity_records x WHERE x.entity_key='bms.meetings'
+      AND x.tenant_id IS NOT DISTINCT FROM m.tenant_id AND x.payload->>'meeting_id'=mid)<>1
+ THEN RAISE EXCEPTION 'Ambiguous canonical meeting identity' USING ERRCODE='23514'; END IF;
  FOR l IN SELECT * FROM public.convay_entity_records x WHERE x.entity_key='bms.meetingParticipantLinks'
    AND x.tenant_id IS NOT DISTINCT FROM m.tenant_id AND x.payload->>'meeting_id'=mid
    ORDER BY x.record_id FOR SHARE NOWAIT LOOP
@@ -363,11 +370,13 @@ BEGIN
  IF current_setting('request.jwt.claim.role',true) IS DISTINCT FROM 'service_role'
     AND coalesce(auth.jwt()->>'role','')<>'service_role' THEN
    RAISE EXCEPTION 'Trusted delivery adapter required' USING ERRCODE='42501'; END IF;
- IF NOT EXISTS(SELECT 1 FROM convay_private.meeting_invitation_adapters WHERE provider_key=p_provider AND enabled) THEN
+ PERFORM 1 FROM convay_private.meeting_invitation_adapters WHERE provider_key=p_provider AND enabled FOR SHARE;
+ IF NOT FOUND THEN
    RAISE EXCEPTION 'Approved delivery adapter not configured' USING ERRCODE='42501'; END IF;
- IF p_action NOT IN ('claim','settle','callback') OR pg_catalog.jsonb_typeof(p_payload) IS DISTINCT FROM 'object' THEN
+ IF coalesce(p_action,'') NOT IN ('claim','settle','callback') OR pg_catalog.jsonb_typeof(p_payload) IS DISTINCT FROM 'object' THEN
    RAISE EXCEPTION 'Invalid delivery operation' USING ERRCODE='22023'; END IF;
  IF p_action='claim' THEN
+   IF p_payload<>'{}'::jsonb THEN RAISE EXCEPTION 'Invalid claim payload' USING ERRCODE='22023'; END IF;
    -- Expired leases are UNKNOWN, never automatically resent after ambiguity.
    UPDATE convay_private.meeting_invitation_outbox SET state='unknown',revision=revision+1,updated_at=clock_timestamp()
       WHERE state='dispatching' AND lease_until<clock_timestamp() AND provider_key=p_provider;
@@ -388,6 +397,19 @@ BEGIN
      UPDATE convay_private.meeting_invitation_outbox SET state='cancelled',revision=revision+1,updated_at=clock_timestamp() WHERE id=o.id;
      RETURN pg_catalog.jsonb_build_object('state','cancelled','id',o.id);
    END IF;
+   -- Revalidate the complete canonical roster and lock its sources before
+   -- granting a lease. A recipient link alone cannot certify an old queue
+   -- after participant adapters, leadership, or membership have changed.
+   BEGIN
+     SELECT value INTO item FROM jsonb_array_elements(convay_private.premeeting_roster(m))
+       WHERE value->>'user_id'=o.user_id::text AND value->>'link_id'=o.link_id
+         AND (value->>'link_revision')::bigint=o.link_revision;
+     IF NOT FOUND THEN RAISE EXCEPTION 'Canonical recipient changed' USING ERRCODE='23514'; END IF;
+   EXCEPTION WHEN insufficient_privilege OR check_violation OR invalid_parameter_value THEN
+     UPDATE convay_private.meeting_invitation_outbox SET state='cancelled',revision=revision+1,
+       failure_code='recipient_roster_unavailable',updated_at=clock_timestamp() WHERE id=o.id;
+     RETURN pg_catalog.jsonb_build_object('state','cancelled','id',o.id);
+   END;
    SELECT u.email INTO email FROM auth.users u JOIN public.user_profiles p ON p.user_id=u.id
       WHERE u.id=o.user_id AND p.account_status='active' AND u.email_confirmed_at IS NOT NULL;
    IF nullif(email,'') IS NULL THEN
