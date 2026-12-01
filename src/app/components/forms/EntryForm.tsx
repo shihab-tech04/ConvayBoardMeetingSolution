@@ -51,6 +51,8 @@ export interface FormField {
   disabled?: boolean;
   readOnly?: boolean;
   condition?: { field: string; value: string | string[] | boolean };
+  /** Opt-in typed visibility for dynamic forms with an authoritative condition contract. */
+  visibleWhen?: (values: Readonly<Record<string, EntryFormValue>>) => boolean;
   subFields?: FormField[];
   minRows?: number;
   maxRows?: number;
@@ -271,6 +273,7 @@ export function EntryForm({
   }, [allValues]);
 
   const conditionMet = useCallback((f: FormField): boolean => {
+    if (f.visibleWhen && !f.visibleWhen(allValues)) return false;
     if (!f.condition) return true;
     const srcVal = allValues[f.condition.field];
     const cond = f.condition.value;
