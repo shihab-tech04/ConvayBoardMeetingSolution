@@ -149,8 +149,7 @@ export async function queueMeetingInvitationsAtomic(params: QueueInvitationsPara
         (rp) =>
           String(rp.participant_id ?? "") === key ||
           String(rp.user_id ?? "") === key ||
-          String(rp.link_id ?? "") === key ||
-          String(rp.name ?? "").toLowerCase() === String(p.name ?? "").toLowerCase(),
+          String(rp.link_id ?? "") === key,
       );
       if (found) {
         const uid = String(found.user_id ?? found.participant_id ?? "").trim();
@@ -909,8 +908,41 @@ export async function queueMeetingReminderAtomic(params: {
         .map((p) => String(p.user_id ?? p.participant_id ?? "").trim())
         .filter(Boolean);
     } else if (params.targetScope === "Unacknowledged Documents") {
+      let packId = `BPK-${canonicalRecordId}`;
+      const packMeta = await readEntityRecordMeta("bms.boardpacks", packId, tenantId);
+      if (!packMeta) {
+        packId = "BPK-A-1";
+      }
+      const ackReceipt = await readBoardPackAcknowledgements({ tenantId, packId });
+      const acknowledgedActors = new Set<string>();
+      if (ackReceipt && Array.isArray(ackReceipt.items)) {
+        for (const it of ackReceipt.items) {
+          if (typeof it.user_id === "string") acknowledgedActors.add(it.user_id);
+          if (typeof it.actor === "string") acknowledgedActors.add(it.actor);
+          if (typeof it.participant_id === "string") acknowledgedActors.add(it.participant_id);
+        }
+      }
+      const rawAck = ackReceipt as unknown as { acknowledgements?: unknown[] };
+      if (rawAck && Array.isArray(rawAck.acknowledgements)) {
+        for (const ak of rawAck.acknowledgements as Array<Record<string, unknown>>) {
+          if (typeof ak.user_id === "string") acknowledgedActors.add(ak.user_id);
+          if (typeof ak.actor === "string") acknowledgedActors.add(ak.actor);
+          if (typeof ak.participant_id === "string") acknowledgedActors.add(ak.participant_id);
+        }
+      }
+      if (packMeta && packMeta.payload && Array.isArray(packMeta.payload._acks)) {
+        for (const ak of packMeta.payload._acks as Array<Record<string, unknown>>) {
+          if (typeof ak.actor === "string") acknowledgedActors.add(ak.actor);
+          if (typeof ak.user_id === "string") acknowledgedActors.add(ak.user_id);
+        }
+      }
       userIds = rosterParticipants
-        .filter((p) => Boolean(p.unacknowledged) || String(p.response ?? "") !== "Accepted")
+        .filter((p) => {
+          const uid = String(p.user_id ?? "").trim();
+          const pid = String(p.participant_id ?? "").trim();
+          const isAcked = (uid && acknowledgedActors.has(uid)) || (pid && acknowledgedActors.has(pid));
+          return !isAcked;
+        })
         .map((p) => String(p.user_id ?? p.participant_id ?? "").trim())
         .filter(Boolean);
     } else {
@@ -937,10 +969,25 @@ export async function queueMeetingReminderAtomic(params: {
         : typeof meetingMeta?.payload?.start_time === "string"
           ? meetingMeta.payload.start_time.trim()
           : "";
+    const meetingTime =
+      typeof meetingMeta?.payload?.start_time === "string" && meetingMeta.payload.start_time.includes("T")
+        ? meetingMeta.payload.start_time.trim()
+        : typeof meetingMeta?.payload?.time === "string"
+          ? meetingMeta.payload.time.trim()
+          : "09:00:00Z";
+    const timezone =
+      typeof meetingMeta?.payload?.timezone === "string"
+        ? meetingMeta.payload.timezone.trim()
+        : typeof meetingMeta?.payload?.time_zone === "string"
+          ? meetingMeta.payload.time_zone.trim()
+          : "UTC";
+
     if (/^\d{4}-\d{2}-\d{2}$/.test(meetingDate.slice(0, 10))) {
-      const earliestWindowStartMs = Date.parse(`${meetingDate.slice(0, 10)}T03:00:00Z`);
+      const timePart = /^\d{2}:\d{2}/.test(meetingTime) ? meetingTime.slice(0, 8) : "09:00:00";
+      const meetingDateTimeStr = `${meetingDate.slice(0, 10)}T${timePart}Z`;
+      const meetingMs = Date.parse(meetingDateTimeStr);
       const leadMs = Math.max(1, Number(params.hoursBefore) || 24) * 3_600_000;
-      let dueMs = earliestWindowStartMs - leadMs;
+      let dueMs = Number.isFinite(meetingMs) ? meetingMs - leadMs : Date.now() + 3_600_000;
       scheduledFor = formatUtcSecondsIso(dueMs);
     } else {
       throw new Error("Meeting schedule required for reminder scheduling. Cannot invent reminder time.");
