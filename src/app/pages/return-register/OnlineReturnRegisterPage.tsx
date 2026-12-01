@@ -12,6 +12,7 @@ import { meetingAccessBlockers, meetingUpdateAccessBlockers, meetingWizardAccess
 import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "./meetingAgendaSelection";
 import { resolveMeetingDraftTarget } from "./meetingDraftTarget";
 import { readMeetingDraftSnapshot, restoreMeetingDraftRow, assertResumedDraftRevision, assertDraftRelationshipReadback } from "./meetingDraftResume";
+import { matchesFrozenTemplateReadback } from "./meetingTemplateReadback";
 import { normalizeDraftRelationships } from "./draftRelationshipPayload";
 import { buildMeetingDocumentPlan } from "./meetingDocumentPlan";
 import { readDraftWizardStep } from "../../components/forms/draftWizardStep";
@@ -1814,12 +1815,8 @@ export function OnlineReturnRegisterPage() {
             verifiedMeeting.approval_status !== approvalStatus ||
             (verifiedMeeting.request_id !== undefined &&
               verifiedMeeting.request_id !== frozenIntent.requestId) ||
-            (activeTemplateDef && (
-              verifiedMeeting.template_id !== templatePayload.template_id ||
-              (templatePayload.template_key &&
-                verifiedMeeting.template_key !== templatePayload.template_key) ||
-              Number(verifiedMeeting.template_revision) !== Number(templatePayload.template_revision)
-            ))
+            ((activeTemplateDef || frozenIntent.templateMetadata?.template_id) &&
+              !matchesFrozenTemplateReadback(verifiedMeeting, frozenIntent.templateMetadata))
           ) {
             return false;
           }
