@@ -408,8 +408,14 @@ BEGIN
        WHERE value->>'user_id'=o.user_id::text AND value->>'link_id'=o.link_id
          AND (value->>'link_revision')::bigint=o.link_revision;
      IF NOT FOUND THEN RAISE EXCEPTION 'Canonical recipient changed' USING ERRCODE='23514'; END IF;
-     IF o.reminder_target_scope IS NOT NULL AND NOT coalesce(convay_private.reminder_scope_still_eligible(m,o,item,roster_evidence),false)
-     THEN RAISE EXCEPTION 'Reminder scope no longer eligible' USING ERRCODE='23514'; END IF;
+     -- The invitation-only batch precedes the optional reminder batch.
+     -- Do not resolve the reminder-specific function for legacy/invitation rows.
+     IF o.reminder_target_scope IS NOT NULL THEN
+       IF to_regprocedure('convay_private.reminder_scope_still_eligible(public.convay_entity_records,convay_private.meeting_invitation_outbox,jsonb,jsonb)') IS NULL
+       THEN RAISE EXCEPTION 'Reminder scope guard unavailable' USING ERRCODE='23514'; END IF;
+       IF NOT coalesce(convay_private.reminder_scope_still_eligible(m,o,item,roster_evidence),false)
+       THEN RAISE EXCEPTION 'Reminder scope no longer eligible' USING ERRCODE='23514'; END IF;
+     END IF;
    EXCEPTION WHEN insufficient_privilege OR check_violation OR invalid_parameter_value THEN
      UPDATE convay_private.meeting_invitation_outbox SET state='cancelled',revision=revision+1,
        failure_code='recipient_roster_unavailable',updated_at=clock_timestamp() WHERE id=o.id;
