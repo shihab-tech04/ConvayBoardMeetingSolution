@@ -1,6 +1,8 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { Provider } from "react-redux";
+import { store } from "../app/store/store";
 
 const apiMocks = vi.hoisted(() => ({
   saveTemplateVersion: vi.fn(),
@@ -405,6 +407,78 @@ describe("V3 Meeting Template Builder restored UI & shared journeys", () => {
     fireEvent.click(screen.getByRole("option", { name: "File Attachment" }));
     expect(screen.getByLabelText(/Requirement/i)).not.toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("status")).toHaveTextContent(/5 verified files \(2 MiB max each\)/i);
+  });
+
+  it("opens read-only Preview from TemplateBuilderModal reflecting unsaved steps, field layouts, and all-steps overview", () => {
+    render(
+      <Provider store={store}>
+        <TemplateBuilderModal
+          open
+          mode="create"
+          initialTemplate={null}
+          ownerScopeTenantId={null}
+          scopeOptions={[{ value: "__global__", label: "Global Starter Templates" }]}
+          availableTemplates={[]}
+          onClose={vi.fn()}
+          onSaved={vi.fn()}
+        />
+      </Provider>,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Template Name/i), {
+      target: { value: "Executive Preview Board" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Templates" }));
+    fireEvent.click(screen.getByRole("button", { name: "Board Meeting (5-Step Classic)" }));
+
+    // Make an unsaved edit to Step 1 title before opening Preview
+    fireEvent.change(screen.getByLabelText(/Step 1 Title/i), {
+      target: { value: "Executive Overview" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+
+    const previewHeading = screen.getByRole("heading", { name: /Preview: Executive Preview Board/i });
+    const previewDialog = previewHeading.closest('[role="dialog"]') as HTMLElement;
+    expect(previewDialog).toBeInTheDocument();
+
+    const preview = within(previewDialog);
+    expect(preview.getByRole("status")).toHaveTextContent(/Preview Mode \(Read-Only\)/i);
+
+    // Reflects unsaved Step 1 title and keeps form controls strictly read-only
+    expect(preview.getByRole("button", { name: "Executive Overview" })).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+    const titleInput = preview.getByLabelText(/Meeting Title/i);
+    expect(titleInput).toBeDisabled();
+    expect(titleInput.closest(".entry-form__field--span")).not.toBeNull();
+    expect(preview.getByLabelText(/Meeting Type/i).closest(".entry-form__field")).not.toBeNull();
+
+    // Stepping forward does not block on required empty inputs
+    fireEvent.click(preview.getByRole("button", { name: "Continue" }));
+    expect(preview.getByRole("button", { name: "Participants" })).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+
+    // Switch to All Steps Layout to inspect all steps together, then jump into a specific step
+    fireEvent.click(preview.getByRole("button", { name: "All Steps Layout" }));
+    expect(preview.getByLabelText("Template full structure preview")).toBeInTheDocument();
+    expect(preview.getByText(/Step 1 of 5: Executive Overview/i)).toBeInTheDocument();
+    expect(preview.getByText(/Step 5 of 5: Review/i)).toBeInTheDocument();
+
+    fireEvent.click(preview.getByRole("button", { name: "Inspect Step 3" }));
+    expect(preview.getByRole("button", { name: "Agendas" })).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+
+    // Zero writes occurred during preview
+    expect(apiMocks.saveTemplateVersion).not.toHaveBeenCalled();
+
+    fireEvent.click(preview.getByRole("button", { name: "Exit Preview" }));
+    expect(screen.queryByRole("heading", { name: /Preview: Executive Preview Board/i })).not.toBeInTheDocument();
   });
 });
 

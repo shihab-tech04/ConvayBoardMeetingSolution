@@ -15,7 +15,7 @@ interface AppNumberFieldProps {
   readOnly?: boolean;
   min?: number;
   max?: number;
-  step?: number;
+  step?: number | "any";
   /** compact=true → size="small" (filters). Default → MUI normal size (forms). */
   compact?: boolean;
 }

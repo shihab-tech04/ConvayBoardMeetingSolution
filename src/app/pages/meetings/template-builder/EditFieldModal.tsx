@@ -266,6 +266,9 @@ export function EditFieldModal({
         setError("Minimum numeric value cannot exceed maximum value.");
         return;
       }
+      if (initialField?.validation?.integer) {
+        validationRule.integer = true;
+      }
     }
     const hasValidation = Object.keys(validationRule).length > 0;
 
@@ -397,7 +400,7 @@ export function EditFieldModal({
       layer="top"
       onClose={onClose}
       footer={
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, width: "100%" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 8, width: "100%" }}>
           <Button variant="secondary" size="sm" onClick={onClose}>
             Cancel
           </Button>

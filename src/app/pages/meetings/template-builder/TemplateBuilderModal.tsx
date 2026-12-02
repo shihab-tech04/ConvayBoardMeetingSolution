@@ -1032,7 +1032,7 @@ export function TemplateBuilderModal({
           </nav>
         </div>
 
-        <div style={{ display: "grid", gap: 16 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16, minWidth: 0 }}>
           {formError && (
             <p
               role="alert"
@@ -1108,7 +1108,7 @@ export function TemplateBuilderModal({
 
               {stepOptionsOpen && (
                 <div className="tpl-builder__step-options" role="region" aria-label="Step advanced options">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                     <span className="tpl-builder__panel-title">Step Metadata</span>
                     <span className="tpl-builder__panel-meta">
                       {activeStep.catalogId} · {PHASE_LABELS[activeStep.phase]}
@@ -1161,7 +1161,7 @@ export function TemplateBuilderModal({
                 return (
                   <div key={section.id} className="wiz-section">
                     <div className="wiz-section__header" style={{ justifyContent: "space-between" }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: "1 1 180px" }}>
                         <span className="wiz-section__icon" aria-hidden="true">
                           <SectionIcon size={14} strokeWidth={2} />
                         </span>
@@ -1541,6 +1541,7 @@ export function TemplateBuilderModal({
             templateKey: templateKey || "preview_template",
             templateTitle: title || "Untitled Template Preview",
             templateRevision: activeVersion?.revision ?? 1,
+            tenantId: resolvedTenantId,
           }}
           definition={builderDef}
           onClose={() => setPreviewOpen(false)}

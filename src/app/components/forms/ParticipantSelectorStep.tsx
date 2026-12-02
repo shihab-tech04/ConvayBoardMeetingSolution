@@ -70,6 +70,7 @@ export interface ParticipantSelectorStepProps {
   orgUnits: OrgUnit[];
   governanceBodies: GovernanceBody[];
   governanceMemberships: GovernanceMembership[];
+  disabled?: boolean;
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -246,8 +247,9 @@ interface SelectedCardProps {
   onRemove: (id: string) => void;
   onRemoveSource: (id: string, type: string, sourceId: string) => void;
   leaderRoles?: readonly LeaderParticipantRole[];
+  disabled?: boolean;
 }
-function SelectedCard({ link, onChange, onRemove, onRemoveSource, leaderRoles }: SelectedCardProps) {
+function SelectedCard({ link, onChange, onRemove, onRemoveSource, leaderRoles, disabled = false }: SelectedCardProps) {
   const [open, setOpen] = useState(false);
   const initial = link.user_name.charAt(0).toUpperCase();
   const protectedLeader = Boolean(leaderRoles?.length);
@@ -304,8 +306,9 @@ function SelectedCard({ link, onChange, onRemove, onRemoveSource, leaderRoles }:
           ) : (
             <button
               type="button"
-              onClick={() => onRemove(link.id)}
-              className="p-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/30 text-[var(--muted-foreground)] hover:text-red-500 transition-colors"
+              disabled={disabled}
+              onClick={() => !disabled && onRemove(link.id)}
+              className="p-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/30 text-[var(--muted-foreground)] hover:text-red-500 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               aria-label={`Remove ${link.user_name}`}
             >
               <X size={14} strokeWidth={2} />
@@ -320,8 +323,9 @@ function SelectedCard({ link, onChange, onRemove, onRemoveSource, leaderRoles }:
             <span className="text-[10px] text-[var(--muted-foreground)] w-16 shrink-0">Role</span>
             <select
               value={link.participant_type}
-              onChange={e => onChange({ ...link, participant_type: e.target.value as MeetingRole })}
-              className="text-xs border border-[var(--border)] rounded px-1.5 py-0.5 bg-[var(--background)] text-[var(--foreground)] flex-1"
+              disabled={disabled}
+              onChange={e => !disabled && onChange({ ...link, participant_type: e.target.value as MeetingRole })}
+              className="text-xs border border-[var(--border)] rounded px-1.5 py-0.5 bg-[var(--background)] text-[var(--foreground)] flex-1 disabled:opacity-60"
             >
               {(leaderRoles?.length ? leaderRoles : MEETING_ROLES).map(r => <option key={r} value={r}>{r}</option>)}
             </select>
@@ -330,8 +334,9 @@ function SelectedCard({ link, onChange, onRemove, onRemoveSource, leaderRoles }:
             <span className="text-[10px] text-[var(--muted-foreground)] w-16 shrink-0">Category</span>
             <select
               value={link.member_category}
-              onChange={e => onChange({ ...link, member_category: e.target.value as MemberCategory })}
-              className="text-xs border border-[var(--border)] rounded px-1.5 py-0.5 bg-[var(--background)] text-[var(--foreground)]"
+              disabled={disabled}
+              onChange={e => !disabled && onChange({ ...link, member_category: e.target.value as MemberCategory })}
+              className="text-xs border border-[var(--border)] rounded px-1.5 py-0.5 bg-[var(--background)] text-[var(--foreground)] disabled:opacity-60"
             >
               <option value="quorum">Quorum</option>
               <option value="general">General</option>
@@ -340,21 +345,21 @@ function SelectedCard({ link, onChange, onRemove, onRemoveSource, leaderRoles }:
           <div className="flex items-center gap-2">
             <label className="text-[10px] text-[var(--muted-foreground)] w-16 shrink-0" htmlFor={`attendance-${link.id}`}>Attendance</label>
             <select id={`attendance-${link.id}`} aria-label={`Attendance requirement for ${link.user_name}`}
-              value={readAttendanceRequirement(link) ?? ""} disabled={protectedLeader}
-              onChange={e => onChange({ ...link, ...attendanceRequirementPatch(e.target.value as AttendanceRequirement) })}
-              className="text-xs border border-[var(--border)] rounded px-1.5 py-0.5 bg-[var(--background)] text-[var(--foreground)] flex-1">
+              value={readAttendanceRequirement(link) ?? ""} disabled={disabled || protectedLeader}
+              onChange={e => !disabled && onChange({ ...link, ...attendanceRequirementPatch(e.target.value as AttendanceRequirement) })}
+              className="text-xs border border-[var(--border)] rounded px-1.5 py-0.5 bg-[var(--background)] text-[var(--foreground)] flex-1 disabled:opacity-60">
               {readAttendanceRequirement(link) === null && <option value="" disabled>Choose attendance requirement</option>}
               {ATTENDANCE_REQUIREMENT_VALUES.map(value => <option key={value} value={value}>{value}</option>)}
             </select>
           </div>
           <div className="flex flex-wrap gap-x-4 gap-y-1">
             {(["is_required", "voting_eligible", "quorum_eligible"] as const).map(flag => (
-              <label key={flag} className="flex items-center gap-1.5 cursor-pointer">
+              <label key={flag} className={`flex items-center gap-1.5 ${disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}>
                 <input
                   type="checkbox"
                   checked={!!link[flag] || (flag === "is_required" && protectedLeader)}
-                  disabled={flag === "is_required" ? protectedLeader : link.participant_type === "Observer" || (flag === "quorum_eligible" && link.member_category === "general")}
-                  onChange={e => onChange(flag === "is_required"
+                  disabled={disabled || (flag === "is_required" ? protectedLeader : link.participant_type === "Observer" || (flag === "quorum_eligible" && link.member_category === "general"))}
+                  onChange={e => !disabled && onChange(flag === "is_required"
                     ? { ...link, ...attendanceRequirementPatch(e.target.checked ? "Mandatory" : "Optional") }
                     : { ...link, [flag]: e.target.checked })}
                 />
@@ -368,10 +373,10 @@ function SelectedCard({ link, onChange, onRemove, onRemoveSource, leaderRoles }:
             {sourceSummary(link.selection_sources)}
             <div className="flex flex-wrap gap-1 mt-1">
               {link.selection_sources.map(source => <button key={JSON.stringify([source.type,source.source_id])} type="button"
-                disabled={(protectedLeader || link.is_required) && (link.selection_sources.length === 1 || source.source_label === "Meeting Leadership")}
+                disabled={disabled || ((protectedLeader || link.is_required) && (link.selection_sources.length === 1 || source.source_label === "Meeting Leadership"))}
                 aria-label={"Remove " + source.source_label + " source for " + link.user_name}
                 className="rounded border border-[var(--border)] px-1.5 py-0.5 not-italic disabled:opacity-50"
-                onClick={() => onRemoveSource(link.id,source.type,source.source_id)}>{source.source_label} ×</button>)}
+                onClick={() => !disabled && onRemoveSource(link.id,source.type,source.source_id)}>{source.source_label} ×</button>)}
             </div>
           </div>
         </div>
@@ -449,6 +454,7 @@ export function ParticipantSelectorStep({
   orgUnits,
   governanceBodies,
   governanceMemberships,
+  disabled = false,
 }: ParticipantSelectorStepProps) {
 
   const committeeValue = String(values.committee ?? "");
@@ -548,14 +554,17 @@ export function ParticipantSelectorStep({
   });
 
   const updateLinks = useCallback((next: DraftParticipantLink[]) => {
+    if (disabled) return;
     setLinks(next);
     onValuesChange({ participant_links_json: JSON.stringify(next) });
-  }, [onValuesChange]);
+  }, [disabled, onValuesChange]);
 
   useEffect(() => {
     if (!initialised.current) {
       initialised.current = true;
-      onValuesChange({ participant_links_json: JSON.stringify(links) });
+      if (!disabled) {
+        onValuesChange({ participant_links_json: JSON.stringify(links) });
+      }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -568,13 +577,14 @@ export function ParticipantSelectorStep({
   const pendingUserIds = new Set([...pending.values()].map(p=>p.userId));
   const isSourceSelected = (userId:string,type:string,sourceId:string) => links.some(link=>link.user_id===userId&&hasParticipantSource(link,type,sourceId));
   const togglePending = useCallback((user: BmsUser, unitId?: string, unitName?: string) => {
+    if (disabled) return;
     setPending(prev => {
       const next = new Map(prev), key = JSON.stringify([user.id,unitId??""]);
       if (next.has(key)) next.delete(key);
       else next.set(key,{userId:user.id,unitId,unitName});
       return next;
     });
-  }, []);
+  }, [disabled]);
   const switchTab = (tab: SourceTab) => {
     setActiveTab(tab);
     setSearch("");
@@ -678,7 +688,7 @@ export function ParticipantSelectorStep({
       <Summary links={links} />
 
       {/* Source panel */}
-      <div className="border border-[var(--border)] rounded-xl overflow-hidden bg-[var(--surface)] shadow-sm">
+      <fieldset disabled={disabled} className="border border-[var(--border)] rounded-xl overflow-hidden bg-[var(--surface)] shadow-sm m-0 p-0 min-w-0">
         {/* Tab bar */}
         <div className="grid border-b-2 border-[var(--border)] bg-[var(--background)]" style={{ gridTemplateColumns: `repeat(${SOURCE_TABS.length}, 1fr)` }}>
           {SOURCE_TABS.map(tab => {
@@ -930,7 +940,7 @@ export function ParticipantSelectorStep({
             </>
           )}
         </div>
-      </div>
+      </fieldset>
 
       {/* Selected list */}
       {links.length > 0 && (
@@ -945,7 +955,7 @@ export function ParticipantSelectorStep({
           </div>
           <div className="space-y-2">
             {links.map(link => (
-              <SelectedCard key={link.id} link={protectLink(link)} leaderRoles={protectedRoles.get(link.user_id)} onChange={updateLink} onRemove={removeLink} onRemoveSource={removeSource} />
+              <SelectedCard key={link.id} link={protectLink(link)} leaderRoles={protectedRoles.get(link.user_id)} onChange={updateLink} onRemove={removeLink} onRemoveSource={removeSource} disabled={disabled} />
             ))}
           </div>
         </div>

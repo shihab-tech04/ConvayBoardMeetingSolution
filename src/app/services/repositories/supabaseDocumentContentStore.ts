@@ -28,7 +28,13 @@ async function all(filtersMap: Record<string, string> = {}): Promise<DbContent[]
     q.set("limit", "1000");
     q.set("offset", String(page * 1000));
     const res = await convayAuth.authenticatedRequest(base + "?" + q.toString());
+    if (!res.ok) {
+      throw new Error(`Document content lookup failed (${res.status})`);
+    }
     const part = await res.json() as DbContent[];
+    if (!Array.isArray(part)) {
+      throw new Error("Unexpected document content response");
+    }
     rows.push(...part);
     if (part.length < 1000) break;
   }
@@ -47,8 +53,11 @@ async function save(value: Omit<DbContent, "stored_at"> & { stored_at?: string }
       stored_at: value.stored_at ?? new Date().toISOString(),
     }),
   });
+  if (!res.ok) {
+    throw new Error(`Document content was not saved (${res.status})`);
+  }
   const stored = await res.json() as Array<{ id: string }>;
-  if (!stored.length || stored[0].id !== value.id) {
+  if (!Array.isArray(stored) || !stored.length || stored[0].id !== value.id) {
     throw new Error("Document content was not saved");
   }
 }
@@ -123,15 +132,29 @@ export const supabaseDocumentContentStore = {
 
   async putOriginalFile(documentId: string, file: File, versionId?: string): Promise<string> {
     const id = "file:" + documentId + ":" + (versionId ?? "latest");
-    const previous = await byId(id).catch(() => null);
+    const previous = await byId(id);
+    if (
+      previous &&
+      versionId &&
+      versionId !== "latest" &&
+      (previous.document_id !== documentId ||
+        previous.version_id !== versionId ||
+        (previous.file_name !== null && previous.file_name !== file.name) ||
+        Number(previous.size) !== file.size)
+    ) {
+      throw new Error("Pinned document version content already exists with different file metadata.");
+    }
     // Immutable object paths avoid overwriting a working original before
     // the SQL metadata points at the new upload.
     const path = filePath(documentId, versionId) + "/" + crypto.randomUUID();
-    await convayAuth.authenticatedRequest(storage("convay-documents/" + path), {
+    const uploadRes = await convayAuth.authenticatedRequest(storage("convay-documents/" + path), {
       method: "POST",
       headers: { "Content-Type": file.type || "application/octet-stream" },
       body: file,
     });
+    if (!uploadRes.ok) {
+      throw new Error(`Document file upload failed (${uploadRes.status})`);
+    }
     try {
       await save({
         id, document_id: documentId, version_id: versionId ?? null,

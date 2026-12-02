@@ -86,10 +86,21 @@ export function resolveReviewStepMapping(
 export function isFieldConditionMet(
   condition: TemplateFieldCondition | undefined,
   values: Record<string, unknown>,
+  parentField?: Pick<TemplateBuilderField, "uiType">,
 ): boolean {
   if (!condition) return true;
   const current = values[condition.fieldKey];
   if (condition.operator === "truthy") {
+    if (parentField?.uiType === "number") {
+      if (typeof current === "number") return Number.isFinite(current) && current !== 0;
+      if (typeof current === "string") {
+        const trimmed = current.trim();
+        if (!trimmed) return false;
+        const n = Number(trimmed);
+        return Number.isFinite(n) && n !== 0;
+      }
+      return false;
+    }
     if (Array.isArray(current)) return current.length > 0;
     if (typeof current === "string") {
       const trimmed = current.trim().toLowerCase();
@@ -116,7 +127,16 @@ export function isFieldConditionMet(
     }
     return current === condition.value;
   }
-  if (typeof condition.value === "number" || typeof current === "number") {
+  const allowNumeric =
+    parentField?.uiType === "number" ||
+    (!parentField && (typeof condition.value === "number" || typeof current === "number"));
+  if (
+    allowNumeric &&
+    !Array.isArray(condition.value) &&
+    (typeof condition.value === "number" ||
+      typeof current === "number" ||
+      (parentField?.uiType === "number" && typeof condition.value === "string"))
+  ) {
     const rawCur = String(current ?? "").trim();
     const rawExp = String(condition.value ?? "").trim();
     if (rawCur !== "" && rawExp !== "") {
@@ -126,6 +146,7 @@ export function isFieldConditionMet(
         return nCur === nExp;
       }
     }
+    if (parentField?.uiType === "number") return false;
   }
   return current === condition.value;
 }
@@ -159,7 +180,7 @@ export function resolveVisibleTemplateFieldKeys(
     const parent = byKey.get(field.condition.fieldKey);
     let shown = false;
     if (parent) {
-      shown = check(parent) && isFieldConditionMet(field.condition, values);
+      shown = check(parent) && isFieldConditionMet(field.condition, values, parent);
     } else {
       shown = isFieldConditionMet(field.condition, values);
     }
@@ -398,10 +419,14 @@ export function validateCustomFieldValue(
     }
   }
   if (field.uiType === "number") {
-    const num = Number(raw);
-    if (Number.isNaN(num)) return `${field.label} must be a valid number.`;
-    if (v?.min !== undefined && num < v.min) return `${field.label} must be at least ${v.min}.`;
-    if (v?.max !== undefined && num > v.max) return `${field.label} must be ${v.max} or less.`;
+    const trimmed = str.trim();
+    if (trimmed !== "") {
+      const num = Number(trimmed);
+      if (!Number.isFinite(num)) return `${field.label} must be a valid number.`;
+      if (v?.integer && !Number.isInteger(num)) return `${field.label} must be a whole number.`;
+      if (v?.min !== undefined && num < v.min) return `${field.label} must be at least ${v.min}.`;
+      if (v?.max !== undefined && num > v.max) return `${field.label} must be ${v.max} or less.`;
+    }
   }
   if (field.uiType === "email" && str.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(str.trim())) {
     return `${field.label} must be a valid email address.`;
@@ -529,7 +554,7 @@ export function validateTemplateWorkflowDependencies(
       const rawDays = String(values.doc_distribution_lead_days ?? "").trim();
       if (rawDays !== "") {
         const days = Number(rawDays);
-        if (!Number.isFinite(days) || days < 0 || days > 90) {
+        if (!Number.isInteger(days) || days < 0 || days > 90) {
           blockers.push({ label: "Paper distribution lead days must be between 0 and 90.", stepIndex });
         }
       }
@@ -679,7 +704,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.early_join_minutes ?? "").trim();
       if (raw !== "") {
         const mins = Number(raw);
-        if (!Number.isFinite(mins) || mins < 0 || mins > 120) {
+        if (!Number.isInteger(mins) || mins < 0 || mins > 120) {
           blockers.push({ label: "Early join window must be between 0 and 120 minutes.", stepIndex });
         }
       }
@@ -688,7 +713,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.late_arrival_threshold_mins ?? "").trim();
       if (raw !== "") {
         const mins = Number(raw);
-        if (!Number.isFinite(mins) || mins < 1 || mins > 120) {
+        if (!Number.isInteger(mins) || mins < 1 || mins > 120) {
           blockers.push({ label: "Late arrival threshold must be between 1 and 120 minutes.", stepIndex });
         }
       }
@@ -697,7 +722,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.default_speaker_limit_mins ?? "").trim();
       if (raw !== "") {
         const mins = Number(raw);
-        if (!Number.isFinite(mins) || mins < 1 || mins > 60) {
+        if (!Number.isInteger(mins) || mins < 1 || mins > 60) {
           blockers.push({ label: "Default speaker time limit must be between 1 and 60 minutes.", stepIndex });
         }
       }
@@ -715,7 +740,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.action_default_due_days ?? "").trim();
       if (raw !== "") {
         const days = Number(raw);
-        if (!Number.isFinite(days) || days < 1 || days > 365) {
+        if (!Number.isInteger(days) || days < 1 || days > 365) {
           blockers.push({ label: "Default action due window must be between 1 and 365 days.", stepIndex });
         }
       }
@@ -726,7 +751,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.minutes_draft_due_days ?? "").trim();
       if (raw !== "") {
         const days = Number(raw);
-        if (!Number.isFinite(days) || days < 1 || days > 60) {
+        if (!Number.isInteger(days) || days < 1 || days > 60) {
           blockers.push({ label: "Minutes draft turnaround SLA must be between 1 and 60 days.", stepIndex });
         }
       }
@@ -735,7 +760,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.minutes_review_window_days ?? "").trim();
       if (raw !== "") {
         const days = Number(raw);
-        if (!Number.isFinite(days) || days < 1 || days > 60) {
+        if (!Number.isInteger(days) || days < 1 || days > 60) {
           blockers.push({ label: "Minutes review window must be between 1 and 60 days.", stepIndex });
         }
       }
@@ -744,7 +769,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.followup_overdue_escalation_days ?? "").trim();
       if (raw !== "") {
         const days = Number(raw);
-        if (!Number.isFinite(days) || days < 1 || days > 90) {
+        if (!Number.isInteger(days) || days < 1 || days > 90) {
           blockers.push({ label: "Overdue action escalation threshold must be between 1 and 90 days.", stepIndex });
         }
       }
@@ -754,7 +779,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.feedback_window_days ?? "").trim();
       if (enabled && raw !== "") {
         const days = Number(raw);
-        if (!Number.isFinite(days) || days < 1 || days > 90) {
+        if (!Number.isInteger(days) || days < 1 || days > 90) {
           blockers.push({ label: "Feedback collection window must be between 1 and 90 days.", stepIndex });
         }
       }
@@ -763,7 +788,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.archive_retention_years ?? "").trim();
       if (raw !== "") {
         const yrs = Number(raw);
-        if (!Number.isFinite(yrs) || yrs < 1 || yrs > 99) {
+        if (!Number.isInteger(yrs) || yrs < 1 || yrs > 99) {
           blockers.push({ label: "Archival retention period must be between 1 and 99 years.", stepIndex });
         }
       }

@@ -66,6 +66,7 @@ export interface TemplateFieldValidation {
   maxLength?: number;
   min?: number;
   max?: number;
+  integer?: boolean;
   pattern?: string;
 }
 

@@ -35,6 +35,7 @@ import { getEditorProvider } from "../../components/documents/editor/DocumentEdi
 import type { BoardDocument, Decision, Resolution, ActionItem, Minutes, LiveMeetingSession } from "../../data/boardMeetingData";
 import { AppModal } from "../../components/modals/AppModal";
 import { SavedMeetingTemplatePanel } from "./templateEngine/SavedMeetingTemplatePanel";
+import { buildPhaseLinkedOptions } from "./templateEngine/phaseAnswerFields";
 import { liveTemplateRoute } from "./templateEngine/savedTemplateActions";
 import { hasSavedTemplateMetadata, mayViewSavedTemplate } from "./templateEngine/savedMeetingTemplate";
 import { PrimaryButton } from "../../components/buttons/PrimaryButton";
@@ -2636,7 +2637,17 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
               {panelTab === "template" && canViewTemplate && meeting && (
                 <div className="rounded-lg bg-[var(--surface)] text-[var(--foreground)] p-3 min-w-0">
-                  <SavedMeetingTemplatePanel meeting={meeting} actorId={currentUser.id} phases={["during_meeting"]} renderAction={step => {
+                  <SavedMeetingTemplatePanel
+                    meeting={meeting}
+                    actorId={currentUser.id}
+                    actorDisplayName={currentUser.name || currentUser.email || currentUser.id}
+                    linkedOptions={buildPhaseLinkedOptions({
+                      governanceBodies: govBodies,
+                      bmsUsers,
+                      allAgendas: allAgendaItems,
+                    })}
+                    phases={["during_meeting"]}
+                    renderAction={step => {
                     const route = liveTemplateRoute(step);
                     if (!route) return null;
                     const target = route.target;

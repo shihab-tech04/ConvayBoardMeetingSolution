@@ -12,7 +12,9 @@ import { convayAuth } from "../../services/supabase/convayAuth";
 import { useAccessSnapshot } from "../../services/supabase/convayAccess";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { SavedMeetingTemplatePanel } from "../meetings/templateEngine/SavedMeetingTemplatePanel";
+import { buildPhaseLinkedOptions } from "../meetings/templateEngine/phaseAnswerFields";
 import { hasSavedTemplateMetadata, mayViewSavedTemplate, type SavedMeetingTemplateRecord } from "../meetings/templateEngine/savedMeetingTemplate";
+import { useBmsUserRegistry } from "../../data/bmsUsers";
 import {
   ArrowLeft, Users, Calendar, FileText, Mic, Video,
   MessageSquare, Vote, CheckSquare, BookOpen, Clock,
@@ -20,6 +22,7 @@ import {
 } from "lucide-react";
 import {
   useMeetingRegistry,
+  useGovernanceRegistry,
   useParticipantRegistry,
   useAttendanceRegistry,
   useQuorumEventRegistry,
@@ -134,8 +137,26 @@ type TabId = typeof TABS[number]["id"];
 function SavedRecordTemplate({ meeting }: { meeting: SavedMeetingTemplateRecord }) {
   const actor = useCurrentUser();
   const access = useAccessSnapshot();
+  const govRegistry = useGovernanceRegistry();
+  const bmsUserRegistry = useBmsUserRegistry();
+  const agendaRegistry = useAgendaRegistry();
   if (!mayViewSavedTemplate(meeting, actor.id, access)) return null;
-  return <SectionCard title="Saved workflow"><SavedMeetingTemplatePanel meeting={meeting} actorId={actor.id} readOnly phases={["planning", "invitations", "during_meeting", "post_meeting"]} /></SectionCard>;
+  const linkedOptions = buildPhaseLinkedOptions({
+    governanceBodies: govRegistry.items,
+    bmsUsers: bmsUserRegistry.items,
+    allAgendas: agendaRegistry.items,
+  });
+  return (
+    <SectionCard title="Saved workflow">
+      <SavedMeetingTemplatePanel
+        meeting={meeting}
+        actorId={actor.id}
+        linkedOptions={linkedOptions}
+        readOnly
+        phases={["planning", "invitations", "during_meeting", "post_meeting"]}
+      />
+    </SectionCard>
+  );
 }
 
 // ── page ──────────────────────────────────────────────────────────────────────

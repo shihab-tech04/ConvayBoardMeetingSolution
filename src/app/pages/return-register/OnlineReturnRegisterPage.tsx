@@ -14,6 +14,7 @@ import { resolveMeetingDraftTarget } from "./meetingDraftTarget";
 import { readMeetingDraftSnapshot, restoreMeetingDraftRow, assertResumedDraftRevision, assertDraftRelationshipReadback } from "./meetingDraftResume";
 import { matchesFrozenTemplateReadback } from "./meetingTemplateReadback";
 import { SavedMeetingTemplatePanel } from "../meetings/templateEngine/SavedMeetingTemplatePanel";
+import { buildPhaseLinkedOptions } from "../meetings/templateEngine/phaseAnswerFields";
 import { preTemplateActions, postTemplateAction } from "../meetings/templateEngine/savedTemplateActions";
 import { Button } from "../../components/buttons/Button";
 import { hasSavedTemplateMetadata, mayViewSavedTemplate } from "../meetings/templateEngine/savedMeetingTemplate";
@@ -1054,7 +1055,17 @@ export function OnlineReturnRegisterPage() {
     drawerTitle:   "Meeting Details",
     drawerCols:    MEETING_DRAWER_COLS,
     drawerBodyRenderer: (row, openCustomAction) => hasSavedTemplateMetadata(row) && mayViewSavedTemplate(row, currentActorId, templateAccess)
-      ? <SavedMeetingTemplatePanel meeting={row} actorId={currentActorId} phases={["planning", "invitations", "during_meeting", "post_meeting"]} renderAction={step => {
+      ? <SavedMeetingTemplatePanel
+          meeting={row}
+          actorId={currentActorId}
+          actorDisplayName={currentUser?.name || currentUser?.email || currentActorId}
+          linkedOptions={buildPhaseLinkedOptions({
+            governanceBodies: govRegistry.items,
+            bmsUsers: bmsUserRegistry.items,
+            allAgendas: agendaRegistry.items,
+          })}
+          phases={["planning", "invitations", "during_meeting", "post_meeting"]}
+          renderAction={step => {
           const postAction = postTemplateAction(step);
           const actionIds: readonly string[] = postAction ? [postAction] : preTemplateActions(step);
           const resolved = resolveMeetingActions(row);
@@ -2280,6 +2291,10 @@ export function OnlineReturnRegisterPage() {
             if (!hydratedDef.steps.length) {
               throw new Error("The selected published template has no configured steps.");
             }
+            const singleCompanyTenantId =
+              templateAccess.loaded && templateAccess.company_admin_tenant_ids?.length === 1
+                ? templateAccess.company_admin_tenant_ids[0]
+                : null;
             setTemplateSelectOpen(false);
             setDynamicWizardState({
               open: true,
@@ -2289,7 +2304,7 @@ export function OnlineReturnRegisterPage() {
                 templateKey: selected.version.template_key,
                 templateTitle: selected.version.title,
                 templateRevision: explicitRev,
-                tenantId: selected.version.tenant_id ?? null,
+                tenantId: selected.version.tenant_id ?? singleCompanyTenantId,
               },
               initialValues: {},
               initialStep: 0,

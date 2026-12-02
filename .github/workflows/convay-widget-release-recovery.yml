@@ -18,7 +18,7 @@ jobs:
           persist-credentials: false
       - name: Capture complete Git history and verify a fresh restoration
         env:
-          EXPECTED_MAIN: '9ba2f1bee10d2f613ae92f0004100cb93c307ae6'
+          EXPECTED_MAIN: 'fdf319acc919c30c7d4df6dd83e71cb6f3761756'
           EXPECTED_ACCEPTED: '6e639695f51e509193e1b7ca7f3b2f4265aca23b'
         run: |
           set -euo pipefail
