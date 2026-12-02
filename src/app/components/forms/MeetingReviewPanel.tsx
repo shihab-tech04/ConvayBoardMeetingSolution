@@ -3,7 +3,13 @@
  * Reads canonical JSON blobs from wizard values + registry snapshots passed via closure.
  * Shows compact structured sections with exact scheduling blockers and edit links.
  */
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  formatStagedFileDisplayName,
+  isStagedFileReference,
+  resolveStagedFileMetadata,
+  type StagedFileReference,
+} from "../../services/meetings/stagedFileService";
 import {
   CalendarDays, Landmark, Users, ListChecks, Files, Package, Settings2, ShieldCheck,
   CheckCircle2, AlertTriangle, XCircle, Edit2, Clock, Video, MapPin,
@@ -107,7 +113,7 @@ function Empty({ text }: { text: string }) {
 function v(values: Record<string, EntryFormValue>, key: string): string {
   const raw = values[key];
   if (raw == null || raw === "") return "";
-  if (Array.isArray(raw)) return raw.map(item => (item instanceof File ? item.name : String(item))).join(", ");
+  if (Array.isArray(raw)) return raw.map(item => (item instanceof File ? item.name : isStagedFileReference(item) ? formatStagedFileDisplayName(item) : String(item))).join(", ");
   if (typeof raw === "boolean") return raw ? "Yes" : "No";
   return String(raw);
 }
@@ -170,6 +176,44 @@ export function MeetingReviewPanel({
   allAgendas = [], agendaDocLinks = [], allDocuments = [], documentVersions = [],
   governanceBodies = [], quorumRules = [], bmsUsers = [],
 }: MeetingReviewPanelProps) {
+  const [stagedFileNames, setStagedFileNames] = useState<Record<string, string>>({});
+  const stagedRefs = useMemo(() => {
+    const refs: StagedFileReference[] = [];
+    for (const val of Object.values(values)) {
+      if (Array.isArray(val)) {
+        for (const item of val) {
+          if (isStagedFileReference(item)) refs.push(item);
+        }
+      }
+    }
+    return refs;
+  }, [values]);
+
+  const stagedRefsSignature = useMemo(
+    () => stagedRefs.map((r) => `${r.content_id}:${r.document_id}`).sort().join("|"),
+    [stagedRefs],
+  );
+
+  useEffect(() => {
+    if (stagedRefs.length === 0) return;
+    let active = true;
+    void resolveStagedFileMetadata(stagedRefs)
+      .then((names) => {
+        if (!active || Object.keys(names).length === 0) return;
+        setStagedFileNames((prev) => {
+          let changed = false;
+          for (const [k, v] of Object.entries(names)) {
+            if (prev[k] !== v) { changed = true; break; }
+          }
+          return changed ? { ...prev, ...names } : prev;
+        });
+      })
+      .catch(() => {
+        // Keep safe document_id fallback if metadata query is unavailable
+      });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stagedRefsSignature]);
 
   const stepMapping = useMemo(() => {
     if (!template) {
@@ -692,9 +736,24 @@ export function MeetingReviewPanel({
               }
               return item;
             };
-            if (Array.isArray(raw)) return raw.map(item => (item instanceof File ? item.name : resolveOne(String(item)))).join(", ");
+            if (Array.isArray(raw)) {
+              return raw
+                .map(item =>
+                  item instanceof File
+                    ? item.name
+                    : isStagedFileReference(item)
+                      ? formatStagedFileDisplayName(item, stagedFileNames)
+                      : resolveOne(String(item)),
+                )
+                .join(", ");
+            }
             if (typeof raw === "boolean") return raw ? "Yes" : "No";
             return resolveOne(String(raw));
+          };
+          const hasFieldValue = (f: TemplateBuilderField): boolean => {
+            const raw = values[f.key];
+            if (Array.isArray(raw)) return raw.length > 0;
+            return Boolean(v(values, f.key));
           };
           return (
             <SummaryCard
@@ -704,7 +763,7 @@ export function MeetingReviewPanel({
               step={cs.stepIndex}
               onEdit={onGoToStep}
             >
-              {cs.fields.every(f => !v(values, f.key)) ? (
+              {cs.fields.every(f => !hasFieldValue(f)) ? (
                 <Empty text="No entries provided yet" />
               ) : (
                 cs.fields.map(f => (

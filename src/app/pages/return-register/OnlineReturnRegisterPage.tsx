@@ -2186,7 +2186,7 @@ export function OnlineReturnRegisterPage() {
           className="mb-4 space-y-2"
         >
           {pendingRecoveries.map((pending) => {
-            let intent = null;
+            let intent: ReturnType<typeof getSubmissionIntent> | null = null;
             try {
               intent = getSubmissionIntent(pending.tenantId, pending.actorUserId, pending.meetingId);
             } catch {

@@ -1,7 +1,11 @@
 import React from "react";
 import { useRef, useState, useCallback, useEffect } from "react";
-import { UploadCloud, FileText, X, CheckCircle, AlertCircle, Loader2 } from "lucide-react";
+import { UploadCloud, FileText, X, CheckCircle, AlertCircle, Loader2, Download } from "lucide-react";
 import { formatFileSize, getFileExtension, validateFile } from "../../utils/documentFileValidation";
+import {
+  formatStagedFileDisplayName,
+  type StagedFileReference,
+} from "../../services/meetings/stagedFileService";
 
 const DEFAULT_ACCEPT = [".pdf", ".jpg", ".jpeg", ".png", ".doc", ".docx", ".xls", ".xlsx"];
 const DEFAULT_MAX_FILES = 5;
@@ -13,6 +17,10 @@ interface AppFileUploadProps {
   label: string;
   value?: File[];
   onChange?: (files: File[]) => void;
+  stagedFiles?: StagedFileReference[];
+  onRemoveStagedFile?: (contentId: string) => void;
+  stagedFileNames?: Readonly<Record<string, string>>;
+  onDownloadStagedFile?: (ref: StagedFileReference) => void;
   required?: boolean;
   helper?: string;
   error?: string;
@@ -27,6 +35,10 @@ export function AppFileUpload({
   label,
   value = [],
   onChange,
+  stagedFiles = [],
+  onRemoveStagedFile,
+  stagedFileNames,
+  onDownloadStagedFile,
   required,
   helper,
   error,
@@ -53,7 +65,7 @@ export function AppFileUpload({
     const toAdd: File[] = [];
 
     for (const f of incoming) {
-      if (existing.length + toAdd.length >= maxFiles) {
+      if (stagedFiles.length + existing.length + toAdd.length >= maxFiles) {
         newErrors.push(`Maximum ${maxFiles} files allowed.`);
         break;
       }
@@ -80,7 +92,7 @@ export function AppFileUpload({
     setErrors(newErrors);
     if (toAdd.length > 0) onChange?.([...existing, ...toAdd]);
     setValidating(false);
-  }, [value, maxFiles, maxSizeMB, accept, onChange]);
+  }, [value, stagedFiles.length, maxFiles, maxSizeMB, accept, onChange]);
 
   const handleInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) await validateAndAdd(Array.from(e.target.files));
@@ -100,8 +112,9 @@ export function AppFileUpload({
     setErrors([]);
   };
 
+  const totalCount = stagedFiles.length + value.length;
   const isLocked = disabled || validating;
-  const atMax = value.length >= maxFiles;
+  const atMax = totalCount >= maxFiles;
 
   return (
     <div className="file-upload">
@@ -150,16 +163,58 @@ export function AppFileUpload({
         </div>
       </div>
 
-      {value.length > 0 && (
+      {totalCount > 0 && (
         <p className="file-upload__meta">
-          {value.length} of {maxFiles} files selected
+          {totalCount} of {maxFiles} files selected
         </p>
       )}
 
-      {value.length > 0 && (
+      {totalCount > 0 && (
         <ul className="file-upload__list" aria-label="Selected files">
+          {stagedFiles.map((ref) => {
+            const displayName = formatStagedFileDisplayName(ref, stagedFileNames);
+            return (
+              <li key={ref.content_id} className="file-upload__item">
+                <FileText size={16} strokeWidth={1.5} className="file-upload__item-icon" aria-hidden="true" />
+                <div className="file-upload__item-main">
+                  <span className="file-upload__item-name" title={displayName}>{displayName}</span>
+                  <span className="file-upload__item-meta">
+                    {ref.document_id} · Stored attachment
+                  </span>
+                </div>
+                <span className="file-upload__item-status">
+                  <CheckCircle size={13} strokeWidth={2} aria-hidden="true" />
+                  Stored
+                </span>
+                {onDownloadStagedFile && (
+                  <button
+                    type="button"
+                    className="file-upload__remove"
+                    aria-label={`Download ${displayName}`}
+                    disabled={disabled}
+                    onClick={() => onDownloadStagedFile(ref)}
+                  >
+                    <Download size={13} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                )}
+                {onRemoveStagedFile && !disabled && (
+                  <button
+                    type="button"
+                    className="file-upload__remove"
+                    aria-label={`Remove ${displayName}`}
+                    onClick={() => {
+                      onRemoveStagedFile(ref.content_id);
+                      setErrors([]);
+                    }}
+                  >
+                    <X size={14} strokeWidth={2.5} aria-hidden="true" />
+                  </button>
+                )}
+              </li>
+            );
+          })}
           {value.map((f, i) => (
-            <li key={`${f.name}-${i}`} className="file-upload__item">
+            <li key={`${f.name}-${f.size}-${f.lastModified}-${i}`} className="file-upload__item">
               <FileText size={16} strokeWidth={1.5} className="file-upload__item-icon" aria-hidden="true" />
               <div className="file-upload__item-main">
                 <span className="file-upload__item-name" title={f.name}>{f.name}</span>
@@ -175,6 +230,7 @@ export function AppFileUpload({
                 type="button"
                 className="file-upload__remove"
                 aria-label={`Remove ${f.name}`}
+                disabled={disabled}
                 onClick={() => removeFile(i)}
               >
                 <X size={14} strokeWidth={2.5} aria-hidden="true" />

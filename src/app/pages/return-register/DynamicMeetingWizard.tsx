@@ -57,8 +57,17 @@ import { liveMeetingInvitation, liveMeetingUrl } from "../../utils/liveMeetingLi
 import {
   buildTemplateDefaultValues,
   isTemplateFieldVisible,
+  resolveVisibleTemplateFieldKeys,
   validateSingleTemplateStep,
 } from "../meetings/templateEngine/templateDependencies";
+import {
+  clearStagedFileCheckpoints,
+  isStagedFileReference,
+  MAX_STAGED_TEMPLATE_FILES,
+  stageTemplateFieldFile,
+  toCanonicalStagedFileReference,
+  type StagedFileReference,
+} from "../../services/meetings/stagedFileService";
 import {
   collectStepFields,
   type TemplateBuilderDefinition,
@@ -493,7 +502,7 @@ export function DynamicMeetingWizard({
           else if (f.optionsSource === "bms_users") options = userSelectorOptions;
           else if (f.optionsSource === "approved_agendas") options = approvedAgendaOptions;
 
-          const isUnbackedFile = f.uiType === "file";
+          const isFileWidget = f.uiType === "file";
           const converted: FormField = {
             key: f.key,
             initialValueKey: f.initialValueKey,
@@ -501,11 +510,12 @@ export function DynamicMeetingWizard({
             type: f.uiType as EntryFieldType,
             options,
             span: f.width === "full",
-            required: isPreview || isUnbackedFile ? false : Boolean(f.required),
-            disabled: isUnbackedFile,
+            required: isPreview ? false : Boolean(f.required),
+            disabled: false,
+            maxFiles: isFileWidget ? MAX_STAGED_TEMPLATE_FILES : undefined,
             placeholder: f.placeholder,
-            helper: isUnbackedFile
-              ? f.helper || "Custom file attachment storage is not connected yet; upload supporting documents in the Agendas step."
+            helper: isFileWidget
+              ? f.helper || "PDF, JPG, PNG, DOC, DOCX, XLS, XLSX up to 2 MB each (max 5 files)."
               : f.helper,
             defaultValue: f.defaultValue,
             rows: f.rows,
@@ -1108,6 +1118,134 @@ export function DynamicMeetingWizard({
     onClose,
   ]);
 
+  const collectPendingVisibleTemplateFiles = useCallback(
+    (vals: Record<string, unknown>) => {
+      const visibleKeys = resolveVisibleTemplateFieldKeys(definition, vals);
+      const pending: Array<{
+        field: TemplateBuilderField;
+        stagedRefs: StagedFileReference[];
+        rawFiles: File[];
+      }> = [];
+      for (const step of definition.steps) {
+        for (const field of collectStepFields(step)) {
+          if (field.uiType !== "file") continue;
+          if (!visibleKeys.has(field.key)) continue;
+          const rawVal = vals[field.key];
+          if (!Array.isArray(rawVal) || rawVal.length === 0) continue;
+          const stagedRefs = rawVal
+            .filter((item): item is StagedFileReference => isStagedFileReference(item))
+            .map((item) => toCanonicalStagedFileReference(item));
+          const rawFiles = rawVal.filter(
+            (item): item is File => typeof File !== "undefined" && item instanceof File,
+          );
+          if (rawFiles.length > 0) {
+            pending.push({ field, stagedRefs, rawFiles });
+          }
+        }
+      }
+      return pending;
+    },
+    [definition],
+  );
+
+  const sanitizeHiddenTemplateFiles = useCallback(
+    (vals: Record<string, unknown>): Record<string, unknown> => {
+      const visibleKeys = resolveVisibleTemplateFieldKeys(definition, vals);
+      const out = { ...vals };
+      for (const step of definition.steps) {
+        for (const field of collectStepFields(step)) {
+          if (field.uiType === "file" && !visibleKeys.has(field.key)) {
+            delete out[field.key];
+          }
+        }
+      }
+      return out;
+    },
+    [definition],
+  );
+
+  const stagePendingFilesInPayload = useCallback(
+    async (
+      targetPayload: Record<string, unknown>,
+      meetingKey: string,
+      stepIdx: number,
+    ): Promise<boolean> => {
+      const sanitized = sanitizeHiddenTemplateFiles(targetPayload);
+      for (const k of Object.keys(targetPayload)) {
+        if (!Object.prototype.hasOwnProperty.call(sanitized, k)) {
+          delete targetPayload[k];
+        }
+      }
+      const pendingGroups = collectPendingVisibleTemplateFiles(targetPayload);
+      if (pendingGroups.length === 0) return false;
+      if (!hasAuthenticatedActor) {
+        throw new Error("An authenticated account is required to stage file attachments.");
+      }
+
+      const actorDisplayName =
+        (typeof currentUser?.name === "string" && currentUser.name.trim()) ||
+        (typeof currentUser?.email === "string" && currentUser.email.trim()) ||
+        currentActorId;
+
+      let stagedAny = false;
+      try {
+        for (const group of pendingGroups) {
+          const dedupedRefs: StagedFileReference[] = [];
+          const seenContent = new Set<string>();
+          for (const existingRef of group.stagedRefs) {
+            if (!seenContent.has(existingRef.content_id)) {
+              seenContent.add(existingRef.content_id);
+              dedupedRefs.push(existingRef);
+            }
+          }
+          if (dedupedRefs.length + group.rawFiles.length > MAX_STAGED_TEMPLATE_FILES) {
+            throw new Error(
+              `${group.field.label} supports at most ${MAX_STAGED_TEMPLATE_FILES} attachments.`,
+            );
+          }
+
+          const remainingRaw = [...group.rawFiles];
+          for (let idx = 0; idx < group.rawFiles.length; idx += 1) {
+            const file = group.rawFiles[idx];
+            const staged = await stageTemplateFieldFile({
+              file,
+              tenantId: currentTenant,
+              actorUserId: currentActorId,
+              actorDisplayName,
+              meetingKey,
+              fieldKey: group.field.key,
+            });
+            if (!seenContent.has(staged.content_id)) {
+              seenContent.add(staged.content_id);
+              dedupedRefs.push(staged);
+            }
+            remainingRaw.shift();
+            targetPayload[group.field.key] = [...dedupedRefs, ...remainingRaw];
+            stagedAny = true;
+          }
+        }
+      } finally {
+        if (stagedAny) {
+          const updated = targetPayload as Record<string, EntryFormValue>;
+          latestValuesRef.current = updated;
+          setStepValues(updated);
+          persistPendingDraftSnapshot(updated, stepIdx);
+        }
+      }
+      return stagedAny;
+    },
+    [
+      sanitizeHiddenTemplateFiles,
+      collectPendingVisibleTemplateFiles,
+      hasAuthenticatedActor,
+      currentUser?.name,
+      currentUser?.email,
+      currentActorId,
+      currentTenant,
+      persistPendingDraftSnapshot,
+    ],
+  );
+
   const handleSaveDraftClick = async () => {
     if (isPreview || !onSaveDraft || submitLock.current || saving || draftSaving || crossTabActiveSubmit) {
       return;
@@ -1153,9 +1291,15 @@ export function DynamicMeetingWizard({
         ? { _pending_meeting_id: pendingMeetingIdRef.current }
         : {}),
     };
+    const targetMeetingKey = (wizardDraftId || pendingMeetingIdRef.current || "").trim();
+    let stagedAnyFiles = false;
     try {
+      if (collectPendingVisibleTemplateFiles(merged).length > 0) {
+        stagedAnyFiles = await stagePendingFilesInPayload(merged, targetMeetingKey || "draft", currentStep);
+      }
       const savedId = await onSaveDraft(merged, wizardDraftId ?? undefined, templateContext);
       if (typeof savedId === "string" && savedId) {
+        clearStagedFileCheckpoints(currentTenant, currentActorId, targetMeetingKey || savedId);
         if (!wizardDraftId && hasAuthenticatedActor) {
           clearPendingNewMeetingIdentity(currentTenant, currentActorId, pendingTemplateScope);
           pendingMeetingIdRef.current = null;
@@ -1163,9 +1307,11 @@ export function DynamicMeetingWizard({
         setWizardDraftId(savedId);
         onClose();
       } else {
+        if (stagedAnyFiles) setRecoveryGeneration((g) => g + 1);
         toast.error("The draft was not saved.");
       }
     } catch (error) {
+      if (stagedAnyFiles) setRecoveryGeneration((g) => g + 1);
       toast.error(error instanceof Error ? error.message : "Unable to save draft.");
     } finally {
       submitLock.current = false;
@@ -1188,12 +1334,12 @@ export function DynamicMeetingWizard({
       toast.error("Another browser tab is currently submitting this meeting. Wait for it to complete.");
       return;
     }
-    const merged: Record<string, unknown> = {
+    const merged: Record<string, unknown> = sanitizeHiddenTemplateFiles({
       ...stepValues,
       ...latestValuesRef.current,
       ...values,
       _current_step: currentStep,
-    };
+    });
     for (let i = 0; i < definition.steps.length; i += 1) {
       const stepErr = validateStepAt(i, merged as Record<string, EntryFormValue>);
       if (stepErr) {
@@ -1274,13 +1420,19 @@ export function DynamicMeetingWizard({
     setStepValues(preserved);
     persistPendingDraftSnapshot(preserved, currentStep);
 
+    // Engage synchronous double-click lock BEFORE any optional async file staging
     submitLock.current = true;
     setSaving(true);
+    let stagedAnyFiles = false;
     try {
+      if (collectPendingVisibleTemplateFiles(merged).length > 0) {
+        stagedAnyFiles = await stagePendingFilesInPayload(merged, targetMeetingKey || "meeting", currentStep);
+      }
       const receipt = await onSubmitMeeting(merged, templateContext);
       if (receipt !== true) {
         throw new Error("The meeting was not confirmed by server readback. Review and retry scheduling.");
       }
+      clearStagedFileCheckpoints(currentTenant, currentActorId, targetMeetingKey);
       if (!wizardDraftId && hasAuthenticatedActor) {
         clearPendingNewMeetingIdentity(currentTenant, currentActorId, pendingTemplateScope);
         pendingMeetingIdRef.current = null;
@@ -1290,6 +1442,7 @@ export function DynamicMeetingWizard({
       toast.success("Meeting scheduled.");
       onClose();
     } catch (error) {
+      if (stagedAnyFiles) setRecoveryGeneration((g) => g + 1);
       toast.error(error instanceof Error ? error.message : "Unable to save meeting.");
     } finally {
       submitLock.current = false;

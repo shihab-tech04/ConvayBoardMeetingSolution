@@ -400,11 +400,11 @@ describe("V3 Meeting Template Builder restored UI & shared journeys", () => {
       value: 0,
     });
 
-    // Custom file widget disables Requirement toggle and shows honest storage status
+    // Custom file widget enables Requirement toggle and shows verified 5-file / 2 MiB storage status
     fireEvent.mouseDown(screen.getByLabelText(/Field Type/i));
     fireEvent.click(screen.getByRole("option", { name: "File Attachment" }));
-    expect(screen.getByLabelText(/Requirement/i)).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByRole("status")).toHaveTextContent(/read-only during meeting creation/i);
+    expect(screen.getByLabelText(/Requirement/i)).not.toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("status")).toHaveTextContent(/5 verified files \(2 MiB max each\)/i);
   });
 });
 

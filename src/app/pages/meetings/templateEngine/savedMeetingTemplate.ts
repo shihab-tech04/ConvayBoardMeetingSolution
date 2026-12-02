@@ -77,10 +77,23 @@ export function selectSavedTemplateSteps(projection: Extract<SavedTemplateProjec
       })) }] : []);
 }
 
-export function savedTemplateValue(value: unknown): string {
+import {
+  formatStagedFileDisplayName,
+  isStagedFileReference,
+} from "../../../services/meetings/stagedFileService";
+
+export function savedTemplateValue(
+  value: unknown,
+  resolvedFileNames?: Readonly<Record<string, string>>,
+): string {
   if (value === undefined || value === null || value === "" || (Array.isArray(value) && value.length === 0)) return "Not recorded";
   if (typeof value === "boolean") return value ? "Yes" : "No";
   if (typeof value === "string" || typeof value === "number") return String(value);
-  if (Array.isArray(value) && value.every(item => typeof item === "string")) return value.join(", ");
+  if (Array.isArray(value)) {
+    if (value.every(item => typeof item === "string")) return value.join(", ");
+    if (value.every(item => isStagedFileReference(item))) {
+      return value.map(item => formatStagedFileDisplayName(item, resolvedFileNames)).join(", ");
+    }
+  }
   return "Stored value requires its dedicated record view";
 }

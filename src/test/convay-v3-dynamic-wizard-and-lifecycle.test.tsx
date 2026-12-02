@@ -923,7 +923,7 @@ describe("DynamicMeetingWizard actor/tenant session scoping and new unsaved meet
     expect(screen.queryByText(/Hidden Descendant Note is required/i)).not.toBeInTheDocument();
   });
 
-  it("renders custom file fields disabled with an honest helper instead of silent empty persistence", () => {
+  it("renders custom file fields enabled with validated 2 MiB max-5 upload rules", () => {
     const fileStep = cloneStepFromCatalog("MT-41", [], { title: "Document Request" });
     fileStep.sections[0].fields = [
       {
@@ -948,9 +948,9 @@ describe("DynamicMeetingWizard actor/tenant session scoping and new unsaved meet
     );
 
     expect(
-      screen.getByText(/Custom file attachment storage is not connected yet/i),
+      screen.getByText(/max 5 files/i),
     ).toBeInTheDocument();
     const input = document.getElementById("custom_doc") as HTMLInputElement;
-    expect(input).toBeDisabled();
+    expect(input).not.toBeDisabled();
   });
 });

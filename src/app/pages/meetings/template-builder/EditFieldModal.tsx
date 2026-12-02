@@ -270,10 +270,6 @@ export function EditFieldModal({
     const hasValidation = Object.keys(validationRule).length > 0;
 
     const effectiveKey = initialField?.locked ? initialField.key : cleanKey;
-    if (uiType === "file" && required && !initialField?.locked) {
-      setError("File attachment fields cannot be marked required until authenticated file storage is connected.");
-      return;
-    }
 
     const condParentKey = condFieldKey.trim();
     if (condParentKey === effectiveKey) {
@@ -328,7 +324,7 @@ export function EditFieldModal({
             return;
           }
         } else {
-          singleValue = parts[0] === "true" ? true : parts[0] === "false" ? false : parts[0];
+          singleValue = parts[0];
         }
         parsedCondition = {
           fieldKey: condParentKey,
@@ -453,9 +449,6 @@ export function EditFieldModal({
             onChange={(val) => {
               const nextType = val as TemplateFieldWidget;
               setUiType(nextType);
-              if (nextType === "file" && !initialField?.locked) {
-                setRequired(false);
-              }
               setError("");
             }}
             options={WIDGET_OPTIONS}
@@ -473,7 +466,6 @@ export function EditFieldModal({
           <AppSelectField
             id="edit-field-required"
             label="Requirement"
-            disabled={uiType === "file" && !initialField?.locked}
             value={required ? "required" : "optional"}
             onChange={(val) => setRequired(val === "required")}
             options={[
@@ -496,7 +488,7 @@ export function EditFieldModal({
               border: "1px solid var(--color-border)",
             }}
           >
-            Custom file attachment fields are currently read-only during meeting creation until authenticated template-field file storage is connected.
+            Custom file attachment fields store up to 5 verified files (2 MiB max each) in authenticated document storage and require a company workspace session when scheduling.
           </p>
         )}
 
