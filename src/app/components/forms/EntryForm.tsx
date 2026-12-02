@@ -65,6 +65,10 @@ export interface FormField {
   rows?: number;
   disabled?: boolean;
   readOnly?: boolean;
+  min?: number;
+  max?: number;
+  integer?: boolean;
+  numberStep?: number | "any";
   condition?: { field: string; value: string | string[] | boolean | number };
   /** Opt-in typed visibility for dynamic forms with an authoritative condition contract. */
   visibleWhen?: (values: Readonly<Record<string, EntryFormValue>>) => boolean;
@@ -464,8 +468,17 @@ export function EntryForm({
         const trimmed = (strValues[id] ?? "").trim();
         if (f.required && !trimmed) {
           errs[id] = req;
-        } else if (f.type === "number" && trimmed !== "" && !Number.isFinite(Number(trimmed))) {
-          errs[id] = "Enter a valid number";
+        } else if (f.type === "number" && trimmed !== "") {
+          const parsed = Number(trimmed);
+          if (!Number.isFinite(parsed)) {
+            errs[id] = "Enter a valid number";
+          } else if (f.integer && !Number.isInteger(parsed)) {
+            errs[id] = "Enter a whole number";
+          } else if (f.min !== undefined && parsed < f.min) {
+            errs[id] = `Enter a value of at least ${f.min}`;
+          } else if (f.max !== undefined && parsed > f.max) {
+            errs[id] = `Enter a value of ${f.max} or less`;
+          }
         }
       }
     });
@@ -760,7 +773,9 @@ export function EntryForm({
               required={f.required}
               helper={f.helper}
               error={err}
-              step="any"
+              min={f.min}
+              max={f.max}
+              step={f.integer ? 1 : (f.numberStep ?? "any")}
             />
           </div>
         );
@@ -959,7 +974,9 @@ export function EntryForm({
             placeholder={sf.placeholder}
             required={sf.required}
             error={err}
-            step="any"
+            min={sf.min}
+            max={sf.max}
+            step={sf.integer ? 1 : (sf.numberStep ?? "any")}
           />
         ) : sf.type === "date" ? (
           <AppDateField

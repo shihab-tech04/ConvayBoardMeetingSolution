@@ -266,6 +266,9 @@ export function EditFieldModal({
         setError("Minimum numeric value cannot exceed maximum value.");
         return;
       }
+      if (initialField?.validation?.integer) {
+        validationRule.integer = true;
+      }
     }
     const hasValidation = Object.keys(validationRule).length > 0;
 

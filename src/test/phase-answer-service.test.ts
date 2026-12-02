@@ -223,5 +223,20 @@ describe("Batch C: Extended phase editor fields (linked, staged files, regex, cr
 
     expect(()=>normalizePhaseAnswersWithContext(step,{score:"Infinity"})).toThrow(/valid number/i);
   });
+
+  it("enforces explicit integer and min/max rules while preserving decimal numbers on unconstrained fields",()=>{
+    const step=cloneStepFromCatalog("MT-41",[],{title:"Numeric Constraints",phase:"during_meeting"});
+    step.sections[0].fields=[
+      {id:"lead_days",key:"lead_days",label:"Lead Days",uiType:"number",sqlType:"number",width:"half",required:true,validation:{integer:true,min:1,max:30}},
+      {id:"weight",key:"weight",label:"Weight",uiType:"number",sqlType:"number",width:"half",required:false,validation:{min:0.5,max:5}},
+    ];
+    const mapped=resolvePhaseEditorFields(step)!;
+    expect(mapped[0]).toEqual(expect.objectContaining({integer:true,min:1,max:30}));
+    expect(mapped[1]).toEqual(expect.objectContaining({min:0.5,max:5}));
+    expect(normalizePhaseAnswersWithContext(step,{lead_days:"5",weight:"1.75"})).toEqual({lead_days:5,weight:1.75});
+    expect(()=>normalizePhaseAnswersWithContext(step,{lead_days:"2.5"})).toThrow(/whole number/i);
+    expect(()=>normalizePhaseAnswersWithContext(step,{lead_days:"0"})).toThrow(/at least 1/i);
+    expect(()=>normalizePhaseAnswersWithContext(step,{lead_days:"31"})).toThrow(/30 or less/i);
+  });
 });
 

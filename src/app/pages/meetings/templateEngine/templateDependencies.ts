@@ -423,6 +423,7 @@ export function validateCustomFieldValue(
     if (trimmed !== "") {
       const num = Number(trimmed);
       if (!Number.isFinite(num)) return `${field.label} must be a valid number.`;
+      if (v?.integer && !Number.isInteger(num)) return `${field.label} must be a whole number.`;
       if (v?.min !== undefined && num < v.min) return `${field.label} must be at least ${v.min}.`;
       if (v?.max !== undefined && num > v.max) return `${field.label} must be ${v.max} or less.`;
     }
@@ -553,7 +554,7 @@ export function validateTemplateWorkflowDependencies(
       const rawDays = String(values.doc_distribution_lead_days ?? "").trim();
       if (rawDays !== "") {
         const days = Number(rawDays);
-        if (!Number.isFinite(days) || days < 0 || days > 90) {
+        if (!Number.isInteger(days) || days < 0 || days > 90) {
           blockers.push({ label: "Paper distribution lead days must be between 0 and 90.", stepIndex });
         }
       }
@@ -703,7 +704,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.early_join_minutes ?? "").trim();
       if (raw !== "") {
         const mins = Number(raw);
-        if (!Number.isFinite(mins) || mins < 0 || mins > 120) {
+        if (!Number.isInteger(mins) || mins < 0 || mins > 120) {
           blockers.push({ label: "Early join window must be between 0 and 120 minutes.", stepIndex });
         }
       }
@@ -712,7 +713,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.late_arrival_threshold_mins ?? "").trim();
       if (raw !== "") {
         const mins = Number(raw);
-        if (!Number.isFinite(mins) || mins < 1 || mins > 120) {
+        if (!Number.isInteger(mins) || mins < 1 || mins > 120) {
           blockers.push({ label: "Late arrival threshold must be between 1 and 120 minutes.", stepIndex });
         }
       }
@@ -721,7 +722,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.default_speaker_limit_mins ?? "").trim();
       if (raw !== "") {
         const mins = Number(raw);
-        if (!Number.isFinite(mins) || mins < 1 || mins > 60) {
+        if (!Number.isInteger(mins) || mins < 1 || mins > 60) {
           blockers.push({ label: "Default speaker time limit must be between 1 and 60 minutes.", stepIndex });
         }
       }
@@ -739,7 +740,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.action_default_due_days ?? "").trim();
       if (raw !== "") {
         const days = Number(raw);
-        if (!Number.isFinite(days) || days < 1 || days > 365) {
+        if (!Number.isInteger(days) || days < 1 || days > 365) {
           blockers.push({ label: "Default action due window must be between 1 and 365 days.", stepIndex });
         }
       }
@@ -750,7 +751,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.minutes_draft_due_days ?? "").trim();
       if (raw !== "") {
         const days = Number(raw);
-        if (!Number.isFinite(days) || days < 1 || days > 60) {
+        if (!Number.isInteger(days) || days < 1 || days > 60) {
           blockers.push({ label: "Minutes draft turnaround SLA must be between 1 and 60 days.", stepIndex });
         }
       }
@@ -759,7 +760,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.minutes_review_window_days ?? "").trim();
       if (raw !== "") {
         const days = Number(raw);
-        if (!Number.isFinite(days) || days < 1 || days > 60) {
+        if (!Number.isInteger(days) || days < 1 || days > 60) {
           blockers.push({ label: "Minutes review window must be between 1 and 60 days.", stepIndex });
         }
       }
@@ -768,7 +769,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.followup_overdue_escalation_days ?? "").trim();
       if (raw !== "") {
         const days = Number(raw);
-        if (!Number.isFinite(days) || days < 1 || days > 90) {
+        if (!Number.isInteger(days) || days < 1 || days > 90) {
           blockers.push({ label: "Overdue action escalation threshold must be between 1 and 90 days.", stepIndex });
         }
       }
@@ -778,7 +779,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.feedback_window_days ?? "").trim();
       if (enabled && raw !== "") {
         const days = Number(raw);
-        if (!Number.isFinite(days) || days < 1 || days > 90) {
+        if (!Number.isInteger(days) || days < 1 || days > 90) {
           blockers.push({ label: "Feedback collection window must be between 1 and 90 days.", stepIndex });
         }
       }
@@ -787,7 +788,7 @@ export function validateTemplateWorkflowDependencies(
       const raw = String(values.archive_retention_years ?? "").trim();
       if (raw !== "") {
         const yrs = Number(raw);
-        if (!Number.isFinite(yrs) || yrs < 1 || yrs > 99) {
+        if (!Number.isInteger(yrs) || yrs < 1 || yrs > 99) {
           blockers.push({ label: "Archival retention period must be between 1 and 99 years.", stepIndex });
         }
       }

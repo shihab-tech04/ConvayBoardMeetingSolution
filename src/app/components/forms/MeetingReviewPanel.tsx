@@ -738,7 +738,7 @@ export function MeetingReviewPanel({
             const resolveOne = (item: string): string => {
               if (f.optionsSource === "governance_bodies") return resolveBodyName(item, governanceBodies);
               if (f.optionsSource === "bms_users") {
-                const u = bmsUsers.find(user => user.id === item);
+                const u = bmsUsers.find(user => user.id === item || (user as { user_id?: string }).user_id === item);
                 return u ? [u.name, u.designation].filter(Boolean).join(" — ") : item;
               }
               if (f.optionsSource === "approved_agendas") {

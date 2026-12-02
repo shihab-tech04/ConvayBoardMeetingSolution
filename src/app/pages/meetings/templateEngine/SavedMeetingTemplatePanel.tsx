@@ -145,13 +145,21 @@ export function SavedMeetingTemplatePanel({
             : field.optionsSource === "approved_agendas"
               ? linkedOptions?.approvedAgendas
               : undefined;
-      if (!opts) return item;
-      const match = opts.find((o) =>
+      const match = opts?.find((o) =>
         typeof o === "string"
           ? o === item
           : o.value === item || (field.optionsSource === "approved_agendas" && o.value.startsWith(`${item} — `)),
       );
-      return match ? (typeof match === "string" ? match : match.label) : item;
+      if (match) return typeof match === "string" ? match : match.label;
+      const readbackMap =
+        field.optionsSource === "governance_bodies"
+          ? linkedOptions?.readbackLabels?.governanceBodies
+          : field.optionsSource === "bms_users"
+            ? linkedOptions?.readbackLabels?.bmsUsers
+            : field.optionsSource === "approved_agendas"
+              ? linkedOptions?.readbackLabels?.approvedAgendas
+              : undefined;
+      return readbackMap?.[item] ?? item;
     };
     if (field.optionsSource && field.optionsSource !== "static") {
       if (typeof rawVal === "string") return resolveLinkedLabel(rawVal);

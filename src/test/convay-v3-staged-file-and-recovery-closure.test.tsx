@@ -17,6 +17,7 @@ import {
   clearStagedFileNameCache,
   computeDeterministicStagedIds,
   computeFileFingerprint,
+  computeStagedReceiptStorageKey,
   downloadStagedTemplateFile,
   formatStagedFileDisplayName,
   removeUncommittedStagedFile,
@@ -1228,6 +1229,220 @@ describe("Convay D02-D08 Functional & Security Closure", () => {
     expect(draftPayload.parent_flag).toBe(false);
     expect(draftPayload.child_select).toBeUndefined();
     expect(draftPayload.grandchild_note).toBeUndefined();
+  });
+
+  it("Batch B: stale metadata repair fails closed on 403 ACL lookup errors instead of treating them as confirmed absence", async () => {
+    const pdf = makePdfFile("acl-failclosed.pdf", "%PDF-1.4\n%%acl-guard\n");
+    const fingerprint = await computeFileFingerprint(pdf);
+    const expectedIds = computeDeterministicStagedIds({
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-ACL-FAIL",
+      fieldKey: "brief_file",
+      fileFingerprint: fingerprint,
+    });
+
+    const receiptKey = computeStagedReceiptStorageKey({
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-ACL-FAIL",
+      fieldKey: "brief_file",
+      fileFingerprint: fingerprint,
+    });
+    localStorage.setItem(
+      receiptKey,
+      JSON.stringify({
+        tenantId: TENANT_ID,
+        actorUserId: ACTOR_ID,
+        meetingKey: "MTG-ACL-FAIL",
+        fieldKey: "brief_file",
+        fileFingerprint: fingerprint,
+        fileName: "acl-failclosed.pdf",
+        fileSize: pdf.size,
+        documentId: expectedIds.documentId,
+        versionId: expectedIds.versionId,
+        metadataSaved: true,
+        versionSaved: true,
+        originalSaved: false,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+
+    const regSpy = vi.spyOn(convayAuth, "registry").mockResolvedValue({ records: [], revision: 1 });
+    const putSpy = vi
+      .spyOn(supabaseDocumentContentStore, "putOriginalFile")
+      .mockRejectedValueOnce(new Error("new row violates row-level security policy"));
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path) => {
+      if (String(path).includes("/rest/v1/convay_document_content")) {
+        return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (String(path).includes("/rest/v1/convay_entity_records")) {
+        return new Response(JSON.stringify({ message: "Forbidden by RLS" }), {
+          status: 403,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("[]", { status: 200 });
+    });
+
+    await expect(
+      stageTemplateFieldFile({
+        file: pdf,
+        tenantId: TENANT_ID,
+        actorUserId: ACTOR_ID,
+        meetingKey: "MTG-ACL-FAIL",
+        fieldKey: "brief_file",
+      }),
+    ).rejects.toThrow(/Forbidden by RLS/i);
+
+    expect(regSpy).not.toHaveBeenCalled();
+    expect(putSpy).toHaveBeenCalledTimes(1);
+    const savedCheckpoint = JSON.parse(localStorage.getItem(receiptKey) ?? "{}") as {
+      metadataSaved?: boolean;
+      versionSaved?: boolean;
+    };
+    expect(savedCheckpoint.metadataSaved).toBe(true);
+    expect(savedCheckpoint.versionSaved).toBe(true);
+  });
+
+  it("Batch B: resumed retry skips putOriginalFile when matching committed content exists and blocks mismatched pinned content", async () => {
+    const pdf = makePdfFile("p0-committed.pdf", "%PDF-1.4\n%%committed\n");
+    const fingerprint = await computeFileFingerprint(pdf);
+    const expectedIds = computeDeterministicStagedIds({
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-P0-REC",
+      fieldKey: "brief_file",
+      fileFingerprint: fingerprint,
+    });
+    const receiptKey = computeStagedReceiptStorageKey({
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-P0-REC",
+      fieldKey: "brief_file",
+      fileFingerprint: fingerprint,
+    });
+    localStorage.setItem(
+      receiptKey,
+      JSON.stringify({
+        tenantId: TENANT_ID,
+        actorUserId: ACTOR_ID,
+        meetingKey: "MTG-P0-REC",
+        fieldKey: "brief_file",
+        fileFingerprint: fingerprint,
+        fileName: "p0-committed.pdf",
+        fileSize: pdf.size,
+        documentId: expectedIds.documentId,
+        versionId: expectedIds.versionId,
+        metadataSaved: true,
+        versionSaved: true,
+        originalSaved: false,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+
+    const putSpy = vi.spyOn(supabaseDocumentContentStore, "putOriginalFile");
+    const regSpy = vi.spyOn(convayAuth, "registry");
+    const expectedPath = `${expectedIds.documentId}/${expectedIds.versionId}/original/dddddddd-dddd-4ddd-8ddd-dddddddddddd`;
+
+    // 1. Committed matching content row -> skip putOriginalFile & verify directly via RPC
+    const authSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path) => {
+      if (String(path).includes("/rest/v1/convay_document_content")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: `file:${expectedIds.documentId}:${expectedIds.versionId}`,
+              document_id: expectedIds.documentId,
+              version_id: expectedIds.versionId,
+              content_type: "original_file",
+              storage_path: expectedPath,
+              file_name: "p0-committed.pdf",
+              size: pdf.size,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (String(path).includes("/rest/v1/rpc/convay_read_staged_file_reference")) {
+        return new Response(
+          JSON.stringify({
+            document_id: expectedIds.documentId,
+            version_id: expectedIds.versionId,
+            content_id: `file:${expectedIds.documentId}:${expectedIds.versionId}`,
+            storage_path: expectedPath,
+            storage_version: "etag-existing",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("[]", { status: 200 });
+    });
+
+    const recovered = await stageTemplateFieldFile({
+      file: pdf,
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-P0-REC",
+      fieldKey: "brief_file",
+    });
+
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(regSpy).not.toHaveBeenCalled();
+    expect(recovered.storage_path).toBe(expectedPath);
+    expect(recovered.storage_version).toBe("etag-existing");
+
+    // 2. Mismatched existing pinned content row -> fail closed without calling putOriginalFile
+    localStorage.setItem(
+      receiptKey,
+      JSON.stringify({
+        tenantId: TENANT_ID,
+        actorUserId: ACTOR_ID,
+        meetingKey: "MTG-P0-REC",
+        fieldKey: "brief_file",
+        fileFingerprint: fingerprint,
+        fileName: "p0-committed.pdf",
+        fileSize: pdf.size,
+        documentId: expectedIds.documentId,
+        versionId: expectedIds.versionId,
+        metadataSaved: true,
+        versionSaved: true,
+        originalSaved: false,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+    authSpy.mockImplementationOnce(async () =>
+      new Response(
+        JSON.stringify([
+          {
+            id: `file:${expectedIds.documentId}:${expectedIds.versionId}`,
+            document_id: expectedIds.documentId,
+            version_id: expectedIds.versionId,
+            content_type: "original_file",
+            storage_path: expectedPath,
+            file_name: "other-pinned.pdf",
+            size: pdf.size + 100,
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    await expect(
+      stageTemplateFieldFile({
+        file: pdf,
+        tenantId: TENANT_ID,
+        actorUserId: ACTOR_ID,
+        meetingKey: "MTG-P0-REC",
+        fieldKey: "brief_file",
+      }),
+    ).rejects.toThrow(/does not match/i);
+    expect(putSpy).not.toHaveBeenCalled();
+
+    // 3. Direct putOriginalFile also refuses overwriting mismatched pinned version and fails closed on 403 lookup
+    authSpy.mockResolvedValueOnce(new Response("Forbidden", { status: 403 }));
+    await expect(
+      supabaseDocumentContentStore.putOriginalFile(expectedIds.documentId, pdf, expectedIds.versionId),
+    ).rejects.toThrow(/lookup failed/i);
   });
 });
 

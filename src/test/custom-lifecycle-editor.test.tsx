@@ -505,5 +505,127 @@ describe("Custom lifecycle editor interaction",()=>{
       expect(screen.queryByText("Answers saved and verified.")).not.toBeInTheDocument();
     });
   });
+
+  it("Batch C: ignores stale in-flight save responses after actor switch and preserves unresolved retry intent across Refresh answers",async()=>{
+    let resolveSlowSave!: (val:PhaseSnapshot)=>void;
+    const ACTOR_B="99999999-9999-4999-8999-999999999999";
+    const scopeA={...scope,tenantId:TENANT_ID,recordId:"REC-RACE",meetingId:"MTG-RACE",templateId:TEMPLATE_ID,actorId:ACTOR_ID};
+    const scopeB={...scopeA,actorId:ACTOR_B};
+
+    vi.mocked(resolvePhaseScope).mockImplementation(async(arg)=>({...scopeA,actorId:arg.actorId}));
+    vi.mocked(readPhaseAnswers)
+      .mockResolvedValueOnce({...snapshot,scope:scopeA,answers:{count:1,detail:"Actor A initial"}})
+      .mockResolvedValueOnce({...snapshot,scope:scopeB,answers:{count:2,detail:"Actor B initial"}});
+
+    vi.mocked(savePhaseAnswers).mockImplementationOnce(
+      ()=>new Promise<PhaseSnapshot>((resolve)=>{resolveSlowSave=resolve;}),
+    );
+
+    const {rerender}=render(
+      <CustomLifecycleAnswers
+        meeting={{id:"REC-RACE",meeting_id:"MTG-RACE",tenant_id:TENANT_ID,template_id:TEMPLATE_ID,template_revision:1}}
+        step={step}
+        actorId={ACTOR_ID}
+        tenantId={TENANT_ID}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button",{name:"Edit recorded answers"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save answers"}));
+
+    // Switch to Actor B while Actor A's save is still pending
+    rerender(
+      <CustomLifecycleAnswers
+        meeting={{id:"REC-RACE",meeting_id:"MTG-RACE",tenant_id:TENANT_ID,template_id:TEMPLATE_ID,template_revision:1}}
+        step={step}
+        actorId={ACTOR_B}
+        tenantId={TENANT_ID}
+      />,
+    );
+    await screen.findByText("Actor B initial");
+
+    // Resolve stale Actor A save -> must NOT leak "Answers saved and verified." or overwrite Actor B's snapshot
+    resolveSlowSave({...snapshot,scope:scopeA,phaseRevision:9,stepRevision:9,answers:{count:99,detail:"Stale Actor A late"}});
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(screen.getByText("Actor B initial")).toBeInTheDocument();
+    expect(screen.queryByText("Stale Actor A late")).not.toBeInTheDocument();
+    expect(screen.queryByText("Answers saved and verified.")).not.toBeInTheDocument();
+
+    // Now test ambiguous save -> Refresh answers -> retry intent stays intact!
+    vi.mocked(readPhaseAnswers)
+      .mockResolvedValueOnce({...snapshot,scope:scopeB,answers:{count:2,detail:"Actor B initial"}})
+      .mockResolvedValueOnce({...snapshot,scope:scopeB,answers:{count:2,detail:"Actor B initial"}});
+    vi.mocked(savePhaseAnswers)
+      .mockRejectedValueOnce(new Error("Connection reset"))
+      .mockResolvedValueOnce({...snapshot,scope:scopeB,phaseRevision:1,stepRevision:1,answers:{count:2,detail:"Actor B initial"}});
+
+    fireEvent.click(screen.getByRole("button",{name:"Edit recorded answers"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save answers"}));
+    await screen.findByText(/Save not yet verified/);
+
+    // Close edit modal and click Refresh answers
+    fireEvent.click(screen.getByRole("button",{name:"Close modal"}));
+    fireEvent.click(screen.getByRole("button",{name:"Refresh answers"}));
+
+    // Reopen -> identical pending save retry must still be preserved!
+    fireEvent.click(await screen.findByRole("button",{name:"Resolve pending save"}));
+    fireEvent.click(screen.getByRole("button",{name:"Retry identical save"}));
+    await screen.findByText("Answers saved and verified.");
+    expect(vi.mocked(savePhaseAnswers).mock.calls[1][0]).toEqual(vi.mocked(savePhaseAnswers).mock.calls[2][0]);
+  });
+
+  it("Batch C: preserves historical code/title readback for archived agendas and inactive governance bodies without allowing inactive selection",async()=>{
+    const agendaStep=cloneStepFromCatalog("MT-41",[],{title:"Historical Agenda Readback",phase:"post_meeting"});
+    agendaStep.sections[0].fields=[
+      {id:"gov_body",key:"gov_body",label:"Governance Body",uiType:"select",sqlType:"string",width:"half",optionsSource:"governance_bodies"},
+      {id:"approved_agenda",key:"approved_agenda",label:"Agenda",uiType:"select",sqlType:"string",width:"half",optionsSource:"approved_agendas"},
+    ];
+    const histScope={tenantId:TENANT_ID,recordId:"REC-HIST",meetingId:"MTG-HIST",templateId:TEMPLATE_ID,templateRevision:1,stepId:agendaStep.id,phase:"post_meeting" as const,actorId:ACTOR_ID};
+    vi.mocked(resolvePhaseScope).mockResolvedValue(histScope);
+    vi.mocked(readPhaseAnswers).mockResolvedValue({
+      scope:histScope,
+      meetingRevision:1,
+      phaseRevision:1,
+      stepRevision:1,
+      answers:{gov_body:"GOV-OLD",approved_agenda:"AG-REC-OLD"},
+      canWrite:false,
+    });
+    vi.spyOn(convayAuth,"authenticatedRequest").mockImplementation(async(url)=>{
+      if(String(url).includes("entity_key=eq.bms.govbodies")){
+        return new Response(
+          JSON.stringify([
+            {record_id:"GOV-OLD",payload:{body_name:"Legacy Risk Committee",status:"Inactive"}},
+            {record_id:"GOV-ACT",payload:{body_name:"Active Audit Committee",status:"Active"}},
+          ]),
+          {status:200,headers:{"Content-Type":"application/json"}},
+        );
+      }
+      if(String(url).includes("entity_key=eq.bms.agenda")){
+        return new Response(
+          JSON.stringify([
+            {record_id:"AG-REC-OLD",payload:{agenda_id:"AG-2025-99",agenda_title:"Historical Annual Review",approval_status:"Pending"}},
+            {record_id:"AG-REC-ACT",payload:{agenda_id:"AG-2026-02",agenda_title:"Current Budget",approval_status:"Approved"}},
+          ]),
+          {status:200,headers:{"Content-Type":"application/json"}},
+        );
+      }
+      return new Response("[]",{status:200,headers:{"Content-Type":"application/json"}});
+    });
+
+    render(
+      <CustomLifecycleAnswers
+        meeting={{id:"REC-HIST",meeting_id:"MTG-HIST",tenant_id:TENANT_ID,template_id:TEMPLATE_ID,template_revision:1}}
+        step={agendaStep}
+        actorId={ACTOR_ID}
+        tenantId={TENANT_ID}
+      />,
+    );
+
+    await waitFor(()=>{
+      expect(screen.getByText("Legacy Risk Committee")).toBeInTheDocument();
+      expect(screen.getByText("AG-2025-99 — Historical Annual Review")).toBeInTheDocument();
+    });
+  });
 });
 

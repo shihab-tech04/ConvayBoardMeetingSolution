@@ -14,10 +14,17 @@ import { validateCustomFieldValue } from "./templateDependencies";
 
 export type PhaseLinkedOption = string | { value: string; label: string };
 
+export interface PhaseLinkedReadbackLabels {
+  governanceBodies?: Record<string, string>;
+  bmsUsers?: Record<string, string>;
+  approvedAgendas?: Record<string, string>;
+}
+
 export interface PhaseLinkedOptions {
   governanceBodies?: PhaseLinkedOption[];
   bmsUsers?: PhaseLinkedOption[];
   approvedAgendas?: PhaseLinkedOption[];
+  readbackLabels?: PhaseLinkedReadbackLabels;
 }
 
 export interface ResolvePhaseEditorOptions {
@@ -123,6 +130,30 @@ export function buildPhaseLinkedOptions(sources: {
     approval_status?: string;
   }>;
 }): PhaseLinkedOptions {
+  const govReadback: Record<string, string> = {};
+  for (const b of sources.governanceBodies ?? []) {
+    const label = String(b.body_name ?? b.body_id ?? b.id ?? "").trim();
+    if (!label) continue;
+    for (const k of [b.id, b.body_id, b.body_name]) {
+      if (typeof k === "string" && k.trim()) govReadback[k.trim()] = label;
+    }
+  }
+
+  const userReadback: Record<string, string> = {};
+  for (const u of sources.bmsUsers ?? []) {
+    const label = [u.name, u.designation, u.circle].filter(Boolean).join(" — ") || u.id;
+    if (typeof u.id === "string" && u.id.trim()) userReadback[u.id.trim()] = label;
+  }
+
+  const agendaReadback: Record<string, string> = {};
+  for (const a of sources.allAgendas ?? []) {
+    const code = String(a.agenda_id ?? a.id ?? "").trim();
+    const label = code ? `${code} — ${a.agenda_title ?? "Untitled"}` : String(a.agenda_title ?? "Untitled");
+    for (const k of [a.id, a.agenda_id, label]) {
+      if (typeof k === "string" && k.trim()) agendaReadback[k.trim()] = label;
+    }
+  }
+
   const governanceBodies = (sources.governanceBodies ?? [])
     .filter((b) => !b.status || b.status === "Active")
     .map((b) => {
@@ -146,7 +177,16 @@ export function buildPhaseLinkedOptions(sources: {
       return { value: val, label: val };
     });
 
-  return { governanceBodies, bmsUsers, approvedAgendas };
+  return {
+    governanceBodies,
+    bmsUsers,
+    approvedAgendas,
+    readbackLabels: {
+      governanceBodies: govReadback,
+      bmsUsers: userReadback,
+      approvedAgendas: agendaReadback,
+    },
+  };
 }
 
 function resolveFieldOptions(
@@ -395,6 +435,9 @@ export function phaseEditorFields(step: TemplateBuilderStep): FormField[] | null
     helper: f.helper,
     rows: f.rows,
     variant: f.variant,
+    min: f.validation?.min,
+    max: f.validation?.max,
+    integer: f.validation?.integer,
     visibleWhen: f.condition
       ? (values) => projectVisibleFields(fields, values).visible.get(f.key) === true
       : undefined,
@@ -436,6 +479,9 @@ export function resolvePhaseEditorFields(
         : f.helper,
       rows: f.rows,
       variant: f.variant,
+      min: f.validation?.min,
+      max: f.validation?.max,
+      integer: f.validation?.integer,
       visibleWhen: f.condition
         ? (values) =>
             projectVisibleFields(fields, values, {

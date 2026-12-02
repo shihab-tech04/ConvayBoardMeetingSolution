@@ -398,6 +398,22 @@ function makeReceiptStorageKey(scope: {
   return `${STAGED_RECEIPT_PREFIX}${scope.tenantId}:${scope.actorUserId}:${scope.meetingKey}:${hash}`;
 }
 
+export function computeStagedReceiptStorageKey(scope: {
+  tenantId: string;
+  actorUserId: string;
+  meetingKey: string;
+  fieldKey: string;
+  fileFingerprint: string;
+}): string {
+  return makeReceiptStorageKey({
+    ...scope,
+    tenantId: assertValidStagedFileTenant(scope.tenantId),
+    actorUserId: normalizeActorScope(scope.actorUserId),
+    meetingKey: assertValidStagedFileScopeKey(scope.meetingKey, "meeting"),
+    fieldKey: assertValidStagedFileScopeKey(scope.fieldKey, "field"),
+  });
+}
+
 function readReceipt(
   key: string,
   expectedScope: {
@@ -511,6 +527,15 @@ function extractErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+type RegistryLookupStatus = "present" | "absent";
+
+class RegistryRecordMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RegistryRecordMismatchError";
+  }
+}
+
 async function recordExistsInRegistry(scope: {
   entityKey: "bms.documents" | "bms.docversions";
   recordId: string;
@@ -520,7 +545,7 @@ async function recordExistsInRegistry(scope: {
   versionId?: string;
   fileName: string;
   fileSize: number;
-}): Promise<boolean> {
+}): Promise<RegistryLookupStatus> {
   const params = new URLSearchParams({
     entity_key: `eq.${scope.entityKey}`,
     record_id: `eq.${scope.recordId}`,
@@ -533,18 +558,27 @@ async function recordExistsInRegistry(scope: {
     res = await convayAuth.authenticatedRequest(`/rest/v1/convay_entity_records?${params.toString()}`, {
       method: "GET",
     });
-  } catch {
-    return false;
+  } catch (err) {
+    throw new Error(extractErrorMessage(err, `Unable to verify ${scope.entityKey} record in SQL.`));
   }
-  if (!res.ok) return false;
-  const rows = (await res.json().catch(() => [])) as Array<{
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => null)) as { message?: unknown } | null;
+    const detail = errBody && typeof errBody.message === "string" ? errBody.message.trim() : "";
+    throw new Error(detail || `Unable to verify ${scope.entityKey} record (${res.status}).`);
+  }
+  const rows = (await res.json().catch(() => null)) as Array<{
     record_id?: string;
     tenant_id?: string | null;
     created_by?: string | null;
     payload?: Record<string, unknown>;
-  }>;
-  if (!Array.isArray(rows)) return false;
-  return rows.some((r) => {
+  }> | null;
+  if (!Array.isArray(rows)) {
+    throw new Error(`Unexpected ${scope.entityKey} verification response from SQL.`);
+  }
+  if (rows.length === 0) {
+    return "absent";
+  }
+  const matched = rows.some((r) => {
     if (!r || r.record_id !== scope.recordId) return false;
     if (!isNonEmptyString(r.tenant_id) || r.tenant_id.trim().toLowerCase() !== scope.tenantId.toLowerCase()) {
       return false;
@@ -577,6 +611,73 @@ async function recordExistsInRegistry(scope: {
       Number(payload.file_size) === scope.fileSize
     );
   });
+  if (!matched) {
+    throw new RegistryRecordMismatchError(
+      `Existing ${scope.entityKey} metadata does not match the staged attachment scope.`,
+    );
+  }
+  return "present";
+}
+
+async function checkExistingContentBeforeUpload(scope: {
+  documentId: string;
+  versionId: string;
+  fileName: string;
+  fileSize: number;
+}): Promise<"present" | "absent"> {
+  const expectedContentId = `file:${scope.documentId}:${scope.versionId}`;
+  const query = new URLSearchParams({
+    select: "id,document_id,version_id,content_type,storage_path,file_name,size",
+    id: `eq.${expectedContentId}`,
+    limit: "1",
+  });
+  let res: Response;
+  try {
+    res = await convayAuth.authenticatedRequest(`/rest/v1/convay_document_content?${query.toString()}`, {
+      method: "GET",
+    });
+  } catch (err) {
+    throw new Error(extractErrorMessage(err, "Unable to verify stored file content state before upload."));
+  }
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => null)) as { message?: unknown } | null;
+    const detail = errBody && typeof errBody.message === "string" ? errBody.message.trim() : "";
+    throw new Error(detail || `Unable to verify stored file content state (${res.status}).`);
+  }
+  const rows = (await res.json().catch(() => null)) as Array<{
+    id?: string;
+    document_id?: string;
+    version_id?: string | null;
+    content_type?: string | null;
+    storage_path?: string | null;
+    file_name?: string | null;
+    size?: number | string | null;
+  }> | null;
+  if (!Array.isArray(rows)) {
+    throw new Error("Unexpected stored file content response from SQL.");
+  }
+  if (rows.length === 0) {
+    return "absent";
+  }
+  const row = rows[0];
+  const rowSize = row?.size === null || row?.size === undefined ? NaN : Number(row.size);
+  const rowFileName = isNonEmptyString(row?.file_name) ? sanitizeDownloadFilename(row.file_name) : "";
+  const matchesIntent =
+    Boolean(row) &&
+    row.id === expectedContentId &&
+    row.document_id === scope.documentId &&
+    row.version_id === scope.versionId &&
+    row.content_type === "original_file" &&
+    isNonEmptyString(row.storage_path) &&
+    rowFileName === scope.fileName &&
+    Number.isSafeInteger(rowSize) &&
+    rowSize === scope.fileSize;
+  if (!matchesIntent) {
+    throw new Error(
+      "Existing pinned file content does not match the attachment metadata. Refresh and re-upload.",
+    );
+  }
+  return "present";
 }
 
 async function readVerifiedStagedReference(
@@ -765,16 +866,24 @@ export async function stageTemplateFieldFile(options: {
         receipt.updatedAt = new Date().toISOString();
         writeReceipt(receiptKey, receipt);
       } catch (err) {
-        const alreadyExists = await recordExistsInRegistry({
-          entityKey: "bms.documents",
-          recordId: receipt.documentId,
-          tenantId,
-          actorUserId,
-          documentId: receipt.documentId,
-          fileName: safeFileName,
-          fileSize: file.size,
-        }).catch(() => false);
-        if (!alreadyExists) throw err;
+        let lookupStatus: RegistryLookupStatus;
+        try {
+          lookupStatus = await recordExistsInRegistry({
+            entityKey: "bms.documents",
+            recordId: receipt.documentId,
+            tenantId,
+            actorUserId,
+            documentId: receipt.documentId,
+            fileName: safeFileName,
+            fileSize: file.size,
+          });
+        } catch (lookupErr) {
+          if (lookupErr instanceof RegistryRecordMismatchError) {
+            throw err;
+          }
+          throw lookupErr;
+        }
+        if (lookupStatus !== "present") throw err;
         receipt.metadataSaved = true;
         receipt.updatedAt = new Date().toISOString();
         writeReceipt(receiptKey, receipt);
@@ -808,17 +917,25 @@ export async function stageTemplateFieldFile(options: {
         receipt.updatedAt = new Date().toISOString();
         writeReceipt(receiptKey, receipt);
       } catch (err) {
-        const alreadyExists = await recordExistsInRegistry({
-          entityKey: "bms.docversions",
-          recordId: receipt.versionId,
-          tenantId,
-          actorUserId,
-          documentId: receipt.documentId,
-          versionId: receipt.versionId,
-          fileName: safeFileName,
-          fileSize: file.size,
-        }).catch(() => false);
-        if (!alreadyExists) throw err;
+        let lookupStatus: RegistryLookupStatus;
+        try {
+          lookupStatus = await recordExistsInRegistry({
+            entityKey: "bms.docversions",
+            recordId: receipt.versionId,
+            tenantId,
+            actorUserId,
+            documentId: receipt.documentId,
+            versionId: receipt.versionId,
+            fileName: safeFileName,
+            fileSize: file.size,
+          });
+        } catch (lookupErr) {
+          if (lookupErr instanceof RegistryRecordMismatchError) {
+            throw err;
+          }
+          throw lookupErr;
+        }
+        if (lookupStatus !== "present") throw err;
         receipt.versionSaved = true;
         receipt.updatedAt = new Date().toISOString();
         writeReceipt(receiptKey, receipt);
@@ -835,54 +952,68 @@ export async function stageTemplateFieldFile(options: {
     // 2. Ensure bms.docversions row exists
     await ensureVersionRow();
 
-    // 3. Upload private storage object and convay_document_content row
+    // 3. Verify existing content state before uploading on resumed attempts, then upload private storage + content row
     if (!receipt.originalSaved) {
-      try {
-        await supabaseDocumentContentStore.putOriginalFile(receipt.documentId, file, receipt.versionId);
-      } catch (uploadErr) {
-        const msg = extractErrorMessage(uploadErr, "").toLowerCase();
-        const maybeStaleParent =
-          hadResumedMetaFlags &&
-          (msg.includes("row-level security") ||
-            msg.includes("violates") ||
-            msg.includes("foreign key") ||
-            msg.includes("not found") ||
-            msg.includes("permission") ||
-            msg.includes("403") ||
-            msg.includes("404"));
-        if (!maybeStaleParent) throw uploadErr;
+      let contentAlreadyCommitted = false;
+      if (hadResumedMetaFlags) {
+        const existingContent = await checkExistingContentBeforeUpload({
+          documentId: receipt.documentId,
+          versionId: receipt.versionId,
+          fileName: safeFileName,
+          fileSize: file.size,
+        });
+        contentAlreadyCommitted = existingContent === "present";
+      }
 
-        const [hasDoc, hasVer] = await Promise.all([
-          recordExistsInRegistry({
-            entityKey: "bms.documents",
-            recordId: receipt.documentId,
-            tenantId,
-            actorUserId,
-            documentId: receipt.documentId,
-            fileName: safeFileName,
-            fileSize: file.size,
-          }).catch(() => false),
-          recordExistsInRegistry({
-            entityKey: "bms.docversions",
-            recordId: receipt.versionId,
-            tenantId,
-            actorUserId,
-            documentId: receipt.documentId,
-            versionId: receipt.versionId,
-            fileName: safeFileName,
-            fileSize: file.size,
-          }).catch(() => false),
-        ]);
-        if (hasDoc && hasVer) throw uploadErr;
+      if (!contentAlreadyCommitted) {
+        try {
+          await supabaseDocumentContentStore.putOriginalFile(receipt.documentId, file, receipt.versionId);
+        } catch (uploadErr) {
+          const msg = extractErrorMessage(uploadErr, "").toLowerCase();
+          const maybeStaleParent =
+            hadResumedMetaFlags &&
+            (msg.includes("row-level security") ||
+              msg.includes("violates") ||
+              msg.includes("foreign key") ||
+              msg.includes("not found") ||
+              msg.includes("permission") ||
+              msg.includes("403") ||
+              msg.includes("404"));
+          if (!maybeStaleParent) throw uploadErr;
 
-        if (!hasDoc) receipt.metadataSaved = false;
-        if (!hasVer) receipt.versionSaved = false;
-        receipt.updatedAt = new Date().toISOString();
-        writeReceipt(receiptKey, receipt);
+          // Only treat SQL 200 empty array ("absent") as confirmed absence; ACL/network failures throw cleanly.
+          const [docStatus, verStatus] = await Promise.all([
+            recordExistsInRegistry({
+              entityKey: "bms.documents",
+              recordId: receipt.documentId,
+              tenantId,
+              actorUserId,
+              documentId: receipt.documentId,
+              fileName: safeFileName,
+              fileSize: file.size,
+            }),
+            recordExistsInRegistry({
+              entityKey: "bms.docversions",
+              recordId: receipt.versionId,
+              tenantId,
+              actorUserId,
+              documentId: receipt.documentId,
+              versionId: receipt.versionId,
+              fileName: safeFileName,
+              fileSize: file.size,
+            }),
+          ]);
+          if (docStatus === "present" && verStatus === "present") throw uploadErr;
 
-        await ensureMetadataRow();
-        await ensureVersionRow();
-        await supabaseDocumentContentStore.putOriginalFile(receipt.documentId, file, receipt.versionId);
+          if (docStatus === "absent") receipt.metadataSaved = false;
+          if (verStatus === "absent") receipt.versionSaved = false;
+          receipt.updatedAt = new Date().toISOString();
+          writeReceipt(receiptKey, receipt);
+
+          await ensureMetadataRow();
+          await ensureVersionRow();
+          await supabaseDocumentContentStore.putOriginalFile(receipt.documentId, file, receipt.versionId);
+        }
       }
       receipt.originalSaved = true;
       receipt.updatedAt = new Date().toISOString();
