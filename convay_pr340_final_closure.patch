@@ -1,0 +1,4526 @@
+diff --git a/.github/workflows/convay-widget-release-recovery.yml b/.github/workflows/convay-widget-release-recovery.yml
+index e3863e5..bb23c0b 100644
+--- a/.github/workflows/convay-widget-release-recovery.yml
++++ b/.github/workflows/convay-widget-release-recovery.yml
+@@ -18,7 +18,7 @@ jobs:
+           persist-credentials: false
+       - name: Capture complete Git history and verify a fresh restoration
+         env:
+-          EXPECTED_MAIN: '9ba2f1bee10d2f613ae92f0004100cb93c307ae6'
++          EXPECTED_MAIN: 'f3d5234df7dbdb124698657b757229b41e673fdc'
+           EXPECTED_ACCEPTED: '6e639695f51e509193e1b7ca7f3b2f4265aca23b'
+         run: |
+           set -euo pipefail
+diff --git a/src/app/components/forms/AppFileUpload.tsx b/src/app/components/forms/AppFileUpload.tsx
+index 8d410d0..cea530a 100644
+--- a/src/app/components/forms/AppFileUpload.tsx
++++ b/src/app/components/forms/AppFileUpload.tsx
+@@ -4,6 +4,7 @@ import { UploadCloud, FileText, X, CheckCircle, AlertCircle, Loader2, Download }
+ import { formatFileSize, getFileExtension, validateFile } from "../../utils/documentFileValidation";
+ import {
+   formatStagedFileDisplayName,
++  type StagedFileCacheScope,
+   type StagedFileReference,
+ } from "../../services/meetings/stagedFileService";
+ 
+@@ -20,6 +21,7 @@ interface AppFileUploadProps {
+   stagedFiles?: StagedFileReference[];
+   onRemoveStagedFile?: (contentId: string) => void;
+   stagedFileNames?: Readonly<Record<string, string>>;
++  stagedFileScope?: StagedFileCacheScope;
+   onDownloadStagedFile?: (ref: StagedFileReference) => void;
+   required?: boolean;
+   helper?: string;
+@@ -38,6 +40,7 @@ export function AppFileUpload({
+   stagedFiles = [],
+   onRemoveStagedFile,
+   stagedFileNames,
++  stagedFileScope,
+   onDownloadStagedFile,
+   required,
+   helper,
+@@ -172,7 +175,7 @@ export function AppFileUpload({
+       {totalCount > 0 && (
+         <ul className="file-upload__list" aria-label="Selected files">
+           {stagedFiles.map((ref) => {
+-            const displayName = formatStagedFileDisplayName(ref, stagedFileNames);
++            const displayName = formatStagedFileDisplayName(ref, stagedFileNames, stagedFileScope);
+             return (
+               <li key={ref.content_id} className="file-upload__item">
+                 <FileText size={16} strokeWidth={1.5} className="file-upload__item-icon" aria-hidden="true" />
+diff --git a/src/app/components/forms/EntryForm.tsx b/src/app/components/forms/EntryForm.tsx
+index 977a2b2..a5220ac 100644
+--- a/src/app/components/forms/EntryForm.tsx
++++ b/src/app/components/forms/EntryForm.tsx
+@@ -133,6 +133,11 @@ export interface EntryFormProps {
+   ) => React.ReactNode;
+   /** Called on every allValues change so parent can read latest form state without a ref. */
+   onValuesSync?: (values: Record<string, EntryFormValue>) => void;
++  /** Verified workspace tenant and actor scope for staged file metadata & downloads. */
++  tenantId?: string | null;
++  actorUserId?: string | null;
++  /** Invoked when a previously staged file reference is removed from a field. */
++  onRemoveStagedFile?: (ref: StagedFileReference, fieldKey: string) => void;
+ }
+ 
+ function fieldId(f: FormField, i: number): string {
+@@ -267,6 +272,9 @@ export function EntryForm({
+   sections,
+   customStepRenderer,
+   onValuesSync,
++  tenantId,
++  actorUserId,
++  onRemoveStagedFile,
+ }: EntryFormProps) {
+ 
+   const [strValues, setStrValues] = useState<Record<string, string>>(() =>
+@@ -300,11 +308,24 @@ export function EntryForm({
+     [stagedRefs],
+   );
+ 
++  const effectiveTenantId =
++    (typeof tenantId === "string" && tenantId.trim() ? tenantId.trim() : null) ??
++    (typeof initialValues?.tenant_id === "string" && initialValues.tenant_id.trim()
++      ? initialValues.tenant_id.trim()
++      : null);
++  const effectiveActorId =
++    typeof actorUserId === "string" && actorUserId.trim() ? actorUserId.trim() : null;
++  const stagedFileScope = useMemo(
++    () => ({ tenantId: effectiveTenantId, actorUserId: effectiveActorId }),
++    [effectiveTenantId, effectiveActorId],
++  );
++
+   // Resolve original filenames for any pre-staged attachments under RLS
+   useEffect(() => {
++    setStagedFileNames({});
+     if (stagedRefs.length === 0) return;
+     let active = true;
+-    void resolveStagedFileMetadata(stagedRefs)
++    void resolveStagedFileMetadata(stagedRefs, stagedFileScope)
+       .then((resolved) => {
+         if (!active || Object.keys(resolved).length === 0) return;
+         setStagedFileNames((prev) => {
+@@ -320,7 +341,7 @@ export function EntryForm({
+       });
+     return () => { active = false; };
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+-  }, [stagedRefsSignature]);
++  }, [stagedRefsSignature, effectiveTenantId, effectiveActorId]);
+ 
+   // Stable setter for external components (e.g. custom step renderers) to push values into the form.
+   const handleExternalChange = useCallback((patch: Record<string, EntryFormValue>) => {
+@@ -378,10 +399,15 @@ export function EntryForm({
+       if (Array.isArray(srcVal)) return srcVal.some((v) => cond.includes(String(v)));
+       return cond.includes(String(srcVal ?? ""));
+     }
+-    if (cond === true) {
+-      if (Array.isArray(srcVal)) return srcVal.length > 0;
+-      if (typeof srcVal === "string") return srcVal.trim().length > 0 && srcVal !== "false";
+-      return Boolean(srcVal);
++    if (typeof cond === "boolean") {
++      const parsed = parseBoolValue(srcVal);
++      if (parsed !== undefined) return parsed === cond;
++      if (cond === true) {
++        if (Array.isArray(srcVal)) return srcVal.length > 0;
++        if (typeof srcVal === "string") return srcVal.trim().length > 0 && srcVal !== "false";
++        return Boolean(srcVal);
++      }
++      return false;
+     }
+     if (typeof cond === "number") {
+       if (typeof srcVal === "number") return srcVal === cond;
+@@ -776,18 +802,22 @@ export function EntryForm({
+               }}
+               stagedFiles={stagedFilesByField[id] ?? []}
+               stagedFileNames={stagedFileNames}
++              stagedFileScope={stagedFileScope}
+               onRemoveStagedFile={contentId => {
++                const removed = (stagedFilesByField[id] ?? []).find(item => item.content_id === contentId);
+                 setStagedFilesByField(prev => ({
+                   ...prev,
+                   [id]: (prev[id] ?? []).filter(item => item.content_id !== contentId),
+                 }));
+                 setErrors(p => { const n = { ...p }; delete n[id]; return n; });
++                if (removed) {
++                  onRemoveStagedFile?.(removed, f.key ?? id);
++                }
+               }}
+               onDownloadStagedFile={ref => {
+-                const tenantId = typeof initialValues?.tenant_id === "string" ? initialValues.tenant_id : null;
+                 void downloadStagedTemplateFile(ref, {
+-                  tenantId,
+-                  expectedFileName: stagedFileNames[ref.content_id],
++                  tenantId: effectiveTenantId,
++                  actorUserId: effectiveActorId,
+                 }).catch(err => {
+                   toast.error(err instanceof Error ? err.message : "Could not download stored attachment.");
+                 });
+diff --git a/src/app/components/forms/MeetingReviewPanel.tsx b/src/app/components/forms/MeetingReviewPanel.tsx
+index 42b596f..3e9ad46 100644
+--- a/src/app/components/forms/MeetingReviewPanel.tsx
++++ b/src/app/components/forms/MeetingReviewPanel.tsx
+@@ -51,6 +51,8 @@ export interface MeetingReviewPanelProps {
+   governanceBodies?: GovernanceBody[];
+   quorumRules?: QuorumRule[];
+   bmsUsers?: BmsUser[];
++  tenantId?: string | null;
++  actorUserId?: string | null;
+ }
+ 
+ // ── Sub-components ─────────────────────────────────────────────────────────────
+@@ -175,7 +177,15 @@ export function MeetingReviewPanel({
+   values, onGoToStep, template,
+   allAgendas = [], agendaDocLinks = [], allDocuments = [], documentVersions = [],
+   governanceBodies = [], quorumRules = [], bmsUsers = [],
++  tenantId, actorUserId,
+ }: MeetingReviewPanelProps) {
++  const effectiveTenantId =
++    (typeof tenantId === "string" && tenantId.trim() ? tenantId.trim() : null) ??
++    (typeof values.tenant_id === "string" && values.tenant_id.trim() ? values.tenant_id.trim() : null);
++  const stagedFileScope = useMemo(
++    () => ({ tenantId: effectiveTenantId, actorUserId: actorUserId ?? null }),
++    [effectiveTenantId, actorUserId],
++  );
+   const [stagedFileNames, setStagedFileNames] = useState<Record<string, string>>({});
+   const stagedRefs = useMemo(() => {
+     const refs: StagedFileReference[] = [];
+@@ -195,9 +205,10 @@ export function MeetingReviewPanel({
+   );
+ 
+   useEffect(() => {
++    setStagedFileNames({});
+     if (stagedRefs.length === 0) return;
+     let active = true;
+-    void resolveStagedFileMetadata(stagedRefs)
++    void resolveStagedFileMetadata(stagedRefs, stagedFileScope)
+       .then((names) => {
+         if (!active || Object.keys(names).length === 0) return;
+         setStagedFileNames((prev) => {
+@@ -213,7 +224,7 @@ export function MeetingReviewPanel({
+       });
+     return () => { active = false; };
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+-  }, [stagedRefsSignature]);
++  }, [stagedRefsSignature, effectiveTenantId, actorUserId]);
+ 
+   const stepMapping = useMemo(() => {
+     if (!template) {
+@@ -742,7 +753,7 @@ export function MeetingReviewPanel({
+                   item instanceof File
+                     ? item.name
+                     : isStagedFileReference(item)
+-                      ? formatStagedFileDisplayName(item, stagedFileNames)
++                      ? formatStagedFileDisplayName(item, stagedFileNames, stagedFileScope)
+                       : resolveOne(String(item)),
+                 )
+                 .join(", ");
+diff --git a/src/app/pages/meetings/LiveMeetingWorkspace.tsx b/src/app/pages/meetings/LiveMeetingWorkspace.tsx
+index 2c2afdd..01916eb 100644
+--- a/src/app/pages/meetings/LiveMeetingWorkspace.tsx
++++ b/src/app/pages/meetings/LiveMeetingWorkspace.tsx
+@@ -35,6 +35,7 @@ import { getEditorProvider } from "../../components/documents/editor/DocumentEdi
+ import type { BoardDocument, Decision, Resolution, ActionItem, Minutes, LiveMeetingSession } from "../../data/boardMeetingData";
+ import { AppModal } from "../../components/modals/AppModal";
+ import { SavedMeetingTemplatePanel } from "./templateEngine/SavedMeetingTemplatePanel";
++import { buildPhaseLinkedOptions } from "./templateEngine/phaseAnswerFields";
+ import { liveTemplateRoute } from "./templateEngine/savedTemplateActions";
+ import { hasSavedTemplateMetadata, mayViewSavedTemplate } from "./templateEngine/savedMeetingTemplate";
+ import { PrimaryButton } from "../../components/buttons/PrimaryButton";
+@@ -2636,7 +2637,17 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
+ 
+               {panelTab === "template" && canViewTemplate && meeting && (
+                 <div className="rounded-lg bg-[var(--surface)] text-[var(--foreground)] p-3 min-w-0">
+-                  <SavedMeetingTemplatePanel meeting={meeting} actorId={currentUser.id} phases={["during_meeting"]} renderAction={step => {
++                  <SavedMeetingTemplatePanel
++                    meeting={meeting}
++                    actorId={currentUser.id}
++                    actorDisplayName={currentUser.name || currentUser.email || currentUser.id}
++                    linkedOptions={buildPhaseLinkedOptions({
++                      governanceBodies: govBodies,
++                      bmsUsers,
++                      allAgendas: allAgendaItems,
++                    })}
++                    phases={["during_meeting"]}
++                    renderAction={step => {
+                     const route = liveTemplateRoute(step);
+                     if (!route) return null;
+                     const target = route.target;
+diff --git a/src/app/pages/meetings/template-builder/TemplateBuilderModal.tsx b/src/app/pages/meetings/template-builder/TemplateBuilderModal.tsx
+index 429c688..54e6ebe 100644
+--- a/src/app/pages/meetings/template-builder/TemplateBuilderModal.tsx
++++ b/src/app/pages/meetings/template-builder/TemplateBuilderModal.tsx
+@@ -1032,7 +1032,7 @@ export function TemplateBuilderModal({
+           </nav>
+         </div>
+ 
+-        <div style={{ display: "grid", gap: 16 }}>
++        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16, minWidth: 0 }}>
+           {formError && (
+             <p
+               role="alert"
+diff --git a/src/app/pages/meetings/templateEngine/CustomLifecycleAnswers.tsx b/src/app/pages/meetings/templateEngine/CustomLifecycleAnswers.tsx
+index 5a0d777..baed7f7 100644
+--- a/src/app/pages/meetings/templateEngine/CustomLifecycleAnswers.tsx
++++ b/src/app/pages/meetings/templateEngine/CustomLifecycleAnswers.tsx
+@@ -1,75 +1,612 @@
+-import React, {useEffect,useRef,useState} from "react";
++import React, { useEffect, useMemo, useRef, useState } from "react";
++import { Download } from "lucide-react";
++import { toast } from "sonner";
+ import { AppModal } from "../../../components/modals/AppModal";
+ import { Button } from "../../../components/buttons/Button";
+ import { EntryForm, type EntryFormValue } from "../../../components/forms/EntryForm";
+ import { SafeText } from "../../../components/shared/SafeText";
+-import { resolvePhaseScope,readPhaseAnswers,savePhaseAnswers,type PhaseSnapshot,type PhaseIntent } from "../../../services/meetings/phaseAnswerService";
+-import { collectStepFields,type TemplateBuilderStep } from "./templateSchema";
+-import { phaseEditorFields,normalizePhaseAnswers } from "./phaseAnswerFields";
+-import { savedTemplateValue,type SavedMeetingTemplateRecord } from "./savedMeetingTemplate";
+-
+-export function CustomLifecycleAnswers({meeting,step,actorId,readOnly=false}:{meeting:SavedMeetingTemplateRecord;step:TemplateBuilderStep;actorId:string;readOnly?:boolean}) {
+-  const [snapshot,setSnapshot]=useState<PhaseSnapshot|null>(null);
+-  const [error,setError]=useState("");
+-  const [loading,setLoading]=useState(true);
+-  const [editing,setEditing]=useState(false);
+-  const [saving,setSaving]=useState(false);
+-  const [reload,setReload]=useState(0);
+-  const [saved,setSaved]=useState(false);
+-  const pending=useRef<PhaseIntent|null>(null);
+-  const busy=useRef(false);
+-  const alive=useRef(true);
+-  const fields=phaseEditorFields(step);
+-  const recordId=String(meeting.id??""), meetingId=String(meeting.meeting_id??"");
+-  const templateId=String(meeting.template_id??""),templateRevision=Number(meeting.template_revision);
+-  useEffect(()=>{
+-    alive.current=true;return()=>{alive.current=false;};
+-  },[]);
+-  useEffect(()=>{
+-    let current=true;
+-    setLoading(true);setError("");setSnapshot(null);setSaved(false);
+-    if(step.phase!=="during_meeting"&&step.phase!=="post_meeting") return;
+-    void resolvePhaseScope({recordId,meetingId,templateId,templateRevision,stepId:step.id,phase:step.phase,actorId})
+-      .then(readPhaseAnswers).then(result=>{if(current)setSnapshot(result);})
+-      .catch(()=>{if(current)setError("Recorded lifecycle answers could not be verified. The approved SQL contract must be available.");})
+-      .finally(()=>{if(current)setLoading(false);});
+-    return()=>{current=false;};
+-  },[recordId,meetingId,templateId,templateRevision,step.id,step.phase,actorId,reload]);
+-  async function submit(values?:Record<string,EntryFormValue>) {
+-    if(busy.current||!snapshot||readOnly) return;
+-    if(!pending.current) {
+-      if(!snapshot.canWrite||!values||!fields) return;
+-      try { pending.current={snapshot,requestId:crypto.randomUUID(),answers:normalizePhaseAnswers(step,values)}; }
+-      catch(e) {setError(e instanceof Error?e.message:"Invalid answers.");return;}
++import {
++  PhaseSqlContractError,
++  readPhaseAnswers,
++  resolvePhaseScope,
++  savePhaseAnswers,
++  type PhaseIntent,
++  type PhaseSnapshot,
++} from "../../../services/meetings/phaseAnswerService";
++import { convayAuth } from "../../../services/supabase/convayAuth";
++import {
++  downloadStagedTemplateFile,
++  formatStagedFileDisplayName,
++  isStagedFileReference,
++  MAX_STAGED_TEMPLATE_FILES,
++  resolveStagedFileMetadata,
++  stageTemplateFieldFile,
++  toCanonicalStagedFileReference,
++  type StagedFileReference,
++} from "../../../services/meetings/stagedFileService";
++import { collectStepFields, type TemplateBuilderStep } from "./templateSchema";
++import {
++  buildPhaseLinkedOptions,
++  isCustomLifecycleStep,
++  normalizePhaseAnswersWithContext,
++  resolvePhaseEditorFields,
++  type PhaseLinkedOptions,
++} from "./phaseAnswerFields";
++import { savedTemplateValue, type SavedMeetingTemplateRecord } from "./savedMeetingTemplate";
++
++const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
++
++export interface CustomLifecycleAnswersProps {
++  meeting: SavedMeetingTemplateRecord;
++  step: TemplateBuilderStep;
++  actorId: string;
++  actorDisplayName?: string | null;
++  tenantId?: string | null;
++  allSteps?: readonly TemplateBuilderStep[];
++  baseAnswers?: Readonly<Record<string, unknown>>;
++  linkedOptions?: PhaseLinkedOptions;
++  readOnly?: boolean;
++  fallbackSections?: React.ReactNode;
++}
++
++export function CustomLifecycleAnswers({
++  meeting,
++  step,
++  actorId,
++  actorDisplayName,
++  tenantId: propTenantId,
++  allSteps,
++  baseAnswers,
++  linkedOptions: propLinkedOptions,
++  readOnly = false,
++  fallbackSections,
++}: CustomLifecycleAnswersProps) {
++  const [snapshot, setSnapshot] = useState<PhaseSnapshot | null>(null);
++  const [error, setError] = useState("");
++  const [downloadError, setDownloadError] = useState("");
++  const [loading, setLoading] = useState(true);
++  const [editing, setEditing] = useState(false);
++  const [saving, setSaving] = useState(false);
++  const [reload, setReload] = useState(0);
++  const [saved, setSaved] = useState(false);
++  const [v1UnsupportedNonCustom, setV1UnsupportedNonCustom] = useState(false);
++  const [resolvedFileNames, setResolvedFileNames] = useState<Record<string, string>>({});
++  const [lazyLinkedOptions, setLazyLinkedOptions] = useState<PhaseLinkedOptions | undefined>(
++    undefined,
++  );
++  const pending = useRef<PhaseIntent | null>(null);
++  const newlyStagedRefs = useRef<Map<string, StagedFileReference>>(new Map());
++  const busy = useRef(false);
++  const alive = useRef(true);
++
++  const recordId = String(meeting.id ?? "");
++  const meetingId = String(meeting.meeting_id ?? "");
++  const templateId = String(meeting.template_id ?? "");
++  const templateRevision = Number(meeting.template_revision);
++  const activeTenantId = useMemo(() => {
++    const scopeTenant = snapshot?.scope.tenantId;
++    if (typeof scopeTenant === "string" && scopeTenant.trim()) return scopeTenant.trim();
++    if (typeof propTenantId === "string" && propTenantId.trim()) return propTenantId.trim();
++    const rowTenant = (meeting as { tenant_id?: unknown }).tenant_id;
++    return typeof rowTenant === "string" && rowTenant.trim() ? rowTenant.trim() : null;
++  }, [snapshot?.scope.tenantId, propTenantId, meeting]);
++
++  const effectiveLinkedOptions = propLinkedOptions ?? lazyLinkedOptions;
++
++  const editorOptions = useMemo(
++    () => ({
++      allSteps,
++      baseAnswers,
++      linkedOptions: effectiveLinkedOptions,
++    }),
++    [allSteps, baseAnswers, effectiveLinkedOptions],
++  );
++
++  const fields = useMemo(
++    () => resolvePhaseEditorFields(step, editorOptions),
++    [step, editorOptions],
++  );
++
++  const needsLinkedFetch = useMemo(() => {
++    if (propLinkedOptions) return false;
++    return collectStepFields(step).some(
++      (f) => f.optionsSource && f.optionsSource !== "static",
++    );
++  }, [propLinkedOptions, step]);
++
++  useEffect(() => {
++    alive.current = true;
++    return () => {
++      alive.current = false;
++    };
++  }, []);
++
++  useEffect(() => {
++    let current = true;
++    setLoading(true);
++    setError("");
++    setSnapshot(null);
++    setSaved(false);
++    setV1UnsupportedNonCustom(false);
++    if (step.phase !== "during_meeting" && step.phase !== "post_meeting") {
++      setLoading(false);
++      return;
+     }
+-    busy.current=true;setSaving(true);setError("");
++    void resolvePhaseScope({
++      recordId,
++      meetingId,
++      templateId,
++      templateRevision,
++      stepId: step.id,
++      phase: step.phase,
++      actorId,
++    })
++      .then(readPhaseAnswers)
++      .then((result) => {
++        if (current) setSnapshot(result);
++      })
++      .catch((err) => {
++        if (!current) return;
++        const isV1ContractRejection =
++          err instanceof PhaseSqlContractError && err.definitiveRejection;
++        if (!isCustomLifecycleStep(step) && fallbackSections && isV1ContractRejection) {
++          setV1UnsupportedNonCustom(true);
++          return;
++        }
++        setError(
++          err instanceof PhaseSqlContractError
++            ? err.message
++            : "Recorded lifecycle answers could not be verified. The approved SQL contract must be available.",
++        );
++      })
++      .finally(() => {
++        if (current) setLoading(false);
++      });
++    return () => {
++      current = false;
++    };
++  }, [
++    recordId,
++    meetingId,
++    templateId,
++    templateRevision,
++    step,
++    actorId,
++    reload,
++    fallbackSections,
++  ]);
++
++  // Lazily fetch tenant-scoped linked options only when a linked widget exists and parent didn't pass registries
++  useEffect(() => {
++    if (!needsLinkedFetch || !activeTenantId || !UUID_PATTERN.test(activeTenantId)) return;
++    let active = true;
++    const neededSources = new Set(
++      collectStepFields(step)
++        .map((f) => f.optionsSource)
++        .filter((s): s is "governance_bodies" | "bms_users" | "approved_agendas" =>
++          Boolean(s && s !== "static"),
++        ),
++    );
++    const load = async () => {
++      const fetchEntity = async <T,>(entityKey: string): Promise<T[]> => {
++        const params = new URLSearchParams({
++          entity_key: `eq.${entityKey}`,
++          tenant_id: `eq.${activeTenantId}`,
++          select: "record_id,payload",
++          limit: "250",
++        });
++        const res = await convayAuth.authenticatedRequest(
++          `/rest/v1/convay_entity_records?${params.toString()}`,
++          { method: "GET" },
++        );
++        if (!res.ok) return [];
++        const rows = (await res.json().catch(() => [])) as Array<{
++          record_id?: string;
++          payload?: Record<string, unknown>;
++        }>;
++        return rows.map(
++          (r) =>
++            ({
++              ...(r.payload ?? {}),
++              id: r.record_id ?? (r.payload as { id?: string } | undefined)?.id,
++            }) as T,
++        );
++      };
++      const [governanceBodies, bmsUsers, allAgendas] = await Promise.all([
++        neededSources.has("governance_bodies")
++          ? fetchEntity<{ id?: string; body_id?: string; body_name?: string; status?: string }>("bms.govbodies")
++          : Promise.resolve([]),
++        neededSources.has("bms_users")
++          ? fetchEntity<{ id: string; name?: string; designation?: string; circle?: string; status?: string }>("bms.users")
++          : Promise.resolve([]),
++        neededSources.has("approved_agendas")
++          ? fetchEntity<{ id: string; agenda_id?: string; agenda_title?: string; approval_status?: string }>("bms.agenda")
++          : Promise.resolve([]),
++      ]);
++      if (active) {
++        setLazyLinkedOptions(
++          buildPhaseLinkedOptions({ governanceBodies, bmsUsers, allAgendas }),
++        );
++      }
++    };
++    void load().catch(() => {
++      // Leave options empty on transient fetch failure rather than masking errors
++    });
++    return () => {
++      active = false;
++    };
++  }, [needsLinkedFetch, activeTenantId, step]);
++
++  const snapshotStagedRefs = useMemo(() => {
++    if (!snapshot) return [] as StagedFileReference[];
++    const refs: StagedFileReference[] = [];
++    for (const val of Object.values(snapshot.answers)) {
++      if (Array.isArray(val)) {
++        for (const item of val) {
++          if (isStagedFileReference(item)) refs.push(item);
++        }
++      }
++    }
++    return refs;
++  }, [snapshot]);
++
++  const stagedScope = useMemo(
++    () => ({ tenantId: activeTenantId, actorUserId: actorId }),
++    [activeTenantId, actorId],
++  );
++
++  const snapshotStagedSignature = useMemo(
++    () =>
++      snapshotStagedRefs
++        .map((r) => `${r.content_id}:${r.document_id}:${r.version_id}`)
++        .sort()
++        .join("|"),
++    [snapshotStagedRefs],
++  );
++
++  useEffect(() => {
++    if (snapshotStagedRefs.length === 0) return;
++    let active = true;
++    void resolveStagedFileMetadata(snapshotStagedRefs, stagedScope)
++      .then((names) => {
++        if (!active || Object.keys(names).length === 0) return;
++        setResolvedFileNames((prev) => ({ ...prev, ...names }));
++      })
++      .catch(() => {
++        // Retain safe document_id label if metadata lookup fails under RLS
++      });
++    return () => {
++      active = false;
++    };
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [snapshotStagedSignature, activeTenantId, actorId]);
++
++  const clearLocalStagedTracking = () => {
++    if (pending.current || newlyStagedRefs.current.size === 0) return;
++    newlyStagedRefs.current.clear();
++  };
++
++  async function handleDownloadRef(ref: StagedFileReference) {
++    setDownloadError("");
+     try {
+-      const next=await savePhaseAnswers(pending.current);
+-      if(!alive.current)return;
+-      pending.current=null;setSnapshot(next);setEditing(false);setSaved(true);
+-    } catch {
+-      if(alive.current)setError("Save not yet verified. Retry the identical request, or reload and review the stored answers before editing again.");
+-    } finally {busy.current=false;if(alive.current)setSaving(false);}
++      await downloadStagedTemplateFile(ref, {
++        tenantId: activeTenantId,
++        actorUserId: actorId,
++      });
++    } catch (err) {
++      const msg =
++        err instanceof Error ? err.message : "Could not download the stored attachment.";
++      setDownloadError(msg);
++      toast.error(msg);
++    }
++  }
++
++  function formatReadbackValue(fieldKey: string, val: unknown): string {
++    const field = collectStepFields(step).find((f) => f.key === fieldKey);
++    if (field?.optionsSource === "governance_bodies" && typeof val === "string") {
++      const opt = effectiveLinkedOptions?.governanceBodies?.find((o) =>
++        typeof o === "string" ? o === val : o.value === val,
++      );
++      if (opt) return typeof opt === "string" ? opt : opt.label;
++    }
++    if (field?.optionsSource === "bms_users" && typeof val === "string") {
++      const opt = effectiveLinkedOptions?.bmsUsers?.find((o) =>
++        typeof o === "string" ? o === val : o.value === val,
++      );
++      if (opt) return typeof opt === "string" ? opt : opt.label;
++    }
++    return savedTemplateValue(val, resolvedFileNames);
++  }
++
++  async function submit(values?: Record<string, EntryFormValue>) {
++    if (busy.current || !snapshot || readOnly) return;
++    if (!pending.current) {
++      if (!snapshot.canWrite || !values || !fields) return;
++      const workingValues: Record<string, EntryFormValue> = { ...values };
++      const stepFields = collectStepFields(step);
++
++      // Stage any pending raw File objects before normalizing the canonical phase commit intent
++      const hasPendingFiles = stepFields.some(
++        (f) =>
++          f.uiType === "file" &&
++          Array.isArray(workingValues[f.key]) &&
++          (workingValues[f.key] as unknown[]).some(
++            (item) => typeof File !== "undefined" && item instanceof File,
++          ),
++      );
++
++      if (hasPendingFiles) {
++        if (!activeTenantId || !UUID_PATTERN.test(activeTenantId)) {
++          setError("An active company workspace session is required to upload file attachments.");
++          return;
++        }
++        busy.current = true;
++        setSaving(true);
++        setError("");
++        try {
++          for (const f of stepFields) {
++            if (f.uiType !== "file") continue;
++            const rawList = workingValues[f.key];
++            if (!Array.isArray(rawList) || rawList.length === 0) continue;
++            const stagedRefs = rawList
++              .filter((item): item is StagedFileReference => isStagedFileReference(item))
++              .map((item) => toCanonicalStagedFileReference(item));
++            const rawFiles = rawList.filter(
++              (item): item is File => typeof File !== "undefined" && item instanceof File,
++            );
++            if (rawFiles.length === 0) continue;
++            if (stagedRefs.length + rawFiles.length > MAX_STAGED_TEMPLATE_FILES) {
++              throw new Error(
++                `${f.label} supports at most ${MAX_STAGED_TEMPLATE_FILES} attachments.`,
++              );
++            }
++            const nextRefs = [...stagedRefs];
++            const seenContent = new Set(nextRefs.map((r) => r.content_id));
++            const meetingConfidentiality = (meeting as { confidentiality?: unknown }).confidentiality;
++            const confidentialityValue =
++              typeof meetingConfidentiality === "string" && meetingConfidentiality.trim()
++                ? meetingConfidentiality.trim()
++                : undefined;
++            for (const rawFile of rawFiles) {
++              const staged = await stageTemplateFieldFile({
++                file: rawFile,
++                tenantId: activeTenantId,
++                actorUserId: actorId,
++                actorDisplayName: actorDisplayName || actorId,
++                meetingKey: meetingId || recordId,
++                fieldKey: f.key,
++                confidentiality: confidentialityValue,
++              });
++              newlyStagedRefs.current.set(staged.content_id, staged);
++              if (!seenContent.has(staged.content_id)) {
++                seenContent.add(staged.content_id);
++                nextRefs.push(staged);
++              }
++            }
++            workingValues[f.key] = nextRefs;
++          }
++        } catch (err) {
++          busy.current = false;
++          if (alive.current) {
++            setSaving(false);
++            setError(err instanceof Error ? err.message : "Unable to upload file attachment.");
++          }
++          return;
++        }
++      }
++
++      try {
++        pending.current = {
++          snapshot,
++          requestId: crypto.randomUUID(),
++          answers: normalizePhaseAnswersWithContext(step, workingValues, editorOptions),
++        };
++      } catch (e) {
++        busy.current = false;
++        if (alive.current) {
++          setSaving(false);
++          setError(e instanceof Error ? e.message : "Invalid answers.");
++        }
++        return;
++      }
++    }
++
++    busy.current = true;
++    setSaving(true);
++    setError("");
++    try {
++      const next = await savePhaseAnswers(pending.current);
++      if (!alive.current) return;
++      pending.current = null;
++      newlyStagedRefs.current.clear();
++      setSnapshot(next);
++      setEditing(false);
++      setSaved(true);
++    } catch (err) {
++      if (!alive.current) return;
++      if (err instanceof PhaseSqlContractError && err.definitiveRejection) {
++        pending.current = null;
++        setError(err.message);
++      } else {
++        setError(
++          "Save not yet verified. Retry the identical request, or reload and review the stored answers before editing again.",
++        );
++      }
++    } finally {
++      busy.current = false;
++      if (alive.current) setSaving(false);
++    }
+   }
+-  return <div className="mb-3">
+-    <p className="text-sm font-medium">Recorded lifecycle answers</p>
+-    {loading&&<p role="status">Loading recorded answers…</p>}
+-    {!editing&&error&&<div role="alert">{error}</div>}
+-    {snapshot&&<div className="drawer-field-grid">
+-      {collectStepFields(step).filter(f=>Object.prototype.hasOwnProperty.call(snapshot.answers,f.key)).map(f=>
+-        <div key={f.id} className="drawer-field"><span className="drawer-field__label"><SafeText value={f.label} mode="break"/></span><div className="drawer-field__value"><SafeText value={savedTemplateValue(snapshot.answers[f.key])} mode="break"/></div></div>)}
+-    </div>}
+-    {snapshot&&snapshot.stepRevision===0&&<p className="text-xs">Initial planning values; no lifecycle save recorded yet.</p>}
+-    {saved&&<p role="status">Answers saved and verified.</p>}
+-    {snapshot&&snapshot.canWrite&&!readOnly&&fields&&<Button variant="secondary" size="sm" onClick={()=>{setError("");setEditing(true);}}>Edit recorded answers</Button>}
+-    {snapshot&&!fields&&<p className="text-xs">This custom step requires additional editor integration.</p>}
+-    {!loading&&!editing&&<Button variant="secondary" size="sm" onClick={()=>setReload(n=>n+1)}>Refresh answers</Button>}
+-    {editing&&snapshot&&fields&&<AppModal open title={step.title} layer="top" size="lg" onClose={()=>{if(!busy.current&&!pending.current){setEditing(false);setError("");}}}>
+-      {error&&<p role="alert" className="mb-3">{error}</p>}
+-      {pending.current?<div>
+-        <Button variant="primary" disabled={saving} onClick={()=>void submit()}>Retry identical save</Button>
+-        <Button variant="secondary" disabled={saving} onClick={()=>{pending.current=null;setEditing(false);setReload(n=>n+1);}}>Reload stored answers</Button>
+-      </div>:<EntryForm fields={fields} initialValues={snapshot.answers as Record<string,EntryFormValue>} submitLabel="Save answers" closeOnSubmit={false} isLoading={saving} onClose={()=>{if(!busy.current){setEditing(false);setError("");}}} onSubmit={submit}/>}
+-    </AppModal>}
+-  </div>;
++
++  if (v1UnsupportedNonCustom && fallbackSections) {
++    return (
++      <div className="mb-3">
++        {fallbackSections}
++        <p role="status" className="text-xs text-[var(--muted-foreground)] mt-1">
++          Saved planning values shown. Extended phase-answer SQL support is required to edit this step after scheduling; native actions remain available below.
++        </p>
++      </div>
++    );
++  }
++
++  const stepFields = collectStepFields(step);
++
++  return (
++    <div className="mb-3">
++      <p className="text-sm font-medium">Recorded lifecycle answers</p>
++      {loading && <p role="status">Loading recorded answers…</p>}
++      {!editing && error && <div role="alert">{error}</div>}
++      {downloadError && (
++        <p role="alert" className="text-xs text-[var(--color-error)] mb-2">
++          {downloadError}
++        </p>
++      )}
++      {snapshot && (
++        <div className="drawer-field-grid">
++          {stepFields
++            .filter((f) => Object.prototype.hasOwnProperty.call(snapshot.answers, f.key))
++            .map((f) => {
++              const rawVal = snapshot.answers[f.key];
++              const stagedList = Array.isArray(rawVal)
++                ? rawVal.filter(isStagedFileReference)
++                : [];
++              return (
++                <div key={f.id} className="drawer-field">
++                  <span className="drawer-field__label">
++                    <SafeText value={f.label} mode="break" />
++                  </span>
++                  <div className="drawer-field__value">
++                    {stagedList.length > 0 ? (
++                      <ul className="space-y-1.5">
++                        {stagedList.map((ref) => {
++                          const fileLabel = formatStagedFileDisplayName(
++                            ref,
++                            resolvedFileNames,
++                            stagedScope,
++                          );
++                          return (
++                            <li
++                              key={ref.content_id}
++                              className="flex flex-wrap items-center gap-2"
++                            >
++                              <SafeText value={fileLabel} mode="break" />
++                              <Button
++                                variant="secondary"
++                                size="sm"
++                                leadingIcon={Download}
++                                aria-label={`Download ${fileLabel}`}
++                                onClick={() => void handleDownloadRef(ref)}
++                              >
++                                Download
++                              </Button>
++                            </li>
++                          );
++                        })}
++                      </ul>
++                    ) : (
++                      <SafeText
++                        value={formatReadbackValue(f.key, rawVal)}
++                        mode="break"
++                      />
++                    )}
++                  </div>
++                </div>
++              );
++            })}
++        </div>
++      )}
++      {snapshot && snapshot.stepRevision === 0 && (
++        <p className="text-xs">Initial planning values; no lifecycle save recorded yet.</p>
++      )}
++      {saved && <p role="status">Answers saved and verified.</p>}
++      {snapshot && snapshot.canWrite && !readOnly && fields && (
++        <Button
++          variant="secondary"
++          size="sm"
++          onClick={() => {
++            setError("");
++            setEditing(true);
++          }}
++        >
++          Edit recorded answers
++        </Button>
++      )}
++      {snapshot && !fields && (
++        <p className="text-xs">This custom step requires additional editor integration.</p>
++      )}
++      {!loading && !editing && (
++        <Button
++          variant="secondary"
++          size="sm"
++          onClick={() => setReload((n) => n + 1)}
++        >
++          Refresh answers
++        </Button>
++      )}
++      {editing && snapshot && fields && (
++        <AppModal
++          open
++          title={step.title}
++          layer="top"
++          size="lg"
++          onClose={() => {
++            if (!busy.current && !pending.current) {
++              clearLocalStagedTracking();
++              setEditing(false);
++              setError("");
++            }
++          }}
++        >
++          {error && (
++            <p role="alert" className="mb-3">
++              {error}
++            </p>
++          )}
++          {pending.current ? (
++            <div>
++              <Button
++                variant="primary"
++                disabled={saving}
++                onClick={() => void submit()}
++              >
++                Retry identical save
++              </Button>
++              <Button
++                variant="secondary"
++                disabled={saving}
++                onClick={() => {
++                  pending.current = null;
++                  setEditing(false);
++                  setReload((n) => n + 1);
++                }}
++              >
++                Reload stored answers
++              </Button>
++            </div>
++          ) : (
++            <EntryForm
++              fields={fields}
++              initialValues={snapshot.answers as Record<string, EntryFormValue>}
++              tenantId={activeTenantId}
++              actorUserId={actorId}
++              onRemoveStagedFile={(removedRef) => {
++                newlyStagedRefs.current.delete(removedRef.content_id);
++              }}
++              submitLabel="Save answers"
++              closeOnSubmit={false}
++              isLoading={saving}
++              onClose={() => {
++                if (!busy.current) {
++                  clearLocalStagedTracking();
++                  setEditing(false);
++                  setError("");
++                }
++              }}
++              onSubmit={submit}
++            />
++          )}
++        </AppModal>
++      )}
++    </div>
++  );
+ }
+diff --git a/src/app/pages/meetings/templateEngine/SavedMeetingTemplatePanel.tsx b/src/app/pages/meetings/templateEngine/SavedMeetingTemplatePanel.tsx
+index aec039d..469d153 100644
+--- a/src/app/pages/meetings/templateEngine/SavedMeetingTemplatePanel.tsx
++++ b/src/app/pages/meetings/templateEngine/SavedMeetingTemplatePanel.tsx
+@@ -4,9 +4,18 @@ import { toast } from "sonner";
+ import { SafeText } from "../../../components/shared/SafeText";
+ import { Button } from "../../../components/buttons/Button";
+ import { CustomLifecycleAnswers } from "./CustomLifecycleAnswers";
+-import { isCustomLifecycleStep } from "./phaseAnswerFields";
++import {
++  isCustomLifecycleStep,
++  isEditableLifecyclePhaseStep,
++  type PhaseLinkedOptions,
++} from "./phaseAnswerFields";
+ import { PHASE_LABELS, type StepPhaseId, type TemplateBuilderStep } from "./templateSchema";
+-import { projectSavedMeetingTemplate, selectSavedTemplateSteps, savedTemplateValue, type SavedMeetingTemplateRecord } from "./savedMeetingTemplate";
++import {
++  projectSavedMeetingTemplate,
++  selectSavedTemplateSteps,
++  savedTemplateValue,
++  type SavedMeetingTemplateRecord,
++} from "./savedMeetingTemplate";
+ import {
+   downloadStagedTemplateFile,
+   formatStagedFileDisplayName,
+@@ -14,12 +23,42 @@ import {
+   resolveStagedFileMetadata,
+   type StagedFileReference,
+ } from "../../../services/meetings/stagedFileService";
++import { useAccessSnapshot } from "../../../services/supabase/convayAccess";
+ 
+ /** Saved readback is not a completion receipt. Optional actions enter existing native controls. */
+-export function SavedMeetingTemplatePanel({ meeting, phases, renderAction, actorId, readOnly }: { meeting: SavedMeetingTemplateRecord; phases: readonly StepPhaseId[]; renderAction?: (step: TemplateBuilderStep) => React.ReactNode; actorId?: string; readOnly?: boolean }) {
++export function SavedMeetingTemplatePanel({
++  meeting,
++  phases,
++  renderAction,
++  actorId,
++  actorDisplayName,
++  linkedOptions,
++  readOnly,
++}: {
++  meeting: SavedMeetingTemplateRecord;
++  phases: readonly StepPhaseId[];
++  renderAction?: (step: TemplateBuilderStep) => React.ReactNode;
++  actorId?: string;
++  actorDisplayName?: string | null;
++  linkedOptions?: PhaseLinkedOptions;
++  readOnly?: boolean;
++}) {
++  const access = useAccessSnapshot();
+   const projection = useMemo(() => projectSavedMeetingTemplate(meeting), [meeting]);
+   const [resolvedFileNames, setResolvedFileNames] = useState<Record<string, string>>({});
+   const [downloadError, setDownloadError] = useState<string>("");
++  const recordTenantId = useMemo(() => {
++    const rowTenant = (meeting as { tenant_id?: unknown }).tenant_id;
++    if (typeof rowTenant === "string" && rowTenant.trim()) return rowTenant.trim();
++    if (access.loaded && access.company_admin_tenant_ids?.length === 1) {
++      return access.company_admin_tenant_ids[0];
++    }
++    return null;
++  }, [meeting, access.loaded, access.company_admin_tenant_ids]);
++  const stagedFileScope = useMemo(
++    () => ({ tenantId: recordTenantId, actorUserId: actorId ?? null }),
++    [recordTenantId, actorId],
++  );
+ 
+   const stagedRefs = useMemo(() => {
+     if (projection.status !== "ready") return [] as StagedFileReference[];
+@@ -40,15 +79,19 @@ export function SavedMeetingTemplatePanel({ meeting, phases, renderAction, actor
+   );
+ 
+   useEffect(() => {
++    setResolvedFileNames({});
+     if (stagedRefs.length === 0) return;
+     let active = true;
+-    void resolveStagedFileMetadata(stagedRefs)
++    void resolveStagedFileMetadata(stagedRefs, stagedFileScope)
+       .then((names) => {
+         if (!active || Object.keys(names).length === 0) return;
+         setResolvedFileNames((prev) => {
+           let changed = false;
+           for (const [k, v] of Object.entries(names)) {
+-            if (prev[k] !== v) { changed = true; break; }
++            if (prev[k] !== v) {
++              changed = true;
++              break;
++            }
+           }
+           return changed ? { ...prev, ...names } : prev;
+         });
+@@ -56,28 +99,29 @@ export function SavedMeetingTemplatePanel({ meeting, phases, renderAction, actor
+       .catch(() => {
+         // Retain safe document_id label if metadata lookup fails under RLS
+       });
+-    return () => { active = false; };
++    return () => {
++      active = false;
++    };
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+-  }, [stagedRefsSignature]);
++  }, [stagedRefsSignature, recordTenantId, actorId]);
+ 
+   if (projection.status === "legacy") return null;
+-  if (projection.status === "invalid") return (
+-    <div role="alert" className="detail-section">
+-      <h3 className="detail-section__head detail-section__head--static">Saved Meeting Template</h3>
+-      <p>Saved template data could not be verified. Refresh the meeting record before relying on this configuration.</p>
+-    </div>
+-  );
++  if (projection.status === "invalid") {
++    return (
++      <div role="alert" className="detail-section">
++        <h3 className="detail-section__head detail-section__head--static">Saved Meeting Template</h3>
++        <p>Saved template data could not be verified. Refresh the meeting record before relying on this configuration.</p>
++      </div>
++    );
++  }
+   const steps = selectSavedTemplateSteps(projection, phases);
+-  const recordTenantId = typeof (meeting as { tenant_id?: unknown }).tenant_id === "string"
+-    ? String((meeting as { tenant_id?: unknown }).tenant_id)
+-    : null;
+ 
+   const handleDownloadRef = async (ref: StagedFileReference) => {
+     setDownloadError("");
+     try {
+       await downloadStagedTemplateFile(ref, {
+         tenantId: recordTenantId,
+-        expectedFileName: resolvedFileNames[ref.content_id] ?? resolvedFileNames[ref.document_id],
++        actorUserId: actorId ?? null,
+       });
+     } catch (err) {
+       const msg = err instanceof Error ? err.message : "Could not download the stored attachment.";
+@@ -89,32 +133,54 @@ export function SavedMeetingTemplatePanel({ meeting, phases, renderAction, actor
+   return (
+     <section aria-label="Saved Meeting Template" className="detail-section">
+       <h3 className="detail-section__head detail-section__head--static">Saved Meeting Template</h3>
+-      <p className="text-sm font-medium break-words"><SafeText value={projection.title} mode="break" /> · Version {projection.revision}</p>
+-      <p className="text-xs mb-3">Saved configuration and field values from the meeting record. These are not proof of completed live or post-meeting actions.</p>
+-      {downloadError && <p role="alert" className="text-xs text-[var(--color-error)] mb-2">{downloadError}</p>}
+-      {steps.length === 0 ? <p>No steps configured for this phase.</p> : steps.map(({ step, position, sections }) => (
+-        <section key={step.id} className="detail-section">
+-          <h4 className="detail-section__head detail-section__head--static">
+-            {position}. <SafeText value={step.title} mode="break" />
+-          </h4>
+-          <p className="text-xs mb-2">{PHASE_LABELS[step.phase]}</p>
+-          {actorId && isCustomLifecycleStep(step) ? <CustomLifecycleAnswers key={JSON.stringify([actorId,meeting.id,meeting.meeting_id,meeting.template_id,meeting.template_revision,step.id])} meeting={meeting} step={step} actorId={actorId} readOnly={readOnly}/> : sections.map(section => (
++      <p className="text-sm font-medium break-words">
++        <SafeText value={projection.title} mode="break" /> · Version {projection.revision}
++      </p>
++      <p className="text-xs mb-3">
++        Saved configuration and field values from the meeting record. These are not proof of completed live or post-meeting actions.
++      </p>
++      {downloadError && (
++        <p role="alert" className="text-xs text-[var(--color-error)] mb-2">
++          {downloadError}
++        </p>
++      )}
++      {steps.length === 0 ? (
++        <p>No steps configured for this phase.</p>
++      ) : (
++        steps.map(({ step, position, sections }) => {
++          const sectionNodes = sections.map((section) => (
+             <div key={section.id} className="mb-3">
+-              <h5 className="text-sm font-medium mb-2"><SafeText value={section.title} mode="break" /></h5>
++              <h5 className="text-sm font-medium mb-2">
++                <SafeText value={section.title} mode="break" />
++              </h5>
+               <div className="drawer-field-grid">
+-                {section.fields.map(field => {
++                {section.fields.map((field) => {
+                   const rawAnswer = projection.answers[field.key];
+-                  const stagedList = Array.isArray(rawAnswer) ? rawAnswer.filter(isStagedFileReference) : [];
++                  const stagedList = Array.isArray(rawAnswer)
++                    ? rawAnswer.filter(isStagedFileReference)
++                    : [];
+                   return (
+-                    <div key={field.id} className={`drawer-field${field.width === "full" ? " drawer-field--wide" : ""}`}>
+-                      <span className="drawer-field__label"><SafeText value={field.label} mode="break" /></span>
++                    <div
++                      key={field.id}
++                      className={`drawer-field${field.width === "full" ? " drawer-field--wide" : ""}`}
++                    >
++                      <span className="drawer-field__label">
++                        <SafeText value={field.label} mode="break" />
++                      </span>
+                       <div className="drawer-field__value">
+                         {stagedList.length > 0 ? (
+                           <ul className="space-y-1.5">
+-                            {stagedList.map(ref => {
+-                              const fileLabel = formatStagedFileDisplayName(ref, resolvedFileNames);
++                            {stagedList.map((ref) => {
++                              const fileLabel = formatStagedFileDisplayName(
++                                ref,
++                                resolvedFileNames,
++                                stagedFileScope,
++                              );
+                               return (
+-                                <li key={ref.content_id} className="flex flex-wrap items-center gap-2">
++                                <li
++                                  key={ref.content_id}
++                                  className="flex flex-wrap items-center gap-2"
++                                >
+                                   <SafeText value={fileLabel} mode="break" />
+                                   <Button
+                                     variant="secondary"
+@@ -130,7 +196,10 @@ export function SavedMeetingTemplatePanel({ meeting, phases, renderAction, actor
+                             })}
+                           </ul>
+                         ) : (
+-                          <SafeText value={savedTemplateValue(rawAnswer, resolvedFileNames)} mode="break" />
++                          <SafeText
++                            value={savedTemplateValue(rawAnswer, resolvedFileNames)}
++                            mode="break"
++                          />
+                         )}
+                       </div>
+                     </div>
+@@ -138,10 +207,47 @@ export function SavedMeetingTemplatePanel({ meeting, phases, renderAction, actor
+                 })}
+               </div>
+             </div>
+-          ))}
+-          {renderAction?.(step)}
+-        </section>
+-      ))}
++          ));
++
++          const showPhaseEditor =
++            Boolean(actorId) &&
++            (isCustomLifecycleStep(step) || isEditableLifecyclePhaseStep(step));
++
++          return (
++            <section key={step.id} className="detail-section">
++              <h4 className="detail-section__head detail-section__head--static">
++                {position}. <SafeText value={step.title} mode="break" />
++              </h4>
++              <p className="text-xs mb-2">{PHASE_LABELS[step.phase]}</p>
++              {showPhaseEditor && actorId ? (
++                <CustomLifecycleAnswers
++                  key={JSON.stringify([
++                    actorId,
++                    meeting.id,
++                    meeting.meeting_id,
++                    meeting.template_id,
++                    meeting.template_revision,
++                    step.id,
++                  ])}
++                  meeting={meeting}
++                  step={step}
++                  actorId={actorId}
++                  actorDisplayName={actorDisplayName}
++                  tenantId={recordTenantId}
++                  allSteps={projection.steps}
++                  baseAnswers={projection.answers}
++                  linkedOptions={linkedOptions}
++                  readOnly={readOnly}
++                  fallbackSections={isCustomLifecycleStep(step) ? undefined : sectionNodes}
++                />
++              ) : (
++                sectionNodes
++              )}
++              {renderAction?.(step)}
++            </section>
++          );
++        })
++      )}
+     </section>
+   );
+ }
+diff --git a/src/app/pages/meetings/templateEngine/phaseAnswerFields.ts b/src/app/pages/meetings/templateEngine/phaseAnswerFields.ts
+index 2d41fd7..730043f 100644
+--- a/src/app/pages/meetings/templateEngine/phaseAnswerFields.ts
++++ b/src/app/pages/meetings/templateEngine/phaseAnswerFields.ts
+@@ -1,109 +1,512 @@
+ import type { FormField, EntryFormValue } from "../../../components/forms/EntryForm";
+-import { collectStepFields, type TemplateBuilderStep, type TemplateBuilderField } from "./templateSchema";
++import {
++  isStagedFileReference,
++  MAX_STAGED_TEMPLATE_FILES,
++  toCanonicalStagedFileReference,
++  type StagedFileReference,
++} from "../../../services/meetings/stagedFileService";
++import {
++  collectStepFields,
++  type TemplateBuilderField,
++  type TemplateBuilderStep,
++} from "./templateSchema";
+ import { validateCustomFieldValue } from "./templateDependencies";
+ 
+-export function isCustomLifecycleStep(step:TemplateBuilderStep) {
+-  return step.catalogId==="MT-41" && step.handler==="custom_sections_step" && step.componentId==="standard_sections" &&
+-    step.capabilityStatus==="supported" && (step.phase==="during_meeting" || step.phase==="post_meeting");
++export type PhaseLinkedOption = string | { value: string; label: string };
++
++export interface PhaseLinkedOptions {
++  governanceBodies?: PhaseLinkedOption[];
++  bmsUsers?: PhaseLinkedOption[];
++  approvedAgendas?: PhaseLinkedOption[];
++}
++
++export interface ResolvePhaseEditorOptions {
++  allSteps?: readonly TemplateBuilderStep[];
++  baseAnswers?: Readonly<Record<string, unknown>>;
++  linkedOptions?: PhaseLinkedOptions;
++  /** Default true on resolvePhaseEditorFields: supports both MT-41 and non-MT-41 during/post-meeting steps with fields. */
++  allowNonCustomLifecycleSteps?: boolean;
++}
++
++export interface PhaseSqlSupportAssessment {
++  supportedInSqlV1: boolean;
++  reasons: string[];
++}
++
++export function isCustomLifecycleStep(step: TemplateBuilderStep) {
++  return (
++    step.catalogId === "MT-41" &&
++    step.handler === "custom_sections_step" &&
++    step.componentId === "standard_sections" &&
++    step.capabilityStatus === "supported" &&
++    (step.phase === "during_meeting" || step.phase === "post_meeting")
++  );
++}
++
++/**
++ * Returns true for any during_meeting / post_meeting step whose capabilityStatus
++ * is implemented (not backend_required) and defines editable template fields.
++ */
++export function isEditableLifecyclePhaseStep(step: TemplateBuilderStep): boolean {
++  return (
++    (step.phase === "during_meeting" || step.phase === "post_meeting") &&
++    step.capabilityStatus !== "backend_required" &&
++    collectStepFields(step).length > 0
++  );
+ }
+ 
+-function hasLocalAcyclicDependencies(fields:TemplateBuilderField[]) {
+-  const byKey=new Map(fields.map(f=>[f.key,f]));
+-  if(byKey.size!==fields.length) return false;
+-  return fields.every(f=>{
+-    const seen=new Set([f.key]);let dependency=f.condition?.fieldKey;
+-    while(dependency) {
+-      const target=byKey.get(dependency);
+-      if(!target||seen.has(dependency)) return false;
+-      seen.add(dependency);dependency=target.condition?.fieldKey;
++export function assessPhaseStepSqlSupport(
++  step: TemplateBuilderStep,
++  allSteps?: readonly TemplateBuilderStep[],
++): PhaseSqlSupportAssessment {
++  const reasons: string[] = [];
++  if (!isCustomLifecycleStep(step)) {
++    reasons.push("non_mt41_step");
++  }
++  const fields = collectStepFields(step);
++  const localKeys = new Set(fields.map((f) => f.key));
++  for (const field of fields) {
++    if (field.uiType === "file" && !reasons.includes("file_field")) {
++      reasons.push("file_field");
++    }
++    if (
++      field.optionsSource &&
++      field.optionsSource !== "static" &&
++      !reasons.includes("linked_options")
++    ) {
++      reasons.push("linked_options");
++    }
++    if (field.validation?.pattern && !reasons.includes("regex_pattern")) {
++      reasons.push("regex_pattern");
++    }
++    if (field.condition) {
++      if (!localKeys.has(field.condition.fieldKey)) {
++        if (allSteps?.some((s) => collectStepFields(s).some((af) => af.key === field.condition!.fieldKey))) {
++          if (!reasons.includes("cross_step_condition")) reasons.push("cross_step_condition");
++        } else if (!reasons.includes("unknown_condition_parent")) {
++          reasons.push("unknown_condition_parent");
++        }
++      }
++      if (
++        field.condition.operator === "equals" &&
++        Array.isArray(field.condition.value) &&
++        !reasons.includes("equals_array_condition")
++      ) {
++        reasons.push("equals_array_condition");
++      }
++    }
++  }
++  return {
++    supportedInSqlV1: reasons.length === 0,
++    reasons,
++  };
++}
++
++export function buildPhaseLinkedOptions(sources: {
++  governanceBodies?: Array<{
++    id?: string;
++    body_id?: string;
++    body_name?: string;
++    status?: string;
++  }>;
++  bmsUsers?: Array<{
++    id: string;
++    name?: string;
++    designation?: string;
++    circle?: string;
++    status?: string;
++  }>;
++  allAgendas?: Array<{
++    id: string;
++    agenda_id?: string;
++    agenda_title?: string;
++    approval_status?: string;
++  }>;
++}): PhaseLinkedOptions {
++  const governanceBodies = (sources.governanceBodies ?? [])
++    .filter((b) => !b.status || b.status === "Active")
++    .map((b) => {
++      const value = String(b.id ?? b.body_id ?? b.body_name ?? "").trim();
++      const label = String(b.body_name ?? b.body_id ?? value).trim();
++      return value ? { value, label: label || value } : null;
++    })
++    .filter((item): item is { value: string; label: string } => Boolean(item));
++
++  const bmsUsers = (sources.bmsUsers ?? [])
++    .filter((u) => !u.status || u.status === "Active")
++    .map((u) => ({
++      value: u.id,
++      label: [u.name, u.designation, u.circle].filter(Boolean).join(" — ") || u.id,
++    }));
++
++  const approvedAgendas = (sources.allAgendas ?? [])
++    .filter((a) => a.approval_status === "Approved")
++    .map((a) => {
++      const val = `${a.agenda_id ?? a.id} — ${a.agenda_title ?? "Untitled"}`;
++      return { value: val, label: val };
++    });
++
++  return { governanceBodies, bmsUsers, approvedAgendas };
++}
++
++function resolveFieldOptions(
++  field: TemplateBuilderField,
++  linkedOptions?: PhaseLinkedOptions,
++): FormField["options"] {
++  if (field.optionsSource === "governance_bodies") {
++    return linkedOptions?.governanceBodies ?? field.options ?? [];
++  }
++  if (field.optionsSource === "bms_users") {
++    return linkedOptions?.bmsUsers ?? field.options ?? [];
++  }
++  if (field.optionsSource === "approved_agendas") {
++    return linkedOptions?.approvedAgendas ?? field.options ?? [];
++  }
++  return field.options;
++}
++
++function hasAcyclicDependenciesInScope(
++  fields: TemplateBuilderField[],
++  allSteps?: readonly TemplateBuilderStep[],
++): boolean {
++  const localByKey = new Map(fields.map((f) => [f.key, f]));
++  if (localByKey.size !== fields.length) return false;
++  const universe = new Map<string, TemplateBuilderField>();
++  for (const s of allSteps ?? []) {
++    for (const f of collectStepFields(s)) {
++      universe.set(f.key, f);
++    }
++  }
++  for (const f of fields) {
++    universe.set(f.key, f);
++  }
++  return fields.every((f) => {
++    const seen = new Set([f.key]);
++    let dependency = f.condition?.fieldKey;
++    while (dependency) {
++      const target = universe.get(dependency);
++      if (!target || seen.has(dependency)) return false;
++      seen.add(dependency);
++      dependency = target.condition?.fieldKey;
+     }
+     return true;
+   });
+ }
+ 
+-type FieldValue = string | number | boolean | string[];
+-function typedFieldValue(field:TemplateBuilderField,raw:EntryFormValue|undefined):FieldValue|undefined {
+-  if(raw===undefined) return undefined;
+-  if(field.uiType==="number") {
+-    if(raw===""|| (typeof raw==="string"&&!raw.trim())) return undefined;
+-    if(typeof raw!=="number"&&typeof raw!=="string") throw new Error(field.label+" must be a valid number.");
+-    const num=Number(raw);
+-    if(!Number.isFinite(num)) throw new Error(field.label+" must be a valid number.");
++type FieldValue = string | number | boolean | string[] | StagedFileReference[];
++
++function typedFieldValue(
++  field: TemplateBuilderField,
++  raw: EntryFormValue | unknown | undefined,
++  options?: { allowRawFiles?: boolean },
++): FieldValue | undefined {
++  if (raw === undefined) return undefined;
++  if (field.uiType === "file") {
++    if (!Array.isArray(raw)) throw new Error(field.label + " must be a list of staged files.");
++    const refs: StagedFileReference[] = [];
++    for (const item of raw) {
++      if (isStagedFileReference(item)) {
++        refs.push(toCanonicalStagedFileReference(item));
++      } else if (options?.allowRawFiles && typeof File !== "undefined" && item instanceof File) {
++        continue;
++      } else {
++        throw new Error(
++          field.label + " contains an unverified file. Stage attachments before saving.",
++        );
++      }
++    }
++    if (refs.length > MAX_STAGED_TEMPLATE_FILES) {
++      throw new Error(`${field.label} supports at most ${MAX_STAGED_TEMPLATE_FILES} attachments.`);
++    }
++    return refs;
++  }
++  if (field.uiType === "number") {
++    if (raw === "" || (typeof raw === "string" && !raw.trim())) return undefined;
++    if (typeof raw !== "number" && typeof raw !== "string") {
++      throw new Error(field.label + " must be a valid number.");
++    }
++    const num = Number(raw);
++    if (!Number.isFinite(num)) throw new Error(field.label + " must be a valid number.");
+     return num;
+   }
+-  if(field.uiType==="checkbox"||field.uiType==="toggle") {
+-    if(typeof raw!=="boolean") throw new Error(field.label+" must be a boolean.");
++  if (field.uiType === "checkbox" || field.uiType === "toggle") {
++    if (typeof raw !== "boolean") throw new Error(field.label + " must be a boolean.");
+     return raw;
+   }
+-  if(field.uiType==="multiselect") {
+-    if(!Array.isArray(raw)||!raw.every(x=>typeof x==="string")) throw new Error(field.label+" has invalid options.");
++  if (field.uiType === "multiselect") {
++    if (!Array.isArray(raw) || !raw.every((x) => typeof x === "string")) {
++      throw new Error(field.label + " has invalid options.");
++    }
+     return raw as string[];
+   }
+-  if(typeof raw!=="string") throw new Error(field.label+" must be text.");
++  if (typeof raw !== "string") throw new Error(field.label + " must be text.");
+   return raw;
+ }
+ 
+-/** Mirror the SQL condition contract using canonical typed values, not
+- * the shared form's display strings. Hidden ancestors contribute no values. */
+-function projectVisibleFields(fields:TemplateBuilderField[], input:Readonly<Record<string,EntryFormValue>>) {
+-  const byKey=new Map(fields.map(f=>[f.key,f]));
+-  const visible=new Map<string,boolean>();
+-  const values:Record<string,FieldValue>=Object.create(null);
+-  const errors=new Map<string,Error>();
+-  function active(field:TemplateBuilderField):boolean {
+-    if(visible.has(field.key)) return visible.get(field.key)!;
+-    const condition=field.condition;
+-    let show=true;
+-    if(condition) {
+-      const dep=byKey.get(condition.fieldKey);
+-      if(!dep) return false;
+-      const other=active(dep)?values[dep.key]:undefined;
+-      switch(condition.operator) {
+-        case "equals": show=other!==undefined&&other===condition.value; break;
+-        case "in": show=Array.isArray(condition.value)&&(Array.isArray(other)
+-          ? other.some(x=>(condition.value as string[]).includes(x))
+-          : condition.value.includes(String(other??"")));break;
+-        case "truthy": show=Array.isArray(other)?other.length>0:typeof other==="string"?!!other.trim()&&other!=="false":Boolean(other);break;
++/**
++ * Mirror the SQL condition contract using canonical typed values, not
++ * the shared form's display strings. Hidden ancestors contribute no values.
++ */
++function projectVisibleFields(
++  fields: TemplateBuilderField[],
++  input: Readonly<Record<string, EntryFormValue>>,
++  context?: {
++    allSteps?: readonly TemplateBuilderStep[];
++    baseAnswers?: Readonly<Record<string, unknown>>;
++    allowRawFiles?: boolean;
++  },
++) {
++  const localByKey = new Map(fields.map((f) => [f.key, f]));
++  const universeByKey = new Map<string, TemplateBuilderField>();
++  for (const s of context?.allSteps ?? []) {
++    for (const f of collectStepFields(s)) {
++      universeByKey.set(f.key, f);
++    }
++  }
++  for (const f of fields) {
++    universeByKey.set(f.key, f);
++  }
++
++  const visible = new Map<string, boolean>();
++  const resolvedUniverseValues: Record<string, FieldValue> = Object.create(null);
++  const localValues: Record<string, FieldValue> = Object.create(null);
++  const errors = new Map<string, Error>();
++
++  function active(field: TemplateBuilderField): boolean {
++    if (visible.has(field.key)) return visible.get(field.key)!;
++    const isLocal = localByKey.has(field.key);
++    const condition = field.condition;
++    let show = true;
++    if (condition) {
++      const dep = universeByKey.get(condition.fieldKey);
++      if (!dep) return false;
++      const other = active(dep) ? resolvedUniverseValues[dep.key] : undefined;
++      switch (condition.operator) {
++        case "equals": {
++          if (typeof condition.value === "boolean" && typeof other === "string") {
++            const norm = other.trim().toLowerCase();
++            if (norm === "true" || norm === "yes") show = condition.value === true;
++            else if (norm === "false" || norm === "no") show = condition.value === false;
++            else show = false;
++          } else if (
++            other !== undefined &&
++            !Array.isArray(condition.value) &&
++            (typeof condition.value === "number" || typeof other === "number")
++          ) {
++            const rawOther = String(other).trim();
++            const rawCond = String(condition.value ?? "").trim();
++            const nOther = Number(rawOther);
++            const nCond = Number(rawCond);
++            show =
++              rawOther !== "" &&
++              rawCond !== "" &&
++              Number.isFinite(nOther) &&
++              Number.isFinite(nCond) &&
++              nOther === nCond;
++          } else {
++            show = other !== undefined && other === condition.value;
++          }
++          break;
++        }
++        case "in":
++          show =
++            Array.isArray(condition.value) &&
++            (Array.isArray(other)
++              ? other.some(
++                  (x) =>
++                    typeof x === "string" && (condition.value as string[]).includes(x),
++                )
++              : (condition.value as string[]).includes(String(other ?? "")));
++          break;
++        case "truthy":
++          show = Array.isArray(other)
++            ? other.length > 0
++            : typeof other === "string"
++              ? !!other.trim() && other.trim().toLowerCase() !== "false" && other.trim().toLowerCase() !== "no"
++              : Boolean(other);
++          break;
+       }
+     }
+-    visible.set(field.key,show);
+-    if(show) {
++    visible.set(field.key, show);
++    if (show) {
+       try {
+-        const value=typedFieldValue(field,Object.prototype.hasOwnProperty.call(input,field.key)?input[field.key]:undefined);
+-        if(value!==undefined) values[field.key]=value;
+-      } catch(error) {
+-        errors.set(field.key,error instanceof Error?error:new Error("Invalid field value."));
++        const hasLocalInput = Object.prototype.hasOwnProperty.call(input, field.key);
++        const rawSource = isLocal && hasLocalInput
++          ? input[field.key]
++          : !isLocal && context?.baseAnswers && Object.prototype.hasOwnProperty.call(context.baseAnswers, field.key)
++            ? context.baseAnswers[field.key]
++            : undefined;
++        const value = typedFieldValue(field, rawSource, {
++          allowRawFiles: context?.allowRawFiles,
++        });
++        if (value !== undefined) {
++          resolvedUniverseValues[field.key] = value;
++          if (isLocal) localValues[field.key] = value;
++        }
++      } catch (error) {
++        if (isLocal) {
++          errors.set(field.key, error instanceof Error ? error : new Error("Invalid field value."));
++        }
+       }
+     }
+     return show;
+   }
++
++  for (const field of universeByKey.values()) {
++    active(field);
++  }
+   fields.forEach(active);
+-  return {visible,values,errors};
++  return { visible, values: localValues, errors };
+ }
+ 
+-/** Certified static widgets only. Linked fields, files, regex and conditions
+- * outside this step require separate authoritative integration. */
+-export function phaseEditorFields(step:TemplateBuilderStep):FormField[] | null {
++/**
++ * Certified static widgets only (backward-compatible standalone helper).
++ * Linked fields, files, regex and conditions outside this step return null here;
++ * use resolvePhaseEditorFields for full context-aware Phase V2 rendering.
++ */
++export function phaseEditorFields(step: TemplateBuilderStep): FormField[] | null {
+   if (!isCustomLifecycleStep(step)) return null;
+-  const fields=collectStepFields(step);
+-  if (!fields.length || !hasLocalAcyclicDependencies(fields)) return null;
++  const fields = collectStepFields(step);
++  if (!fields.length || !hasAcyclicDependenciesInScope(fields)) return null;
++  for (const f of fields) {
++    if (
++      f.uiType === "file" ||
++      (f.optionsSource && f.optionsSource !== "static") ||
++      f.validation?.pattern
++    ) {
++      return null;
++    }
++    if (f.condition?.operator === "equals" && Array.isArray(f.condition.value)) return null;
++  }
++  return fields.map((f) => ({
++    key: f.key,
++    label: f.label,
++    type: f.uiType,
++    options: f.options,
++    span: f.width === "full",
++    required: f.required,
++    placeholder: f.placeholder,
++    helper: f.helper,
++    rows: f.rows,
++    variant: f.variant,
++    visibleWhen: f.condition
++      ? (values) => projectVisibleFields(fields, values).visible.get(f.key) === true
++      : undefined,
++  }));
++}
++
++/**
++ * Full dynamic phase editor field mapper supporting all 15 widget types (including file staging),
++ * linked option sources (governance_bodies, bms_users, approved_agendas), regex patterns,
++ * cross-step conditional visibility against planning/prior answers, and non-MT-41 phase steps.
++ */
++export function resolvePhaseEditorFields(
++  step: TemplateBuilderStep,
++  options: ResolvePhaseEditorOptions = {},
++): FormField[] | null {
++  const allowedStep =
++    options.allowNonCustomLifecycleSteps === false
++      ? isCustomLifecycleStep(step)
++      : isEditableLifecyclePhaseStep(step);
++  if (!allowedStep) return null;
++  const fields = collectStepFields(step);
++  if (!fields.length || !hasAcyclicDependenciesInScope(fields, options.allSteps)) return null;
+   for (const f of fields) {
+-    if (f.uiType==="file" || (f.optionsSource && f.optionsSource!=="static") || f.validation?.pattern) return null;
+-    if(f.condition?.operator==="equals" && Array.isArray(f.condition.value)) return null;
++    if (f.condition?.operator === "equals" && Array.isArray(f.condition.value)) return null;
++  }
++  return fields.map((f) => {
++    const isFileWidget = f.uiType === "file";
++    return {
++      key: f.key,
++      label: f.label,
++      type: f.uiType,
++      options: resolveFieldOptions(f, options.linkedOptions),
++      span: f.width === "full",
++      required: f.required,
++      maxFiles: isFileWidget ? MAX_STAGED_TEMPLATE_FILES : undefined,
++      placeholder: f.placeholder,
++      helper: isFileWidget
++        ? f.helper || "PDF, JPG, PNG, DOC, DOCX, XLS, XLSX up to 2 MB each (max 5 files)."
++        : f.helper,
++      rows: f.rows,
++      variant: f.variant,
++      visibleWhen: f.condition
++        ? (values) =>
++            projectVisibleFields(fields, values, {
++              allSteps: options.allSteps,
++              baseAnswers: options.baseAnswers,
++              allowRawFiles: true,
++            }).visible.get(f.key) === true
++        : undefined,
++    };
++  });
++}
++
++export function normalizePhaseAnswers(
++  step: TemplateBuilderStep,
++  input: Record<string, EntryFormValue>,
++) {
++  if (!phaseEditorFields(step)) {
++    throw new Error("This step requires additional field integration.");
+   }
+-  return fields.map(f=>({key:f.key,label:f.label,type:f.uiType,options:f.options,span:f.width==="full",required:f.required,
+-    placeholder:f.placeholder,helper:f.helper,rows:f.rows,variant:f.variant,
+-    visibleWhen:f.condition?values=>projectVisibleFields(fields,values).visible.get(f.key)===true:undefined}));
++  const fields = collectStepFields(step);
++  const { visible, values, errors } = projectVisibleFields(fields, input);
++  for (const f of fields) {
++    if (!visible.get(f.key)) continue;
++    const invalid = errors.get(f.key);
++    if (invalid) throw invalid;
++    if (f.required && (f.uiType === "checkbox" || f.uiType === "toggle") && values[f.key] === undefined) {
++      throw new Error(f.label + " is required.");
++    }
++    const error = validateCustomFieldValue({ ...f, condition: undefined }, values);
++    if (error) throw new Error(error);
++  }
++  return values;
+ }
+-export function normalizePhaseAnswers(step:TemplateBuilderStep, input:Record<string,EntryFormValue>) {
+-  if (!phaseEditorFields(step)) throw new Error("This step requires additional field integration.");
+-  const fields=collectStepFields(step);
+-  const {visible,values,errors}=projectVisibleFields(fields,input);
+-  for(const f of fields) {
+-    if(!visible.get(f.key)) continue;
+-    const invalid=errors.get(f.key);if(invalid) throw invalid;
+-    if(f.required && (f.uiType==="checkbox"||f.uiType==="toggle") && values[f.key]===undefined) throw new Error(f.label+" is required.");
+-    const error=validateCustomFieldValue({...f,condition:undefined},values);if(error) throw new Error(error);
++
++export function normalizePhaseAnswersWithContext(
++  step: TemplateBuilderStep,
++  input: Record<string, EntryFormValue>,
++  options: ResolvePhaseEditorOptions = {},
++) {
++  if (!resolvePhaseEditorFields(step, options)) {
++    throw new Error("This step requires additional field integration.");
++  }
++  const fields = collectStepFields(step);
++  const { visible, values, errors } = projectVisibleFields(fields, input, {
++    allSteps: options.allSteps,
++    baseAnswers: options.baseAnswers,
++    allowRawFiles: false,
++  });
++  for (const f of fields) {
++    if (!visible.get(f.key)) continue;
++    const invalid = errors.get(f.key);
++    if (invalid) throw invalid;
++    if (f.required && (f.uiType === "checkbox" || f.uiType === "toggle") && values[f.key] === undefined) {
++      throw new Error(f.label + " is required.");
++    }
++    const error = validateCustomFieldValue({ ...f, condition: undefined }, values);
++    if (error) throw new Error(error);
++
++    if (
++      f.optionsSource &&
++      f.optionsSource !== "static" &&
++      values[f.key] !== undefined &&
++      values[f.key] !== ""
++    ) {
++      const opts = resolveFieldOptions(f, options.linkedOptions) ?? [];
++      if (opts.length > 0) {
++        const allowed = new Set(opts.map((o) => (typeof o === "string" ? o : o.value)));
++        const selected = values[f.key];
++        if (Array.isArray(selected)) {
++          if (selected.some((item) => typeof item !== "string" || !allowed.has(item))) {
++            throw new Error(`${f.label} references an unavailable or inactive option.`);
++          }
++        } else if (typeof selected === "string" && !allowed.has(selected)) {
++          throw new Error(`${f.label} references an unavailable or inactive option.`);
++        }
++      }
++    }
+   }
+   return values;
+ }
+diff --git a/src/app/pages/return-register/DynamicMeetingWizard.tsx b/src/app/pages/return-register/DynamicMeetingWizard.tsx
+index 31bacad..003c591 100644
+--- a/src/app/pages/return-register/DynamicMeetingWizard.tsx
++++ b/src/app/pages/return-register/DynamicMeetingWizard.tsx
+@@ -213,6 +213,7 @@ export function DynamicMeetingWizard({
+   const submitLock = useRef(false);
+   const submitRequestIdRef = useRef<string>(crypto.randomUUID());
+   const pendingMeetingIdRef = useRef<string | null>(null);
++  const newlyStagedRefsRef = useRef<Map<string, StagedFileReference>>(new Map());
+   const allocateNewMeetingIdRef = useRef(allocateNewMeetingId);
+   allocateNewMeetingIdRef.current = allocateNewMeetingId;
+   const [recoveryStorageError, setRecoveryStorageError] = useState<string | null>(null);
+@@ -353,6 +354,7 @@ export function DynamicMeetingWizard({
+     setCrossTabActiveSubmit(false);
+     submitLock.current = false;
+     pendingMeetingIdRef.current = null;
++    newlyStagedRefsRef.current.clear();
+ 
+     if (isPreview) {
+       setCurrentStep(restoredStep);
+@@ -901,6 +903,8 @@ export function DynamicMeetingWizard({
+           governanceBodies={governanceBodies}
+           quorumRules={quorumRules}
+           bmsUsers={bmsUsers}
++          tenantId={currentTenant}
++          actorUserId={currentActorId || null}
+         />
+       );
+     }
+@@ -1087,6 +1091,7 @@ export function DynamicMeetingWizard({
+   };
+ 
+   const handleCancelClose = useCallback(() => {
++    let allowPendingCleanup = true;
+     if (!isPreview && !wizardDraftId && hasAuthenticatedActor && pendingMeetingIdRef.current) {
+       try {
+         const unresolved = findPendingSubmissionIntent(
+@@ -1102,11 +1107,22 @@ export function DynamicMeetingWizard({
+         ) {
+           clearPendingNewMeetingIdentity(currentTenant, currentActorId, pendingTemplateScope);
+           pendingMeetingIdRef.current = null;
++        } else {
++          allowPendingCleanup = false;
+         }
+       } catch {
++        allowPendingCleanup = false;
+         // Keep close non-blocking; recovery storage errors still fail closed on next open.
+       }
+     }
++    if (
++      !isPreview &&
++      !wizardDraftId &&
++      hasAuthenticatedActor &&
++      allowPendingCleanup
++    ) {
++      newlyStagedRefsRef.current.clear();
++    }
+     onClose();
+   }, [
+     isPreview,
+@@ -1148,13 +1164,13 @@ export function DynamicMeetingWizard({
+     [definition],
+   );
+ 
+-  const sanitizeHiddenTemplateFiles = useCallback(
++  const sanitizeHiddenTemplateFields = useCallback(
+     (vals: Record<string, unknown>): Record<string, unknown> => {
+       const visibleKeys = resolveVisibleTemplateFieldKeys(definition, vals);
+       const out = { ...vals };
+       for (const step of definition.steps) {
+         for (const field of collectStepFields(step)) {
+-          if (field.uiType === "file" && !visibleKeys.has(field.key)) {
++          if (!visibleKeys.has(field.key)) {
+             delete out[field.key];
+           }
+         }
+@@ -1170,7 +1186,7 @@ export function DynamicMeetingWizard({
+       meetingKey: string,
+       stepIdx: number,
+     ): Promise<boolean> => {
+-      const sanitized = sanitizeHiddenTemplateFiles(targetPayload);
++      const sanitized = sanitizeHiddenTemplateFields(targetPayload);
+       for (const k of Object.keys(targetPayload)) {
+         if (!Object.prototype.hasOwnProperty.call(sanitized, k)) {
+           delete targetPayload[k];
+@@ -1204,6 +1220,10 @@ export function DynamicMeetingWizard({
+             );
+           }
+ 
++          const confidentialityValue =
++            typeof targetPayload.confidentiality === "string" && targetPayload.confidentiality.trim()
++              ? targetPayload.confidentiality.trim()
++              : undefined;
+           const remainingRaw = [...group.rawFiles];
+           for (let idx = 0; idx < group.rawFiles.length; idx += 1) {
+             const file = group.rawFiles[idx];
+@@ -1214,7 +1234,9 @@ export function DynamicMeetingWizard({
+               actorDisplayName,
+               meetingKey,
+               fieldKey: group.field.key,
++              confidentiality: confidentialityValue,
+             });
++            newlyStagedRefsRef.current.set(staged.content_id, staged);
+             if (!seenContent.has(staged.content_id)) {
+               seenContent.add(staged.content_id);
+               dedupedRefs.push(staged);
+@@ -1235,7 +1257,7 @@ export function DynamicMeetingWizard({
+       return stagedAny;
+     },
+     [
+-      sanitizeHiddenTemplateFiles,
++      sanitizeHiddenTemplateFields,
+       collectPendingVisibleTemplateFiles,
+       hasAuthenticatedActor,
+       currentUser?.name,
+@@ -1282,7 +1304,7 @@ export function DynamicMeetingWizard({
+     }
+     submitLock.current = true;
+     setDraftSaving(true);
+-    const merged: Record<string, unknown> = {
++    const merged: Record<string, unknown> = sanitizeHiddenTemplateFields({
+       ...stepValues,
+       ...latestValuesRef.current,
+       _current_step: currentStep,
+@@ -1290,15 +1312,19 @@ export function DynamicMeetingWizard({
+       ...(!wizardDraftId && pendingMeetingIdRef.current
+         ? { _pending_meeting_id: pendingMeetingIdRef.current }
+         : {}),
+-    };
++    });
+     const targetMeetingKey = (wizardDraftId || pendingMeetingIdRef.current || "").trim();
+     let stagedAnyFiles = false;
+     try {
+       if (collectPendingVisibleTemplateFiles(merged).length > 0) {
+-        stagedAnyFiles = await stagePendingFilesInPayload(merged, targetMeetingKey || "draft", currentStep);
++        if (!targetMeetingKey) {
++          throw new Error("A scoped meeting identifier is required before saving attachments.");
++        }
++        stagedAnyFiles = await stagePendingFilesInPayload(merged, targetMeetingKey, currentStep);
+       }
+       const savedId = await onSaveDraft(merged, wizardDraftId ?? undefined, templateContext);
+       if (typeof savedId === "string" && savedId) {
++        newlyStagedRefsRef.current.clear();
+         clearStagedFileCheckpoints(currentTenant, currentActorId, targetMeetingKey || savedId);
+         if (!wizardDraftId && hasAuthenticatedActor) {
+           clearPendingNewMeetingIdentity(currentTenant, currentActorId, pendingTemplateScope);
+@@ -1334,7 +1360,7 @@ export function DynamicMeetingWizard({
+       toast.error("Another browser tab is currently submitting this meeting. Wait for it to complete.");
+       return;
+     }
+-    const merged: Record<string, unknown> = sanitizeHiddenTemplateFiles({
++    const merged: Record<string, unknown> = sanitizeHiddenTemplateFields({
+       ...stepValues,
+       ...latestValuesRef.current,
+       ...values,
+@@ -1426,12 +1452,16 @@ export function DynamicMeetingWizard({
+     let stagedAnyFiles = false;
+     try {
+       if (collectPendingVisibleTemplateFiles(merged).length > 0) {
+-        stagedAnyFiles = await stagePendingFilesInPayload(merged, targetMeetingKey || "meeting", currentStep);
++        if (!targetMeetingKey) {
++          throw new Error("A scoped meeting identifier is required before saving attachments.");
++        }
++        stagedAnyFiles = await stagePendingFilesInPayload(merged, targetMeetingKey, currentStep);
+       }
+       const receipt = await onSubmitMeeting(merged, templateContext);
+       if (receipt !== true) {
+         throw new Error("The meeting was not confirmed by server readback. Review and retry scheduling.");
+       }
++      newlyStagedRefsRef.current.clear();
+       clearStagedFileCheckpoints(currentTenant, currentActorId, targetMeetingKey);
+       if (!wizardDraftId && hasAuthenticatedActor) {
+         clearPendingNewMeetingIdentity(currentTenant, currentActorId, pendingTemplateScope);
+@@ -1645,6 +1675,11 @@ export function DynamicMeetingWizard({
+           visibleStep={currentStep}
+           isFirstStep={currentStep === 0}
+           isLastStep={isLastStep}
++          tenantId={currentTenant}
++          actorUserId={currentActorId || null}
++          onRemoveStagedFile={isPreview ? undefined : (removedRef) => {
++            newlyStagedRefsRef.current.delete(removedRef.content_id);
++          }}
+           onValuesSync={(vals) => {
+             latestValuesRef.current = vals;
+             const signoffActive = Boolean(meetingApprovalSchedulingBlocker(vals));
+diff --git a/src/app/pages/return-register/OnlineReturnRegisterPage.tsx b/src/app/pages/return-register/OnlineReturnRegisterPage.tsx
+index 436c607..81b0f1c 100644
+--- a/src/app/pages/return-register/OnlineReturnRegisterPage.tsx
++++ b/src/app/pages/return-register/OnlineReturnRegisterPage.tsx
+@@ -14,6 +14,7 @@ import { resolveMeetingDraftTarget } from "./meetingDraftTarget";
+ import { readMeetingDraftSnapshot, restoreMeetingDraftRow, assertResumedDraftRevision, assertDraftRelationshipReadback } from "./meetingDraftResume";
+ import { matchesFrozenTemplateReadback } from "./meetingTemplateReadback";
+ import { SavedMeetingTemplatePanel } from "../meetings/templateEngine/SavedMeetingTemplatePanel";
++import { buildPhaseLinkedOptions } from "../meetings/templateEngine/phaseAnswerFields";
+ import { preTemplateActions, postTemplateAction } from "../meetings/templateEngine/savedTemplateActions";
+ import { Button } from "../../components/buttons/Button";
+ import { hasSavedTemplateMetadata, mayViewSavedTemplate } from "../meetings/templateEngine/savedMeetingTemplate";
+@@ -1054,7 +1055,17 @@ export function OnlineReturnRegisterPage() {
+     drawerTitle:   "Meeting Details",
+     drawerCols:    MEETING_DRAWER_COLS,
+     drawerBodyRenderer: (row, openCustomAction) => hasSavedTemplateMetadata(row) && mayViewSavedTemplate(row, currentActorId, templateAccess)
+-      ? <SavedMeetingTemplatePanel meeting={row} actorId={currentActorId} phases={["planning", "invitations", "during_meeting", "post_meeting"]} renderAction={step => {
++      ? <SavedMeetingTemplatePanel
++          meeting={row}
++          actorId={currentActorId}
++          actorDisplayName={currentUser?.name || currentUser?.email || currentActorId}
++          linkedOptions={buildPhaseLinkedOptions({
++            governanceBodies: govRegistry.items,
++            bmsUsers: bmsUserRegistry.items,
++            allAgendas: agendaRegistry.items,
++          })}
++          phases={["planning", "invitations", "during_meeting", "post_meeting"]}
++          renderAction={step => {
+           const postAction = postTemplateAction(step);
+           const actionIds: readonly string[] = postAction ? [postAction] : preTemplateActions(step);
+           const resolved = resolveMeetingActions(row);
+@@ -2280,6 +2291,10 @@ export function OnlineReturnRegisterPage() {
+             if (!hydratedDef.steps.length) {
+               throw new Error("The selected published template has no configured steps.");
+             }
++            const singleCompanyTenantId =
++              templateAccess.loaded && templateAccess.company_admin_tenant_ids?.length === 1
++                ? templateAccess.company_admin_tenant_ids[0]
++                : null;
+             setTemplateSelectOpen(false);
+             setDynamicWizardState({
+               open: true,
+@@ -2289,7 +2304,7 @@ export function OnlineReturnRegisterPage() {
+                 templateKey: selected.version.template_key,
+                 templateTitle: selected.version.title,
+                 templateRevision: explicitRev,
+-                tenantId: selected.version.tenant_id ?? null,
++                tenantId: selected.version.tenant_id ?? singleCompanyTenantId,
+               },
+               initialValues: {},
+               initialStep: 0,
+diff --git a/src/app/services/meetings/phaseAnswerService.ts b/src/app/services/meetings/phaseAnswerService.ts
+index 24ea61b..68b21d0 100644
+--- a/src/app/services/meetings/phaseAnswerService.ts
++++ b/src/app/services/meetings/phaseAnswerService.ts
+@@ -1,61 +1,260 @@
+ import { convayAuth } from "../supabase/convayAuth";
+ 
+ type JsonAnswers = Record<string, unknown>;
+-export type PhaseScope = { tenantId: string; recordId: string; meetingId: string; templateId: string; templateRevision: number; stepId: string; phase: "during_meeting" | "post_meeting"; actorId: string };
+-export type PhaseSnapshot = { scope: PhaseScope; meetingRevision: number; phaseRevision: number; stepRevision: number; answers: JsonAnswers; canWrite: boolean };
+-export type PhaseIntent = { snapshot: PhaseSnapshot; requestId: string; answers: JsonAnswers };
++export type PhaseScope = {
++  tenantId: string;
++  recordId: string;
++  meetingId: string;
++  templateId: string;
++  templateRevision: number;
++  stepId: string;
++  phase: "during_meeting" | "post_meeting";
++  actorId: string;
++};
++export type PhaseSnapshot = {
++  scope: PhaseScope;
++  meetingRevision: number;
++  phaseRevision: number;
++  stepRevision: number;
++  answers: JsonAnswers;
++  canWrite: boolean;
++  replayed?: boolean;
++};
++export type PhaseIntent = {
++  snapshot: PhaseSnapshot;
++  requestId: string;
++  answers: JsonAnswers;
++};
++
++export class PhaseSqlContractError extends Error {
++  readonly definitiveRejection: boolean;
++  readonly sqlReason?: string;
++
++  constructor(
++    message: string,
++    options?: { definitiveRejection?: boolean; sqlReason?: string },
++  ) {
++    super(message);
++    this.name = "PhaseSqlContractError";
++    this.definitiveRejection = Boolean(options?.definitiveRejection);
++    this.sqlReason = options?.sqlReason;
++  }
++}
++
++const KNOWN_SQL_REJECTION_PATTERNS: Array<{
++  pattern: RegExp;
++  message: string;
++  definitive: boolean;
++}> = [
++  {
++    pattern: /Custom step requires additional field certification|Unsupported custom lifecycle step/i,
++    message:
++      "Additional SQL phase certification is required for linked options, attachments, regex validation, cross-step visibility, or non-MT-41 step answers.",
++    definitive: true,
++  },
++  {
++    pattern: /Configured step role denied/i,
++    message: "Your role is not permitted to view or edit answers for this workflow step.",
++    definitive: true,
++  },
++  {
++    pattern: /Meeting phase is not writable/i,
++    message: "This meeting status does not currently allow editing answers in this phase.",
++    definitive: true,
++  },
++  {
++    pattern: /Stale meeting or phase revision/i,
++    message: "Another update was saved since you loaded this step. Reload stored answers and try again.",
++    definitive: true,
++  },
++  {
++    pattern: /Phase request intent differs|Hidden field cannot be written|Unknown or foreign step field|Required phase field missing/i,
++    message: "The phase answer payload failed server validation. Review your entries and try again.",
++    definitive: true,
++  },
++];
++
++function object(value: unknown): value is JsonAnswers {
++  return !!value && typeof value === "object" && !Array.isArray(value);
++}
++function revision(value: unknown, min: number): value is number {
++  return typeof value === "number" && Number.isSafeInteger(value) && value >= min;
++}
++function uuid(value: unknown): value is string {
++  return (
++    typeof value === "string" &&
++    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
++  );
++}
+ 
+-function object(value: unknown): value is JsonAnswers { return !!value && typeof value === "object" && !Array.isArray(value); }
+-function revision(value: unknown, min: number): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value >= min; }
+-function uuid(value: unknown): value is string { return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value); }
+ export function equalPhaseAnswers(a: unknown, b: unknown): boolean {
+   if (a === b) return true;
+-  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v,i) => equalPhaseAnswers(v,b[i]));
+-  return object(a) && object(b) && Object.keys(a).length === Object.keys(b).length &&
+-    Object.keys(a).every(k => Object.prototype.hasOwnProperty.call(b,k) && equalPhaseAnswers(a[k],b[k]));
++  if (Array.isArray(a) || Array.isArray(b)) {
++    return (
++      Array.isArray(a) &&
++      Array.isArray(b) &&
++      a.length === b.length &&
++      a.every((v, i) => equalPhaseAnswers(v, b[i]))
++    );
++  }
++  return (
++    object(a) &&
++    object(b) &&
++    Object.keys(a).length === Object.keys(b).length &&
++    Object.keys(a).every(
++      (k) => Object.prototype.hasOwnProperty.call(b, k) && equalPhaseAnswers(a[k], b[k]),
++    )
++  );
+ }
++
+ async function request(path: string, init: RequestInit): Promise<unknown> {
+   const res = await convayAuth.authenticatedRequest(path, init);
+-  if (!res.ok) throw new Error("The authorized phase answer request was not accepted. Refresh or retry the same save.");
++  if (!res.ok) {
++    let rawMsg = "";
++    try {
++      const body = (await res.json()) as { message?: unknown; error?: unknown; details?: unknown };
++      if (typeof body?.message === "string") rawMsg = body.message;
++      else if (typeof body?.error === "string") rawMsg = body.error;
++    } catch {
++      rawMsg = "";
++    }
++    if (rawMsg) {
++      for (const entry of KNOWN_SQL_REJECTION_PATTERNS) {
++        if (entry.pattern.test(rawMsg)) {
++          throw new PhaseSqlContractError(entry.message, {
++            definitiveRejection: entry.definitive,
++            sqlReason: rawMsg,
++          });
++        }
++      }
++    }
++    throw new Error(
++      "The authorized phase answer request was not accepted. Refresh or retry the same save.",
++    );
++  }
+   return res.json();
+ }
+-export async function resolvePhaseScope(input: Omit<PhaseScope,"tenantId">): Promise<PhaseScope> {
+-  if (!uuid(input.actorId) || !uuid(input.templateId) || !revision(input.templateRevision,1) || !input.recordId || !input.meetingId) throw new Error("Verified meeting identity required.");
+-  const query = new URLSearchParams({ entity_key: "eq.bms.meetings", record_id: "eq."+input.recordId, select: "record_id,tenant_id,payload", limit: "2" });
+-  const result = await request("/rest/v1/convay_entity_records?"+query.toString(),{method:"GET"});
+-  if (!Array.isArray(result) || result.length !== 1 || !object(result[0])) throw new Error("Meeting record unavailable.");
+-  const row = result[0], payload = row.payload;
+-  if (row.record_id !== input.recordId || !uuid(row.tenant_id) || !object(payload) ||
+-    payload.meeting_id !== input.meetingId || payload.template_id !== input.templateId ||
+-    Number(payload.template_revision) !== input.templateRevision) throw new Error("Authorized tenant meeting and pinned template required.");
+-  return {...input,tenantId:row.tenant_id};
+-}
+-export function parsePhaseSnapshot(raw: unknown, scope: PhaseScope, intent?: PhaseIntent): PhaseSnapshot {
+-  if (!object(raw) || raw.state !== (intent ? "committed" : "read") ||
+-    raw.tenant_id !== scope.tenantId || raw.record_id !== scope.recordId || raw.meeting_id !== scope.meetingId ||
+-    raw.template_id !== scope.templateId || raw.template_revision !== scope.templateRevision ||
+-    raw.step_id !== scope.stepId || raw.phase !== scope.phase || raw.actor_id !== scope.actorId ||
+-    !revision(raw.meeting_revision,1) || !revision(raw.phase_revision,0) || !revision(raw.step_revision,0) ||
+-    raw.step_revision > raw.phase_revision || !object(raw.answers) || typeof raw.can_write !== "boolean") throw new Error("Unverified phase answer response.");
+-  if (intent && (raw.request_id !== intent.requestId || raw.meeting_revision !== intent.snapshot.meetingRevision ||
+-    raw.phase_revision !== intent.snapshot.phaseRevision+1 || raw.step_revision !== intent.snapshot.stepRevision+1 ||
+-    !equalPhaseAnswers(raw.answers,intent.answers))) throw new Error("Save receipt does not match the frozen request.");
+-  return {scope,meetingRevision:raw.meeting_revision,phaseRevision:raw.phase_revision,stepRevision:raw.step_revision,answers:raw.answers,canWrite:raw.can_write};
+-}
+-async function rpc(scope: PhaseScope,intent?: PhaseIntent): Promise<PhaseSnapshot> {
+-  const raw = await request("/rest/v1/rpc/convay_meeting_phase_answers",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+-    p_action:intent?"commit":"read",p_tenant_id:scope.tenantId,p_record_id:scope.recordId,p_template_id:scope.templateId,
+-    p_template_revision:scope.templateRevision,p_step_id:scope.stepId,p_request_id:intent?.requestId??null,
+-    p_expected_meeting_revision:intent?.snapshot.meetingRevision??null,p_expected_phase_revision:intent?.snapshot.phaseRevision??null,
+-    p_answers:intent?.answers??null
+-  })});
+-  return parsePhaseSnapshot(raw,scope,intent);
+-}
+-export function readPhaseAnswers(scope: PhaseScope) { return rpc(scope); }
++
++export async function resolvePhaseScope(
++  input: Omit<PhaseScope, "tenantId">,
++): Promise<PhaseScope> {
++  if (
++    !uuid(input.actorId) ||
++    !uuid(input.templateId) ||
++    !revision(input.templateRevision, 1) ||
++    !input.recordId ||
++    !input.meetingId
++  ) {
++    throw new Error("Verified meeting identity required.");
++  }
++  const query = new URLSearchParams({
++    entity_key: "eq.bms.meetings",
++    record_id: "eq." + input.recordId,
++    select: "record_id,tenant_id,payload",
++    limit: "2",
++  });
++  const result = await request("/rest/v1/convay_entity_records?" + query.toString(), {
++    method: "GET",
++  });
++  if (!Array.isArray(result) || result.length !== 1 || !object(result[0])) {
++    throw new Error("Meeting record unavailable.");
++  }
++  const row = result[0];
++  const payload = row.payload;
++  if (
++    row.record_id !== input.recordId ||
++    !uuid(row.tenant_id) ||
++    !object(payload) ||
++    payload.meeting_id !== input.meetingId ||
++    payload.template_id !== input.templateId ||
++    Number(payload.template_revision) !== input.templateRevision
++  ) {
++    throw new Error("Authorized tenant meeting and pinned template required.");
++  }
++  return { ...input, tenantId: row.tenant_id };
++}
++
++export function parsePhaseSnapshot(
++  raw: unknown,
++  scope: PhaseScope,
++  intent?: PhaseIntent,
++): PhaseSnapshot {
++  if (
++    !object(raw) ||
++    raw.state !== (intent ? "committed" : "read") ||
++    raw.tenant_id !== scope.tenantId ||
++    raw.record_id !== scope.recordId ||
++    raw.meeting_id !== scope.meetingId ||
++    raw.template_id !== scope.templateId ||
++    raw.template_revision !== scope.templateRevision ||
++    raw.step_id !== scope.stepId ||
++    raw.phase !== scope.phase ||
++    raw.actor_id !== scope.actorId ||
++    !revision(raw.meeting_revision, 1) ||
++    !revision(raw.phase_revision, 0) ||
++    !revision(raw.step_revision, 0) ||
++    raw.step_revision > raw.phase_revision ||
++    !object(raw.answers) ||
++    typeof raw.can_write !== "boolean"
++  ) {
++    throw new Error("Unverified phase answer response.");
++  }
++  if (
++    intent &&
++    (raw.request_id !== intent.requestId ||
++      raw.meeting_revision !== intent.snapshot.meetingRevision ||
++      raw.phase_revision !== intent.snapshot.phaseRevision + 1 ||
++      raw.step_revision !== intent.snapshot.stepRevision + 1 ||
++      !equalPhaseAnswers(raw.answers, intent.answers))
++  ) {
++    throw new Error("Save receipt does not match the frozen request.");
++  }
++  return {
++    scope,
++    meetingRevision: raw.meeting_revision,
++    phaseRevision: raw.phase_revision,
++    stepRevision: raw.step_revision,
++    answers: raw.answers,
++    canWrite: raw.can_write,
++    ...(typeof raw.replayed === "boolean" ? { replayed: raw.replayed } : {}),
++  };
++}
++
++async function rpc(scope: PhaseScope, intent?: PhaseIntent): Promise<PhaseSnapshot> {
++  const raw = await request("/rest/v1/rpc/convay_meeting_phase_answers", {
++    method: "POST",
++    headers: { "Content-Type": "application/json" },
++    body: JSON.stringify({
++      p_action: intent ? "commit" : "read",
++      p_tenant_id: scope.tenantId,
++      p_record_id: scope.recordId,
++      p_template_id: scope.templateId,
++      p_template_revision: scope.templateRevision,
++      p_step_id: scope.stepId,
++      p_request_id: intent?.requestId ?? null,
++      p_expected_meeting_revision: intent?.snapshot.meetingRevision ?? null,
++      p_expected_phase_revision: intent?.snapshot.phaseRevision ?? null,
++      p_answers: intent?.answers ?? null,
++    }),
++  });
++  return parsePhaseSnapshot(raw, scope, intent);
++}
++
++export function readPhaseAnswers(scope: PhaseScope) {
++  return rpc(scope);
++}
++
+ export async function savePhaseAnswers(intent: PhaseIntent) {
+-  const committed = await rpc(intent.snapshot.scope,intent);
++  const committed = await rpc(intent.snapshot.scope, intent);
+   const latest = await rpc(intent.snapshot.scope);
+-  if (latest.stepRevision !== committed.stepRevision || latest.phaseRevision < committed.phaseRevision ||
+-    !equalPhaseAnswers(latest.answers,committed.answers)) throw new Error("Save receipt obtained, but latest readback differs. Reload before making another change.");
++  if (
++    latest.stepRevision !== committed.stepRevision ||
++    latest.phaseRevision < committed.phaseRevision ||
++    !equalPhaseAnswers(latest.answers, committed.answers)
++  ) {
++    throw new Error(
++      "Save receipt obtained, but latest readback differs. Reload before making another change.",
++    );
++  }
+   return latest;
+ }
+diff --git a/src/app/services/meetings/stagedFileService.ts b/src/app/services/meetings/stagedFileService.ts
+index 60b9d6e..70e94a9 100644
+--- a/src/app/services/meetings/stagedFileService.ts
++++ b/src/app/services/meetings/stagedFileService.ts
+@@ -4,21 +4,23 @@
+  * Implements SQL-03 staged file attachment persistence:
+  * - Validates authenticated actor identity and explicit active tenant UUID (never spoofs "Current User")
+  * - Enforces file size (1..2,097,152 bytes / 2 MiB) and magic-byte validation via documentFileValidation
+- * - Generates deterministic child IDs scoped to (tenantId, actorUserId, meetingKey, fieldKey, fingerprint)
+- *   and persists durable local staging receipts so transient failures resume cleanly without duplicate docs
+- * - Persists the authoritative chain:
+- *     1) bms.documents metadata row via convayAuth.registry
+- *     2) bms.docversions immutable version row via convayAuth.registry
+- *     3) Private binary + convay_document_content via supabaseDocumentContentStore.putOriginalFile
+- *     4) SQL-03 verification via POST /rest/v1/rpc/convay_read_staged_file_reference
+- * - Returns strictly the 5 canonical StagedFileReference keys required by SQL validate_staged_file_references
+- * - Resolves display filenames via RLS-scoped convay_document_content and downloads via authenticated storage
++ * - Computes SHA-256 of actual file bytes (crypto.subtle with pure-TS fallback) so identical-metadata
++ *   files with different bytes never collide
++ * - Generates collision-resistant SHA-256 child IDs scoped to verified (tenantId, actorUserId, meetingKey, fieldKey, fingerprint)
++ *   and refuses shared fallback keys ("draft", "meeting", "attachment")
++ * - Preserves confidentiality (defaults uncommitted drafts to "Private"; never downgrades Private -> Internal)
++ * - Deduplicates concurrent uploads per receipt scope, reconciles stale storage checkpoints cleanly,
++ *   and suspends non-atomic client deletion until a server-verified atomic cleanup RPC is installed
++ * - Verifies all 5 canonical keys against SQL-03 RPC convay_read_staged_file_reference on upload & download
++ * - Resolves display filenames strictly from RLS-scoped convay_document_content under scoped session cache
+  */
+-import { convayAuth } from "../supabase/convayAuth";
++import * as convayAuthModule from "../supabase/convayAuth";
+ import { supabaseDocumentContentStore } from "../repositories/supabaseDocumentContentStore";
+ import { validateFile } from "../../utils/documentFileValidation";
+ import { normalizeActorScope } from "./submissionIntentRecovery";
+ 
++const { convayAuth } = convayAuthModule;
++
+ export interface StagedFileReference {
+   document_id: string;
+   version_id: string;
+@@ -42,6 +44,15 @@ export const MAX_STAGED_TEMPLATE_FILE_MB = 2;
+ export const MAX_STAGED_TEMPLATE_FILE_BYTES = MAX_STAGED_TEMPLATE_FILE_MB * 1024 * 1024;
+ export const MAX_STAGED_TEMPLATE_FILES = 5;
+ 
++const ALLOWED_CONFIDENTIALITY = new Set([
++  "Public",
++  "Internal",
++  "Private",
++  "Confidential",
++  "Restricted",
++  "Strictly Confidential",
++]);
++const RESERVED_GENERIC_SCOPE_KEYS = new Set(["draft", "meeting", "attachment"]);
+ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+ const SAFE_SQL_ID_PATTERN = /^[a-zA-Z0-9_-]{1,160}$/;
+ const STAGED_RECEIPT_PREFIX = "convay:staged_file_receipt:";
+@@ -63,6 +74,11 @@ export interface StagedFileReceiptRecord {
+   updatedAt: string;
+ }
+ 
++export interface StagedFileCacheScope {
++  tenantId?: string | null;
++  actorUserId?: string | null;
++}
++
+ export interface StagedFileMetadataInfo {
+   content_id: string;
+   document_id: string;
+@@ -74,6 +90,59 @@ export interface StagedFileMetadataInfo {
+ }
+ 
+ const resolvedFileNameCache = new Map<string, string>();
++const inFlightStaging = new Map<string, Promise<StagedFileReference>>();
++
++function currentAuthEpoch(): number {
++  try {
++    const getter = (convayAuthModule as { getAuthSessionEpoch?: () => number }).getAuthSessionEpoch;
++    return typeof getter === "function" ? getter() : 0;
++  } catch {
++    return 0;
++  }
++}
++
++try {
++  const subscribeAuth = (
++    convayAuthModule as { subscribeAuthSessionChange?: (cb: () => void) => () => void }
++  ).subscribeAuthSessionChange;
++  if (typeof subscribeAuth === "function") {
++    subscribeAuth(() => {
++      resolvedFileNameCache.clear();
++    });
++  }
++} catch {
++  // Partial test mocks of convayAuth may omit optional session-epoch hooks
++}
++
++export function clearStagedFileNameCache(): void {
++  resolvedFileNameCache.clear();
++}
++
++function makeFileNameCacheKey(
++  id: string,
++  scope?: StagedFileCacheScope,
++): string {
++  const epoch = currentAuthEpoch();
++  const tenantPart =
++    typeof scope?.tenantId === "string" && UUID_PATTERN.test(scope.tenantId.trim())
++      ? scope.tenantId.trim().toLowerCase()
++      : "_";
++  const actorPart =
++    typeof scope?.actorUserId === "string" && scope.actorUserId.trim()
++      ? scope.actorUserId.trim().toLowerCase()
++      : "_";
++  return `${epoch}:${tenantPart}:${actorPart}:${id}`;
++}
++
++function setCachedFileNames(
++  ref: Pick<StagedFileReference, "content_id" | "document_id">,
++  fileName: string,
++  scope?: StagedFileCacheScope,
++): void {
++  const safe = sanitizeDownloadFilename(fileName);
++  resolvedFileNameCache.set(makeFileNameCacheKey(ref.content_id, scope), safe);
++  resolvedFileNameCache.set(makeFileNameCacheKey(ref.document_id, scope), safe);
++}
+ 
+ function isNonEmptyString(val: unknown): val is string {
+   return typeof val === "string" && val.trim().length > 0;
+@@ -94,6 +163,19 @@ export function isStagedFileReference(value: unknown): value is StagedFileRefere
+   );
+ }
+ 
++export function stagedFileReferencesMatch(
++  a: Pick<StagedFileReference, "document_id" | "version_id" | "content_id" | "storage_path" | "storage_version">,
++  b: Pick<StagedFileReference, "document_id" | "version_id" | "content_id" | "storage_path" | "storage_version">,
++): boolean {
++  return (
++    a.document_id === b.document_id &&
++    a.version_id === b.version_id &&
++    a.content_id === b.content_id &&
++    a.storage_path === b.storage_path &&
++    a.storage_version === b.storage_version
++  );
++}
++
+ /**
+  * Strips any extraneous properties so SQL validate_staged_file_references receives
+  * strictly the exact 5 canonical keys and fails cleanly if malformed.
+@@ -114,7 +196,31 @@ export function toCanonicalStagedFileReference(ref: StagedFileReference): Staged
+ export function assertValidStagedFileTenant(tenantId: string | null | undefined): string {
+   const clean = typeof tenantId === "string" ? tenantId.trim() : "";
+   if (!UUID_PATTERN.test(clean)) {
+-    throw new Error("An active company workspace session is required to upload custom file attachments.");
++    throw new Error("An active company workspace session is required for custom file attachments.");
++  }
++  return clean;
++}
++
++export function assertValidStagedFileScopeKey(
++  value: string | null | undefined,
++  kind: "meeting" | "field",
++): string {
++  const clean = typeof value === "string" ? value.trim() : "";
++  if (!clean || RESERVED_GENERIC_SCOPE_KEYS.has(clean.toLowerCase())) {
++    throw new Error(
++      kind === "meeting"
++        ? "A scoped meeting identifier is required before staging attachments."
++        : "A valid template field key is required before staging attachments.",
++    );
++  }
++  return clean;
++}
++
++export function resolveStagedFileConfidentiality(raw?: string | null): string {
++  const clean = typeof raw === "string" ? raw.trim() : "";
++  if (!clean) return "Private";
++  if (!ALLOWED_CONFIDENTIALITY.has(clean)) {
++    throw new Error("Invalid confidentiality classification for staged file attachment.");
+   }
+   return clean;
+ }
+@@ -143,24 +249,116 @@ function sanitizeDownloadFilename(name: string | null | undefined): string {
+   return cleaned || "document";
+ }
+ 
+-function computeFileFingerprint(file: File): string {
+-  return `${sanitizeDownloadFilename(file.name)}:${file.size}:${file.lastModified}:${file.type || "bin"}`;
++// Pure-TS SHA-256 fallback for environments where crypto.subtle is unavailable (e.g. non-secure test contexts)
++const SHA256_K = new Uint32Array([
++  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
++  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
++  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
++  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
++  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
++  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
++  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
++  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
++]);
++
++function sha256HexSync(data: Uint8Array): string {
++  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
++  const bitLen = data.length * 8;
++  const withOneLen = data.length + 1;
++  const padLen = withOneLen % 64 <= 56 ? 56 - (withOneLen % 64) : 120 - (withOneLen % 64);
++  const padded = new Uint8Array(withOneLen + padLen + 8);
++  padded.set(data, 0);
++  padded[data.length] = 0x80;
++  const view = new DataView(padded.buffer);
++  view.setUint32(padded.length - 8, Math.floor(bitLen / 0x100000000), false);
++  view.setUint32(padded.length - 4, bitLen >>> 0, false);
++
++  const h = new Uint32Array([
++    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
++    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
++  ]);
++  const w = new Uint32Array(64);
++  for (let offset = 0; offset < padded.length; offset += 64) {
++    for (let i = 0; i < 16; i += 1) {
++      w[i] = view.getUint32(offset + i * 4, false);
++    }
++    for (let i = 16; i < 64; i += 1) {
++      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
++      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
++      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
++    }
++    let a = h[0], b = h[1], c = h[2], d = h[3];
++    let e = h[4], f = h[5], g = h[6], hh = h[7];
++    for (let i = 0; i < 64; i += 1) {
++      const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
++      const ch = (e & f) ^ (~e & g);
++      const temp1 = (hh + s1 + ch + SHA256_K[i] + w[i]) >>> 0;
++      const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
++      const maj = (a & b) ^ (a & c) ^ (b & c);
++      const temp2 = (s0 + maj) >>> 0;
++      hh = g;
++      g = f;
++      f = e;
++      e = (d + temp1) >>> 0;
++      d = c;
++      c = b;
++      b = a;
++      a = (temp1 + temp2) >>> 0;
++    }
++    h[0] = (h[0] + a) >>> 0;
++    h[1] = (h[1] + b) >>> 0;
++    h[2] = (h[2] + c) >>> 0;
++    h[3] = (h[3] + d) >>> 0;
++    h[4] = (h[4] + e) >>> 0;
++    h[5] = (h[5] + f) >>> 0;
++    h[6] = (h[6] + g) >>> 0;
++    h[7] = (h[7] + hh) >>> 0;
++  }
++  return Array.from(h)
++    .map((word) => word.toString(16).padStart(8, "0"))
++    .join("");
++}
++
++async function readFileBytes(file: File): Promise<Uint8Array> {
++  if (typeof file.arrayBuffer === "function") {
++    return new Uint8Array(await file.arrayBuffer());
++  }
++  if (typeof FileReader !== "undefined") {
++    const buf = await new Promise<ArrayBuffer>((resolve, reject) => {
++      const reader = new FileReader();
++      reader.onload = () => resolve(reader.result as ArrayBuffer);
++      reader.onerror = () => reject(reader.error ?? new Error("Unable to read file bytes."));
++      reader.readAsArrayBuffer(file);
++    });
++    return new Uint8Array(buf);
++  }
++  return new Uint8Array(await new Response(file).arrayBuffer());
+ }
+ 
+-function fnv1aHex(input: string, length = 12): string {
+-  let h1 = 0x811c9dc5;
+-  let h2 = 0x811c9dc5 ^ 0x9e3779b9;
+-  for (let i = 0; i < input.length; i += 1) {
+-    const code = input.charCodeAt(i);
+-    h1 ^= code;
+-    h1 = Math.imul(h1, 0x01000193);
+-    h2 ^= (code << 1) ^ i;
+-    h2 = Math.imul(h2, 0x01000193);
++export async function computeFileContentSha256(file: File): Promise<string> {
++  const bytes = await readFileBytes(file);
++  if (typeof globalThis.crypto?.subtle?.digest === "function") {
++    try {
++      const copy = new Uint8Array(bytes.byteLength);
++      copy.set(bytes);
++      const digest = await globalThis.crypto.subtle.digest("SHA-256", copy.buffer);
++      return Array.from(new Uint8Array(digest))
++        .map((b) => b.toString(16).padStart(2, "0"))
++        .join("");
++    } catch {
++      // Fall back to deterministic pure-TS SHA-256 if WebCrypto throws
++    }
+   }
+-  const combined =
+-    (h1 >>> 0).toString(16).padStart(8, "0") +
+-    (h2 >>> 0).toString(16).padStart(8, "0");
+-  return combined.slice(0, length).toUpperCase();
++  return sha256HexSync(bytes);
++}
++
++export async function computeFileFingerprint(file: File): Promise<string> {
++  const sha256 = await computeFileContentSha256(file);
++  return `${sanitizeDownloadFilename(file.name)}:${file.size}:${file.lastModified}:${file.type || "bin"}:sha256-${sha256}`;
++}
++
++function utf8Sha256Hex(input: string): string {
++  return sha256HexSync(new TextEncoder().encode(input));
+ }
+ 
+ export function computeDeterministicStagedIds(scope: {
+@@ -170,17 +368,20 @@ export function computeDeterministicStagedIds(scope: {
+   fieldKey: string;
+   fileFingerprint: string;
+ }): { documentId: string; versionId: string } {
+-  const seed = [
+-    scope.tenantId,
+-    scope.actorUserId,
+-    scope.meetingKey,
+-    scope.fieldKey,
+-    scope.fileFingerprint,
+-  ].join("|");
+-  const digest = fnv1aHex(seed, 14);
++  const validTenant = assertValidStagedFileTenant(scope.tenantId);
++  const validActor = normalizeActorScope(scope.actorUserId);
++  const validMeeting = assertValidStagedFileScopeKey(scope.meetingKey, "meeting");
++  const validField = assertValidStagedFileScopeKey(scope.fieldKey, "field");
++  const validFingerprint = isNonEmptyString(scope.fileFingerprint) ? scope.fileFingerprint.trim() : "";
++  if (!validFingerprint) {
++    throw new Error("A file fingerprint is required to allocate staged attachment IDs.");
++  }
++  const baseSeed = [validTenant, validActor, validMeeting, validField, validFingerprint].join("|");
++  const docDigest = utf8Sha256Hex(`doc:${baseSeed}`).slice(0, 32).toUpperCase();
++  const verDigest = utf8Sha256Hex(`ver:${baseSeed}`).slice(0, 32).toUpperCase();
+   return {
+-    documentId: `DOC-${digest.slice(0, 10)}`,
+-    versionId: `DV-${digest.slice(4, 14)}`,
++    documentId: `DOC-${docDigest}`,
++    versionId: `DV-${verDigest}`,
+   };
+ }
+ 
+@@ -191,10 +392,9 @@ function makeReceiptStorageKey(scope: {
+   fieldKey: string;
+   fileFingerprint: string;
+ }): string {
+-  const hash = fnv1aHex(
+-    `${scope.tenantId}|${scope.actorUserId}|${scope.meetingKey}|${scope.fieldKey}|${scope.fileFingerprint}`,
+-    16,
+-  );
++  const hash = utf8Sha256Hex(
++    `receipt:${scope.tenantId}|${scope.actorUserId}|${scope.meetingKey}|${scope.fieldKey}|${scope.fileFingerprint}`,
++  ).slice(0, 32);
+   return `${STAGED_RECEIPT_PREFIX}${scope.tenantId}:${scope.actorUserId}:${scope.meetingKey}:${hash}`;
+ }
+ 
+@@ -222,6 +422,7 @@ function writeReceipt(key: string, record: StagedFileReceiptRecord): void {
+   }
+ }
+ 
++
+ export function clearStagedFileCheckpoints(
+   tenantId: string | null | undefined,
+   actorUserId: string | null | undefined,
+@@ -247,35 +448,109 @@ export function clearStagedFileCheckpoints(
+   }
+ }
+ 
+-async function recordExistsInRegistry(entityKey: string, recordId: string): Promise<boolean> {
++function isMissingStoredContentError(err: unknown): boolean {
++  const msg = (err instanceof Error ? err.message : String(err ?? "")).toLowerCase();
++  return (
++    msg.includes("document content unavailable") ||
++    msg.includes("private stored object unavailable") ||
++    msg.includes("stored file metadata or size invalid")
++  );
++}
++
++function extractErrorMessage(err: unknown, fallback: string): string {
++  if (err instanceof Error && err.message.trim()) return err.message.trim();
++  return fallback;
++}
++
++async function recordExistsInRegistry(scope: {
++  entityKey: "bms.documents" | "bms.docversions";
++  recordId: string;
++  tenantId: string;
++  actorUserId: string;
++  documentId: string;
++  versionId?: string;
++  fileName: string;
++  fileSize: number;
++}): Promise<boolean> {
+   const params = new URLSearchParams({
+-    entity_key: `eq.${entityKey}`,
+-    record_id: `eq.${recordId}`,
+-    select: "record_id",
++    entity_key: `eq.${scope.entityKey}`,
++    record_id: `eq.${scope.recordId}`,
++    tenant_id: `eq.${scope.tenantId}`,
++    select: "record_id,tenant_id,created_by,payload",
+     limit: "1",
+   });
+-  const res = await convayAuth.authenticatedRequest(`/rest/v1/convay_entity_records?${params.toString()}`, {
+-    method: "GET",
+-  });
++  let res: Response;
++  try {
++    res = await convayAuth.authenticatedRequest(`/rest/v1/convay_entity_records?${params.toString()}`, {
++      method: "GET",
++    });
++  } catch {
++    return false;
++  }
+   if (!res.ok) return false;
+-  const rows = (await res.json().catch(() => [])) as Array<{ record_id?: string }>;
+-  return Array.isArray(rows) && rows.some((r) => r.record_id === recordId);
++  const rows = (await res.json().catch(() => [])) as Array<{
++    record_id?: string;
++    tenant_id?: string | null;
++    created_by?: string | null;
++    payload?: Record<string, unknown>;
++  }>;
++  if (!Array.isArray(rows)) return false;
++  return rows.some((r) => {
++    if (!r || r.record_id !== scope.recordId) return false;
++    if (!isNonEmptyString(r.tenant_id) || r.tenant_id.trim().toLowerCase() !== scope.tenantId.toLowerCase()) {
++      return false;
++    }
++    if (!isNonEmptyString(r.created_by) || r.created_by.trim() !== scope.actorUserId) {
++      return false;
++    }
++    const payload = r.payload;
++    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
++      return false;
++    }
++    if (scope.entityKey === "bms.documents") {
++      return (
++        payload.doc_id === scope.documentId &&
++        payload.doc_name === scope.fileName &&
++        payload.file_size !== undefined &&
++        payload.file_size !== null &&
++        Number.isSafeInteger(Number(payload.file_size)) &&
++        Number(payload.file_size) === scope.fileSize
++      );
++    }
++    return (
++      isNonEmptyString(scope.versionId) &&
++      payload.version_id === scope.versionId &&
++      payload.document_id === scope.documentId &&
++      payload.original_file_ref === scope.fileName &&
++      payload.file_size !== undefined &&
++      payload.file_size !== null &&
++      Number.isSafeInteger(Number(payload.file_size)) &&
++      Number(payload.file_size) === scope.fileSize
++    );
++  });
+ }
+ 
+ async function readVerifiedStagedReference(
+   tenantId: string,
+   documentId: string,
+   versionId: string,
++  pinnedRef?: StagedFileReference,
+ ): Promise<StagedFileReference> {
+-  const res = await convayAuth.authenticatedRequest("/rest/v1/rpc/convay_read_staged_file_reference", {
+-    method: "POST",
+-    headers: { "Content-Type": "application/json" },
+-    body: JSON.stringify({
+-      p_tenant_id: tenantId,
+-      p_document_id: documentId,
+-      p_version_id: versionId,
+-    }),
+-  });
++  const validTenant = assertValidStagedFileTenant(tenantId);
++  let res: Response;
++  try {
++    res = await convayAuth.authenticatedRequest("/rest/v1/rpc/convay_read_staged_file_reference", {
++      method: "POST",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({
++        p_tenant_id: validTenant,
++        p_document_id: documentId,
++        p_version_id: versionId,
++      }),
++    });
++  } catch (err) {
++    throw new Error(extractErrorMessage(err, "Staged file attachment could not be verified by SQL."));
++  }
+   const body: unknown = await res.json().catch(() => null);
+   if (!res.ok || !isStagedFileReference(body)) {
+     const detail =
+@@ -286,7 +561,12 @@ async function readVerifiedStagedReference(
+   }
+   const canonical = toCanonicalStagedFileReference(body);
+   if (canonical.document_id !== documentId || canonical.version_id !== versionId) {
+-    throw new Error("Server staged file reference did not match the uploaded document.");
++    throw new Error("Server staged file reference did not match the requested document.");
++  }
++  if (pinnedRef && !stagedFileReferencesMatch(canonical, pinnedRef)) {
++    throw new Error(
++      "Pinned staged file reference no longer matches server storage state. Refresh or re-upload before downloading.",
++    );
+   }
+   return canonical;
+ }
+@@ -298,14 +578,16 @@ export async function stageTemplateFieldFile(options: {
+   actorDisplayName?: string | null;
+   meetingKey: string;
+   fieldKey: string;
++  confidentiality?: string;
+   accept?: string[];
+   maxSizeMB?: number;
+ }): Promise<StagedFileReference> {
+   const tenantId = assertValidStagedFileTenant(options.tenantId);
+   const actorUserId = normalizeActorScope(options.actorUserId);
+   const actorName = normalizeStagedFileActorDisplayName(options.actorDisplayName, actorUserId);
+-  const meetingKey = options.meetingKey.trim() || "draft";
+-  const fieldKey = options.fieldKey.trim() || "attachment";
++  const meetingKey = assertValidStagedFileScopeKey(options.meetingKey, "meeting");
++  const fieldKey = assertValidStagedFileScopeKey(options.fieldKey, "field");
++  const confidentiality = resolveStagedFileConfidentiality(options.confidentiality);
+   const { file } = options;
+ 
+   if (!file || typeof file.size !== "number" || file.size < 1) {
+@@ -325,7 +607,7 @@ export async function stageTemplateFieldFile(options: {
+   }
+ 
+   const safeFileName = sanitizeDownloadFilename(file.name);
+-  const fileFingerprint = computeFileFingerprint(file);
++  const fileFingerprint = await computeFileFingerprint(file);
+   const receiptKey = makeReceiptStorageKey({
+     tenantId,
+     actorUserId,
+@@ -334,160 +616,234 @@ export async function stageTemplateFieldFile(options: {
+     fileFingerprint,
+   });
+ 
+-  const existingReceipt = readReceipt(receiptKey);
+-  if (existingReceipt?.verifiedRef && isStagedFileReference(existingReceipt.verifiedRef)) {
+-    try {
+-      const reverified = await readVerifiedStagedReference(
+-        tenantId,
+-        existingReceipt.verifiedRef.document_id,
+-        existingReceipt.verifiedRef.version_id,
+-      );
+-      resolvedFileNameCache.set(reverified.content_id, safeFileName);
+-      resolvedFileNameCache.set(reverified.document_id, safeFileName);
+-      return reverified;
+-    } catch {
+-      // Fall through to resume missing staging steps with the same deterministic IDs.
+-    }
++  const existingInFlight = inFlightStaging.get(receiptKey);
++  if (existingInFlight) {
++    return existingInFlight;
+   }
+ 
+-  const ids = existingReceipt
+-    ? { documentId: existingReceipt.documentId, versionId: existingReceipt.versionId }
+-    : computeDeterministicStagedIds({
+-        tenantId,
+-        actorUserId,
+-        meetingKey,
+-        fieldKey,
+-        fileFingerprint,
+-      });
+-
+-  const receipt: StagedFileReceiptRecord = existingReceipt ?? {
+-    tenantId,
+-    actorUserId,
+-    meetingKey,
+-    fieldKey,
+-    fileFingerprint,
+-    fileName: safeFileName,
+-    fileSize: file.size,
+-    documentId: ids.documentId,
+-    versionId: ids.versionId,
+-    metadataSaved: false,
+-    versionSaved: false,
+-    originalSaved: false,
+-    updatedAt: new Date().toISOString(),
+-  };
++  const runStaging = async (): Promise<StagedFileReference> => {
++    const existingReceipt = readReceipt(receiptKey);
++    if (existingReceipt?.verifiedRef && isStagedFileReference(existingReceipt.verifiedRef)) {
++      try {
++        const reverified = await readVerifiedStagedReference(
++          tenantId,
++          existingReceipt.verifiedRef.document_id,
++          existingReceipt.verifiedRef.version_id,
++          existingReceipt.verifiedRef,
++        );
++        setCachedFileNames(reverified, safeFileName, { tenantId, actorUserId });
++        return reverified;
++      } catch (err) {
++        // Reconcile only missing/invalid stored content; ACL denials or 5-key version mismatches fail closed.
++        if (!isMissingStoredContentError(err)) {
++          throw err;
++        }
++        existingReceipt.originalSaved = false;
++        existingReceipt.verifiedRef = undefined;
++        existingReceipt.updatedAt = new Date().toISOString();
++        writeReceipt(receiptKey, existingReceipt);
++      }
++    }
+ 
+-  const now = new Date().toISOString();
+-  const ext = safeFileName.includes(".") ? safeFileName.split(".").pop()?.toUpperCase() ?? "" : "";
++    const ids = existingReceipt
++      ? { documentId: existingReceipt.documentId, versionId: existingReceipt.versionId }
++      : computeDeterministicStagedIds({
++          tenantId,
++          actorUserId,
++          meetingKey,
++          fieldKey,
++          fileFingerprint,
++        });
++
++    const receipt: StagedFileReceiptRecord = existingReceipt ?? {
++      tenantId,
++      actorUserId,
++      meetingKey,
++      fieldKey,
++      fileFingerprint,
++      fileName: safeFileName,
++      fileSize: file.size,
++      documentId: ids.documentId,
++      versionId: ids.versionId,
++      metadataSaved: false,
++      versionSaved: false,
++      originalSaved: false,
++      updatedAt: new Date().toISOString(),
++    };
++
++    const now = new Date().toISOString();
++    const ext = safeFileName.includes(".") ? safeFileName.split(".").pop()?.toUpperCase() ?? "" : "";
++
++    // 1. Ensure parent bms.documents row exists (required before storage & content RLS allow insert)
++    if (!receipt.metadataSaved) {
++      try {
++        const resMeta = await convayAuth.registry("bms.documents", "create", {
++          id: receipt.documentId,
++          doc_id: receipt.documentId,
++          doc_number: receipt.documentId,
++          doc_name: safeFileName,
++          doc_type: "Meeting Attachment",
++          tenant_id: tenantId,
++          owner: actorName,
++          created_by: actorUserId,
++          version: "1.0",
++          confidentiality,
++          approval_status: "Draft",
++          file_name: safeFileName,
++          file_format: ext,
++          mime_type: file.type || "application/octet-stream",
++          file_size: file.size,
++          content_type: "uploaded",
++          created_at: now,
++        });
++        if (!resMeta.revision) {
++          throw new Error("Document metadata creation was not confirmed by SQL.");
++        }
++        receipt.metadataSaved = true;
++        receipt.updatedAt = new Date().toISOString();
++        writeReceipt(receiptKey, receipt);
++      } catch (err) {
++        const alreadyExists = await recordExistsInRegistry({
++          entityKey: "bms.documents",
++          recordId: receipt.documentId,
++          tenantId,
++          actorUserId,
++          documentId: receipt.documentId,
++          fileName: safeFileName,
++          fileSize: file.size,
++        }).catch(() => false);
++        if (!alreadyExists) throw err;
++        receipt.metadataSaved = true;
++        receipt.updatedAt = new Date().toISOString();
++        writeReceipt(receiptKey, receipt);
++      }
++    }
+ 
+-  // 1. Ensure parent bms.documents row exists (required before storage & content RLS allow insert)
+-  if (!receipt.metadataSaved) {
+-    try {
+-      const resMeta = await convayAuth.registry("bms.documents", "create", {
+-        id: receipt.documentId,
+-        doc_id: receipt.documentId,
+-        doc_number: receipt.documentId,
+-        doc_name: safeFileName,
+-        doc_type: "Meeting Attachment",
+-        tenant_id: tenantId,
+-        owner: actorName,
+-        created_by: actorUserId,
+-        version: "1.0",
+-        confidentiality: "Internal",
+-        approval_status: "Draft",
+-        file_name: safeFileName,
+-        file_format: ext,
+-        mime_type: file.type || "application/octet-stream",
+-        file_size: file.size,
+-        content_type: "uploaded",
+-        created_at: now,
+-      });
+-      if (!resMeta.revision) {
+-        throw new Error("Document metadata creation was not confirmed by SQL.");
++    // 2. Ensure bms.docversions row exists
++    if (!receipt.versionSaved) {
++      try {
++        const resVer = await convayAuth.registry("bms.docversions", "create", {
++          id: receipt.versionId,
++          version_id: receipt.versionId,
++          document_id: receipt.documentId,
++          document_name: safeFileName,
++          version_number: "1.0",
++          change_summary: "Template attachment upload",
++          tenant_id: tenantId,
++          created_by: actorUserId,
++          created_by_name: actorName,
++          created_at: now,
++          approval_status: "Draft",
++          original_file_ref: safeFileName,
++          file_size: file.size,
++          snapshot_type: "manual",
++          is_named: true,
++        });
++        if (!resVer.revision) {
++          throw new Error("Document version creation was not confirmed by SQL.");
++        }
++        receipt.versionSaved = true;
++        receipt.updatedAt = new Date().toISOString();
++        writeReceipt(receiptKey, receipt);
++      } catch (err) {
++        const alreadyExists = await recordExistsInRegistry({
++          entityKey: "bms.docversions",
++          recordId: receipt.versionId,
++          tenantId,
++          actorUserId,
++          documentId: receipt.documentId,
++          versionId: receipt.versionId,
++          fileName: safeFileName,
++          fileSize: file.size,
++        }).catch(() => false);
++        if (!alreadyExists) throw err;
++        receipt.versionSaved = true;
++        receipt.updatedAt = new Date().toISOString();
++        writeReceipt(receiptKey, receipt);
+       }
+-      receipt.metadataSaved = true;
+-      receipt.updatedAt = new Date().toISOString();
+-      writeReceipt(receiptKey, receipt);
+-    } catch (err) {
+-      const alreadyExists = await recordExistsInRegistry("bms.documents", receipt.documentId).catch(() => false);
+-      if (!alreadyExists) throw err;
+-      receipt.metadataSaved = true;
++    }
++
++    // 3. Upload private storage object and convay_document_content row
++    if (!receipt.originalSaved) {
++      await supabaseDocumentContentStore.putOriginalFile(receipt.documentId, file, receipt.versionId);
++      receipt.originalSaved = true;
+       receipt.updatedAt = new Date().toISOString();
+       writeReceipt(receiptKey, receipt);
+     }
+-  }
+ 
+-  // 2. Ensure bms.docversions row exists
+-  if (!receipt.versionSaved) {
++    // 4. Read and validate canonical 5-key reference via SQL-03 RPC (with single reconciliation retry if content was missing)
++    let verified: StagedFileReference;
+     try {
+-      const resVer = await convayAuth.registry("bms.docversions", "create", {
+-        id: receipt.versionId,
+-        version_id: receipt.versionId,
+-        document_id: receipt.documentId,
+-        document_name: safeFileName,
+-        version_number: "1.0",
+-        change_summary: "Template attachment upload",
+-        tenant_id: tenantId,
+-        created_by: actorUserId,
+-        created_by_name: actorName,
+-        created_at: now,
+-        approval_status: "Draft",
+-        original_file_ref: safeFileName,
+-        file_size: file.size,
+-        snapshot_type: "manual",
+-        is_named: true,
+-      });
+-      if (!resVer.revision) {
+-        throw new Error("Document version creation was not confirmed by SQL.");
++      verified = await readVerifiedStagedReference(tenantId, receipt.documentId, receipt.versionId);
++    } catch (err) {
++      if (!isMissingStoredContentError(err)) {
++        throw err;
+       }
+-      receipt.versionSaved = true;
++      receipt.originalSaved = false;
++      receipt.verifiedRef = undefined;
+       receipt.updatedAt = new Date().toISOString();
+       writeReceipt(receiptKey, receipt);
+-    } catch (err) {
+-      const alreadyExists = await recordExistsInRegistry("bms.docversions", receipt.versionId).catch(() => false);
+-      if (!alreadyExists) throw err;
+-      receipt.versionSaved = true;
++
++      await supabaseDocumentContentStore.putOriginalFile(receipt.documentId, file, receipt.versionId);
++      receipt.originalSaved = true;
+       receipt.updatedAt = new Date().toISOString();
+       writeReceipt(receiptKey, receipt);
++
++      verified = await readVerifiedStagedReference(tenantId, receipt.documentId, receipt.versionId);
+     }
+-  }
+ 
+-  // 3. Upload private storage object and convay_document_content row
+-  if (!receipt.originalSaved) {
+-    await supabaseDocumentContentStore.putOriginalFile(receipt.documentId, file, receipt.versionId);
+-    receipt.originalSaved = true;
++    receipt.verifiedRef = verified;
+     receipt.updatedAt = new Date().toISOString();
+     writeReceipt(receiptKey, receipt);
+-  }
+ 
+-  // 4. Read and validate canonical 5-key reference via SQL-03 RPC
+-  let verified: StagedFileReference;
+-  try {
+-    verified = await readVerifiedStagedReference(tenantId, receipt.documentId, receipt.versionId);
+-  } catch (err) {
+-    // If previous originalSaved flag was stale on storage/content, force binary re-check only on missing content errors
+-    throw err;
+-  }
++    setCachedFileNames(verified, safeFileName, { tenantId, actorUserId });
++    return verified;
++  };
+ 
+-  receipt.verifiedRef = verified;
+-  receipt.updatedAt = new Date().toISOString();
+-  writeReceipt(receiptKey, receipt);
++  const promise = runStaging().finally(() => {
++    if (inFlightStaging.get(receiptKey) === promise) {
++      inFlightStaging.delete(receiptKey);
++    }
++  });
++  inFlightStaging.set(receiptKey, promise);
++  return promise;
++}
+ 
+-  resolvedFileNameCache.set(verified.content_id, safeFileName);
+-  resolvedFileNameCache.set(verified.document_id, safeFileName);
+-  return verified;
++/**
++ * Client-side non-atomic cleanup is intentionally suspended (fail-closed) until the
++ * server-verified atomic staged-file cleanup RPC is installed.
++ *
++ * Client-side read-then-delete (`deleteByDocument` + sequential registry deletes) cannot
++ * safely guard against concurrent draft/meeting commits or multi-version deletions.
++ */
++export async function removeUncommittedStagedFile(options: {
++  ref: StagedFileReference;
++  tenantId: string | null | undefined;
++  actorUserId: string | null | undefined;
++}): Promise<boolean> {
++  void options;
++  return false;
+ }
+ 
+-export function getCachedStagedFileName(ref: Pick<StagedFileReference, "content_id" | "document_id">): string | null {
+-  return resolvedFileNameCache.get(ref.content_id) ?? resolvedFileNameCache.get(ref.document_id) ?? null;
++export function getCachedStagedFileName(
++  ref: Pick<StagedFileReference, "content_id" | "document_id">,
++  scope?: StagedFileCacheScope,
++): string | null {
++  return (
++    resolvedFileNameCache.get(makeFileNameCacheKey(ref.content_id, scope)) ??
++    resolvedFileNameCache.get(makeFileNameCacheKey(ref.document_id, scope)) ??
++    null
++  );
+ }
+ 
+ export function formatStagedFileDisplayName(
+   ref: StagedFileReference,
+   resolvedNames?: Readonly<Record<string, string>>,
++  scope?: StagedFileCacheScope,
+ ): string {
+   const fromMap = resolvedNames?.[ref.content_id] ?? resolvedNames?.[ref.document_id];
+   if (fromMap && fromMap.trim()) return sanitizeDownloadFilename(fromMap);
+-  const fromCache = getCachedStagedFileName(ref);
++  const fromCache = getCachedStagedFileName(ref, scope);
+   if (fromCache) return fromCache;
+   return `Attachment (${ref.document_id})`;
+ }
+@@ -498,13 +854,15 @@ export function formatStagedFileDisplayName(
+  */
+ export async function resolveStagedFileMetadata(
+   refs: readonly StagedFileReference[],
++  scope?: StagedFileCacheScope,
+ ): Promise<Record<string, string>> {
+   const validRefs = refs.filter(isStagedFileReference);
++  const refByContentId = new Map(validRefs.map((r) => [r.content_id, r]));
+   const out: Record<string, string> = {};
+   const missingContentIds: string[] = [];
+ 
+   for (const ref of validRefs) {
+-    const cached = getCachedStagedFileName(ref);
++    const cached = getCachedStagedFileName(ref, scope);
+     if (cached) {
+       out[ref.content_id] = cached;
+       out[ref.document_id] = cached;
+@@ -516,68 +874,86 @@ export async function resolveStagedFileMetadata(
+   if (missingContentIds.length === 0) return out;
+ 
+   const query = new URLSearchParams({
+-    select: "id,document_id,file_name",
++    select: "id,document_id,version_id,storage_path,file_name",
+     id: `in.(${missingContentIds.join(",")})`,
+   });
+-  const res = await convayAuth.authenticatedRequest(`/rest/v1/convay_document_content?${query.toString()}`, {
+-    method: "GET",
+-  });
++  let res: Response;
++  try {
++    res = await convayAuth.authenticatedRequest(`/rest/v1/convay_document_content?${query.toString()}`, {
++      method: "GET",
++    });
++  } catch {
++    return out;
++  }
+   if (!res.ok) return out;
+   const rows = (await res.json().catch(() => [])) as Array<{
+     id?: string;
+     document_id?: string;
++    version_id?: string | null;
++    storage_path?: string | null;
+     file_name?: string | null;
+   }>;
+   if (!Array.isArray(rows)) return out;
+   for (const row of rows) {
+-    if (isNonEmptyString(row.file_name)) {
+-      const safe = sanitizeDownloadFilename(row.file_name);
+-      if (isNonEmptyString(row.id)) {
+-        out[row.id] = safe;
+-        resolvedFileNameCache.set(row.id, safe);
+-      }
+-      if (isNonEmptyString(row.document_id)) {
+-        out[row.document_id] = safe;
+-        resolvedFileNameCache.set(row.document_id, safe);
+-      }
+-    }
++    if (!isNonEmptyString(row.id) || !isNonEmptyString(row.file_name)) continue;
++    const expectedRef = refByContentId.get(row.id);
++    if (!expectedRef) continue;
++    if (isNonEmptyString(row.document_id) && row.document_id !== expectedRef.document_id) continue;
++    if (isNonEmptyString(row.version_id) && row.version_id !== expectedRef.version_id) continue;
++    if (isNonEmptyString(row.storage_path) && row.storage_path !== expectedRef.storage_path) continue;
++    const safe = sanitizeDownloadFilename(row.file_name);
++    out[row.id] = safe;
++    out[expectedRef.document_id] = safe;
++    setCachedFileNames(expectedRef, safe, scope);
+   }
+   return out;
+ }
+ 
+ export async function downloadStagedTemplateFile(
+   ref: StagedFileReference,
+-  options?: { tenantId?: string | null; expectedFileName?: string },
++  options?: { tenantId?: string | null; actorUserId?: string | null },
+ ): Promise<void> {
+   if (!isStagedFileReference(ref)) {
+     throw new Error("Invalid staged file reference.");
+   }
+ 
+-  // Re-verify server reference when tenantId is provided so ACL or version changes fail closed.
+-  let activeRef = ref;
+-  if (options?.tenantId && UUID_PATTERN.test(options.tenantId.trim())) {
+-    activeRef = await readVerifiedStagedReference(
+-      options.tenantId.trim(),
+-      ref.document_id,
+-      ref.version_id,
+-    );
+-  }
+-
+-  // Resolve real authorized filename via RLS metadata before triggering download
+-  let downloadName = options?.expectedFileName ? sanitizeDownloadFilename(options.expectedFileName) : null;
+-  if (!downloadName) {
+-    const resolved = await resolveStagedFileMetadata([activeRef]).catch(() => ({} as Record<string, string>));
+-    downloadName =
+-      resolved[activeRef.content_id] ??
+-      resolved[activeRef.document_id] ??
+-      getCachedStagedFileName(activeRef) ??
+-      `${activeRef.document_id}`;
+-  }
++  // Always fail closed unless an active company tenant UUID is present and SQL verifies all 5 pinned keys
++  const tenantId = assertValidStagedFileTenant(options?.tenantId);
++  const scope: StagedFileCacheScope = {
++    tenantId,
++    actorUserId: options?.actorUserId ?? null,
++  };
++  const activeRef = await readVerifiedStagedReference(
++    tenantId,
++    ref.document_id,
++    ref.version_id,
++    ref,
++  );
+ 
+-  const res = await convayAuth.authenticatedRequest(
+-    `/storage/v1/object/authenticated/convay-documents/${activeRef.storage_path}`,
+-    { method: "GET" },
++  // Resolve authoritative filename via RLS metadata only (ignore any untrusted caller strings)
++  const resolved = await resolveStagedFileMetadata([activeRef], scope).catch(
++    () => ({} as Record<string, string>),
+   );
++  const downloadName =
++    resolved[activeRef.content_id] ??
++    resolved[activeRef.document_id] ??
++    getCachedStagedFileName(activeRef, scope) ??
++    activeRef.document_id;
++
++  let res: Response;
++  try {
++    res = await convayAuth.authenticatedRequest(
++      `/storage/v1/object/authenticated/convay-documents/${activeRef.storage_path}`,
++      { method: "GET" },
++    );
++  } catch (err) {
++    throw new Error(
++      extractErrorMessage(
++        err,
++        "You are not authorized to download this stored attachment or it is unavailable.",
++      ),
++    );
++  }
+   if (!res.ok) {
+     throw new Error("You are not authorized to download this stored attachment or it is unavailable.");
+   }
+diff --git a/src/app/services/supabase/convayAuth.ts b/src/app/services/supabase/convayAuth.ts
+index 782d8f6..f59c4c0 100644
+--- a/src/app/services/supabase/convayAuth.ts
++++ b/src/app/services/supabase/convayAuth.ts
+@@ -93,20 +93,42 @@ function readSession(): StoredSession | null {
+     return result;
+   } catch { return null; }
+ }
+-// Invalidate any asynchronous refresh whenever an account/session is replaced or cleared.
++// Invalidate any asynchronous refresh or cached user-scoped metadata whenever an account/session is replaced or cleared.
+ let sessionEpoch = 0;
++const authSessionListeners = new Set<() => void>();
++function notifyAuthSessionChange(): void {
++  for (const listener of authSessionListeners) {
++    try {
++      listener();
++    } catch {
++      // Keep session transitions isolated from listener errors.
++    }
++  }
++}
++export function getAuthSessionEpoch(): number {
++  return sessionEpoch;
++}
++export function subscribeAuthSessionChange(listener: () => void): () => void {
++  authSessionListeners.add(listener);
++  return () => {
++    authSessionListeners.delete(listener);
++  };
++}
+ function saveSession(session: StoredSession, persistent?: boolean): void {
+   sessionEpoch += 1;
+   const useLocal = persistent ?? localStorage.getItem(SESSION_KEY) !== null;
+   sessionStorage.removeItem(SESSION_KEY);
+   localStorage.removeItem(SESSION_KEY);
+   (useLocal ? localStorage : sessionStorage).setItem(SESSION_KEY, JSON.stringify(session));
++  notifyAuthSessionChange();
+ }
+ function eraseSession(): void {
+   sessionEpoch += 1;
+-  if (typeof window === "undefined") return;
+-  sessionStorage.removeItem(SESSION_KEY);
+-  localStorage.removeItem(SESSION_KEY);
++  if (typeof window !== "undefined") {
++    sessionStorage.removeItem(SESSION_KEY);
++    localStorage.removeItem(SESSION_KEY);
++  }
++  notifyAuthSessionChange();
+ }
+ async function responseBody(res: Response): Promise<Record<string, any>> {
+   try { return await res.json() as Record<string, any>; }
+@@ -205,6 +227,7 @@ export const convayAuth = {
+     // A new password sign-in supersedes older sign-ins and refreshes, even
+     // before the network returns. Logout also invalidates this attempt.
+     const epoch = ++sessionEpoch;
++    notifyAuthSessionChange();
+     // The sole Super Admin may use their short username; other users use email.
+     const email = entry.toLowerCase() === "shihab" ? "shihabshajib01@gmail.com" : entry;
+     const res = await fetch(resolveConvaySupabaseUrl() + "/auth/v1/token?grant_type=password", {
+diff --git a/src/styles/forms.css b/src/styles/forms.css
+index 99ca1e8..278c862 100644
+--- a/src/styles/forms.css
++++ b/src/styles/forms.css
+@@ -119,8 +119,9 @@
+ .wiz-section__header,
+ .modal-fieldset__head {
+   display: flex;
++  flex-wrap: wrap;
+   align-items: center;
+-  gap: 10px;
++  gap: 8px 10px;
+ }
+ 
+ .form-section__icon,
+@@ -841,7 +842,7 @@
+ 
+ .tpl-builder__name-field {
+   flex: 1 1 280px;
+-  min-width: 220px;
++  min-width: 0;
+   max-width: 520px;
+ }
+ 
+@@ -850,7 +851,8 @@
+   flex-wrap: wrap;
+   align-items: center;
+   gap: 8px;
+-  flex-shrink: 0;
++  max-width: 100%;
++  min-width: 0;
+ }
+ 
+ .tpl-builder__panel {
+@@ -905,7 +907,8 @@
+   flex-wrap: wrap;
+   align-items: center;
+   gap: 8px;
+-  flex-shrink: 0;
++  max-width: 100%;
++  min-width: 0;
+ }
+ 
+ .tpl-builder__step-bar {
+@@ -929,7 +932,8 @@
+   flex-wrap: wrap;
+   align-items: center;
+   gap: 8px;
+-  flex-shrink: 0;
++  max-width: 100%;
++  min-width: 0;
+ }
+ 
+ .tpl-builder__step-options {
+@@ -968,14 +972,14 @@
+   font-weight: 600;
+   color: var(--color-text-primary);
+   line-height: 1.35;
+-  overflow-wrap: anywhere;
++  overflow-wrap: break-word;
+ }
+ 
+ .tpl-builder__field-meta {
+   font-size: 12px;
+   color: var(--color-text-secondary);
+   line-height: 1.35;
+-  overflow-wrap: anywhere;
++  overflow-wrap: break-word;
+ }
+ 
+ .tpl-builder__field-actions {
+@@ -1065,6 +1069,18 @@
+   .tpl-builder__panel {
+     padding-inline: 16px;
+   }
++  .tpl-builder__name-field,
++  .tpl-builder__step-title-wrap {
++    flex-basis: 100%;
++    max-width: 100%;
++  }
++  .tpl-builder__field-card {
++    flex-direction: column;
++    align-items: stretch;
++  }
++  .tpl-builder__field-actions {
++    justify-content: flex-end;
++  }
+   .tpl-builder__modal-grid-2 {
+     grid-template-columns: 1fr;
+   }
+diff --git a/src/test/convay-v3-staged-file-and-recovery-closure.test.tsx b/src/test/convay-v3-staged-file-and-recovery-closure.test.tsx
+index 0c9aa0a..938f75b 100644
+--- a/src/test/convay-v3-staged-file-and-recovery-closure.test.tsx
++++ b/src/test/convay-v3-staged-file-and-recovery-closure.test.tsx
+@@ -14,6 +14,12 @@ import { EntryForm } from "../app/components/forms/EntryForm";
+ import { validateFile } from "../app/utils/documentFileValidation";
+ import * as templateControl from "../app/services/saas/meetingTemplateControl";
+ import {
++  clearStagedFileNameCache,
++  computeFileFingerprint,
++  downloadStagedTemplateFile,
++  formatStagedFileDisplayName,
++  removeUncommittedStagedFile,
++  resolveStagedFileMetadata,
+   stageTemplateFieldFile,
+   type StagedFileReference,
+ } from "../app/services/meetings/stagedFileService";
+@@ -387,10 +393,22 @@ describe("Convay D02-D08 Functional & Security Closure", () => {
+       storage_version: "v1",
+     };
+ 
+-    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path) => {
++    const authSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path) => {
++      if (path.includes("/rest/v1/rpc/convay_read_staged_file_reference")) {
++        return new Response(JSON.stringify(ref), {
++          status: 200,
++          headers: { "Content-Type": "application/json" },
++        });
++      }
+       if (path.includes("/rest/v1/convay_document_content")) {
+         return new Response(
+-          JSON.stringify([{ id: ref.content_id, document_id: ref.document_id, file_name: "audit-report.pdf" }]),
++          JSON.stringify([{
++            id: ref.content_id,
++            document_id: ref.document_id,
++            version_id: ref.version_id,
++            storage_path: ref.storage_path,
++            file_name: "audit-report.pdf",
++          }]),
+           { status: 200, headers: { "Content-Type": "application/json" } },
+         );
+       }
+@@ -406,6 +424,7 @@ describe("Convay D02-D08 Functional & Security Closure", () => {
+         meeting={{
+           id: "MTG-900",
+           meeting_id: "MTG-900",
++          tenant_id: TENANT_ID,
+           template_id: "33333333-3333-4333-8333-333333333333",
+           template_title: "Board Pack Flow",
+           template_revision: 1,
+@@ -420,6 +439,8 @@ describe("Convay D02-D08 Functional & Security Closure", () => {
+     });
+     fireEvent.click(screen.getByRole("button", { name: "Download audit-report.pdf" }));
+     expect(await screen.findByRole("alert")).toHaveTextContent(/not authorized|unavailable/i);
++    expect(authSpy.mock.calls.some(([p]) => p.includes("/rest/v1/rpc/convay_read_staged_file_reference"))).toBe(true);
++    expect(authSpy.mock.calls.some(([p]) => p.includes("/storage/v1/object/authenticated/convay-documents/"))).toBe(true);
+   });
+ 
+   it("D08: TemplateBuilderModal confirms before overwriting dirty edits on Load Revision and ignores stale responses after close", async () => {
+@@ -519,4 +540,371 @@ describe("Convay D02-D08 Functional & Security Closure", () => {
+     await Promise.resolve();
+     expect(screen.queryByDisplayValue("Stale Late Revision Title")).not.toBeInTheDocument();
+   });
++
++  it("Batch B: indistinguishable-metadata files with different bytes produce distinct SHA-256 fingerprints and document IDs", async () => {
++    const fileA = makePdfFile("same-name.pdf", "%PDF-1.4\n%%content-AAAA\n");
++    const fileB = makePdfFile("same-name.pdf", "%PDF-1.4\n%%content-BBBB\n");
++    expect(fileA.size).toBe(fileB.size);
++    expect(fileA.lastModified).toBe(fileB.lastModified);
++
++    const [fpA, fpB] = await Promise.all([
++      computeFileFingerprint(fileA),
++      computeFileFingerprint(fileB),
++    ]);
++    expect(fpA).not.toBe(fpB);
++
++    vi.spyOn(convayAuth, "registry").mockResolvedValue({ records: [], revision: 1 });
++    vi.spyOn(supabaseDocumentContentStore, "putOriginalFile").mockResolvedValue("file:ok:ok");
++    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
++      if (path.includes("/rest/v1/rpc/convay_read_staged_file_reference")) {
++        const body = JSON.parse(String(init?.body ?? "{}"));
++        return new Response(
++          JSON.stringify({
++            document_id: body.p_document_id,
++            version_id: body.p_version_id,
++            content_id: `file:${body.p_document_id}:${body.p_version_id}`,
++            storage_path: `${body.p_document_id}/${body.p_version_id}/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`,
++            storage_version: "etag-v1",
++          }),
++          { status: 200, headers: { "Content-Type": "application/json" } },
++        );
++      }
++      return new Response("[]", { status: 200 });
++    });
++
++    const stagedA = await stageTemplateFieldFile({
++      file: fileA,
++      tenantId: TENANT_ID,
++      actorUserId: ACTOR_ID,
++      meetingKey: "MTG-FP",
++      fieldKey: "brief_file",
++    });
++    const stagedB = await stageTemplateFieldFile({
++      file: fileB,
++      tenantId: TENANT_ID,
++      actorUserId: ACTOR_ID,
++      meetingKey: "MTG-FP",
++      fieldKey: "brief_file",
++    });
++    expect(stagedA.document_id).not.toBe(stagedB.document_id);
++    expect(stagedA.version_id).not.toBe(stagedB.version_id);
++  });
++
++  it("Batch B: downloadStagedTemplateFile fails closed without tenantId or on 5-key mismatch, and cache clears on scope/session change", async () => {
++    const ref: StagedFileReference = {
++      document_id: "DOC-PIN1",
++      version_id: "DV-PIN1",
++      content_id: "file:DOC-PIN1:DV-PIN1",
++      storage_path: "DOC-PIN1/DV-PIN1/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
++      storage_version: "v1",
++    };
++
++    const storageSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path) => {
++      if (path.includes("/rest/v1/rpc/convay_read_staged_file_reference")) {
++        return new Response(
++          JSON.stringify({ ...ref, storage_version: "v2-drifted" }),
++          { status: 200, headers: { "Content-Type": "application/json" } },
++        );
++      }
++      if (path.includes("/rest/v1/convay_document_content")) {
++        return new Response(
++          JSON.stringify([{
++            id: ref.content_id,
++            document_id: ref.document_id,
++            version_id: ref.version_id,
++            storage_path: ref.storage_path,
++            file_name: "scoped-secret.pdf",
++          }]),
++          { status: 200, headers: { "Content-Type": "application/json" } },
++        );
++      }
++      return new Response("Unexpected storage hit", { status: 500 });
++    });
++
++    await expect(downloadStagedTemplateFile(ref, { tenantId: null, actorUserId: ACTOR_ID })).rejects.toThrow(
++      /active company workspace session/i,
++    );
++    await expect(downloadStagedTemplateFile(ref, { tenantId: TENANT_ID, actorUserId: ACTOR_ID })).rejects.toThrow(
++      /no longer matches server storage state/i,
++    );
++    expect(storageSpy.mock.calls.some(([p]) => p.includes("/storage/v1/object/"))).toBe(false);
++
++    // Filename cache isolates tenants/actors and clears cleanly
++    const resolved = await resolveStagedFileMetadata([ref], { tenantId: TENANT_ID, actorUserId: ACTOR_ID });
++    expect(resolved[ref.content_id]).toBe("scoped-secret.pdf");
++    expect(formatStagedFileDisplayName(ref, undefined, { tenantId: TENANT_ID, actorUserId: ACTOR_ID })).toBe(
++      "scoped-secret.pdf",
++    );
++    expect(
++      formatStagedFileDisplayName(ref, undefined, {
++        tenantId: "99999999-9999-4999-8999-999999999999",
++        actorUserId: ACTOR_ID,
++      }),
++    ).toBe(`Attachment (${ref.document_id})`);
++    clearStagedFileNameCache();
++    expect(formatStagedFileDisplayName(ref, undefined, { tenantId: TENANT_ID, actorUserId: ACTOR_ID })).toBe(
++      `Attachment (${ref.document_id})`,
++    );
++  });
++
++  it("Batch B: stageTemplateFieldFile reconciles missing content on stale originalSaved checkpoint without recreating docs, and deduplicates concurrent uploads", async () => {
++    const file = makePdfFile("reconcile.pdf", "%PDF-1.4\n%%reconcile\n");
++    const regSpy = vi.spyOn(convayAuth, "registry").mockResolvedValue({ records: [], revision: 1 });
++    const putSpy = vi
++      .spyOn(supabaseDocumentContentStore, "putOriginalFile")
++      .mockResolvedValue("file:ok:ok");
++
++    let rpcAttempt = 0;
++    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
++      if (path.includes("/rest/v1/rpc/convay_read_staged_file_reference")) {
++        rpcAttempt += 1;
++        // Call 1 fails initial verification ("Document content unavailable"), triggering inline binary reconcile -> Call 2 succeeds.
++        // Call 3 fails reverification of cached verifiedRef, triggering cross-attempt binary reconcile WITHOUT recreating metadata -> Call 4 succeeds.
++        if (rpcAttempt === 1 || rpcAttempt === 3) {
++          return new Response(JSON.stringify({ message: "Document content unavailable" }), {
++            status: 400,
++            headers: { "Content-Type": "application/json" },
++          });
++        }
++        const body = JSON.parse(String(init?.body ?? "{}"));
++        return new Response(
++          JSON.stringify({
++            document_id: body.p_document_id,
++            version_id: body.p_version_id,
++            content_id: `file:${body.p_document_id}:${body.p_version_id}`,
++            storage_path: `${body.p_document_id}/${body.p_version_id}/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`,
++            storage_version: rpcAttempt >= 4 ? "etag-v2" : "etag-v1",
++          }),
++          { status: 200, headers: { "Content-Type": "application/json" } },
++        );
++      }
++      return new Response("[]", { status: 200 });
++    });
++
++    // Attempt 1 hits missing stored content on RPC verify, heals inline by re-uploading binary, and persists verified checkpoint
++    const first = await stageTemplateFieldFile({
++      file,
++      tenantId: TENANT_ID,
++      actorUserId: ACTOR_ID,
++      meetingKey: "MTG-REC",
++      fieldKey: "brief_file",
++    });
++    expect(first.storage_version).toBe("etag-v1");
++    expect(regSpy).toHaveBeenCalledTimes(2);
++    expect(putSpy).toHaveBeenCalledTimes(2);
++
++    // Subsequent calls detect missing content on verifiedRef reverification, clear stale checkpoint & reconcile binary WITHOUT recreating docs, and dedupe concurrent calls
++    const [resA, resB] = await Promise.all([
++      stageTemplateFieldFile({
++        file,
++        tenantId: TENANT_ID,
++        actorUserId: ACTOR_ID,
++        meetingKey: "MTG-REC",
++        fieldKey: "brief_file",
++      }),
++      stageTemplateFieldFile({
++        file,
++        tenantId: TENANT_ID,
++        actorUserId: ACTOR_ID,
++        meetingKey: "MTG-REC",
++        fieldKey: "brief_file",
++      }),
++    ]);
++
++    expect(regSpy).toHaveBeenCalledTimes(2);
++    expect(putSpy).toHaveBeenCalledTimes(3);
++    expect(resA.storage_version).toBe("etag-v2");
++    expect(resA).toEqual(resB);
++  });
++
++  it("Batch B: DynamicMeetingWizard strips hidden conditional fields & refs on Save Draft, and suspends non-atomic client deletion", async () => {
++    const step = cloneStepFromCatalog("MT-41", [], { title: "Draft Sanitization" });
++    step.sections[0].fields = [
++      {
++        id: "show_extra",
++        key: "show_extra",
++        label: "Show Extra",
++        uiType: "toggle",
++        sqlType: "boolean",
++        width: "half",
++        defaultValue: false,
++      },
++      {
++        id: "hidden_note",
++        key: "hidden_note",
++        label: "Hidden Note",
++        uiType: "text",
++        sqlType: "string",
++        width: "full",
++        condition: { fieldKey: "show_extra", operator: "equals", value: true },
++      },
++      {
++        id: "hidden_file",
++        key: "hidden_file",
++        label: "Hidden Staged Ref",
++        uiType: "file",
++        sqlType: "file",
++        width: "full",
++        condition: { fieldKey: "show_extra", operator: "equals", value: true },
++      },
++    ];
++    const hiddenRef: StagedFileReference = {
++      document_id: "DOC-HID1",
++      version_id: "DV-HID1",
++      content_id: "file:DOC-HID1:DV-HID1",
++      storage_path: "DOC-HID1/DV-HID1/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
++      storage_version: "v1",
++    };
++    const onSaveDraft = vi.fn().mockResolvedValue("MTG-DRAFT-1");
++
++    renderWithStore(
++      <DynamicMeetingWizard
++        open
++        mode="create"
++        templateMeta={{
++          templateId: "33333333-3333-4333-8333-333333333333",
++          templateRevision: 1,
++          templateTitle: "Sanitize Draft Template",
++          tenantId: TENANT_ID,
++        }}
++        definition={{ steps: [step] }}
++        initialValues={{
++          show_extra: false,
++          hidden_note: "stale conditional text",
++          hidden_file: [hiddenRef],
++        }}
++        onClose={vi.fn()}
++        onSaveDraft={onSaveDraft}
++      />,
++    );
++
++    fireEvent.click(screen.getByRole("button", { name: "Save Draft" }));
++    await waitFor(() => {
++      expect(onSaveDraft).toHaveBeenCalledTimes(1);
++    });
++    const savedPayload = onSaveDraft.mock.calls[0][0] as Record<string, unknown>;
++    expect(savedPayload.hidden_note).toBeUndefined();
++    expect(savedPayload.hidden_file).toBeUndefined();
++
++    // removeUncommittedStagedFile fails closed without calling deleteByDocument or destructive registry delete
++    const deleteByDocSpy = vi.spyOn(supabaseDocumentContentStore, "deleteByDocument");
++    const regDeleteSpy = vi.spyOn(convayAuth, "registry");
++    const deleted = await removeUncommittedStagedFile({
++      ref: hiddenRef,
++      tenantId: TENANT_ID,
++      actorUserId: ACTOR_ID,
++    });
++    expect(deleted).toBe(false);
++    expect(deleteByDocSpy).not.toHaveBeenCalled();
++    expect(regDeleteSpy).not.toHaveBeenCalled();
++  });
++
++  it("Section 3.B: registry recovery requires complete verified identity, defaults staged docs to Private, and blocks shared fallbacks", async () => {
++    const pdf = makePdfFile("private-agenda.pdf", "%PDF-1.4\n%%private\n");
++
++    await expect(
++      stageTemplateFieldFile({
++        file: pdf,
++        tenantId: TENANT_ID,
++        actorUserId: ACTOR_ID,
++        meetingKey: "draft",
++        fieldKey: "brief_file",
++      }),
++    ).rejects.toThrow(/scoped meeting identifier/i);
++
++    await expect(
++      stageTemplateFieldFile({
++        file: pdf,
++        tenantId: TENANT_ID,
++        actorUserId: ACTOR_ID,
++        meetingKey: "MTG-SEC-1",
++        fieldKey: "attachment",
++      }),
++    ).rejects.toThrow(/valid template field key/i);
++
++    const regSpy = vi
++      .spyOn(convayAuth, "registry")
++      .mockRejectedValueOnce(new Error("Ambiguous network failure after create"))
++      .mockResolvedValueOnce({ records: [], revision: 1 });
++    vi.spyOn(supabaseDocumentContentStore, "putOriginalFile").mockResolvedValue("file:ok:ok");
++
++    // 1. Registry lookup returning incomplete row (missing created_by) must FAIL recovery cleanly
++    vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValueOnce(
++      new Response(
++        JSON.stringify([
++          {
++            record_id: "DOC-WRONG",
++            tenant_id: TENANT_ID,
++            payload: { doc_name: "private-agenda.pdf", file_size: pdf.size },
++          },
++        ]),
++        { status: 200, headers: { "Content-Type": "application/json" } },
++      ),
++    );
++
++    await expect(
++      stageTemplateFieldFile({
++        file: pdf,
++        tenantId: TENANT_ID,
++        actorUserId: ACTOR_ID,
++        meetingKey: "MTG-SEC-1",
++        fieldKey: "brief_file",
++      }),
++    ).rejects.toThrow(/Ambiguous network failure after create/i);
++
++    // Default confidentiality must preserve Private (never silently downgrade to Internal)
++    const docCreatePayload = regSpy.mock.calls[0]?.[2] as Record<string, unknown>;
++    expect(docCreatePayload.confidentiality).toBe("Private");
++
++    // 2. Retry succeeds when complete verified identity matches tenant_id, created_by, doc_id, doc_name, file_size
++    regSpy.mockReset();
++    regSpy
++      .mockRejectedValueOnce(new Error("Duplicate after retry"))
++      .mockResolvedValue({ records: [], revision: 1 });
++    const recoveredDocId = String(docCreatePayload.doc_id);
++    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
++      if (path.includes("/rest/v1/convay_entity_records")) {
++        return new Response(
++          JSON.stringify([
++            {
++              record_id: recoveredDocId,
++              tenant_id: TENANT_ID,
++              created_by: ACTOR_ID,
++              payload: {
++                doc_id: recoveredDocId,
++                doc_name: "private-agenda.pdf",
++                file_size: pdf.size,
++              },
++            },
++          ]),
++          { status: 200, headers: { "Content-Type": "application/json" } },
++        );
++      }
++      if (path.includes("/rest/v1/rpc/convay_read_staged_file_reference")) {
++        const body = JSON.parse(String(init?.body ?? "{}"));
++        return new Response(
++          JSON.stringify({
++            document_id: body.p_document_id,
++            version_id: body.p_version_id,
++            content_id: `file:${body.p_document_id}:${body.p_version_id}`,
++            storage_path: `${body.p_document_id}/${body.p_version_id}/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`,
++            storage_version: "etag-v1",
++          }),
++          { status: 200, headers: { "Content-Type": "application/json" } },
++        );
++      }
++      return new Response("[]", { status: 200 });
++    });
++
++    const staged = await stageTemplateFieldFile({
++      file: pdf,
++      tenantId: TENANT_ID,
++      actorUserId: ACTOR_ID,
++      meetingKey: "MTG-SEC-1",
++      fieldKey: "brief_file",
++    });
++    expect(staged.document_id).toBe(recoveredDocId);
++    expect(staged.document_id).toMatch(/^DOC-[0-9A-F]{32}$/);
++    expect(staged.version_id).toMatch(/^DV-[0-9A-F]{32}$/);
++  });
+ });
+diff --git a/src/test/custom-lifecycle-editor.test.tsx b/src/test/custom-lifecycle-editor.test.tsx
+index 86ca00c..b37ca11 100644
+--- a/src/test/custom-lifecycle-editor.test.tsx
++++ b/src/test/custom-lifecycle-editor.test.tsx
+@@ -1,10 +1,32 @@
+ import React from "react";
++import "@testing-library/jest-dom/vitest";
+ import {fireEvent,render,screen,waitFor,within} from "@testing-library/react";
+ import {describe,it,expect,vi,beforeEach} from "vitest";
+ import {CustomLifecycleAnswers} from "../app/pages/meetings/templateEngine/CustomLifecycleAnswers";
++import {SavedMeetingTemplatePanel} from "../app/pages/meetings/templateEngine/SavedMeetingTemplatePanel";
+ import {cloneStepFromCatalog} from "../app/pages/meetings/templateEngine/meetingStepCatalog";
+-import {resolvePhaseScope,readPhaseAnswers,savePhaseAnswers,type PhaseSnapshot} from "../app/services/meetings/phaseAnswerService";
+-vi.mock("../app/services/meetings/phaseAnswerService",()=>({resolvePhaseScope:vi.fn(),readPhaseAnswers:vi.fn(),savePhaseAnswers:vi.fn()}));
++import {postTemplateAction} from "../app/pages/meetings/templateEngine/savedTemplateActions";
++import {
++  PhaseSqlContractError,
++  resolvePhaseScope,
++  readPhaseAnswers,
++  savePhaseAnswers,
++  type PhaseSnapshot,
++} from "../app/services/meetings/phaseAnswerService";
++import * as stagedFileService from "../app/services/meetings/stagedFileService";
++import { convayAuth } from "../app/services/supabase/convayAuth";
++vi.mock("../app/services/meetings/phaseAnswerService", async (importOriginal) => {
++  const actual = await importOriginal<typeof import("../app/services/meetings/phaseAnswerService")>();
++  return {
++    ...actual,
++    resolvePhaseScope: vi.fn(),
++    readPhaseAnswers: vi.fn(),
++    savePhaseAnswers: vi.fn(),
++  };
++});
++const TENANT_ID="11111111-1111-4111-8111-111111111111";
++const ACTOR_ID="22222222-2222-4222-8222-222222222222";
++const TEMPLATE_ID="33333333-3333-4333-8333-333333333333";
+ const step=cloneStepFromCatalog("MT-41",[],{title:"Live custom data",phase:"during_meeting"});
+ step.sections[0].fields.push({id:"count_id",key:"count",label:"Count",uiType:"number",sqlType:"number",width:"half",required:true},
+   {id:"detail_id",key:"detail",label:"Detail",uiType:"text",sqlType:"text",width:"full",required:true,condition:{fieldKey:"count",operator:"truthy"}});
+@@ -12,6 +34,7 @@ const scope={tenantId:"tenant",recordId:"record",meetingId:"meeting",templateId:
+ const meeting={id:"record",meeting_id:"meeting",template_id:"template",template_revision:1};
+ const snapshot:PhaseSnapshot={scope,meetingRevision:1,phaseRevision:0,stepRevision:0,answers:{count:0},canWrite:true};
+ beforeEach(()=>{
++  vi.restoreAllMocks();
+   vi.resetAllMocks();
+   vi.mocked(resolvePhaseScope).mockResolvedValue(scope);
+   vi.mocked(readPhaseAnswers).mockResolvedValue(snapshot);
+@@ -52,4 +75,234 @@ describe("Custom lifecycle editor interaction",()=>{
+     expect(screen.queryByRole("button",{name:"Edit recorded answers"})).not.toBeInTheDocument();
+     expect(savePhaseAnswers).not.toHaveBeenCalled();
+   });
++
++  it("Batch C: stages file attachments cleanly, renders authorized downloads, and fails closed if SQL v2 certification rejects",async()=>{
++    const fileStep=cloneStepFromCatalog("MT-41",[],{title:"Closure Evidence",phase:"post_meeting"});
++    fileStep.sections[0].fields=[
++      {id:"evidence_file",key:"evidence_file",label:"Signed Minutes File",uiType:"file",sqlType:"file",width:"full",required:true},
++      {id:"approver_user",key:"approver_user",label:"Approver",uiType:"select",sqlType:"string",width:"half",required:true,optionsSource:"bms_users"},
++    ];
++    const v2Scope={tenantId:TENANT_ID,recordId:"MTG-700",meetingId:"MTG-700",templateId:TEMPLATE_ID,templateRevision:1,stepId:fileStep.id,phase:"post_meeting" as const,actorId:ACTOR_ID};
++    const existingRef={
++      document_id:"DOC-EX1",
++      version_id:"DV-EX1",
++      content_id:"file:DOC-EX1:DV-EX1",
++      storage_path:"DOC-EX1/DV-EX1/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
++      storage_version:"v1",
++    };
++    const newRef={
++      document_id:"DOC-NEW1",
++      version_id:"DV-NEW1",
++      content_id:"file:DOC-NEW1:DV-NEW1",
++      storage_path:"DOC-NEW1/DV-NEW1/original/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
++      storage_version:"etag-2",
++    };
++    const initialSnap:PhaseSnapshot={
++      scope:v2Scope,
++      meetingRevision:2,
++      phaseRevision:1,
++      stepRevision:1,
++      answers:{evidence_file:[existingRef],approver_user:ACTOR_ID},
++      canWrite:true,
++    };
++    vi.mocked(resolvePhaseScope).mockResolvedValue(v2Scope);
++    vi.mocked(readPhaseAnswers).mockResolvedValue(initialSnap);
++    vi.spyOn(stagedFileService,"resolveStagedFileMetadata").mockResolvedValue({
++      [existingRef.content_id]:"initial-minutes.pdf",
++      [existingRef.document_id]:"initial-minutes.pdf",
++      [newRef.content_id]:"signed-addendum.pdf",
++      [newRef.document_id]:"signed-addendum.pdf",
++    });
++    const stageSpy=vi.spyOn(stagedFileService,"stageTemplateFieldFile").mockResolvedValue(newRef);
++
++    vi.mocked(savePhaseAnswers).mockRejectedValueOnce(
++      new PhaseSqlContractError(
++        "Additional SQL phase certification is required for linked options, attachments, regex validation, cross-step visibility, or non-MT-41 step answers.",
++        {definitiveRejection:true},
++      ),
++    ).mockResolvedValueOnce({
++      ...initialSnap,
++      phaseRevision:2,
++      stepRevision:2,
++      answers:{evidence_file:[existingRef,newRef],approver_user:ACTOR_ID},
++    });
++
++    render(
++      <CustomLifecycleAnswers
++        meeting={{id:"MTG-700",meeting_id:"MTG-700",tenant_id:TENANT_ID,template_id:TEMPLATE_ID,template_revision:1}}
++        step={fileStep}
++        actorId={ACTOR_ID}
++        tenantId={TENANT_ID}
++        linkedOptions={{bmsUsers:[{value:ACTOR_ID,label:"Ayesha Rahman"}]}}
++      />,
++    );
++
++    await waitFor(()=>{
++      expect(screen.getByText("initial-minutes.pdf")).toBeInTheDocument();
++      expect(screen.getByText("Ayesha Rahman")).toBeInTheDocument();
++    });
++    expect(screen.getByRole("button",{name:"Download initial-minutes.pdf"})).toBeInTheDocument();
++
++    fireEvent.click(screen.getByRole("button",{name:"Edit recorded answers"}));
++    const dialog=screen.getByRole("dialog",{name:"Closure Evidence"});
++    const fileInput=dialog.querySelector('input[type="file"]') as HTMLInputElement;
++    const pdf=new File(["%PDF-1.4\n%%test\n"],"signed-addendum.pdf",{type:"application/pdf"});
++    fireEvent.change(fileInput,{target:{files:[pdf]}});
++    await within(dialog).findByText("signed-addendum.pdf");
++    fireEvent.click(within(dialog).getByRole("button",{name:"Save answers"}));
++
++    // Attempt 1 surfaces SQL v2 certification blocker without reporting success
++    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/SQL phase certification is required/i);
++    expect(stageSpy).toHaveBeenCalledTimes(1);
++    expect(screen.queryByText("Answers saved and verified.")).not.toBeInTheDocument();
++
++    // Retry after SQL v2 approval succeeds and displays newly verified file attachment
++    fireEvent.click(within(dialog).getByRole("button",{name:"Save answers"}));
++    await screen.findByText("Answers saved and verified.");
++    expect(screen.getByText("signed-addendum.pdf")).toBeInTheDocument();
++  });
++
++  it("Batch C: SavedMeetingTemplatePanel falls back cleanly on non-MT-41 steps for v1 SQL while preserving native actions",async()=>{
++    const before=cloneStepFromCatalog("MT-01",[]);
++    const minutesStep=cloneStepFromCatalog("MT-34",[before]);
++    minutesStep.sections[0].fields.push({
++      id:"minutes_summary",
++      key:"minutes_summary",
++      label:"Minutes Summary",
++      uiType:"text",
++      sqlType:"text",
++      width:"full",
++      required:false,
++    });
++
++    vi.mocked(resolvePhaseScope).mockResolvedValue({
++      tenantId:TENANT_ID,
++      recordId:"MTG-800",
++      meetingId:"MTG-800",
++      templateId:TEMPLATE_ID,
++      templateRevision:1,
++      stepId:minutesStep.id,
++      phase:"post_meeting",
++      actorId:ACTOR_ID,
++    });
++    vi.mocked(readPhaseAnswers).mockRejectedValue(
++      new PhaseSqlContractError(
++        "Additional SQL phase certification is required for linked options, attachments, regex validation, cross-step visibility, or non-MT-41 step answers.",
++        {definitiveRejection:true},
++      ),
++    );
++    vi.spyOn(convayAuth,"authenticatedRequest").mockResolvedValue(new Response("[]",{status:200}));
++
++    const nativeActionSpy=vi.fn();
++    render(
++      <SavedMeetingTemplatePanel
++        actorId={ACTOR_ID}
++        phases={["post_meeting"]}
++        meeting={{
++          id:"MTG-800",
++          meeting_id:"MTG-800",
++          tenant_id:TENANT_ID,
++          template_id:TEMPLATE_ID,
++          template_revision:1,
++          template_title:"Board Minutes Flow",
++          template_snapshot_json:JSON.stringify({steps:[before,minutesStep]}),
++          custom_fields_json:JSON.stringify({minutes_summary:"Draft approved by chair"}),
++        }}
++        renderAction={(s)=>{
++          const act=postTemplateAction(s);
++          return act?<button type="button" onClick={()=>nativeActionSpy(act)}>Open {s.title}</button>:null;
++        }}
++      />,
++    );
++
++    await waitFor(()=>{
++      expect(screen.getByText("Draft approved by chair")).toBeInTheDocument();
++    });
++    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
++    fireEvent.click(screen.getByRole("button",{name:`Open ${minutesStep.title}`}));
++    expect(nativeActionSpy).toHaveBeenCalledWith("prepare_minutes");
++  });
++
++  it("Batch C: lazily queries bms.govbodies and bms.agenda (preserving record_id over payload.id) when linkedOptions are omitted",async()=>{
++    const linkedStep=cloneStepFromCatalog("MT-41",[],{title:"Governance Signoff",phase:"post_meeting"});
++    linkedStep.sections[0].fields=[
++      {id:"gov_body",key:"gov_body",label:"Governance Body",uiType:"select",sqlType:"string",width:"half",required:true,optionsSource:"governance_bodies"},
++      {id:"approved_agenda",key:"approved_agenda",label:"Approved Agenda",uiType:"select",sqlType:"string",width:"half",required:false,optionsSource:"approved_agendas"},
++    ];
++    const linkedScope={
++      tenantId:TENANT_ID,
++      recordId:"MTG-900",
++      meetingId:"MTG-900",
++      templateId:TEMPLATE_ID,
++      templateRevision:1,
++      stepId:linkedStep.id,
++      phase:"post_meeting" as const,
++      actorId:ACTOR_ID,
++    };
++    vi.mocked(resolvePhaseScope).mockResolvedValue(linkedScope);
++    vi.mocked(readPhaseAnswers).mockResolvedValue({
++      scope:linkedScope,
++      meetingRevision:1,
++      phaseRevision:0,
++      stepRevision:0,
++      answers:{gov_body:"GOV-REC-01"},
++      canWrite:true,
++    });
++
++    const requestedUrls:string[]=[];
++    vi.spyOn(convayAuth,"authenticatedRequest").mockImplementation(async(url)=>{
++      requestedUrls.push(String(url));
++      if(String(url).includes("entity_key=eq.bms.govbodies")){
++        return new Response(
++          JSON.stringify([{record_id:"GOV-REC-01",payload:{id:"STALE-PAYLOAD-ID",body_name:"Audit Committee",status:"Active"}}]),
++          {status:200,headers:{"Content-Type":"application/json"}},
++        );
++      }
++      if(String(url).includes("entity_key=eq.bms.agenda")){
++        return new Response(
++          JSON.stringify([{record_id:"AG-REC-01",payload:{id:"STALE-AG-ID",agenda_id:"AG-2026-01",agenda_title:"Q4 Statutory Accounts",approval_status:"Approved"}}]),
++          {status:200,headers:{"Content-Type":"application/json"}},
++        );
++      }
++      return new Response("[]",{status:200,headers:{"Content-Type":"application/json"}});
++    });
++
++    render(
++      <CustomLifecycleAnswers
++        meeting={{id:"MTG-900",meeting_id:"MTG-900",tenant_id:TENANT_ID,template_id:TEMPLATE_ID,template_revision:1}}
++        step={linkedStep}
++        actorId={ACTOR_ID}
++        tenantId={TENANT_ID}
++      />,
++    );
++
++    await screen.findByText("Audit Committee");
++    expect(requestedUrls.some((u)=>u.includes("entity_key=eq.bms.govbodies"))).toBe(true);
++    expect(requestedUrls.some((u)=>u.includes("entity_key=eq.bms.agenda"))).toBe(true);
++    expect(requestedUrls.some((u)=>u.includes("bms.governance")||u.includes("bms.agendas"))).toBe(false);
++
++    vi.mocked(savePhaseAnswers).mockResolvedValueOnce({
++      scope:linkedScope,
++      meetingRevision:1,
++      phaseRevision:1,
++      stepRevision:1,
++      answers:{gov_body:"GOV-REC-01",approved_agenda:"AG-2026-01 — Q4 Statutory Accounts"},
++      canWrite:true,
++    });
++
++    fireEvent.click(screen.getByRole("button",{name:"Edit recorded answers"}));
++    const dialog=screen.getByRole("dialog",{name:"Governance Signoff"});
++    const bodyCombo=within(dialog).getByRole("combobox",{name:/Governance Body/i});
++    expect(bodyCombo).toHaveTextContent("Audit Committee");
++    const agendaCombo=within(dialog).getByRole("combobox",{name:/Approved Agenda/i});
++    fireEvent.mouseDown(agendaCombo);
++    fireEvent.click(await screen.findByRole("option",{name:"AG-2026-01 — Q4 Statutory Accounts"}));
++    fireEvent.click(within(dialog).getByRole("button",{name:"Save answers"}));
++    await screen.findByText("Answers saved and verified.");
++    expect(savePhaseAnswers).toHaveBeenCalledWith(
++      expect.objectContaining({
++        answers:{gov_body:"GOV-REC-01",approved_agenda:"AG-2026-01 — Q4 Statutory Accounts"},
++      }),
++    );
++  });
+ });
+diff --git a/src/test/phase-answer-service.test.ts b/src/test/phase-answer-service.test.ts
+index d1fbfbc..7ca1692 100644
+--- a/src/test/phase-answer-service.test.ts
++++ b/src/test/phase-answer-service.test.ts
+@@ -2,7 +2,15 @@ import {describe,it,expect,vi} from "vitest";
+ vi.mock("../app/services/supabase/convayAuth",()=>({convayAuth:{authenticatedRequest:vi.fn()}}));
+ import {parsePhaseSnapshot,equalPhaseAnswers,type PhaseScope} from "../app/services/meetings/phaseAnswerService";
+ import {cloneStepFromCatalog} from "../app/pages/meetings/templateEngine/meetingStepCatalog";
+-import {normalizePhaseAnswers,phaseEditorFields} from "../app/pages/meetings/templateEngine/phaseAnswerFields";
++import {
++  assessPhaseStepSqlSupport,
++  buildPhaseLinkedOptions,
++  isEditableLifecyclePhaseStep,
++  normalizePhaseAnswers,
++  normalizePhaseAnswersWithContext,
++  phaseEditorFields,
++  resolvePhaseEditorFields,
++} from "../app/pages/meetings/templateEngine/phaseAnswerFields";
+ const scope:PhaseScope={tenantId:"tenant",recordId:"record",meetingId:"meeting",templateId:"template",templateRevision:2,stepId:"custom",phase:"during_meeting",actorId:"actor"};
+ const raw={state:"read",tenant_id:"tenant",record_id:"record",meeting_id:"meeting",template_id:"template",template_revision:2,step_id:"custom",phase:"during_meeting",actor_id:"actor",meeting_revision:3,phase_revision:0,step_revision:0,answers:{note:"Initial"},can_write:true};
+ describe("Verified custom lifecycle answer client",()=>{
+@@ -42,4 +50,142 @@ describe("Phase editor typed visibility parity",()=>{
+     step.sections[0].fields[0].condition={fieldKey:"foreign",operator:"truthy"};
+     expect(phaseEditorFields(step)).toBeNull();
+   });
++  it("matches numeric zero symmetrically whether condition value is '0' or 0",()=>{
++    const step=cloneStepFromCatalog("MT-41",[],{title:"Zero equals custom live",phase:"during_meeting"});
++    step.sections[0].fields.push(
++      {id:"count_id",key:"count",label:"Count",uiType:"number",sqlType:"number",width:"half",required:true},
++      {id:"zero_note_id",key:"zero_note",label:"Zero Reason",uiType:"text",sqlType:"text",width:"full",required:true,condition:{fieldKey:"count",operator:"equals",value:"0"}},
++    );
++    const fields=phaseEditorFields(step)!;
++    expect(fields[1].visibleWhen?.({count:"0"})).toBe(true);
++    expect(fields[1].visibleWhen?.({count:"1"})).toBe(false);
++    expect(normalizePhaseAnswers(step,{count:"0",zero_note:"No items"})).toEqual({count:0,zero_note:"No items"});
++    expect(()=>normalizePhaseAnswers(step,{count:"0",zero_note:""})).toThrow("Zero Reason is required");
++    expect(normalizePhaseAnswers(step,{count:"1",zero_note:"Ignored"})).toEqual({count:1});
++  });
++});
++
++describe("Batch C: Extended phase editor fields (linked, staged files, regex, cross-step & non-MT-41)",()=>{
++  it("maps linked options, staged files, regex patterns, cross-step dependencies, and non-MT-41 steps",()=>{
++    const planStep=cloneStepFromCatalog("MT-02",[],{title:"Planning Gate",phase:"planning"});
++    planStep.sections[0].fields=[
++      {id:"requires_signoff",key:"requires_signoff",label:"Requires Signoff",uiType:"toggle",sqlType:"boolean",width:"half"},
++    ];
++    const postStep=cloneStepFromCatalog("MT-34",[planStep],{title:"Finalize Minutes",phase:"post_meeting"});
++    postStep.sections[0].fields.push(
++      {
++        id:"reviewer_id",
++        key:"reviewer",
++        label:"Minutes Reviewer",
++        uiType:"searchable-select",
++        sqlType:"string",
++        width:"half",
++        required:true,
++        optionsSource:"bms_users",
++        condition:{fieldKey:"requires_signoff",operator:"equals",value:true},
++      },
++      {
++        id:"ref_code",
++        key:"ref_code",
++        label:"Minutes Code",
++        uiType:"text",
++        sqlType:"string",
++        width:"half",
++        required:true,
++        validation:{pattern:"^MIN-[0-9]{4}$"},
++      },
++      {
++        id:"signed_pack",
++        key:"signed_pack",
++        label:"Signed Packet",
++        uiType:"file",
++        sqlType:"file",
++        width:"full",
++        required:false,
++      },
++    );
++
++    expect(phaseEditorFields(postStep)).toBeNull();
++    expect(isEditableLifecyclePhaseStep(postStep)).toBe(true);
++
++    const support=assessPhaseStepSqlSupport(postStep,[planStep,postStep]);
++    expect(support.supportedInSqlV1).toBe(false);
++    expect(support.reasons).toEqual(
++      expect.arrayContaining(["non_mt41_step","linked_options","regex_pattern","file_field","cross_step_condition"]),
++    );
++
++    const linkedOptions=buildPhaseLinkedOptions({
++      bmsUsers:[
++        {id:"user-1",name:"Ayesha",designation:"Company Secretary",status:"Active"},
++        {id:"user-inactive",name:"Former Member",status:"Inactive"},
++      ],
++    });
++    const resolved=resolvePhaseEditorFields(postStep,{
++      allSteps:[planStep,postStep],
++      baseAnswers:{requires_signoff:true},
++      linkedOptions,
++    });
++    expect(resolved).not.toBeNull();
++    const reviewerField=resolved!.find((f)=>f.key==="reviewer");
++    expect(reviewerField?.options).toEqual([{value:"user-1",label:"Ayesha — Company Secretary"}]);
++    expect(reviewerField?.visibleWhen?.({})).toBe(true);
++
++    // Cross-step parent false hides conditional linked field cleanly
++    expect(
++      normalizePhaseAnswersWithContext(
++        postStep,
++        {ref_code:"MIN-2026",reviewer:"user-inactive"},
++        {allSteps:[planStep,postStep],baseAnswers:{requires_signoff:false},linkedOptions},
++      ),
++    ).toEqual({ref_code:"MIN-2026"});
++
++    // Rejects invalid regex & inactive linked option when visible
++    expect(()=>
++      normalizePhaseAnswersWithContext(
++        postStep,
++        {ref_code:"BAD",reviewer:"user-1"},
++        {allSteps:[planStep,postStep],baseAnswers:{requires_signoff:true},linkedOptions},
++      ),
++    ).toThrow(/required format/i);
++
++    expect(()=>
++      normalizePhaseAnswersWithContext(
++        postStep,
++        {ref_code:"MIN-2026",reviewer:"user-inactive"},
++        {allSteps:[planStep,postStep],baseAnswers:{requires_signoff:true},linkedOptions},
++      ),
++    ).toThrow(/unavailable or inactive/i);
++
++    // Strips extra keys from StagedFileReference and rejects un-staged File instances
++    const stagedRef={
++      document_id:"DOC-101",
++      version_id:"DV-101",
++      content_id:"file:DOC-101:DV-101",
++      storage_path:"DOC-101/DV-101/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
++      storage_version:"v1",
++      extra_field:"must_strip",
++    };
++    const normalized=normalizePhaseAnswersWithContext(
++      postStep,
++      {ref_code:"MIN-2026",reviewer:"user-1",signed_pack:[stagedRef as never]},
++      {allSteps:[planStep,postStep],baseAnswers:{requires_signoff:true},linkedOptions},
++    );
++    expect(normalized.signed_pack).toEqual([
++      {
++        document_id:"DOC-101",
++        version_id:"DV-101",
++        content_id:"file:DOC-101:DV-101",
++        storage_path:"DOC-101/DV-101/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
++        storage_version:"v1",
++      },
++    ]);
++    const rawFile=new File(["%PDF-1.4\n"],"draft.pdf",{type:"application/pdf"});
++    expect(()=>
++      normalizePhaseAnswersWithContext(
++        postStep,
++        {ref_code:"MIN-2026",reviewer:"user-1",signed_pack:[rawFile]},
++        {allSteps:[planStep,postStep],baseAnswers:{requires_signoff:true},linkedOptions},
++      ),
++    ).toThrow(/Stage attachments before saving/i);
++  });
+ });
+diff --git a/src/test/staged-file-pure-logic.node.test.ts b/src/test/staged-file-pure-logic.node.test.ts
+index ce937bc..1d2564b 100644
+--- a/src/test/staged-file-pure-logic.node.test.ts
++++ b/src/test/staged-file-pure-logic.node.test.ts
+@@ -1,9 +1,11 @@
+ import { test, assert } from "vitest";
+ import {
++  assertValidStagedFileScopeKey,
+   assertValidStagedFileTenant,
+   computeDeterministicStagedIds,
+   isStagedFileReference,
+   normalizeStagedFileActorDisplayName,
++  resolveStagedFileConfidentiality,
+   toCanonicalStagedFileReference,
+   type StagedFileReference,
+ } from "../app/services/meetings/stagedFileService";
+@@ -19,6 +21,24 @@ test("assertValidStagedFileTenant accepts valid UUIDs and rejects missing or gue
+   assert.throws(() => assertValidStagedFileTenant("default_tenant"), /active company workspace session/i);
+ });
+ 
++test("assertValidStagedFileScopeKey rejects empty or shared draft/meeting/attachment fallbacks", () => {
++  assert.strictEqual(assertValidStagedFileScopeKey("MTG-100", "meeting"), "MTG-100");
++  assert.strictEqual(assertValidStagedFileScopeKey("brief_file", "field"), "brief_file");
++  assert.throws(() => assertValidStagedFileScopeKey("", "meeting"), /scoped meeting identifier/i);
++  assert.throws(() => assertValidStagedFileScopeKey("draft", "meeting"), /scoped meeting identifier/i);
++  assert.throws(() => assertValidStagedFileScopeKey("meeting", "meeting"), /scoped meeting identifier/i);
++  assert.throws(() => assertValidStagedFileScopeKey("attachment", "field"), /valid template field key/i);
++});
++
++test("resolveStagedFileConfidentiality defaults to Private and never downgrades Private to Internal", () => {
++  assert.strictEqual(resolveStagedFileConfidentiality(undefined), "Private");
++  assert.strictEqual(resolveStagedFileConfidentiality(""), "Private");
++  assert.strictEqual(resolveStagedFileConfidentiality("Private"), "Private");
++  assert.strictEqual(resolveStagedFileConfidentiality("Confidential"), "Confidential");
++  assert.strictEqual(resolveStagedFileConfidentiality("Restricted"), "Restricted");
++  assert.throws(() => resolveStagedFileConfidentiality("InvalidLevel"), /Invalid confidentiality classification/i);
++});
++
+ test("normalizeStagedFileActorDisplayName refuses Current User and anonymous aliases", () => {
+   const actorId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+   assert.strictEqual(normalizeStagedFileActorDisplayName("Current User", actorId), actorId);
+@@ -63,41 +83,52 @@ test("isStagedFileReference & toCanonicalStagedFileReference enforce exact SQL-0
+   );
+ });
+ 
+-test("computeDeterministicStagedIds is deterministic within scope and isolated across actors/tenants/fields", () => {
++test("computeDeterministicStagedIds produces collision-resistant 128-bit SHA-256 IDs isolated across scopes", () => {
+   const base = computeDeterministicStagedIds({
+     tenantId: TENANT_A,
+     actorUserId: "user-1",
+     meetingKey: "MTG-100",
+     fieldKey: "brief_file",
+-    fileFingerprint: "brief.pdf:1024:100:application/pdf",
++    fileFingerprint: "brief.pdf:1024:100:application/pdf:sha256-deadbeef",
+   });
+   const same = computeDeterministicStagedIds({
+     tenantId: TENANT_A,
+     actorUserId: "user-1",
+     meetingKey: "MTG-100",
+     fieldKey: "brief_file",
+-    fileFingerprint: "brief.pdf:1024:100:application/pdf",
++    fileFingerprint: "brief.pdf:1024:100:application/pdf:sha256-deadbeef",
+   });
+   const otherTenant = computeDeterministicStagedIds({
+     tenantId: TENANT_B,
+     actorUserId: "user-1",
+     meetingKey: "MTG-100",
+     fieldKey: "brief_file",
+-    fileFingerprint: "brief.pdf:1024:100:application/pdf",
++    fileFingerprint: "brief.pdf:1024:100:application/pdf:sha256-deadbeef",
+   });
+   const otherActor = computeDeterministicStagedIds({
+     tenantId: TENANT_A,
+     actorUserId: "user-2",
+     meetingKey: "MTG-100",
+     fieldKey: "brief_file",
+-    fileFingerprint: "brief.pdf:1024:100:application/pdf",
++    fileFingerprint: "brief.pdf:1024:100:application/pdf:sha256-deadbeef",
+   });
+ 
+   assert.deepEqual(base, same);
+-  assert.match(base.documentId, /^DOC-[0-9A-F]{10}$/);
+-  assert.match(base.versionId, /^DV-[0-9A-F]{10}$/);
++  assert.match(base.documentId, /^DOC-[0-9A-F]{32}$/);
++  assert.match(base.versionId, /^DV-[0-9A-F]{32}$/);
+   assert.notStrictEqual(base.documentId, otherTenant.documentId);
+   assert.notStrictEqual(base.documentId, otherActor.documentId);
++  assert.throws(
++    () =>
++      computeDeterministicStagedIds({
++        tenantId: TENANT_A,
++        actorUserId: "user-1",
++        meetingKey: "draft",
++        fieldKey: "brief_file",
++        fileFingerprint: "brief.pdf:1024:100:application/pdf",
++      }),
++    /scoped meeting identifier/i,
++  );
+ });
+ 
+ test("savedTemplateValue formats StagedFileReference arrays cleanly using resolved names or safe document_id fallback", () => {
+diff --git a/vite.config.ts b/vite.config.ts
+index 66389f2..2e75f66 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -16,9 +16,4 @@ export default defineConfig({
+     port: 3000,
+     allowedHosts: true,
+   },
+-  preview: {
+-    host: '0.0.0.0',
+-    port: 3000,
+-    allowedHosts: true,
+-  },
+ });
