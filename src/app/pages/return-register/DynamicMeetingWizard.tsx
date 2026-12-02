@@ -64,6 +64,7 @@ import {
   clearStagedFileCheckpoints,
   isStagedFileReference,
   MAX_STAGED_TEMPLATE_FILES,
+  removeUncommittedStagedFile,
   stageTemplateFieldFile,
   toCanonicalStagedFileReference,
   type StagedFileReference,
@@ -213,6 +214,7 @@ export function DynamicMeetingWizard({
   const submitLock = useRef(false);
   const submitRequestIdRef = useRef<string>(crypto.randomUUID());
   const pendingMeetingIdRef = useRef<string | null>(null);
+  const newlyStagedRefsRef = useRef<Map<string, StagedFileReference>>(new Map());
   const allocateNewMeetingIdRef = useRef(allocateNewMeetingId);
   allocateNewMeetingIdRef.current = allocateNewMeetingId;
   const [recoveryStorageError, setRecoveryStorageError] = useState<string | null>(null);
@@ -353,6 +355,7 @@ export function DynamicMeetingWizard({
     setCrossTabActiveSubmit(false);
     submitLock.current = false;
     pendingMeetingIdRef.current = null;
+    newlyStagedRefsRef.current.clear();
 
     if (isPreview) {
       setCurrentStep(restoredStep);
@@ -901,6 +904,8 @@ export function DynamicMeetingWizard({
           governanceBodies={governanceBodies}
           quorumRules={quorumRules}
           bmsUsers={bmsUsers}
+          tenantId={currentTenant}
+          actorUserId={currentActorId || null}
         />
       );
     }
@@ -1087,6 +1092,7 @@ export function DynamicMeetingWizard({
   };
 
   const handleCancelClose = useCallback(() => {
+    let allowPendingCleanup = true;
     if (!isPreview && !wizardDraftId && hasAuthenticatedActor && pendingMeetingIdRef.current) {
       try {
         const unresolved = findPendingSubmissionIntent(
@@ -1102,9 +1108,30 @@ export function DynamicMeetingWizard({
         ) {
           clearPendingNewMeetingIdentity(currentTenant, currentActorId, pendingTemplateScope);
           pendingMeetingIdRef.current = null;
+        } else {
+          allowPendingCleanup = false;
         }
       } catch {
+        allowPendingCleanup = false;
         // Keep close non-blocking; recovery storage errors still fail closed on next open.
+      }
+    }
+    if (
+      !isPreview &&
+      !wizardDraftId &&
+      hasAuthenticatedActor &&
+      allowPendingCleanup &&
+      currentTenant &&
+      newlyStagedRefsRef.current.size > 0
+    ) {
+      const orphaned = Array.from(newlyStagedRefsRef.current.values());
+      newlyStagedRefsRef.current.clear();
+      for (const ref of orphaned) {
+        void removeUncommittedStagedFile({
+          ref,
+          tenantId: currentTenant,
+          actorUserId: currentActorId,
+        });
       }
     }
     onClose();
@@ -1148,13 +1175,13 @@ export function DynamicMeetingWizard({
     [definition],
   );
 
-  const sanitizeHiddenTemplateFiles = useCallback(
+  const sanitizeHiddenTemplateFields = useCallback(
     (vals: Record<string, unknown>): Record<string, unknown> => {
       const visibleKeys = resolveVisibleTemplateFieldKeys(definition, vals);
       const out = { ...vals };
       for (const step of definition.steps) {
         for (const field of collectStepFields(step)) {
-          if (field.uiType === "file" && !visibleKeys.has(field.key)) {
+          if (!visibleKeys.has(field.key)) {
             delete out[field.key];
           }
         }
@@ -1170,7 +1197,7 @@ export function DynamicMeetingWizard({
       meetingKey: string,
       stepIdx: number,
     ): Promise<boolean> => {
-      const sanitized = sanitizeHiddenTemplateFiles(targetPayload);
+      const sanitized = sanitizeHiddenTemplateFields(targetPayload);
       for (const k of Object.keys(targetPayload)) {
         if (!Object.prototype.hasOwnProperty.call(sanitized, k)) {
           delete targetPayload[k];
@@ -1215,6 +1242,7 @@ export function DynamicMeetingWizard({
               meetingKey,
               fieldKey: group.field.key,
             });
+            newlyStagedRefsRef.current.set(staged.content_id, staged);
             if (!seenContent.has(staged.content_id)) {
               seenContent.add(staged.content_id);
               dedupedRefs.push(staged);
@@ -1235,7 +1263,7 @@ export function DynamicMeetingWizard({
       return stagedAny;
     },
     [
-      sanitizeHiddenTemplateFiles,
+      sanitizeHiddenTemplateFields,
       collectPendingVisibleTemplateFiles,
       hasAuthenticatedActor,
       currentUser?.name,
@@ -1282,7 +1310,7 @@ export function DynamicMeetingWizard({
     }
     submitLock.current = true;
     setDraftSaving(true);
-    const merged: Record<string, unknown> = {
+    const merged: Record<string, unknown> = sanitizeHiddenTemplateFields({
       ...stepValues,
       ...latestValuesRef.current,
       _current_step: currentStep,
@@ -1290,7 +1318,7 @@ export function DynamicMeetingWizard({
       ...(!wizardDraftId && pendingMeetingIdRef.current
         ? { _pending_meeting_id: pendingMeetingIdRef.current }
         : {}),
-    };
+    });
     const targetMeetingKey = (wizardDraftId || pendingMeetingIdRef.current || "").trim();
     let stagedAnyFiles = false;
     try {
@@ -1299,6 +1327,7 @@ export function DynamicMeetingWizard({
       }
       const savedId = await onSaveDraft(merged, wizardDraftId ?? undefined, templateContext);
       if (typeof savedId === "string" && savedId) {
+        newlyStagedRefsRef.current.clear();
         clearStagedFileCheckpoints(currentTenant, currentActorId, targetMeetingKey || savedId);
         if (!wizardDraftId && hasAuthenticatedActor) {
           clearPendingNewMeetingIdentity(currentTenant, currentActorId, pendingTemplateScope);
@@ -1334,7 +1363,7 @@ export function DynamicMeetingWizard({
       toast.error("Another browser tab is currently submitting this meeting. Wait for it to complete.");
       return;
     }
-    const merged: Record<string, unknown> = sanitizeHiddenTemplateFiles({
+    const merged: Record<string, unknown> = sanitizeHiddenTemplateFields({
       ...stepValues,
       ...latestValuesRef.current,
       ...values,
@@ -1432,6 +1461,7 @@ export function DynamicMeetingWizard({
       if (receipt !== true) {
         throw new Error("The meeting was not confirmed by server readback. Review and retry scheduling.");
       }
+      newlyStagedRefsRef.current.clear();
       clearStagedFileCheckpoints(currentTenant, currentActorId, targetMeetingKey);
       if (!wizardDraftId && hasAuthenticatedActor) {
         clearPendingNewMeetingIdentity(currentTenant, currentActorId, pendingTemplateScope);
@@ -1645,6 +1675,32 @@ export function DynamicMeetingWizard({
           visibleStep={currentStep}
           isFirstStep={currentStep === 0}
           isLastStep={isLastStep}
+          tenantId={currentTenant}
+          actorUserId={currentActorId || null}
+          onRemoveStagedFile={isPreview ? undefined : (removedRef, removedFieldKey) => {
+            const tracked = newlyStagedRefsRef.current.get(removedRef.content_id);
+            if (!tracked) return;
+            const snapshot = { ...stepValues, ...latestValuesRef.current };
+            const referencedElsewhere = definition.steps.some((step) =>
+              collectStepFields(step).some((field) => {
+                if (field.key === removedFieldKey || field.uiType !== "file") return false;
+                const val = snapshot[field.key];
+                return (
+                  Array.isArray(val) &&
+                  val.some((item) => isStagedFileReference(item) && item.content_id === removedRef.content_id)
+                );
+              }),
+            );
+            if (referencedElsewhere) return;
+            newlyStagedRefsRef.current.delete(removedRef.content_id);
+            if (hasAuthenticatedActor && currentTenant) {
+              void removeUncommittedStagedFile({
+                ref: tracked,
+                tenantId: currentTenant,
+                actorUserId: currentActorId,
+              });
+            }
+          }}
           onValuesSync={(vals) => {
             latestValuesRef.current = vals;
             const signoffActive = Boolean(meetingApprovalSchedulingBlocker(vals));

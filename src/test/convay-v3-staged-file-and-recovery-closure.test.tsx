@@ -14,6 +14,12 @@ import { EntryForm } from "../app/components/forms/EntryForm";
 import { validateFile } from "../app/utils/documentFileValidation";
 import * as templateControl from "../app/services/saas/meetingTemplateControl";
 import {
+  clearStagedFileNameCache,
+  computeFileFingerprint,
+  downloadStagedTemplateFile,
+  formatStagedFileDisplayName,
+  removeUncommittedStagedFile,
+  resolveStagedFileMetadata,
   stageTemplateFieldFile,
   type StagedFileReference,
 } from "../app/services/meetings/stagedFileService";
@@ -387,10 +393,22 @@ describe("Convay D02-D08 Functional & Security Closure", () => {
       storage_version: "v1",
     };
 
-    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path) => {
+    const authSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path) => {
+      if (path.includes("/rest/v1/rpc/convay_read_staged_file_reference")) {
+        return new Response(JSON.stringify(ref), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       if (path.includes("/rest/v1/convay_document_content")) {
         return new Response(
-          JSON.stringify([{ id: ref.content_id, document_id: ref.document_id, file_name: "audit-report.pdf" }]),
+          JSON.stringify([{
+            id: ref.content_id,
+            document_id: ref.document_id,
+            version_id: ref.version_id,
+            storage_path: ref.storage_path,
+            file_name: "audit-report.pdf",
+          }]),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
@@ -406,6 +424,7 @@ describe("Convay D02-D08 Functional & Security Closure", () => {
         meeting={{
           id: "MTG-900",
           meeting_id: "MTG-900",
+          tenant_id: TENANT_ID,
           template_id: "33333333-3333-4333-8333-333333333333",
           template_title: "Board Pack Flow",
           template_revision: 1,
@@ -420,6 +439,8 @@ describe("Convay D02-D08 Functional & Security Closure", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Download audit-report.pdf" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/not authorized|unavailable/i);
+    expect(authSpy.mock.calls.some(([p]) => p.includes("/rest/v1/rpc/convay_read_staged_file_reference"))).toBe(true);
+    expect(authSpy.mock.calls.some(([p]) => p.includes("/storage/v1/object/authenticated/convay-documents/"))).toBe(true);
   });
 
   it("D08: TemplateBuilderModal confirms before overwriting dirty edits on Load Revision and ignores stale responses after close", async () => {
@@ -518,5 +539,267 @@ describe("Convay D02-D08 Functional & Security Closure", () => {
 
     await Promise.resolve();
     expect(screen.queryByDisplayValue("Stale Late Revision Title")).not.toBeInTheDocument();
+  });
+
+  it("Batch B: indistinguishable-metadata files with different bytes produce distinct SHA-256 fingerprints and document IDs", async () => {
+    const fileA = makePdfFile("same-name.pdf", "%PDF-1.4\n%%content-AAAA\n");
+    const fileB = makePdfFile("same-name.pdf", "%PDF-1.4\n%%content-BBBB\n");
+    expect(fileA.size).toBe(fileB.size);
+    expect(fileA.lastModified).toBe(fileB.lastModified);
+
+    const [fpA, fpB] = await Promise.all([
+      computeFileFingerprint(fileA),
+      computeFileFingerprint(fileB),
+    ]);
+    expect(fpA).not.toBe(fpB);
+
+    vi.spyOn(convayAuth, "registry").mockResolvedValue({ records: [], revision: 1 });
+    vi.spyOn(supabaseDocumentContentStore, "putOriginalFile").mockResolvedValue("file:ok:ok");
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
+      if (path.includes("/rest/v1/rpc/convay_read_staged_file_reference")) {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(
+          JSON.stringify({
+            document_id: body.p_document_id,
+            version_id: body.p_version_id,
+            content_id: `file:${body.p_document_id}:${body.p_version_id}`,
+            storage_path: `${body.p_document_id}/${body.p_version_id}/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`,
+            storage_version: "etag-v1",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("[]", { status: 200 });
+    });
+
+    const stagedA = await stageTemplateFieldFile({
+      file: fileA,
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-FP",
+      fieldKey: "brief_file",
+    });
+    const stagedB = await stageTemplateFieldFile({
+      file: fileB,
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-FP",
+      fieldKey: "brief_file",
+    });
+    expect(stagedA.document_id).not.toBe(stagedB.document_id);
+    expect(stagedA.version_id).not.toBe(stagedB.version_id);
+  });
+
+  it("Batch B: downloadStagedTemplateFile fails closed without tenantId or on 5-key mismatch, and cache clears on scope/session change", async () => {
+    const ref: StagedFileReference = {
+      document_id: "DOC-PIN1",
+      version_id: "DV-PIN1",
+      content_id: "file:DOC-PIN1:DV-PIN1",
+      storage_path: "DOC-PIN1/DV-PIN1/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      storage_version: "v1",
+    };
+
+    const storageSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path) => {
+      if (path.includes("/rest/v1/rpc/convay_read_staged_file_reference")) {
+        return new Response(
+          JSON.stringify({ ...ref, storage_version: "v2-drifted" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (path.includes("/rest/v1/convay_document_content")) {
+        return new Response(
+          JSON.stringify([{
+            id: ref.content_id,
+            document_id: ref.document_id,
+            version_id: ref.version_id,
+            storage_path: ref.storage_path,
+            file_name: "scoped-secret.pdf",
+          }]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Unexpected storage hit", { status: 500 });
+    });
+
+    await expect(downloadStagedTemplateFile(ref, { tenantId: null, actorUserId: ACTOR_ID })).rejects.toThrow(
+      /active company workspace session/i,
+    );
+    await expect(downloadStagedTemplateFile(ref, { tenantId: TENANT_ID, actorUserId: ACTOR_ID })).rejects.toThrow(
+      /no longer matches server storage state/i,
+    );
+    expect(storageSpy.mock.calls.some(([p]) => p.includes("/storage/v1/object/"))).toBe(false);
+
+    // Filename cache isolates tenants/actors and clears cleanly
+    const resolved = await resolveStagedFileMetadata([ref], { tenantId: TENANT_ID, actorUserId: ACTOR_ID });
+    expect(resolved[ref.content_id]).toBe("scoped-secret.pdf");
+    expect(formatStagedFileDisplayName(ref, undefined, { tenantId: TENANT_ID, actorUserId: ACTOR_ID })).toBe(
+      "scoped-secret.pdf",
+    );
+    expect(
+      formatStagedFileDisplayName(ref, undefined, {
+        tenantId: "99999999-9999-4999-8999-999999999999",
+        actorUserId: ACTOR_ID,
+      }),
+    ).toBe(`Attachment (${ref.document_id})`);
+    clearStagedFileNameCache();
+    expect(formatStagedFileDisplayName(ref, undefined, { tenantId: TENANT_ID, actorUserId: ACTOR_ID })).toBe(
+      `Attachment (${ref.document_id})`,
+    );
+  });
+
+  it("Batch B: stageTemplateFieldFile reconciles missing content on stale originalSaved checkpoint without recreating docs, and deduplicates concurrent uploads", async () => {
+    const file = makePdfFile("reconcile.pdf", "%PDF-1.4\n%%reconcile\n");
+    const regSpy = vi.spyOn(convayAuth, "registry").mockResolvedValue({ records: [], revision: 1 });
+    const putSpy = vi
+      .spyOn(supabaseDocumentContentStore, "putOriginalFile")
+      .mockResolvedValue("file:ok:ok");
+
+    let rpcAttempt = 0;
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
+      if (path.includes("/rest/v1/rpc/convay_read_staged_file_reference")) {
+        rpcAttempt += 1;
+        // Call 1 fails initial verification ("Document content unavailable"), triggering inline binary reconcile -> Call 2 succeeds.
+        // Call 3 fails reverification of cached verifiedRef, triggering cross-attempt binary reconcile WITHOUT recreating metadata -> Call 4 succeeds.
+        if (rpcAttempt === 1 || rpcAttempt === 3) {
+          return new Response(JSON.stringify({ message: "Document content unavailable" }), {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(
+          JSON.stringify({
+            document_id: body.p_document_id,
+            version_id: body.p_version_id,
+            content_id: `file:${body.p_document_id}:${body.p_version_id}`,
+            storage_path: `${body.p_document_id}/${body.p_version_id}/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`,
+            storage_version: rpcAttempt >= 4 ? "etag-v2" : "etag-v1",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("[]", { status: 200 });
+    });
+
+    // Attempt 1 hits missing stored content on RPC verify, heals inline by re-uploading binary, and persists verified checkpoint
+    const first = await stageTemplateFieldFile({
+      file,
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-REC",
+      fieldKey: "brief_file",
+    });
+    expect(first.storage_version).toBe("etag-v1");
+    expect(regSpy).toHaveBeenCalledTimes(2);
+    expect(putSpy).toHaveBeenCalledTimes(2);
+
+    // Subsequent calls detect missing content on verifiedRef reverification, clear stale checkpoint & reconcile binary WITHOUT recreating docs, and dedupe concurrent calls
+    const [resA, resB] = await Promise.all([
+      stageTemplateFieldFile({
+        file,
+        tenantId: TENANT_ID,
+        actorUserId: ACTOR_ID,
+        meetingKey: "MTG-REC",
+        fieldKey: "brief_file",
+      }),
+      stageTemplateFieldFile({
+        file,
+        tenantId: TENANT_ID,
+        actorUserId: ACTOR_ID,
+        meetingKey: "MTG-REC",
+        fieldKey: "brief_file",
+      }),
+    ]);
+
+    expect(regSpy).toHaveBeenCalledTimes(2);
+    expect(putSpy).toHaveBeenCalledTimes(3);
+    expect(resA.storage_version).toBe("etag-v2");
+    expect(resA).toEqual(resB);
+  });
+
+  it("Batch B: DynamicMeetingWizard strips hidden conditional fields & refs on Save Draft even with zero pending raw Files, and removeUncommittedStagedFile protects committed docs", async () => {
+    const step = cloneStepFromCatalog("MT-41", [], { title: "Draft Sanitization" });
+    step.sections[0].fields = [
+      {
+        id: "show_extra",
+        key: "show_extra",
+        label: "Show Extra",
+        uiType: "toggle",
+        sqlType: "boolean",
+        width: "half",
+        defaultValue: false,
+      },
+      {
+        id: "hidden_note",
+        key: "hidden_note",
+        label: "Hidden Note",
+        uiType: "text",
+        sqlType: "string",
+        width: "full",
+        condition: { fieldKey: "show_extra", operator: "equals", value: true },
+      },
+      {
+        id: "hidden_file",
+        key: "hidden_file",
+        label: "Hidden Staged Ref",
+        uiType: "file",
+        sqlType: "file",
+        width: "full",
+        condition: { fieldKey: "show_extra", operator: "equals", value: true },
+      },
+    ];
+    const hiddenRef: StagedFileReference = {
+      document_id: "DOC-HID1",
+      version_id: "DV-HID1",
+      content_id: "file:DOC-HID1:DV-HID1",
+      storage_path: "DOC-HID1/DV-HID1/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      storage_version: "v1",
+    };
+    const onSaveDraft = vi.fn().mockResolvedValue("MTG-DRAFT-1");
+
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        templateMeta={{
+          templateId: "33333333-3333-4333-8333-333333333333",
+          templateRevision: 1,
+          templateTitle: "Sanitize Draft Template",
+          tenantId: TENANT_ID,
+        }}
+        definition={{ steps: [step] }}
+        initialValues={{
+          show_extra: false,
+          hidden_note: "stale conditional text",
+          hidden_file: [hiddenRef],
+        }}
+        onClose={vi.fn()}
+        onSaveDraft={onSaveDraft}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Draft" }));
+    await waitFor(() => {
+      expect(onSaveDraft).toHaveBeenCalledTimes(1);
+    });
+    const savedPayload = onSaveDraft.mock.calls[0][0] as Record<string, unknown>;
+    expect(savedPayload.hidden_note).toBeUndefined();
+    expect(savedPayload.hidden_file).toBeUndefined();
+
+    // removeUncommittedStagedFile refuses deletion when document is referenced in bms.meetingDocumentLinks
+    const deleteSpy = vi.spyOn(convayAuth, "registry");
+    vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValueOnce(
+      new Response(JSON.stringify([{ record_id: "LNK-1" }]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const deleted = await removeUncommittedStagedFile({
+      ref: hiddenRef,
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+    });
+    expect(deleted).toBe(false);
+    expect(deleteSpy).not.toHaveBeenCalled();
   });
 });

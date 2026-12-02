@@ -133,6 +133,11 @@ export interface EntryFormProps {
   ) => React.ReactNode;
   /** Called on every allValues change so parent can read latest form state without a ref. */
   onValuesSync?: (values: Record<string, EntryFormValue>) => void;
+  /** Verified workspace tenant and actor scope for staged file metadata & downloads. */
+  tenantId?: string | null;
+  actorUserId?: string | null;
+  /** Invoked when a previously staged file reference is removed from a field. */
+  onRemoveStagedFile?: (ref: StagedFileReference, fieldKey: string) => void;
 }
 
 function fieldId(f: FormField, i: number): string {
@@ -267,6 +272,9 @@ export function EntryForm({
   sections,
   customStepRenderer,
   onValuesSync,
+  tenantId,
+  actorUserId,
+  onRemoveStagedFile,
 }: EntryFormProps) {
 
   const [strValues, setStrValues] = useState<Record<string, string>>(() =>
@@ -300,11 +308,24 @@ export function EntryForm({
     [stagedRefs],
   );
 
+  const effectiveTenantId =
+    (typeof tenantId === "string" && tenantId.trim() ? tenantId.trim() : null) ??
+    (typeof initialValues?.tenant_id === "string" && initialValues.tenant_id.trim()
+      ? initialValues.tenant_id.trim()
+      : null);
+  const effectiveActorId =
+    typeof actorUserId === "string" && actorUserId.trim() ? actorUserId.trim() : null;
+  const stagedFileScope = useMemo(
+    () => ({ tenantId: effectiveTenantId, actorUserId: effectiveActorId }),
+    [effectiveTenantId, effectiveActorId],
+  );
+
   // Resolve original filenames for any pre-staged attachments under RLS
   useEffect(() => {
+    setStagedFileNames({});
     if (stagedRefs.length === 0) return;
     let active = true;
-    void resolveStagedFileMetadata(stagedRefs)
+    void resolveStagedFileMetadata(stagedRefs, stagedFileScope)
       .then((resolved) => {
         if (!active || Object.keys(resolved).length === 0) return;
         setStagedFileNames((prev) => {
@@ -320,7 +341,7 @@ export function EntryForm({
       });
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stagedRefsSignature]);
+  }, [stagedRefsSignature, effectiveTenantId, effectiveActorId]);
 
   // Stable setter for external components (e.g. custom step renderers) to push values into the form.
   const handleExternalChange = useCallback((patch: Record<string, EntryFormValue>) => {
@@ -378,10 +399,15 @@ export function EntryForm({
       if (Array.isArray(srcVal)) return srcVal.some((v) => cond.includes(String(v)));
       return cond.includes(String(srcVal ?? ""));
     }
-    if (cond === true) {
-      if (Array.isArray(srcVal)) return srcVal.length > 0;
-      if (typeof srcVal === "string") return srcVal.trim().length > 0 && srcVal !== "false";
-      return Boolean(srcVal);
+    if (typeof cond === "boolean") {
+      const parsed = parseBoolValue(srcVal);
+      if (parsed !== undefined) return parsed === cond;
+      if (cond === true) {
+        if (Array.isArray(srcVal)) return srcVal.length > 0;
+        if (typeof srcVal === "string") return srcVal.trim().length > 0 && srcVal !== "false";
+        return Boolean(srcVal);
+      }
+      return false;
     }
     if (typeof cond === "number") {
       if (typeof srcVal === "number") return srcVal === cond;
@@ -776,18 +802,22 @@ export function EntryForm({
               }}
               stagedFiles={stagedFilesByField[id] ?? []}
               stagedFileNames={stagedFileNames}
+              stagedFileScope={stagedFileScope}
               onRemoveStagedFile={contentId => {
+                const removed = (stagedFilesByField[id] ?? []).find(item => item.content_id === contentId);
                 setStagedFilesByField(prev => ({
                   ...prev,
                   [id]: (prev[id] ?? []).filter(item => item.content_id !== contentId),
                 }));
                 setErrors(p => { const n = { ...p }; delete n[id]; return n; });
+                if (removed) {
+                  onRemoveStagedFile?.(removed, f.key ?? id);
+                }
               }}
               onDownloadStagedFile={ref => {
-                const tenantId = typeof initialValues?.tenant_id === "string" ? initialValues.tenant_id : null;
                 void downloadStagedTemplateFile(ref, {
-                  tenantId,
-                  expectedFileName: stagedFileNames[ref.content_id],
+                  tenantId: effectiveTenantId,
+                  actorUserId: effectiveActorId,
                 }).catch(err => {
                   toast.error(err instanceof Error ? err.message : "Could not download stored attachment.");
                 });

@@ -2,7 +2,15 @@ import {describe,it,expect,vi} from "vitest";
 vi.mock("../app/services/supabase/convayAuth",()=>({convayAuth:{authenticatedRequest:vi.fn()}}));
 import {parsePhaseSnapshot,equalPhaseAnswers,type PhaseScope} from "../app/services/meetings/phaseAnswerService";
 import {cloneStepFromCatalog} from "../app/pages/meetings/templateEngine/meetingStepCatalog";
-import {normalizePhaseAnswers,phaseEditorFields} from "../app/pages/meetings/templateEngine/phaseAnswerFields";
+import {
+  assessPhaseStepSqlSupport,
+  buildPhaseLinkedOptions,
+  isEditableLifecyclePhaseStep,
+  normalizePhaseAnswers,
+  normalizePhaseAnswersWithContext,
+  phaseEditorFields,
+  resolvePhaseEditorFields,
+} from "../app/pages/meetings/templateEngine/phaseAnswerFields";
 const scope:PhaseScope={tenantId:"tenant",recordId:"record",meetingId:"meeting",templateId:"template",templateRevision:2,stepId:"custom",phase:"during_meeting",actorId:"actor"};
 const raw={state:"read",tenant_id:"tenant",record_id:"record",meeting_id:"meeting",template_id:"template",template_revision:2,step_id:"custom",phase:"during_meeting",actor_id:"actor",meeting_revision:3,phase_revision:0,step_revision:0,answers:{note:"Initial"},can_write:true};
 describe("Verified custom lifecycle answer client",()=>{
@@ -41,5 +49,130 @@ describe("Phase editor typed visibility parity",()=>{
     expect(phaseEditorFields(step)).toBeNull();
     step.sections[0].fields[0].condition={fieldKey:"foreign",operator:"truthy"};
     expect(phaseEditorFields(step)).toBeNull();
+  });
+});
+
+describe("Batch C: Extended phase editor fields (linked, staged files, regex, cross-step & non-MT-41)",()=>{
+  it("maps linked options, staged files, regex patterns, cross-step dependencies, and non-MT-41 steps",()=>{
+    const planStep=cloneStepFromCatalog("MT-02",[],{title:"Planning Gate",phase:"planning"});
+    planStep.sections[0].fields=[
+      {id:"requires_signoff",key:"requires_signoff",label:"Requires Signoff",uiType:"toggle",sqlType:"boolean",width:"half"},
+    ];
+    const postStep=cloneStepFromCatalog("MT-34",[planStep],{title:"Finalize Minutes",phase:"post_meeting"});
+    postStep.sections[0].fields.push(
+      {
+        id:"reviewer_id",
+        key:"reviewer",
+        label:"Minutes Reviewer",
+        uiType:"searchable-select",
+        sqlType:"string",
+        width:"half",
+        required:true,
+        optionsSource:"bms_users",
+        condition:{fieldKey:"requires_signoff",operator:"equals",value:true},
+      },
+      {
+        id:"ref_code",
+        key:"ref_code",
+        label:"Minutes Code",
+        uiType:"text",
+        sqlType:"string",
+        width:"half",
+        required:true,
+        validation:{pattern:"^MIN-[0-9]{4}$"},
+      },
+      {
+        id:"signed_pack",
+        key:"signed_pack",
+        label:"Signed Packet",
+        uiType:"file",
+        sqlType:"file",
+        width:"full",
+        required:false,
+      },
+    );
+
+    expect(phaseEditorFields(postStep)).toBeNull();
+    expect(isEditableLifecyclePhaseStep(postStep)).toBe(true);
+
+    const support=assessPhaseStepSqlSupport(postStep,[planStep,postStep]);
+    expect(support.supportedInSqlV1).toBe(false);
+    expect(support.reasons).toEqual(
+      expect.arrayContaining(["non_mt41_step","linked_options","regex_pattern","file_field","cross_step_condition"]),
+    );
+
+    const linkedOptions=buildPhaseLinkedOptions({
+      bmsUsers:[
+        {id:"user-1",name:"Ayesha",designation:"Company Secretary",status:"Active"},
+        {id:"user-inactive",name:"Former Member",status:"Inactive"},
+      ],
+    });
+    const resolved=resolvePhaseEditorFields(postStep,{
+      allSteps:[planStep,postStep],
+      baseAnswers:{requires_signoff:true},
+      linkedOptions,
+    });
+    expect(resolved).not.toBeNull();
+    const reviewerField=resolved!.find((f)=>f.key==="reviewer");
+    expect(reviewerField?.options).toEqual([{value:"user-1",label:"Ayesha — Company Secretary"}]);
+    expect(reviewerField?.visibleWhen?.({})).toBe(true);
+
+    // Cross-step parent false hides conditional linked field cleanly
+    expect(
+      normalizePhaseAnswersWithContext(
+        postStep,
+        {ref_code:"MIN-2026",reviewer:"user-inactive"},
+        {allSteps:[planStep,postStep],baseAnswers:{requires_signoff:false},linkedOptions},
+      ),
+    ).toEqual({ref_code:"MIN-2026"});
+
+    // Rejects invalid regex & inactive linked option when visible
+    expect(()=>
+      normalizePhaseAnswersWithContext(
+        postStep,
+        {ref_code:"BAD",reviewer:"user-1"},
+        {allSteps:[planStep,postStep],baseAnswers:{requires_signoff:true},linkedOptions},
+      ),
+    ).toThrow(/required format/i);
+
+    expect(()=>
+      normalizePhaseAnswersWithContext(
+        postStep,
+        {ref_code:"MIN-2026",reviewer:"user-inactive"},
+        {allSteps:[planStep,postStep],baseAnswers:{requires_signoff:true},linkedOptions},
+      ),
+    ).toThrow(/unavailable or inactive/i);
+
+    // Strips extra keys from StagedFileReference and rejects un-staged File instances
+    const stagedRef={
+      document_id:"DOC-101",
+      version_id:"DV-101",
+      content_id:"file:DOC-101:DV-101",
+      storage_path:"DOC-101/DV-101/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      storage_version:"v1",
+      extra_field:"must_strip",
+    };
+    const normalized=normalizePhaseAnswersWithContext(
+      postStep,
+      {ref_code:"MIN-2026",reviewer:"user-1",signed_pack:[stagedRef as never]},
+      {allSteps:[planStep,postStep],baseAnswers:{requires_signoff:true},linkedOptions},
+    );
+    expect(normalized.signed_pack).toEqual([
+      {
+        document_id:"DOC-101",
+        version_id:"DV-101",
+        content_id:"file:DOC-101:DV-101",
+        storage_path:"DOC-101/DV-101/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        storage_version:"v1",
+      },
+    ]);
+    const rawFile=new File(["%PDF-1.4\n"],"draft.pdf",{type:"application/pdf"});
+    expect(()=>
+      normalizePhaseAnswersWithContext(
+        postStep,
+        {ref_code:"MIN-2026",reviewer:"user-1",signed_pack:[rawFile]},
+        {allSteps:[planStep,postStep],baseAnswers:{requires_signoff:true},linkedOptions},
+      ),
+    ).toThrow(/Stage attachments before saving/i);
   });
 });

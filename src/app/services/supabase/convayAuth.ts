@@ -93,20 +93,42 @@ function readSession(): StoredSession | null {
     return result;
   } catch { return null; }
 }
-// Invalidate any asynchronous refresh whenever an account/session is replaced or cleared.
+// Invalidate any asynchronous refresh or cached user-scoped metadata whenever an account/session is replaced or cleared.
 let sessionEpoch = 0;
+const authSessionListeners = new Set<() => void>();
+function notifyAuthSessionChange(): void {
+  for (const listener of authSessionListeners) {
+    try {
+      listener();
+    } catch {
+      // Keep session transitions isolated from listener errors.
+    }
+  }
+}
+export function getAuthSessionEpoch(): number {
+  return sessionEpoch;
+}
+export function subscribeAuthSessionChange(listener: () => void): () => void {
+  authSessionListeners.add(listener);
+  return () => {
+    authSessionListeners.delete(listener);
+  };
+}
 function saveSession(session: StoredSession, persistent?: boolean): void {
   sessionEpoch += 1;
   const useLocal = persistent ?? localStorage.getItem(SESSION_KEY) !== null;
   sessionStorage.removeItem(SESSION_KEY);
   localStorage.removeItem(SESSION_KEY);
   (useLocal ? localStorage : sessionStorage).setItem(SESSION_KEY, JSON.stringify(session));
+  notifyAuthSessionChange();
 }
 function eraseSession(): void {
   sessionEpoch += 1;
-  if (typeof window === "undefined") return;
-  sessionStorage.removeItem(SESSION_KEY);
-  localStorage.removeItem(SESSION_KEY);
+  if (typeof window !== "undefined") {
+    sessionStorage.removeItem(SESSION_KEY);
+    localStorage.removeItem(SESSION_KEY);
+  }
+  notifyAuthSessionChange();
 }
 async function responseBody(res: Response): Promise<Record<string, any>> {
   try { return await res.json() as Record<string, any>; }
@@ -205,6 +227,7 @@ export const convayAuth = {
     // A new password sign-in supersedes older sign-ins and refreshes, even
     // before the network returns. Logout also invalidates this attempt.
     const epoch = ++sessionEpoch;
+    notifyAuthSessionChange();
     // The sole Super Admin may use their short username; other users use email.
     const email = entry.toLowerCase() === "shihab" ? "shihabshajib01@gmail.com" : entry;
     const res = await fetch(resolveConvaySupabaseUrl() + "/auth/v1/token?grant_type=password", {

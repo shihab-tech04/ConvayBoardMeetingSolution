@@ -51,6 +51,8 @@ export interface MeetingReviewPanelProps {
   governanceBodies?: GovernanceBody[];
   quorumRules?: QuorumRule[];
   bmsUsers?: BmsUser[];
+  tenantId?: string | null;
+  actorUserId?: string | null;
 }
 
 // ── Sub-components ─────────────────────────────────────────────────────────────
@@ -175,7 +177,15 @@ export function MeetingReviewPanel({
   values, onGoToStep, template,
   allAgendas = [], agendaDocLinks = [], allDocuments = [], documentVersions = [],
   governanceBodies = [], quorumRules = [], bmsUsers = [],
+  tenantId, actorUserId,
 }: MeetingReviewPanelProps) {
+  const effectiveTenantId =
+    (typeof tenantId === "string" && tenantId.trim() ? tenantId.trim() : null) ??
+    (typeof values.tenant_id === "string" && values.tenant_id.trim() ? values.tenant_id.trim() : null);
+  const stagedFileScope = useMemo(
+    () => ({ tenantId: effectiveTenantId, actorUserId: actorUserId ?? null }),
+    [effectiveTenantId, actorUserId],
+  );
   const [stagedFileNames, setStagedFileNames] = useState<Record<string, string>>({});
   const stagedRefs = useMemo(() => {
     const refs: StagedFileReference[] = [];
@@ -195,9 +205,10 @@ export function MeetingReviewPanel({
   );
 
   useEffect(() => {
+    setStagedFileNames({});
     if (stagedRefs.length === 0) return;
     let active = true;
-    void resolveStagedFileMetadata(stagedRefs)
+    void resolveStagedFileMetadata(stagedRefs, stagedFileScope)
       .then((names) => {
         if (!active || Object.keys(names).length === 0) return;
         setStagedFileNames((prev) => {
@@ -213,7 +224,7 @@ export function MeetingReviewPanel({
       });
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stagedRefsSignature]);
+  }, [stagedRefsSignature, effectiveTenantId, actorUserId]);
 
   const stepMapping = useMemo(() => {
     if (!template) {
@@ -742,7 +753,7 @@ export function MeetingReviewPanel({
                   item instanceof File
                     ? item.name
                     : isStagedFileReference(item)
-                      ? formatStagedFileDisplayName(item, stagedFileNames)
+                      ? formatStagedFileDisplayName(item, stagedFileNames, stagedFileScope)
                       : resolveOne(String(item)),
                 )
                 .join(", ");

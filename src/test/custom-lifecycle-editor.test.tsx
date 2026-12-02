@@ -1,10 +1,32 @@
 import React from "react";
+import "@testing-library/jest-dom/vitest";
 import {fireEvent,render,screen,waitFor,within} from "@testing-library/react";
 import {describe,it,expect,vi,beforeEach} from "vitest";
 import {CustomLifecycleAnswers} from "../app/pages/meetings/templateEngine/CustomLifecycleAnswers";
+import {SavedMeetingTemplatePanel} from "../app/pages/meetings/templateEngine/SavedMeetingTemplatePanel";
 import {cloneStepFromCatalog} from "../app/pages/meetings/templateEngine/meetingStepCatalog";
-import {resolvePhaseScope,readPhaseAnswers,savePhaseAnswers,type PhaseSnapshot} from "../app/services/meetings/phaseAnswerService";
-vi.mock("../app/services/meetings/phaseAnswerService",()=>({resolvePhaseScope:vi.fn(),readPhaseAnswers:vi.fn(),savePhaseAnswers:vi.fn()}));
+import {postTemplateAction} from "../app/pages/meetings/templateEngine/savedTemplateActions";
+import {
+  PhaseSqlContractError,
+  resolvePhaseScope,
+  readPhaseAnswers,
+  savePhaseAnswers,
+  type PhaseSnapshot,
+} from "../app/services/meetings/phaseAnswerService";
+import * as stagedFileService from "../app/services/meetings/stagedFileService";
+import { convayAuth } from "../app/services/supabase/convayAuth";
+vi.mock("../app/services/meetings/phaseAnswerService", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../app/services/meetings/phaseAnswerService")>();
+  return {
+    ...actual,
+    resolvePhaseScope: vi.fn(),
+    readPhaseAnswers: vi.fn(),
+    savePhaseAnswers: vi.fn(),
+  };
+});
+const TENANT_ID="11111111-1111-4111-8111-111111111111";
+const ACTOR_ID="22222222-2222-4222-8222-222222222222";
+const TEMPLATE_ID="33333333-3333-4333-8333-333333333333";
 const step=cloneStepFromCatalog("MT-41",[],{title:"Live custom data",phase:"during_meeting"});
 step.sections[0].fields.push({id:"count_id",key:"count",label:"Count",uiType:"number",sqlType:"number",width:"half",required:true},
   {id:"detail_id",key:"detail",label:"Detail",uiType:"text",sqlType:"text",width:"full",required:true,condition:{fieldKey:"count",operator:"truthy"}});
@@ -12,6 +34,7 @@ const scope={tenantId:"tenant",recordId:"record",meetingId:"meeting",templateId:
 const meeting={id:"record",meeting_id:"meeting",template_id:"template",template_revision:1};
 const snapshot:PhaseSnapshot={scope,meetingRevision:1,phaseRevision:0,stepRevision:0,answers:{count:0},canWrite:true};
 beforeEach(()=>{
+  vi.restoreAllMocks();
   vi.resetAllMocks();
   vi.mocked(resolvePhaseScope).mockResolvedValue(scope);
   vi.mocked(readPhaseAnswers).mockResolvedValue(snapshot);
@@ -51,5 +74,152 @@ describe("Custom lifecycle editor interaction",()=>{
     await screen.findByText("Initial planning values; no lifecycle save recorded yet.");
     expect(screen.queryByRole("button",{name:"Edit recorded answers"})).not.toBeInTheDocument();
     expect(savePhaseAnswers).not.toHaveBeenCalled();
+  });
+
+  it("Batch C: stages file attachments cleanly, renders authorized downloads, and fails closed if SQL v2 certification rejects",async()=>{
+    const fileStep=cloneStepFromCatalog("MT-41",[],{title:"Closure Evidence",phase:"post_meeting"});
+    fileStep.sections[0].fields=[
+      {id:"evidence_file",key:"evidence_file",label:"Signed Minutes File",uiType:"file",sqlType:"file",width:"full",required:true},
+      {id:"approver_user",key:"approver_user",label:"Approver",uiType:"select",sqlType:"string",width:"half",required:true,optionsSource:"bms_users"},
+    ];
+    const v2Scope={tenantId:TENANT_ID,recordId:"MTG-700",meetingId:"MTG-700",templateId:TEMPLATE_ID,templateRevision:1,stepId:fileStep.id,phase:"post_meeting" as const,actorId:ACTOR_ID};
+    const existingRef={
+      document_id:"DOC-EX1",
+      version_id:"DV-EX1",
+      content_id:"file:DOC-EX1:DV-EX1",
+      storage_path:"DOC-EX1/DV-EX1/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      storage_version:"v1",
+    };
+    const newRef={
+      document_id:"DOC-NEW1",
+      version_id:"DV-NEW1",
+      content_id:"file:DOC-NEW1:DV-NEW1",
+      storage_path:"DOC-NEW1/DV-NEW1/original/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      storage_version:"etag-2",
+    };
+    const initialSnap:PhaseSnapshot={
+      scope:v2Scope,
+      meetingRevision:2,
+      phaseRevision:1,
+      stepRevision:1,
+      answers:{evidence_file:[existingRef],approver_user:ACTOR_ID},
+      canWrite:true,
+    };
+    vi.mocked(resolvePhaseScope).mockResolvedValue(v2Scope);
+    vi.mocked(readPhaseAnswers).mockResolvedValue(initialSnap);
+    vi.spyOn(stagedFileService,"resolveStagedFileMetadata").mockResolvedValue({
+      [existingRef.content_id]:"initial-minutes.pdf",
+      [existingRef.document_id]:"initial-minutes.pdf",
+      [newRef.content_id]:"signed-addendum.pdf",
+      [newRef.document_id]:"signed-addendum.pdf",
+    });
+    const stageSpy=vi.spyOn(stagedFileService,"stageTemplateFieldFile").mockResolvedValue(newRef);
+
+    vi.mocked(savePhaseAnswers).mockRejectedValueOnce(
+      new PhaseSqlContractError(
+        "Additional SQL phase certification is required for linked options, attachments, regex validation, cross-step visibility, or non-MT-41 step answers.",
+        {definitiveRejection:true},
+      ),
+    ).mockResolvedValueOnce({
+      ...initialSnap,
+      phaseRevision:2,
+      stepRevision:2,
+      answers:{evidence_file:[existingRef,newRef],approver_user:ACTOR_ID},
+    });
+
+    render(
+      <CustomLifecycleAnswers
+        meeting={{id:"MTG-700",meeting_id:"MTG-700",tenant_id:TENANT_ID,template_id:TEMPLATE_ID,template_revision:1}}
+        step={fileStep}
+        actorId={ACTOR_ID}
+        tenantId={TENANT_ID}
+        linkedOptions={{bmsUsers:[{value:ACTOR_ID,label:"Ayesha Rahman"}]}}
+      />,
+    );
+
+    await waitFor(()=>{
+      expect(screen.getByText("initial-minutes.pdf")).toBeInTheDocument();
+      expect(screen.getByText("Ayesha Rahman")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button",{name:"Download initial-minutes.pdf"})).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button",{name:"Edit recorded answers"}));
+    const dialog=screen.getByRole("dialog",{name:"Closure Evidence"});
+    const fileInput=dialog.querySelector('input[type="file"]') as HTMLInputElement;
+    const pdf=new File(["%PDF-1.4\n%%test\n"],"signed-addendum.pdf",{type:"application/pdf"});
+    fireEvent.change(fileInput,{target:{files:[pdf]}});
+    await within(dialog).findByText("signed-addendum.pdf");
+    fireEvent.click(within(dialog).getByRole("button",{name:"Save answers"}));
+
+    // Attempt 1 surfaces SQL v2 certification blocker without reporting success
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/SQL phase certification is required/i);
+    expect(stageSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Answers saved and verified.")).not.toBeInTheDocument();
+
+    // Retry after SQL v2 approval succeeds and displays newly verified file attachment
+    fireEvent.click(within(dialog).getByRole("button",{name:"Save answers"}));
+    await screen.findByText("Answers saved and verified.");
+    expect(screen.getByText("signed-addendum.pdf")).toBeInTheDocument();
+  });
+
+  it("Batch C: SavedMeetingTemplatePanel falls back cleanly on non-MT-41 steps for v1 SQL while preserving native actions",async()=>{
+    const before=cloneStepFromCatalog("MT-01",[]);
+    const minutesStep=cloneStepFromCatalog("MT-34",[before]);
+    minutesStep.sections[0].fields.push({
+      id:"minutes_summary",
+      key:"minutes_summary",
+      label:"Minutes Summary",
+      uiType:"text",
+      sqlType:"text",
+      width:"full",
+      required:false,
+    });
+
+    vi.mocked(resolvePhaseScope).mockResolvedValue({
+      tenantId:TENANT_ID,
+      recordId:"MTG-800",
+      meetingId:"MTG-800",
+      templateId:TEMPLATE_ID,
+      templateRevision:1,
+      stepId:minutesStep.id,
+      phase:"post_meeting",
+      actorId:ACTOR_ID,
+    });
+    vi.mocked(readPhaseAnswers).mockRejectedValue(
+      new PhaseSqlContractError(
+        "Additional SQL phase certification is required for linked options, attachments, regex validation, cross-step visibility, or non-MT-41 step answers.",
+        {definitiveRejection:true},
+      ),
+    );
+    vi.spyOn(convayAuth,"authenticatedRequest").mockResolvedValue(new Response("[]",{status:200}));
+
+    const nativeActionSpy=vi.fn();
+    render(
+      <SavedMeetingTemplatePanel
+        actorId={ACTOR_ID}
+        phases={["post_meeting"]}
+        meeting={{
+          id:"MTG-800",
+          meeting_id:"MTG-800",
+          tenant_id:TENANT_ID,
+          template_id:TEMPLATE_ID,
+          template_revision:1,
+          template_title:"Board Minutes Flow",
+          template_snapshot_json:JSON.stringify({steps:[before,minutesStep]}),
+          custom_fields_json:JSON.stringify({minutes_summary:"Draft approved by chair"}),
+        }}
+        renderAction={(s)=>{
+          const act=postTemplateAction(s);
+          return act?<button type="button" onClick={()=>nativeActionSpy(act)}>Open {s.title}</button>:null;
+        }}
+      />,
+    );
+
+    await waitFor(()=>{
+      expect(screen.getByText("Draft approved by chair")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:`Open ${minutesStep.title}`}));
+    expect(nativeActionSpy).toHaveBeenCalledWith("prepare_minutes");
   });
 });

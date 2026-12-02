@@ -11,12 +11,9 @@
     "isolatedModules": true,
     "noEmit": true,
     "jsx": "react-jsx",
-    "strict": false,
-    "strictNullChecks": true,
-    "noUnusedLocals": false,
-    "noUnusedParameters": false,
+    "strict": true,
     "types": ["vite/client", "node"]
   },
-  "include": ["src/main.tsx", "src/vite-env.d.ts", "src/app"],
-  "exclude": ["src/app/**/*.test.ts", "src/app/**/*.test.tsx", "src/test"]
+  "include": ["src", "vite.config.ts"],
+  "exclude": ["src/test"]
 }

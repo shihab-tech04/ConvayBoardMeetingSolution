@@ -4,6 +4,7 @@ import { UploadCloud, FileText, X, CheckCircle, AlertCircle, Loader2, Download }
 import { formatFileSize, getFileExtension, validateFile } from "../../utils/documentFileValidation";
 import {
   formatStagedFileDisplayName,
+  type StagedFileCacheScope,
   type StagedFileReference,
 } from "../../services/meetings/stagedFileService";
 
@@ -20,6 +21,7 @@ interface AppFileUploadProps {
   stagedFiles?: StagedFileReference[];
   onRemoveStagedFile?: (contentId: string) => void;
   stagedFileNames?: Readonly<Record<string, string>>;
+  stagedFileScope?: StagedFileCacheScope;
   onDownloadStagedFile?: (ref: StagedFileReference) => void;
   required?: boolean;
   helper?: string;
@@ -38,6 +40,7 @@ export function AppFileUpload({
   stagedFiles = [],
   onRemoveStagedFile,
   stagedFileNames,
+  stagedFileScope,
   onDownloadStagedFile,
   required,
   helper,
@@ -172,7 +175,7 @@ export function AppFileUpload({
       {totalCount > 0 && (
         <ul className="file-upload__list" aria-label="Selected files">
           {stagedFiles.map((ref) => {
-            const displayName = formatStagedFileDisplayName(ref, stagedFileNames);
+            const displayName = formatStagedFileDisplayName(ref, stagedFileNames, stagedFileScope);
             return (
               <li key={ref.content_id} className="file-upload__item">
                 <FileText size={16} strokeWidth={1.5} className="file-upload__item-icon" aria-hidden="true" />
