@@ -1,5 +1,9 @@
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { EntryForm } from "../app/components/forms/EntryForm";
+import { GOVERNANCE_BODY_FORM_FIELDS } from "../app/pages/boardMeetingFormFields";
 import type { GovernanceBody } from "../app/data/boardMeetingData";
 import {
   createGovernanceBody, updateGovernanceBody, type GovernanceBodyGateway,
@@ -76,12 +80,13 @@ describe("GV-10 / MT-04 governance-body concurrency and Create Meeting recovery"
 
   it("keeps unsupported charter attachments visible but disabled before a failed save", () => {
     const fields = readFileSync("src/app/pages/boardMeetingFormFields.ts", "utf8");
-    const form = readFileSync("src/app/components/forms/EntryForm.tsx", "utf8");
     const charterField = fields.match(/\{ key: "charter"[^\n]*\}/)?.[0] ?? "";
     expect(charterField).toContain('type: "file"');
     expect(charterField).toContain("disabled: true");
     expect(charterField).toContain("Secure charter upload is not connected yet");
-    expect(form).toContain("disabled={f.disabled}");
+    render(createElement(EntryForm, { fields: GOVERNANCE_BODY_FORM_FIELDS, onClose: () => {} }));
+    expect(screen.getByLabelText("Charter / Terms of Reference")).toBeDisabled();
+    expect(screen.getByText(/Secure charter upload is not connected yet/)).toBeVisible();
   });
 
   it("renders the approved Governance Bodies table with correct count, search and empty-state plurals", () => {
