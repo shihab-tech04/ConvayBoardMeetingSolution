@@ -74,6 +74,8 @@ export function CustomLifecycleAnswers({
   const [lazyLinkedOptions, setLazyLinkedOptions] = useState<PhaseLinkedOptions | undefined>(
     undefined,
   );
+  const [linkedFetchError, setLinkedFetchError] = useState("");
+  const [linkedReload, setLinkedReload] = useState(0);
   const pending = useRef<PhaseIntent | null>(null);
   const newlyStagedRefs = useRef<Map<string, StagedFileReference>>(new Map());
   const busy = useRef(false);
@@ -178,6 +180,8 @@ export function CustomLifecycleAnswers({
 
   // Lazily fetch tenant-scoped linked options only when a linked widget exists and parent didn't pass registries
   useEffect(() => {
+    setLazyLinkedOptions(undefined);
+    setLinkedFetchError("");
     if (!needsLinkedFetch || !activeTenantId || !UUID_PATTERN.test(activeTenantId)) return;
     let active = true;
     const neededSources = new Set(
@@ -199,7 +203,9 @@ export function CustomLifecycleAnswers({
           `/rest/v1/convay_entity_records?${params.toString()}`,
           { method: "GET" },
         );
-        if (!res.ok) return [];
+        if (!res.ok) {
+          throw new Error("Unable to load linked field options for this workspace.");
+        }
         const rows = (await res.json().catch(() => [])) as Array<{
           record_id?: string;
           payload?: Record<string, unknown>;
@@ -229,13 +235,19 @@ export function CustomLifecycleAnswers({
         );
       }
     };
-    void load().catch(() => {
-      // Leave options empty on transient fetch failure rather than masking errors
+    void load().catch((err) => {
+      if (active) {
+        setLinkedFetchError(
+          err instanceof Error && err.message
+            ? err.message
+            : "Unable to load linked field options for this workspace.",
+        );
+      }
     });
     return () => {
       active = false;
     };
-  }, [needsLinkedFetch, activeTenantId, step]);
+  }, [needsLinkedFetch, activeTenantId, step, linkedReload]);
 
   const snapshotStagedRefs = useMemo(() => {
     if (!snapshot) return [] as StagedFileReference[];
@@ -303,17 +315,28 @@ export function CustomLifecycleAnswers({
 
   function formatReadbackValue(fieldKey: string, val: unknown): string {
     const field = collectStepFields(step).find((f) => f.key === fieldKey);
-    if (field?.optionsSource === "governance_bodies" && typeof val === "string") {
-      const opt = effectiveLinkedOptions?.governanceBodies?.find((o) =>
-        typeof o === "string" ? o === val : o.value === val,
+    const resolveLinkedLabel = (item: string): string => {
+      const opts =
+        field?.optionsSource === "governance_bodies"
+          ? effectiveLinkedOptions?.governanceBodies
+          : field?.optionsSource === "bms_users"
+            ? effectiveLinkedOptions?.bmsUsers
+            : field?.optionsSource === "approved_agendas"
+              ? effectiveLinkedOptions?.approvedAgendas
+              : undefined;
+      if (!opts) return item;
+      const match = opts.find((o) =>
+        typeof o === "string"
+          ? o === item
+          : o.value === item || (field?.optionsSource === "approved_agendas" && o.value.startsWith(`${item} — `)),
       );
-      if (opt) return typeof opt === "string" ? opt : opt.label;
-    }
-    if (field?.optionsSource === "bms_users" && typeof val === "string") {
-      const opt = effectiveLinkedOptions?.bmsUsers?.find((o) =>
-        typeof o === "string" ? o === val : o.value === val,
-      );
-      if (opt) return typeof opt === "string" ? opt : opt.label;
+      return match ? (typeof match === "string" ? match : match.label) : item;
+    };
+    if (field?.optionsSource && field.optionsSource !== "static") {
+      if (typeof val === "string") return resolveLinkedLabel(val);
+      if (Array.isArray(val) && val.every((x) => typeof x === "string")) {
+        return val.length > 0 ? val.map(resolveLinkedLabel).join(", ") : "—";
+      }
     }
     return savedTemplateValue(val, resolvedFileNames);
   }
@@ -324,11 +347,17 @@ export function CustomLifecycleAnswers({
       if (!snapshot.canWrite || !values || !fields) return;
       const workingValues: Record<string, EntryFormValue> = { ...values };
       const stepFields = collectStepFields(step);
+      const isFieldCurrentlyVisible = (fieldKey: string) => {
+        const formField = fields.find((entry) => entry.key === fieldKey);
+        if (!formField) return false;
+        return formField.visibleWhen ? formField.visibleWhen(workingValues) : true;
+      };
 
-      // Stage any pending raw File objects before normalizing the canonical phase commit intent
+      // Stage any pending raw File objects strictly for currently visible fields before normalizing commit intent
       const hasPendingFiles = stepFields.some(
         (f) =>
           f.uiType === "file" &&
+          isFieldCurrentlyVisible(f.key) &&
           Array.isArray(workingValues[f.key]) &&
           (workingValues[f.key] as unknown[]).some(
             (item) => typeof File !== "undefined" && item instanceof File,
@@ -345,7 +374,7 @@ export function CustomLifecycleAnswers({
         setError("");
         try {
           for (const f of stepFields) {
-            if (f.uiType !== "file") continue;
+            if (f.uiType !== "file" || !isFieldCurrentlyVisible(f.key)) continue;
             const rawList = workingValues[f.key];
             if (!Array.isArray(rawList) || rawList.length === 0) continue;
             const stagedRefs = rawList
@@ -557,6 +586,14 @@ export function CustomLifecycleAnswers({
             }
           }}
         >
+          {linkedFetchError && (
+            <div role="alert" className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span>{linkedFetchError}</span>
+              <Button variant="secondary" size="sm" onClick={() => setLinkedReload((n) => n + 1)}>
+                Retry options
+              </Button>
+            </div>
+          )}
           {error && (
             <p role="alert" className="mb-3">
               {error}

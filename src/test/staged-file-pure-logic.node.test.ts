@@ -3,6 +3,7 @@ import {
   assertValidStagedFileScopeKey,
   assertValidStagedFileTenant,
   computeDeterministicStagedIds,
+  computeFileContentSha256,
   isStagedFileReference,
   normalizeStagedFileActorDisplayName,
   resolveStagedFileConfidentiality,
@@ -144,4 +145,33 @@ test("savedTemplateValue formats StagedFileReference arrays cleanly using resolv
     savedTemplateValue([ref], { "file:DOC-AAA111:DV-BBB222": "Board Brief.pdf" }),
     "Board Brief.pdf",
   );
+});
+
+test("computeFileContentSha256 matches NIST SHA-256 vectors on both WebCrypto and pure-TS fallback", async () => {
+  const emptyFile = new File([], "empty.bin", { type: "application/octet-stream" });
+  const abcFile = new File(["abc"], "abc.txt", { type: "text/plain" });
+  const expectedEmpty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+  const expectedAbc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+  assert.strictEqual(await computeFileContentSha256(emptyFile), expectedEmpty);
+  assert.strictEqual(await computeFileContentSha256(abcFile), expectedAbc);
+
+  // Exercise deterministic pure-TS SHA-256 fallback by temporarily stubbing subtle.digest to throw
+  const originalSubtle = globalThis.crypto?.subtle;
+  if (originalSubtle) {
+    const origDigest = originalSubtle.digest;
+    Object.defineProperty(originalSubtle, "digest", {
+      configurable: true,
+      value: () => Promise.reject(new Error("subtle unavailable")),
+    });
+    try {
+      assert.strictEqual(await computeFileContentSha256(emptyFile), expectedEmpty);
+      assert.strictEqual(await computeFileContentSha256(abcFile), expectedAbc);
+    } finally {
+      Object.defineProperty(originalSubtle, "digest", {
+        configurable: true,
+        value: origDigest,
+      });
+    }
+  }
 });

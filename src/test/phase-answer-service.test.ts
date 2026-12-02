@@ -188,4 +188,15 @@ describe("Batch C: Extended phase editor fields (linked, staged files, regex, cr
       ),
     ).toThrow(/Stage attachments before saving/i);
   });
+
+  it("never coerces leading-zero text values like '007' against numeric condition values",()=>{
+    const step=cloneStepFromCatalog("MT-41",[],{title:"Text Equals Purity",phase:"during_meeting"});
+    step.sections[0].fields=[
+      {id:"code_id",key:"code",label:"Reference Code",uiType:"text",sqlType:"text",width:"half",required:true},
+      {id:"note_id",key:"code_note",label:"Code Note",uiType:"text",sqlType:"text",width:"full",required:true,condition:{fieldKey:"code",operator:"equals",value:7 as unknown as string}},
+    ];
+    const editorFields=resolvePhaseEditorFields(step)!;
+    expect(editorFields[1].visibleWhen?.({code:"007"})).toBe(false);
+    expect(normalizePhaseAnswersWithContext(step,{code:"007",code_note:""})).toEqual({code:"007"});
+  });
 });

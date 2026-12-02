@@ -398,17 +398,58 @@ function makeReceiptStorageKey(scope: {
   return `${STAGED_RECEIPT_PREFIX}${scope.tenantId}:${scope.actorUserId}:${scope.meetingKey}:${hash}`;
 }
 
-function readReceipt(key: string): StagedFileReceiptRecord | null {
+function readReceipt(
+  key: string,
+  expectedScope: {
+    tenantId: string;
+    actorUserId: string;
+    meetingKey: string;
+    fieldKey: string;
+    fileFingerprint: string;
+    fileName: string;
+    fileSize: number;
+  },
+): StagedFileReceiptRecord | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StagedFileReceiptRecord;
-    if (!parsed || typeof parsed !== "object" || !isNonEmptyString(parsed.documentId) || !isNonEmptyString(parsed.versionId)) {
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      !isNonEmptyString(parsed.documentId) ||
+      !isNonEmptyString(parsed.versionId) ||
+      parsed.tenantId !== expectedScope.tenantId ||
+      parsed.actorUserId !== expectedScope.actorUserId ||
+      parsed.meetingKey !== expectedScope.meetingKey ||
+      parsed.fieldKey !== expectedScope.fieldKey ||
+      parsed.fileFingerprint !== expectedScope.fileFingerprint ||
+      parsed.fileName !== expectedScope.fileName ||
+      parsed.fileSize !== expectedScope.fileSize
+    ) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // Non-fatal in storage-restricted contexts
+      }
       return null;
+    }
+    if (
+      parsed.verifiedRef !== undefined &&
+      (!isStagedFileReference(parsed.verifiedRef) ||
+        parsed.verifiedRef.document_id !== parsed.documentId ||
+        parsed.verifiedRef.version_id !== parsed.versionId)
+    ) {
+      parsed.verifiedRef = undefined;
     }
     return parsed;
   } catch {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Non-fatal in storage-restricted contexts
+    }
     return null;
   }
 }
@@ -622,7 +663,15 @@ export async function stageTemplateFieldFile(options: {
   }
 
   const runStaging = async (): Promise<StagedFileReference> => {
-    const existingReceipt = readReceipt(receiptKey);
+    const existingReceipt = readReceipt(receiptKey, {
+      tenantId,
+      actorUserId,
+      meetingKey,
+      fieldKey,
+      fileFingerprint,
+      fileName: safeFileName,
+      fileSize: file.size,
+    });
     if (existingReceipt?.verifiedRef && isStagedFileReference(existingReceipt.verifiedRef)) {
       try {
         const reverified = await readVerifiedStagedReference(

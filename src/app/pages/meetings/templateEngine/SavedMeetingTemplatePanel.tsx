@@ -9,7 +9,12 @@ import {
   isEditableLifecyclePhaseStep,
   type PhaseLinkedOptions,
 } from "./phaseAnswerFields";
-import { PHASE_LABELS, type StepPhaseId, type TemplateBuilderStep } from "./templateSchema";
+import {
+  PHASE_LABELS,
+  type StepPhaseId,
+  type TemplateBuilderField,
+  type TemplateBuilderStep,
+} from "./templateSchema";
 import {
   projectSavedMeetingTemplate,
   selectSavedTemplateSteps,
@@ -130,6 +135,33 @@ export function SavedMeetingTemplatePanel({
     }
   };
 
+  const formatPanelFieldValue = (field: TemplateBuilderField, rawVal: unknown): string => {
+    const resolveLinkedLabel = (item: string): string => {
+      const opts =
+        field.optionsSource === "governance_bodies"
+          ? linkedOptions?.governanceBodies
+          : field.optionsSource === "bms_users"
+            ? linkedOptions?.bmsUsers
+            : field.optionsSource === "approved_agendas"
+              ? linkedOptions?.approvedAgendas
+              : undefined;
+      if (!opts) return item;
+      const match = opts.find((o) =>
+        typeof o === "string"
+          ? o === item
+          : o.value === item || (field.optionsSource === "approved_agendas" && o.value.startsWith(`${item} — `)),
+      );
+      return match ? (typeof match === "string" ? match : match.label) : item;
+    };
+    if (field.optionsSource && field.optionsSource !== "static") {
+      if (typeof rawVal === "string") return resolveLinkedLabel(rawVal);
+      if (Array.isArray(rawVal) && rawVal.every((x) => typeof x === "string")) {
+        return rawVal.length > 0 ? rawVal.map(resolveLinkedLabel).join(", ") : "—";
+      }
+    }
+    return savedTemplateValue(rawVal, resolvedFileNames);
+  };
+
   return (
     <section aria-label="Saved Meeting Template" className="detail-section">
       <h3 className="detail-section__head detail-section__head--static">Saved Meeting Template</h3>
@@ -197,7 +229,7 @@ export function SavedMeetingTemplatePanel({
                           </ul>
                         ) : (
                           <SafeText
-                            value={savedTemplateValue(rawAnswer, resolvedFileNames)}
+                            value={formatPanelFieldValue(field, rawAnswer)}
                             mode="break"
                           />
                         )}

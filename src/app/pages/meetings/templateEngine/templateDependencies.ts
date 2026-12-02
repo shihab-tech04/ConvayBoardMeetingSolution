@@ -86,6 +86,7 @@ export function resolveReviewStepMapping(
 export function isFieldConditionMet(
   condition: TemplateFieldCondition | undefined,
   values: Record<string, unknown>,
+  parentField?: Pick<TemplateBuilderField, "uiType">,
 ): boolean {
   if (!condition) return true;
   const current = values[condition.fieldKey];
@@ -116,7 +117,16 @@ export function isFieldConditionMet(
     }
     return current === condition.value;
   }
-  if (typeof condition.value === "number" || typeof current === "number") {
+  const allowNumeric =
+    parentField?.uiType === "number" ||
+    (!parentField && (typeof condition.value === "number" || typeof current === "number"));
+  if (
+    allowNumeric &&
+    !Array.isArray(condition.value) &&
+    (typeof condition.value === "number" ||
+      typeof current === "number" ||
+      (parentField?.uiType === "number" && typeof condition.value === "string"))
+  ) {
     const rawCur = String(current ?? "").trim();
     const rawExp = String(condition.value ?? "").trim();
     if (rawCur !== "" && rawExp !== "") {
@@ -126,6 +136,7 @@ export function isFieldConditionMet(
         return nCur === nExp;
       }
     }
+    if (parentField?.uiType === "number") return false;
   }
   return current === condition.value;
 }
@@ -159,7 +170,7 @@ export function resolveVisibleTemplateFieldKeys(
     const parent = byKey.get(field.condition.fieldKey);
     let shown = false;
     if (parent) {
-      shown = check(parent) && isFieldConditionMet(field.condition, values);
+      shown = check(parent) && isFieldConditionMet(field.condition, values, parent);
     } else {
       shown = isFieldConditionMet(field.condition, values);
     }

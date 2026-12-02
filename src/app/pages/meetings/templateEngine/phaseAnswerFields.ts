@@ -289,9 +289,10 @@ function projectVisibleFields(
             else if (norm === "false" || norm === "no") show = condition.value === false;
             else show = false;
           } else if (
+            dep.uiType === "number" &&
             other !== undefined &&
             !Array.isArray(condition.value) &&
-            (typeof condition.value === "number" || typeof other === "number")
+            typeof condition.value !== "boolean"
           ) {
             const rawOther = String(other).trim();
             const rawCond = String(condition.value ?? "").trim();

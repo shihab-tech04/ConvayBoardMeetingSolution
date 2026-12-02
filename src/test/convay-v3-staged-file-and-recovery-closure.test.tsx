@@ -15,6 +15,7 @@ import { validateFile } from "../app/utils/documentFileValidation";
 import * as templateControl from "../app/services/saas/meetingTemplateControl";
 import {
   clearStagedFileNameCache,
+  computeDeterministicStagedIds,
   computeFileFingerprint,
   downloadStagedTemplateFile,
   formatStagedFileDisplayName,
@@ -906,5 +907,99 @@ describe("Convay D02-D08 Functional & Security Closure", () => {
     expect(staged.document_id).toBe(recoveredDocId);
     expect(staged.document_id).toMatch(/^DOC-[0-9A-F]{32}$/);
     expect(staged.version_id).toMatch(/^DV-[0-9A-F]{32}$/);
+  });
+
+  it("Batch B: discards tampered localStorage receipt checkpoints whose metadata scope does not match", async () => {
+    const pdf = makePdfFile("resumed.pdf", "%PDF-1.4\n%%tamper-check\n");
+    const preIds = computeDeterministicStagedIds({
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-TAMPER",
+      fieldKey: "brief_file",
+      fileFingerprint: await computeFileFingerprint(pdf),
+    });
+
+    // Inject a forged receipt under ANY matching staged_file_receipt key with wrong fileSize & actorUserId
+    const forgedRef: StagedFileReference = {
+      document_id: preIds.documentId,
+      version_id: preIds.versionId,
+      content_id: `file:${preIds.documentId}:${preIds.versionId}`,
+      storage_path: `${preIds.documentId}/${preIds.versionId}/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`,
+      storage_version: "forged-etag",
+    };
+    const fingerprint = await computeFileFingerprint(pdf);
+    const seedPrefix = `convay:staged_file_receipt:${TENANT_ID}:${ACTOR_ID}:MTG-TAMPER:`;
+    // Stage once via mocked SQL first to obtain exact storage key, then overwrite with mismatched fileSize
+    const regSpy = vi.spyOn(convayAuth, "registry").mockResolvedValue({ records: [], revision: 1 });
+    const putSpy = vi
+      .spyOn(supabaseDocumentContentStore, "putOriginalFile")
+      .mockResolvedValue("file:ok:ok");
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
+      if (String(path).includes("/rest/v1/rpc/convay_read_staged_file_reference")) {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(
+          JSON.stringify({
+            document_id: body.p_document_id,
+            version_id: body.p_version_id,
+            content_id: `file:${body.p_document_id}:${body.p_version_id}`,
+            storage_path: `${body.p_document_id}/${body.p_version_id}/original/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`,
+            storage_version: "etag-live",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("[]", { status: 200 });
+    });
+
+    await stageTemplateFieldFile({
+      file: pdf,
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-TAMPER",
+      fieldKey: "brief_file",
+    });
+
+    const receiptKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(seedPrefix)) receiptKeys.push(k);
+    }
+    expect(receiptKeys).toHaveLength(1);
+
+    localStorage.setItem(
+      receiptKeys[0],
+      JSON.stringify({
+        tenantId: TENANT_ID,
+        actorUserId: "other-actor",
+        meetingKey: "MTG-TAMPER",
+        fieldKey: "brief_file",
+        fileFingerprint: fingerprint,
+        fileName: "resumed.pdf",
+        fileSize: 999999,
+        documentId: "DOC-FORGED",
+        versionId: "DV-FORGED",
+        metadataSaved: true,
+        versionSaved: true,
+        originalSaved: true,
+        verifiedRef: forgedRef,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+
+    regSpy.mockClear();
+    putSpy.mockClear();
+
+    const cleanResult = await stageTemplateFieldFile({
+      file: pdf,
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-TAMPER",
+      fieldKey: "brief_file",
+    });
+
+    expect(cleanResult.document_id).toBe(preIds.documentId);
+    expect(cleanResult.storage_version).toBe("etag-live");
+    expect(regSpy).toHaveBeenCalledTimes(2);
+    expect(putSpy).toHaveBeenCalledTimes(1);
   });
 });

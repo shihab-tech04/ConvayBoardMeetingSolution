@@ -144,11 +144,13 @@
   font-size: var(--text-body-md-size);
   font-weight: 600;
   color: var(--color-text-primary);
+  overflow-wrap: break-word;
 }
 
 .wiz-section__desc {
   font-size: var(--text-caption-size);
   color: var(--color-text-secondary);
+  overflow-wrap: break-word;
 }
 
 .form-section__body--grid,

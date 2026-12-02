@@ -624,4 +624,35 @@ test("validateTemplatePublishReadiness and validateBuilderDefinition reject circ
   }
 });
 
+test("resolveVisibleTemplateFieldKeys never coerces text fields like '007' to number 7 while handling numeric '0.0' cleanly", () => {
+  const step = cloneStepFromCatalog("MT-41", [], { title: "Strict Type Coercion" });
+  step.sections[0].fields = [
+    { id: "ref_code", key: "ref_code", label: "Ref Code", uiType: "text", sqlType: "text", width: "half", required: false },
+    {
+      id: "text_child",
+      key: "text_child",
+      label: "Text Child",
+      uiType: "text",
+      sqlType: "text",
+      width: "half",
+      required: false,
+      condition: { fieldKey: "ref_code", operator: "equals", value: 7 as unknown as string },
+    },
+    { id: "qty", key: "qty", label: "Quantity", uiType: "number", sqlType: "number", width: "half", required: false },
+    {
+      id: "qty_zero_note",
+      key: "qty_zero_note",
+      label: "Zero Qty Note",
+      uiType: "text",
+      sqlType: "text",
+      width: "half",
+      required: false,
+      condition: { fieldKey: "qty", operator: "equals", value: "0" },
+    },
+  ];
+  const visible = resolveVisibleTemplateFieldKeys({ steps: [step] }, { ref_code: "007", qty: "0.0" });
+  assert.equal(visible.has("text_child"), false);
+  assert.equal(visible.has("qty_zero_note"), true);
+});
+
 

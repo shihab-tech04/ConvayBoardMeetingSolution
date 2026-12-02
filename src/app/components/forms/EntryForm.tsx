@@ -410,12 +410,16 @@ export function EntryForm({
       return false;
     }
     if (typeof cond === "number") {
+      const parentField = fields.find(
+        (pf, idx) => pf.key === f.condition?.field || fieldId(pf, idx) === f.condition?.field,
+      );
+      if (parentField && parentField.type !== "number") return srcVal === cond;
       if (typeof srcVal === "number") return srcVal === cond;
       if (typeof srcVal === "string" && srcVal.trim() !== "") return Number(srcVal) === cond;
       return false;
     }
     return srcVal === cond;
-  }, [allValues]);
+  }, [allValues, fields]);
 
   const visibleFields = useMemo(() =>
     fields.filter(f => {

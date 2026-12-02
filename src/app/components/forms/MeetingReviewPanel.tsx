@@ -742,7 +742,11 @@ export function MeetingReviewPanel({
                 return u ? [u.name, u.designation].filter(Boolean).join(" — ") : item;
               }
               if (f.optionsSource === "approved_agendas") {
-                const ag = allAgendas.find(a => (a.agenda_id ?? a.id) === item);
+                const ag = allAgendas.find((a) => {
+                  const code = a.agenda_id ?? a.id;
+                  const formatted = `${code} — ${(a as { agenda_title?: string }).agenda_title ?? "Untitled"}`;
+                  return code === item || a.id === item || formatted === item;
+                });
                 return ag ? `${ag.agenda_id ?? ag.id} — ${(ag as { agenda_title?: string }).agenda_title ?? "Untitled"}` : item;
               }
               return item;

@@ -305,4 +305,101 @@ describe("Custom lifecycle editor interaction",()=>{
       }),
     );
   });
+
+  it("formats multiselect linked labels, surfaces linked fetch errors cleanly, and skips staging hidden conditional file fields",async()=>{
+    const hiddenStep=cloneStepFromCatalog("MT-41",[],{title:"Conditional Attachment",phase:"during_meeting"});
+    hiddenStep.sections[0].fields=[
+      {
+        id:"attach_flag",
+        key:"attach_flag",
+        label:"Attach Supporting Pack",
+        uiType:"toggle",
+        sqlType:"boolean",
+        width:"half",
+        defaultValue:false,
+      },
+      {
+        id:"cond_file",
+        key:"cond_file",
+        label:"Conditional Pack File",
+        uiType:"file",
+        sqlType:"file",
+        width:"full",
+        condition:{fieldKey:"attach_flag",operator:"equals",value:true},
+      },
+      {
+        id:"reviewers",
+        key:"reviewers",
+        label:"Reviewers",
+        uiType:"multiselect",
+        sqlType:"multiselect",
+        width:"full",
+        optionsSource:"bms_users",
+      },
+    ];
+    const condScope={
+      tenantId:TENANT_ID,
+      recordId:"REC-COND",
+      meetingId:"MTG-COND",
+      templateId:TEMPLATE_ID,
+      templateRevision:1,
+      stepId:hiddenStep.id,
+      phase:"during_meeting" as const,
+      actorId:ACTOR_ID,
+    };
+    const fakePdf=new File(["%PDF-1.4\nhidden\n"],"hidden.pdf",{type:"application/pdf"});
+    vi.mocked(resolvePhaseScope).mockResolvedValue(condScope);
+    vi.mocked(readPhaseAnswers).mockResolvedValue({
+      scope:condScope,
+      meetingRevision:1,
+      phaseRevision:0,
+      stepRevision:0,
+      answers:{attach_flag:false,cond_file:[fakePdf as never],reviewers:["USR-1"]},
+      canWrite:true,
+    });
+    vi.mocked(savePhaseAnswers).mockResolvedValueOnce({
+      scope:condScope,
+      meetingRevision:1,
+      phaseRevision:1,
+      stepRevision:1,
+      answers:{attach_flag:false,reviewers:["USR-1"]},
+      canWrite:true,
+    });
+
+    const authSpy=vi.spyOn(convayAuth,"authenticatedRequest")
+      .mockResolvedValueOnce(new Response("{\"message\":\"Forbidden\"}",{status:403}))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([{record_id:"USR-1",payload:{name:"Ayesha Rahman",designation:"Company Secretary",status:"Active"}}]),
+          {status:200,headers:{"Content-Type":"application/json"}},
+        ),
+      );
+    const regSpy=vi.spyOn(convayAuth,"registry");
+
+    render(
+      <CustomLifecycleAnswers
+        meeting={{id:"REC-COND",meeting_id:"MTG-COND",tenant_id:TENANT_ID,template_id:TEMPLATE_ID,template_revision:1}}
+        step={hiddenStep}
+        actorId={ACTOR_ID}
+        tenantId={TENANT_ID}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button",{name:"Edit recorded answers"}));
+    const dialog=screen.getByRole("dialog",{name:"Conditional Attachment"});
+    await within(dialog).findByText(/Unable to load linked field options/i);
+
+    fireEvent.click(within(dialog).getByRole("button",{name:"Retry options"}));
+    await waitFor(()=>{expect(authSpy).toHaveBeenCalledTimes(2);});
+
+    fireEvent.click(within(dialog).getByRole("button",{name:"Save answers"}));
+    await screen.findByText("Answers saved and verified.");
+    expect(regSpy).not.toHaveBeenCalled();
+    expect(savePhaseAnswers).toHaveBeenCalledWith(
+      expect.objectContaining({
+        answers:{attach_flag:false,reviewers:["USR-1"]},
+      }),
+    );
+    await screen.findByText("Ayesha Rahman — Company Secretary");
+  });
 });

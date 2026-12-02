@@ -397,7 +397,7 @@ export function EditFieldModal({
       layer="top"
       onClose={onClose}
       footer={
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, width: "100%" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 8, width: "100%" }}>
           <Button variant="secondary" size="sm" onClick={onClose}>
             Cancel
           </Button>
