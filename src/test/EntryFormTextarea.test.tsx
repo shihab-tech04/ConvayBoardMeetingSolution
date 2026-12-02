@@ -50,9 +50,11 @@ describe("EntryForm read-only preview boundary", () => {
     render(<EntryForm fields={[{ ...FIELDS[0], required: true }]} readOnly visibleStep={0} isFirstStep isLastStep={false}
       onClose={onClose} onNext={onNext} onSubmit={onSubmit} onSaveDraft={onSaveDraft}
       onValuesSync={onValuesSync} onReadOnlyContinue={onReadOnlyContinue} />);
-    expect(screen.getByLabelText("Remarks")).toBeDisabled();
+    const previewField = screen.getByRole("textbox", { name: "Remarks" });
+    expect(previewField).toBeDisabled();
+    expect(previewField).toBeRequired();
     expect(screen.queryByRole("button", { name: "Save Draft" })).not.toBeInTheDocument();
-    fireEvent.submit(screen.getByLabelText("Remarks").closest("form")!);
+    fireEvent.submit(previewField.closest("form")!);
     expect(onReadOnlyContinue).toHaveBeenCalledOnce();
     expect(onNext).not.toHaveBeenCalled();
     expect(onSubmit).not.toHaveBeenCalled();
