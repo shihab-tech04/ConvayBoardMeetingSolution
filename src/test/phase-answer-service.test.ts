@@ -199,4 +199,29 @@ describe("Batch C: Extended phase editor fields (linked, staged files, regex, cr
     expect(editorFields[1].visibleWhen?.({code:"007"})).toBe(false);
     expect(normalizePhaseAnswersWithContext(step,{code:"007",code_note:""})).toEqual({code:"007"});
   });
+
+  it("handles decimal numbers, truthy 0 vs non-zero, hidden ancestor A->B->C, and rejects Infinity cleanly",()=>{
+    const step=cloneStepFromCatalog("MT-41",[],{title:"Numeric Parity",phase:"during_meeting"});
+    step.sections[0].fields=[
+      {id:"score",key:"score",label:"Score",uiType:"number",sqlType:"number",width:"half",required:false},
+      {id:"score_dec",key:"score_dec",label:"Decimal Match",uiType:"text",sqlType:"text",width:"half",required:false,condition:{fieldKey:"score",operator:"equals",value:1.5}},
+      {id:"score_nz",key:"score_nz",label:"Non-zero Child",uiType:"text",sqlType:"text",width:"half",required:false,condition:{fieldKey:"score",operator:"truthy"}},
+      {id:"grandchild",key:"grandchild",label:"Grandchild",uiType:"text",sqlType:"text",width:"full",required:false,condition:{fieldKey:"score_nz",operator:"in",value:["","yes"]}},
+    ];
+    const fields=resolvePhaseEditorFields(step)!;
+    expect(fields[1].visibleWhen?.({score:"1.50"})).toBe(true);
+    expect(fields[2].visibleWhen?.({score:"0.0"})).toBe(false);
+    expect(fields[3].visibleWhen?.({score:"0",score_nz:""})).toBe(false);
+
+    expect(
+      normalizePhaseAnswersWithContext(step,{score:"1.50",score_dec:"matched",score_nz:"yes",grandchild:"kept"}),
+    ).toEqual({score:1.5,score_dec:"matched",score_nz:"yes",grandchild:"kept"});
+
+    expect(
+      normalizePhaseAnswersWithContext(step,{score:"0.0",score_dec:"stale",score_nz:"",grandchild:"stale-grandchild"}),
+    ).toEqual({score:0});
+
+    expect(()=>normalizePhaseAnswersWithContext(step,{score:"Infinity"})).toThrow(/valid number/i);
+  });
 });
+

@@ -91,6 +91,16 @@ export function isFieldConditionMet(
   if (!condition) return true;
   const current = values[condition.fieldKey];
   if (condition.operator === "truthy") {
+    if (parentField?.uiType === "number") {
+      if (typeof current === "number") return Number.isFinite(current) && current !== 0;
+      if (typeof current === "string") {
+        const trimmed = current.trim();
+        if (!trimmed) return false;
+        const n = Number(trimmed);
+        return Number.isFinite(n) && n !== 0;
+      }
+      return false;
+    }
     if (Array.isArray(current)) return current.length > 0;
     if (typeof current === "string") {
       const trimmed = current.trim().toLowerCase();
@@ -409,10 +419,13 @@ export function validateCustomFieldValue(
     }
   }
   if (field.uiType === "number") {
-    const num = Number(raw);
-    if (Number.isNaN(num)) return `${field.label} must be a valid number.`;
-    if (v?.min !== undefined && num < v.min) return `${field.label} must be at least ${v.min}.`;
-    if (v?.max !== undefined && num > v.max) return `${field.label} must be ${v.max} or less.`;
+    const trimmed = str.trim();
+    if (trimmed !== "") {
+      const num = Number(trimmed);
+      if (!Number.isFinite(num)) return `${field.label} must be a valid number.`;
+      if (v?.min !== undefined && num < v.min) return `${field.label} must be at least ${v.min}.`;
+      if (v?.max !== undefined && num > v.max) return `${field.label} must be ${v.max} or less.`;
+    }
   }
   if (field.uiType === "email" && str.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(str.trim())) {
     return `${field.label} must be a valid email address.`;

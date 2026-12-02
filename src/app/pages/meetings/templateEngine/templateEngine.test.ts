@@ -624,7 +624,7 @@ test("validateTemplatePublishReadiness and validateBuilderDefinition reject circ
   }
 });
 
-test("resolveVisibleTemplateFieldKeys never coerces text fields like '007' to number 7 while handling numeric '0.0' cleanly", () => {
+test("resolveVisibleTemplateFieldKeys never coerces text fields like '007' to number 7 while handling numeric '0.0', decimals, and truthy 0 cleanly", () => {
   const step = cloneStepFromCatalog("MT-41", [], { title: "Strict Type Coercion" });
   step.sections[0].fields = [
     { id: "ref_code", key: "ref_code", label: "Ref Code", uiType: "text", sqlType: "text", width: "half", required: false },
@@ -649,10 +649,43 @@ test("resolveVisibleTemplateFieldKeys never coerces text fields like '007' to nu
       required: false,
       condition: { fieldKey: "qty", operator: "equals", value: "0" },
     },
+    {
+      id: "qty_truthy_note",
+      key: "qty_truthy_note",
+      label: "Non-zero Qty Note",
+      uiType: "text",
+      sqlType: "text",
+      width: "half",
+      required: false,
+      condition: { fieldKey: "qty", operator: "truthy" },
+    },
+    {
+      id: "qty_dec_note",
+      key: "qty_dec_note",
+      label: "Decimal Qty Note",
+      uiType: "text",
+      sqlType: "text",
+      width: "half",
+      required: false,
+      condition: { fieldKey: "qty", operator: "equals", value: 1.5 },
+    },
   ];
-  const visible = resolveVisibleTemplateFieldKeys({ steps: [step] }, { ref_code: "007", qty: "0.0" });
-  assert.equal(visible.has("text_child"), false);
-  assert.equal(visible.has("qty_zero_note"), true);
+  const visibleZero = resolveVisibleTemplateFieldKeys({ steps: [step] }, { ref_code: "007", qty: "0.0" });
+  assert.equal(visibleZero.has("text_child"), false);
+  assert.equal(visibleZero.has("qty_zero_note"), true);
+  assert.equal(visibleZero.has("qty_truthy_note"), false);
+  assert.equal(visibleZero.has("qty_dec_note"), false);
+
+  const visibleDec = resolveVisibleTemplateFieldKeys({ steps: [step] }, { ref_code: "007", qty: "1.50" });
+  assert.equal(visibleDec.has("qty_truthy_note"), true);
+  assert.equal(visibleDec.has("qty_dec_note"), true);
+
+  assert.match(
+    validateCustomFieldValue(step.sections[0].fields[2], { qty: "Infinity" }) ?? "",
+    /valid number/i,
+  );
+  assert.equal(validateCustomFieldValue(step.sections[0].fields[2], { qty: "   " }), null);
 });
+
 
 

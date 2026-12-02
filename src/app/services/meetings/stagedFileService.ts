@@ -408,25 +408,38 @@ function readReceipt(
     fileFingerprint: string;
     fileName: string;
     fileSize: number;
+    documentId: string;
+    versionId: string;
   },
 ): StagedFileReceiptRecord | null {
   if (typeof window === "undefined") return null;
+  const expectedContentId = `file:${expectedScope.documentId}:${expectedScope.versionId}`;
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StagedFileReceiptRecord;
+    const validVerifiedRef =
+      parsed.verifiedRef === undefined ||
+      (isStagedFileReference(parsed.verifiedRef) &&
+        parsed.verifiedRef.document_id === expectedScope.documentId &&
+        parsed.verifiedRef.version_id === expectedScope.versionId &&
+        parsed.verifiedRef.content_id === expectedContentId);
     if (
       !parsed ||
       typeof parsed !== "object" ||
-      !isNonEmptyString(parsed.documentId) ||
-      !isNonEmptyString(parsed.versionId) ||
+      parsed.documentId !== expectedScope.documentId ||
+      parsed.versionId !== expectedScope.versionId ||
       parsed.tenantId !== expectedScope.tenantId ||
       parsed.actorUserId !== expectedScope.actorUserId ||
       parsed.meetingKey !== expectedScope.meetingKey ||
       parsed.fieldKey !== expectedScope.fieldKey ||
       parsed.fileFingerprint !== expectedScope.fileFingerprint ||
       parsed.fileName !== expectedScope.fileName ||
-      parsed.fileSize !== expectedScope.fileSize
+      parsed.fileSize !== expectedScope.fileSize ||
+      typeof parsed.metadataSaved !== "boolean" ||
+      typeof parsed.versionSaved !== "boolean" ||
+      typeof parsed.originalSaved !== "boolean" ||
+      !validVerifiedRef
     ) {
       try {
         localStorage.removeItem(key);
@@ -435,13 +448,8 @@ function readReceipt(
       }
       return null;
     }
-    if (
-      parsed.verifiedRef !== undefined &&
-      (!isStagedFileReference(parsed.verifiedRef) ||
-        parsed.verifiedRef.document_id !== parsed.documentId ||
-        parsed.verifiedRef.version_id !== parsed.versionId)
-    ) {
-      parsed.verifiedRef = undefined;
+    if (parsed.originalSaved && parsed.verifiedRef === undefined) {
+      parsed.originalSaved = false;
     }
     return parsed;
   } catch {
@@ -601,7 +609,11 @@ async function readVerifiedStagedReference(
     throw new Error(detail || "Staged file attachment could not be verified by SQL.");
   }
   const canonical = toCanonicalStagedFileReference(body);
-  if (canonical.document_id !== documentId || canonical.version_id !== versionId) {
+  if (
+    canonical.document_id !== documentId ||
+    canonical.version_id !== versionId ||
+    canonical.content_id !== `file:${documentId}:${versionId}`
+  ) {
     throw new Error("Server staged file reference did not match the requested document.");
   }
   if (pinnedRef && !stagedFileReferencesMatch(canonical, pinnedRef)) {
@@ -649,6 +661,13 @@ export async function stageTemplateFieldFile(options: {
 
   const safeFileName = sanitizeDownloadFilename(file.name);
   const fileFingerprint = await computeFileFingerprint(file);
+  const expectedIds = computeDeterministicStagedIds({
+    tenantId,
+    actorUserId,
+    meetingKey,
+    fieldKey,
+    fileFingerprint,
+  });
   const receiptKey = makeReceiptStorageKey({
     tenantId,
     actorUserId,
@@ -671,13 +690,15 @@ export async function stageTemplateFieldFile(options: {
       fileFingerprint,
       fileName: safeFileName,
       fileSize: file.size,
+      documentId: expectedIds.documentId,
+      versionId: expectedIds.versionId,
     });
     if (existingReceipt?.verifiedRef && isStagedFileReference(existingReceipt.verifiedRef)) {
       try {
         const reverified = await readVerifiedStagedReference(
           tenantId,
-          existingReceipt.verifiedRef.document_id,
-          existingReceipt.verifiedRef.version_id,
+          expectedIds.documentId,
+          expectedIds.versionId,
           existingReceipt.verifiedRef,
         );
         setCachedFileNames(reverified, safeFileName, { tenantId, actorUserId });
@@ -694,15 +715,7 @@ export async function stageTemplateFieldFile(options: {
       }
     }
 
-    const ids = existingReceipt
-      ? { documentId: existingReceipt.documentId, versionId: existingReceipt.versionId }
-      : computeDeterministicStagedIds({
-          tenantId,
-          actorUserId,
-          meetingKey,
-          fieldKey,
-          fileFingerprint,
-        });
+    const ids = expectedIds;
 
     const receipt: StagedFileReceiptRecord = existingReceipt ?? {
       tenantId,
@@ -723,8 +736,8 @@ export async function stageTemplateFieldFile(options: {
     const now = new Date().toISOString();
     const ext = safeFileName.includes(".") ? safeFileName.split(".").pop()?.toUpperCase() ?? "" : "";
 
-    // 1. Ensure parent bms.documents row exists (required before storage & content RLS allow insert)
-    if (!receipt.metadataSaved) {
+    const ensureMetadataRow = async () => {
+      if (receipt.metadataSaved) return;
       try {
         const resMeta = await convayAuth.registry("bms.documents", "create", {
           id: receipt.documentId,
@@ -766,10 +779,10 @@ export async function stageTemplateFieldFile(options: {
         receipt.updatedAt = new Date().toISOString();
         writeReceipt(receiptKey, receipt);
       }
-    }
+    };
 
-    // 2. Ensure bms.docversions row exists
-    if (!receipt.versionSaved) {
+    const ensureVersionRow = async () => {
+      if (receipt.versionSaved) return;
       try {
         const resVer = await convayAuth.registry("bms.docversions", "create", {
           id: receipt.versionId,
@@ -810,11 +823,67 @@ export async function stageTemplateFieldFile(options: {
         receipt.updatedAt = new Date().toISOString();
         writeReceipt(receiptKey, receipt);
       }
-    }
+    };
+
+    const hadResumedMetaFlags = Boolean(
+      existingReceipt && (existingReceipt.metadataSaved || existingReceipt.versionSaved),
+    );
+
+    // 1. Ensure parent bms.documents row exists (required before storage & content RLS allow insert)
+    await ensureMetadataRow();
+
+    // 2. Ensure bms.docversions row exists
+    await ensureVersionRow();
 
     // 3. Upload private storage object and convay_document_content row
     if (!receipt.originalSaved) {
-      await supabaseDocumentContentStore.putOriginalFile(receipt.documentId, file, receipt.versionId);
+      try {
+        await supabaseDocumentContentStore.putOriginalFile(receipt.documentId, file, receipt.versionId);
+      } catch (uploadErr) {
+        const msg = extractErrorMessage(uploadErr, "").toLowerCase();
+        const maybeStaleParent =
+          hadResumedMetaFlags &&
+          (msg.includes("row-level security") ||
+            msg.includes("violates") ||
+            msg.includes("foreign key") ||
+            msg.includes("not found") ||
+            msg.includes("permission") ||
+            msg.includes("403") ||
+            msg.includes("404"));
+        if (!maybeStaleParent) throw uploadErr;
+
+        const [hasDoc, hasVer] = await Promise.all([
+          recordExistsInRegistry({
+            entityKey: "bms.documents",
+            recordId: receipt.documentId,
+            tenantId,
+            actorUserId,
+            documentId: receipt.documentId,
+            fileName: safeFileName,
+            fileSize: file.size,
+          }).catch(() => false),
+          recordExistsInRegistry({
+            entityKey: "bms.docversions",
+            recordId: receipt.versionId,
+            tenantId,
+            actorUserId,
+            documentId: receipt.documentId,
+            versionId: receipt.versionId,
+            fileName: safeFileName,
+            fileSize: file.size,
+          }).catch(() => false),
+        ]);
+        if (hasDoc && hasVer) throw uploadErr;
+
+        if (!hasDoc) receipt.metadataSaved = false;
+        if (!hasVer) receipt.versionSaved = false;
+        receipt.updatedAt = new Date().toISOString();
+        writeReceipt(receiptKey, receipt);
+
+        await ensureMetadataRow();
+        await ensureVersionRow();
+        await supabaseDocumentContentStore.putOriginalFile(receipt.documentId, file, receipt.versionId);
+      }
       receipt.originalSaved = true;
       receipt.updatedAt = new Date().toISOString();
       writeReceipt(receiptKey, receipt);

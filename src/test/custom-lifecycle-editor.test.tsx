@@ -402,4 +402,108 @@ describe("Custom lifecycle editor interaction",()=>{
     );
     await screen.findByText("Ayesha Rahman — Company Secretary");
   });
+
+  it("Batch C: prefers authoritative record_id over stale payload.id, strips hidden A->B->C descendants without files, and resets state cleanly on actor switch",async()=>{
+    const chainStep=cloneStepFromCatalog("MT-41",[],{title:"Chain & Linked",phase:"during_meeting"});
+    chainStep.sections[0].fields=[
+      {id:"gate",key:"gate",label:"Enable Chain",uiType:"toggle",sqlType:"boolean",width:"half"},
+      {id:"body_pick",key:"body_pick",label:"Committee",uiType:"select",sqlType:"string",width:"half",optionsSource:"governance_bodies",condition:{fieldKey:"gate",operator:"equals",value:true}},
+      {id:"grandchild",key:"grandchild",label:"Detail",uiType:"text",sqlType:"string",width:"full",condition:{fieldKey:"body_pick",operator:"truthy"}},
+    ];
+    const scopeA={
+      tenantId:TENANT_ID,
+      recordId:"REC-LINK",
+      meetingId:"MTG-LINK",
+      templateId:TEMPLATE_ID,
+      templateRevision:1,
+      stepId:chainStep.id,
+      phase:"during_meeting" as const,
+      actorId:ACTOR_ID,
+    };
+    const ACTOR_B="99999999-9999-4999-8999-999999999999";
+    vi.mocked(resolvePhaseScope).mockImplementation(async(arg)=>({
+      ...scopeA,
+      actorId:arg.actorId,
+    }));
+    vi.mocked(readPhaseAnswers).mockResolvedValueOnce({
+      scope:scopeA,
+      meetingRevision:1,
+      phaseRevision:0,
+      stepRevision:0,
+      answers:{gate:false,body_pick:"GOV-CANON",grandchild:"stale-note"},
+      canWrite:true,
+    }).mockResolvedValueOnce({
+      scope:{...scopeA,actorId:ACTOR_B},
+      meetingRevision:1,
+      phaseRevision:1,
+      stepRevision:1,
+      answers:{gate:false},
+      canWrite:true,
+    });
+    vi.mocked(savePhaseAnswers).mockResolvedValueOnce({
+      scope:scopeA,
+      meetingRevision:1,
+      phaseRevision:1,
+      stepRevision:1,
+      answers:{gate:false},
+      canWrite:true,
+    });
+
+    vi.spyOn(convayAuth,"authenticatedRequest")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([
+            {
+              record_id:"GOV-CANON",
+              payload:{id:"GOV-STALE",body_id:"GOV-STALE",body_name:"Audit Committee",status:"Active"},
+            },
+          ]),
+          {status:200,headers:{"Content-Type":"application/json"}},
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([
+            {
+              record_id:"GOV-ACTOR-B",
+              payload:{id:"GOV-STALE-B",body_name:"Risk Committee",status:"Active"},
+            },
+          ]),
+          {status:200,headers:{"Content-Type":"application/json"}},
+        ),
+      );
+
+    const {rerender}=render(
+      <CustomLifecycleAnswers
+        meeting={{id:"REC-LINK",meeting_id:"MTG-LINK",tenant_id:TENANT_ID,template_id:TEMPLATE_ID,template_revision:1}}
+        step={chainStep}
+        actorId={ACTOR_ID}
+        tenantId={TENANT_ID}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button",{name:"Edit recorded answers"}));
+    const dialog=screen.getByRole("dialog",{name:"Chain & Linked"});
+    fireEvent.click(within(dialog).getByRole("button",{name:"Save answers"}));
+    await screen.findByText("Answers saved and verified.");
+    expect(savePhaseAnswers).toHaveBeenCalledWith(
+      expect.objectContaining({
+        answers:{gate:false},
+      }),
+    );
+
+    // Switching actor reloads snapshot & linked options cleanly and never retains prior saved banner
+    rerender(
+      <CustomLifecycleAnswers
+        meeting={{id:"REC-LINK",meeting_id:"MTG-LINK",tenant_id:TENANT_ID,template_id:TEMPLATE_ID,template_revision:1}}
+        step={chainStep}
+        actorId={ACTOR_B}
+        tenantId={TENANT_ID}
+      />,
+    );
+    await waitFor(()=>{
+      expect(screen.queryByText("Answers saved and verified.")).not.toBeInTheDocument();
+    });
+  });
 });
+

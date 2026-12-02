@@ -395,11 +395,19 @@ export function EntryForm({
     if (!f.condition) return true;
     const srcVal = allValues[f.condition.field];
     const cond = f.condition.value;
+    const parentField = fields.find(
+      (pf, idx) => pf.key === f.condition?.field || fieldId(pf, idx) === f.condition?.field,
+    );
     if (Array.isArray(cond)) {
       if (Array.isArray(srcVal)) return srcVal.some((v) => cond.includes(String(v)));
       return cond.includes(String(srcVal ?? ""));
     }
     if (typeof cond === "boolean") {
+      if (parentField?.type === "number") {
+        const raw = typeof srcVal === "number" ? srcVal : typeof srcVal === "string" && srcVal.trim() !== "" ? Number(srcVal.trim()) : NaN;
+        const isNonZero = Number.isFinite(raw) && raw !== 0;
+        return cond ? isNonZero : !isNonZero;
+      }
       const parsed = parseBoolValue(srcVal);
       if (parsed !== undefined) return parsed === cond;
       if (cond === true) {
@@ -409,14 +417,21 @@ export function EntryForm({
       }
       return false;
     }
-    if (typeof cond === "number") {
-      const parentField = fields.find(
-        (pf, idx) => pf.key === f.condition?.field || fieldId(pf, idx) === f.condition?.field,
-      );
+    if (typeof cond === "number" || parentField?.type === "number") {
       if (parentField && parentField.type !== "number") return srcVal === cond;
-      if (typeof srcVal === "number") return srcVal === cond;
-      if (typeof srcVal === "string" && srcVal.trim() !== "") return Number(srcVal) === cond;
-      return false;
+      const nSrc =
+        typeof srcVal === "number"
+          ? srcVal
+          : typeof srcVal === "string" && srcVal.trim() !== ""
+            ? Number(srcVal.trim())
+            : NaN;
+      const nCond =
+        typeof cond === "number"
+          ? cond
+          : typeof cond === "string" && cond.trim() !== ""
+            ? Number(cond.trim())
+            : NaN;
+      return Number.isFinite(nSrc) && Number.isFinite(nCond) && nSrc === nCond;
     }
     return srcVal === cond;
   }, [allValues, fields]);
@@ -433,19 +448,25 @@ export function EntryForm({
     fieldsToValidate.forEach((f, i) => {
       if (!conditionMet(f)) return;
       const id = fieldId(f, i);
-      if (!f.required) return;
       const req = "This field is required";
       if (f.type === "file") {
-        const count = (stagedFilesByField[id]?.length ?? 0) + (filesByField[id]?.length ?? 0);
-        if (count === 0) errs[id] = req;
+        if (f.required) {
+          const count = (stagedFilesByField[id]?.length ?? 0) + (filesByField[id]?.length ?? 0);
+          if (count === 0) errs[id] = req;
+        }
       } else if (f.type === "multiselect") {
-        if (!multiValues[id]?.length) errs[id] = req;
+        if (f.required && !multiValues[id]?.length) errs[id] = req;
       } else if (f.type === "toggle" || f.type === "checkbox") {
         // booleans are always set
       } else if (f.type === "repeatable-group") {
         // validate sub-rows individually
       } else {
-        if (!strValues[id]?.trim()) errs[id] = req;
+        const trimmed = (strValues[id] ?? "").trim();
+        if (f.required && !trimmed) {
+          errs[id] = req;
+        } else if (f.type === "number" && trimmed !== "" && !Number.isFinite(Number(trimmed))) {
+          errs[id] = "Enter a valid number";
+        }
       }
     });
     setErrors(errs);
@@ -739,6 +760,7 @@ export function EntryForm({
               required={f.required}
               helper={f.helper}
               error={err}
+              step="any"
             />
           </div>
         );
@@ -937,6 +959,7 @@ export function EntryForm({
             placeholder={sf.placeholder}
             required={sf.required}
             error={err}
+            step="any"
           />
         ) : sf.type === "date" ? (
           <AppDateField

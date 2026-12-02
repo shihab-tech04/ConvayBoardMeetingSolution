@@ -279,8 +279,11 @@ function projectVisibleFields(
     let show = true;
     if (condition) {
       const dep = universeByKey.get(condition.fieldKey);
-      if (!dep) return false;
-      const other = active(dep) ? resolvedUniverseValues[dep.key] : undefined;
+      if (!dep || !active(dep)) {
+        visible.set(field.key, false);
+        return false;
+      }
+      const other = resolvedUniverseValues[dep.key];
       switch (condition.operator) {
         case "equals": {
           if (typeof condition.value === "boolean" && typeof other === "string") {
@@ -322,9 +325,11 @@ function projectVisibleFields(
         case "truthy":
           show = Array.isArray(other)
             ? other.length > 0
-            : typeof other === "string"
-              ? !!other.trim() && other.trim().toLowerCase() !== "false" && other.trim().toLowerCase() !== "no"
-              : Boolean(other);
+            : typeof other === "number"
+              ? Number.isFinite(other) && other !== 0
+              : typeof other === "string"
+                ? !!other.trim() && other.trim().toLowerCase() !== "false" && other.trim().toLowerCase() !== "no"
+                : Boolean(other);
           break;
       }
     }

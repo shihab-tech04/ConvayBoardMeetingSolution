@@ -1002,4 +1002,232 @@ describe("Convay D02-D08 Functional & Security Closure", () => {
     expect(regSpy).toHaveBeenCalledTimes(2);
     expect(putSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("Batch B: rejects receipt checkpoints with spoofed deterministic IDs, non-boolean flags, or mismatched pinned content_id, and heals stale server metadata flags", async () => {
+    const pdf = makePdfFile("deterministic-check.pdf", "%PDF-1.4\n%%id-binding\n");
+    const fingerprint = await computeFileFingerprint(pdf);
+    const expectedIds = computeDeterministicStagedIds({
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-ID-BIND",
+      fieldKey: "brief_file",
+      fileFingerprint: fingerprint,
+    });
+
+    const regSpy = vi.spyOn(convayAuth, "registry").mockResolvedValue({ records: [], revision: 1 });
+    const putSpy = vi
+      .spyOn(supabaseDocumentContentStore, "putOriginalFile")
+      .mockResolvedValue("file:ok:ok");
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
+      if (String(path).includes("/rest/v1/rpc/convay_read_staged_file_reference")) {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(
+          JSON.stringify({
+            document_id: body.p_document_id,
+            version_id: body.p_version_id,
+            content_id: `file:${body.p_document_id}:${body.p_version_id}`,
+            storage_path: `${body.p_document_id}/${body.p_version_id}/original/cccccccc-cccc-4ccc-8ccc-cccccccccccc`,
+            storage_version: "etag-det",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("[]", { status: 200 });
+    });
+
+    await stageTemplateFieldFile({
+      file: pdf,
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-ID-BIND",
+      fieldKey: "brief_file",
+    });
+
+    const prefix = `convay:staged_file_receipt:${TENANT_ID}:${ACTOR_ID}:MTG-ID-BIND:`;
+    let receiptKey = "";
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(prefix)) receiptKey = k;
+    }
+    expect(receiptKey).toBeTruthy();
+
+    // 1. Matching scope metadata, but spoofed documentId + mismatched verifiedRef.content_id
+    localStorage.setItem(
+      receiptKey,
+      JSON.stringify({
+        tenantId: TENANT_ID,
+        actorUserId: ACTOR_ID,
+        meetingKey: "MTG-ID-BIND",
+        fieldKey: "brief_file",
+        fileFingerprint: fingerprint,
+        fileName: "deterministic-check.pdf",
+        fileSize: pdf.size,
+        documentId: "DOC-SPOOFED",
+        versionId: expectedIds.versionId,
+        metadataSaved: true,
+        versionSaved: true,
+        originalSaved: true,
+        verifiedRef: {
+          document_id: expectedIds.documentId,
+          version_id: expectedIds.versionId,
+          content_id: "file:DOC-SPOOFED:DV-SPOOFED",
+          storage_path: `${expectedIds.documentId}/${expectedIds.versionId}/original/cccccccc-cccc-4ccc-8ccc-cccccccccccc`,
+          storage_version: "etag-det",
+        },
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+
+    regSpy.mockClear();
+    putSpy.mockClear();
+
+    const recovered = await stageTemplateFieldFile({
+      file: pdf,
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-ID-BIND",
+      fieldKey: "brief_file",
+    });
+    expect(recovered.document_id).toBe(expectedIds.documentId);
+    expect(recovered.content_id).toBe(`file:${expectedIds.documentId}:${expectedIds.versionId}`);
+    expect(regSpy).toHaveBeenCalledTimes(2);
+    expect(putSpy).toHaveBeenCalledTimes(1);
+
+    // 1b. Non-boolean flag in checkpoint must also be rejected fail-closed
+    localStorage.setItem(
+      receiptKey,
+      JSON.stringify({
+        tenantId: TENANT_ID,
+        actorUserId: ACTOR_ID,
+        meetingKey: "MTG-ID-BIND",
+        fieldKey: "brief_file",
+        fileFingerprint: fingerprint,
+        fileName: "deterministic-check.pdf",
+        fileSize: pdf.size,
+        documentId: expectedIds.documentId,
+        versionId: expectedIds.versionId,
+        metadataSaved: "true",
+        versionSaved: true,
+        originalSaved: false,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+    regSpy.mockClear();
+    putSpy.mockClear();
+    await stageTemplateFieldFile({
+      file: pdf,
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-ID-BIND",
+      fieldKey: "brief_file",
+    });
+    expect(regSpy).toHaveBeenCalledTimes(2);
+    expect(putSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Stale metadataSaved=true/versionSaved=true checkpoint when server rows are missing
+    localStorage.setItem(
+      receiptKey,
+      JSON.stringify({
+        tenantId: TENANT_ID,
+        actorUserId: ACTOR_ID,
+        meetingKey: "MTG-ID-BIND",
+        fieldKey: "brief_file",
+        fileFingerprint: fingerprint,
+        fileName: "deterministic-check.pdf",
+        fileSize: pdf.size,
+        documentId: expectedIds.documentId,
+        versionId: expectedIds.versionId,
+        metadataSaved: true,
+        versionSaved: true,
+        originalSaved: false,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+    regSpy.mockClear();
+    putSpy.mockClear();
+    putSpy
+      .mockRejectedValueOnce(new Error("new row violates row-level security policy"))
+      .mockResolvedValueOnce("file:ok:ok");
+
+    const healed = await stageTemplateFieldFile({
+      file: pdf,
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-ID-BIND",
+      fieldKey: "brief_file",
+    });
+    expect(healed.document_id).toBe(expectedIds.documentId);
+    expect(regSpy).toHaveBeenCalledTimes(2);
+    expect(putSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("Batch B: DynamicMeetingWizard strips multi-level hidden descendants (A -> B -> C) even with no new files", async () => {
+    const step = cloneStepFromCatalog("MT-41", [], { title: "Chain Sanitization" });
+    step.sections[0].fields = [
+      {
+        id: "parent_flag",
+        key: "parent_flag",
+        label: "Parent Toggle",
+        uiType: "toggle",
+        sqlType: "boolean",
+        width: "half",
+        defaultValue: true,
+      },
+      {
+        id: "child_select",
+        key: "child_select",
+        label: "Child Choice",
+        uiType: "select",
+        sqlType: "string",
+        width: "half",
+        options: ["Alpha", "Beta"],
+        defaultValue: "Alpha",
+        condition: { fieldKey: "parent_flag", operator: "equals", value: true },
+      },
+      {
+        id: "grandchild_note",
+        key: "grandchild_note",
+        label: "Grandchild Note",
+        uiType: "text",
+        sqlType: "string",
+        width: "full",
+        defaultValue: "Stale grandchild text",
+        condition: { fieldKey: "child_select", operator: "equals", value: "Alpha" },
+      },
+    ];
+    const onSaveDraft = vi.fn().mockResolvedValue("MTG-CHAIN-1");
+    const onSubmitMeeting = vi.fn().mockResolvedValue(true);
+
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="create"
+        templateMeta={{
+          templateId: "33333333-3333-4333-8333-333333333333",
+          templateRevision: 1,
+          templateTitle: "Chain Sanitization Template",
+          tenantId: TENANT_ID,
+        }}
+        definition={{ steps: [step] }}
+        initialValues={{
+          parent_flag: false,
+          child_select: "Alpha",
+          grandchild_note: "Stale grandchild text",
+        }}
+        onClose={vi.fn()}
+        onSaveDraft={onSaveDraft}
+        onSubmitMeeting={onSubmitMeeting}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Draft" }));
+    await waitFor(() => {
+      expect(onSaveDraft).toHaveBeenCalledTimes(1);
+    });
+    const draftPayload = onSaveDraft.mock.calls[0][0] as Record<string, unknown>;
+    expect(draftPayload.parent_flag).toBe(false);
+    expect(draftPayload.child_select).toBeUndefined();
+    expect(draftPayload.grandchild_note).toBeUndefined();
+  });
 });
+

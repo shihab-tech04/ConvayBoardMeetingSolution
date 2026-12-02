@@ -129,7 +129,10 @@ export function CustomLifecycleAnswers({
     setError("");
     setSnapshot(null);
     setSaved(false);
+    setEditing(false);
     setV1UnsupportedNonCustom(false);
+    pending.current = null;
+    newlyStagedRefs.current.clear();
     if (step.phase !== "during_meeting" && step.phase !== "post_meeting") {
       setLoading(false);
       return;
@@ -214,7 +217,9 @@ export function CustomLifecycleAnswers({
           (r) =>
             ({
               ...(r.payload ?? {}),
-              id: r.record_id ?? (r.payload as { id?: string } | undefined)?.id,
+              id:
+                (typeof r.record_id === "string" && r.record_id.trim()) ||
+                (r.payload as { id?: string } | undefined)?.id,
             }) as T,
         );
       };
@@ -247,7 +252,7 @@ export function CustomLifecycleAnswers({
     return () => {
       active = false;
     };
-  }, [needsLinkedFetch, activeTenantId, step, linkedReload]);
+  }, [needsLinkedFetch, activeTenantId, actorId, step, linkedReload]);
 
   const snapshotStagedRefs = useMemo(() => {
     if (!snapshot) return [] as StagedFileReference[];

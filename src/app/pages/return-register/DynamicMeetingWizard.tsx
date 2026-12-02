@@ -288,6 +288,22 @@ export function DynamicMeetingWizard({
     [isPreview, hasAuthenticatedActor, wizardDraftId, currentTenant, currentActorId],
   );
 
+  const sanitizeHiddenTemplateFields = useCallback(
+    (vals: Record<string, unknown>): Record<string, unknown> => {
+      const visibleKeys = resolveVisibleTemplateFieldKeys(definition, vals);
+      const out = { ...vals };
+      for (const step of definition.steps) {
+        for (const field of collectStepFields(step)) {
+          if (!visibleKeys.has(field.key)) {
+            delete out[field.key];
+          }
+        }
+      }
+      return out;
+    },
+    [definition],
+  );
+
   const persistPendingDraftSnapshot = useCallback(
     (vals: Record<string, unknown>, stepIdx: number) => {
       if (isPreview || wizardDraftId || !hasAuthenticatedActor || !pendingMeetingIdRef.current) {
@@ -307,12 +323,13 @@ export function DynamicMeetingWizard({
         ) {
           return;
         }
+        const cleanedVals = sanitizeHiddenTemplateFields(vals);
         updatePendingNewMeetingDraftState({
           tenantId: currentTenant,
           actorUserId: currentActorId,
           templateId: templateMeta?.templateId,
           templateRevision: templateMeta?.templateRevision,
-          draftValues: sanitizeStorableFormValues(vals),
+          draftValues: sanitizeStorableFormValues(cleanedVals),
           currentStep: stepIdx,
           requestId: submitRequestIdRef.current,
         });
@@ -328,6 +345,7 @@ export function DynamicMeetingWizard({
       currentActorId,
       templateMeta?.templateId,
       templateMeta?.templateRevision,
+      sanitizeHiddenTemplateFields,
     ],
   );
 
@@ -1164,22 +1182,6 @@ export function DynamicMeetingWizard({
     [definition],
   );
 
-  const sanitizeHiddenTemplateFields = useCallback(
-    (vals: Record<string, unknown>): Record<string, unknown> => {
-      const visibleKeys = resolveVisibleTemplateFieldKeys(definition, vals);
-      const out = { ...vals };
-      for (const step of definition.steps) {
-        for (const field of collectStepFields(step)) {
-          if (!visibleKeys.has(field.key)) {
-            delete out[field.key];
-          }
-        }
-      }
-      return out;
-    },
-    [definition],
-  );
-
   const stagePendingFilesInPayload = useCallback(
     async (
       targetPayload: Record<string, unknown>,
@@ -1313,6 +1315,13 @@ export function DynamicMeetingWizard({
         ? { _pending_meeting_id: pendingMeetingIdRef.current }
         : {}),
     });
+    const sanitizedState = sanitizeHiddenTemplateFields({
+      ...stepValues,
+      ...latestValuesRef.current,
+    }) as Record<string, EntryFormValue>;
+    latestValuesRef.current = sanitizedState;
+    setStepValues(sanitizedState);
+    persistPendingDraftSnapshot(sanitizedState, currentStep);
     const targetMeetingKey = (wizardDraftId || pendingMeetingIdRef.current || "").trim();
     let stagedAnyFiles = false;
     try {
