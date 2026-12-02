@@ -288,6 +288,21 @@ function projectVisibleFields(
             if (norm === "true" || norm === "yes") show = condition.value === true;
             else if (norm === "false" || norm === "no") show = condition.value === false;
             else show = false;
+          } else if (
+            other !== undefined &&
+            !Array.isArray(condition.value) &&
+            (typeof condition.value === "number" || typeof other === "number")
+          ) {
+            const rawOther = String(other).trim();
+            const rawCond = String(condition.value ?? "").trim();
+            const nOther = Number(rawOther);
+            const nCond = Number(rawCond);
+            show =
+              rawOther !== "" &&
+              rawCond !== "" &&
+              Number.isFinite(nOther) &&
+              Number.isFinite(nCond) &&
+              nOther === nCond;
           } else {
             show = other !== undefined && other === condition.value;
           }

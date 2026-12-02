@@ -50,6 +50,19 @@ describe("Phase editor typed visibility parity",()=>{
     step.sections[0].fields[0].condition={fieldKey:"foreign",operator:"truthy"};
     expect(phaseEditorFields(step)).toBeNull();
   });
+  it("matches numeric zero symmetrically whether condition value is '0' or 0",()=>{
+    const step=cloneStepFromCatalog("MT-41",[],{title:"Zero equals custom live",phase:"during_meeting"});
+    step.sections[0].fields.push(
+      {id:"count_id",key:"count",label:"Count",uiType:"number",sqlType:"number",width:"half",required:true},
+      {id:"zero_note_id",key:"zero_note",label:"Zero Reason",uiType:"text",sqlType:"text",width:"full",required:true,condition:{fieldKey:"count",operator:"equals",value:"0"}},
+    );
+    const fields=phaseEditorFields(step)!;
+    expect(fields[1].visibleWhen?.({count:"0"})).toBe(true);
+    expect(fields[1].visibleWhen?.({count:"1"})).toBe(false);
+    expect(normalizePhaseAnswers(step,{count:"0",zero_note:"No items"})).toEqual({count:0,zero_note:"No items"});
+    expect(()=>normalizePhaseAnswers(step,{count:"0",zero_note:""})).toThrow("Zero Reason is required");
+    expect(normalizePhaseAnswers(step,{count:"1",zero_note:"Ignored"})).toEqual({count:1});
+  });
 });
 
 describe("Batch C: Extended phase editor fields (linked, staged files, regex, cross-step & non-MT-41)",()=>{

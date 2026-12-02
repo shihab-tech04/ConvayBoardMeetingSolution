@@ -222,4 +222,87 @@ describe("Custom lifecycle editor interaction",()=>{
     fireEvent.click(screen.getByRole("button",{name:`Open ${minutesStep.title}`}));
     expect(nativeActionSpy).toHaveBeenCalledWith("prepare_minutes");
   });
+
+  it("Batch C: lazily queries bms.govbodies and bms.agenda (preserving record_id over payload.id) when linkedOptions are omitted",async()=>{
+    const linkedStep=cloneStepFromCatalog("MT-41",[],{title:"Governance Signoff",phase:"post_meeting"});
+    linkedStep.sections[0].fields=[
+      {id:"gov_body",key:"gov_body",label:"Governance Body",uiType:"select",sqlType:"string",width:"half",required:true,optionsSource:"governance_bodies"},
+      {id:"approved_agenda",key:"approved_agenda",label:"Approved Agenda",uiType:"select",sqlType:"string",width:"half",required:false,optionsSource:"approved_agendas"},
+    ];
+    const linkedScope={
+      tenantId:TENANT_ID,
+      recordId:"MTG-900",
+      meetingId:"MTG-900",
+      templateId:TEMPLATE_ID,
+      templateRevision:1,
+      stepId:linkedStep.id,
+      phase:"post_meeting" as const,
+      actorId:ACTOR_ID,
+    };
+    vi.mocked(resolvePhaseScope).mockResolvedValue(linkedScope);
+    vi.mocked(readPhaseAnswers).mockResolvedValue({
+      scope:linkedScope,
+      meetingRevision:1,
+      phaseRevision:0,
+      stepRevision:0,
+      answers:{gov_body:"GOV-REC-01"},
+      canWrite:true,
+    });
+
+    const requestedUrls:string[]=[];
+    vi.spyOn(convayAuth,"authenticatedRequest").mockImplementation(async(url)=>{
+      requestedUrls.push(String(url));
+      if(String(url).includes("entity_key=eq.bms.govbodies")){
+        return new Response(
+          JSON.stringify([{record_id:"GOV-REC-01",payload:{id:"STALE-PAYLOAD-ID",body_name:"Audit Committee",status:"Active"}}]),
+          {status:200,headers:{"Content-Type":"application/json"}},
+        );
+      }
+      if(String(url).includes("entity_key=eq.bms.agenda")){
+        return new Response(
+          JSON.stringify([{record_id:"AG-REC-01",payload:{id:"STALE-AG-ID",agenda_id:"AG-2026-01",agenda_title:"Q4 Statutory Accounts",approval_status:"Approved"}}]),
+          {status:200,headers:{"Content-Type":"application/json"}},
+        );
+      }
+      return new Response("[]",{status:200,headers:{"Content-Type":"application/json"}});
+    });
+
+    render(
+      <CustomLifecycleAnswers
+        meeting={{id:"MTG-900",meeting_id:"MTG-900",tenant_id:TENANT_ID,template_id:TEMPLATE_ID,template_revision:1}}
+        step={linkedStep}
+        actorId={ACTOR_ID}
+        tenantId={TENANT_ID}
+      />,
+    );
+
+    await screen.findByText("Audit Committee");
+    expect(requestedUrls.some((u)=>u.includes("entity_key=eq.bms.govbodies"))).toBe(true);
+    expect(requestedUrls.some((u)=>u.includes("entity_key=eq.bms.agenda"))).toBe(true);
+    expect(requestedUrls.some((u)=>u.includes("bms.governance")||u.includes("bms.agendas"))).toBe(false);
+
+    vi.mocked(savePhaseAnswers).mockResolvedValueOnce({
+      scope:linkedScope,
+      meetingRevision:1,
+      phaseRevision:1,
+      stepRevision:1,
+      answers:{gov_body:"GOV-REC-01",approved_agenda:"AG-2026-01 — Q4 Statutory Accounts"},
+      canWrite:true,
+    });
+
+    fireEvent.click(screen.getByRole("button",{name:"Edit recorded answers"}));
+    const dialog=screen.getByRole("dialog",{name:"Governance Signoff"});
+    const bodyCombo=within(dialog).getByRole("combobox",{name:/Governance Body/i});
+    expect(bodyCombo).toHaveTextContent("Audit Committee");
+    const agendaCombo=within(dialog).getByRole("combobox",{name:/Approved Agenda/i});
+    fireEvent.mouseDown(agendaCombo);
+    fireEvent.click(await screen.findByRole("option",{name:"AG-2026-01 — Q4 Statutory Accounts"}));
+    fireEvent.click(within(dialog).getByRole("button",{name:"Save answers"}));
+    await screen.findByText("Answers saved and verified.");
+    expect(savePhaseAnswers).toHaveBeenCalledWith(
+      expect.objectContaining({
+        answers:{gov_body:"GOV-REC-01",approved_agenda:"AG-2026-01 — Q4 Statutory Accounts"},
+      }),
+    );
+  });
 });

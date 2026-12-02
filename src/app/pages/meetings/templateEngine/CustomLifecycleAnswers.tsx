@@ -204,17 +204,23 @@ export function CustomLifecycleAnswers({
           record_id?: string;
           payload?: Record<string, unknown>;
         }>;
-        return rows.map((r) => ({ id: r.record_id, ...(r.payload ?? {}) }) as T);
+        return rows.map(
+          (r) =>
+            ({
+              ...(r.payload ?? {}),
+              id: r.record_id ?? (r.payload as { id?: string } | undefined)?.id,
+            }) as T,
+        );
       };
       const [governanceBodies, bmsUsers, allAgendas] = await Promise.all([
         neededSources.has("governance_bodies")
-          ? fetchEntity<{ id?: string; body_id?: string; body_name?: string; status?: string }>("bms.governance")
+          ? fetchEntity<{ id?: string; body_id?: string; body_name?: string; status?: string }>("bms.govbodies")
           : Promise.resolve([]),
         neededSources.has("bms_users")
           ? fetchEntity<{ id: string; name?: string; designation?: string; circle?: string; status?: string }>("bms.users")
           : Promise.resolve([]),
         neededSources.has("approved_agendas")
-          ? fetchEntity<{ id: string; agenda_id?: string; agenda_title?: string; approval_status?: string }>("bms.agendas")
+          ? fetchEntity<{ id: string; agenda_id?: string; agenda_title?: string; approval_status?: string }>("bms.agenda")
           : Promise.resolve([]),
       ]);
       if (active) {
