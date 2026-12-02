@@ -33,6 +33,7 @@ import {
   type PhaseLinkedOptions,
 } from "./phaseAnswerFields";
 import { savedTemplateValue, type SavedMeetingTemplateRecord } from "./savedMeetingTemplate";
+import { parsePhaseLinkedRegistryRows } from "./phaseLinkedRegistry";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PHASE_RETRY_STORAGE_PREFIX = "convay:phase_retry:";
@@ -142,7 +143,8 @@ export function CustomLifecycleAnswers({
   const pendingByScope = useRef<Map<string, PhaseIntent>>(new Map());
   const pending = useRef<PhaseIntent | null>(null);
   const newlyStagedRefs = useRef<Map<string, StagedFileReference>>(new Map());
-  const busyScope = useRef<string | null>(null);
+  // Multiple scopes can be in flight while a user navigates between records.
+  const busyScopes = useRef<Set<string>>(new Set());
   const activeScopeKeyRef = useRef(scopeKey);
   const prevScopeKeyRef = useRef<string | null>(null);
   activeScopeKeyRef.current = scopeKey;
@@ -222,7 +224,7 @@ export function CustomLifecycleAnswers({
     setDownloadError("");
     setSnapshot(null);
     setSaved(false);
-    setSaving(false);
+    setSaving(busyScopes.current.has(capturedScope));
     setEditing(false);
     setV1UnsupportedNonCustom(false);
     if (scopeChanged) {
@@ -320,19 +322,10 @@ export function CustomLifecycleAnswers({
         if (!res.ok) {
           throw new Error("Unable to load linked field options for this workspace.");
         }
-        const rows = (await res.json().catch(() => [])) as Array<{
-          record_id?: string;
-          payload?: Record<string, unknown>;
-        }>;
-        return rows.map(
-          (r) =>
-            ({
-              ...(r.payload ?? {}),
-              id:
-                (typeof r.record_id === "string" && r.record_id.trim()) ||
-                (r.payload as { id?: string } | undefined)?.id,
-            }) as T,
-        );
+        const rows: unknown = await res.json().catch(() => {
+          throw new Error("Unable to load linked field options for this workspace.");
+        });
+        return parsePhaseLinkedRegistryRows(rows) as unknown as T[];
       };
       const [governanceBodies, bmsUsers, allAgendas] = await Promise.all([
         neededSources.has("governance_bodies")
@@ -470,7 +463,7 @@ export function CustomLifecycleAnswers({
 
   async function submit(values?: Record<string, EntryFormValue>) {
     const capturedScope = scopeKey;
-    if (busyScope.current === capturedScope || !snapshot || readOnly) return;
+    if (busyScopes.current.has(capturedScope) || !snapshot || readOnly) return;
     let intentToSubmit = pending.current;
     if (!intentToSubmit) {
       if (!snapshot.canWrite || !values || !fields) return;
@@ -498,7 +491,7 @@ export function CustomLifecycleAnswers({
           setError("An active company workspace session is required to upload file attachments.");
           return;
         }
-        busyScope.current = capturedScope;
+        busyScopes.current.add(capturedScope);
         setSaving(true);
         setError("");
         try {
@@ -536,7 +529,7 @@ export function CustomLifecycleAnswers({
                 confidentiality: confidentialityValue,
               });
               if (!alive.current || activeScopeKeyRef.current !== capturedScope) {
-                if (busyScope.current === capturedScope) busyScope.current = null;
+                busyScopes.current.delete(capturedScope);
                 return;
               }
               newlyStagedRefs.current.set(staged.content_id, staged);
@@ -548,7 +541,7 @@ export function CustomLifecycleAnswers({
             workingValues[f.key] = nextRefs;
           }
         } catch (err) {
-          if (busyScope.current === capturedScope) busyScope.current = null;
+          busyScopes.current.delete(capturedScope);
           if (alive.current && activeScopeKeyRef.current === capturedScope) {
             setSaving(false);
             setError(err instanceof Error ? err.message : "Unable to upload file attachment.");
@@ -558,7 +551,7 @@ export function CustomLifecycleAnswers({
       }
 
       if (!alive.current || activeScopeKeyRef.current !== capturedScope) {
-        if (busyScope.current === capturedScope) busyScope.current = null;
+        busyScopes.current.delete(capturedScope);
         return;
       }
 
@@ -570,7 +563,7 @@ export function CustomLifecycleAnswers({
         };
         pending.current = intentToSubmit;
       } catch (e) {
-        if (busyScope.current === capturedScope) busyScope.current = null;
+        busyScopes.current.delete(capturedScope);
         if (alive.current && activeScopeKeyRef.current === capturedScope) {
           setSaving(false);
           setError(e instanceof Error ? e.message : "Invalid answers.");
@@ -579,7 +572,7 @@ export function CustomLifecycleAnswers({
       }
     }
 
-    busyScope.current = capturedScope;
+    busyScopes.current.add(capturedScope);
     setSaving(true);
     setError("");
     try {
@@ -606,9 +599,7 @@ export function CustomLifecycleAnswers({
         }
       }
     } finally {
-      if (busyScope.current === capturedScope) {
-        busyScope.current = null;
-      }
+      busyScopes.current.delete(capturedScope);
       if (alive.current && activeScopeKeyRef.current === capturedScope) {
         setSaving(false);
       }
@@ -701,7 +692,9 @@ export function CustomLifecycleAnswers({
         <Button
           variant="secondary"
           size="sm"
+          disabled={saving}
           onClick={() => {
+            if (busyScopes.current.has(scopeKey)) return;
             if (!pending.current) setError("");
             setEditing(true);
           }}
@@ -716,7 +709,10 @@ export function CustomLifecycleAnswers({
         <Button
           variant="secondary"
           size="sm"
-          onClick={() => setReload((n) => n + 1)}
+          disabled={saving}
+          onClick={() => {
+            if (!busyScopes.current.has(scopeKey)) setReload((n) => n + 1);
+          }}
         >
           Refresh answers
         </Button>
@@ -728,7 +724,7 @@ export function CustomLifecycleAnswers({
           layer="top"
           size="lg"
           onClose={() => {
-            if (busyScope.current !== scopeKey) {
+            if (!busyScopes.current.has(scopeKey)) {
               clearLocalStagedTracking();
               setEditing(false);
               if (!pending.current) setError("");
@@ -783,7 +779,7 @@ export function CustomLifecycleAnswers({
               closeOnSubmit={false}
               isLoading={saving}
               onClose={() => {
-                if (busyScope.current !== scopeKey) {
+                if (!busyScopes.current.has(scopeKey)) {
                   clearLocalStagedTracking();
                   setEditing(false);
                   setError("");

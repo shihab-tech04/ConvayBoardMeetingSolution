@@ -575,6 +575,40 @@ describe("Custom lifecycle editor interaction",()=>{
     expect(vi.mocked(savePhaseAnswers).mock.calls[1][0]).toEqual(vi.mocked(savePhaseAnswers).mock.calls[2][0]);
   });
 
+  it("keeps both in-flight scope locks when navigating A to B and back to A",async()=>{
+    const actorB="99999999-9999-4999-8999-999999999999";
+    const scopeA={...scope,tenantId:TENANT_ID,recordId:"REC-DUAL-LOCK",meetingId:"MTG-DUAL-LOCK",templateId:TEMPLATE_ID,actorId:ACTOR_ID};
+    const scopeB={...scopeA,actorId:actorB};
+    const record={id:scopeA.recordId,meeting_id:scopeA.meetingId,tenant_id:TENANT_ID,template_id:TEMPLATE_ID,template_revision:1};
+    const snapA={...snapshot,scope:scopeA,answers:{count:0}};
+    const snapB={...snapshot,scope:scopeB,answers:{count:0}};
+    let finishA!: (value:PhaseSnapshot)=>void;
+    let finishB!: (value:PhaseSnapshot)=>void;
+    vi.mocked(resolvePhaseScope).mockImplementation(async(arg)=>arg.actorId===ACTOR_ID?scopeA:scopeB);
+    vi.mocked(readPhaseAnswers).mockImplementation(async(sc)=>sc.actorId===ACTOR_ID?snapA:snapB);
+    vi.mocked(savePhaseAnswers)
+      .mockImplementationOnce(()=>new Promise<PhaseSnapshot>(resolve=>{finishA=resolve;}))
+      .mockImplementationOnce(()=>new Promise<PhaseSnapshot>(resolve=>{finishB=resolve;}));
+    const {rerender}=render(<CustomLifecycleAnswers meeting={record} step={step} actorId={ACTOR_ID} tenantId={TENANT_ID}/>);
+    fireEvent.click(await screen.findByRole("button",{name:"Edit recorded answers"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save answers"}));
+    await waitFor(()=>expect(savePhaseAnswers).toHaveBeenCalledTimes(1));
+    rerender(<CustomLifecycleAnswers meeting={record} step={step} actorId={actorB} tenantId={TENANT_ID}/>);
+    fireEvent.click(await screen.findByRole("button",{name:"Edit recorded answers"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save answers"}));
+    await waitFor(()=>expect(savePhaseAnswers).toHaveBeenCalledTimes(2));
+    rerender(<CustomLifecycleAnswers meeting={record} step={step} actorId={ACTOR_ID} tenantId={TENANT_ID}/>);
+    const edit=await screen.findByRole("button",{name:"Edit recorded answers"});
+    expect(edit).toBeDisabled();
+    expect(screen.getByRole("button",{name:"Refresh answers"})).toBeDisabled();
+    fireEvent.click(edit);
+    expect(savePhaseAnswers).toHaveBeenCalledTimes(2);
+    finishB({...snapB,phaseRevision:1,stepRevision:1});
+    finishA({...snapA,phaseRevision:1,stepRevision:1});
+    await screen.findByText("Answers saved and verified.");
+    expect(savePhaseAnswers).toHaveBeenCalledTimes(2);
+  });
+
   it("Batch C: preserves historical code/title readback for archived agendas and inactive governance bodies without allowing inactive selection",async()=>{
     const agendaStep=cloneStepFromCatalog("MT-41",[],{title:"Historical Agenda Readback",phase:"post_meeting"});
     agendaStep.sections[0].fields=[
