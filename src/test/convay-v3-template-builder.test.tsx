@@ -1,6 +1,6 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const apiMocks = vi.hoisted(() => ({
   saveTemplateVersion: vi.fn(),
@@ -23,6 +23,8 @@ vi.mock("../app/services/saas/meetingTemplateControl", async () => {
 });
 
 import { TemplateBuilderModal } from "../app/pages/meetings/template-builder/TemplateBuilderModal";
+import { EditFieldModal } from "../app/pages/meetings/template-builder/EditFieldModal";
+import { cloneStepFromCatalog } from "../app/pages/meetings/templateEngine/meetingStepCatalog";
 
 describe("V3 Meeting Template Builder restored UI & shared journeys", () => {
   beforeEach(() => {
@@ -134,16 +136,16 @@ describe("V3 Meeting Template Builder restored UI & shared journeys", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Add Step" }));
     expect(screen.getByRole("heading", { name: "Add Meeting Step" })).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole("button", { name: "Add Step" })[1]);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Add Meeting Step" })).getByRole("button", { name: "Add Step: Details" }));
     expect(screen.getByRole("button", { name: "Step 1: Details" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Add Step" }));
-    const catalogButtons = screen.getAllByRole("button", { name: "Add Step" });
+    const catalogButtons = within(screen.getByRole("dialog", { name: "Add Meeting Step" })).getAllByRole("button", { name: /^Add Step:/ });
     // Add a non-overlapping supported step (e.g. Participants)
     const participantsCard = screen.getByTestId("catalog-option-MT-06");
-    const addParticipantsBtn = participantsCard.querySelector("button");
-    expect(addParticipantsBtn).not.toBeNull();
-    fireEvent.click(addParticipantsBtn!);
+    const addParticipantsBtn = within(participantsCard).getByRole("button", { name: "Add Step: Participants" });
+    expect(addParticipantsBtn).toBeEnabled();
+    fireEvent.click(addParticipantsBtn);
 
     // Reorder Steps modal is now enabled and opens independently
     const reorderBtn = screen.getByRole("button", { name: "Reorder Steps" });
@@ -264,4 +266,145 @@ describe("V3 Meeting Template Builder restored UI & shared journeys", () => {
     await waitFor(() => expect(apiMocks.readManagedTemplate).toHaveBeenCalledWith(tenTemplates[8].id, 1));
     await waitFor(() => expect(screen.getByLabelText(/Step 1 Title/i)).toHaveValue("Step Nine Title"));
   });
+
+  it("loads an earlier template revision on demand from Advanced revision history", async () => {
+    const initialVersion = {
+      id: "11111111-1111-4111-8111-111111111111",
+      tenant_id: null,
+      template_key: "board_governance",
+      title: "Board Governance v2",
+      description: "Current draft",
+      source_template_id: null,
+      revision: 2,
+      current_revision: 2,
+      published_revision: 1,
+      published_at: "2026-11-28T00:00:00Z",
+      state: "draft" as const,
+      definition: {
+        steps: [{ id: "step_v2", title: "Step v2", fields: [] }],
+      },
+    };
+    apiMocks.readManagedTemplate.mockResolvedValue({
+      ...initialVersion,
+      title: "Board Governance v1",
+      revision: 1,
+      state: "published",
+      definition: {
+        steps: [{ id: "step_v1", title: "Original Step v1", fields: [] }],
+      },
+    });
+
+    render(
+      <TemplateBuilderModal
+        open
+        mode="edit"
+        initialTemplate={initialVersion}
+        ownerScopeTenantId={null}
+        scopeOptions={[{ value: "__global__", label: "Global Starter Templates" }]}
+        availableTemplates={[]}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    fireEvent.mouseDown(screen.getByLabelText(/Revision History/i));
+    fireEvent.click(screen.getByRole("option", { name: /^v1\b/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Load Revision" }));
+
+    await waitFor(() =>
+      expect(apiMocks.readManagedTemplate).toHaveBeenCalledWith(initialVersion.id, 1),
+    );
+    await waitFor(() => expect(screen.getByLabelText(/Step 1 Title/i)).toHaveValue("Original Step v1"));
+  });
+
+  it("EditFieldModal emits numeric equals condition values for numeric parents, blocks cycles, and prevents required unbacked file fields", () => {
+    const step = cloneStepFromCatalog("MT-41", [], { title: "Rules" });
+    step.sections[0].fields = [
+      {
+        id: "count_fld",
+        key: "tier_count",
+        label: "Tier Count",
+        uiType: "number",
+        sqlType: "number",
+        width: "half",
+        required: false,
+        condition: { fieldKey: "follow_up_note", operator: "truthy" },
+      },
+      {
+        id: "follow_fld",
+        key: "follow_up_note",
+        label: "Follow-up Note",
+        uiType: "text",
+        sqlType: "text",
+        width: "half",
+        required: false,
+      },
+    ];
+    const onSave = vi.fn();
+
+    const { unmount } = render(
+      <EditFieldModal
+        open
+        mode="edit"
+        steps={[step]}
+        sourceStepId={step.id}
+        sourceSectionId={step.sections[0].id}
+        initialField={step.sections[0].fields[1]}
+        onClose={vi.fn()}
+        onSave={onSave}
+      />,
+    );
+
+    // Numeric parent "tier_count" while tier_count already depends on follow_up_note must reject the cycle
+    fireEvent.mouseDown(screen.getByLabelText(/Show Only When Field/i));
+    fireEvent.click(screen.getByRole("option", { name: /Tier Count \(tier_count\)/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Field" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/circular dependency/i);
+    expect(onSave).not.toHaveBeenCalled();
+    unmount();
+
+    // Remove cycle on parent and verify numeric "0" -> number 0 (matches SQL JSONB equality)
+    const nonCyclicStep = {
+      ...step,
+      sections: [
+        {
+          ...step.sections[0],
+          fields: [
+            { ...step.sections[0].fields[0], condition: undefined },
+            step.sections[0].fields[1],
+          ],
+        },
+      ],
+    };
+    render(
+      <EditFieldModal
+        open
+        mode="edit"
+        steps={[nonCyclicStep]}
+        sourceStepId={nonCyclicStep.id}
+        sourceSectionId={nonCyclicStep.sections[0].id}
+        initialField={nonCyclicStep.sections[0].fields[1]}
+        onClose={vi.fn()}
+        onSave={onSave}
+      />,
+    );
+    fireEvent.mouseDown(screen.getByLabelText(/Show Only When Field/i));
+    fireEvent.click(screen.getByRole("option", { name: /Tier Count \(tier_count\)/i }));
+    fireEvent.change(screen.getByLabelText(/Matches Value/i), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Field" }));
+    expect(onSave).toHaveBeenCalledOnce();
+    expect(onSave.mock.calls[0][0].field.condition).toEqual({
+      fieldKey: "tier_count",
+      operator: "equals",
+      value: 0,
+    });
+
+    // Custom file widget enables Requirement toggle and shows verified 5-file / 2 MiB storage status
+    fireEvent.mouseDown(screen.getByLabelText(/Field Type/i));
+    fireEvent.click(screen.getByRole("option", { name: "File Attachment" }));
+    expect(screen.getByLabelText(/Requirement/i)).not.toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("status")).toHaveTextContent(/5 verified files \(2 MiB max each\)/i);
+  });
 });
+

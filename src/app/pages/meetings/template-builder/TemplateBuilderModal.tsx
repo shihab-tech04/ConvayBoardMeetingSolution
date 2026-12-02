@@ -166,10 +166,14 @@ export function TemplateBuilderModal({
   const [templatesTrayOpen, setTemplatesTrayOpen] = useState(false);
   const [templateSearch, setTemplateSearch] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [selectedRevision, setSelectedRevision] = useState<string>("");
+  const [loadingRevision, setLoadingRevision] = useState(false);
   const [stepOptionsOpen, setStepOptionsOpen] = useState(false);
   const [keyTouched, setKeyTouched] = useState(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [confirmPublishOpen, setConfirmPublishOpen] = useState(false);
+  const [confirmLoadRevision, setConfirmLoadRevision] = useState<number | null>(null);
+  const loadSeqRef = useRef(0);
   const [sectionModalState, setSectionModalState] = useState<{
     open: boolean;
     mode: "create" | "edit";
@@ -185,7 +189,13 @@ export function TemplateBuilderModal({
   }>({ open: false, mode: "create", stepId: "", sectionId: "", field: null });
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      loadSeqRef.current += 1;
+      setLoadingRevision(false);
+      setConfirmLoadRevision(null);
+      return;
+    }
+    loadSeqRef.current += 1;
     setEditorMode(mode);
     setActiveVersion(initialTemplate);
     setFormError("");
@@ -196,6 +206,7 @@ export function TemplateBuilderModal({
     setPreviewOpen(false);
     setConfirmDiscardOpen(false);
     setConfirmPublishOpen(false);
+    setConfirmLoadRevision(null);
     setRequestId(crypto.randomUUID());
     mutationLock.current = false;
 
@@ -209,6 +220,7 @@ export function TemplateBuilderModal({
       setScopeValue(nextScope);
       setBuilderDef(hydrated);
       setSourceTemplateId(initialTemplate.source_template_id ?? null);
+      setSelectedRevision(String(initialTemplate.revision));
       setActiveStepIndex(0);
       setInitialSnapshot(
         buildSnapshot({
@@ -348,10 +360,12 @@ export function TemplateBuilderModal({
   };
 
   const handleApplyExistingStarter = async (entry: MeetingTemplateDirectoryEntry) => {
-    if (busy) return;
+    if (busy || loadingRevision) return;
+    const seq = ++loadSeqRef.current;
     setBusy(true);
     try {
       const detail = await readManagedTemplate(entry.id, entry.published_revision ?? entry.revision);
+      if (seq !== loadSeqRef.current) return;
       const hydrated = hydrateFromSqlDefinition(detail.definition);
       setBuilderDef(hydrated);
       setSourceTemplateId(entry.id);
@@ -366,10 +380,52 @@ export function TemplateBuilderModal({
       setTemplatesTrayOpen(false);
       toast.success(`Loaded layout from "${entry.title}".`);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not load starter template.");
+      if (seq === loadSeqRef.current) {
+        toast.error(err instanceof Error ? err.message : "Could not load starter template.");
+      }
     } finally {
-      setBusy(false);
+      if (seq === loadSeqRef.current) setBusy(false);
     }
+  };
+
+  const executeLoadRevision = async (rev: number) => {
+    if (!activeVersion || busy || loadingRevision) return;
+    const seq = ++loadSeqRef.current;
+    setLoadingRevision(true);
+    setFormError("");
+    try {
+      const detail = await readManagedTemplate(activeVersion.id, rev);
+      if (seq !== loadSeqRef.current) return;
+      const hydrated = hydrateFromSqlDefinition(detail.definition);
+      setTitle(detail.title);
+      setDescription(detail.description ?? "");
+      setBuilderDef(hydrated);
+      setActiveStepIndex(0);
+      toast.success(
+        editorMode === "view"
+          ? `Loaded template revision v${rev}.`
+          : `Loaded revision v${rev} into the editor. Save Draft to create a new revision.`,
+      );
+    } catch (err) {
+      if (seq === loadSeqRef.current) {
+        const msg = err instanceof Error ? err.message : `Unable to load revision v${rev}.`;
+        setFormError(msg);
+        toast.error(msg);
+      }
+    } finally {
+      if (seq === loadSeqRef.current) setLoadingRevision(false);
+    }
+  };
+
+  const handleLoadRevision = async () => {
+    if (!activeVersion || busy || loadingRevision) return;
+    const rev = Number(selectedRevision);
+    if (!Number.isSafeInteger(rev) || rev < 1 || rev > activeVersion.current_revision) return;
+    if (editorMode === "edit" && hasUnsavedChanges) {
+      setConfirmLoadRevision(rev);
+      return;
+    }
+    await executeLoadRevision(rev);
   };
 
   const handleUpdateActiveStepMeta = (patch: Partial<TemplateBuilderStep>) => {
@@ -629,6 +685,7 @@ export function TemplateBuilderModal({
       const saved = await saveTemplateVersion(action, payload);
       const hydratedSaved = hydrateFromSqlDefinition(saved.definition);
       setActiveVersion(saved);
+      setSelectedRevision(String(saved.revision));
       setEditorMode("edit");
       setBuilderDef(hydratedSaved);
       setInitialSnapshot(
@@ -864,6 +921,38 @@ export function TemplateBuilderModal({
                   onChange={setDescription}
                 />
               </div>
+              {activeVersion && activeVersion.current_revision >= 1 && (
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: 10 }}>
+                  <div style={{ minWidth: 220, flex: "0 1 280px" }}>
+                    <AppSelectField
+                      id="v3-template-revision-history"
+                      label="Revision History"
+                      value={selectedRevision || String(activeVersion.revision)}
+                      disabled={busy || loadingRevision}
+                      onChange={setSelectedRevision}
+                      options={Array.from({ length: activeVersion.current_revision }, (_, i) => {
+                        const revNum = activeVersion.current_revision - i;
+                        const tags: string[] = [];
+                        if (revNum === activeVersion.published_revision) tags.push("Live");
+                        if (revNum === activeVersion.current_revision) tags.push("Latest");
+                        return {
+                          value: String(revNum),
+                          label: tags.length > 0 ? `v${revNum} (${tags.join(", ")})` : `v${revNum}`,
+                        };
+                      })}
+                    />
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy || loadingRevision}
+                    loading={loadingRevision}
+                    onClick={() => void handleLoadRevision()}
+                  >
+                    Load Revision
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1479,6 +1568,21 @@ export function TemplateBuilderModal({
           confirmLabel="Publish Template"
           onClose={() => setConfirmPublishOpen(false)}
           onConfirm={() => void handleConfirmPublish()}
+        />
+      )}
+
+      {confirmLoadRevision !== null && activeVersion && (
+        <SConfirmModal
+          title="Replace unsaved changes with revision?"
+          message={`Loading revision v${confirmLoadRevision} will replace your unsaved edits to "${activeVersion.title}".`}
+          confirmLabel="Load Revision"
+          danger
+          onClose={() => setConfirmLoadRevision(null)}
+          onConfirm={() => {
+            const revToLoad = confirmLoadRevision;
+            setConfirmLoadRevision(null);
+            void executeLoadRevision(revToLoad);
+          }}
         />
       )}
     </>

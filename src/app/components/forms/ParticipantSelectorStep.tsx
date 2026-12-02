@@ -53,6 +53,7 @@ export interface DraftParticipantLink {
   attendance_requirement?: AttendanceRequirement;
   voting_eligible: boolean;
   quorum_eligible: boolean;
+  allow_proxy?: boolean;
   selection_sources: Array<{
     type: string;
     source_id: string;

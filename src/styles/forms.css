@@ -1038,8 +1038,21 @@
   background: var(--color-primary-alpha-6);
 }
 
+.tpl-builder__modal-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.tpl-builder__modal-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
 @media (max-width: 767px) {
-  .tpl-builder__advanced-grid {
+  .tpl-builder__advanced-grid,
+  .tpl-builder__modal-grid-3 {
     grid-template-columns: 1fr;
   }
 }
@@ -1051,6 +1064,9 @@
   .tpl-builder__header,
   .tpl-builder__panel {
     padding-inline: 16px;
+  }
+  .tpl-builder__modal-grid-2 {
+    grid-template-columns: 1fr;
   }
   .tpl-builder__footer-actions {
     width: 100%;

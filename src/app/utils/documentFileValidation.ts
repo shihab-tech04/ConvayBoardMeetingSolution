@@ -150,6 +150,9 @@ export async function validateFile(
   if (!accept.includes(extension)) {
     return { ok: false, error: `${file.name} has an unsupported file type.` };
   }
+  if (!Number.isFinite(file.size) || file.size < 1) {
+    return { ok: false, error: `${file.name} is empty. File size must be at least 1 byte.` };
+  }
   if (file.size > maxSizeMB * 1024 * 1024) {
     return { ok: false, error: `${file.name} is larger than ${maxSizeMB}MB.` };
   }

@@ -12,16 +12,29 @@ import { meetingAccessBlockers, meetingUpdateAccessBlockers, meetingWizardAccess
 import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "./meetingAgendaSelection";
 import { resolveMeetingDraftTarget } from "./meetingDraftTarget";
 import { readMeetingDraftSnapshot, restoreMeetingDraftRow, assertResumedDraftRevision, assertDraftRelationshipReadback } from "./meetingDraftResume";
+import { matchesFrozenTemplateReadback } from "./meetingTemplateReadback";
+import { SavedMeetingTemplatePanel } from "../meetings/templateEngine/SavedMeetingTemplatePanel";
+import { preTemplateActions, postTemplateAction } from "../meetings/templateEngine/savedTemplateActions";
+import { Button } from "../../components/buttons/Button";
+import { hasSavedTemplateMetadata, mayViewSavedTemplate } from "../meetings/templateEngine/savedMeetingTemplate";
 import { normalizeDraftRelationships } from "./draftRelationshipPayload";
 import { buildMeetingDocumentPlan } from "./meetingDocumentPlan";
 import { readDraftWizardStep } from "../../components/forms/draftWizardStep";
-import { readAccessSnapshot } from "../../services/supabase/convayAccess";
+import { readAccessSnapshot, hasAccess, useAccessSnapshot } from "../../services/supabase/convayAccess";
+import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { deleteDraftMeeting, loadDraftDeletionSnapshot } from "./meetingDraftDeletion";
 import {
+  clearPendingNewMeetingIdentity,
+  extractRestorableFormValues,
+  getSubmissionIntent,
+  listAllPendingNewMeetingIdentitiesForActor,
   prepareSubmissionIntent,
   executeDurableMeetingSubmission,
+  subscribeSubmissionRecoveryChanges,
   type DeterministicChildIds,
+  type PendingNewMeetingIdentity,
 } from "../../services/meetings/submissionIntentRecovery";
+import { assembleBoardPackDraft } from "../agenda-documents/boardPackDraftPersistence";
 import { DRAFT_DELETION_UNAVAILABLE_REASON, guardMeetingDrawerAction } from "./meetingDeletionReleaseGate";
 import { meetingLeadershipLabel, meetingLeadershipPayload, resolveMeetingLeadership } from "./meetingLeadership";
 import { validateLeadershipRoster } from "./leadershipRoster";
@@ -40,6 +53,7 @@ import {
   useMeetingParticipantLinkRegistry,
   useOrgUnitRegistry, useAgendaDocumentLinkRegistry,
   useMeetingDocumentLinkRegistry, useDocumentVersionRegistry,
+  useAvailabilityPollRegistry,
   generateId,
 } from "../../data/boardMeetingData";
 import { useGovernanceMembershipRegistry } from "../../data/governanceMemberships";
@@ -66,8 +80,13 @@ import { SelectMeetingTemplateModal, type SelectedMeetingTemplate } from "./Sele
 import { DynamicMeetingWizard } from "./DynamicMeetingWizard";
 import { readManagedTemplate } from "../../services/saas/meetingTemplateControl";
 import { buildClassicBoardMeetingDefinition } from "../meetings/templateEngine/meetingStepCatalog";
-import { hydrateFromSqlDefinition, collectStepFields, validateBuilderDefinition, type TemplateBuilderDefinition } from "../meetings/templateEngine/templateSchema";
-import { validateCustomFieldValue } from "../meetings/templateEngine/templateDependencies";
+import { collectStepFields, hydrateFromSqlDefinition, validateBuilderDefinition, type TemplateBuilderDefinition } from "../meetings/templateEngine/templateSchema";
+import { filterVisibleCustomAnswers, resolveVisibleTemplateFieldKeys, validateCustomFieldValue, validateTemplateWorkflowDependencies } from "../meetings/templateEngine/templateDependencies";
+import {
+  assertMeetingApprovalConfiguration,
+  meetingApprovalSchedulingBlocker,
+  readMeetingApprovalRecord,
+} from "./meetingApprovalPrerequisite";
 
 // ─── Parse repeatable-group flat values (e.g. participants__0__user) ──────────
 function parseRepeatableGroup(
@@ -92,8 +111,143 @@ function parseRepeatableGroup(
   return rows;
 }
 
+const PLANNING_METADATA_KEYS = [
+  "allow_proxy_attendance",
+  "proxy_cutoff_hours",
+  "doc_distribution_lead_days",
+  "doc_require_confidential_watermark",
+  "doc_access_note",
+  "pack_include_notice",
+  "pack_include_previous_minutes",
+  "pack_include_matters",
+  "pack_ack_required",
+  "pack_ack_deadline",
+  "pack_change_summary",
+  "create_board_pack_draft",
+  "board_pack_title",
+  "default_voting_method",
+  "default_approval_threshold",
+  "allow_abstentions",
+  "casting_vote_chair",
+  "require_pre_schedule_signoff",
+  "approver_guidance",
+  "approval_submission_note",
+  "availability_poll_title",
+  "availability_deadline",
+  "candidate_slot_1",
+  "candidate_slot_2",
+  "candidate_slot_3",
+  "create_availability_poll_on_save",
+  "previous_meeting_id",
+  "previous_minutes_reviewed",
+  "carry_forward_action_ids_json",
+  "carry_forward_action_notes",
+  "approval_priority",
+  "approval_due_date",
+  "approval_escalation_note",
+  "invitation_channel",
+  "invitation_subject_prefix",
+  "include_ics_notice_note",
+  "rsvp_cutoff_hours",
+  "rsvp_allow_tentative",
+  "rsvp_require_decline_reason",
+  "confirm_roster_quorum_lock",
+  "confirm_proxy_cutover_hours",
+  "roster_confirmation_note",
+  "publish_pack_access_policy",
+  "publish_pack_notify_recipients",
+  "publish_pack_distribution_note",
+  "ack_mandatory_before_join",
+  "ack_reminder_cadence",
+  "ack_confidentiality_attestation",
+  "reminder_enabled",
+  "reminder_hours_before",
+  "reminder_channels",
+  "escalate_unanswered_rsvp",
+  "escalate_overdue_ack",
+  "readiness_min_quorum_check",
+  "readiness_require_pack_published",
+  "readiness_override_note",
+  "confirmed_roster_at",
+  "confirmed_roster_by",
+  "draft_total_steps",
+  // Batch B (MT-26..33) During-Meeting policy metadata
+  "early_join_minutes",
+  "auto_start_recording",
+  "auto_enable_transcription",
+  "call_to_order_note",
+  "attendance_capture_mode",
+  "late_arrival_threshold_mins",
+  "allow_proxy_checkin",
+  "require_attendance_signoff",
+  "quorum_recheck_mode",
+  "lost_quorum_protocol",
+  "quorum_attestation_note",
+  "require_opening_coi_check",
+  "auto_recuse_conflicted_voters",
+  "coi_disclosure_prompt",
+  "enforce_agenda_timeboxes",
+  "default_speaker_limit_mins",
+  "unreached_items_policy",
+  "discussion_notes_guidance",
+  "require_motion_seconder",
+  "ballot_visibility_mode",
+  "resolution_code_prefix",
+  "voting_chair_note",
+  "action_default_due_days",
+  "action_require_owner",
+  "action_auto_link_agenda",
+  "action_assignment_note",
+  "require_adjournment_confirmation",
+  "seal_attendance_on_end",
+  "auto_initiate_minutes_draft",
+  "adjournment_closing_note",
+  // Batch C (MT-34..40) Post-Meeting policy metadata
+  "minutes_default_template",
+  "minutes_draft_due_days",
+  "minutes_include_attendance_appendix",
+  "minutes_include_voting_record",
+  "minutes_include_coi_appendix",
+  "minutes_review_sequence",
+  "minutes_review_window_days",
+  "minutes_require_revision_comment",
+  "minutes_review_note",
+  "minutes_signoff_authority",
+  "minutes_lock_after_approval",
+  "minutes_attestation_statement",
+  "minutes_distribution_scope",
+  "minutes_notify_on_publish",
+  "minutes_publish_note",
+  "followup_checkin_cadence",
+  "followup_overdue_escalation_days",
+  "followup_carry_forward_open",
+  "followup_escalation_note",
+  "feedback_enabled",
+  "feedback_anonymous",
+  "feedback_window_days",
+  "feedback_prompt_question",
+  "archive_retention_years",
+  "archive_seal_package",
+  "archive_require_approved_minutes",
+  "archive_legal_hold_note",
+] as const;
+
+function extractPlanningMetadataFields(
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of PLANNING_METADATA_KEYS) {
+    if (values[key] !== undefined && values[key] !== null) {
+      out[key] = values[key];
+    }
+  }
+  return out;
+}
+
 export function OnlineReturnRegisterPage() {
   const navigate = useNavigate();
+  const currentUser = useCurrentUser();
+  const templateAccess = useAccessSnapshot();
   const [searchParams, setSearchParams] = useSearchParams();
   const autoOpenCreate =
     searchParams.get("create") === "1" || searchParams.get("resumeTemplateSelect") === "1";
@@ -108,11 +262,33 @@ export function OnlineReturnRegisterPage() {
       templateKey?: string;
       templateTitle: string;
       templateRevision?: number;
+      tenantId?: string | null;
     };
     initialValues?: Record<string, EntryFormValue>;
     initialStep?: number;
     draftId?: string | null;
   } | null>(null);
+
+  const [pendingRecoveries, setPendingRecoveries] = useState<PendingNewMeetingIdentity[]>([]);
+  const [resumingPendingKey, setResumingPendingKey] = useState<string | null>(null);
+  const currentActorId = typeof currentUser?.id === "string" ? currentUser.id.trim() : "";
+
+  const refreshPendingRecoveries = useCallback(() => {
+    if (!currentActorId || currentActorId === "current_user" || currentActorId === "anonymous") {
+      setPendingRecoveries([]);
+      return;
+    }
+    try {
+      setPendingRecoveries(listAllPendingNewMeetingIdentitiesForActor(currentActorId));
+    } catch {
+      setPendingRecoveries([]);
+    }
+  }, [currentActorId]);
+
+  useEffect(() => {
+    refreshPendingRecoveries();
+    return subscribeSubmissionRecoveryChanges(refreshPendingRecoveries);
+  }, [refreshPendingRecoveries]);
 
   useEffect(() => {
     if (autoOpenCreate && !autoOpenedSelectRef.current) {
@@ -143,6 +319,7 @@ export function OnlineReturnRegisterPage() {
   const agendaDocLinkRegistry   = useAgendaDocumentLinkRegistry();
   const meetingDocLinkRegistry  = useMeetingDocumentLinkRegistry();
   const documentVersionRegistry = useDocumentVersionRegistry();
+  const availabilityPollRegistry = useAvailabilityPollRegistry();
 
   // Any required registry error must not be misrepresented as an empty register.
   const meetingSources = [
@@ -411,17 +588,71 @@ export function OnlineReturnRegisterPage() {
 
     // ── Status transitions (persist via registry) ─────────────────────────
     if (actionId === "submit_for_approval") {
-      const saved = await registry.update(mid, { approval_status: "Pending Approval" } as never);
-      if (saved === true || import.meta.env.MODE === "test") toast.success("Meeting submitted for approval.");
+      const access = readAccessSnapshot();
+      const recordId = String(row.id ?? "").trim();
+      if (!access.loaded || !hasAccess("mtg_update", access) || !recordId) {
+        toast.error("Meeting submission requires a verified session and meeting update permission.");
+        return;
+      }
+      if (lifecycleTransitionsInFlight.current.has(recordId)) return;
+      lifecycleTransitionsInFlight.current.add(recordId);
+      try {
+        const request = async (path: string, init?: RequestInit) => {
+          if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
+          const response = await convayAuth.authenticatedRequest(path, init);
+          if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
+          return response;
+        };
+        const current = await readMeetingApprovalRecord(request, recordId);
+        if (
+          current.payload.approval_status !== "Draft" ||
+          !resolveMeetingActions(current.payload)
+            .some((action) => action.id === "submit_for_approval" && action.visible && action.enabled)
+        ) {
+          throw new Error("This meeting is no longer an eligible draft. Refresh the meeting register.");
+        }
+        if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
+        await convayAuth.registry(
+          "bms.meetings",
+          "update",
+          {
+            ...current.payload,
+            approval_status: "Pending Approval",
+            status: "Pending Approval",
+            submitted_at: new Date().toISOString(),
+          },
+          current.revision,
+        );
+        const persisted = await readMeetingApprovalRecord(request, recordId);
+        if (
+          persisted.tenant_id !== current.tenant_id ||
+          persisted.revision <= current.revision ||
+          persisted.payload.approval_status !== "Pending Approval"
+        ) {
+          throw new Error(
+            "Submission write was acknowledged but readback did not confirm Pending Approval. Refresh before retrying.",
+          );
+        }
+        try {
+          await registry.refresh?.();
+        } catch {
+          toast.warning(
+            "Meeting submitted for approval, but the register could not refresh. Reload to see the saved status.",
+          );
+          return;
+        }
+        toast.success("Meeting submitted for approval.");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Unable to submit the meeting. Refresh and retry.");
+      } finally {
+        lifecycleTransitionsInFlight.current.delete(recordId);
+      }
       return;
     }
-    if (actionId === "approve") {
-      const saved = await registry.update(mid, { approval_status: "Approved" } as never);
-      if (saved === true || import.meta.env.MODE === "test") toast.success("Meeting approved.");
-      return;
-    }
-    if (actionId === "reject") {
-      toast.error("Meeting rejection is not connected to the shared rejection flow.");
+    if (actionId === "approve" || actionId === "reject" || actionId === "request_revision") {
+      // The shared confirmation flows perform permission checks, capture remarks
+      // and invoke the dedicated approval RPCs. Never patch lifecycle status here.
+      toast.error("Use the approval action in Meeting Details to confirm the decision.");
       return;
     }
     if (actionId === "publish") {
@@ -435,8 +666,8 @@ export function OnlineReturnRegisterPage() {
       return;
     }
     if (actionId === "archive") {
-      const saved = await registry.update(mid, { approval_status: "Archived" } as never);
-      if (saved === true || import.meta.env.MODE === "test") toast.success("Meeting archived.");
+      setCtxMeeting(row);
+      setCtxAction("archive_meeting");
       return;
     }
     if (actionId === "delete") {
@@ -473,7 +704,7 @@ export function OnlineReturnRegisterPage() {
     // ── Contextual modals ─────────────────────────────────────────────────
     setCtxMeeting(row);
     setCtxAction(actionId);
-  }, [navigate, registry]);
+  }, [navigate, registry, resolveMeetingActions]);
 
   const handleCtxClose = useCallback(() => {
     setCtxMeeting(null);
@@ -718,6 +949,7 @@ export function OnlineReturnRegisterPage() {
       selected_agenda_ids_json: JSON.stringify(restoredAgendaEntries),
       additional_doc_ids_json:  JSON.stringify(restoredAdditionalDocs),
       draft_current_step:       m.draft_current_step ?? "0",
+      draft_total_steps:        m.draft_total_steps ?? "",
       // Enriched fields for drawer display
       participant_count:     String(totalParticipants),
       participant_detail:    String(totalParticipants) + " invited",
@@ -821,6 +1053,18 @@ export function OnlineReturnRegisterPage() {
         }),
     drawerTitle:   "Meeting Details",
     drawerCols:    MEETING_DRAWER_COLS,
+    drawerBodyRenderer: (row, openCustomAction) => hasSavedTemplateMetadata(row) && mayViewSavedTemplate(row, currentActorId, templateAccess)
+      ? <SavedMeetingTemplatePanel meeting={row} actorId={currentActorId} phases={["planning", "invitations", "during_meeting", "post_meeting"]} renderAction={step => {
+          const postAction = postTemplateAction(step);
+          const actionIds: readonly string[] = postAction ? [postAction] : preTemplateActions(step);
+          const resolved = resolveMeetingActions(row);
+          return actionIds.map(actionId => {
+            const action = resolved.find(item => item.id === actionId && item.visible);
+            if (!action) return null;
+            return <Button key={actionId} variant="secondary" size="sm" disabled={!action.enabled} title={action.disabledReason}
+              onClick={() => { if (action.enabled) openCustomAction(actionId); }}>{action.label}</Button>;
+          });
+        }} /> : null,
     rows: tableRows,
     kpis,
     entryBtn:      "Create Meeting",
@@ -934,7 +1178,7 @@ export function OnlineReturnRegisterPage() {
     ] satisfies StatusTabDef[],
     onCustomAction:  handleCustomAction,
     approvalPermission: "mtg_approve",
-    approvalStatusField: "approval_status",
+    approvalStatusField: "status",
     onApproveRecord: async (id, values) => {
       const approved = await convayAuth.approveMeeting(id, String(values.approval_remark ?? ""));
       try {
@@ -991,7 +1235,7 @@ export function OnlineReturnRegisterPage() {
       return restoreMeetingDraftRow(snapshot, bmsUserRegistry.items, documentRegistry.items);
     },
 
-    onOpenDraft: async (freshRow, stepIndex) => {
+    onOpenDraft: async (freshRow, _stepIndex) => {
       const draftId = String(freshRow.id ?? freshRow.meeting_id ?? "").trim();
       if (!draftId) {
         toast.error("This draft has no meeting ID. Refresh and try again.");
@@ -1067,6 +1311,11 @@ export function OnlineReturnRegisterPage() {
         }
       }
 
+      const step = readDraftWizardStep(freshRow.draft_current_step, hydratedDef.steps.length);
+      if (step.recovered) {
+        toast.info("The saved step is invalid. Review Meeting Details before continuing.");
+      }
+
       let extraCustomValues: Record<string, EntryFormValue> = {};
       if (typeof freshRow.custom_fields_json === "string" && freshRow.custom_fields_json.trim()) {
         try {
@@ -1082,6 +1331,27 @@ export function OnlineReturnRegisterPage() {
       }
 
       const restoredBase = buildInitialValuesFromRow(freshRow, dynamicMeetingFields);
+      const explicitPlanningValues: Record<string, EntryFormValue> = {};
+      for (const k of ["invitation_date", "rsvp_deadline", "board_pack_date"] as const) {
+        if (freshRow[k] !== undefined && freshRow[k] !== null) {
+          explicitPlanningValues[k] = String(freshRow[k]);
+        }
+      }
+      for (const k of PLANNING_METADATA_KEYS) {
+        const rawVal = freshRow[k];
+        if (
+          rawVal !== undefined &&
+          rawVal !== null &&
+          (typeof rawVal === "string" || typeof rawVal === "number" || typeof rawVal === "boolean")
+        ) {
+          explicitPlanningValues[k] = rawVal;
+        }
+      }
+      const restoredTenantId =
+        typeof freshRow.tenant_id === "string" && freshRow.tenant_id.trim()
+          ? freshRow.tenant_id.trim()
+          : null;
+
       setDynamicWizardState({
         open: true,
         definition: hydratedDef,
@@ -1090,9 +1360,15 @@ export function OnlineReturnRegisterPage() {
           templateKey: templateKey || undefined,
           templateTitle: tplTitle,
           templateRevision: templateRevision ?? undefined,
+          tenantId: restoredTenantId,
         },
-        initialValues: { ...extraCustomValues, ...restoredBase },
-        initialStep: Math.min(Math.max(0, stepIndex), Math.max(0, hydratedDef.steps.length - 1)),
+        initialValues: {
+          ...extraCustomValues,
+          ...restoredBase,
+          ...explicitPlanningValues,
+          ...(restoredTenantId ? { tenant_id: restoredTenantId } : {}),
+        },
+        initialStep: step.index,
         draftId,
       });
     },
@@ -1110,7 +1386,11 @@ export function OnlineReturnRegisterPage() {
       const draftOrg = leadership.names.organizer;
       const relationships = normalizeDraftRelationships(values, !existingDraftId);
       const draftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
-      const mid = draftTarget?.meetingId ?? generateId("MTG", registry.items.map(m => m.meeting_id));
+      const pendingNewMeetingId =
+        typeof values._pending_meeting_id === "string" && values._pending_meeting_id.trim()
+          ? values._pending_meeting_id.trim()
+          : "";
+      const mid = draftTarget?.meetingId ?? (pendingNewMeetingId || generateId("MTG", registry.items.map(m => m.meeting_id)));
 
       const templatePayload: Record<string, unknown> = {};
       if (values._template_context && typeof values._template_context === "object") {
@@ -1129,12 +1409,7 @@ export function OnlineReturnRegisterPage() {
         throw new Error("Dynamic drafts require explicit template metadata and revision.");
       }
       if (activeTemplateDef) {
-        const customAns: Record<string, unknown> = {};
-        for (const s of activeTemplateDef.steps) {
-          for (const f of collectStepFields(s)) {
-            if (values[f.key] !== undefined) customAns[f.key] = values[f.key];
-          }
-        }
+        const customAns = filterVisibleCustomAnswers(activeTemplateDef, values);
         templatePayload.custom_fields_json = JSON.stringify(customAns);
       }
 
@@ -1152,6 +1427,7 @@ export function OnlineReturnRegisterPage() {
         language:         "English",
         priority:         "Normal",
         ...meetingContextPayload(values, "Confidential"),
+        ...extractPlanningMetadataFields(values),
         ...(values.invitation_date !== undefined ? { invitation_date: String(values.invitation_date ?? "") } : {}),
         ...(values.rsvp_deadline !== undefined ? { rsvp_deadline: String(values.rsvp_deadline ?? "") } : {}),
         ...(values.board_pack_date !== undefined ? { board_pack_date: String(values.board_pack_date ?? "") } : {}),
@@ -1161,6 +1437,7 @@ export function OnlineReturnRegisterPage() {
         readiness:        "In Preparation",
         participant_count: "0", agenda_count: "0", document_count: "0",
         draft_current_step: String(savedStep.index),
+        draft_total_steps:  String(stepCount),
         request_id:       String(values._request_id ?? crypto.randomUUID()),
         updated_at: now,
       };
@@ -1195,6 +1472,7 @@ export function OnlineReturnRegisterPage() {
           quorum_eligible: link.quorum_eligible,
           voting_eligible: link.voting_eligible,
           is_required: link.is_required,
+          ...(typeof link.allow_proxy === "boolean" ? { allow_proxy: link.allow_proxy } : {}),
           attendance_requirement: readAttendanceRequirement(link),
           invitation_status: "pending",
           created_at: now,
@@ -1232,6 +1510,7 @@ export function OnlineReturnRegisterPage() {
       try {
         const verified = await readCurrentDraft(draftTarget?.recordId ?? mid,mid,false);
         assertDraftRelationshipReadback(verified,relationships,savedStep.index);
+        assertMeetingApprovalConfiguration(verified.meeting as unknown as Record<string, unknown>, values);
         toast.success(`"${title}" saved as Draft.`);
       } catch (error) {
         toast.warning(error instanceof Error && error.message.includes("write was acknowledged")
@@ -1272,7 +1551,17 @@ export function OnlineReturnRegisterPage() {
         toast.warning("Warning: one person holds multiple meeting roles. Please verify with your governance policy.");
       }
 
-      const approvalStatus = "Scheduled";
+      const approvalBlocker = meetingApprovalSchedulingBlocker(values);
+      if (approvalBlocker) {
+        toast.error(approvalBlocker);
+        return false;
+      }
+
+      const existingDraftId = String(values._draft_meeting_id ?? "");
+      const currentDraftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
+      const matchingMeeting = existingDraftId ? registry.items.find(item => item.id === existingDraftId || item.meeting_id === existingDraftId) : null;
+      const existingMeetingStatus = matchingMeeting ? String((matchingMeeting as { approval_status?: string; status?: string }).approval_status ?? (matchingMeeting as { status?: string }).status ?? "").trim() : "";
+      const approvalStatus = existingMeetingStatus || "Scheduled";
       const relationships = normalizeDraftRelationships(values, !values._draft_meeting_id);
       const draftLinksRaw = relationships.participants;
       const agendaEntriesParsed = parseOptionalMeetingAgendas(JSON.stringify(relationships.agendas));
@@ -1324,10 +1613,30 @@ export function OnlineReturnRegisterPage() {
         }
 
         if (activeTemplateDef) {
+          const seenBlockers = new Set(blockers);
+          const depBlockers = validateTemplateWorkflowDependencies(activeTemplateDef, values, {
+            activeGovernanceIds: new Set(
+              govRegistry.items
+                .filter(g => !g.status || g.status === "Active")
+                .flatMap(g => [g.id, g.body_id, g.body_name].filter(Boolean) as string[]),
+            ),
+            activeUserIds: new Set(bmsUserRegistry.items.map(u => u.id)),
+            participantLinks: draftLinksRaw,
+          });
+          for (const dep of depBlockers) {
+            if (!seenBlockers.has(dep.label)) {
+              seenBlockers.add(dep.label);
+              blockers.push(dep.label);
+            }
+          }
+          const visibleCustomKeys = resolveVisibleTemplateFieldKeys(activeTemplateDef, values);
           for (const step of activeTemplateDef.steps) {
             for (const field of collectStepFields(step)) {
-              const customErr = validateCustomFieldValue(field, values);
-              if (customErr) blockers.push(customErr);
+              const customErr = validateCustomFieldValue(field, values, visibleCustomKeys);
+              if (customErr && !seenBlockers.has(customErr)) {
+                seenBlockers.add(customErr);
+                blockers.push(customErr);
+              }
             }
           }
         }
@@ -1338,11 +1647,24 @@ export function OnlineReturnRegisterPage() {
         }
       }
 
-      const existingDraftId = String(values._draft_meeting_id ?? "");
-      const draftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
+      const draftTarget = currentDraftTarget;
       const savedSnapshot = draftTarget ? await readCurrentDraft(draftTarget.recordId,draftTarget.meetingId) : undefined;
-      if (savedSnapshot) assertResumedDraftRevision(savedSnapshot,values.draft_revision);
-      const newId = draftTarget?.meetingId ?? generateId("MTG", registry.items.map(m => m.meeting_id));
+      if (savedSnapshot) {
+        assertResumedDraftRevision(savedSnapshot,values.draft_revision);
+        const persistedBlocker = meetingApprovalSchedulingBlocker(
+          values,
+          savedSnapshot.meeting as unknown as Record<string, unknown>,
+        );
+        if (persistedBlocker) {
+          toast.error(persistedBlocker);
+          return false;
+        }
+      }
+      const pendingNewMeetingId =
+        typeof values._pending_meeting_id === "string" && values._pending_meeting_id.trim()
+          ? values._pending_meeting_id.trim()
+          : "";
+      const newId = draftTarget?.meetingId ?? (pendingNewMeetingId || generateId("MTG", registry.items.map(m => m.meeting_id)));
 
       const templatePayload: Record<string, unknown> = {};
       if (values._template_context && typeof values._template_context === "object") {
@@ -1363,14 +1685,14 @@ export function OnlineReturnRegisterPage() {
         return false;
       }
       if (activeTemplateDef) {
-        const customAns: Record<string, unknown> = {};
-        for (const s of activeTemplateDef.steps) {
-          for (const f of collectStepFields(s)) {
-            if (values[f.key] !== undefined) customAns[f.key] = values[f.key];
-          }
-        }
+        const customAns = filterVisibleCustomAnswers(activeTemplateDef, values);
         templatePayload.custom_fields_json = JSON.stringify(customAns);
       }
+
+      const resolvedRequestId =
+        typeof values._request_id === "string" && values._request_id.trim()
+          ? values._request_id.trim()
+          : crypto.randomUUID();
 
       const meetingCorePayload = {
         ...identity,
@@ -1384,6 +1706,7 @@ export function OnlineReturnRegisterPage() {
         language:      "English",
         priority:      "Normal",
         ...meetingContextPayload(values, "Confidential"),
+        ...extractPlanningMetadataFields(values),
         ...(values.invitation_date !== undefined ? { invitation_date: String(values.invitation_date ?? "") } : {}),
         ...(values.rsvp_deadline !== undefined ? { rsvp_deadline: String(values.rsvp_deadline ?? "") } : {}),
         ...(values.board_pack_date !== undefined ? { board_pack_date: String(values.board_pack_date ?? "") } : {}),
@@ -1394,7 +1717,7 @@ export function OnlineReturnRegisterPage() {
         participant_count: "0",
         agenda_count:    "0",
         document_count:  "0",
-        request_id:      String(values._request_id ?? crypto.randomUUID()),
+        request_id:      resolvedRequestId,
         updated_at:      now,
       };
 
@@ -1446,6 +1769,7 @@ export function OnlineReturnRegisterPage() {
           quorum_eligible: link.quorum_eligible,
           voting_eligible: link.voting_eligible,
           is_required: link.is_required,
+          ...(typeof link.allow_proxy === "boolean" ? { allow_proxy: link.allow_proxy } : {}),
           attendance_requirement: readAttendanceRequirement(link),
           invitation_status: "pending",
           created_at: now,
@@ -1512,11 +1836,27 @@ export function OnlineReturnRegisterPage() {
       });
 
       // Durable actor-scoped submission intent & capability-gated execution (SQL-01 Integration)
+      const actorUserId = typeof currentUser?.id === "string" ? currentUser.id.trim() : "";
+      if (!actorUserId) {
+        toast.error("Verify your authenticated user session before scheduling.");
+        return false;
+      }
+      const tplCtxObj =
+        values._template_context && typeof values._template_context === "object"
+          ? (values._template_context as Record<string, unknown>)
+          : undefined;
+      const explicitTenantId: string | null =
+        typeof values.tenant_id === "string" && values.tenant_id.trim()
+          ? values.tenant_id.trim()
+          : typeof tplCtxObj?.tenant_id === "string" && tplCtxObj.tenant_id.trim()
+            ? tplCtxObj.tenant_id.trim()
+            : null;
+
       const intent = prepareSubmissionIntent({
         meetingId: newId,
-        tenantId: "default_tenant",
-        actorUserId: "current_user",
-        requestId: typeof values._request_id === "string" && values._request_id ? values._request_id : undefined,
+        tenantId: explicitTenantId,
+        actorUserId,
+        requestId: resolvedRequestId,
         operations: batch,
         childIds: deterministicChildIds,
         rawValues: values,
@@ -1538,17 +1878,190 @@ export function OnlineReturnRegisterPage() {
           if (
             verifiedMeeting.meeting_id !== frozenIntent.meetingId ||
             verifiedMeeting.approval_status !== approvalStatus ||
-            (activeTemplateDef && (
-              verifiedMeeting.template_id !== templatePayload.template_id ||
-              Number(verifiedMeeting.template_revision) !== Number(templatePayload.template_revision)
-            ))
+            (verifiedMeeting.request_id !== undefined &&
+              verifiedMeeting.request_id !== frozenIntent.requestId) ||
+            ((activeTemplateDef || frozenIntent.templateMetadata?.template_id) &&
+              !matchesFrozenTemplateReadback(verifiedMeeting, frozenIntent.templateMetadata))
           ) {
             return false;
           }
+
+          const sameIdSet = (actual: string[], expected: string[]) =>
+            actual.length === expected.length &&
+            JSON.stringify([...actual].sort()) === JSON.stringify([...expected].sort());
+
+          if (
+            !sameIdSet(verified.participants.map(p => p.id), frozenIntent.childIds.participantLinkIds) ||
+            !sameIdSet(verified.agendas.map(a => a.id), frozenIntent.childIds.agendaLinkIds) ||
+            !sameIdSet(verified.documents.map(d => d.id), frozenIntent.childIds.documentLinkIds)
+          ) {
+            return false;
+          }
+
+          if (
+            frozenIntent.childIds.participantIds.length > 0 ||
+            frozenIntent.childIds.rsvpIds.length > 0
+          ) {
+            const tenantFilter =
+              verified.tenantId === null ? "is.null" : "eq." + verified.tenantId;
+            const readLegacyIds = async (entityKey: string) => {
+              const params = new URLSearchParams({
+                select: "record_id,payload",
+                entity_key: "eq." + entityKey,
+                "payload->>meeting_id": "eq." + frozenIntent.meetingId,
+                tenant_id: tenantFilter,
+                order: "record_id.asc",
+              });
+              const res = await convayAuth.authenticatedRequest("/rest/v1/convay_entity_records?" + params.toString());
+              if (!res.ok) return null;
+              const rows: unknown = await res.json().catch(() => null);
+              if (!Array.isArray(rows)) return null;
+              return rows.map((r: { record_id?: unknown }) => String(r.record_id ?? ""));
+            };
+            const [persistedPIds, persistedRIds] = await Promise.all([
+              readLegacyIds("bms.participants"),
+              readLegacyIds("bms.rsvp"),
+            ]);
+            if (
+              !persistedPIds ||
+              !persistedRIds ||
+              !sameIdSet(persistedPIds, frozenIntent.childIds.participantIds) ||
+              !sameIdSet(persistedRIds, frozenIntent.childIds.rsvpIds)
+            ) {
+              return false;
+            }
+          }
+
           return true;
         },
       });
 
+      if (!draftTarget) {
+        clearPendingNewMeetingIdentity(explicitTenantId, actorUserId, {
+          templateId: typeof tplCtxObj?.template_id === "string" ? tplCtxObj.template_id : undefined,
+          templateRevision: Number(tplCtxObj?.template_revision) || undefined,
+        });
+      }
+
+      if (values.create_board_pack_draft === true || values.create_board_pack_draft === "true") {
+        const accessSnapshot = readAccessSnapshot();
+        if (!hasAccess("pack_create", accessSnapshot)) {
+          toast.warning(
+            "Meeting scheduled, but you do not have permission (pack_create) to create the Board Pack draft automatically.",
+          );
+        } else {
+          try {
+            const existingResult = await convayAuth.registry<{ id: string; pack_id: string; related_meeting?: string }>(
+              "bms.boardpacks",
+              "list",
+            );
+            const packRecordId = `${newId}-BPK`;
+            const existingPacks = existingResult.records.map((r) => r.payload);
+            const alreadyExists = existingPacks.some(
+              (p) => p.id === packRecordId || p.related_meeting === newId,
+            );
+            if (!alreadyExists) {
+              const actorDisplay = currentUser?.name || currentUser?.email || actorUserId;
+              const packDraft = assembleBoardPackDraft(
+                {
+                  pack_title:
+                    String(values.board_pack_title ?? "").trim() || `${meetingTitle} Board Pack`,
+                  meeting_id: newId,
+                  committee,
+                  version: "V1",
+                  publication_date: String(values.board_pack_date ?? "").trim(),
+                  change_summary: String(values.pack_change_summary ?? "").trim(),
+                  auto_version: false,
+                  include_notice:
+                    values.pack_include_notice !== false && values.pack_include_notice !== "false",
+                  include_minutes:
+                    values.pack_include_previous_minutes !== false &&
+                    values.pack_include_previous_minutes !== "false",
+                  include_matters:
+                    values.pack_include_matters !== false && values.pack_include_matters !== "false",
+                  confidentiality: String(values.confidentiality ?? "Confidential"),
+                  review_deadline: String(values.pack_ack_deadline ?? "").trim(),
+                  ack_required:
+                    values.pack_ack_required === true || values.pack_ack_required === "true",
+                },
+                [
+                  {
+                    meeting_id: newId,
+                    meeting_title: meetingTitle,
+                    committee,
+                    meeting_date: schedule.meeting_date,
+                  },
+                ],
+                existingPacks,
+                packRecordId,
+                actorDisplay,
+                new Date(),
+              );
+              const addedPack = await boardPackRegistry.add(packDraft as never);
+              if (!addedPack) {
+                throw new Error("Board pack draft creation was not confirmed.");
+              }
+              await boardPackRegistry.refresh?.();
+            }
+          } catch (packErr) {
+            toast.warning(
+              packErr instanceof Error
+                ? `Meeting scheduled, but Board Pack draft could not be created: ${packErr.message}`
+                : "Meeting scheduled, but Board Pack draft could not be created.",
+            );
+          }
+        }
+      }
+      if (values.create_availability_poll_on_save === true || values.create_availability_poll_on_save === "true") {
+        const accessSnapshot = readAccessSnapshot();
+        if (!hasAccess("mtg_poll", accessSnapshot)) {
+          toast.warning(
+            "Meeting scheduled, but you do not have permission (mtg_poll) to open an availability poll automatically.",
+          );
+        } else {
+          try {
+            const proposedDates = [
+              values.candidate_slot_1,
+              values.candidate_slot_2,
+              values.candidate_slot_3,
+            ]
+              .map((v) => String(v ?? "").trim())
+              .filter(Boolean)
+              .join(", ");
+            if (proposedDates) {
+              const pId = generateId("POL", availabilityPollRegistry.items.map((p) => p.poll_id));
+              const pollCreated = await availabilityPollRegistry.add({
+                id: pId,
+                poll_id: pId,
+                poll_title: String(values.availability_poll_title ?? "").trim() || `${meetingTitle} — Availability Poll`,
+                related_meeting_id: newId,
+                related_meeting_title: meetingTitle,
+                time_zone: schedule.time_zone || "Asia/Dhaka (GMT+6)",
+                response_deadline: String(values.availability_deadline ?? "").trim(),
+                allow_multiple: "Yes",
+                allow_comments: "Yes",
+                proposed_dates: proposedDates,
+                participants: String(seenUserIds.size),
+                best_option: "Pending responses",
+                total_responses: "0",
+                approval_status: "Open",
+                created_by: organizerName || currentUser?.name || actorUserId,
+                created_at: now,
+              } as never);
+              if (!pollCreated) {
+                throw new Error("Availability poll creation was not confirmed.");
+              }
+              await availabilityPollRegistry.refresh?.();
+            }
+          } catch (pollErr) {
+            toast.warning(
+              pollErr instanceof Error
+                ? `Meeting scheduled, but availability poll could not be opened: ${pollErr.message}`
+                : "Meeting scheduled, but availability poll could not be opened.",
+            );
+          }
+        }
+      }
       return true;
       } finally {
         meetingCreateInFlight.current = false;
@@ -1601,8 +2114,154 @@ export function OnlineReturnRegisterPage() {
     },
   };
 
+  const handleResumePendingSession = async (pending: PendingNewMeetingIdentity) => {
+    const scopeKey = `${pending.tenantId ?? "__global__"}:${pending.templateId ?? "__default__"}:${pending.templateRevision ?? 0}`;
+    setResumingPendingKey(scopeKey);
+    try {
+      let hydratedDef: TemplateBuilderDefinition;
+      if (pending.templateId && pending.templateRevision) {
+        const pinned = await readManagedTemplate(pending.templateId, pending.templateRevision);
+        if (pinned.id !== pending.templateId || pinned.revision !== pending.templateRevision) {
+          throw new Error("Immutable template revision mismatch during pending setup recovery.");
+        }
+        hydratedDef = hydrateFromSqlDefinition(pinned.definition);
+      } else {
+        hydratedDef = buildClassicBoardMeetingDefinition();
+      }
+      const intent = getSubmissionIntent(pending.tenantId, pending.actorUserId, pending.meetingId);
+      const restoredVals = extractRestorableFormValues(intent) ?? extractRestorableFormValues(pending) ?? {};
+      const restoredStep = intent?.currentStep ?? pending.currentStep ?? 0;
+      setDynamicWizardState({
+        open: true,
+        definition: hydratedDef,
+        templateMeta: {
+          templateId: pending.templateId,
+          templateKey: pending.templateKey,
+          templateTitle: pending.templateTitle || "Meeting Setup",
+          templateRevision: pending.templateRevision,
+          tenantId: pending.tenantId,
+        },
+        initialValues: {
+          ...(restoredVals as Record<string, EntryFormValue>),
+          ...(pending.tenantId ? { tenant_id: pending.tenantId } : {}),
+        },
+        initialStep: restoredStep,
+        draftId: null,
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not restore pending meeting setup.");
+    } finally {
+      setResumingPendingKey(null);
+    }
+  };
+
+  const handleDiscardPendingSession = (pending: PendingNewMeetingIdentity) => {
+    try {
+      const intent = getSubmissionIntent(pending.tenantId, pending.actorUserId, pending.meetingId);
+      if (
+        intent &&
+        (intent.status === "failed" || intent.status === "submitting" || intent.ambiguous === true)
+      ) {
+        toast.error(
+          `Submission for ${pending.meetingId} is unresolved (${intent.requestId}). Resume and retry to verify before discarding.`,
+        );
+        return;
+      }
+      clearPendingNewMeetingIdentity(pending.tenantId, pending.actorUserId, {
+        templateId: pending.templateId,
+        templateRevision: pending.templateRevision,
+      });
+      toast.info(`Cleared pending setup for ${pending.meetingId}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Unable to discard pending meeting setup.");
+    }
+  };
+
   return (
     <>
+      {pendingRecoveries.length > 0 && (
+        <div
+          role="region"
+          aria-label="Pending Meeting Setup Recovery"
+          className="mb-4 space-y-2"
+        >
+          {pendingRecoveries.map((pending) => {
+            let intent = null;
+            try {
+              intent = getSubmissionIntent(pending.tenantId, pending.actorUserId, pending.meetingId);
+            } catch {
+              intent = null;
+            }
+            const isUnresolved = Boolean(
+              intent &&
+                (intent.status === "failed" ||
+                  intent.status === "submitting" ||
+                  intent.ambiguous === true),
+            );
+            const scopeKey = `${pending.tenantId ?? "__global__"}:${pending.templateId ?? "__default__"}:${pending.templateRevision ?? 0}`;
+            const titleLabel =
+              String(
+                (intent?.rawValues?.meeting_title as string | undefined) ??
+                  (pending.draftValues?.meeting_title as string | undefined) ??
+                  pending.templateTitle ??
+                  pending.meetingId,
+              ).trim() || pending.meetingId;
+            return (
+              <div
+                key={scopeKey}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-xs shadow-sm"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertTriangle
+                    size={15}
+                    aria-hidden="true"
+                    className="mt-0.5 shrink-0 text-[var(--primary)]"
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-semibold text-[var(--foreground)]">
+                      {isUnresolved
+                        ? `Unresolved submission recovery: ${titleLabel} (${pending.meetingId})`
+                        : `Resume unsaved meeting setup: ${titleLabel} (${pending.meetingId})`}
+                    </p>
+                    <p className="text-[var(--muted-foreground)]">
+                      {pending.templateTitle
+                        ? `${pending.templateTitle}${pending.templateRevision ? ` v${pending.templateRevision}` : ""} · `
+                        : ""}
+                      {typeof (intent?.currentStep ?? pending.currentStep) === "number"
+                        ? `Step ${(intent?.currentStep ?? pending.currentStep ?? 0) + 1}`
+                        : "In progress"}
+                      {intent?.status === "rejected" && !intent.ambiguous
+                        ? " · Rejected before save (edit & resubmit)"
+                        : isUnresolved
+                          ? " · Pending verification (duplicate guard active)"
+                          : ""}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={resumingPendingKey === scopeKey}
+                    onClick={() => void handleResumePendingSession(pending)}
+                    className="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-white font-semibold hover:opacity-90 disabled:opacity-50"
+                  >
+                    {resumingPendingKey === scopeKey ? "Restoring..." : "Resume Setup"}
+                  </button>
+                  {!isUnresolved && (
+                    <button
+                      type="button"
+                      onClick={() => handleDiscardPendingSession(pending)}
+                      className="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] font-medium hover:bg-[var(--surface-raised)]"
+                    >
+                      Discard
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
       <GenPage cfg={cfg} />
       <SelectMeetingTemplateModal
         open={templateSelectOpen}
@@ -1630,6 +2289,7 @@ export function OnlineReturnRegisterPage() {
                 templateKey: selected.version.template_key,
                 templateTitle: selected.version.title,
                 templateRevision: explicitRev,
+                tenantId: selected.version.tenant_id ?? null,
               },
               initialValues: {},
               initialStep: 0,
@@ -1653,6 +2313,7 @@ export function OnlineReturnRegisterPage() {
           initialValues={dynamicWizardState.initialValues}
           initialStep={dynamicWizardState.initialStep}
           draftId={dynamicWizardState.draftId}
+          allocateNewMeetingId={() => generateId("MTG", registry.items.map((m) => m.meeting_id))}
           onClose={() => setDynamicWizardState(null)}
           onSaveDraft={async (values, existingDraftId, tplCtx) =>
             cfg.onSaveDraft?.(

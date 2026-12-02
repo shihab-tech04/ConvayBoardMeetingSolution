@@ -22,6 +22,14 @@ import { AppFileUpload } from "./AppFileUpload";
 import { AppNumberField } from "./AppNumberField";
 import { PrimaryButton } from "../buttons/PrimaryButton";
 import { SecondaryButton } from "../buttons/SecondaryButton";
+import {
+  downloadStagedTemplateFile,
+  isStagedFileReference,
+  resolveStagedFileMetadata,
+  toCanonicalStagedFileReference,
+  type StagedFileReference,
+} from "../../services/meetings/stagedFileService";
+import { toast } from "sonner";
 
 export type EntryFieldType =
   | "text" | "email" | "phone" | "number" | "date" | "time" | "datetime"
@@ -29,7 +37,14 @@ export type EntryFieldType =
   | "radio" | "checkbox" | "toggle" | "file"
   | "readonly" | "repeatable-group" | "conditional-group";
 
-export type EntryFormValue = string | string[] | boolean | File[] | number;
+export type EntryFormValue =
+  | string
+  | string[]
+  | boolean
+  | File[]
+  | StagedFileReference[]
+  | Array<File | StagedFileReference>
+  | number;
 
 export interface FormField {
   key?: string;
@@ -42,7 +57,7 @@ export interface FormField {
   required?: boolean;
   placeholder?: string;
   helper?: string;
-  defaultValue?: string | string[] | boolean;
+  defaultValue?: string | string[] | boolean | number;
   maxFiles?: number;
   maxSizeMB?: number;
   accept?: string[];
@@ -50,7 +65,9 @@ export interface FormField {
   rows?: number;
   disabled?: boolean;
   readOnly?: boolean;
-  condition?: { field: string; value: string | string[] | boolean };
+  condition?: { field: string; value: string | string[] | boolean | number };
+  /** Opt-in typed visibility for dynamic forms with an authoritative condition contract. */
+  visibleWhen?: (values: Readonly<Record<string, EntryFormValue>>) => boolean;
   subFields?: FormField[];
   minRows?: number;
   maxRows?: number;
@@ -152,6 +169,16 @@ function initStrValues(
   return out;
 }
 
+function parseBoolValue(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const norm = value.trim().toLowerCase();
+    if (norm === "true" || norm === "yes") return true;
+    if (norm === "false" || norm === "no") return false;
+  }
+  return undefined;
+}
+
 function initBoolValues(
   fields: FormField[],
   initial?: Record<string, EntryFormValue>
@@ -161,7 +188,7 @@ function initBoolValues(
     if (f.type !== "toggle" && f.type !== "checkbox") return;
     const id = fieldId(f, i);
     const existing = initial?.[id] ?? initial?.[f.key ?? ""];
-    out[id] = (existing as boolean | undefined) ?? (f.defaultValue as boolean | undefined) ?? false;
+    out[id] = parseBoolValue(existing) ?? parseBoolValue(f.defaultValue) ?? false;
   });
   return out;
 }
@@ -180,6 +207,42 @@ function initMultiValues(
       : Array.isArray(f.defaultValue)
         ? f.defaultValue.map(String)
         : [];
+  });
+  return out;
+}
+
+function initStagedFileValues(
+  fields: FormField[],
+  initial?: Record<string, EntryFormValue>,
+): Record<string, StagedFileReference[]> {
+  const out: Record<string, StagedFileReference[]> = {};
+  fields.forEach((f, i) => {
+    if (f.type !== "file") return;
+    const id = fieldId(f, i);
+    const existing = initial?.[id] ?? initial?.[f.key ?? ""];
+    if (Array.isArray(existing)) {
+      const staged = existing
+        .filter((item): item is StagedFileReference => isStagedFileReference(item))
+        .map((item) => toCanonicalStagedFileReference(item));
+      if (staged.length > 0) out[id] = staged;
+    }
+  });
+  return out;
+}
+
+function initRawFileValues(
+  fields: FormField[],
+  initial?: Record<string, EntryFormValue>,
+): Record<string, File[]> {
+  const out: Record<string, File[]> = {};
+  fields.forEach((f, i) => {
+    if (f.type !== "file") return;
+    const id = fieldId(f, i);
+    const existing = initial?.[id] ?? initial?.[f.key ?? ""];
+    if (Array.isArray(existing)) {
+      const files = existing.filter((item): item is File => typeof File !== "undefined" && item instanceof File);
+      if (files.length > 0) out[id] = files;
+    }
   });
   return out;
 }
@@ -215,7 +278,13 @@ export function EntryForm({
   const [multiValues, setMultiValues] = useState<Record<string, string[]>>(() =>
     initMultiValues(fields, initialValues)
   );
-  const [filesByField, setFilesByField] = useState<Record<string, File[]>>({});
+  const [stagedFilesByField, setStagedFilesByField] = useState<Record<string, StagedFileReference[]>>(() =>
+    initStagedFileValues(fields, initialValues)
+  );
+  const [filesByField, setFilesByField] = useState<Record<string, File[]>>(() =>
+    initRawFileValues(fields, initialValues)
+  );
+  const [stagedFileNames, setStagedFileNames] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [repeatRows, setRepeatRows] = useState<Record<string, number>>(() => {
     const out: Record<string, number> = {};
@@ -225,6 +294,34 @@ export function EntryForm({
     return out;
   });
 
+  const stagedRefs = useMemo(() => Object.values(stagedFilesByField).flat(), [stagedFilesByField]);
+  const stagedRefsSignature = useMemo(
+    () => stagedRefs.map((r) => `${r.content_id}:${r.document_id}`).sort().join("|"),
+    [stagedRefs],
+  );
+
+  // Resolve original filenames for any pre-staged attachments under RLS
+  useEffect(() => {
+    if (stagedRefs.length === 0) return;
+    let active = true;
+    void resolveStagedFileMetadata(stagedRefs)
+      .then((resolved) => {
+        if (!active || Object.keys(resolved).length === 0) return;
+        setStagedFileNames((prev) => {
+          let changed = false;
+          for (const [k, v] of Object.entries(resolved)) {
+            if (prev[k] !== v) { changed = true; break; }
+          }
+          return changed ? { ...prev, ...resolved } : prev;
+        });
+      })
+      .catch(() => {
+        // Keep safe document_id fallback if metadata lookup is unavailable
+      });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stagedRefsSignature]);
+
   // Stable setter for external components (e.g. custom step renderers) to push values into the form.
   const handleExternalChange = useCallback((patch: Record<string, EntryFormValue>) => {
     const strPatch: Record<string, string>    = {};
@@ -233,7 +330,7 @@ export function EntryForm({
     for (const [k, v] of Object.entries(patch)) {
       if (typeof v === "boolean") boolPatch[k] = v;
       else if (Array.isArray(v) && (v.length === 0 || typeof v[0] === "string")) multiPatch[k] = v as string[];
-      else if (v !== undefined && v !== null) strPatch[k] = String(v);
+      else if (v !== undefined && v !== null && !Array.isArray(v)) strPatch[k] = String(v);
     }
     if (Object.keys(strPatch).length  > 0) setStrValues  (p => ({ ...p, ...strPatch  }));
     if (Object.keys(boolPatch).length > 0) setBoolValues  (p => ({ ...p, ...boolPatch  }));
@@ -259,9 +356,11 @@ export function EntryForm({
     const out: Record<string, EntryFormValue> = { ...strValues };
     Object.assign(out, boolValues);
     Object.assign(out, multiValues);
-    Object.keys(filesByField).forEach(k => { out[k] = filesByField[k]; });
+    for (const k of new Set([...Object.keys(stagedFilesByField), ...Object.keys(filesByField)])) {
+      out[k] = [...(stagedFilesByField[k] ?? []), ...(filesByField[k] ?? [])];
+    }
     return out;
-  }, [strValues, boolValues, multiValues, filesByField]);
+  }, [strValues, boolValues, multiValues, stagedFilesByField, filesByField]);
 
   // Sync latest allValues to parent so it can read current form state for Save Draft
   const onValuesSyncRef = useRef(onValuesSync);
@@ -271,6 +370,7 @@ export function EntryForm({
   }, [allValues]);
 
   const conditionMet = useCallback((f: FormField): boolean => {
+    if (f.visibleWhen && !f.visibleWhen(allValues)) return false;
     if (!f.condition) return true;
     const srcVal = allValues[f.condition.field];
     const cond = f.condition.value;
@@ -282,6 +382,11 @@ export function EntryForm({
       if (Array.isArray(srcVal)) return srcVal.length > 0;
       if (typeof srcVal === "string") return srcVal.trim().length > 0 && srcVal !== "false";
       return Boolean(srcVal);
+    }
+    if (typeof cond === "number") {
+      if (typeof srcVal === "number") return srcVal === cond;
+      if (typeof srcVal === "string" && srcVal.trim() !== "") return Number(srcVal) === cond;
+      return false;
     }
     return srcVal === cond;
   }, [allValues]);
@@ -301,7 +406,8 @@ export function EntryForm({
       if (!f.required) return;
       const req = "This field is required";
       if (f.type === "file") {
-        if (!filesByField[id]?.length) errs[id] = req;
+        const count = (stagedFilesByField[id]?.length ?? 0) + (filesByField[id]?.length ?? 0);
+        if (count === 0) errs[id] = req;
       } else if (f.type === "multiselect") {
         if (!multiValues[id]?.length) errs[id] = req;
       } else if (f.type === "toggle" || f.type === "checkbox") {
@@ -314,7 +420,7 @@ export function EntryForm({
     });
     setErrors(errs);
     return Object.keys(errs).length === 0;
-  }, [conditionMet, filesByField, multiValues, strValues, externalErrors]);
+  }, [conditionMet, stagedFilesByField, filesByField, multiValues, strValues, externalErrors]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -668,8 +774,27 @@ export function EntryForm({
                 setFilesByField(prev => ({ ...prev, [id]: files }));
                 setErrors(p => { const n = { ...p }; delete n[id]; return n; });
               }}
+              stagedFiles={stagedFilesByField[id] ?? []}
+              stagedFileNames={stagedFileNames}
+              onRemoveStagedFile={contentId => {
+                setStagedFilesByField(prev => ({
+                  ...prev,
+                  [id]: (prev[id] ?? []).filter(item => item.content_id !== contentId),
+                }));
+                setErrors(p => { const n = { ...p }; delete n[id]; return n; });
+              }}
+              onDownloadStagedFile={ref => {
+                const tenantId = typeof initialValues?.tenant_id === "string" ? initialValues.tenant_id : null;
+                void downloadStagedTemplateFile(ref, {
+                  tenantId,
+                  expectedFileName: stagedFileNames[ref.content_id],
+                }).catch(err => {
+                  toast.error(err instanceof Error ? err.message : "Could not download stored attachment.");
+                });
+              }}
               required={f.required}
-              helper={errors[id] ?? f.helper}
+              error={err}
+              helper={f.helper}
               maxFiles={f.maxFiles ?? 5}
               maxSizeMB={f.maxSizeMB ?? 2}
               accept={f.accept}

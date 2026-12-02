@@ -270,27 +270,69 @@ export function EditFieldModal({
     const hasValidation = Object.keys(validationRule).length > 0;
 
     const effectiveKey = initialField?.locked ? initialField.key : cleanKey;
-    if (condFieldKey.trim() === effectiveKey) {
+
+    const condParentKey = condFieldKey.trim();
+    if (condParentKey === effectiveKey) {
       setError("A field condition cannot reference the field itself.");
       return;
     }
 
+    if (condParentKey) {
+      const parentMap = new Map<string, string | undefined>();
+      for (const s of steps) {
+        for (const f of collectStepFields(s)) {
+          parentMap.set(f.key, f.condition?.fieldKey);
+        }
+      }
+      parentMap.set(effectiveKey, condParentKey);
+      const visited = new Set<string>([effectiveKey]);
+      let cursor: string | undefined = condParentKey;
+      while (cursor) {
+        if (visited.has(cursor)) {
+          setError("This condition would create a circular dependency between fields.");
+          return;
+        }
+        visited.add(cursor);
+        cursor = parentMap.get(cursor);
+      }
+    }
+
     let parsedCondition: TemplateFieldCondition | undefined;
-    if (condFieldKey.trim()) {
+    if (condParentKey) {
+      const parentField = allOtherFields.find((f) => f.key === condParentKey);
       const parts = condValue
         .split(",")
         .map((v) => v.trim())
         .filter(Boolean);
       if (parts.length > 1) {
-        parsedCondition = { fieldKey: condFieldKey.trim(), operator: "in", value: parts };
+        parsedCondition = { fieldKey: condParentKey, operator: "in", value: parts };
       } else if (parts.length === 1) {
+        let singleValue: string | number | boolean = parts[0];
+        if (parentField?.uiType === "number") {
+          const numVal = Number(parts[0]);
+          if (!Number.isFinite(numVal)) {
+            setError(`Condition value for numeric field "${parentField.label}" must be a valid number.`);
+            return;
+          }
+          singleValue = numVal;
+        } else if (parentField?.uiType === "checkbox" || parentField?.uiType === "toggle") {
+          const norm = parts[0].toLowerCase();
+          if (norm === "true" || norm === "yes") singleValue = true;
+          else if (norm === "false" || norm === "no") singleValue = false;
+          else {
+            setError(`Condition value for "${parentField.label}" must be true or false (or leave blank for checked).`);
+            return;
+          }
+        } else {
+          singleValue = parts[0];
+        }
         parsedCondition = {
-          fieldKey: condFieldKey.trim(),
+          fieldKey: condParentKey,
           operator: "equals",
-          value: parts[0] === "true" ? true : parts[0] === "false" ? false : parts[0],
+          value: singleValue,
         };
       } else {
-        parsedCondition = { fieldKey: condFieldKey.trim(), operator: "truthy" };
+        parsedCondition = { fieldKey: condParentKey, operator: "truthy" };
       }
     }
 
@@ -372,7 +414,7 @@ export function EditFieldModal({
           </p>
         )}
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        <div className="tpl-builder__modal-grid-2">
           <AppTextField
             id="edit-field-label"
             label="Field Label"
@@ -398,13 +440,17 @@ export function EditFieldModal({
           />
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
+        <div className="tpl-builder__modal-grid-3">
           <AppSelectField
             id="edit-field-widget"
             label="Field Type"
             disabled={Boolean(initialField?.locked)}
             value={uiType}
-            onChange={(val) => setUiType(val as TemplateFieldWidget)}
+            onChange={(val) => {
+              const nextType = val as TemplateFieldWidget;
+              setUiType(nextType);
+              setError("");
+            }}
             options={WIDGET_OPTIONS}
           />
           <AppSelectField
@@ -429,7 +475,24 @@ export function EditFieldModal({
           />
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        {uiType === "file" && !initialField?.locked && (
+          <p
+            role="status"
+            style={{
+              margin: 0,
+              fontSize: 12,
+              color: "var(--color-text-secondary)",
+              background: "var(--color-background-subtle)",
+              padding: "8px 10px",
+              borderRadius: 8,
+              border: "1px solid var(--color-border)",
+            }}
+          >
+            Custom file attachment fields store up to 5 verified files (2 MiB max each) in authenticated document storage and require a company workspace session when scheduling.
+          </p>
+        )}
+
+        <div className="tpl-builder__modal-grid-2">
           <AppSelectField
             id="edit-field-target-step"
             label="Step Location"
@@ -451,7 +514,7 @@ export function EditFieldModal({
           />
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
+        <div className="tpl-builder__modal-grid-3">
           <AppTextField
             id="edit-field-placeholder"
             label="Placeholder"
@@ -526,12 +589,16 @@ export function EditFieldModal({
           </p>
         )}
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        <div className="tpl-builder__modal-grid-2">
           <AppSelectField
             id="edit-field-cond-key"
             label="Show Only When Field (optional)"
             value={condFieldKey}
-            onChange={setCondFieldKey}
+            onChange={(val) => {
+              setCondFieldKey(val);
+              if (!val) setCondValue("");
+              setError("");
+            }}
             options={[
               { value: "", label: "Always show this field" },
               ...allOtherFields.map((f) => ({ value: f.key, label: `${f.label} (${f.key})` })),
@@ -543,13 +610,13 @@ export function EditFieldModal({
             disabled={!condFieldKey}
             helper="Comma-separate multiple values, or leave blank for checked/truthy"
             value={condValue}
-            onChange={setCondValue}
+            onChange={(val) => { setCondValue(val); setError(""); }}
             placeholder="e.g. Physical, Hybrid"
           />
         </div>
 
         {(uiType === "text" || uiType === "textarea" || uiType === "email" || uiType === "phone") && (
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1.4fr", gap: 12 }}>
+          <div className="tpl-builder__modal-grid-3">
             <AppTextField
               id="edit-field-min-length"
               label="Min Length"
@@ -575,7 +642,7 @@ export function EditFieldModal({
         )}
 
         {uiType === "number" && (
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <div className="tpl-builder__modal-grid-2">
             <AppTextField
               id="edit-field-min-num"
               label="Minimum Number"

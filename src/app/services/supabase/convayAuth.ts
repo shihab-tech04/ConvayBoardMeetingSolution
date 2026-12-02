@@ -5,8 +5,41 @@
  */
 export const CONVAY_SUPABASE_URL = "https://cnrueblhgvdonplirlhv.supabase.co";
 export const CONVAY_SUPABASE_PUBLISHABLE_KEY = import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || "sb_publishable_6ojMU_R8I-sLQQFR64RTQw_p8qZasMm";
-const SUPABASE_URL = CONVAY_SUPABASE_URL;
-const API_KEY = CONVAY_SUPABASE_PUBLISHABLE_KEY;
+
+function isLoopbackDisposableUrl(candidate: string | undefined): candidate is string {
+  if (!candidate || typeof candidate !== "string") return false;
+  try {
+    const parsed = new URL(candidate.trim());
+    return (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]")
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function resolveConvaySupabaseUrl(): string {
+  const viteOverride = typeof import.meta !== "undefined" ? import.meta.env?.VITE_SUPABASE_URL : undefined;
+  const procOverride =
+    typeof process !== "undefined" && typeof process.env === "object"
+      ? process.env.CONVAY_DISPOSABLE_SUPABASE_URL
+      : undefined;
+  const candidate = (procOverride || viteOverride || "").trim().replace(/\/+$/, "");
+  return isLoopbackDisposableUrl(candidate) ? candidate : CONVAY_SUPABASE_URL;
+}
+
+function resolveConvayApiKey(): string {
+  if (resolveConvaySupabaseUrl() !== CONVAY_SUPABASE_URL) {
+    const procKey =
+      typeof process !== "undefined" && typeof process.env === "object"
+        ? process.env.CONVAY_DISPOSABLE_SUPABASE_ANON_KEY
+        : undefined;
+    if (procKey && procKey.trim()) return procKey.trim();
+  }
+  return CONVAY_SUPABASE_PUBLISHABLE_KEY;
+}
+
 const SESSION_KEY = "convay.supabase.session.v1";
 
 export interface ConvayProfile {
@@ -98,9 +131,9 @@ function isCurrentRefreshSource(existing: StoredSession, epoch: number): boolean
 }
 async function refresh(existing: StoredSession, epoch: number): Promise<StoredSession | null> {
   try {
-    const res = await fetch(SUPABASE_URL + "/auth/v1/token?grant_type=refresh_token", {
+    const res = await fetch(resolveConvaySupabaseUrl() + "/auth/v1/token?grant_type=refresh_token", {
       method: "POST",
-      headers: { apikey: API_KEY, "Content-Type": "application/json" },
+      headers: { apikey: resolveConvayApiKey(), "Content-Type": "application/json" },
       body: JSON.stringify({ refresh_token: existing.refreshToken }),
     });
     // A sign-out or account switch may have happened while the network was pending.
@@ -145,8 +178,8 @@ async function selfProfile(session: StoredSession): Promise<ConvayProfile> {
     select: "user_id,username,display_name,email,account_role,account_status,phone,user_type,employee_id,created_at,updated_at",
     user_id: "eq." + session.userId,
   });
-  const res = await fetch(SUPABASE_URL + "/rest/v1/user_profiles?" + query.toString(), {
-    headers: { apikey: API_KEY, Authorization: "Bearer " + session.accessToken },
+  const res = await fetch(resolveConvaySupabaseUrl() + "/rest/v1/user_profiles?" + query.toString(), {
+    headers: { apikey: resolveConvayApiKey(), Authorization: "Bearer " + session.accessToken },
     cache: "no-store",
   });
   if (!res.ok) throw new Error("Unable to verify your account profile");
@@ -174,9 +207,9 @@ export const convayAuth = {
     const epoch = ++sessionEpoch;
     // The sole Super Admin may use their short username; other users use email.
     const email = entry.toLowerCase() === "shihab" ? "shihabshajib01@gmail.com" : entry;
-    const res = await fetch(SUPABASE_URL + "/auth/v1/token?grant_type=password", {
+    const res = await fetch(resolveConvaySupabaseUrl() + "/auth/v1/token?grant_type=password", {
       method: "POST",
-      headers: { apikey: API_KEY, "Content-Type": "application/json" },
+      headers: { apikey: resolveConvayApiKey(), "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
     });
     const body = await responseBody(res);
@@ -219,9 +252,9 @@ export const convayAuth = {
     eraseSession();
     if (!session) return;
     try {
-      await fetch(SUPABASE_URL + "/auth/v1/logout", {
+      await fetch(resolveConvaySupabaseUrl() + "/auth/v1/logout", {
         method: "POST",
-        headers: { apikey: API_KEY, Authorization: "Bearer " + session.accessToken },
+        headers: { apikey: resolveConvayApiKey(), Authorization: "Bearer " + session.accessToken },
       });
     } catch { /* Local session cleared even if the network is unavailable. */ }
   },
@@ -230,9 +263,9 @@ export const convayAuth = {
   async access<T = Record<string, unknown>>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
     const session = await validSession();
     if (!session) throw new Error("Session expired. Please sign in again.");
-    const res = await fetch(SUPABASE_URL + "/functions/v1/convay-access", {
+    const res = await fetch(resolveConvaySupabaseUrl() + "/functions/v1/convay-access", {
       method: "POST",
-      headers: { apikey: API_KEY, Authorization: "Bearer " + session.accessToken,
+      headers: { apikey: resolveConvayApiKey(), Authorization: "Bearer " + session.accessToken,
         "Content-Type": "application/json" },
       body: JSON.stringify({ action, ...payload }),
     });
@@ -247,10 +280,10 @@ export const convayAuth = {
   async authenticatedRequest(path: string, init: RequestInit = {}): Promise<Response> {
     const session = await validSession();
     if (!session) throw new Error("Session expired. Sign in again.");
-    const res = await fetch(SUPABASE_URL + path, {
+    const res = await fetch(resolveConvaySupabaseUrl() + path, {
       ...init,
       headers: {
-        apikey: API_KEY,
+        apikey: resolveConvayApiKey(),
         Authorization: "Bearer " + session.accessToken,
         ...init.headers,
       },
@@ -259,12 +292,27 @@ export const convayAuth = {
     if (!res.ok) {
       const body = await responseBody(res);
       // Preserve structured failure metadata for callers that distinguish a
-      // rejected SQL mutation from an ambiguous transport failure. No response
-      // body, credentials, or request headers are retained.
-      const sqlState = typeof body?.code === "string" && /^[A-Z0-9]{5}$/.test(body.code)
-        ? body.code : undefined;
+      // rejected SQL mutation or missing PostgREST RPC (PGRST202) from an
+      // ambiguous transport failure. No response body, credentials, or
+      // request headers are retained.
+      const rawCode = typeof body?.code === "string" ? body.code.trim() : undefined;
+      const sqlState = rawCode && /^[A-Z0-9]{5}$/.test(rawCode) ? rawCode : undefined;
+      const structuredCode =
+        rawCode && (/^PGRST[0-9]{3}$/.test(rawCode) || sqlState) ? rawCode : undefined;
+      const hint =
+        typeof body?.hint === "string" && body.hint.trim()
+          ? body.hint.trim().slice(0, 300)
+          : undefined;
+      const details =
+        typeof body?.details === "string" && body.details.trim()
+          ? body.details.trim().slice(0, 300)
+          : undefined;
       throw Object.assign(new Error(errorMessage(body, "Request failed (" + res.status + ")")), {
-        httpStatus: res.status, sqlState,
+        httpStatus: res.status,
+        sqlState,
+        ...(structuredCode ? { code: structuredCode } : {}),
+        ...(hint ? { hint } : {}),
+        ...(details ? { details } : {}),
       });
     }
     return res;
@@ -696,9 +744,9 @@ export const convayAuth = {
   ): Promise<{ records: Array<{ payload: T; revision: number; updated_at?: string }>; revision?: number }> {
     const session = await validSession();
     if (!session) throw new Error("Your session has expired. Sign in again.");
-    const endpoint = new URL(SUPABASE_URL + "/rest/v1/convay_entity_records");
+    const endpoint = new URL(resolveConvaySupabaseUrl() + "/rest/v1/convay_entity_records");
     const headers: Record<string, string> = {
-      apikey: API_KEY,
+      apikey: resolveConvayApiKey(),
       Authorization: "Bearer " + session.accessToken,
       "Content-Type": "application/json",
       Accept: "application/json",
@@ -737,7 +785,7 @@ export const convayAuth = {
     const body = action === "create"
       ? JSON.stringify({ entity_key: entity, record_id: record.id, payload: record })
       : action === "update" ? JSON.stringify({ payload: record }) : undefined;
-    const url = action === "create" ? new URL(SUPABASE_URL + "/rest/v1/convay_entity_records?select=record_id,revision") : mutatingUrl;
+    const url = action === "create" ? new URL(resolveConvaySupabaseUrl() + "/rest/v1/convay_entity_records?select=record_id,revision") : mutatingUrl;
     const res = await fetch(url.toString(), { method, headers, body });
     if (!res.ok) throw new Error(errorMessage(await responseBody(res), "Unable to save " + entity));
     const result = await res.json() as Array<{ record_id: string; revision: number }>;
@@ -752,10 +800,10 @@ export const convayAuth = {
     Promise<{ users?: ConvayProfile[]; user?: ConvayProfile; ok?: boolean }> {
     const session = await validSession();
     if (!session) throw new Error("Session expired. Please sign in again.");
-    const res = await fetch(SUPABASE_URL + "/functions/v1/convay-users", {
+    const res = await fetch(resolveConvaySupabaseUrl() + "/functions/v1/convay-users", {
       method: "POST",
       headers: {
-        apikey: API_KEY,
+        apikey: resolveConvayApiKey(),
         Authorization: "Bearer " + session.accessToken,
         "Content-Type": "application/json",
       },
@@ -769,8 +817,8 @@ export const convayAuth = {
   /** Confirm that the one-time Supabase invitation link belongs to a verified email. */
   async verifyInvitation(accessToken: string): Promise<{ email: string }> {
     if (!accessToken) throw new Error("This invitation link is invalid or expired.");
-    const res = await fetch(SUPABASE_URL + "/auth/v1/user", {
-      headers: { apikey: API_KEY, Authorization: "Bearer " + accessToken },
+    const res = await fetch(resolveConvaySupabaseUrl() + "/auth/v1/user", {
+      headers: { apikey: resolveConvayApiKey(), Authorization: "Bearer " + accessToken },
       cache: "no-store",
     });
     const body = await responseBody(res);
@@ -785,10 +833,10 @@ export const convayAuth = {
     if (!accessToken || !email || password.length < 8) {
       throw new Error("A valid invitation and password of at least 8 characters are required.");
     }
-    const res = await fetch(SUPABASE_URL + "/functions/v1/convay-users", {
+    const res = await fetch(resolveConvaySupabaseUrl() + "/functions/v1/convay-users", {
       method: "POST",
       headers: {
-        apikey: API_KEY,
+        apikey: resolveConvayApiKey(),
         Authorization: "Bearer " + accessToken,
         "Content-Type": "application/json",
       },

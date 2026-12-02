@@ -66,7 +66,7 @@ export async function readMeetingDraftSnapshot(request: Request, recordId: strin
   if (verified.length !== 1 || verified[0].record_id !== recordId || verified[0].tenant_id !== parent.tenant_id
       || verified[0].revision !== parent.revision || !canContinue(verified[0].payload)
       || !resolveMeetingDraftTarget(recordId, [verified[0].payload])) throw new Error("The draft changed during readback. Retry.");
-  return { meeting: parent.payload, participants, agendas, documents, revision: parent.revision };
+  return { meeting: parent.payload, participants, agendas, documents, revision: parent.revision, tenantId: parent.tenant_id };
 }
 
 type DraftSnapshot = Awaited<ReturnType<typeof readMeetingDraftSnapshot>>;
@@ -87,6 +87,7 @@ export function restoreMeetingDraftRow(snapshot: DraftSnapshot, users: readonly 
     if (!sources.length && link.selection_source_type) sources.push({
       type: link.selection_source_type, source_id: link.selection_source_id ?? link.user_id, source_label: link.selection_source_type,
     });
+    const linkProxy = (link as MeetingParticipantLink & { allow_proxy?: boolean }).allow_proxy;
     return {
       id: "restored-" + link.user_id + "-" + link.id,
       user_id: link.user_id, user_name: user?.name ?? link.user_id,
@@ -94,7 +95,9 @@ export function restoreMeetingDraftRow(snapshot: DraftSnapshot, users: readonly 
       member_category: link.member_category ?? "general",
       participant_type: link.participant_type as DraftParticipantLink["participant_type"],
       is_required: link.is_required, attendance_requirement: link.attendance_requirement as AttendanceRequirement | undefined,
-      voting_eligible: link.voting_eligible, quorum_eligible: link.quorum_eligible, selection_sources: sources,
+      voting_eligible: link.voting_eligible, quorum_eligible: link.quorum_eligible,
+      ...(typeof linkProxy === "boolean" ? { allow_proxy: linkProxy } : {}),
+      selection_sources: sources,
     };
   });
   const raw = {
@@ -105,7 +108,7 @@ export function restoreMeetingDraftRow(snapshot: DraftSnapshot, users: readonly 
       .map(link => ({ doc_id: link.document_id, version: link.version, source_label: documents.find(doc => (doc.doc_id ?? doc.id) === link.document_id)?.doc_name ?? link.document_id }))),
   };
   const normalized = normalizeDraftRelationships(raw);
-  return { ...meeting, draft_revision: String(snapshot.revision), participant_links_json: JSON.stringify(normalized.participants),
+  return { ...meeting, ...(snapshot.tenantId !== undefined ? { tenant_id: snapshot.tenantId } : {}), draft_revision: String(snapshot.revision), participant_links_json: JSON.stringify(normalized.participants),
     selected_agenda_ids_json: JSON.stringify(normalized.agendas), additional_doc_ids_json: JSON.stringify(normalized.documents) };
 }
 
@@ -126,6 +129,7 @@ export function assertDraftRelationshipReadback(snapshot: DraftSnapshot,
     user_id:p.user_id,participant_type:p.participant_type,member_category:p.member_category,
     is_required:p.is_required,attendance_requirement:p.attendance_requirement,
     voting_eligible:p.voting_eligible,quorum_eligible:p.quorum_eligible,
+    ...(p.allow_proxy !== undefined ? { allow_proxy: p.allow_proxy } : {}),
     selection_sources:(p.selection_sources.length ? p.selection_sources : [{type:"individual",source_id:p.user_id,source_label:"individual"}])
       .map(s=>[s.type,s.source_id,s.source_label]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))),
   });

@@ -527,16 +527,21 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
           if (resumeInFlight.current) break;
           const openDraft = (fresh: TableRow) => {
             if (String(fresh.id ?? fresh.meeting_id ?? "").trim() !== draftId) throw new Error("The saved draft identity changed. Refresh and retry.");
-            const step = readDraftWizardStep(fresh.draft_current_step, cfg.formSteps?.length ?? 1);
-            if (step.recovered) toast.info("The saved step is invalid. Review Meeting Details before continuing.");
             setDrawer(null);
             setEditRow(null);
             if (cfg.onOpenDraft) {
-              void Promise.resolve(cfg.onOpenDraft(fresh, step.index)).catch((error) => {
+              const rawStep = typeof fresh.draft_current_step === "number"
+                ? fresh.draft_current_step
+                : typeof fresh.draft_current_step === "string" && /^\d+$/.test(fresh.draft_current_step)
+                  ? Number(fresh.draft_current_step)
+                  : 0;
+              void Promise.resolve(cfg.onOpenDraft(fresh, rawStep)).catch((error) => {
                 toast.error(error instanceof Error ? error.message : "Unable to resume draft. Retry.");
               });
               return;
             }
+            const step = readDraftWizardStep(fresh.draft_current_step, cfg.formSteps?.length ?? 1);
+            if (step.recovered) toast.info("The saved step is invalid. Review Meeting Details before continuing.");
             setStepValues(buildInitialValuesFromRow(fresh, entryFields));
             setEntryStep(step.index);
             setWizardDraftId(draftId);
@@ -1079,6 +1084,27 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
         }
         columns={drawerColumns}
         rowData={drawer}
+        extraBodyContent={drawer && cfg.drawerBodyRenderer && !cfg.dataLoading && !cfg.dataError ? (() => {
+          // A stale drawer snapshot is not permission to expose or operate on a meeting.
+          const matching = rows.filter(row => row.id === drawer.id && row.meeting_id === drawer.meeting_id);
+          if (matching.length !== 1) return null;
+          return cfg.drawerBodyRenderer(matching[0], actionId => {
+            if (resumePending || cfg.dataLoading || cfg.dataError) return;
+            const latest = rowsRef.current.filter(row => row.id === drawer.id && row.meeting_id === drawer.meeting_id);
+            if (latest.length !== 1) return;
+            const fresh = latest[0];
+            const action = (cfg.drawerActionsResolver?.(fresh) ?? cfg.drawerActions ?? []).find(item => item.id === actionId);
+            if (!action || action.enabled === false) return;
+            // Approval must use the existing confirmation and authorization flow.
+            if (actionId === "approve") {
+              if (cfg.onApproveRecord && cfg.approvalPermission) handleActionClick(actionId, fresh);
+              return;
+            }
+            if (!cfg.onCustomAction || ["edit", "continue_setup", "create_next_meeting", "post_meeting_review", "reject", "request_revision", "cancel", "delete", "delete_draft", "submit_for_approval"].includes(actionId)) return;
+            cfg.onCustomAction(actionId, fresh);
+            setDrawer(null);
+          });
+        })() : undefined}
         showActions={true}
         extraFooterActions={
           <>
