@@ -45,6 +45,29 @@ function dropFile(file: File) {
 // ── tests ─────────────────────────────────────────────────────────────────────
 
 describe("AppFileUpload security validation", () => {
+  it("keeps a disabled attachment control non-mutating across input and drop events", async () => {
+    const onChange = vi.fn();
+    render(<AppFileUpload id="test-upload" label="Upload" disabled onChange={onChange} />);
+    const input = screen.getByLabelText("Upload");
+    const file = makeFile("valid.png", [...PNG_SIG, ...Array(64).fill(0)], "image/png");
+    expect(input).toBeDisabled();
+    fireEvent.change(input, { target: { files: [file] } });
+    dropFile(file);
+    expect(screen.getByRole("button")).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button")).toHaveAttribute("aria-busy", "false");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("does not deliver a file if the control becomes disabled during validation", async () => {
+    const onChange = vi.fn();
+    const { rerender } = renderUpload(onChange);
+    dropFile(makeFile("pending.png", [...PNG_SIG, ...Array(64).fill(0)], "image/png"));
+    expect(screen.getByRole("button")).toHaveAttribute("aria-busy", "true");
+    rerender(<AppFileUpload id="test-upload" label="Upload" disabled onChange={onChange} />);
+    await waitFor(() => expect(screen.getByRole("button")).toHaveAttribute("aria-busy", "false"));
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("accepts a real PNG file", async () => {
     const onChange = vi.fn();
     renderUpload(onChange);
