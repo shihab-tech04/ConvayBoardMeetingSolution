@@ -1541,6 +1541,7 @@ export function TemplateBuilderModal({
             templateKey: templateKey || "preview_template",
             templateTitle: title || "Untitled Template Preview",
             templateRevision: activeVersion?.revision ?? 1,
+            tenantId: resolvedTenantId,
           }}
           definition={builderDef}
           onClose={() => setPreviewOpen(false)}

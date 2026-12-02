@@ -59,6 +59,7 @@ import {
   isTemplateFieldVisible,
   resolveVisibleTemplateFieldKeys,
   validateSingleTemplateStep,
+  validateTemplatePublishReadiness,
 } from "../meetings/templateEngine/templateDependencies";
 import {
   clearStagedFileCheckpoints,
@@ -69,9 +70,11 @@ import {
   type StagedFileReference,
 } from "../../services/meetings/stagedFileService";
 import {
+  PHASE_LABELS,
   collectStepFields,
   type TemplateBuilderDefinition,
   type TemplateBuilderField,
+  type TemplateBuilderStep,
 } from "../meetings/templateEngine/templateSchema";
 import { resolveTemplateIcon } from "../meetings/template-builder/templateIcons";
 import { hasInvalidAttendanceRequirement } from "./attendanceRequirement";
@@ -190,6 +193,8 @@ export function DynamicMeetingWizard({
   const [currentStep, setCurrentStep] = useState(() =>
     Math.min(Math.max(0, initialStep), safeStepCount - 1),
   );
+  const [previewLayoutMode, setPreviewLayoutMode] = useState<"step" | "all">("step");
+  const [showConditionalInPreview, setShowConditionalInPreview] = useState(true);
   const [stepValues, setStepValues] = useState<Record<string, EntryFormValue>>(() => ({
     ...(buildTemplateDefaultValues(definition) as Record<string, EntryFormValue>),
     ...(initialValues ?? {}),
@@ -375,6 +380,8 @@ export function DynamicMeetingWizard({
     newlyStagedRefsRef.current.clear();
 
     if (isPreview) {
+      setPreviewLayoutMode("step");
+      setShowConditionalInPreview(true);
       setCurrentStep(restoredStep);
       setStepValues(mergedInit);
       latestValuesRef.current = mergedInit;
@@ -523,6 +530,23 @@ export function DynamicMeetingWizard({
           else if (f.optionsSource === "approved_agendas") options = approvedAgendaOptions;
 
           const isFileWidget = f.uiType === "file";
+          const baseHelper = isFileWidget
+            ? f.helper || "PDF, JPG, PNG, DOC, DOCX, XLS, XLSX up to 2 MB each (max 5 files)."
+            : f.helper;
+          const conditionNote =
+            isPreview && f.condition
+              ? `Shown when ${f.condition.fieldKey} ${
+                  f.condition.operator === "truthy"
+                    ? "is set"
+                    : f.condition.operator === "in" && Array.isArray(f.condition.value)
+                      ? `is one of (${f.condition.value.join(", ")})`
+                      : `= ${String(f.condition.value ?? "")}`
+                }`
+              : undefined;
+          const previewHelper =
+            conditionNote && baseHelper
+              ? `${baseHelper} · ${conditionNote}`
+              : (conditionNote ?? baseHelper);
           const converted: FormField = {
             key: f.key,
             initialValueKey: f.initialValueKey,
@@ -530,13 +554,11 @@ export function DynamicMeetingWizard({
             type: f.uiType as EntryFieldType,
             options,
             span: f.width === "full",
-            required: isPreview ? false : Boolean(f.required),
-            disabled: false,
+            required: Boolean(f.required),
+            disabled: isPreview,
             maxFiles: isFileWidget ? MAX_STAGED_TEMPLATE_FILES : undefined,
             placeholder: f.placeholder,
-            helper: isFileWidget
-              ? f.helper || "PDF, JPG, PNG, DOC, DOCX, XLS, XLSX up to 2 MB each (max 5 files)."
-              : f.helper,
+            helper: isPreview ? previewHelper : baseHelper,
             defaultValue: f.defaultValue,
             rows: f.rows,
             min: f.validation?.min,
@@ -909,14 +931,35 @@ export function DynamicMeetingWizard({
     persistPendingDraftSnapshot(merged, clamped);
   };
 
-  const renderStepCustomContent = () => {
-    if (!currentTemplateStep) return undefined;
-    if (currentTemplateStep.componentId === "review_schedule") {
+  const previewStats = useMemo(() => {
+    let fieldCount = 0;
+    let conditionalCount = 0;
+    for (const s of definition.steps) {
+      for (const f of collectStepFields(s)) {
+        fieldCount += 1;
+        if (f.condition) conditionalCount += 1;
+      }
+    }
+    const readiness = isPreview ? validateTemplatePublishReadiness(definition) : [];
+    return {
+      stepCount: definition.steps.length,
+      fieldCount,
+      conditionalCount,
+      readinessBlocker: readiness[0] ?? null,
+    };
+  }, [definition, isPreview]);
+
+  const renderCustomContentForStep = (targetStep?: TemplateBuilderStep) => {
+    if (!targetStep) return undefined;
+    if (targetStep.componentId === "review_schedule") {
       return (values: Record<string, EntryFormValue>) => (
         <MeetingReviewPanel
           values={values}
           template={definition}
-          onGoToStep={goToStep}
+          onGoToStep={(targetIdx) => {
+            if (isPreview) setPreviewLayoutMode("step");
+            goToStep(targetIdx);
+          }}
           allAgendas={allAgendas}
           agendaDocLinks={agendaDocLinks}
           allDocuments={allDocuments}
@@ -929,7 +972,7 @@ export function DynamicMeetingWizard({
         />
       );
     }
-    if (currentTemplateStep.componentId === "participant_selector") {
+    if (targetStep.componentId === "participant_selector") {
       return (
         values: Record<string, EntryFormValue>,
         onValuesChange: (patch: Record<string, EntryFormValue>) => void,
@@ -941,10 +984,11 @@ export function DynamicMeetingWizard({
           orgUnits={orgUnits}
           governanceBodies={governanceBodies}
           governanceMemberships={governanceMemberships}
+          disabled={isPreview}
         />
       );
     }
-    if (currentTemplateStep.componentId === "agenda_document_selector") {
+    if (targetStep.componentId === "agenda_document_selector") {
       return (
         values: Record<string, EntryFormValue>,
         onValuesChange: (patch: Record<string, EntryFormValue>) => void,
@@ -962,25 +1006,25 @@ export function DynamicMeetingWizard({
         />
       );
     }
-    if (currentTemplateStep.componentId === "mode_quorum_panel") {
+    if (targetStep.componentId === "mode_quorum_panel") {
       return (
         values: Record<string, EntryFormValue>,
         onValuesChange: (patch: Record<string, EntryFormValue>) => void,
       ) => (
         <QuorumAndAccessPanel
           values={values}
-          onValuesChange={onValuesChange}
+          onValuesChange={isPreview ? undefined : onValuesChange}
           governanceBodies={governanceBodies}
           quorumRules={quorumRules}
           allDocuments={allDocuments}
-          onRefreshQuorumRules={onRefreshQuorumRules}
+          onRefreshQuorumRules={isPreview ? undefined : onRefreshQuorumRules}
         />
       );
     }
     if (
-      (currentTemplateStep.componentId as string) === "participant_roles_panel" ||
-      currentTemplateStep.handler === "participant_roles_step" ||
-      currentTemplateStep.catalogId === "MT-07"
+      (targetStep.componentId as string) === "participant_roles_panel" ||
+      targetStep.handler === "participant_roles_step" ||
+      targetStep.catalogId === "MT-07"
     ) {
       return (
         values: Record<string, EntryFormValue>,
@@ -998,8 +1042,8 @@ export function DynamicMeetingWizard({
       );
     }
     if (
-      currentTemplateStep.catalogId === "MT-05" ||
-      currentTemplateStep.handler === "availability_check_action"
+      targetStep.catalogId === "MT-05" ||
+      targetStep.handler === "availability_check_action"
     ) {
       return (
         values: Record<string, EntryFormValue>,
@@ -1013,8 +1057,8 @@ export function DynamicMeetingWizard({
       );
     }
     if (
-      currentTemplateStep.catalogId === "MT-12" ||
-      currentTemplateStep.handler === "previous_meeting_review_step"
+      targetStep.catalogId === "MT-12" ||
+      targetStep.handler === "previous_meeting_review_step"
     ) {
       return (
         values: Record<string, EntryFormValue>,
@@ -1027,10 +1071,10 @@ export function DynamicMeetingWizard({
         />
       );
     }
-    if (currentTemplateStep.capabilityStatus === "partial") {
+    if (targetStep.capabilityStatus === "partial") {
       return () => (
         <div
-          role="status"
+          role={isPreview ? undefined : "status"}
           style={{
             display: "flex",
             alignItems: "flex-start",
@@ -1046,17 +1090,17 @@ export function DynamicMeetingWizard({
         >
           <Info size={15} style={{ color: "var(--primary)", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
           <span>
-            <strong>{currentTemplateStep.title}</strong> — entries in this step are saved as template planning metadata with the meeting record.
+            <strong>{targetStep.title}</strong> — entries in this step are saved as template planning metadata with the meeting record.
           </span>
         </div>
       );
     }
     if (
-      ["MT-17", "MT-20", "MT-21", "MT-23", "MT-25"].includes(currentTemplateStep.catalogId ?? "")
+      ["MT-17", "MT-20", "MT-21", "MT-23", "MT-25"].includes(targetStep.catalogId ?? "")
     ) {
       return () => (
         <div
-          role="status"
+          role={isPreview ? undefined : "status"}
           style={{
             display: "flex",
             alignItems: "flex-start",
@@ -1072,22 +1116,22 @@ export function DynamicMeetingWizard({
         >
           <Info size={15} style={{ color: "var(--primary)", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
           <span>
-            <strong>{currentTemplateStep.title}</strong> — policy settings save with the meeting; operational actions run from Meeting Details once scheduled.
+            <strong>{targetStep.title}</strong> — policy settings save with the meeting; operational actions run from Meeting Details once scheduled.
           </span>
         </div>
       );
     }
     if (
-      currentTemplateStep.phase === "during_meeting" ||
-      currentTemplateStep.phase === "post_meeting"
+      targetStep.phase === "during_meeting" ||
+      targetStep.phase === "post_meeting"
     ) {
       const phaseHint =
-        currentTemplateStep.phase === "during_meeting"
+        targetStep.phase === "during_meeting"
           ? "during-meeting policy settings save with the meeting and govern live session execution in Live Meeting & Meeting Details."
           : "post-meeting workflow settings save with the meeting and govern minutes, follow-up, feedback, and archival actions in Meeting Details.";
       return () => (
         <div
-          role="status"
+          role={isPreview ? undefined : "status"}
           style={{
             display: "flex",
             alignItems: "flex-start",
@@ -1103,13 +1147,15 @@ export function DynamicMeetingWizard({
         >
           <Info size={15} style={{ color: "var(--primary)", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
           <span>
-            <strong>{currentTemplateStep.title}</strong> — {phaseHint}
+            <strong>{targetStep.title}</strong> — {phaseHint}
           </span>
         </div>
       );
     }
     return undefined;
   };
+
+  const renderStepCustomContent = () => renderCustomContentForStep(currentTemplateStep);
 
   const handleCancelClose = useCallback(() => {
     let allowPendingCleanup = true;
@@ -1503,9 +1549,11 @@ export function DynamicMeetingWizard({
 
   const modalSubtitle =
     subtitle ??
-    (templateMeta?.templateRevision
-      ? `Template v${templateMeta.templateRevision} · ${definition.steps.length} step${definition.steps.length === 1 ? "" : "s"}`
-      : `${definition.steps.length} step${definition.steps.length === 1 ? "" : "s"}`);
+    (isPreview
+      ? `${templateMeta?.templateRevision ? `Template v${templateMeta.templateRevision} · ` : ""}${definition.steps.length} step${definition.steps.length === 1 ? "" : "s"} · ${previewStats.fieldCount} field${previewStats.fieldCount === 1 ? "" : "s"} · Read-only structure preview`
+      : templateMeta?.templateRevision
+        ? `Template v${templateMeta.templateRevision} · ${definition.steps.length} step${definition.steps.length === 1 ? "" : "s"}`
+        : `${definition.steps.length} step${definition.steps.length === 1 ? "" : "s"}`);
 
   const isLockedUnresolved = Boolean(
     activeIntentState &&
@@ -1526,7 +1574,12 @@ export function DynamicMeetingWizard({
       stepShortLabels={stepShortLabels}
       stepIcons={stepIcons}
       currentStep={currentStep}
-      onStepClick={goToStep}
+      onStepClick={(idx) => {
+        if (isPreview && previewLayoutMode === "all") {
+          setPreviewLayoutMode("step");
+        }
+        goToStep(idx);
+      }}
       footer={
         <>
           <SecondaryButton
@@ -1537,40 +1590,59 @@ export function DynamicMeetingWizard({
           >
             {isPreview ? "Exit Preview" : "Cancel"}
           </SecondaryButton>
-          {currentStep > 0 && (
-            <SecondaryButton type="button" onClick={() => goToStep(currentStep - 1)}>
-              Back
-            </SecondaryButton>
-          )}
-          {!isPreview && onSaveDraft && (
-            <SecondaryButton
-              type="button"
-              disabled={saving || draftSaving || crossTabActiveSubmit}
-              onClick={() => void handleSaveDraftClick()}
-            >
-              {draftSaving ? "Saving draft..." : "Save Draft"}
-            </SecondaryButton>
-          )}
-          {isLastStep ? (
-            <PrimaryButton
-              type="submit"
-              form="dynamic-meeting-wizard-form"
-              disabled={saving || draftSaving || crossTabActiveSubmit}
-            >
-              {isPreview
-                ? "Finish Preview"
-                : saving
-                  ? "Saving..."
-                    : crossTabActiveSubmit
-                      ? "Submitting in Another Tab..."
-                      : requiresSignoffSubmit || Boolean(meetingApprovalSchedulingBlocker(stepValues))
-                        ? "Save Draft for Approval"
-                        : "Schedule Meeting"}
-            </PrimaryButton>
+          {isPreview && previewLayoutMode === "all" ? (
+            <>
+              <SecondaryButton type="button" onClick={() => setPreviewLayoutMode("step")}>
+                Step-by-Step View
+              </SecondaryButton>
+              <PrimaryButton
+                type="button"
+                onClick={() => {
+                  toast.success("Preview completed — no meeting records were saved or invitations sent.");
+                  onClose();
+                }}
+              >
+                Finish Preview
+              </PrimaryButton>
+            </>
           ) : (
-            <PrimaryButton type="submit" form="dynamic-meeting-wizard-form">
-              Continue
-            </PrimaryButton>
+            <>
+              {currentStep > 0 && (
+                <SecondaryButton type="button" onClick={() => goToStep(currentStep - 1)}>
+                  Back
+                </SecondaryButton>
+              )}
+              {!isPreview && onSaveDraft && (
+                <SecondaryButton
+                  type="button"
+                  disabled={saving || draftSaving || crossTabActiveSubmit}
+                  onClick={() => void handleSaveDraftClick()}
+                >
+                  {draftSaving ? "Saving draft..." : "Save Draft"}
+                </SecondaryButton>
+              )}
+              {isLastStep ? (
+                <PrimaryButton
+                  type="submit"
+                  form="dynamic-meeting-wizard-form"
+                  disabled={saving || draftSaving || crossTabActiveSubmit}
+                >
+                  {isPreview
+                    ? "Finish Preview"
+                    : saving
+                      ? "Saving..."
+                        : crossTabActiveSubmit
+                          ? "Submitting in Another Tab..."
+                          : requiresSignoffSubmit || Boolean(meetingApprovalSchedulingBlocker(stepValues))
+                            ? "Save Draft for Approval"
+                            : "Schedule Meeting"}
+                </PrimaryButton>
+              ) : (
+                <PrimaryButton type="submit" form="dynamic-meeting-wizard-form">
+                  Continue
+                </PrimaryButton>
+              )}
+            </>
           )}
         </>
       }
@@ -1580,8 +1652,10 @@ export function DynamicMeetingWizard({
           role="status"
           style={{
             display: "flex",
+            flexWrap: "wrap",
             alignItems: "center",
-            gap: 8,
+            justifyContent: "space-between",
+            gap: 10,
             marginBottom: 14,
             padding: "10px 14px",
             borderRadius: 10,
@@ -1591,10 +1665,59 @@ export function DynamicMeetingWizard({
             color: "var(--foreground)",
           }}
         >
-          <Eye size={15} style={{ color: "var(--primary)", flexShrink: 0 }} aria-hidden="true" />
-          <span>
-            <strong>Preview Mode</strong> — test the live step flow, fields, and conditions safely. No meetings, invitations, or drafts are saved.
-          </span>
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 8, minWidth: 0, flex: "1 1 280px" }}>
+            <Eye size={15} style={{ color: "var(--primary)", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+            <div style={{ display: "grid", gap: 2 }}>
+              <span>
+                <strong>Preview Mode (Read-Only)</strong> — verify step flow and field layouts safely before publication. Inputs are read-only and no meetings, drafts, or invitations are saved.
+              </span>
+              {previewStats.readinessBlocker && (
+                <span style={{ fontSize: 11.5, color: "#b45309", fontWeight: 500 }}>
+                  Pre-publish check: {previewStats.readinessBlocker}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+            {previewStats.conditionalCount > 0 && (
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 12,
+                  color: "var(--foreground)",
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={showConditionalInPreview}
+                  onChange={(e) => setShowConditionalInPreview(e.target.checked)}
+                />
+                Show conditional fields ({previewStats.conditionalCount})
+              </label>
+            )}
+            <div className="seg-radio" role="group" aria-label="Preview layout mode">
+              <button
+                type="button"
+                className={`seg-radio__btn${previewLayoutMode === "step" ? " seg-radio__btn--active" : ""}`}
+                aria-pressed={previewLayoutMode === "step"}
+                onClick={() => setPreviewLayoutMode("step")}
+              >
+                Step-by-Step
+              </button>
+              <button
+                type="button"
+                className={`seg-radio__btn${previewLayoutMode === "all" ? " seg-radio__btn--active" : ""}`}
+                aria-pressed={previewLayoutMode === "all"}
+                onClick={() => setPreviewLayoutMode("all")}
+              >
+                All Steps Layout
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1675,12 +1798,92 @@ export function DynamicMeetingWizard({
         <div style={{ padding: 24, textAlign: "center", color: "var(--muted-foreground)" }}>
           This template has no steps yet. Return to editing and add at least one step.
         </div>
+      ) : isPreview && previewLayoutMode === "all" ? (
+        <div
+          aria-label="Template full structure preview"
+          style={{ display: "grid", gap: 18 }}
+        >
+          {definition.steps.map((step, stepIdx) => {
+            const StepIcon = resolveTemplateIcon(step.iconKey);
+            const stepFieldTotal = collectStepFields(step).length;
+            return (
+              <section
+                key={step.id}
+                aria-label={`Preview Step ${stepIdx + 1}: ${step.title}`}
+                style={{
+                  border: "1px solid var(--border)",
+                  borderRadius: 12,
+                  background: "var(--surface)",
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    padding: "12px 16px",
+                    borderBottom: "1px solid var(--border)",
+                    background: "var(--background)",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                    <span className="wiz-stepper__icon" aria-hidden="true">
+                      <StepIcon size={14} strokeWidth={2} />
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 14, fontWeight: 600, color: "var(--foreground)" }}>
+                        Step {stepIdx + 1} of {definition.steps.length}: {step.title}
+                      </div>
+                      <div style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
+                        {PHASE_LABELS[step.phase]} · {step.sections.length} section{step.sections.length === 1 ? "" : "s"} · {stepFieldTotal} field{stepFieldTotal === 1 ? "" : "s"}
+                        {step.description ? ` · ${step.description}` : ""}
+                      </div>
+                    </div>
+                  </div>
+                  <SecondaryButton
+                    type="button"
+                    onClick={() => {
+                      setCurrentStep(stepIdx);
+                      setPreviewLayoutMode("step");
+                    }}
+                  >
+                    Inspect Step {stepIdx + 1}
+                  </SecondaryButton>
+                </div>
+                <div style={{ padding: 16 }}>
+                  <EntryForm
+                    key={`preview-all-${templateMeta?.templateId ?? "draft"}-${step.id}`}
+                    formId={`preview-all-step-${stepIdx}`}
+                    onClose={handleCancelClose}
+                    closeOnSubmit={false}
+                    readOnly
+                    forceShowConditionalFields={showConditionalInPreview}
+                    initialValues={stepValues}
+                    fields={formFields}
+                    sections={formSections}
+                    visibleStep={stepIdx}
+                    isFirstStep={stepIdx === 0}
+                    isLastStep={stepIdx >= definition.steps.length - 1}
+                    tenantId={currentTenant}
+                    actorUserId={currentActorId || null}
+                    customStepRenderer={renderCustomContentForStep(step)}
+                  />
+                </div>
+              </section>
+            );
+          })}
+        </div>
       ) : (
         <EntryForm
           key={`${templateMeta?.templateId ?? "preview"}-${templateMeta?.templateRevision ?? 0}-${wizardDraftId ?? "new"}-${currentActorId || "no-actor"}-${currentTenant ?? "global"}-${recoveryGeneration}`}
           formId="dynamic-meeting-wizard-form"
           onClose={handleCancelClose}
           closeOnSubmit={false}
+          readOnly={isPreview}
+          forceShowConditionalFields={isPreview && showConditionalInPreview}
           initialValues={stepValues}
           fields={formFields}
           sections={formSections}
@@ -1693,24 +1896,31 @@ export function DynamicMeetingWizard({
             newlyStagedRefsRef.current.delete(removedRef.content_id);
           }}
           onValuesSync={(vals) => {
+            if (isPreview) return;
             latestValuesRef.current = vals;
             const signoffActive = Boolean(meetingApprovalSchedulingBlocker(vals));
             setRequiresSignoffSubmit((prev) => (prev === signoffActive ? prev : signoffActive));
             persistPendingDraftSnapshot(vals, currentStep);
           }}
           onNext={(vals) => {
-            const merged = { ...stepValues, ...latestValuesRef.current, ...vals };
-            latestValuesRef.current = merged;
-            const stepErr = validateStepAt(currentStep, merged);
-            if (stepErr) {
-              persistPendingDraftSnapshot(merged, currentStep);
-              toast.error(stepErr);
-              return;
+            const merged = isPreview
+              ? stepValues
+              : { ...stepValues, ...latestValuesRef.current, ...vals };
+            if (!isPreview) {
+              latestValuesRef.current = merged;
+              const stepErr = validateStepAt(currentStep, merged);
+              if (stepErr) {
+                persistPendingDraftSnapshot(merged, currentStep);
+                toast.error(stepErr);
+                return;
+              }
             }
             const nextStep = Math.min(currentStep + 1, definition.steps.length - 1);
-            setStepValues(merged);
+            if (!isPreview) {
+              setStepValues(merged);
+              persistPendingDraftSnapshot(merged, nextStep);
+            }
             setCurrentStep(nextStep);
-            persistPendingDraftSnapshot(merged, nextStep);
           }}
           onBack={() => goToStep(currentStep - 1)}
           onSubmit={handleSubmitForm}

@@ -456,6 +456,64 @@ describe("DynamicMeetingWizard confirmation, retry, validation, and preview guar
     );
   });
 
+  it("verifies read-only field layouts, conditional visibility rules, and All Steps Layout in preview mode", () => {
+    const def = makeTwoStepCustomDefinition();
+    def.steps[0].sections[0].fields.push({
+      id: "conditional_note_fld",
+      key: "conditional_note",
+      label: "Conditional Justification",
+      uiType: "text",
+      sqlType: "text",
+      width: "full",
+      required: true,
+      placeholder: "Provided when sponsor code is set",
+      condition: { fieldKey: "sponsor_code", operator: "truthy" },
+    });
+
+    renderWithStore(
+      <DynamicMeetingWizard
+        open
+        mode="preview"
+        templateMeta={{
+          templateTitle: "Conditional Layout Preview",
+          templateRevision: 2,
+        }}
+        definition={def}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const sponsorInput = screen.getByLabelText(/Sponsor Code/i);
+    expect(sponsorInput).toBeDisabled();
+    expect(sponsorInput.closest(".entry-form__field")).not.toBeNull();
+
+    // Conditional field is shown by default in preview with its trigger rule helper
+    const condInput = screen.getByLabelText(/Conditional Justification/i);
+    expect(condInput).toBeDisabled();
+    expect(condInput.closest(".entry-form__field--span")).not.toBeNull();
+    expect(screen.getByText(/Shown when sponsor_code is set/i)).toBeInTheDocument();
+
+    // Unchecking "Show conditional fields" reflects live conditional evaluation (sponsor_code is empty -> hidden)
+    const condToggle = screen.getByRole("checkbox", { name: /Show conditional fields \(1\)/i });
+    expect(condToggle).toBeChecked();
+    fireEvent.click(condToggle);
+    expect(screen.queryByLabelText(/Conditional Justification/i)).not.toBeInTheDocument();
+
+    // Re-enable conditional fields and switch to All Steps Layout
+    fireEvent.click(condToggle);
+    expect(screen.getByLabelText(/Conditional Justification/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "All Steps Layout" }));
+    expect(screen.getByText(/Step 1 of 2: Governance Intake/i)).toBeInTheDocument();
+    expect(screen.getByText(/Step 2 of 2: Resolution Note/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Executive Summary/i)).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Inspect Step 2" }));
+    expect(screen.getByRole("button", { name: "Resolution Note" })).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+  });
+
   it("consumes and passes _request_id through to onSubmitMeeting for atomic deduplication", async () => {
     const def = makeTwoStepCustomDefinition();
     def.steps = [def.steps[0]];

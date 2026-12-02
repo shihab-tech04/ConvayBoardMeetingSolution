@@ -142,6 +142,10 @@ export interface EntryFormProps {
   actorUserId?: string | null;
   /** Invoked when a previously staged file reference is removed from a field. */
   onRemoveStagedFile?: (ref: StagedFileReference, fieldKey: string) => void;
+  /** Render all controls read-only and bypass required validation (used for template preview). */
+  readOnly?: boolean;
+  /** Include conditional fields in the layout even when their trigger condition is currently unmet. */
+  forceShowConditionalFields?: boolean;
 }
 
 function fieldId(f: FormField, i: number): string {
@@ -279,6 +283,8 @@ export function EntryForm({
   tenantId,
   actorUserId,
   onRemoveStagedFile,
+  readOnly = false,
+  forceShowConditionalFields = false,
 }: EntryFormProps) {
 
   const [strValues, setStrValues] = useState<Record<string, string>>(() =>
@@ -349,6 +355,7 @@ export function EntryForm({
 
   // Stable setter for external components (e.g. custom step renderers) to push values into the form.
   const handleExternalChange = useCallback((patch: Record<string, EntryFormValue>) => {
+    if (readOnly) return;
     const strPatch: Record<string, string>    = {};
     const boolPatch: Record<string, boolean>  = {};
     const multiPatch: Record<string, string[]> = {};
@@ -360,22 +367,25 @@ export function EntryForm({
     if (Object.keys(strPatch).length  > 0) setStrValues  (p => ({ ...p, ...strPatch  }));
     if (Object.keys(boolPatch).length > 0) setBoolValues  (p => ({ ...p, ...boolPatch  }));
     if (Object.keys(multiPatch).length> 0) setMultiValues (p => ({ ...p, ...multiPatch }));
-  }, []);
+  }, [readOnly]);
 
   const setStr = useCallback((id: string, v: string) => {
+    if (readOnly) return;
     setStrValues(p => ({ ...p, [id]: v }));
     setErrors(p => { const n = { ...p }; delete n[id]; return n; });
-  }, []);
+  }, [readOnly]);
 
   const setBool = useCallback((id: string, v: boolean) => {
+    if (readOnly) return;
     setBoolValues(p => ({ ...p, [id]: v }));
     setErrors(p => { const n = { ...p }; delete n[id]; return n; });
-  }, []);
+  }, [readOnly]);
 
   const setMulti = useCallback((id: string, v: string[]) => {
+    if (readOnly) return;
     setMultiValues(p => ({ ...p, [id]: v }));
     setErrors(p => { const n = { ...p }; delete n[id]; return n; });
-  }, []);
+  }, [readOnly]);
 
   const allValues = useMemo((): Record<string, EntryFormValue> => {
     const out: Record<string, EntryFormValue> = { ...strValues };
@@ -442,12 +452,17 @@ export function EntryForm({
 
   const visibleFields = useMemo(() =>
     fields.filter(f => {
-      if (!conditionMet(f)) return false;
+      if (f.condition?.field === "__never__") return false;
+      if (!forceShowConditionalFields && !conditionMet(f)) return false;
       if (visibleStep !== undefined && f.step !== undefined && f.step !== visibleStep) return false;
       return true;
-    }), [fields, conditionMet, visibleStep]);
+    }), [fields, conditionMet, visibleStep, forceShowConditionalFields]);
 
   const validate = useCallback((fieldsToValidate: FormField[]): boolean => {
+    if (readOnly) {
+      setErrors({});
+      return true;
+    }
     const errs: Record<string, string> = { ...(externalErrors ?? {}) };
     fieldsToValidate.forEach((f, i) => {
       if (!conditionMet(f)) return;
@@ -484,7 +499,7 @@ export function EntryForm({
     });
     setErrors(errs);
     return Object.keys(errs).length === 0;
-  }, [conditionMet, stagedFilesByField, filesByField, multiValues, strValues, externalErrors]);
+  }, [readOnly, conditionMet, stagedFilesByField, filesByField, multiValues, strValues, externalErrors]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -506,6 +521,8 @@ export function EntryForm({
     const cls = f.span ? "entry-form__field entry-form__field--span" : "entry-form__field";
     const err = errors[id] ?? "";
 
+    const isFieldDisabled = Boolean(readOnly || f.disabled);
+
     switch (f.type) {
       case "select":
         return (
@@ -520,7 +537,7 @@ export function EntryForm({
               helper={f.helper}
               emptyMessage={(f as { emptyMessage?: string }).emptyMessage}
               error={err}
-              disabled={f.disabled}
+              disabled={isFieldDisabled}
             />
           </div>
         );
@@ -535,6 +552,8 @@ export function EntryForm({
             <Autocomplete
               options={ssOpts}
               value={ssValue}
+              disabled={isFieldDisabled}
+              readOnly={readOnly}
               onChange={(_, v) => setStr(id, v?.value ?? "")}
               getOptionLabel={o => o.label}
               isOptionEqualToValue={(a, b) => a.value === b.value}
@@ -544,6 +563,7 @@ export function EntryForm({
                   label={f.label}
                   placeholder={f.placeholder}
                   required={f.required}
+                  disabled={isFieldDisabled}
                   error={!!err}
                   helperText={err || f.helper}
                   size="small"
@@ -567,6 +587,8 @@ export function EntryForm({
               multiple
               options={msOpts}
               value={msValues}
+              disabled={isFieldDisabled}
+              readOnly={readOnly}
               onChange={(_, v) => setMulti(id, v.map(o => o.value))}
               getOptionLabel={o => o.label}
               isOptionEqualToValue={(a, b) => a.value === b.value}
@@ -586,6 +608,7 @@ export function EntryForm({
                   label={f.label}
                   placeholder={msValues.length ? undefined : f.placeholder}
                   required={f.required}
+                  disabled={isFieldDisabled}
                   error={!!err}
                   helperText={err || f.helper}
                   size="small"
@@ -616,6 +639,7 @@ export function EntryForm({
                         type="button"
                         role="radio"
                         aria-checked={isActive}
+                        disabled={isFieldDisabled}
                         className={`seg-radio__btn${isActive ? " seg-radio__btn--active" : ""}`}
                         onClick={() => setStr(id, val)}
                       >
@@ -632,7 +656,7 @@ export function EntryForm({
         }
         return (
           <div key={id} className={cls}>
-            <FormControl error={!!err} required={f.required}>
+            <FormControl error={!!err} required={f.required} disabled={isFieldDisabled}>
               <FormLabel sx={{ fontSize: 12, mb: 0.5 }}>{f.label}</FormLabel>
               <RadioGroup
                 row
@@ -644,7 +668,8 @@ export function EntryForm({
                     key={optionValue(o)}
                     value={optionValue(o)}
                     label={optionLabel(o)}
-                    control={<Radio size="small" />}
+                    disabled={isFieldDisabled}
+                    control={<Radio size="small" disabled={isFieldDisabled} />}
                     sx={{ "& .MuiFormControlLabel-label": { fontSize: 13 } }}
                   />
                 ))}
@@ -658,10 +683,12 @@ export function EntryForm({
         return (
           <div key={id} className={cls}>
             <FormControlLabel
+              disabled={isFieldDisabled}
               control={
                 <Checkbox
                   size="small"
                   checked={boolValues[id] ?? false}
+                  disabled={isFieldDisabled}
                   onChange={e => setBool(id, e.target.checked)}
                 />
               }
@@ -676,10 +703,12 @@ export function EntryForm({
         return (
           <div key={id} className={cls}>
             <FormControlLabel
+              disabled={isFieldDisabled}
               control={
                 <Switch
                   size="small"
                   checked={boolValues[id] ?? false}
+                  disabled={isFieldDisabled}
                   onChange={e => setBool(id, e.target.checked)}
                 />
               }
@@ -700,6 +729,7 @@ export function EntryForm({
               onChange={v => setStr(id, v)}
               placeholder={f.placeholder}
               required={f.required}
+              disabled={isFieldDisabled}
               helper={f.helper}
               error={err}
               rows={f.rows ?? 4}
@@ -716,6 +746,7 @@ export function EntryForm({
               value={strValues[id] ?? ""}
               onChange={v => setStr(id, v)}
               required={f.required}
+              disabled={isFieldDisabled}
               helper={f.helper}
               error={err}
             />
@@ -732,6 +763,7 @@ export function EntryForm({
               value={strValues[id] ?? ""}
               onChange={e => setStr(id, e.target.value)}
               required={f.required}
+              disabled={isFieldDisabled}
               error={!!err}
               helperText={err || f.helper}
               placeholder={f.placeholder}
@@ -752,6 +784,7 @@ export function EntryForm({
               value={strValues[id] ?? ""}
               onChange={e => setStr(id, e.target.value)}
               required={f.required}
+              disabled={isFieldDisabled}
               error={!!err}
               helperText={err || f.helper}
               slotProps={{ inputLabel: { shrink: true } }}
@@ -771,6 +804,8 @@ export function EntryForm({
               onChange={v => setStr(id, v)}
               placeholder={f.placeholder}
               required={f.required}
+              disabled={isFieldDisabled}
+              readOnly={readOnly}
               helper={f.helper}
               error={err}
               min={f.min}
@@ -791,6 +826,7 @@ export function EntryForm({
               onChange={e => setStr(id, e.target.value)}
               placeholder={f.placeholder}
               required={f.required}
+              disabled={isFieldDisabled}
               helperText={err || f.helper}
               error={!!err}
               size="small"
@@ -811,6 +847,7 @@ export function EntryForm({
               onChange={e => setStr(id, e.target.value)}
               placeholder={f.placeholder ?? "+880..."}
               required={f.required}
+              disabled={isFieldDisabled}
               helperText={err || f.helper}
               error={!!err}
               size="small"
@@ -838,13 +875,14 @@ export function EntryForm({
               label={f.label}
               value={filesByField[id] ?? []}
               onChange={files => {
+                if (isFieldDisabled) return;
                 setFilesByField(prev => ({ ...prev, [id]: files }));
                 setErrors(p => { const n = { ...p }; delete n[id]; return n; });
               }}
               stagedFiles={stagedFilesByField[id] ?? []}
               stagedFileNames={stagedFileNames}
               stagedFileScope={stagedFileScope}
-              onRemoveStagedFile={contentId => {
+              onRemoveStagedFile={isFieldDisabled ? undefined : contentId => {
                 const removed = (stagedFilesByField[id] ?? []).find(item => item.content_id === contentId);
                 setStagedFilesByField(prev => ({
                   ...prev,
@@ -869,7 +907,7 @@ export function EntryForm({
               maxFiles={f.maxFiles ?? 5}
               maxSizeMB={f.maxSizeMB ?? 2}
               accept={f.accept}
-              disabled={f.disabled}
+              disabled={isFieldDisabled}
             />
           </div>
         );
@@ -888,7 +926,7 @@ export function EntryForm({
               <div key={ri} className="repeat-card">
                 <div className="repeat-card__header">
                   <span className="repeat-card__title">{itemLbl} {ri + 1}</span>
-                  {count > min && (
+                  {!isFieldDisabled && count > min && (
                     <button
                       type="button"
                       className="repeat-card__remove"
@@ -903,13 +941,13 @@ export function EntryForm({
                   <div className="entry-form__grid entry-form__repeat-grid">
                     {(f.subFields ?? []).map((sf, si) => {
                       const sid = `${id}__${ri}__${sf.key ?? si}`;
-                      return renderSubField(sf, sid);
+                      return renderSubField(sf, sid, isFieldDisabled);
                     })}
                   </div>
                 </div>
               </div>
             ))}
-            {count < max && (
+            {!isFieldDisabled && count < max && (
               <button
                 type="button"
                 className="repeat-card__add"
@@ -923,11 +961,11 @@ export function EntryForm({
       }
 
       case "conditional-group":
-        if (!conditionMet(f)) return null;
+        if (!forceShowConditionalFields && !conditionMet(f)) return null;
         return (
           <div key={id} className="entry-form__field entry-form__field--span entry-form__conditional-group">
             <div className="entry-form__grid">
-              {(f.subFields ?? []).map((sf, si) => renderSubField(sf, `${id}__${si}`))}
+              {(f.subFields ?? []).map((sf, si) => renderSubField(sf, `${id}__${si}`, isFieldDisabled))}
             </div>
           </div>
         );
@@ -942,6 +980,8 @@ export function EntryForm({
               onChange={v => setStr(id, v)}
               placeholder={f.placeholder}
               required={f.required}
+              disabled={isFieldDisabled}
+              readOnly={readOnly}
               helper={f.helper}
               error={err}
             />
@@ -950,9 +990,10 @@ export function EntryForm({
     }
   };
 
-  const renderSubField = (sf: FormField, sid: string) => {
+  const renderSubField = (sf: FormField, sid: string, parentDisabled = false) => {
     const cls = sf.span ? "entry-form__field entry-form__field--span" : "entry-form__field";
     const err = errors[sid] ?? "";
+    const subDisabled = Boolean(readOnly || parentDisabled || sf.disabled);
     return (
       <div key={sid} className={cls}>
         {sf.type === "select" ? (
@@ -963,6 +1004,7 @@ export function EntryForm({
             onChange={v => setStr(sid, v)}
             options={sf.options ?? []}
             required={sf.required}
+            disabled={subDisabled}
             error={err}
           />
         ) : sf.type === "number" ? (
@@ -973,6 +1015,8 @@ export function EntryForm({
             onChange={v => setStr(sid, v)}
             placeholder={sf.placeholder}
             required={sf.required}
+            disabled={subDisabled}
+            readOnly={readOnly}
             error={err}
             min={sf.min}
             max={sf.max}
@@ -985,14 +1029,17 @@ export function EntryForm({
             value={strValues[sid] ?? ""}
             onChange={v => setStr(sid, v)}
             required={sf.required}
+            disabled={subDisabled}
             error={err}
           />
         ) : sf.type === "toggle" ? (
           <FormControlLabel
+            disabled={subDisabled}
             control={
               <Switch
                 size="small"
                 checked={boolValues[sid] ?? false}
+                disabled={subDisabled}
                 onChange={e => setBool(sid, e.target.checked)}
               />
             }
@@ -1007,6 +1054,8 @@ export function EntryForm({
             onChange={v => setStr(sid, v)}
             placeholder={sf.placeholder}
             required={sf.required}
+            disabled={subDisabled}
+            readOnly={readOnly}
             error={err}
           />
         )}
