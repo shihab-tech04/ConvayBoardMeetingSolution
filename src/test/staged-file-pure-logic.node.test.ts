@@ -13,7 +13,7 @@ const TENANT_A = "11111111-1111-4111-8111-111111111111";
 const TENANT_B = "22222222-2222-4222-8222-222222222222";
 
 test("assertValidStagedFileTenant accepts valid UUIDs and rejects missing or guessed tenants", () => {
-  assert.equal(assertValidStagedFileTenant(TENANT_A), TENANT_A);
+  assert.strictEqual(assertValidStagedFileTenant(TENANT_A), TENANT_A);
   assert.throws(() => assertValidStagedFileTenant(null), /active company workspace session/i);
   assert.throws(() => assertValidStagedFileTenant(""), /active company workspace session/i);
   assert.throws(() => assertValidStagedFileTenant("default_tenant"), /active company workspace session/i);
@@ -21,10 +21,10 @@ test("assertValidStagedFileTenant accepts valid UUIDs and rejects missing or gue
 
 test("normalizeStagedFileActorDisplayName refuses Current User and anonymous aliases", () => {
   const actorId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-  assert.equal(normalizeStagedFileActorDisplayName("Current User", actorId), actorId);
-  assert.equal(normalizeStagedFileActorDisplayName("anonymous", actorId), actorId);
-  assert.equal(normalizeStagedFileActorDisplayName("  ", actorId), actorId);
-  assert.equal(normalizeStagedFileActorDisplayName("Ayesha Rahman", actorId), "Ayesha Rahman");
+  assert.strictEqual(normalizeStagedFileActorDisplayName("Current User", actorId), actorId);
+  assert.strictEqual(normalizeStagedFileActorDisplayName("anonymous", actorId), actorId);
+  assert.strictEqual(normalizeStagedFileActorDisplayName("  ", actorId), actorId);
+  assert.strictEqual(normalizeStagedFileActorDisplayName("Ayesha Rahman", actorId), "Ayesha Rahman");
 });
 
 test("isStagedFileReference & toCanonicalStagedFileReference enforce exact SQL-03 5-key contract", () => {
@@ -36,7 +36,7 @@ test("isStagedFileReference & toCanonicalStagedFileReference enforce exact SQL-0
     storage_version: "etag-v1",
     file_name: "secret.pdf",
   };
-  assert.equal(isStagedFileReference(polluted), true);
+  assert.strictEqual(isStagedFileReference(polluted), true);
   const canonical = toCanonicalStagedFileReference(polluted as StagedFileReference);
   assert.deepEqual(Object.keys(canonical).sort(), [
     "content_id",
@@ -45,16 +45,16 @@ test("isStagedFileReference & toCanonicalStagedFileReference enforce exact SQL-0
     "storage_version",
     "version_id",
   ]);
-  assert.equal("file_name" in canonical, false);
+  assert.strictEqual("file_name" in canonical, false);
 
-  assert.equal(
+  assert.strictEqual(
     isStagedFileReference({
       ...polluted,
       version_id: "latest",
     }),
     false,
   );
-  assert.equal(
+  assert.strictEqual(
     isStagedFileReference({
       ...polluted,
       document_id: "../bad",
@@ -96,8 +96,8 @@ test("computeDeterministicStagedIds is deterministic within scope and isolated a
   assert.deepEqual(base, same);
   assert.match(base.documentId, /^DOC-[0-9A-F]{10}$/);
   assert.match(base.versionId, /^DV-[0-9A-F]{10}$/);
-  assert.notEqual(base.documentId, otherTenant.documentId);
-  assert.notEqual(base.documentId, otherActor.documentId);
+  assert.notStrictEqual(base.documentId, otherTenant.documentId);
+  assert.notStrictEqual(base.documentId, otherActor.documentId);
 });
 
 test("savedTemplateValue formats StagedFileReference arrays cleanly using resolved names or safe document_id fallback", () => {
@@ -108,8 +108,8 @@ test("savedTemplateValue formats StagedFileReference arrays cleanly using resolv
     storage_path: "DOC-AAA111/DV-BBB222/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     storage_version: "v1",
   };
-  assert.equal(savedTemplateValue([ref]), "Attachment (DOC-AAA111)");
-  assert.equal(
+  assert.strictEqual(savedTemplateValue([ref]), "Attachment (DOC-AAA111)");
+  assert.strictEqual(
     savedTemplateValue([ref], { "file:DOC-AAA111:DV-BBB222": "Board Brief.pdf" }),
     "Board Brief.pdf",
   );
