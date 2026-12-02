@@ -6,10 +6,11 @@
  * - Enforces file size (1..2,097,152 bytes / 2 MiB) and magic-byte validation via documentFileValidation
  * - Computes SHA-256 of actual file bytes (crypto.subtle with pure-TS fallback) so identical-metadata
  *   files with different bytes never collide
- * - Generates deterministic child IDs scoped to (tenantId, actorUserId, meetingKey, fieldKey, fingerprint)
- *   and persists durable local staging receipts so transient failures resume cleanly without duplicate docs
+ * - Generates collision-resistant SHA-256 child IDs scoped to verified (tenantId, actorUserId, meetingKey, fieldKey, fingerprint)
+ *   and refuses shared fallback keys ("draft", "meeting", "attachment")
+ * - Preserves confidentiality (defaults uncommitted drafts to "Private"; never downgrades Private -> Internal)
  * - Deduplicates concurrent uploads per receipt scope, reconciles stale storage checkpoints cleanly,
- *   and provides safe scoped cleanup for owned uncommitted attachments
+ *   and suspends non-atomic client deletion until a server-verified atomic cleanup RPC is installed
  * - Verifies all 5 canonical keys against SQL-03 RPC convay_read_staged_file_reference on upload & download
  * - Resolves display filenames strictly from RLS-scoped convay_document_content under scoped session cache
  */
@@ -43,7 +44,15 @@ export const MAX_STAGED_TEMPLATE_FILE_MB = 2;
 export const MAX_STAGED_TEMPLATE_FILE_BYTES = MAX_STAGED_TEMPLATE_FILE_MB * 1024 * 1024;
 export const MAX_STAGED_TEMPLATE_FILES = 5;
 
-const ALLOWED_CONFIDENTIALITY = new Set(["Public", "Internal", "Confidential", "Restricted"]);
+const ALLOWED_CONFIDENTIALITY = new Set([
+  "Public",
+  "Internal",
+  "Private",
+  "Confidential",
+  "Restricted",
+  "Strictly Confidential",
+]);
+const RESERVED_GENERIC_SCOPE_KEYS = new Set(["draft", "meeting", "attachment"]);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_SQL_ID_PATTERN = /^[a-zA-Z0-9_-]{1,160}$/;
 const STAGED_RECEIPT_PREFIX = "convay:staged_file_receipt:";
@@ -192,6 +201,30 @@ export function assertValidStagedFileTenant(tenantId: string | null | undefined)
   return clean;
 }
 
+export function assertValidStagedFileScopeKey(
+  value: string | null | undefined,
+  kind: "meeting" | "field",
+): string {
+  const clean = typeof value === "string" ? value.trim() : "";
+  if (!clean || RESERVED_GENERIC_SCOPE_KEYS.has(clean.toLowerCase())) {
+    throw new Error(
+      kind === "meeting"
+        ? "A scoped meeting identifier is required before staging attachments."
+        : "A valid template field key is required before staging attachments.",
+    );
+  }
+  return clean;
+}
+
+export function resolveStagedFileConfidentiality(raw?: string | null): string {
+  const clean = typeof raw === "string" ? raw.trim() : "";
+  if (!clean) return "Private";
+  if (!ALLOWED_CONFIDENTIALITY.has(clean)) {
+    throw new Error("Invalid confidentiality classification for staged file attachment.");
+  }
+  return clean;
+}
+
 export function normalizeStagedFileActorDisplayName(
   actorDisplayName: string | null | undefined,
   actorUserId: string,
@@ -324,20 +357,8 @@ export async function computeFileFingerprint(file: File): Promise<string> {
   return `${sanitizeDownloadFilename(file.name)}:${file.size}:${file.lastModified}:${file.type || "bin"}:sha256-${sha256}`;
 }
 
-function fnv1aHex(input: string, length = 12): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x811c9dc5 ^ 0x9e3779b9;
-  for (let i = 0; i < input.length; i += 1) {
-    const code = input.charCodeAt(i);
-    h1 ^= code;
-    h1 = Math.imul(h1, 0x01000193);
-    h2 ^= (code << 1) ^ i;
-    h2 = Math.imul(h2, 0x01000193);
-  }
-  const combined =
-    (h1 >>> 0).toString(16).padStart(8, "0") +
-    (h2 >>> 0).toString(16).padStart(8, "0");
-  return combined.slice(0, length).toUpperCase();
+function utf8Sha256Hex(input: string): string {
+  return sha256HexSync(new TextEncoder().encode(input));
 }
 
 export function computeDeterministicStagedIds(scope: {
@@ -347,17 +368,20 @@ export function computeDeterministicStagedIds(scope: {
   fieldKey: string;
   fileFingerprint: string;
 }): { documentId: string; versionId: string } {
-  const seed = [
-    scope.tenantId,
-    scope.actorUserId,
-    scope.meetingKey,
-    scope.fieldKey,
-    scope.fileFingerprint,
-  ].join("|");
-  const digest = fnv1aHex(seed, 14);
+  const validTenant = assertValidStagedFileTenant(scope.tenantId);
+  const validActor = normalizeActorScope(scope.actorUserId);
+  const validMeeting = assertValidStagedFileScopeKey(scope.meetingKey, "meeting");
+  const validField = assertValidStagedFileScopeKey(scope.fieldKey, "field");
+  const validFingerprint = isNonEmptyString(scope.fileFingerprint) ? scope.fileFingerprint.trim() : "";
+  if (!validFingerprint) {
+    throw new Error("A file fingerprint is required to allocate staged attachment IDs.");
+  }
+  const baseSeed = [validTenant, validActor, validMeeting, validField, validFingerprint].join("|");
+  const docDigest = utf8Sha256Hex(`doc:${baseSeed}`).slice(0, 32).toUpperCase();
+  const verDigest = utf8Sha256Hex(`ver:${baseSeed}`).slice(0, 32).toUpperCase();
   return {
-    documentId: `DOC-${digest.slice(0, 10)}`,
-    versionId: `DV-${digest.slice(4, 14)}`,
+    documentId: `DOC-${docDigest}`,
+    versionId: `DV-${verDigest}`,
   };
 }
 
@@ -368,10 +392,9 @@ function makeReceiptStorageKey(scope: {
   fieldKey: string;
   fileFingerprint: string;
 }): string {
-  const hash = fnv1aHex(
-    `${scope.tenantId}|${scope.actorUserId}|${scope.meetingKey}|${scope.fieldKey}|${scope.fileFingerprint}`,
-    16,
-  );
+  const hash = utf8Sha256Hex(
+    `receipt:${scope.tenantId}|${scope.actorUserId}|${scope.meetingKey}|${scope.fieldKey}|${scope.fileFingerprint}`,
+  ).slice(0, 32);
   return `${STAGED_RECEIPT_PREFIX}${scope.tenantId}:${scope.actorUserId}:${scope.meetingKey}:${hash}`;
 }
 
@@ -399,28 +422,6 @@ function writeReceipt(key: string, record: StagedFileReceiptRecord): void {
   }
 }
 
-function removeReceiptByDocumentId(
-  tenantId: string,
-  actorUserId: string,
-  documentId: string,
-): void {
-  if (typeof window === "undefined") return;
-  try {
-    const prefix = `${STAGED_RECEIPT_PREFIX}${tenantId}:${actorUserId}:`;
-    const toRemove: string[] = [];
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const k = localStorage.key(i);
-      if (!k || !k.startsWith(prefix)) continue;
-      const parsed = readReceipt(k);
-      if (parsed?.documentId === documentId) toRemove.push(k);
-    }
-    for (const k of toRemove) {
-      localStorage.removeItem(k);
-    }
-  } catch {
-    // Best-effort checkpoint removal
-  }
-}
 
 export function clearStagedFileCheckpoints(
   tenantId: string | null | undefined,
@@ -495,25 +496,37 @@ async function recordExistsInRegistry(scope: {
   }>;
   if (!Array.isArray(rows)) return false;
   return rows.some((r) => {
-    if (r.record_id !== scope.recordId) return false;
-    if (r.tenant_id !== undefined && r.tenant_id !== null && r.tenant_id !== scope.tenantId) {
+    if (!r || r.record_id !== scope.recordId) return false;
+    if (!isNonEmptyString(r.tenant_id) || r.tenant_id.trim().toLowerCase() !== scope.tenantId.toLowerCase()) {
       return false;
     }
-    if (r.created_by !== undefined && r.created_by !== null && r.created_by !== scope.actorUserId) {
+    if (!isNonEmptyString(r.created_by) || r.created_by.trim() !== scope.actorUserId) {
       return false;
     }
-    if (r.payload && typeof r.payload === "object") {
-      if (scope.entityKey === "bms.documents") {
-        if (r.payload.doc_id !== undefined && r.payload.doc_id !== scope.documentId) return false;
-        if (r.payload.doc_name !== undefined && r.payload.doc_name !== scope.fileName) return false;
-        if (r.payload.file_size !== undefined && Number(r.payload.file_size) !== scope.fileSize) return false;
-      } else {
-        if (r.payload.version_id !== undefined && r.payload.version_id !== scope.versionId) return false;
-        if (r.payload.document_id !== undefined && r.payload.document_id !== scope.documentId) return false;
-        if (r.payload.file_size !== undefined && Number(r.payload.file_size) !== scope.fileSize) return false;
-      }
+    const payload = r.payload;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return false;
     }
-    return true;
+    if (scope.entityKey === "bms.documents") {
+      return (
+        payload.doc_id === scope.documentId &&
+        payload.doc_name === scope.fileName &&
+        payload.file_size !== undefined &&
+        payload.file_size !== null &&
+        Number.isSafeInteger(Number(payload.file_size)) &&
+        Number(payload.file_size) === scope.fileSize
+      );
+    }
+    return (
+      isNonEmptyString(scope.versionId) &&
+      payload.version_id === scope.versionId &&
+      payload.document_id === scope.documentId &&
+      payload.original_file_ref === scope.fileName &&
+      payload.file_size !== undefined &&
+      payload.file_size !== null &&
+      Number.isSafeInteger(Number(payload.file_size)) &&
+      Number(payload.file_size) === scope.fileSize
+    );
   });
 }
 
@@ -572,12 +585,9 @@ export async function stageTemplateFieldFile(options: {
   const tenantId = assertValidStagedFileTenant(options.tenantId);
   const actorUserId = normalizeActorScope(options.actorUserId);
   const actorName = normalizeStagedFileActorDisplayName(options.actorDisplayName, actorUserId);
-  const meetingKey = options.meetingKey.trim() || "draft";
-  const fieldKey = options.fieldKey.trim() || "attachment";
-  const confidentiality =
-    options.confidentiality && ALLOWED_CONFIDENTIALITY.has(options.confidentiality)
-      ? options.confidentiality
-      : "Internal";
+  const meetingKey = assertValidStagedFileScopeKey(options.meetingKey, "meeting");
+  const fieldKey = assertValidStagedFileScopeKey(options.fieldKey, "field");
+  const confidentiality = resolveStagedFileConfidentiality(options.confidentiality);
   const { file } = options;
 
   if (!file || typeof file.size !== "number" || file.size < 1) {
@@ -800,130 +810,19 @@ export async function stageTemplateFieldFile(options: {
 }
 
 /**
- * Deletes an uncommitted staged attachment owned by the active actor in the active tenant
- * when removed from a draft or discarded before submission, in approved delete order:
- * content -> storage -> version -> document. Fails silently/safely if already committed
- * or still referenced by any meeting/document link.
+ * Client-side non-atomic cleanup is intentionally suspended (fail-closed) until the
+ * server-verified atomic staged-file cleanup RPC is installed.
+ *
+ * Client-side read-then-delete (`deleteByDocument` + sequential registry deletes) cannot
+ * safely guard against concurrent draft/meeting commits or multi-version deletions.
  */
 export async function removeUncommittedStagedFile(options: {
   ref: StagedFileReference;
   tenantId: string | null | undefined;
   actorUserId: string | null | undefined;
 }): Promise<boolean> {
-  if (!isStagedFileReference(options.ref)) return false;
-  let tenantId: string;
-  let actorUserId: string;
-  try {
-    tenantId = assertValidStagedFileTenant(options.tenantId);
-    actorUserId = normalizeActorScope(options.actorUserId);
-  } catch {
-    return false;
-  }
-
-  const { ref } = options;
-
-  try {
-    // 1. Refuse cleanup if document is linked via bms.meetingDocumentLinks or any saved meeting custom_fields_json
-    const linkParams = new URLSearchParams({
-      entity_key: "eq.bms.meetingDocumentLinks",
-      tenant_id: `eq.${tenantId}`,
-      "payload->>document_id": `eq.${ref.document_id}`,
-      select: "record_id",
-      limit: "1",
-    });
-    const linkRes = await convayAuth.authenticatedRequest(
-      `/rest/v1/convay_entity_records?${linkParams.toString()}`,
-      { method: "GET" },
-    );
-    if (!linkRes.ok) return false;
-    const links = (await linkRes.json().catch(() => null)) as Array<unknown> | null;
-    if (!Array.isArray(links) || links.length > 0) return false;
-
-    const mtgParams = new URLSearchParams({
-      entity_key: "eq.bms.meetings",
-      tenant_id: `eq.${tenantId}`,
-      "payload->>custom_fields_json": `ilike.*${ref.content_id}*`,
-      select: "record_id",
-      limit: "1",
-    });
-    const mtgRes = await convayAuth.authenticatedRequest(
-      `/rest/v1/convay_entity_records?${mtgParams.toString()}`,
-      { method: "GET" },
-    );
-    if (!mtgRes.ok) return false;
-    const mtgs = (await mtgRes.json().catch(() => null)) as Array<unknown> | null;
-    if (!Array.isArray(mtgs) || mtgs.length > 0) return false;
-
-    // 2. Verify owned Draft bms.documents + bms.docversions revisions before deletion
-    const docParams = new URLSearchParams({
-      entity_key: "eq.bms.documents",
-      record_id: `eq.${ref.document_id}`,
-      tenant_id: `eq.${tenantId}`,
-      select: "record_id,revision,created_by,payload",
-      limit: "1",
-    });
-    const docRes = await convayAuth.authenticatedRequest(
-      `/rest/v1/convay_entity_records?${docParams.toString()}`,
-      { method: "GET" },
-    );
-    if (!docRes.ok) return false;
-    const docRows = (await docRes.json().catch(() => [])) as Array<{
-      record_id?: string;
-      revision?: number;
-      created_by?: string;
-      payload?: Record<string, unknown>;
-    }>;
-    const docRow = Array.isArray(docRows) ? docRows[0] : undefined;
-    if (
-      !docRow ||
-      docRow.record_id !== ref.document_id ||
-      typeof docRow.revision !== "number" ||
-      (docRow.created_by && docRow.created_by !== actorUserId) ||
-      docRow.payload?.approval_status !== "Draft"
-    ) {
-      return false;
-    }
-
-    const verParams = new URLSearchParams({
-      entity_key: "eq.bms.docversions",
-      record_id: `eq.${ref.version_id}`,
-      tenant_id: `eq.${tenantId}`,
-      select: "record_id,revision,created_by,payload",
-      limit: "1",
-    });
-    const verRes = await convayAuth.authenticatedRequest(
-      `/rest/v1/convay_entity_records?${verParams.toString()}`,
-      { method: "GET" },
-    );
-    if (!verRes.ok) return false;
-    const verRows = (await verRes.json().catch(() => [])) as Array<{
-      record_id?: string;
-      revision?: number;
-      created_by?: string;
-      payload?: Record<string, unknown>;
-    }>;
-    const verRow = Array.isArray(verRows) ? verRows[0] : undefined;
-    if (
-      !verRow ||
-      verRow.record_id !== ref.version_id ||
-      typeof verRow.revision !== "number" ||
-      (verRow.created_by && verRow.created_by !== actorUserId) ||
-      (verRow.payload?.document_id && verRow.payload.document_id !== ref.document_id)
-    ) {
-      return false;
-    }
-
-    // 3. Delete in approved order: content/storage -> docversion -> document
-    await supabaseDocumentContentStore.deleteByDocument(ref.document_id);
-    await convayAuth.registry("bms.docversions", "delete", { id: ref.version_id }, verRow.revision);
-    await convayAuth.registry("bms.documents", "delete", { id: ref.document_id }, docRow.revision);
-    removeReceiptByDocumentId(tenantId, actorUserId, ref.document_id);
-    resolvedFileNameCache.delete(makeFileNameCacheKey(ref.content_id, { tenantId, actorUserId }));
-    resolvedFileNameCache.delete(makeFileNameCacheKey(ref.document_id, { tenantId, actorUserId }));
-    return true;
-  } catch {
-    return false;
-  }
+  void options;
+  return false;
 }
 
 export function getCachedStagedFileName(

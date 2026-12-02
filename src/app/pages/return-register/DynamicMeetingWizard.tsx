@@ -64,7 +64,6 @@ import {
   clearStagedFileCheckpoints,
   isStagedFileReference,
   MAX_STAGED_TEMPLATE_FILES,
-  removeUncommittedStagedFile,
   stageTemplateFieldFile,
   toCanonicalStagedFileReference,
   type StagedFileReference,
@@ -1120,19 +1119,9 @@ export function DynamicMeetingWizard({
       !isPreview &&
       !wizardDraftId &&
       hasAuthenticatedActor &&
-      allowPendingCleanup &&
-      currentTenant &&
-      newlyStagedRefsRef.current.size > 0
+      allowPendingCleanup
     ) {
-      const orphaned = Array.from(newlyStagedRefsRef.current.values());
       newlyStagedRefsRef.current.clear();
-      for (const ref of orphaned) {
-        void removeUncommittedStagedFile({
-          ref,
-          tenantId: currentTenant,
-          actorUserId: currentActorId,
-        });
-      }
     }
     onClose();
   }, [
@@ -1231,6 +1220,10 @@ export function DynamicMeetingWizard({
             );
           }
 
+          const confidentialityValue =
+            typeof targetPayload.confidentiality === "string" && targetPayload.confidentiality.trim()
+              ? targetPayload.confidentiality.trim()
+              : undefined;
           const remainingRaw = [...group.rawFiles];
           for (let idx = 0; idx < group.rawFiles.length; idx += 1) {
             const file = group.rawFiles[idx];
@@ -1241,6 +1234,7 @@ export function DynamicMeetingWizard({
               actorDisplayName,
               meetingKey,
               fieldKey: group.field.key,
+              confidentiality: confidentialityValue,
             });
             newlyStagedRefsRef.current.set(staged.content_id, staged);
             if (!seenContent.has(staged.content_id)) {
@@ -1323,7 +1317,10 @@ export function DynamicMeetingWizard({
     let stagedAnyFiles = false;
     try {
       if (collectPendingVisibleTemplateFiles(merged).length > 0) {
-        stagedAnyFiles = await stagePendingFilesInPayload(merged, targetMeetingKey || "draft", currentStep);
+        if (!targetMeetingKey) {
+          throw new Error("A scoped meeting identifier is required before saving attachments.");
+        }
+        stagedAnyFiles = await stagePendingFilesInPayload(merged, targetMeetingKey, currentStep);
       }
       const savedId = await onSaveDraft(merged, wizardDraftId ?? undefined, templateContext);
       if (typeof savedId === "string" && savedId) {
@@ -1455,7 +1452,10 @@ export function DynamicMeetingWizard({
     let stagedAnyFiles = false;
     try {
       if (collectPendingVisibleTemplateFiles(merged).length > 0) {
-        stagedAnyFiles = await stagePendingFilesInPayload(merged, targetMeetingKey || "meeting", currentStep);
+        if (!targetMeetingKey) {
+          throw new Error("A scoped meeting identifier is required before saving attachments.");
+        }
+        stagedAnyFiles = await stagePendingFilesInPayload(merged, targetMeetingKey, currentStep);
       }
       const receipt = await onSubmitMeeting(merged, templateContext);
       if (receipt !== true) {
@@ -1677,29 +1677,8 @@ export function DynamicMeetingWizard({
           isLastStep={isLastStep}
           tenantId={currentTenant}
           actorUserId={currentActorId || null}
-          onRemoveStagedFile={isPreview ? undefined : (removedRef, removedFieldKey) => {
-            const tracked = newlyStagedRefsRef.current.get(removedRef.content_id);
-            if (!tracked) return;
-            const snapshot = { ...stepValues, ...latestValuesRef.current };
-            const referencedElsewhere = definition.steps.some((step) =>
-              collectStepFields(step).some((field) => {
-                if (field.key === removedFieldKey || field.uiType !== "file") return false;
-                const val = snapshot[field.key];
-                return (
-                  Array.isArray(val) &&
-                  val.some((item) => isStagedFileReference(item) && item.content_id === removedRef.content_id)
-                );
-              }),
-            );
-            if (referencedElsewhere) return;
+          onRemoveStagedFile={isPreview ? undefined : (removedRef) => {
             newlyStagedRefsRef.current.delete(removedRef.content_id);
-            if (hasAuthenticatedActor && currentTenant) {
-              void removeUncommittedStagedFile({
-                ref: tracked,
-                tenantId: currentTenant,
-                actorUserId: currentActorId,
-              });
-            }
           }}
           onValuesSync={(vals) => {
             latestValuesRef.current = vals;

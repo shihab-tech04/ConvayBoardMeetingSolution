@@ -717,7 +717,7 @@ describe("Convay D02-D08 Functional & Security Closure", () => {
     expect(resA).toEqual(resB);
   });
 
-  it("Batch B: DynamicMeetingWizard strips hidden conditional fields & refs on Save Draft even with zero pending raw Files, and removeUncommittedStagedFile protects committed docs", async () => {
+  it("Batch B: DynamicMeetingWizard strips hidden conditional fields & refs on Save Draft, and suspends non-atomic client deletion", async () => {
     const step = cloneStepFromCatalog("MT-41", [], { title: "Draft Sanitization" });
     step.sections[0].fields = [
       {
@@ -786,20 +786,125 @@ describe("Convay D02-D08 Functional & Security Closure", () => {
     expect(savedPayload.hidden_note).toBeUndefined();
     expect(savedPayload.hidden_file).toBeUndefined();
 
-    // removeUncommittedStagedFile refuses deletion when document is referenced in bms.meetingDocumentLinks
-    const deleteSpy = vi.spyOn(convayAuth, "registry");
-    vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValueOnce(
-      new Response(JSON.stringify([{ record_id: "LNK-1" }]), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
+    // removeUncommittedStagedFile fails closed without calling deleteByDocument or destructive registry delete
+    const deleteByDocSpy = vi.spyOn(supabaseDocumentContentStore, "deleteByDocument");
+    const regDeleteSpy = vi.spyOn(convayAuth, "registry");
     const deleted = await removeUncommittedStagedFile({
       ref: hiddenRef,
       tenantId: TENANT_ID,
       actorUserId: ACTOR_ID,
     });
     expect(deleted).toBe(false);
-    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(deleteByDocSpy).not.toHaveBeenCalled();
+    expect(regDeleteSpy).not.toHaveBeenCalled();
+  });
+
+  it("Section 3.B: registry recovery requires complete verified identity, defaults staged docs to Private, and blocks shared fallbacks", async () => {
+    const pdf = makePdfFile("private-agenda.pdf", "%PDF-1.4\n%%private\n");
+
+    await expect(
+      stageTemplateFieldFile({
+        file: pdf,
+        tenantId: TENANT_ID,
+        actorUserId: ACTOR_ID,
+        meetingKey: "draft",
+        fieldKey: "brief_file",
+      }),
+    ).rejects.toThrow(/scoped meeting identifier/i);
+
+    await expect(
+      stageTemplateFieldFile({
+        file: pdf,
+        tenantId: TENANT_ID,
+        actorUserId: ACTOR_ID,
+        meetingKey: "MTG-SEC-1",
+        fieldKey: "attachment",
+      }),
+    ).rejects.toThrow(/valid template field key/i);
+
+    const regSpy = vi
+      .spyOn(convayAuth, "registry")
+      .mockRejectedValueOnce(new Error("Ambiguous network failure after create"))
+      .mockResolvedValueOnce({ records: [], revision: 1 });
+    vi.spyOn(supabaseDocumentContentStore, "putOriginalFile").mockResolvedValue("file:ok:ok");
+
+    // 1. Registry lookup returning incomplete row (missing created_by) must FAIL recovery cleanly
+    vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify([
+          {
+            record_id: "DOC-WRONG",
+            tenant_id: TENANT_ID,
+            payload: { doc_name: "private-agenda.pdf", file_size: pdf.size },
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    await expect(
+      stageTemplateFieldFile({
+        file: pdf,
+        tenantId: TENANT_ID,
+        actorUserId: ACTOR_ID,
+        meetingKey: "MTG-SEC-1",
+        fieldKey: "brief_file",
+      }),
+    ).rejects.toThrow(/Ambiguous network failure after create/i);
+
+    // Default confidentiality must preserve Private (never silently downgrade to Internal)
+    const docCreatePayload = regSpy.mock.calls[0]?.[2] as Record<string, unknown>;
+    expect(docCreatePayload.confidentiality).toBe("Private");
+
+    // 2. Retry succeeds when complete verified identity matches tenant_id, created_by, doc_id, doc_name, file_size
+    regSpy.mockReset();
+    regSpy
+      .mockRejectedValueOnce(new Error("Duplicate after retry"))
+      .mockResolvedValue({ records: [], revision: 1 });
+    const recoveredDocId = String(docCreatePayload.doc_id);
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (path, init) => {
+      if (path.includes("/rest/v1/convay_entity_records")) {
+        return new Response(
+          JSON.stringify([
+            {
+              record_id: recoveredDocId,
+              tenant_id: TENANT_ID,
+              created_by: ACTOR_ID,
+              payload: {
+                doc_id: recoveredDocId,
+                doc_name: "private-agenda.pdf",
+                file_size: pdf.size,
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (path.includes("/rest/v1/rpc/convay_read_staged_file_reference")) {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(
+          JSON.stringify({
+            document_id: body.p_document_id,
+            version_id: body.p_version_id,
+            content_id: `file:${body.p_document_id}:${body.p_version_id}`,
+            storage_path: `${body.p_document_id}/${body.p_version_id}/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`,
+            storage_version: "etag-v1",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("[]", { status: 200 });
+    });
+
+    const staged = await stageTemplateFieldFile({
+      file: pdf,
+      tenantId: TENANT_ID,
+      actorUserId: ACTOR_ID,
+      meetingKey: "MTG-SEC-1",
+      fieldKey: "brief_file",
+    });
+    expect(staged.document_id).toBe(recoveredDocId);
+    expect(staged.document_id).toMatch(/^DOC-[0-9A-F]{32}$/);
+    expect(staged.version_id).toMatch(/^DV-[0-9A-F]{32}$/);
   });
 });

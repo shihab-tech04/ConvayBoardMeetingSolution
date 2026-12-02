@@ -19,7 +19,6 @@ import {
   formatStagedFileDisplayName,
   isStagedFileReference,
   MAX_STAGED_TEMPLATE_FILES,
-  removeUncommittedStagedFile,
   resolveStagedFileMetadata,
   stageTemplateFieldFile,
   toCanonicalStagedFileReference,
@@ -276,18 +275,9 @@ export function CustomLifecycleAnswers({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshotStagedSignature, activeTenantId, actorId]);
 
-  const cleanupNewlyStagedUncommitted = () => {
+  const clearLocalStagedTracking = () => {
     if (pending.current || newlyStagedRefs.current.size === 0) return;
-    const refs = Array.from(newlyStagedRefs.current.values());
     newlyStagedRefs.current.clear();
-    if (!activeTenantId || !actorId) return;
-    for (const ref of refs) {
-      void removeUncommittedStagedFile({
-        ref,
-        tenantId: activeTenantId,
-        actorUserId: actorId,
-      });
-    }
   };
 
   async function handleDownloadRef(ref: StagedFileReference) {
@@ -366,6 +356,11 @@ export function CustomLifecycleAnswers({
             }
             const nextRefs = [...stagedRefs];
             const seenContent = new Set(nextRefs.map((r) => r.content_id));
+            const meetingConfidentiality = (meeting as { confidentiality?: unknown }).confidentiality;
+            const confidentialityValue =
+              typeof meetingConfidentiality === "string" && meetingConfidentiality.trim()
+                ? meetingConfidentiality.trim()
+                : undefined;
             for (const rawFile of rawFiles) {
               const staged = await stageTemplateFieldFile({
                 file: rawFile,
@@ -374,6 +369,7 @@ export function CustomLifecycleAnswers({
                 actorDisplayName: actorDisplayName || actorId,
                 meetingKey: meetingId || recordId,
                 fieldKey: f.key,
+                confidentiality: confidentialityValue,
               });
               newlyStagedRefs.current.set(staged.content_id, staged);
               if (!seenContent.has(staged.content_id)) {
@@ -549,7 +545,7 @@ export function CustomLifecycleAnswers({
           size="lg"
           onClose={() => {
             if (!busy.current && !pending.current) {
-              cleanupNewlyStagedUncommitted();
+              clearLocalStagedTracking();
               setEditing(false);
               setError("");
             }
@@ -588,21 +584,14 @@ export function CustomLifecycleAnswers({
               tenantId={activeTenantId}
               actorUserId={actorId}
               onRemoveStagedFile={(removedRef) => {
-                const tracked = newlyStagedRefs.current.get(removedRef.content_id);
-                if (!tracked || !activeTenantId || !actorId) return;
                 newlyStagedRefs.current.delete(removedRef.content_id);
-                void removeUncommittedStagedFile({
-                  ref: tracked,
-                  tenantId: activeTenantId,
-                  actorUserId: actorId,
-                });
               }}
               submitLabel="Save answers"
               closeOnSubmit={false}
               isLoading={saving}
               onClose={() => {
                 if (!busy.current) {
-                  cleanupNewlyStagedUncommitted();
+                  clearLocalStagedTracking();
                   setEditing(false);
                   setError("");
                 }

@@ -1,10 +1,11 @@
-import test from "node:test";
-import assert from "node:assert/strict";
+import { test, assert } from "vitest";
 import {
+  assertValidStagedFileScopeKey,
   assertValidStagedFileTenant,
   computeDeterministicStagedIds,
   isStagedFileReference,
   normalizeStagedFileActorDisplayName,
+  resolveStagedFileConfidentiality,
   toCanonicalStagedFileReference,
   type StagedFileReference,
 } from "../app/services/meetings/stagedFileService";
@@ -14,18 +15,36 @@ const TENANT_A = "11111111-1111-4111-8111-111111111111";
 const TENANT_B = "22222222-2222-4222-8222-222222222222";
 
 test("assertValidStagedFileTenant accepts valid UUIDs and rejects missing or guessed tenants", () => {
-  assert.equal(assertValidStagedFileTenant(TENANT_A), TENANT_A);
+  assert.strictEqual(assertValidStagedFileTenant(TENANT_A), TENANT_A);
   assert.throws(() => assertValidStagedFileTenant(null), /active company workspace session/i);
   assert.throws(() => assertValidStagedFileTenant(""), /active company workspace session/i);
   assert.throws(() => assertValidStagedFileTenant("default_tenant"), /active company workspace session/i);
 });
 
+test("assertValidStagedFileScopeKey rejects empty or shared draft/meeting/attachment fallbacks", () => {
+  assert.strictEqual(assertValidStagedFileScopeKey("MTG-100", "meeting"), "MTG-100");
+  assert.strictEqual(assertValidStagedFileScopeKey("brief_file", "field"), "brief_file");
+  assert.throws(() => assertValidStagedFileScopeKey("", "meeting"), /scoped meeting identifier/i);
+  assert.throws(() => assertValidStagedFileScopeKey("draft", "meeting"), /scoped meeting identifier/i);
+  assert.throws(() => assertValidStagedFileScopeKey("meeting", "meeting"), /scoped meeting identifier/i);
+  assert.throws(() => assertValidStagedFileScopeKey("attachment", "field"), /valid template field key/i);
+});
+
+test("resolveStagedFileConfidentiality defaults to Private and never downgrades Private to Internal", () => {
+  assert.strictEqual(resolveStagedFileConfidentiality(undefined), "Private");
+  assert.strictEqual(resolveStagedFileConfidentiality(""), "Private");
+  assert.strictEqual(resolveStagedFileConfidentiality("Private"), "Private");
+  assert.strictEqual(resolveStagedFileConfidentiality("Confidential"), "Confidential");
+  assert.strictEqual(resolveStagedFileConfidentiality("Restricted"), "Restricted");
+  assert.throws(() => resolveStagedFileConfidentiality("InvalidLevel"), /Invalid confidentiality classification/i);
+});
+
 test("normalizeStagedFileActorDisplayName refuses Current User and anonymous aliases", () => {
   const actorId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-  assert.equal(normalizeStagedFileActorDisplayName("Current User", actorId), actorId);
-  assert.equal(normalizeStagedFileActorDisplayName("anonymous", actorId), actorId);
-  assert.equal(normalizeStagedFileActorDisplayName("  ", actorId), actorId);
-  assert.equal(normalizeStagedFileActorDisplayName("Ayesha Rahman", actorId), "Ayesha Rahman");
+  assert.strictEqual(normalizeStagedFileActorDisplayName("Current User", actorId), actorId);
+  assert.strictEqual(normalizeStagedFileActorDisplayName("anonymous", actorId), actorId);
+  assert.strictEqual(normalizeStagedFileActorDisplayName("  ", actorId), actorId);
+  assert.strictEqual(normalizeStagedFileActorDisplayName("Ayesha Rahman", actorId), "Ayesha Rahman");
 });
 
 test("isStagedFileReference & toCanonicalStagedFileReference enforce exact SQL-03 5-key contract", () => {
@@ -37,7 +56,7 @@ test("isStagedFileReference & toCanonicalStagedFileReference enforce exact SQL-0
     storage_version: "etag-v1",
     file_name: "secret.pdf",
   };
-  assert.equal(isStagedFileReference(polluted), true);
+  assert.strictEqual(isStagedFileReference(polluted), true);
   const canonical = toCanonicalStagedFileReference(polluted as StagedFileReference);
   assert.deepEqual(Object.keys(canonical).sort(), [
     "content_id",
@@ -46,16 +65,16 @@ test("isStagedFileReference & toCanonicalStagedFileReference enforce exact SQL-0
     "storage_version",
     "version_id",
   ]);
-  assert.equal("file_name" in canonical, false);
+  assert.strictEqual("file_name" in canonical, false);
 
-  assert.equal(
+  assert.strictEqual(
     isStagedFileReference({
       ...polluted,
       version_id: "latest",
     }),
     false,
   );
-  assert.equal(
+  assert.strictEqual(
     isStagedFileReference({
       ...polluted,
       document_id: "../bad",
@@ -64,41 +83,52 @@ test("isStagedFileReference & toCanonicalStagedFileReference enforce exact SQL-0
   );
 });
 
-test("computeDeterministicStagedIds is deterministic within scope and isolated across actors/tenants/fields", () => {
+test("computeDeterministicStagedIds produces collision-resistant 128-bit SHA-256 IDs isolated across scopes", () => {
   const base = computeDeterministicStagedIds({
     tenantId: TENANT_A,
     actorUserId: "user-1",
     meetingKey: "MTG-100",
     fieldKey: "brief_file",
-    fileFingerprint: "brief.pdf:1024:100:application/pdf",
+    fileFingerprint: "brief.pdf:1024:100:application/pdf:sha256-deadbeef",
   });
   const same = computeDeterministicStagedIds({
     tenantId: TENANT_A,
     actorUserId: "user-1",
     meetingKey: "MTG-100",
     fieldKey: "brief_file",
-    fileFingerprint: "brief.pdf:1024:100:application/pdf",
+    fileFingerprint: "brief.pdf:1024:100:application/pdf:sha256-deadbeef",
   });
   const otherTenant = computeDeterministicStagedIds({
     tenantId: TENANT_B,
     actorUserId: "user-1",
     meetingKey: "MTG-100",
     fieldKey: "brief_file",
-    fileFingerprint: "brief.pdf:1024:100:application/pdf",
+    fileFingerprint: "brief.pdf:1024:100:application/pdf:sha256-deadbeef",
   });
   const otherActor = computeDeterministicStagedIds({
     tenantId: TENANT_A,
     actorUserId: "user-2",
     meetingKey: "MTG-100",
     fieldKey: "brief_file",
-    fileFingerprint: "brief.pdf:1024:100:application/pdf",
+    fileFingerprint: "brief.pdf:1024:100:application/pdf:sha256-deadbeef",
   });
 
   assert.deepEqual(base, same);
-  assert.match(base.documentId, /^DOC-[0-9A-F]{10}$/);
-  assert.match(base.versionId, /^DV-[0-9A-F]{10}$/);
-  assert.notEqual(base.documentId, otherTenant.documentId);
-  assert.notEqual(base.documentId, otherActor.documentId);
+  assert.match(base.documentId, /^DOC-[0-9A-F]{32}$/);
+  assert.match(base.versionId, /^DV-[0-9A-F]{32}$/);
+  assert.notStrictEqual(base.documentId, otherTenant.documentId);
+  assert.notStrictEqual(base.documentId, otherActor.documentId);
+  assert.throws(
+    () =>
+      computeDeterministicStagedIds({
+        tenantId: TENANT_A,
+        actorUserId: "user-1",
+        meetingKey: "draft",
+        fieldKey: "brief_file",
+        fileFingerprint: "brief.pdf:1024:100:application/pdf",
+      }),
+    /scoped meeting identifier/i,
+  );
 });
 
 test("savedTemplateValue formats StagedFileReference arrays cleanly using resolved names or safe document_id fallback", () => {
@@ -109,8 +139,8 @@ test("savedTemplateValue formats StagedFileReference arrays cleanly using resolv
     storage_path: "DOC-AAA111/DV-BBB222/original/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     storage_version: "v1",
   };
-  assert.equal(savedTemplateValue([ref]), "Attachment (DOC-AAA111)");
-  assert.equal(
+  assert.strictEqual(savedTemplateValue([ref]), "Attachment (DOC-AAA111)");
+  assert.strictEqual(
     savedTemplateValue([ref], { "file:DOC-AAA111:DV-BBB222": "Board Brief.pdf" }),
     "Board Brief.pdf",
   );
