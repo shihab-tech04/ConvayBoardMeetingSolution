@@ -52,6 +52,8 @@ export function AppFileUpload({
 }: AppFileUploadProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(false);
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -61,6 +63,7 @@ export function AppFileUpload({
   const [errors, setErrors] = useState<string[]>([]);
 
   const validateAndAdd = useCallback(async (incoming: File[]) => {
+    if (disabledRef.current) return;
     setValidating(true);
     setErrors([]);
     const newErrors: string[] = [];
@@ -83,6 +86,10 @@ export function AppFileUpload({
       // FileReader may complete after navigation or a modal has closed.
       // Never update a detached React tree or fire onChange after unmount.
       if (!mountedRef.current) return;
+      if (disabledRef.current) {
+        setValidating(false);
+        return;
+      }
       if (!result.ok) {
         newErrors.push(result.error);
         continue;
@@ -92,13 +99,17 @@ export function AppFileUpload({
     }
 
     if (!mountedRef.current) return;
+    if (disabledRef.current) {
+      setValidating(false);
+      return;
+    }
     setErrors(newErrors);
     if (toAdd.length > 0) onChange?.([...existing, ...toAdd]);
     setValidating(false);
   }, [value, stagedFiles.length, maxFiles, maxSizeMB, accept, onChange]);
 
   const handleInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files) await validateAndAdd(Array.from(e.target.files));
+    if (!disabled && !validating && e.target.files) await validateAndAdd(Array.from(e.target.files));
     e.target.value = "";
   };
 
@@ -111,6 +122,7 @@ export function AppFileUpload({
   };
 
   const removeFile = (idx: number) => {
+    if (disabledRef.current) return;
     onChange?.(value.filter((_, i) => i !== idx));
     setErrors([]);
   };
