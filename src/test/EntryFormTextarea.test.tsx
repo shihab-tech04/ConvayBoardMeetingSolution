@@ -42,3 +42,51 @@ describe("EntryForm textarea", () => {
     expect(submitted.remarks).toBe("My remark");
   });
 });
+
+describe("EntryForm read-only preview boundary", () => {
+  it("routes submit only to explicit preview navigation, without value, draft or submit callbacks", () => {
+    const onSubmit = vi.fn(), onNext = vi.fn(), onSaveDraft = vi.fn(), onValuesSync = vi.fn();
+    const onClose = vi.fn(), onReadOnlyContinue = vi.fn();
+    render(<EntryForm fields={[{ ...FIELDS[0], required: true }]} readOnly visibleStep={0} isFirstStep isLastStep={false}
+      onClose={onClose} onNext={onNext} onSubmit={onSubmit} onSaveDraft={onSaveDraft}
+      onValuesSync={onValuesSync} onReadOnlyContinue={onReadOnlyContinue} />);
+    expect(screen.getByLabelText("Remarks")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Save Draft" })).not.toBeInTheDocument();
+    fireEvent.submit(screen.getByLabelText("Remarks").closest("form")!);
+    expect(onReadOnlyContinue).toHaveBeenCalledOnce();
+    expect(onNext).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onSaveDraft).not.toHaveBeenCalled();
+    expect(onValuesSync).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("never invokes write callbacks when a read-only form has no navigation handler", () => {
+    const onSubmit = vi.fn(), onClose = vi.fn();
+    render(<EntryForm fields={FIELDS} readOnly onSubmit={onSubmit} onClose={onClose} />);
+    fireEvent.submit(screen.getByLabelText("Remarks").closest("form")!);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("shows authored conditions only in preview and never bypasses arbitrary gates or hidden carriers", () => {
+    const fields = [
+      ...FIELDS,
+      { key: "authorCondition", label: "Authored condition", type: "text" as const,
+        condition: { field: "remarks", value: "yes" }, visibleWhen: () => false, previewConditionOnly: true },
+      { key: "roleGate", label: "Role restricted", type: "text" as const,
+        condition: { field: "remarks", value: "yes" }, visibleWhen: () => false },
+      { key: "carrier", label: "Hidden carrier", type: "text" as const,
+        condition: { field: "__never__", value: "__never__" } },
+    ];
+    const onClose = vi.fn();
+    const { rerender } = render(<EntryForm fields={fields} onClose={onClose} forceShowConditionalFields />);
+    expect(screen.queryByLabelText("Authored condition")).not.toBeInTheDocument();
+    rerender(<EntryForm fields={fields} onClose={onClose} readOnly forceShowConditionalFields />);
+    expect(screen.getByLabelText("Authored condition")).toBeDisabled();
+    expect(screen.queryByLabelText("Role restricted")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Hidden carrier")).not.toBeInTheDocument();
+    rerender(<EntryForm fields={fields} onClose={onClose} readOnly />);
+    expect(screen.queryByLabelText("Authored condition")).not.toBeInTheDocument();
+  });
+});

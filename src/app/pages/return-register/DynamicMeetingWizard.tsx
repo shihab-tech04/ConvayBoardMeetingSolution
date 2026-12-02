@@ -579,6 +579,7 @@ export function DynamicMeetingWizard({
             visibleWhen: f.condition
               ? (vals) => isTemplateFieldVisible(definition, f.key, vals)
               : undefined,
+            previewConditionOnly: Boolean(f.condition),
           };
           mappedFields.push(converted);
         });
@@ -628,7 +629,7 @@ export function DynamicMeetingWizard({
                         >
                           Open Governance Bodies <ExternalLink size={13} aria-hidden="true" />
                         </a>
-                        {onRefreshGovernance && (
+                        {!isPreview && onRefreshGovernance && (
                           <button
                             type="button"
                             onClick={() => void Promise.resolve(onRefreshGovernance()).catch(() => toast.error("Could not refresh governance bodies."))}
@@ -648,7 +649,7 @@ export function DynamicMeetingWizard({
           extraContent = (values) => {
             const m = String(values.mode ?? "Physical");
             if (m !== "Virtual" && m !== "Hybrid") return null;
-            const savedId = String(values._draft_meeting_id ?? values.meeting_id ?? "").trim();
+            const savedId = isPreview ? "" : String(values._draft_meeting_id ?? values.meeting_id ?? "").trim();
             const liveUrl = savedId ? liveMeetingUrl(savedId) : null;
             const invite = savedId ? liveMeetingInvitation(savedId) : null;
             const copyInvite = async () => {
@@ -924,6 +925,10 @@ export function DynamicMeetingWizard({
 
   const goToStep = (nextStep: number) => {
     const clamped = Math.min(Math.max(0, nextStep), Math.max(0, definition.steps.length - 1));
+    if (isPreview) {
+      setCurrentStep(clamped);
+      return;
+    }
     const merged = { ...stepValues, ...latestValuesRef.current };
     latestValuesRef.current = merged;
     setStepValues(merged);
@@ -969,6 +974,7 @@ export function DynamicMeetingWizard({
           bmsUsers={bmsUsers}
           tenantId={currentTenant}
           actorUserId={currentActorId || null}
+          preview={isPreview}
         />
       );
     }
@@ -1883,6 +1889,14 @@ export function DynamicMeetingWizard({
           onClose={handleCancelClose}
           closeOnSubmit={false}
           readOnly={isPreview}
+          onReadOnlyContinue={isPreview ? () => {
+            if (isLastStep) {
+              toast.success("Preview completed — no meeting records were saved or invitations sent.");
+              onClose();
+            } else {
+              goToStep(currentStep + 1);
+            }
+          } : undefined}
           forceShowConditionalFields={isPreview && showConditionalInPreview}
           initialValues={stepValues}
           fields={formFields}
@@ -1902,7 +1916,7 @@ export function DynamicMeetingWizard({
             setRequiresSignoffSubmit((prev) => (prev === signoffActive ? prev : signoffActive));
             persistPendingDraftSnapshot(vals, currentStep);
           }}
-          onNext={(vals) => {
+          onNext={isPreview ? undefined : (vals) => {
             const merged = isPreview
               ? stepValues
               : { ...stepValues, ...latestValuesRef.current, ...vals };
@@ -1923,7 +1937,7 @@ export function DynamicMeetingWizard({
             setCurrentStep(nextStep);
           }}
           onBack={() => goToStep(currentStep - 1)}
-          onSubmit={handleSubmitForm}
+          onSubmit={isPreview ? undefined : handleSubmitForm}
           customStepRenderer={renderStepCustomContent()}
         />
       )}
