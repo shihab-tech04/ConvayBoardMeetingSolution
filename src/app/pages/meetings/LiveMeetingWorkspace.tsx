@@ -59,6 +59,7 @@ import {
 } from "./LiveSidebarPanels";
 import { convayAuth } from "../../services/supabase/convayAuth";
 import { commitVerifiedMinutesCapture } from "./regularMeetingMinutesCaptureState";
+import { createTemporaryAgendaAtomic, appendMeetingTemporaryAgendas } from "./temporaryAgendaPersistence";
 import { reloadAccessSnapshot, useAccessSnapshot } from "../../services/supabase/convayAccess";
 import { buildMeetingStartBatch } from "../../utils/meetingStartCommand";
 import { LiveMeetingMedia } from "./LiveMeetingMedia";
@@ -416,7 +417,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const { items: resolutionItems,  add: addResolution }                  = useResolutionRegistry();
   const { items: voteItems, refresh: refreshVoteRecords } = useVoteRegistry();
   const { items: allParticipants }                                       = useParticipantRegistry();
-  const { items: allAgendaItems, add: addAgendaItem }                    = useAgendaRegistry();
+  const { items: allAgendaItems, refresh: refreshAgendaItems }           = useAgendaRegistry();
   const { items: meetingAgendaLinks }                                    = useMeetingAgendaLinkRegistry();
   const { items: agendaDocLinks }                                        = useAgendaDocumentLinkRegistry();
   const { items: allDocuments }                                          = useDocumentRegistry();
@@ -514,8 +515,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
       return p ? (p.agenda_id ?? p.id) : pid;
     };
 
-    if (expandedItems.length > 0) {
-      return expandedItems.map(a => ({
+    const confirmedItems = appendMeetingTemporaryAgendas(expandedItems, allAgendaItems, meetingId);
+    if (confirmedItems.length > 0 && expandedItems.length > 0) {
+      return confirmedItems.map(a => ({
         key: a.agenda_id ?? a.id,
         title: a.agenda_title,
         duration: parseInt(a.estimated_duration) || 15,
@@ -1017,6 +1019,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const [agendaReasonModal, setAgendaReasonModal] = useState<{ action: "Defer" | "Skip" | "Reopen"; idx: number } | null>(null);
   const [agendaReasonText,  setAgendaReasonText]  = useState("");
   const [tempAgendaOpen, setTempAgendaOpen] = useState(false);
+  const [tempAgendaBusy, setTempAgendaBusy] = useState(false);
+  const tempAgendaInFlight = useRef(false);
   const [tempAgendaTitle, setTempAgendaTitle] = useState("");
   const [tempAgendaDesc,  setTempAgendaDesc]  = useState("");
   const [agendaDetailIdx, setAgendaDetailIdx] = useState<number | null>(null);
@@ -1734,47 +1738,25 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   };
 
   // ── Temporary agenda creation ─────────────────────────────────────────────
-  const handleCreateTempAgenda = () => {
-    if (!tempAgendaTitle.trim() || !meetingId) return;
-    const aId = mkId("TAGD");
-    const now = nowISO();
-    addAgendaItem({
-      id: aId, agenda_id: aId,
-      agenda_title: tempAgendaTitle.trim(),
-      agenda_reference: aId,
-      meeting_id: meetingId,
-      meeting_title: meeting?.meeting_title ?? "",
-      committee: meeting?.committee ?? "",
-      meeting_type: meeting?.meeting_type ?? "",
-      agenda_category: "For Discussion",
-      submitted_by: "Meeting Host",
-      submitting_division: "",
-      purpose: "For Discussion",
-      proposed_decision: "",
-      priority: "Normal",
-      confidentiality: "Confidential",
-      estimated_duration: "15 min",
-      voting_required: "No",
-      financial_impact: "None",
-      submission_date: now.slice(0, 10),
-      approval_status: "Pending Approval",
-      description: tempAgendaDesc.trim(),
-      // Mark as temporary so post-meeting approval flow can identify it
-      is_temporary: true,
-      created_at: now,
-    } as never);
-    addInteraction({
-      id: mkId("IA"), meeting_id: meetingId,
-      agenda_id: aId, user_id: currentUser.id,
-      interaction_type: "agenda_change",
-      content: `Temporary agenda created: ${tempAgendaTitle.trim()}`,
-      metadata: { agenda_id: aId, is_temporary: true },
-      created_at: now,
-    } as never);
-    toast.success("Temporary agenda created and pending post-meeting approval.");
-    setTempAgendaTitle("");
-    setTempAgendaDesc("");
-    setTempAgendaOpen(false);
+  const handleCreateTempAgenda = async () => {
+    if (tempAgendaInFlight.current || !tempAgendaTitle.trim() || !meeting || !meetingId) return;
+    if (!canCreateTemporaryAgenda || ctrlStatus !== "in-progress") {
+      toast.error("An authorized meeting manager must be in an active meeting."); return;
+    }
+    tempAgendaInFlight.current = true;
+    setTempAgendaBusy(true);
+    try {
+      await createTemporaryAgendaAtomic({
+        meeting, meetingId, actor: currentUser, title: tempAgendaTitle,
+        description: tempAgendaDesc, authorized: canCreateTemporaryAgenda,
+      });
+      toast.success("Temporary agenda created and pending post-meeting approval.");
+      setTempAgendaTitle(""); setTempAgendaDesc(""); setTempAgendaOpen(false);
+      try { await Promise.all([refreshAgendaItems?.(), refreshInteractions?.()]); }
+      catch { toast.info("Agenda was saved. Refresh to load the confirmed item."); }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Temporary agenda was not confirmed. Retry the same details.");
+    } finally { tempAgendaInFlight.current = false; setTempAgendaBusy(false); }
   };
 
   // ── Not found ──────────────────────────────────────────────────────────────
@@ -3819,19 +3801,19 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
       {/* Temporary Agenda modal */}
       {tempAgendaOpen && (
-        <AppModal open title="Create Temporary Agenda" size="md" onClose={() => setTempAgendaOpen(false)}
-          footer={<><SecondaryButton onClick={() => setTempAgendaOpen(false)}>Cancel</SecondaryButton><PrimaryButton onClick={handleCreateTempAgenda} disabled={!tempAgendaTitle.trim()}>Create</PrimaryButton></>}>
+        <AppModal open title="Create Temporary Agenda" size="md" onClose={() => { if (!tempAgendaBusy) setTempAgendaOpen(false); }}
+          footer={<><SecondaryButton disabled={tempAgendaBusy} onClick={() => setTempAgendaOpen(false)}>Cancel</SecondaryButton><PrimaryButton onClick={handleCreateTempAgenda} disabled={tempAgendaBusy || !tempAgendaTitle.trim()}>{tempAgendaBusy ? "Creating…" : "Create"}</PrimaryButton></>}>
           <div style={{ display: "flex", flexDirection: "column", gap: "1rem", padding: "0.5rem 0" }}>
             <p style={{ margin: 0, fontSize: "0.82rem", color: "var(--color-text-secondary)" }}>
               This agenda will be marked as <strong>Pending Approval</strong> and must be reviewed after the meeting before becoming permanent.
             </p>
             <div>
               <label style={{ display: "block", fontSize: "0.8rem", fontWeight: 600, marginBottom: "0.35rem" }}>Agenda Title <span style={{ color: "#ef4444" }}>*</span></label>
-              <input value={tempAgendaTitle} onChange={e => setTempAgendaTitle(e.target.value)} placeholder="Enter agenda title…" style={{ width: "100%", padding: "0.45rem 0.65rem", borderRadius: "var(--radius)", border: "1px solid var(--border)", background: "var(--background)", color: "var(--foreground)", fontSize: "0.85rem", boxSizing: "border-box" }} />
+              <input disabled={tempAgendaBusy} value={tempAgendaTitle} onChange={e => setTempAgendaTitle(e.target.value)} placeholder="Enter agenda title…" style={{ width: "100%", padding: "0.45rem 0.65rem", borderRadius: "var(--radius)", border: "1px solid var(--border)", background: "var(--background)", color: "var(--foreground)", fontSize: "0.85rem", boxSizing: "border-box" }} />
             </div>
             <div>
               <label style={{ display: "block", fontSize: "0.8rem", fontWeight: 600, marginBottom: "0.35rem" }}>Description</label>
-              <textarea value={tempAgendaDesc} onChange={e => setTempAgendaDesc(e.target.value)} placeholder="Optional description or context…" rows={3} style={{ width: "100%", padding: "0.45rem 0.65rem", borderRadius: "var(--radius)", border: "1px solid var(--border)", background: "var(--background)", color: "var(--foreground)", fontSize: "0.85rem", resize: "vertical", fontFamily: "inherit", boxSizing: "border-box" }} />
+              <textarea disabled={tempAgendaBusy} value={tempAgendaDesc} onChange={e => setTempAgendaDesc(e.target.value)} placeholder="Optional description or context…" rows={3} style={{ width: "100%", padding: "0.45rem 0.65rem", borderRadius: "var(--radius)", border: "1px solid var(--border)", background: "var(--background)", color: "var(--foreground)", fontSize: "0.85rem", resize: "vertical", fontFamily: "inherit", boxSizing: "border-box" }} />
             </div>
           </div>
         </AppModal>
