@@ -59,6 +59,7 @@ export function isAgendaMeetingReady(
   agenda: AgendaSubmission,
   allAgendas: readonly AgendaSubmission[],
 ): boolean {
+  if (agenda.is_temporary) return false;
   if (agenda.archived_at || agenda.parent_agenda_id != null || agenda.approval_status !== "Approved") return false;
   const readiness = (agenda as { meeting_readiness?: string }).meeting_readiness;
   if (readiness && readiness !== "Meeting Ready") return false;
