@@ -7,7 +7,7 @@ permissions: {}
 jobs:
   toolchain:
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 8
     steps:
       - name: Verify native client and encryption utilities
         shell: bash
@@ -18,6 +18,11 @@ jobs:
           pg_restore --version
           docker --version
           docker info --format '{{.ServerVersion}}'
+          docker pull postgres:17.11
+          image_ref="$(docker image inspect --format '{{index .RepoDigests 0}}' postgres:17.11)"
+          echo "PostgreSQL 17 recovery image: $image_ref"
+          docker run --rm --network none "$image_ref" pg_dump --version | grep -E 'PostgreSQL\) 17\.'
+          docker run --rm --network none "$image_ref" pg_restore --version | grep -E 'PostgreSQL\) 17\.'
           gpg --version | head -n 2
           umask 077
           tmp="$(mktemp -d)"
