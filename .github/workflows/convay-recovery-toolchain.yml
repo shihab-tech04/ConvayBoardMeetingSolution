@@ -1,0 +1,31 @@
+name: Convay free runner recovery toolchain
+on:
+  push:
+    branches: [infra/native-connectivity-preflight-20261203]
+    paths: ['.github/workflows/convay-recovery-toolchain.yml']
+permissions: {}
+jobs:
+  toolchain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify native client and encryption utilities
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql --version
+          pg_dump --version
+          pg_restore --version
+          docker --version
+          docker info --format '{{.ServerVersion}}'
+          gpg --version | head -n 2
+          umask 077
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          printf 'convay-synthetic-recovery-fixture\n' > "$tmp/original"
+          openssl rand -hex 32 > "$tmp/ephemeral-pass"
+          gpg --batch --quiet --pinentry-mode loopback --passphrase-file "$tmp/ephemeral-pass" --symmetric --cipher-algo AES256 -o "$tmp/encrypted.gpg" "$tmp/original"
+          gpg --batch --quiet --pinentry-mode loopback --passphrase-file "$tmp/ephemeral-pass" --decrypt -o "$tmp/restored" "$tmp/encrypted.gpg"
+          cmp "$tmp/original" "$tmp/restored"
+          echo 'Synthetic encryption and byte-for-byte restoration PASS; no production data or credentials.'
+          echo 'No artifacts uploaded.'
