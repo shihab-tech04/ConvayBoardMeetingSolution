@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { AgendaSubmission, AgendaDocumentLink, BoardDocument } from "../../data/boardMeetingData";
 import type { EntryFormValue } from "./EntryForm";
+import { meetingAgendaOutline, meetingAgendaDuration, meetingAgendaRelatedIds } from "../../pages/return-register/meetingAgendaProjection";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -41,12 +42,6 @@ export interface AgendaDocumentStepProps {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-
-function parseDurationMin(raw: string | undefined): number {
-  if (!raw) return 0;
-  const n = parseInt(String(raw).replace(/\D/g, ""), 10);
-  return isNaN(n) ? 0 : n;
-}
 
 function formatMinutes(min: number): string {
   if (min <= 0) return "—";
@@ -147,9 +142,8 @@ interface AgendaCardProps {
 }
 function AgendaCard({ agenda, allAgendas, checked, onToggle, disabled }: AgendaCardProps) {
   const aid = agenda.agenda_id ?? agenda.id;
-  const children = allAgendas.filter(a => a.parent_agenda_id === aid && !a.archived_at);
-  const totalMin = children.reduce((s, c) => s + parseDurationMin(c.estimated_duration), 0)
-    + parseDurationMin(agenda.estimated_duration);
+  const children = meetingAgendaOutline(agenda, allAgendas);
+  const totalMin = meetingAgendaDuration(agenda, allAgendas);
   const { label: statusLabel, color, schedulingBlocked } = agendaReadinessLabel(agenda, allAgendas);
 
   return (
@@ -204,9 +198,8 @@ interface SelectedRowProps {
 function SelectedRow({ entry, agenda, allAgendas, onMoveUp, onMoveDown, onRemove, onPreview, isFirst, isLast, canEdit }: SelectedRowProps) {
   if (!agenda) return null;
   const aid = agenda.agenda_id ?? agenda.id;
-  const children = allAgendas.filter(a => a.parent_agenda_id === aid && !a.archived_at);
-  const totalMin = children.reduce((s, c) => s + parseDurationMin(c.estimated_duration), 0)
-    + parseDurationMin(agenda.estimated_duration);
+  const children = meetingAgendaOutline(agenda, allAgendas);
+  const totalMin = meetingAgendaDuration(agenda, allAgendas);
 
   return (
     <div className="flex items-center gap-3 px-3 py-2.5 border border-[var(--border)] rounded-xl bg-[var(--surface)] hover:shadow-sm transition-shadow">
@@ -308,9 +301,7 @@ export function AgendaDocumentStep({
     return selectedEntries.reduce((sum, entry) => {
       const parent = allAgendas.find(a => (a.agenda_id ?? a.id) === entry.agenda_id);
       if (!parent) return sum;
-      const children = allAgendas.filter(a => a.parent_agenda_id === entry.agenda_id && !a.archived_at);
-      const childMin = children.reduce((s, c) => s + parseDurationMin(c.estimated_duration), 0);
-      return sum + parseDurationMin(parent.estimated_duration) + childMin;
+      return sum + meetingAgendaDuration(parent, allAgendas);
     }, 0);
   }, [selectedEntries, allAgendas]);
 
@@ -325,13 +316,7 @@ export function AgendaDocumentStep({
 
   // ── Agenda documents (auto-derived) ──────────────────────────────────────
   const relevantAgendaIds = useMemo(() => {
-    const ids = new Set<string>(selectedEntries.map(e => e.agenda_id));
-    // Add children of each selected parent
-    selectedEntries.forEach(e => {
-      allAgendas.filter(a => a.parent_agenda_id === e.agenda_id && !a.archived_at)
-        .forEach(c => ids.add(c.agenda_id ?? c.id));
-    });
-    return ids;
+    return meetingAgendaRelatedIds(selectedEntries.map(e => e.agenda_id), allAgendas);
   }, [selectedEntries, allAgendas]);
 
   const agendaDocs = useMemo(() => {
@@ -424,7 +409,7 @@ export function AgendaDocumentStep({
   // ── Preview panel ─────────────────────────────────────────────────────────
   const previewAgenda = previewId ? allAgendas.find(a => (a.agenda_id ?? a.id) === previewId) : null;
   const previewChildren = previewAgenda
-    ? allAgendas.filter(a => a.parent_agenda_id === (previewAgenda.agenda_id ?? previewAgenda.id) && !a.archived_at)
+    ? meetingAgendaOutline(previewAgenda, allAgendas)
     : [];
 
   // ── Purpose options ───────────────────────────────────────────────────────
@@ -459,10 +444,10 @@ export function AgendaDocumentStep({
             <div>
               <div className="text-[10px] font-medium text-[var(--muted-foreground)] mb-1">Child Agendas ({previewChildren.length})</div>
               <div className="space-y-0.5 pl-2 border-l-2 border-[var(--border)]">
-                {previewChildren.map(c => (
-                  <div key={c.id} className="flex items-center gap-1.5 text-[10px] text-[var(--foreground)]">
+                {previewChildren.map(({ item: c, outline, level }) => (
+                  <div key={c.id} aria-label={`Agenda ${outline}: ${c.agenda_title}`} style={{ paddingInlineStart: Math.max(0, level - 2) * 12 }} className="flex items-center gap-1.5 text-[10px] text-[var(--foreground)]">
                     <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${c.approval_status === "Approved" ? "bg-emerald-500" : "bg-amber-500"}`} />
-                    <span>{c.agenda_title}</span>
+                    <span>{outline} {c.agenda_title}</span>
                     <span className="text-[var(--muted-foreground)]">{c.estimated_duration}</span>
                   </div>
                 ))}
