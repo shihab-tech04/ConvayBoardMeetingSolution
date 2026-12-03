@@ -54,8 +54,11 @@ export function buildMeetingDocumentPlan(
       if (historical.length!==1) { errors.push("Selected document version is unavailable or ambiguous: "+canonicalId+" v"+chosenVersion);return; }
       versionId=historical[0].version_id || historical[0].id;
     } else if (doc.current_version_id) {
-      const current=ownVersions.filter(v=>(v.id===doc.current_version_id || v.version_id===doc.current_version_id) && v.version_number===version);
-      if (current.length===1) versionId=current[0].version_id || current[0].id;
+      const current=ownVersions.filter(v=>v.id===doc.current_version_id || v.version_id===doc.current_version_id);
+      if (current.length!==1 || current[0].version_number!==version || !(current[0].version_id || current[0].id)) {
+        errors.push("Current document version is unavailable or ambiguous: "+canonicalId);return;
+      }
+      versionId=current[0].version_id || current[0].id;
     }
     if (typeof version!=="string" || !version.trim()) {errors.push("Document version is unavailable: "+canonicalId);return;}
     const previous=planned.get(canonicalId);
