@@ -49,13 +49,26 @@ export function buildMeetingDocumentPlan(
         errors.push("Pinned document version is unavailable: "+canonicalId);return;
       }
       version=pinned[0].version_number; versionId=pinned[0].version_id || pinned[0].id;
-    } else if (chosenVersion && chosenVersion!==doc.version) {
-      const historical=ownVersions.filter(v=>v.version_number===chosenVersion);
-      if (historical.length!==1) { errors.push("Selected document version is unavailable or ambiguous: "+canonicalId+" v"+chosenVersion);return; }
-      versionId=historical[0].version_id || historical[0].id;
+    } else if (chosenVersion) {
+      // A saved selection by number must resolve uniquely, including when
+      // it happens to equal today's current version label.
+      const matches=ownVersions.filter(v=>v.version_number===chosenVersion);
+      if (matches.length>1 || (matches.length===0 && (chosenVersion!==doc.version || !!doc.current_version_id))) {
+        errors.push("Selected document version is unavailable or ambiguous: "+canonicalId+" v"+chosenVersion);return;
+      }
+      if (matches.length===1) {
+        versionId=matches[0].version_id || matches[0].id;
+        if (!versionId || (chosenVersion===doc.version && doc.current_version_id &&
+          doc.current_version_id!==matches[0].id && doc.current_version_id!==matches[0].version_id)) {
+          errors.push("Selected document version identity conflicts with the current version: "+canonicalId);return;
+        }
+      }
     } else if (doc.current_version_id) {
-      const current=ownVersions.filter(v=>(v.id===doc.current_version_id || v.version_id===doc.current_version_id) && v.version_number===version);
-      if (current.length===1) versionId=current[0].version_id || current[0].id;
+      const current=ownVersions.filter(v=>v.id===doc.current_version_id || v.version_id===doc.current_version_id);
+      if (current.length!==1 || current[0].version_number!==version || !(current[0].version_id || current[0].id)) {
+        errors.push("Current document version is unavailable or ambiguous: "+canonicalId);return;
+      }
+      versionId=current[0].version_id || current[0].id;
     }
     if (typeof version!=="string" || !version.trim()) {errors.push("Document version is unavailable: "+canonicalId);return;}
     const previous=planned.get(canonicalId);
