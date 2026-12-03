@@ -21,6 +21,7 @@ import { useBmsUserRegistry } from "../../data/bmsUsers";
 import { useAccessSnapshot, hasAccess } from "../../services/supabase/convayAccess";
 import { AgendaFormModal } from "../../components/agenda/AgendaFormModal";
 import { AgendaDecisionContextDetails } from "../../components/agenda/AgendaDecisionContextDetails";
+import { AgendaReviewDocuments } from "../../components/agenda/AgendaReviewDocuments";
 import { Button } from "../../components/buttons/Button";
 import { StatusBadge } from "../../components/badges/StatusBadge";
 import { AppTextField } from "../../components/forms/AppTextField";
@@ -1015,16 +1016,7 @@ export function Register4ListPage() {
             {docLinks.length === 0 ? (
               <p style={{ fontSize: "0.82rem", color: "var(--color-text-secondary)", margin: 0 }}>No documents linked to this child agenda.</p>
             ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                {docLinks.map(link => (
-                  <div key={link.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px", background: "var(--color-muted)", borderRadius: 6, border: "1px solid var(--color-border)" }}>
-                    <FileText size={13} style={{ color: "var(--color-text-secondary)", flexShrink: 0 }} />
-                    <span style={{ flex: 1, fontSize: "0.82rem", color: "var(--color-text-primary)" }}>
-                      {String(link.document_id)}
-                    </span>
-                  </div>
-                ))}
-              </div>
+              <AgendaReviewDocuments key={`${currentUser.id}:${drawerItem.id}`} links={docLinks} canRead={drawerOpen && !!currentUser.id && !access.error && hasAccess("doc_view",access)} />
             )}
           </div>
 
@@ -1138,14 +1130,7 @@ export function Register4ListPage() {
         {docLinks.length > 0 && (
           <div className="detail-section">
             <h3 className="detail-section__head detail-section__head--static">Documents ({docLinks.length})</h3>
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {docLinks.map(link => (
-                <div key={link.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px", background: "var(--color-muted)", borderRadius: 6, border: "1px solid var(--color-border)" }}>
-                  <FileText size={13} style={{ color: "var(--color-text-secondary)", flexShrink: 0 }} />
-                  <span style={{ flex: 1, fontSize: "0.82rem", color: "var(--color-text-primary)" }}>{String(link.document_id)}</span>
-                </div>
-              ))}
-            </div>
+            <AgendaReviewDocuments key={`${currentUser.id}:${drawerItem.id}`} links={docLinks} canRead={drawerOpen && !!currentUser.id && !access.error && hasAccess("doc_view",access)} />
           </div>
         )}
 

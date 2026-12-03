@@ -66,6 +66,8 @@ export interface UnifiedDocumentViewerProps {
    * is unavailable. Also used as the download filename.
    */
   fileName?:    string;
+  /** Read-only review must not change either pinned or legacy content. */
+  readOnly?: boolean;
   onClose:      () => void;
 }
 
@@ -78,6 +80,7 @@ export function UnifiedDocumentViewer({
   documentId,
   mimeType,
   fileName,
+  readOnly = false,
   onClose,
 }: UnifiedDocumentViewerProps) {
   // Close on Escape
@@ -108,7 +111,7 @@ export function UnifiedDocumentViewer({
         permissions={{
           download: true,
           print:    true,
-          annotate: source.kind !== "stored" || !source.versionId,
+          annotate: !readOnly && (source.kind !== "stored" || !source.versionId),
           comment:  false,
           versions: false,
           workflow: false,
