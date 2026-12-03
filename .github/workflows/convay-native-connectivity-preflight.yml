@@ -1,0 +1,44 @@
+name: Convay credential-free native connectivity preflight
+on:
+  push:
+    branches: [infra/native-connectivity-preflight-20261203]
+    paths: ['.github/workflows/convay-native-connectivity-preflight.yml']
+permissions: {}
+jobs:
+  connectivity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check DNS, TCP and verified PostgreSQL TLS without credentials
+        shell: bash
+        run: |
+          timeout 90s python3 -u - <<'PY'
+          import socket, ssl, struct, sys
+          hosts = [
+              ("session-pooler", "aws-0-ap-south-1.pooler.supabase.com"),
+              ("direct", "db.cnrueblhgvdonplirlhv.supabase.co"),
+          ]
+          pooler_ok = False
+          for label, host in hosts:
+              try:
+                  addresses = socket.getaddrinfo(host, 5432, type=socket.SOCK_STREAM)
+                  print(f"{label}: DNS PASS ({len(addresses)} results)")
+              except OSError as exc:
+                  print(f"{label}: DNS FAIL ({type(exc).__name__})")
+                  continue
+              try:
+                  with socket.create_connection((host, 5432), timeout=10) as sock:
+                      print(f"{label}: TCP PASS")
+                      sock.settimeout(10)
+                      sock.sendall(struct.pack("!II", 8, 80877103))
+                      if sock.recv(1) != b"S":
+                          raise RuntimeError("TLS negotiation declined")
+                      with ssl.create_default_context().wrap_socket(sock, server_hostname=host) as tls:
+                          print(f"{label}: verified PostgreSQL TLS PASS ({tls.version()})")
+                          if label == "session-pooler":
+                              pooler_ok = True
+              except (OSError, RuntimeError) as exc:
+                  print(f"{label}: TCP/TLS FAIL ({type(exc).__name__})")
+          print("No database credentials, queries, backups, or artifacts used.")
+          sys.exit(0 if pooler_ok else 1)
+          PY
