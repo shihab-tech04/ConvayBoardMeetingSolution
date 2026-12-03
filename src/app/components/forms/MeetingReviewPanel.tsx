@@ -53,6 +53,8 @@ export interface MeetingReviewPanelProps {
   bmsUsers?: BmsUser[];
   tenantId?: string | null;
   actorUserId?: string | null;
+  /** Template preview never resolves real attachment metadata. */
+  preview?: boolean;
 }
 
 // ── Sub-components ─────────────────────────────────────────────────────────────
@@ -177,7 +179,7 @@ export function MeetingReviewPanel({
   values, onGoToStep, template,
   allAgendas = [], agendaDocLinks = [], allDocuments = [], documentVersions = [],
   governanceBodies = [], quorumRules = [], bmsUsers = [],
-  tenantId, actorUserId,
+  tenantId, actorUserId, preview = false,
 }: MeetingReviewPanelProps) {
   const effectiveTenantId =
     (typeof tenantId === "string" && tenantId.trim() ? tenantId.trim() : null) ??
@@ -206,7 +208,7 @@ export function MeetingReviewPanel({
 
   useEffect(() => {
     setStagedFileNames({});
-    if (stagedRefs.length === 0) return;
+    if (preview || stagedRefs.length === 0) return;
     let active = true;
     void resolveStagedFileMetadata(stagedRefs, stagedFileScope)
       .then((names) => {
@@ -224,7 +226,7 @@ export function MeetingReviewPanel({
       });
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stagedRefsSignature, effectiveTenantId, actorUserId]);
+  }, [stagedRefsSignature, effectiveTenantId, actorUserId, preview]);
 
   const stepMapping = useMemo(() => {
     if (!template) {
@@ -757,7 +759,7 @@ export function MeetingReviewPanel({
                   item instanceof File
                     ? item.name
                     : isStagedFileReference(item)
-                      ? formatStagedFileDisplayName(item, stagedFileNames, stagedFileScope)
+                      ? formatStagedFileDisplayName(item, preview ? undefined : stagedFileNames, preview ? undefined : stagedFileScope)
                       : resolveOne(String(item)),
                 )
                 .join(", ");
