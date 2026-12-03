@@ -84,6 +84,9 @@ BEGIN
     END IF;
     RETURN OLD;
   END IF;
+  IF NEW.entity_key='bms.meetingAgendaLinks' AND (TG_OP='INSERT' OR NEW.payload->>'agenda_id' IS DISTINCT FROM OLD.payload->>'agenda_id') AND EXISTS (
+    SELECT 1 FROM public.convay_entity_records a WHERE a.entity_key='bms.agenda' AND (a.record_id=NEW.payload->>'agenda_id' OR a.payload->>'agenda_id'=NEW.payload->>'agenda_id') AND a.payload->'is_temporary'='true'::jsonb
+  ) THEN RAISE EXCEPTION 'Promote the approved temporary agenda before scheduling a permanent item' USING ERRCODE='23514'; END IF;
   IF NEW.entity_key<>'bms.agenda' THEN RETURN NEW; END IF;
   new_temp:=COALESCE(NEW.payload->'is_temporary'='true'::jsonb,false);
   IF TG_OP='UPDATE' THEN old_temp:=COALESCE(OLD.payload->'is_temporary'='true'::jsonb,false); END IF;
