@@ -1153,7 +1153,7 @@ export function Register4ListPage() {
     const status   = drawerItem.approval_status ?? "Draft";
     const review = localReviewContext(drawerItem);
     const canEdit  = review.ready && hasPermission("edit") && ["Draft", "Revision Requested", "Reopened"].includes(status);
-    const canSubmit = review.ready && SUBMITTABLE_STATUSES.has(status) && hasPermission("submit");
+    const canSubmit = SUBMITTABLE_STATUSES.has(status) && hasPermission("submit");
 
     if (drawerChildId) {
       return (
@@ -1164,7 +1164,7 @@ export function Register4ListPage() {
               Edit Child Agenda
             </Button>
           )}
-          {canSubmit && (
+          {review.ready && canSubmit && (
             <Button variant="secondary" size="sm" leadingIcon={Send}
               onClick={() => openApprovalDialog(drawerChildId, "submit")}>
               Submit
