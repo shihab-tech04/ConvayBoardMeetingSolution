@@ -40,6 +40,7 @@ import { buildAgendaPreviewOutline } from "./agendaPreviewOutline";
 import { sanitizeAgendaHtml } from "../../utils/sanitizeAgendaHtml";
 import { agendaPurposeMatches } from "./agendaPurposeFilter";
 import { temporaryAgendaReviewContext } from "./temporaryAgendaReviewContext";
+import { formatAgendaHistoryTimestamp, agendaHistoryComments } from "./agendaHistoryPresentation";
 import { convayAuth } from "../../services/supabase/convayAuth";
 import { finalizeOwnSuperAdminContent } from "../../services/supabase/convaySuperAdminAutoApproval";
 
@@ -1002,7 +1003,7 @@ export function Register4ListPage() {
                   <div key={i} style={{ padding: "8px 10px", background: "var(--color-muted)", borderRadius: 6, border: "1px solid var(--color-border)" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 2 }}>
                       <StatusBadge value={entry.status ?? ""} />
-                      <span style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>{formatDate(entry.at)}</span>
+                      <span style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>{formatAgendaHistoryTimestamp(entry.at)}</span>
                     </div>
                     <div style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)" }}>
                       {entry.action?.replace(/_/g, " ")} · {entry.by ?? ""}
@@ -1010,7 +1011,7 @@ export function Register4ListPage() {
                     </div>
                     {(entry.note || entry.reason) && (
                       <p style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)", margin: "4px 0 0", fontStyle: "italic" }}>
-                        {entry.note || entry.reason}
+                        {agendaHistoryComments(entry).join(" · ")}
                       </p>
                     )}
                   </div>
@@ -1115,14 +1116,15 @@ export function Register4ListPage() {
                 <div key={i} style={{ padding: "8px 10px", background: "var(--color-muted)", borderRadius: 6, border: "1px solid var(--color-border)" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 2 }}>
                     <StatusBadge value={entry.status ?? ""} />
-                    <span style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>{formatDate(entry.at)}</span>
+                    <span style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>{formatAgendaHistoryTimestamp(entry.at)}</span>
                   </div>
                   <div style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)" }}>
                     {entry.action?.replace(/_/g, " ")} · {entry.by ?? ""}
+                    {(entry.actor_role || entry.role) && ` (${entry.actor_role || entry.role})`}
                   </div>
                   {(entry.note || entry.reason) && (
                     <p style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)", margin: "4px 0 0", fontStyle: "italic" }}>
-                      {entry.note || entry.reason}
+                      {agendaHistoryComments(entry).join(" · ")}
                     </p>
                   )}
                 </div>
