@@ -126,7 +126,8 @@ export function ParticipantRolesPanel({
       if (p.id !== id) return p;
       const roles = protectedRolesFor(p);
       if (patch.participant_type && (roles.length ? !roles.some(role => role === patch.participant_type) : ["Chairperson", "Meeting Secretary", "Organizer"].includes(patch.participant_type))) return p;
-      if (roles.length && (patch.is_required === false || (patch.attendance_requirement && patch.attendance_requirement !== "Mandatory") || patch.quorum_eligible === false)) return p;
+      if (roles.length && (patch.is_required === false || (patch.attendance_requirement && patch.attendance_requirement !== "Mandatory"))) return p;
+      if (roles.some(role => role === "Chairperson" || role === "Meeting Secretary") && patch.quorum_eligible === false) return p;
       const updated = { ...p, ...patch };
       // Keep is_required in sync with attendance_requirement if updated
       if (patch.attendance_requirement) {
@@ -181,14 +182,14 @@ export function ParticipantRolesPanel({
 
   const handleBulkSetMandatoryForLeaders = () => {
     const next = participants.map((p) => {
-      if (
-        protectedRolesFor(p).length > 0
-      ) {
+      const roles = protectedRolesFor(p);
+      if (roles.length > 0) {
+        // Organizer identity alone does not confer voting or quorum eligibility.
+        const chairOrSecretary = roles.some(role => role === "Chairperson" || role === "Meeting Secretary");
         return {
           ...p,
           ...attendanceRequirementPatch("Mandatory"),
-          quorum_eligible: true,
-          voting_eligible: true,
+          ...(chairOrSecretary ? { quorum_eligible: true, voting_eligible: true } : {}),
         };
       }
       return p;
@@ -449,6 +450,7 @@ export function ParticipantRolesPanel({
             {filteredParticipants.map((link) => {
               const leaderRoles = protectedRolesFor(link);
               const isProtectedLeader = leaderRoles.length > 0;
+              const isProtectedQuorumLeader = leaderRoles.some(role => role === "Chairperson" || role === "Meeting Secretary");
               const selectableRoles = isProtectedLeader ? leaderRoles : MEETING_ROLES.filter(role => !["Chairperson", "Meeting Secretary", "Organizer"].includes(role));
 
               const isExpanded = expandedId === link.id;
@@ -637,7 +639,7 @@ export function ParticipantRolesPanel({
                           <input
                             type="checkbox"
                             checked={link.quorum_eligible}
-                            disabled={disabled || isProtectedLeader}
+                            disabled={disabled || isProtectedQuorumLeader}
                             onChange={(e) =>
                               handleParticipantChange(link.id, {
                                 quorum_eligible: e.target.checked,
