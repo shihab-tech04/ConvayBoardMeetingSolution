@@ -17,6 +17,7 @@ import {
   useGovernanceRegistry,
   MEETING_TYPES,
   AGENDA_CATEGORIES,
+  PRIORITIES,
   useDocumentRegistry,
   useAgendaDocumentLinkRegistry,
   generateId,
@@ -34,6 +35,7 @@ import { StatusBadge } from "../badges/StatusBadge";
 import { UnifiedDocumentViewer } from "../documents/UnifiedDocumentViewer";
 import { DocumentComposerModal } from "../documents/DocumentComposerModal";
 import { agendaReference, validateCompleteAgenda } from "./agendaCreationFields";
+import { agendaDurationInput, validateAgendaDuration, agendaDurationPayload } from "./agendaSchedulingFields";
 import { saveAgendaChildWithAck } from "./agendaChildPersistence";
 import { requireAgendaDocumentLinkAck } from "./agendaDocumentLinkConfirmation";
 import { convayAuth } from "../../services/supabase/convayAuth";
@@ -251,22 +253,26 @@ interface ParentForm {
   agenda_category: string; submitting_division: string;
   submitted_by: string; presenter_user_id: string;
   owner_user_id: string; confidentiality: string;
+  priority: string; voting_required: string; duration_mins: string;
 }
 
 interface ChildForm {
   id: string | null;   // null = new child (not yet persisted)
   title: string; details: string; purpose: string;
   presenter_user_id: string; duration_mins: string;
+  priority: string; voting_required: string;
 }
 
 const EMPTY_PARENT: ParentForm = {
   title: "", purpose: "For Information", summary: "", owner_user_id: "", confidentiality: "Internal",
   reference: "", committee: "", meeting_type: "", agenda_category: "Governance",
   submitting_division: "", submitted_by: "", presenter_user_id: "",
+  priority: "Normal", voting_required: "No", duration_mins: "",
 };
 
 const EMPTY_CHILD: ChildForm = {
   id: null, title: "", details: "", purpose: "For Information", presenter_user_id: "", duration_mins: "",
+  priority: "Normal", voting_required: "No",
 };
 
 // ── Props ─────────────────────────────────────────────────────────────────────
@@ -388,6 +394,9 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
         summary:         existing?.description ?? "",
         owner_user_id:   existing?.owner_user_id ?? r?.owner_user_id ?? "",
         confidentiality: existing?.confidentiality ?? "Internal",
+        priority: existing?.priority || "Normal",
+        voting_required: existing?.voting_required || "No",
+        duration_mins: agendaDurationInput(existing?.estimated_duration),
       });
       setParentId(agendaId);
       setStage("builder");
@@ -401,7 +410,9 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
             details:           child.description ?? "",
             purpose:           child.purpose ?? "For Information",
             presenter_user_id: cr.presenter_user_id ?? "",
-            duration_mins:     String(parseDurMin(child.estimated_duration) || ""),
+            duration_mins:     agendaDurationInput(child.estimated_duration),
+            priority: child.priority || "Normal",
+            voting_required: child.voting_required || "No",
           });
           setChildMode(true);
         } else {
@@ -449,7 +460,9 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   // ── Validation ────────────────────────────────────────────────────────────
 
   function validateParentFull(): boolean {
-    const errs = validateCompleteAgenda(pf);
+    const errs: Partial<Record<keyof ParentForm, string>> = validateCompleteAgenda(pf);
+    const durationError = validateAgendaDuration(pf.duration_mins, false);
+    if (durationError) errs.duration_mins = durationError;
     if (pf.presenter_user_id && !activeUsers.some(u => u.id === pf.presenter_user_id)) {
       errs.presenter_user_id = "Select an active presenter.";
     }
@@ -464,9 +477,12 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   }
 
   function validateParentTitle(): boolean {
-    if (!pf.title.trim()) { setPErr({ title: "Agenda title is required." }); return false; }
-    setPErr({});
-    return true;
+    const errors: Partial<Record<keyof ParentForm, string>> = {};
+    if (!pf.title.trim()) errors.title = "Agenda title is required.";
+    const durationError = validateAgendaDuration(pf.duration_mins, false);
+    if (durationError) errors.duration_mins = durationError;
+    setPErr(errors);
+    return Object.keys(errors).length === 0;
   }
 
   function validateChild(): boolean {
@@ -474,8 +490,8 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     if (!cf.title.trim()) errs.title = "Title is required.";
     const bare = cf.details.replace(/<[^>]*>/g, "").trim();
     if (!bare)            errs.details = "Discussion details are required.";
-    const dur = parseInt(cf.duration_mins, 10);
-    if (!cf.duration_mins || isNaN(dur) || dur <= 0) errs.duration = "A valid duration in minutes is required.";
+    const durationError = validateAgendaDuration(cf.duration_mins, true);
+    if (durationError) errs.duration = durationError;
     if (!cf.purpose)      errs.purpose = "Purpose is required.";
     setCErr(errs);
     return Object.keys(errs).length === 0;
@@ -495,6 +511,8 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
       presenter_user_id: pf.presenter_user_id,
       description: pf.summary, purpose: pf.purpose,
       owner_user_id: pf.owner_user_id, confidentiality: pf.confidentiality,
+      priority: pf.priority, voting_required: pf.voting_required,
+      estimated_duration: agendaDurationPayload(pf.duration_mins),
     };
   }
 
@@ -511,8 +529,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
       ? await agendaReg.update(id, { ...metadata, approval_status: existing.approval_status, updated_at: now } as never)
       : await agendaReg.add({
           id, agenda_id: id, ...metadata,
-          meeting_id: "", meeting_title: "", proposed_decision: "", priority: "Normal",
-          estimated_duration: "", voting_required: "No", financial_impact: "",
+          meeting_id: "", meeting_title: "", proposed_decision: "", financial_impact: "",
           submission_date: now.slice(0, 10), approval_status: status,
           created_at: now, agenda_level: 1, display_order: parentItems.length + 1,
         } as never);
@@ -540,7 +557,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     setSaving(true);
     try {
       const now = new Date().toISOString();
-      const dur = `${parseInt(cf.duration_mins, 10)} min`;
+      const dur = agendaDurationPayload(cf.duration_mins);
       if (cf.id) {
         // Never silently create a new child if an edit points at a stale/missing row.
         if (!agendaReg.items.some(a => a.id === cf.id)) {
@@ -548,7 +565,8 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
         }
         return await saveAgendaChildWithAck(cf.id, () => agendaReg.update(cf.id!, {
           agenda_title: cf.title.trim(), description: cf.details, purpose: cf.purpose,
-          presenter_user_id: cf.presenter_user_id, estimated_duration: dur, updated_at: now,
+          presenter_user_id: cf.presenter_user_id, estimated_duration: dur,
+          priority: cf.priority, voting_required: cf.voting_required, updated_at: now,
         } as never));
       }
       const sibs = agendaReg.items.filter(a => a.parent_agenda_id === pid);
@@ -560,9 +578,9 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
         agenda_category: "Governance", submitted_by: currentUser.name,
         owner_user_id: savedParent?.owner_user_id ?? "",
         presenter_user_id: cf.presenter_user_id,
-        submitting_division: "", purpose: cf.purpose, proposed_decision: "", priority: "Normal",
+        submitting_division: "", purpose: cf.purpose, proposed_decision: "", priority: cf.priority,
         confidentiality: savedParent?.confidentiality ?? "Internal",
-        estimated_duration: dur, voting_required: "No", financial_impact: "",
+        estimated_duration: dur, voting_required: cf.voting_required, financial_impact: "",
         submission_date: now.slice(0, 10), approval_status: "Draft", created_at: now,
         parent_agenda_id: pid, agenda_level: 2, display_order: sibs.length + 1,
       } as never));
@@ -751,7 +769,9 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
         details:           child.description ?? "",
         purpose:           child.purpose ?? "For Information",
         presenter_user_id: r.presenter_user_id ?? "",
-        duration_mins:     String(parseDurMin(child.estimated_duration) || ""),
+        duration_mins:     agendaDurationInput(child.estimated_duration),
+            priority: child.priority || "Normal",
+            voting_required: child.voting_required || "No",
       });
       setCDirty(false); setCErr({});
     }
@@ -1013,6 +1033,18 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                 />
                 {pErr.purpose && <p style={{ color: "#ef4444", fontSize: "0.73rem", margin: "3px 0 0" }}>{pErr.purpose}</p>}
               </div>
+
+              <AppSelectField id="afm-priority" label="Priority"
+                value={pf.priority} options={Array.from(new Set([...PRIORITIES, pf.priority]))}
+                onChange={v => { setPf(p => ({ ...p, priority: v })); setPDirty(true); }} />
+              <AppSelectField id="afm-voting" label="Voting Required"
+                value={pf.voting_required} options={Array.from(new Set(["Yes", "No", pf.voting_required]))}
+                onChange={v => { setPf(p => ({ ...p, voting_required: v })); setPDirty(true); }} />
+              <AppTextField id="afm-parent-duration" label="Estimated Duration (minutes)"
+                value={pf.duration_mins} inputMode="numeric"
+                helper="Optional — time for this agenda itself, excluding child agendas."
+                error={pErr.duration_mins}
+                onChange={v => { setPf(p => ({ ...p, duration_mins: v })); setPDirty(true); setPErr(e => ({...e, duration_mins: undefined})); }} />
 
               {/* Background/Summary */}
               <AppTextArea
@@ -1322,6 +1354,14 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                         />
                       </div>
 
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+                        <AppSelectField id="afm-child-priority" label="Priority"
+                          value={cf.priority} options={Array.from(new Set([...PRIORITIES, cf.priority]))}
+                          onChange={v => { setCf(p => ({ ...p, priority: v })); setCDirty(true); }} />
+                        <AppSelectField id="afm-child-voting" label="Voting Required"
+                          value={cf.voting_required} options={Array.from(new Set(["Yes", "No", cf.voting_required]))}
+                          onChange={v => { setCf(p => ({ ...p, voting_required: v })); setCDirty(true); }} />
+                      </div>
                       {/* Duration */}
                       <div>
                         <label style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--color-foreground)", display: "block", marginBottom: 5 }}>
