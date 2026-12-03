@@ -86,6 +86,8 @@ export function validateOptionalMeetingAgendas(
     const agenda = allAgendas.find(a => (a.agenda_id ?? a.id) === id);
     if (!agenda || agenda.archived_at || agenda.parent_agenda_id != null) {
       errors.push("A selected agenda is missing, archived or not a parent agenda. Remove it to continue without an agenda.");
+    } else if (agenda.is_temporary) {
+      errors.push(`Agenda "${agenda.agenda_title || id}" is temporary and cannot be scheduled as a permanent agenda. Remove it to continue.`);
     } else if (!isAgendaMeetingReady(agenda, allAgendas)) {
       errors.push(`Agenda "${agenda.agenda_title || id}" must be Approved and Meeting Ready, or removed to continue without an agenda.`);
     }

@@ -211,6 +211,17 @@ decision(aid,"Approved","approve")
 decision(rejected,"Rejected","reject")
 approved=row("bms.agenda",aid)[0]
 assert approved["payload"]["approval_status"]=="Approved"
+# AG-15: direct authenticated registry writes cannot schedule an approved
+# temporary source. Check the specific SQL invariant, not just any denial.
+future="AGTEST-"+rid()
+assert batch([create("bms.meetings",mkmeeting(future,root["id"]))])==1
+link_id="AGLINK-"+rid()
+link_payload={"id":link_id,"agenda_id":aid,"meeting_id":future,"display_order":1,
+              "added_at":"2026-12-03T08:30:00Z","added_by":"Local fixture"}
+denied=batch([create("bms.meetingAgendaLinks",link_payload)],expected=(400,))
+assert denied.get("code")=="23514" and "Promote the approved temporary agenda" in denied.get("message","")
+assert row("bms.meetingAgendaLinks",link_id)==[]
+assert row("bms.agenda",aid)==[approved]
 promote(rejected,row("bms.agenda",rejected)[0]["revision"],expected=DENIED)
 promote(aid,approved["revision"]-1,expected=DENIED)
 # Genuine concurrent Auth requests converge on exactly one permanent identity.
@@ -228,4 +239,16 @@ assert row("bms.agenda",aid)==[approved] and row("bms.meetingInteractions",aid+"
 batch([update("bms.agenda",aid,{"is_temporary":False})],expected=DENIED)
 batch([update("bms.agenda",pid,{"source_temporary_agenda_id":rejected})],expected=DENIED)
 assert row("bms.agenda",pid)==[permanent]
+# Positive control: a promoted permanent item is independently reviewed and
+# can enter a future schedule; the same link cannot then be redirected.
+decision(pid,"Pending Approval","submit")
+decision(pid,"Approved","approve")
+formal={**link_payload,"agenda_id":pid}
+assert batch([create("bms.meetingAgendaLinks",formal)])==1
+saved_link=row("bms.meetingAgendaLinks",link_id)
+assert len(saved_link)==1 and saved_link[0]["payload"]["agenda_id"]==pid
+denied=batch([update("bms.meetingAgendaLinks",link_id,{"agenda_id":aid})],expected=(400,))
+assert denied.get("code")=="23514" and "Promote the approved temporary agenda" in denied.get("message","")
+assert row("bms.meetingAgendaLinks",link_id)==saved_link
+print("AG15_DIRECT_SQL_SCHEDULING_GUARD_PASS",flush=True)
 print("AG18_19_REAL_LOCAL_AUTH_PASS: atomic pair, scoped chair, closure, history, rejected/stale/unauthorized promotion, concurrency, provenance",flush=True)
