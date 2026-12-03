@@ -54,13 +54,6 @@ begin
   if parent_state is distinct from 'Draft' then
     raise exception 'Only draft board pack membership can change' using errcode='23514';
   end if;
-  -- Allow removing a draft's obsolete legacy label without blessing that label.
-  if tg_op='DELETE' then return old; end if;
-  if p->>'link_status' is null or p->>'link_status' not in ('active','removed','superseded') then
-    raise exception 'Invalid board pack link status' using errcode='23514';
-  end if;
-  if tg_op='UPDATE' and p->>'link_status'='removed'
-     and new.payload->'linked_version_id' is not distinct from old.payload->'linked_version_id' then return new; end if;
   select count(*),min(record_id),min(payload->>'doc_id') into document_count,canonical_document,external_document
     from public.convay_entity_records
     where entity_key='bms.documents' and tenant_id is not distinct from t
@@ -68,6 +61,20 @@ begin
   if document_count<>1 then
     raise exception 'Board pack document is unavailable or ambiguous' using errcode='42501';
   end if;
+  -- A visible document is not necessarily editable/shareable. Enforce the
+  -- same scoped authority on create, version update, removal and deletion.
+  if not coalesce(convay_private.has_permission('pack_create'),false)
+     or not coalesce(convay_private.document_scope_authorized(canonical_document,'edit'),false)
+     or not coalesce(convay_private.document_scope_authorized(canonical_document,'share'),false) then
+    raise exception 'Board pack document mutation is not authorized' using errcode='42501';
+  end if;
+  -- Allow removing a draft's obsolete legacy label without blessing that label.
+  if tg_op='DELETE' then return old; end if;
+  if p->>'link_status' is null or p->>'link_status' not in ('active','removed','superseded') then
+    raise exception 'Invalid board pack link status' using errcode='23514';
+  end if;
+  if tg_op='UPDATE' and p->>'link_status'='removed'
+     and new.payload->'linked_version_id' is not distinct from old.payload->'linked_version_id' then return new; end if;
   if jsonb_typeof(p->'linked_version_id') is distinct from 'string'
      or nullif(btrim(p->>'linked_version_id'),'') is null
      or p->>'linked_version_id' is distinct from btrim(p->>'linked_version_id')

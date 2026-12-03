@@ -238,6 +238,8 @@ export interface AgendaSubmission {
   archived_at?: string;
   archived_by?: string;
   submission_status?: string;
+  /** Author preference, never the authoritative scheduled date. */
+  preferred_meeting_date?: string;
   meeting_date?: string;
 }
 
