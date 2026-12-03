@@ -76,22 +76,28 @@ export function ParticipantRolesPanel({
     [values, bmsUsers],
   );
 
-  // Proxy settings from values
-  const allowProxy = Boolean(values.allow_proxy_attendance ?? false);
+  const assignedRoles = useMemo(() => leadershipRosterRoles(leadership), [leadership]);
+  const protectedRolesFor = (link: DraftParticipantLink) => assignedRoles.get(link.user_id) ??
+    (["Chairperson", "Meeting Secretary", "Organizer"].includes(link.participant_type) ? [link.participant_type] : []);
+
+  // Proxy settings from values (legacy serialized false is not truthy).
+  const allowProxy = values.allow_proxy_attendance === true || values.allow_proxy_attendance === "true";
   const proxyCutoffHours = values.proxy_cutoff_hours !== undefined && values.proxy_cutoff_hours !== ""
     ? String(values.proxy_cutoff_hours)
     : "24";
 
   const handleUpdateParticipants = useCallback(
     (updated: DraftParticipantLink[]) => {
+      if (disabled) return;
       onValuesChange({
         participant_links_json: JSON.stringify(updated),
       });
     },
-    [onValuesChange],
+    [onValuesChange, disabled],
   );
 
   const handleToggleAllowProxy = (checked: boolean) => {
+    if (disabled) return;
     onValuesChange({
       allow_proxy_attendance: checked,
       ...(checked && values.proxy_cutoff_hours === undefined
@@ -101,15 +107,15 @@ export function ParticipantRolesPanel({
   };
 
   const handleProxyCutoffChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (disabled) return;
     const val = e.target.value.trim();
     if (val === "") {
       onValuesChange({ proxy_cutoff_hours: "" });
       return;
     }
-    const parsed = parseInt(val, 10);
-    onValuesChange({
-      proxy_cutoff_hours: isNaN(parsed) ? 0 : Math.max(0, parsed),
-    });
+    const parsed = Number(val);
+    if (!/^\d+$/.test(val) || !Number.isInteger(parsed) || parsed < 0 || parsed > 168) return;
+    onValuesChange({ proxy_cutoff_hours: parsed });
   };
 
   const handleParticipantChange = (
@@ -118,6 +124,10 @@ export function ParticipantRolesPanel({
   ) => {
     const next = participants.map((p) => {
       if (p.id !== id) return p;
+      const roles = protectedRolesFor(p);
+      if (patch.participant_type && (roles.length ? !roles.some(role => role === patch.participant_type) : ["Chairperson", "Meeting Secretary", "Organizer"].includes(patch.participant_type))) return p;
+      if (roles.length && (patch.is_required === false || (patch.attendance_requirement && patch.attendance_requirement !== "Mandatory"))) return p;
+      if (roles.some(role => role === "Chairperson" || role === "Meeting Secretary") && patch.quorum_eligible === false) return p;
       const updated = { ...p, ...patch };
       // Keep is_required in sync with attendance_requirement if updated
       if (patch.attendance_requirement) {
@@ -133,7 +143,7 @@ export function ParticipantRolesPanel({
       }
       return updated;
     });
-    handleUpdateParticipants(next);
+    if (next.some((p, index) => p !== participants[index])) handleUpdateParticipants(next);
   };
 
   // Metrics
@@ -172,17 +182,14 @@ export function ParticipantRolesPanel({
 
   const handleBulkSetMandatoryForLeaders = () => {
     const next = participants.map((p) => {
-      if (
-        p.user_id === leadership.ids.chairperson ||
-        p.user_id === leadership.ids.secretary ||
-        p.participant_type === "Chairperson" ||
-        p.participant_type === "Meeting Secretary"
-      ) {
+      const roles = protectedRolesFor(p);
+      if (roles.length > 0) {
+        // Organizer identity alone does not confer voting or quorum eligibility.
+        const chairOrSecretary = roles.some(role => role === "Chairperson" || role === "Meeting Secretary");
         return {
           ...p,
           ...attendanceRequirementPatch("Mandatory"),
-          quorum_eligible: true,
-          voting_eligible: true,
+          ...(chairOrSecretary ? { quorum_eligible: true, voting_eligible: true } : {}),
         };
       }
       return p;
@@ -441,13 +448,10 @@ export function ParticipantRolesPanel({
         ) : (
           <div className="divide-y divide-[var(--border)] max-h-[460px] overflow-y-auto">
             {filteredParticipants.map((link) => {
-              const isProtectedChair =
-                link.participant_type === "Chairperson" ||
-                link.user_id === leadership.ids.chairperson;
-              const isProtectedSec =
-                link.participant_type === "Meeting Secretary" ||
-                link.user_id === leadership.ids.secretary;
-              const isProtectedLeader = isProtectedChair || isProtectedSec;
+              const leaderRoles = protectedRolesFor(link);
+              const isProtectedLeader = leaderRoles.length > 0;
+              const isProtectedQuorumLeader = leaderRoles.some(role => role === "Chairperson" || role === "Meeting Secretary");
+              const selectableRoles = isProtectedLeader ? leaderRoles : MEETING_ROLES.filter(role => !["Chairperson", "Meeting Secretary", "Organizer"].includes(role));
 
               const isExpanded = expandedId === link.id;
               const initial = (link.user_name || "?").charAt(0).toUpperCase();
@@ -540,7 +544,7 @@ export function ParticipantRolesPanel({
                           <select
                             id={`role-select-${link.id}`}
                             aria-label={`Meeting Role for ${link.user_name}`}
-                            disabled={disabled || isProtectedLeader}
+                            disabled={disabled || (isProtectedLeader && leaderRoles.length === 1)}
                             value={link.participant_type}
                             onChange={(e) =>
                               handleParticipantChange(link.id, {
@@ -549,7 +553,7 @@ export function ParticipantRolesPanel({
                             }
                             className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] focus:outline-none"
                           >
-                            {MEETING_ROLES.map((r) => (
+                            {selectableRoles.map((r) => (
                               <option key={r} value={r}>
                                 {r}
                               </option>
@@ -635,7 +639,7 @@ export function ParticipantRolesPanel({
                           <input
                             type="checkbox"
                             checked={link.quorum_eligible}
-                            disabled={disabled || isProtectedLeader}
+                            disabled={disabled || isProtectedQuorumLeader}
                             onChange={(e) =>
                               handleParticipantChange(link.id, {
                                 quorum_eligible: e.target.checked,
