@@ -62,6 +62,8 @@ function isEligibleParent(
   existingLinkedIds: string[],
 ): boolean {
   const aid = agenda.agenda_id ?? agenda.id;
+  // Temporary source records belong to their original meeting, never a new schedule.
+  if (agenda.is_temporary) return false;
   // Must be an L1 parent
   if (agenda.parent_agenda_id != null) return false;
   // Not archived
@@ -360,7 +362,7 @@ export function AgendaDocumentStep({
   function addPending() {
     if (!canManage || pendingIds.size === 0) return;
     const nextOrder = selectedEntries.length;
-    const toAdd = eligibleAgendas.filter(a => pendingIds.has(a.agenda_id ?? a.id));
+    const toAdd = eligibleAgendas.filter(a => pendingIds.has(a.agenda_id ?? a.id) && isAgendaMeetingReady(a, allAgendas));
     const added = toAdd.map((a, i) => ({
       agenda_id: a.agenda_id ?? a.id,
       display_order: nextOrder + i + 1,
