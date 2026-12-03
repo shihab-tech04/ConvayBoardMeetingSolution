@@ -53,7 +53,7 @@ it("uses the canonical version registry and exact read-only preview instead of m
   expect(form).toContain("...(versionId ? { document_version_id: versionId } : {})");
   expect(form).toContain("const requirePin = !reportError;");
   expect(form).toContain('documentId: previewDocId, versionId: previewVersionId');
-  expect(viewer).toContain('annotate: source.kind !== "stored" || !source.versionId');
+  expect(viewer).toContain('annotate: !readOnly && (source.kind !== "stored" || !source.versionId)');
   expect(store).toContain("if (!res.ok) throw new Error(`Document file retrieval failed");
 });
 
