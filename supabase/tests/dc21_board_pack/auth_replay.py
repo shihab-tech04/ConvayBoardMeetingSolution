@@ -155,7 +155,18 @@ tenant_action("add_member",p_tenant_id=tb,p_member_user_id=b["id"],p_member_role
 pack_registry="/rest/v1/convay_entity_records"
 doc_id="local-document-"+rid()
 doc={"id":doc_id,"doc_id":doc_id,"title":"Local fixture","confidentiality":"Public"}
-call(pack_registry,rt,{"entity_key":"bms.documents","record_id":doc_id,"payload":doc},method="POST")
+# Trusted prerequisite fixture only: current document creation contract has a
+# separate release candidate. Do not relax document RLS or claim document-create
+# acceptance from this setup. All link writes below use actual GoTrue REST tokens.
+fixture_payload = json.dumps(doc).replace("'", "''")
+sql(f"""
+BEGIN;
+SELECT set_config('request.jwt.claim.sub','{root['id']}',true);
+INSERT INTO public.convay_entity_records(entity_key,record_id,payload)
+VALUES ('bms.documents','{doc_id}','{fixture_payload}'::jsonb);
+COMMIT;
+""")
+assert len(call(pack_registry+"?entity_key=eq.bms.documents&record_id=eq."+doc_id,rt))==1
 # DC-21/23/24: staged link guard on the disposable full schema, real Auth/PostgREST.
 # Production migration/activation is not authorized by this local rehearsal.
 sql((ROOT/"supabase/release-candidates/dc21_board_pack_link_integrity.sql").read_text())
