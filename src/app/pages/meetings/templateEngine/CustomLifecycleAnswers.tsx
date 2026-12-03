@@ -11,6 +11,7 @@ import {
   resolvePhaseScope,
   savePhaseAnswers,
   type PhaseIntent,
+  type PhaseScope,
   type PhaseSnapshot,
 } from "../../../services/meetings/phaseAnswerService";
 import { convayAuth } from "../../../services/supabase/convayAuth";
@@ -42,9 +43,16 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function samePhaseScope(actual: PhaseScope, expected: PhaseScope): boolean {
+  return actual.tenantId === expected.tenantId && actual.recordId === expected.recordId &&
+    actual.meetingId === expected.meetingId && actual.templateId === expected.templateId &&
+    actual.templateRevision === expected.templateRevision && actual.stepId === expected.stepId &&
+    actual.phase === expected.phase && actual.actorId === expected.actorId;
+}
+
 function readStoredPendingIntent(
   scopeKey: string,
-  expected: { recordId: string; stepId: string; actorId: string },
+  expected: PhaseScope,
 ): PhaseIntent | null {
   try {
     const raw = window.sessionStorage.getItem(`${PHASE_RETRY_STORAGE_PREFIX}${scopeKey}`);
@@ -63,9 +71,7 @@ function readStoredPendingIntent(
     }
     const sc = parsed.snapshot.scope;
     if (
-      sc.recordId !== expected.recordId ||
-      sc.stepId !== expected.stepId ||
-      sc.actorId !== expected.actorId ||
+      !samePhaseScope(sc, expected) ||
       typeof parsed.snapshot.phaseRevision !== "number" ||
       typeof parsed.snapshot.stepRevision !== "number"
     ) {
@@ -123,7 +129,11 @@ export function CustomLifecycleAnswers({
   const meetingId = String(meeting.meeting_id ?? "");
   const templateId = String(meeting.template_id ?? "");
   const templateRevision = Number(meeting.template_revision);
-  const scopeKey = `${recordId}::${meetingId}::${templateId}::${templateRevision}::${step.id}::${actorId}`;
+  const rowTenant = (meeting as { tenant_id?: unknown }).tenant_id;
+  const tenantHint = typeof propTenantId === "string" && propTenantId.trim()
+    ? propTenantId.trim()
+    : typeof rowTenant === "string" && rowTenant.trim() ? rowTenant.trim() : null;
+  const scopeKey = JSON.stringify([tenantHint, recordId, meetingId, templateId, templateRevision, step.phase, step.id, actorId]);
 
   const [snapshot, setSnapshot] = useState<PhaseSnapshot | null>(null);
   const [error, setError] = useState("");
@@ -166,23 +176,23 @@ export function CustomLifecycleAnswers({
     }
   };
 
-  const restorePendingIntent = (targetScope: string) => {
+  const restorePendingIntent = (targetScope: string, expected: PhaseScope) => {
     const cached =
       pendingByScope.current.get(targetScope) ??
-      readStoredPendingIntent(targetScope, { recordId, stepId: step.id, actorId });
-    if (cached) {
+      readStoredPendingIntent(targetScope, expected);
+    if (cached && samePhaseScope(cached.snapshot.scope, expected)) {
       pendingByScope.current.set(targetScope, cached);
+      return cached;
     }
-    return cached;
+    if (cached) clearPendingIntent(targetScope);
+    return null;
   };
 
   const activeTenantId = useMemo(() => {
     const scopeTenant = snapshot?.scope.tenantId;
-    if (typeof scopeTenant === "string" && scopeTenant.trim()) return scopeTenant.trim();
-    if (typeof propTenantId === "string" && propTenantId.trim()) return propTenantId.trim();
-    const rowTenant = (meeting as { tenant_id?: unknown }).tenant_id;
-    return typeof rowTenant === "string" && rowTenant.trim() ? rowTenant.trim() : null;
-  }, [snapshot?.scope.tenantId, propTenantId, meeting]);
+    if (typeof scopeTenant === "string" && scopeTenant.trim() && (!tenantHint || tenantHint === scopeTenant.trim())) return scopeTenant.trim();
+    return tenantHint;
+  }, [snapshot?.scope.tenantId, tenantHint]);
 
   const effectiveLinkedOptions = propLinkedOptions ?? lazyLinkedOptions;
 
@@ -232,7 +242,8 @@ export function CustomLifecycleAnswers({
       newlyStagedRefs.current.clear();
     }
     // Preserve ambiguous retry intent across UI resets/refreshes for the same scope; isolate across actor/step switches.
-    pending.current = restorePendingIntent(capturedScope);
+    // Reconcile cached intent only after authoritative scope and answers are read.
+    pending.current = null;
     if (step.phase !== "during_meeting" && step.phase !== "post_meeting") {
       setLoading(false);
       return;
@@ -246,11 +257,16 @@ export function CustomLifecycleAnswers({
       phase: step.phase,
       actorId,
     })
-      .then(readPhaseAnswers)
+      .then((resolvedScope) => {
+        if (tenantHint && resolvedScope.tenantId !== tenantHint) {
+          throw new Error("Meeting workspace changed.");
+        }
+        return readPhaseAnswers(resolvedScope);
+      })
       .then((result) => {
         if (!current || activeScopeKeyRef.current !== capturedScope) return;
         setSnapshot(result);
-        const restored = restorePendingIntent(capturedScope);
+        const restored = restorePendingIntent(capturedScope, result.scope);
         if (restored) {
           pending.current = restored;
           setError(
