@@ -72,6 +72,8 @@ export interface FormField {
   condition?: { field: string; value: string | string[] | boolean | number };
   /** Opt-in typed visibility for dynamic forms with an authoritative condition contract. */
   visibleWhen?: (values: Readonly<Record<string, EntryFormValue>>) => boolean;
+  /** Only when visibleWhen is the authored template condition, never a permission guard. */
+  previewConditionOnly?: boolean;
   subFields?: FormField[];
   minRows?: number;
   maxRows?: number;
@@ -144,7 +146,9 @@ export interface EntryFormProps {
   onRemoveStagedFile?: (ref: StagedFileReference, fieldKey: string) => void;
   /** Render all controls read-only and bypass required validation (used for template preview). */
   readOnly?: boolean;
-  /** Include conditional fields in the layout even when their trigger condition is currently unmet. */
+  /** Navigation only; read-only forms never invoke write-capable callbacks. */
+  onReadOnlyContinue?: () => void;
+  /** Include authored conditional fields only in a read-only template preview. */
   forceShowConditionalFields?: boolean;
 }
 
@@ -284,6 +288,7 @@ export function EntryForm({
   actorUserId,
   onRemoveStagedFile,
   readOnly = false,
+  onReadOnlyContinue,
   forceShowConditionalFields = false,
 }: EntryFormProps) {
 
@@ -333,7 +338,7 @@ export function EntryForm({
   // Resolve original filenames for any pre-staged attachments under RLS
   useEffect(() => {
     setStagedFileNames({});
-    if (stagedRefs.length === 0) return;
+    if (readOnly || stagedRefs.length === 0) return;
     let active = true;
     void resolveStagedFileMetadata(stagedRefs, stagedFileScope)
       .then((resolved) => {
@@ -351,7 +356,7 @@ export function EntryForm({
       });
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stagedRefsSignature, effectiveTenantId, effectiveActorId]);
+  }, [stagedRefsSignature, effectiveTenantId, effectiveActorId, readOnly]);
 
   // Stable setter for external components (e.g. custom step renderers) to push values into the form.
   const handleExternalChange = useCallback((patch: Record<string, EntryFormValue>) => {
@@ -401,8 +406,8 @@ export function EntryForm({
   const onValuesSyncRef = useRef(onValuesSync);
   onValuesSyncRef.current = onValuesSync;
   useEffect(() => {
-    onValuesSyncRef.current?.(allValues);
-  }, [allValues]);
+    if (!readOnly) onValuesSyncRef.current?.(allValues);
+  }, [allValues, readOnly]);
 
   const conditionMet = useCallback((f: FormField): boolean => {
     if (f.visibleWhen && !f.visibleWhen(allValues)) return false;
@@ -450,13 +455,20 @@ export function EntryForm({
     return srcVal === cond;
   }, [allValues, fields]);
 
+  const shouldRenderField = useCallback((f: FormField): boolean => {
+    if (f.condition?.field === "__never__") return false;
+    if (readOnly && forceShowConditionalFields && f.condition) {
+      return !f.visibleWhen || f.previewConditionOnly === true || f.visibleWhen(allValues);
+    }
+    return conditionMet(f);
+  }, [readOnly, forceShowConditionalFields, conditionMet, allValues]);
+
   const visibleFields = useMemo(() =>
     fields.filter(f => {
-      if (f.condition?.field === "__never__") return false;
-      if (!forceShowConditionalFields && !conditionMet(f)) return false;
+      if (!shouldRenderField(f)) return false;
       if (visibleStep !== undefined && f.step !== undefined && f.step !== visibleStep) return false;
       return true;
-    }), [fields, conditionMet, visibleStep, forceShowConditionalFields]);
+    }), [fields, shouldRenderField, visibleStep]);
 
   const validate = useCallback((fieldsToValidate: FormField[]): boolean => {
     if (readOnly) {
@@ -503,6 +515,10 @@ export function EntryForm({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (readOnly) {
+      onReadOnlyContinue?.();
+      return;
+    }
     if (!validate(visibleFields)) return;
     if (isLastStep === false && onNext) {
       onNext(allValues);
@@ -513,6 +529,7 @@ export function EntryForm({
   };
 
   const handleSaveDraft = () => {
+    if (readOnly) return;
     onSaveDraft?.(allValues);
   };
 
@@ -880,8 +897,8 @@ export function EntryForm({
                 setErrors(p => { const n = { ...p }; delete n[id]; return n; });
               }}
               stagedFiles={stagedFilesByField[id] ?? []}
-              stagedFileNames={stagedFileNames}
-              stagedFileScope={stagedFileScope}
+              stagedFileNames={readOnly ? undefined : stagedFileNames}
+              stagedFileScope={readOnly ? undefined : stagedFileScope}
               onRemoveStagedFile={isFieldDisabled ? undefined : contentId => {
                 const removed = (stagedFilesByField[id] ?? []).find(item => item.content_id === contentId);
                 setStagedFilesByField(prev => ({
@@ -894,6 +911,7 @@ export function EntryForm({
                 }
               }}
               onDownloadStagedFile={ref => {
+                if (readOnly) return;
                 void downloadStagedTemplateFile(ref, {
                   tenantId: effectiveTenantId,
                   actorUserId: effectiveActorId,
@@ -961,7 +979,7 @@ export function EntryForm({
       }
 
       case "conditional-group":
-        if (!forceShowConditionalFields && !conditionMet(f)) return null;
+        if (!shouldRenderField(f)) return null;
         return (
           <div key={id} className="entry-form__field entry-form__field--span entry-form__conditional-group">
             <div className="entry-form__grid">
@@ -1154,18 +1172,18 @@ export function EntryForm({
             Back
           </SecondaryButton>
         )}
-        {onSaveDraft && (
+        {!readOnly && onSaveDraft && (
           <SecondaryButton type="button" onClick={handleSaveDraft}>
             Save Draft
           </SecondaryButton>
         )}
         {showNext && (
-          <PrimaryButton type="submit" disabled={isLoading}>
+          <PrimaryButton type="submit" disabled={isLoading || (readOnly && !onReadOnlyContinue)}>
             Next
           </PrimaryButton>
         )}
         {showSubmit && (
-          <PrimaryButton type="submit" disabled={isLoading}>
+          <PrimaryButton type="submit" disabled={isLoading || (readOnly && !onReadOnlyContinue)}>
             {submitLabel ?? "Submit"}
           </PrimaryButton>
         )}
