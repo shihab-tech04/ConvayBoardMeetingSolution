@@ -30,3 +30,14 @@ describe("AG-04/05 agenda decision context and preferred date",()=>{
     expect(form).toContain("validatePreferredAgendaDate(cf.preferred_meeting_date)");
   });
 });
+
+it("exposes saved context in both drawer levels and the complete hierarchy preview",()=>{
+ const register=readFileSync("src/app/pages/register-stock/Register4ListPage.tsx","utf8");
+ const detail=readFileSync("src/app/components/agenda/AgendaDecisionContextDetails.tsx","utf8");
+ expect(register.match(/<AgendaDecisionContextDetails item=\{drawerItem\}/g)).toHaveLength(2);
+ expect(register).toContain("<AgendaDecisionContextDetails item={pvParent} compact />");
+ expect(register).toContain("<AgendaDecisionContextDetails item={child} compact />");
+ expect(detail).toContain("item.preferred_meeting_date");
+ expect(detail).not.toContain("item.meeting_date");
+ expect(detail).not.toContain("dangerouslySetInnerHTML");
+});
