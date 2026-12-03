@@ -108,7 +108,7 @@ export function UnifiedDocumentViewer({
         permissions={{
           download: true,
           print:    true,
-          annotate: true,
+          annotate: source.kind !== "stored" || !source.versionId,
           comment:  false,
           versions: false,
           workflow: false,
