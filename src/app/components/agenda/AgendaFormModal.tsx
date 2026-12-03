@@ -42,7 +42,7 @@ import { agendaDurationInput, validateAgendaDuration, agendaDurationPayload } fr
 import { saveAgendaChildWithAck } from "./agendaChildPersistence";
 import { agendaBuilderPath, agendaBuilderOutline, agendaBuilderSiblings, agendaBuilderCanEdit, agendaBuilderHasChildren } from "./agendaBuilderHierarchy";
 import { requireAgendaDocumentLinkAck } from "./agendaDocumentLinkConfirmation";
-import { resolveAgendaAttachmentVersion, resolvePinnedAgendaPreview } from "./agendaAttachmentVersions";
+import { resolveAgendaAttachmentVersion, resolvePinnedAgendaPreview, legacyAgendaAttachmentAllowed } from "./agendaAttachmentVersions";
 import { documentContentStore } from "../../services/repositories/documentContentStore";
 import { convayAuth } from "../../services/supabase/convayAuth";
 import { readAccessSnapshot } from "../../services/supabase/convayAccess";
@@ -645,14 +645,31 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
         convayAuth.registry<BoardDocument>("bms.documents", "list"),
         convayAuth.registry<DocumentVersion>("bms.docversions", "list"),
       ]);
-      const pin = resolveAgendaAttachmentVersion(docId, docs.records.map(r => r.payload), versions.records.map(r => r.payload));
-      // A metadata row is not proof that the historical original exists.
-      const content = pin.document.content_type === "editor"
-        ? await documentContentStore.getEditorContent(pin.document.id, pin.versionId)
-        : await documentContentStore.getOriginalFile(pin.document.id, pin.versionId);
-      if (content === null) throw new Error("This version has no saved immutable content. Save a document version in the library before attaching it.");
+      const documents = docs.records.map(r => r.payload);
+      const savedVersions = versions.records.map(r => r.payload);
+      // Keep the previous library attachment workflow for pre-existing
+      // unversioned content. Never represent it as an immutable version.
+      // The new composer path must always prove the exact initial content.
+      const requirePin = !reportError;
+      let versionId: string | undefined;
+      let pin: ReturnType<typeof resolveAgendaAttachmentVersion<BoardDocument, DocumentVersion>> | undefined;
+      try {
+        pin = resolveAgendaAttachmentVersion(docId, documents, savedVersions);
+      } catch (error) {
+        if (requirePin || !legacyAgendaAttachmentAllowed(docId, documents, savedVersions)) throw error;
+      }
+      if (pin) {
+        const content = pin.document.content_type === "editor"
+          ? await documentContentStore.getEditorContent(pin.document.id, pin.versionId)
+          : await documentContentStore.getOriginalFile(pin.document.id, pin.versionId);
+        if (content !== null) versionId = pin.versionId;
+        else if (requirePin || !legacyAgendaAttachmentAllowed(docId, documents, savedVersions)) {
+          throw new Error("This version has no saved immutable content. Save a document version in the library before attaching it.");
+        }
+      }
       const saved = await linkReg.add({
-        id: lid, agenda_id: childAgendaId, document_id: docId, document_version_id: pin.versionId,
+        id: lid, agenda_id: childAgendaId, document_id: docId,
+        ...(versionId ? { document_version_id: versionId } : {}),
         linked_at: new Date().toISOString(), linked_by: currentUser.name,
         is_primary: existing.length === 0, display_order: existing.length + 1,
       } as AgendaDocumentLink);
@@ -660,7 +677,8 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
       await linkReg.refresh?.();
       await versionReg.refresh?.();
       await docReg.refresh?.();
-      toast.success("Document linked.");
+      if (versionId) toast.success("Document linked.");
+      else toast.info("Document linked without a version pin (legacy library content).");
       return true;
     } catch (error) {
       if (reportError) toast.error(error instanceof Error ? error.message : "Unable to link document.");

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, it, expect, vi } from "vitest";
-import { resolveAgendaAttachmentVersion, resolvePinnedAgendaPreview, persistInitialAgendaEditor, persistInitialAgendaOriginal } from "../app/components/agenda/agendaAttachmentVersions";
+import { resolveAgendaAttachmentVersion, resolvePinnedAgendaPreview, legacyAgendaAttachmentAllowed, persistInitialAgendaEditor, persistInitialAgendaOriginal } from "../app/components/agenda/agendaAttachmentVersions";
 
 const doc = {id:"d",doc_id:"DOC-D",version:"2.0",current_version_id:"v2"};
 const old={id:"v1",version_id:"v1",document_id:"d",version_number:"1.0"};
@@ -50,8 +50,18 @@ it("uses the canonical version registry and exact read-only preview instead of m
   const viewer=readFileSync("src/app/components/documents/UnifiedDocumentViewer.tsx","utf8");
   const store=readFileSync("src/app/services/repositories/supabaseDocumentContentStore.ts","utf8");
   expect(form).toContain('convayAuth.registry<DocumentVersion>("bms.docversions", "list")');
-  expect(form).toContain("document_version_id: pin.versionId");
+  expect(form).toContain("...(versionId ? { document_version_id: versionId } : {})");
+  expect(form).toContain("const requirePin = !reportError;");
   expect(form).toContain('documentId: previewDocId, versionId: previewVersionId');
   expect(viewer).toContain('annotate: source.kind !== "stored" || !source.versionId');
   expect(store).toContain("if (!res.ok) throw new Error(`Document file retrieval failed");
+});
+
+it("keeps old library attachments possible without forging a version or accepting a conflicting pointer",()=>{
+  const legacy={...doc,current_version_id:undefined};
+  expect(legacyAgendaAttachmentAllowed("d",[legacy],[])).toBe(true);
+  expect(legacyAgendaAttachmentAllowed("d",[legacy],[current])).toBe(true);
+  expect(legacyAgendaAttachmentAllowed("d",[doc],[current])).toBe(false);
+  expect(legacyAgendaAttachmentAllowed("d",[legacy],[current,{...current,id:"duplicate"}])).toBe(false);
+  expect(legacyAgendaAttachmentAllowed("d",[],[])).toBe(false);
 });

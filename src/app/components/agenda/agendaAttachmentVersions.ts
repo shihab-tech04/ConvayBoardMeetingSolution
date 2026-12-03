@@ -25,12 +25,22 @@ export function resolveAgendaAttachmentVersion<D extends Doc, V extends Version>
   return {document, versionId: current.version_id || current.id};
 }
 
+/** Retain legacy library linking only if there is a unique document and no
+ * authoritative current pointer or ambiguous version. Never use this fallback
+ * on a failed network/storage read, a missing document or a conflicting pin. */
+export function legacyAgendaAttachmentAllowed(docId:string,docs:readonly Doc[],versions:readonly Version[]):boolean {
+  const matches=docs.filter(d=>d.id===docId || d.doc_id===docId);
+  if(matches.length!==1 || matches[0].current_version_id) return false;
+  const doc=matches[0];
+  return versions.filter(v=>owns(doc,v) && v.version_number===doc.version).length <= 1;
+}
+
 type OriginalStore = {
   getOriginalFile(id:string, versionId?:string):Promise<File|null>;
   putOriginalFile(id:string, file:File, versionId?:string):Promise<string>;
 };
 async function equalFile(a:File,b:File):Promise<boolean> {
-  if(a.name !== b.name || a.size !== b.size || a.type !== b.type) return false;
+  if(a.name !== b.name || a.size !== b.size || (a.type || "application/octet-stream") !== (b.type || "application/octet-stream")) return false;
   const x = new Uint8Array(await a.arrayBuffer()), y = new Uint8Array(await b.arrayBuffer());
   return x.every((v,i)=>v===y[i]);
 }
