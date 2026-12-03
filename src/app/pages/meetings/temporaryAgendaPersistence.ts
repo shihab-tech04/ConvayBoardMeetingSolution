@@ -8,6 +8,12 @@ import {
 } from "../../services/meetings/durableActionRecovery";
 
 type Actor = { id: string; name: string; designation: string };
+export function isAssignedTemporaryAgendaLeader(meeting: Meeting | undefined | null, actorId:string):boolean {
+  if (!meeting || !actorId.trim()) return false;
+  const saved=meeting as unknown as Record<string,unknown>;
+  return [saved.chairperson_user_id || saved.chairperson, saved.secretary_user_id || saved.secretary].includes(actorId);
+}
+
 type TempInput = { meeting: Meeting; meetingId: string; actor: Actor; title: string; description: string; authorized: boolean };
 export function buildTemporaryAgendaOperations(input: TempInput, sessionId: string, requestId: string, at: string): AtomicBatchOp[] {
   if (!input.authorized || !input.actor.id.trim() || !input.actor.name.trim() ||
@@ -29,6 +35,7 @@ export function buildTemporaryAgendaOperations(input: TempInput, sessionId: stri
       confidentiality:"Confidential",estimated_duration:"15 min",voting_required:"No",financial_impact:"None",
       submission_date:at.slice(0,10),approval_status:"Draft",meeting_readiness:"In Review",
       description,is_temporary:true,agenda_level:1,created_at:at,approval_history:[],
+      source_session_id:sessionId,source_interaction_id:eventId,
     }},
     {entity_key:"bms.agenda",action:"update",record_id:agendaId,payload:{
       approval_status:"Pending Approval",updated_at:at,updated_by:input.actor.name,

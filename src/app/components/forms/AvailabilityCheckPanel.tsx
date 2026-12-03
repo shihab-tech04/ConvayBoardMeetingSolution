@@ -13,25 +13,39 @@ export interface AvailabilityCheckPanelProps {
   disabled?: boolean;
 }
 
-function formatSlotPreview(raw: string): { date: string; time: string; label: string } | null {
+type SlotPreview = { date: string; time: string; label: string; valid: boolean };
+
+function formatSlotPreview(raw: string): SlotPreview | null {
   const clean = raw.trim();
   if (!clean) return null;
-  const parsed = new Date(clean);
-  if (!Number.isFinite(parsed.getTime())) {
-    return { date: clean.slice(0, 10), time: "", label: clean };
-  }
-  const datePart = clean.includes("T") ? clean.split("T")[0] : parsed.toISOString().slice(0, 10);
-  const timePart = clean.includes("T") ? clean.split("T")[1].slice(0, 5) : "";
+  const invalid = { date: "", time: "", label: clean, valid: false };
+  // The existing datetime-local control supplies a civil time, not an instant.
+  // Validate calendar and clock components without depending on the browser's timezone.
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?$/.exec(clean);
+  if (!match) return invalid;
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText = "00"] = match;
+  const year = Number(yearText), month = Number(monthText), day = Number(dayText);
+  const hour = Number(hourText), minute = Number(minuteText), second = Number(secondText);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > days[month - 1] ||
+      hour > 23 || minute > 59 || second > 59) return invalid;
+  // UTC is used only to format the entered wall-clock components, never to convert the meeting time.
+  const civil = new Date(0);
+  civil.setUTCFullYear(year, month - 1, day);
+  civil.setUTCHours(hour, minute, second, 0);
   return {
-    date: datePart,
-    time: timePart,
-    label: parsed.toLocaleString("en-US", {
+    date: `${yearText}-${monthText}-${dayText}`,
+    time: `${hourText}:${minuteText}`,
+    label: civil.toLocaleString("en-US", {
       month: "short",
       day: "numeric",
       year: "numeric",
       hour: "2-digit",
       minute: "2-digit",
+      timeZone: "UTC",
     }),
+    valid: true,
   };
 }
 
@@ -68,12 +82,8 @@ export function AvailabilityCheckPanel({
     values.create_availability_poll_on_save === "true";
 
   const handleApplySlot = (date: string, time: string) => {
-    if (disabled || !date) return;
-    const patch: Record<string, EntryFormValue> = { meeting_date: date };
-    if (time) {
-      patch.start_time = time;
-    }
-    onValuesChange(patch);
+    if (disabled || !date || !time) return;
+    onValuesChange({ meeting_date: date, start_time: time });
   };
 
   return (
@@ -145,11 +155,15 @@ export function AvailabilityCheckPanel({
                     {slot.label}
                   </span>
                 </div>
-                {!disabled && (
+                {!slot.valid && (
+                  <span role="status" className="text-[10px] text-[var(--muted-foreground)]">Invalid slot</span>
+                )}
+                {!disabled && slot.valid && (
                   <button
                     type="button"
                     onClick={() => handleApplySlot(slot.date, slot.time)}
                     title="Apply this slot to the meeting date and start time"
+                    aria-label={`Use candidate slot ${slot.index}`}
                     className="shrink-0 inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px] font-medium text-[var(--primary)] hover:bg-[var(--surface-raised)]"
                   >
                     <Sparkles size={11} aria-hidden="true" /> Use

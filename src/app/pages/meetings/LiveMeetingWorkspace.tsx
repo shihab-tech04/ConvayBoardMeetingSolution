@@ -59,7 +59,7 @@ import {
 } from "./LiveSidebarPanels";
 import { convayAuth } from "../../services/supabase/convayAuth";
 import { commitVerifiedMinutesCapture } from "./regularMeetingMinutesCaptureState";
-import { createTemporaryAgendaAtomic, appendMeetingTemporaryAgendas } from "./temporaryAgendaPersistence";
+import { createTemporaryAgendaAtomic, appendMeetingTemporaryAgendas, isAssignedTemporaryAgendaLeader } from "./temporaryAgendaPersistence";
 import { reloadAccessSnapshot, useAccessSnapshot } from "../../services/supabase/convayAccess";
 import { buildMeetingStartBatch } from "../../utils/meetingStartCommand";
 import { LiveMeetingMedia } from "./LiveMeetingMedia";
@@ -531,7 +531,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     }
 
     // 2. Fallback: direct meeting_id filter
-    const fromReg = allAgendaItems.filter(a => a.meeting_id === meetingId);
+    const fromReg = allAgendaItems.filter(a => a.meeting_id === meetingId && !a.archived_at);
     if (fromReg.length > 0) {
       return fromReg.map(a => ({
         key: a.agenda_id ?? a.id,
@@ -593,7 +593,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const canControlMeeting = (access.is_super_admin || canControl(myRole)) &&
     hasGrant("mtg_start") && hasGrant("mtg_update");
   const canManageAgenda = hasLeadership && hasGrant("mtg_update");
-  const canCreateTemporaryAgenda = canManageAgenda && hasGrant("agd_submit");
+  const canCreateTemporaryAgenda = canManageAgenda && hasGrant("agd_submit") && hasGrant("mtg_join") && hasGrant("mtg_view") &&
+    isAssignedTemporaryAgendaLeader(meeting,currentUser.id);
   const canEditAttendance = hasLeadership && hasGrant("mtg_attendance");
   const canDraftMinutes = hasLeadership && hasGrant("min_create");
   // The trusted token issuer independently enforces real media permissions.

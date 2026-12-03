@@ -34,6 +34,7 @@ import {
 import { useBmsUserRegistry } from "../../data/bmsUsers";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { documentContentStore } from "../../services/repositories/documentContentStore";
+import { persistInitialAgendaOriginal, persistInitialAgendaEditor } from "../agenda/agendaAttachmentVersions";
 import {
   persistUploadedDocument, persistAuthoredDocument,
   type DocumentUploadCheckpoint, type AuthoredDocumentCheckpoint,
@@ -360,7 +361,10 @@ export function DocumentComposerModal({
           approval_status: "Draft", created_at: now, content_type: "editor",
           tags: form.tags, ...metadataOverrides,
         }),
-        saveEditor: () => documentContentStore.putEditorContent(docId, content),
+        saveEditor: async () => {
+          if (sourceModule === "agenda") await persistInitialAgendaEditor(docId, active.versionId, content, documentContentStore);
+          return documentContentStore.putEditorContent(docId, content);
+        },
         createVersion: () => versionRegistry.add({
           id: active.versionId, version_id: active.versionId, document_id: docId,
           document_name: form.doc_name.trim(), version_number: "1.0",
@@ -462,7 +466,10 @@ export function DocumentComposerModal({
           file_name: file.name, file_format: ext, mime_type: file.type,
           file_size: file.size, content_type: "uploaded", tags: form.tags,
         }),
-        saveOriginal: () => documentContentStore.putOriginalFile(docId, file),
+        saveOriginal: async () => {
+          if (sourceModule === "agenda") await persistInitialAgendaOriginal(docId, activeUpload.versionId, file, documentContentStore);
+          return documentContentStore.putOriginalFile(docId, file);
+        },
         createVersion: () => versionRegistry.add({
           id: activeUpload.versionId, version_id: activeUpload.versionId,
           document_id: docId, document_name: form.doc_name.trim(),
