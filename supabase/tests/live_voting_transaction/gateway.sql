@@ -13,6 +13,13 @@ declare action text; allowed text[]; required text[]; result jsonb; rid uuid;beg
   perform 1 from convay_private.transactional_voting_gate where singleton=true and enabled=true for share;
   if not found then raise exception 'Transactional voting not activated' using errcode='42501';end if;
  end if;
+ -- The Edge preflight is not a substitute for command-boundary enforcement.
+ -- The role executing this RPC must also meet the database logging contract.
+ -- This cannot undo payload logging before execution; deployment must verify
+ -- actual service/host log settings before accepting any secret ballots.
+ if action='cast' and public.convay_vote_logging_preflight() is distinct from true then
+  raise exception 'Voting privacy verification is unavailable' using errcode='42501';
+ end if;
  case action
  when 'motion' then allowed:=array['action','agendaId','title','wording','seconderId','notes','requestId','amendments','votingRequired'];required:=array['action','agendaId','title','wording','requestId'];
  when 'open' then required:=array['action','motionId','policyId','policyVersion','requestId'];allowed:=required||array['voteTitle','voteNotes'];
