@@ -2,7 +2,7 @@
 // proof of a successful download, a document grant, or an approved policy.
 type Agenda = { id: string; agenda_id: string; parent_agenda_id?: string };
 type AgendaLink = { meeting_id: string; agenda_id: string };
-type MeetingDoc = { id: string; meeting_id: string; document_id: string; version: string; source: "agenda" | "additional"; source_agenda_id?: string; display_order: number };
+type MeetingDoc = { id: string; meeting_id: string; document_id: string; version: string; document_version_id?: string; source: "agenda" | "additional"; source_agenda_id?: string; display_order: number };
 type AgendaDoc = { id: string; agenda_id: string; document_id: string; document_version_id?: string };
 type Document = { id: string; doc_id: string; doc_name: string; version: string; related_meeting: string; related_agenda: string; current_version_id?: string; original_file_ref?: string; content_body?: string };
 type Version = { id: string; version_id: string; document_id: string; version_number: string; content_ref?: string; original_file_ref?: string };
@@ -31,26 +31,40 @@ export function readDocumentReadiness(meetingId: string, agendas: readonly Agend
     const doc = uniqueDocument(id);
     const docId = doc?.doc_id || id;
     const docVersions = doc ? versions.filter(v => v.document_id === doc.id || v.document_id === doc.doc_id) : [];
-    // Resolve an explicitly pinned version before considering the current one.
-    const target = versionId ? docVersions.filter(v => v.id === versionId || v.version_id === versionId)
+    // Resolve the exact saved pin first. A version label is never a replacement for a pin.
+    const matchesId = (v: Version, id: string) => v.id === id || v.version_id === id;
+    const label = versionNumber || versionId || doc?.version || "Unspecified";
+    const currentPointer = doc?.current_version_id;
+    const claimsCurrent = Boolean(doc && (!versionNumber || versionNumber === doc.version));
+    const target = versionId ? docVersions.filter(v => matchesId(v, versionId))
+      : currentPointer && claimsCurrent ? docVersions.filter(v => matchesId(v, currentPointer))
       : versionNumber ? docVersions.filter(v => v.version_number === versionNumber)
-      : doc?.current_version_id ? docVersions.filter(v => v.id === doc.current_version_id || v.version_id === doc.current_version_id) : [];
+      : docVersions.filter(v => v.version_number === doc?.version);
     const version = target.length === 1 ? target[0] : undefined;
-    const label = version?.version_number || versionNumber || versionId || doc?.version || "Unspecified";
-    const key = JSON.stringify([docId, label, inSnapshot]);
+    const expectedLabel = versionNumber || (!versionId ? doc?.version : undefined);
+    const requiresExact = Boolean(versionId || (currentPointer && claimsCurrent) || (versionNumber && !claimsCurrent));
+    const invalidVersion = target.length > 1 || (requiresExact && !version) ||
+      Boolean(version && expectedLabel && version.version_number !== expectedLabel);
+    const resolvedLabel = version?.version_number || label;
+    const key = JSON.stringify([docId, versionId || version?.version_id || version?.id || resolvedLabel, versionNumber || resolvedLabel, inSnapshot]);
     if (seen.has(key)) return;
     seen.add(key);
-    const current = Boolean(doc && (!versionNumber || doc.version === versionNumber) && (!versionId || doc.current_version_id === versionId || version?.version_id === doc.current_version_id || version?.id === doc.current_version_id));
+    // Current document-level bytes may only satisfy the matching current version.
+    // Without a pointer, a legacy unpinned current label remains supported.
+    const current = Boolean(doc && !invalidVersion &&
+      (version ? version.version_number === doc.version &&
+        (currentPointer ? matchesId(version, currentPointer) : !versionId)
+        : !currentPointer && !versionId && claimsCurrent));
     let status: ReadinessMaterial["status"];
     if (!doc) status = "unavailable_document";
-    else if (target.length > 1 || (versionId && !version) || (versionNumber && !current && !version) || (!versionId && !versionNumber && doc.current_version_id && !version)) status = "unavailable_version";
+    else if (invalidVersion) status = "unavailable_version";
     else if (nonempty(version?.content_ref) || nonempty(version?.original_file_ref) || (current && (nonempty(doc.original_file_ref) || nonempty(doc.content_body)))) status = "reference_present";
     else status = "missing_content";
-    result.push({ key, documentId: docId, title: doc?.doc_name || id, source, version: label, inSnapshot, status });
+    result.push({ key, documentId: docId, title: doc?.doc_name || id, source, version: invalidVersion ? label : resolvedLabel, inSnapshot, status });
   };
   for (const link of meetingDocs.filter(l => l.meeting_id === meetingId).sort((a,b) => a.display_order-b.display_order)) {
     snapshotDocs.add(canonical(link.document_id));
-    add(link.document_id, link.source === "agenda" ? "Meeting agenda" : "Additional meeting document", true, link.version);
+    add(link.document_id, link.source === "agenda" ? "Meeting agenda" : "Additional meeting document", true, link.version, link.document_version_id);
   }
   for (const link of agendaDocs.filter(l => agendaIds.has(l.agenda_id))) {
     if (!snapshotDocs.has(canonical(link.document_id))) add(link.document_id, "Agenda reference — not in saved meeting links", false, undefined, link.document_version_id);
