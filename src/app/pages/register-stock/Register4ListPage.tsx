@@ -11,6 +11,10 @@ import { fc, BADGE } from "../modulePageUtils";
 import {
   useAgendaRegistry,
   useAgendaDocumentLinkRegistry,
+  useMeetingRegistry,
+  useLiveMeetingSessionRegistry,
+  type Meeting,
+  type LiveMeetingSession,
   type AgendaSubmission,
 } from "../../data/boardMeetingData";
 import { useBmsUserRegistry } from "../../data/bmsUsers";
@@ -33,6 +37,7 @@ import { buildAgendaPreviewOutline } from "./agendaPreviewOutline";
  import { submitAgendaWithHistory } from "./submitAgendaWithHistory";
 import { sanitizeAgendaHtml } from "../../utils/sanitizeAgendaHtml";
 import { agendaPurposeMatches } from "./agendaPurposeFilter";
+import { temporaryAgendaReviewContext } from "./temporaryAgendaReviewContext";
 import { convayAuth } from "../../services/supabase/convayAuth";
 import { finalizeOwnSuperAdminContent } from "../../services/supabase/convaySuperAdminAutoApproval";
 
@@ -128,8 +133,8 @@ const SUBMITTABLE_STATUSES    = new Set(["Draft", "Incomplete", "Reopened", "Rev
 const REVIEW_DECISION_STATUSES = new Set(["Pending Approval", "Pending Review", "Ready for Review", "Partially Approved"]);
 const REOPENABLE_STATUSES = new Set(["Approved", "Rejected"]);
 const TEMP_REVIEW_STATUSES    = new Set([
-  "Pending Approval", "Pending Review", "Pending",
-  "Revision Requested", "Approved", "Rejected",
+  "Draft", "Incomplete", "Pending Approval", "Pending Review", "Pending", "Ready for Review",
+  "Revision Requested", "Partially Approved", "Reopened", "Approved", "Rejected", "Archived",
 ]);
 
 // ── Agenda-specific filter definitions ────────────────────────────────────────
@@ -206,6 +211,8 @@ const CHILD_DRAWER_COLS = [
 export function Register4ListPage() {
   const registry    = useAgendaRegistry();
   const linkReg     = useAgendaDocumentLinkRegistry();
+  const meetingReg  = useMeetingRegistry();
+  const sessionReg  = useLiveMeetingSessionRegistry();
   const bmsUserReg  = useBmsUserRegistry();
   const access = useAccessSnapshot();
   const currentUser = useCurrentUser();
@@ -325,6 +332,7 @@ export function Register4ListPage() {
       if (!path || path.length < 2) { toast.error("Agenda hierarchy is unavailable. Refresh and retry."); return; }
       setEditAgendaId(path[0].id); setInitialChildId(agendaId);
     } else {
+      if (item.is_temporary && !localReviewContext(item).ready) { toast.error(localReviewContext(item).reason); return; }
       setEditAgendaId(agendaId); setInitialChildId(childId ?? null);
     }
     setModalOpen(true);
@@ -371,6 +379,14 @@ export function Register4ListPage() {
 
   // ── Approval dialog ───────────────────────────────────────────────────────
 
+  function localReviewContext(item: AgendaSubmission) {
+    if (!item.is_temporary) return { ready: true, reason: "" };
+    if (meetingReg.loading || sessionReg.loading || meetingReg.error || sessionReg.error) {
+      return { ready: false, reason: "Meeting closure is not available. Refresh before reviewing." };
+    }
+    return temporaryAgendaReviewContext(item, meetingReg.items, sessionReg.items);
+  }
+
   function openApprovalDialog(agendaId: string, action: ApprovalDialogAction) {
     const item = registry.items.find(a => a.id === agendaId);
     if (!item) return;
@@ -384,6 +400,8 @@ export function Register4ListPage() {
       return;
     }
 
+    const review = localReviewContext(item);
+    if (!review.ready) { toast.error(review.reason); return; }
     if (action === "submit" && !SUBMITTABLE_STATUSES.has(item.approval_status ?? "")) {
       toast.info(`Cannot submit from "${item.approval_status}" status.`); return;
     }
@@ -423,10 +441,18 @@ export function Register4ListPage() {
     submitInFlight.current = true;
     setSubmitSaving(true);
     try {
+      if (item.is_temporary) {
+        const [meetings, sessions] = await Promise.all([
+          convayAuth.registry<Meeting>("bms.meetings", "list"),
+          convayAuth.registry<LiveMeetingSession>("bms.liveSessions", "list"),
+        ]);
+        const review = temporaryAgendaReviewContext(item, meetings.records.map(r=>r.payload), sessions.records.map(r=>r.payload));
+        if (!review.ready) throw new Error(review.reason);
+      }
       if (action === "submit") {
         const permitted = hasPermission("submit");
         if (!permitted) throw new Error("You do not have permission to submit agendas.");
-        if (access.loaded && access.is_super_admin) {
+        if (access.loaded && access.is_super_admin && !item.is_temporary) {
           // Reuse the exact verified root-author SQL path for existing Draft
           // agenda trees; the server confirms actor ownership of every child.
           await finalizeOwnSuperAdminContent("agenda",item.parent_agenda_id||item.id);
@@ -481,7 +507,7 @@ export function Register4ListPage() {
       }
       await registry.refresh?.();
       toast.success({
-        submit: access.loaded && access.is_super_admin
+        submit: access.loaded && access.is_super_admin && !item.is_temporary
           ? "Super Admin agenda and its children automatically approved."
           : "Submitted for approval.",
         approve: "Agenda approved.",
@@ -501,7 +527,7 @@ export function Register4ListPage() {
 
   function archiveAgenda(id: string) {
     const item = registry.items.find(a => a.id === id);
-    if (!item || !hasPermission("archive")) {
+    if (!item || !hasPermission("archive") || !localReviewContext(item).ready) {
       toast.error("You cannot archive this agenda.");
       return;
     }
@@ -671,7 +697,9 @@ export function Register4ListPage() {
       const { approval_history: _ah, ...rest } = a;
       return { ...rest, id: a.id,
         agenda_title_display: (LEVEL_PREFIX[lv] ?? "") + (a.agenda_title ?? ""),
-        level_badge: lv === 1 ? "L1" : lv === 2 ? "L2" : "L3" };
+        level_badge: lv === 1 ? "L1" : lv === 2 ? "L2" : "L3",
+        source_meeting_display: a.meeting_title || a.meeting_id || "Unavailable",
+        review_availability: localReviewContext(a).ready ? "Post-meeting review available" : "Waiting for confirmed closure" };
     });
 
   // ── Client-side filter + search for All view ──────────────────────────────
@@ -984,7 +1012,7 @@ export function Register4ListPage() {
                     </div>
                     <div style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)" }}>
                       {entry.action?.replace(/_/g, " ")} · {entry.by ?? ""}
-                      {entry.role && ` (${entry.role})`}
+                      {(entry.actor_role || entry.role) && ` (${entry.actor_role || entry.role})`}
                     </div>
                     {(entry.note || entry.reason) && (
                       <p style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)", margin: "4px 0 0", fontStyle: "italic" }}>
@@ -1123,7 +1151,8 @@ export function Register4ListPage() {
   const drawerFooterActions: ReactNode = (() => {
     if (!drawerItem) return null;
     const status   = drawerItem.approval_status ?? "Draft";
-    const canEdit  = hasPermission("edit") && ["Draft", "Revision Requested", "Reopened"].includes(status);
+    const review = localReviewContext(drawerItem);
+    const canEdit  = review.ready && hasPermission("edit") && ["Draft", "Revision Requested", "Reopened"].includes(status);
     const canSubmit = SUBMITTABLE_STATUSES.has(status) && hasPermission("submit");
 
     if (drawerChildId) {
@@ -1135,7 +1164,7 @@ export function Register4ListPage() {
               Edit Child Agenda
             </Button>
           )}
-          {canSubmit && (
+          {review.ready && canSubmit && (
             <Button variant="secondary" size="sm" leadingIcon={Send}
               onClick={() => openApprovalDialog(drawerChildId, "submit")}>
               Submit
@@ -1153,7 +1182,7 @@ export function Register4ListPage() {
             Edit Agenda
           </Button>
         )}
-        {canEdit && hasPermission("create") && (
+        {canEdit && !drawerItem.is_temporary && hasPermission("create") && (
           <Button variant="secondary" size="sm" leadingIcon={Plus}
             onClick={() => { closeDrawer(); openEdit(drawerItem.id, null); }}>
             Add Child
@@ -1172,6 +1201,7 @@ export function Register4ListPage() {
     const status   = drawerItem.approval_status ?? "Draft";
     const items: Array<{ label: string; onClick: () => void; danger?: boolean }> = [];
     const id = drawerChildId ?? drawerItem.id;
+    if (!localReviewContext(drawerItem).ready) return undefined;
 
     if (SUBMITTABLE_STATUSES.has(status) && hasPermission("submit"))
       items.push({ label: "Submit for Approval", onClick: () => openApprovalDialog(id, "submit") });
@@ -1311,7 +1341,7 @@ export function Register4ListPage() {
             title="Temporary Review"
             countLabel="agendas"
             totalCount={tempRows.length}
-            cols={SHARED_COLS}
+            cols={[...SHARED_COLS, fc("source_meeting_display","Source Meeting"), fc("review_availability","Review Availability")]}
             rows={tempRows}
             actions={TABLE_ACTIONS}
             onActionClick={handleTableAction}
@@ -1464,7 +1494,7 @@ export function Register4ListPage() {
                 return notApproved.length > 0 ? (
                   <div style={{ display: "flex", gap: 8, padding: "10px 12px", background: "#fef9c3", borderRadius: 8 }}>
                     <AlertTriangle size={16} style={{ color: "#f59e0b", flexShrink: 0 }} />
-                    <span style={{ fontSize: 13, color: "#92400e" }}>{notApproved.length} descendant{notApproved.length !== 1 ? "s" : ""} not yet approved — approving now will set "Partially Approved".</span>
+                    <span style={{ fontSize: 13, color: "#92400e" }}>{notApproved.length} descendant{notApproved.length !== 1 ? "s" : ""} not yet approved — approve every active descendant before approving the parent.</span>
                   </div>
                 ) : (
                   <div style={{ display: "flex", gap: 8, padding: "10px 12px", background: "#f0fdf4", borderRadius: 8 }}>
