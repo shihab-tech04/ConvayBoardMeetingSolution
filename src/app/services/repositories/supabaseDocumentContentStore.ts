@@ -196,7 +196,9 @@ export const supabaseDocumentContentStore = {
     const res = await convayAuth.authenticatedRequest(
       storage("authenticated/convay-documents/" + entry.storage_path),
     );
+    if (!res.ok) throw new Error(`Document file retrieval failed (${res.status})`);
     const blob = await res.blob();
+    if (versionId && blob.size !== Number(entry.size)) throw new Error("Pinned original file size does not match its saved metadata.");
     return new File([blob], entry.file_name ?? "document", {
       type: entry.mime_type ?? "application/octet-stream",
     });

@@ -643,7 +643,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
       // Read fresh version metadata from the same authorized registry used by the library.
       const [docs, versions] = await Promise.all([
         convayAuth.registry<BoardDocument>("bms.documents", "list"),
-        convayAuth.registry<DocumentVersion>("bms.documentVersions", "list"),
+        convayAuth.registry<DocumentVersion>("bms.docversions", "list"),
       ]);
       const pin = resolveAgendaAttachmentVersion(docId, docs.records.map(r => r.payload), versions.records.map(r => r.payload));
       // A metadata row is not proof that the historical original exists.

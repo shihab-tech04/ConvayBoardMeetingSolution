@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect, vi } from "vitest";
 import { resolveAgendaAttachmentVersion, resolvePinnedAgendaPreview, persistInitialAgendaEditor, persistInitialAgendaOriginal } from "../app/components/agenda/agendaAttachmentVersions";
 
@@ -42,4 +43,15 @@ describe("AG-16 exact agenda document version",()=>{
     await expect(persistInitialAgendaOriginal("d","v2",file,{getOriginalFile:async()=>other,putOriginalFile:put})).rejects.toThrow();
     expect(put).not.toHaveBeenCalled();
   });
+});
+
+it("uses the canonical version registry and exact read-only preview instead of mutable latest",()=>{
+  const form=readFileSync("src/app/components/agenda/AgendaFormModal.tsx","utf8");
+  const viewer=readFileSync("src/app/components/documents/UnifiedDocumentViewer.tsx","utf8");
+  const store=readFileSync("src/app/services/repositories/supabaseDocumentContentStore.ts","utf8");
+  expect(form).toContain('convayAuth.registry<DocumentVersion>("bms.docversions", "list")');
+  expect(form).toContain("document_version_id: pin.versionId");
+  expect(form).toContain('documentId: previewDocId, versionId: previewVersionId');
+  expect(viewer).toContain('annotate: source.kind !== "stored" || !source.versionId');
+  expect(store).toContain("if (!res.ok) throw new Error(`Document file retrieval failed");
 });
