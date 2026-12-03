@@ -21,7 +21,6 @@ jobs:
           PGDATABASE: postgres
           PGSSLMODE: verify-full
           PGCONNECT_TIMEOUT: '10'
-          PGOPTIONS: '-c default_transaction_read_only=on -c statement_timeout=10000'
         run: |
           set -euo pipefail
           umask 077
@@ -39,7 +38,7 @@ jobs:
           test "$(openssl x509 -in "$tmp/root.crt" -noout -fingerprint -sha256 | cut -d= -f2)" = '80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA'
           export PGSSLROOTCERT="$tmp/root.crt"
           command -v psql >/dev/null
-          if psql -X -w -At -v ON_ERROR_STOP=1 -c "select current_setting('transaction_read_only') = 'on' and current_setting('server_version_num')::int between 170000 and 179999 and coalesce((select ssl from pg_stat_ssl where pid=pg_backend_pid()),false)" >"$tmp/result" 2>"$tmp/error"; then
+          if timeout 30s psql -X -w -qAt -v ON_ERROR_STOP=1 -c "begin read only; set local statement_timeout = '10s'; select current_setting('transaction_read_only') = 'on' and current_setting('server_version_num')::int between 170000 and 179999 and coalesce((select ssl from pg_stat_ssl where pid=pg_backend_pid()),false); rollback;" >"$tmp/result" 2>"$tmp/error"; then
             test "$(cat "$tmp/result")" = t
             echo 'Native authenticated PostgreSQL 17, verified TLS, read-only session: PASS.'
           else
