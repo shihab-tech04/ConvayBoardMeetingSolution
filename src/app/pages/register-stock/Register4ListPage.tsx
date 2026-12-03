@@ -40,6 +40,7 @@ import { buildAgendaPreviewOutline } from "./agendaPreviewOutline";
 import { sanitizeAgendaHtml } from "../../utils/sanitizeAgendaHtml";
 import { agendaPurposeMatches } from "./agendaPurposeFilter";
 import { temporaryAgendaReviewContext } from "./temporaryAgendaReviewContext";
+import { promoteApprovedTemporaryAgenda } from "./temporaryAgendaPromotion";
 import { formatAgendaHistoryTimestamp, agendaHistoryComments } from "./agendaHistoryPresentation";
 import { convayAuth } from "../../services/supabase/convayAuth";
 import { finalizeOwnSuperAdminContent } from "../../services/supabase/convaySuperAdminAutoApproval";
@@ -526,6 +527,32 @@ export function Register4ListPage() {
       submitInFlight.current = false;
       setSubmitSaving(false);
     }
+  }
+
+  const promotionInFlight=useRef(false);
+  function confirmPromotion(item:AgendaSubmission) {
+    if (!item.is_temporary || item.approval_status!=="Approved" || item.archived_at ||
+        !hasPermission("approve") || !hasPermission("create") || !localReviewContext(item).ready) {
+      toast.error("An authorized approved post-meeting agenda is required."); return;
+    }
+    setConfirmDialog({
+      title:"Promote to Permanent Agenda",
+      message:"Create one permanent Draft from this approved temporary agenda. The source meeting, decision and history will remain unchanged.",
+      confirmLabel:"Create Permanent Draft",
+      onConfirm:async()=>{
+        if(promotionInFlight.current) return;
+        promotionInFlight.current=true;
+        try {
+          const id=await promoteApprovedTemporaryAgenda(item.id,requireAgendaRevision(item.id));
+          await registry.refresh?.();
+          setConfirmDialog(null); setActiveView("all"); openParentDrawer(id);
+          toast.success("Permanent agenda draft confirmed.");
+        } catch(error) {
+          toast.error(error instanceof Error ? error.message : "Agenda promotion not confirmed. Refresh and retry.");
+          await registry.refresh?.().catch(()=>undefined);
+        } finally {promotionInFlight.current=false;}
+      },
+    });
   }
 
   function archiveAgenda(id: string) {
@@ -1055,6 +1082,7 @@ export function Register4ListPage() {
         </div>
 
         <AgendaDecisionContextDetails item={drawerItem} />
+        {drawerItem.source_temporary_agenda_id && <div className="detail-section"><h3 className="detail-section__head detail-section__head--static">Promotion source</h3><p style={{overflowWrap:"anywhere"}}>{drawerItem.source_temporary_agenda_id}</p><p>{drawerItem.source_meeting_id}</p></div>}
         {/* Child Agendas */}
         <div className="detail-section">
           <h3 className="detail-section__head detail-section__head--static">Child Agendas ({children.length})</h3>
@@ -1192,6 +1220,8 @@ export function Register4ListPage() {
     const items: Array<{ label: string; onClick: () => void; danger?: boolean }> = [];
     const id = drawerChildId ?? drawerItem.id;
     if (!localReviewContext(drawerItem).ready) return undefined;
+    if (drawerItem.is_temporary && status==="Approved" && !drawerItem.archived_at && hasPermission("approve") && hasPermission("create"))
+      items.push({label:"Promote to Permanent Agenda",onClick:()=>confirmPromotion(drawerItem)});
 
     if (SUBMITTABLE_STATUSES.has(status) && hasPermission("submit"))
       items.push({ label: "Submit for Approval", onClick: () => openApprovalDialog(id, "submit") });
