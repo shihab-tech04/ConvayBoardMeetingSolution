@@ -20,6 +20,7 @@ import {
 import { useBmsUserRegistry } from "../../data/bmsUsers";
 import { useAccessSnapshot, hasAccess } from "../../services/supabase/convayAccess";
 import { AgendaFormModal } from "../../components/agenda/AgendaFormModal";
+import { AgendaDecisionContextDetails } from "../../components/agenda/AgendaDecisionContextDetails";
 import { Button } from "../../components/buttons/Button";
 import { StatusBadge } from "../../components/badges/StatusBadge";
 import { AppTextField } from "../../components/forms/AppTextField";
@@ -980,6 +981,7 @@ export function Register4ListPage() {
             </div>
           )}
 
+          <AgendaDecisionContextDetails item={drawerItem} />
           {/* Linked Documents */}
           <div className="detail-section">
             <h3 className="detail-section__head detail-section__head--static">Documents ({docLinks.length})</h3>
@@ -1059,6 +1061,7 @@ export function Register4ListPage() {
           </div>
         </div>
 
+        <AgendaDecisionContextDetails item={drawerItem} />
         {/* Child Agendas */}
         <div className="detail-section">
           <h3 className="detail-section__head detail-section__head--static">Child Agendas ({children.length})</h3>
@@ -1433,6 +1436,7 @@ export function Register4ListPage() {
                     {pvParent.purpose && <span>{pvParent.purpose}</span>}
                     {docCount(pvParent.id) > 0 && <span style={{ display: "flex", alignItems: "center", gap: 3 }}><FileText size={11} /> {docCount(pvParent.id)}</span>}
                   </div>
+                  <AgendaDecisionContextDetails item={pvParent} compact />
                 </div>
               </div>
             </div>
@@ -1450,6 +1454,7 @@ export function Register4ListPage() {
                     {child.estimated_duration && <span style={{ display: "flex", alignItems: "center", gap: 2 }}><Clock size={10} /> {child.estimated_duration}</span>}
                     {docCount(child.id) > 0 && <span style={{ display: "flex", alignItems: "center", gap: 2 }}><FileText size={10} /> {docCount(child.id)}</span>}
                   </div>
+                  <AgendaDecisionContextDetails item={child} compact />
                 </div>
               </div>
             ))}
