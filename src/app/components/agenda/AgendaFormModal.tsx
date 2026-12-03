@@ -37,6 +37,7 @@ import { DocumentComposerModal } from "../documents/DocumentComposerModal";
 import { agendaReference, validateCompleteAgenda } from "./agendaCreationFields";
 import { agendaDurationInput, validateAgendaDuration, agendaDurationPayload } from "./agendaSchedulingFields";
 import { saveAgendaChildWithAck } from "./agendaChildPersistence";
+import { agendaBuilderPath, agendaBuilderOutline, agendaBuilderSiblings, agendaBuilderCanEdit, agendaBuilderHasChildren } from "./agendaBuilderHierarchy";
 import { requireAgendaDocumentLinkAck } from "./agendaDocumentLinkConfirmation";
 import { convayAuth } from "../../services/supabase/convayAuth";
 import { readAccessSnapshot } from "../../services/supabase/convayAccess";
@@ -314,6 +315,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   const [cf,         setCf]         = useState<ChildForm>({ ...EMPTY_CHILD });
   const [cDirty,     setCDirty]     = useState(false);
   const [cErr,       setCErr]       = useState<Partial<Record<string, string>>>({});
+  const [childParentId, setChildParentId] = useState<string | null>(null);
   const [childMode,  setChildMode]  = useState(false); // true = child form visible
   const [saving,     setSaving]     = useState(false);
   // Locks the entire child save/auto-draft journey until the SQL registry ACK.
@@ -399,10 +401,12 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
         duration_mins: agendaDurationInput(existing?.estimated_duration),
       });
       setParentId(agendaId);
+      setChildParentId(agendaId);
       setStage("builder");
       if (initialChildId) {
         const child = agendaReg.items.find(a => a.id === initialChildId);
-        if (child) {
+        if (child && agendaBuilderPath(child.id, agendaReg.items)?.[0]?.id === agendaId && child.id !== agendaId) {
+          setChildParentId(child.parent_agenda_id ?? agendaId);
           const cr = child as unknown as Record<string, string>;
           setCf({
             id:                initialChildId,
@@ -426,13 +430,14 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     } else {
       setPf({ ...EMPTY_PARENT, submitted_by: currentUser.name ?? "" });
       setParentId(null);
+      setChildParentId(null);
       setStage("parent");
       setCf({ ...EMPTY_CHILD });
       setChildMode(false);
     }
     setPDirty(false); setPErr({});
     setCDirty(false); setCErr({});
-    setPickerOpen(false); setSaving(false);
+    setPickerOpen(false); setSaving(false); pendingChildIdRef.current = null;
     setPendingFn(null); setMenuChildId(null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, agendaId]);
@@ -447,11 +452,11 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   const parentNum   = savedParent ? parentItems.indexOf(savedParent) + 1 : parentItems.length + 1;
   const parentTitle = pf.title.trim() || savedParent?.agenda_title || "New Agenda";
 
-  const children = parentId
-    ? agendaReg.items
-        .filter(a => a.parent_agenda_id === parentId && (a.agenda_level ?? 2) <= 2)
-        .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0))
-    : [];
+  const outlineRows = parentId ? agendaBuilderOutline(parentId, String(parentNum), agendaReg.items) : [];
+  const children = outlineRows.map(row => row.item);
+  const targetParent = childParentId ?? parentId;
+  const targetPath = targetParent ? agendaBuilderPath(targetParent, agendaReg.items) : null;
+  const isSubChild = targetPath?.length === 2;
 
   const linkedDocIds = cf.id
     ? linkReg.items.filter(l => l.agenda_id === cf.id).map(l => l.document_id)
@@ -547,6 +552,21 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
 
   async function persistChild(pid: string): Promise<string | null> {
     if (saving || childWriteInFlight.current) return null;
+    const destination = childParentId ?? pid;
+    const parentPath = agendaBuilderPath(destination, agendaReg.items);
+    if (!parentPath || parentPath[0]?.id !== pid || parentPath.length > 2 ||
+        !agendaBuilderCanEdit(parentPath)) {
+      toast.error("Select an editable parent within this agenda. Only three levels are supported.");
+      return null;
+    }
+    if (cf.id) {
+      const existingPath = agendaBuilderPath(cf.id, agendaReg.items);
+      if (!existingPath || existingPath[0]?.id !== pid ||
+          existingPath[existingPath.length - 2]?.id !== parentPath[parentPath.length - 1]?.id) {
+        toast.error("Agenda hierarchy changed. Reopen this item before saving.");
+        return null;
+      }
+    }
     if (savedParent && !EDITABLE_STATUSES.has(savedParent.approval_status)) {
       toast.error("Reopen the parent agenda before editing children."); return null;
     }
@@ -569,7 +589,9 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
           priority: cf.priority, voting_required: cf.voting_required, updated_at: now,
         } as never));
       }
-      const sibs = agendaReg.items.filter(a => a.parent_agenda_id === pid);
+      const parent = parentPath[parentPath.length - 1];
+      const sibs = agendaBuilderSiblings(parent.id, agendaReg.items);
+      const nextOrder = Math.max(0, ...sibs.map(a => a.display_order ?? 0)) + 1;
       const id = generateId("AGD", agendaReg.items.map(a => a.agenda_id));
       return await saveAgendaChildWithAck(id, () => agendaReg.add({
         id, agenda_id: id, agenda_title: cf.title.trim(), agenda_reference: id,
@@ -582,7 +604,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
         confidentiality: savedParent?.confidentiality ?? "Internal",
         estimated_duration: dur, voting_required: cf.voting_required, financial_impact: "",
         submission_date: now.slice(0, 10), approval_status: "Draft", created_at: now,
-        parent_agenda_id: pid, agenda_level: 2, display_order: sibs.length + 1,
+        parent_agenda_id: parent.id, agenda_level: parentPath.length + 1, display_order: nextOrder,
       } as never));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to save agenda item. Retry.");
@@ -647,10 +669,12 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
 
   async function moveChild(id: string, dir: "up" | "down") {
     if (saving) return;
-    const sibs = [...children];
+    const path = agendaBuilderPath(id, agendaReg.items);
+    if (!path || path[0]?.id !== parentId || path.length < 2 || !agendaBuilderCanEdit(path)) return;
+    const sibs = agendaBuilderSiblings(path[path.length - 2].id, agendaReg.items);
     const idx = sibs.findIndex(c => c.id === id);
     const swi = dir === "up" ? idx - 1 : idx + 1;
-    if (swi < 0 || swi >= sibs.length) return;
+    if (idx < 0 || swi < 0 || swi >= sibs.length || !agendaBuilderCanEdit([sibs[swi]])) return;
     setSaving(true);
     try {
       const firstRevision = agendaReg.getRevision?.(id);
@@ -675,10 +699,14 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   async function removeChild(id: string) {
     if (saving) return;
     const child = agendaReg.items.find(a => a.id === id);
-    if (!child || !EDITABLE_STATUSES.has(child.approval_status)
+    const path = agendaBuilderPath(id, agendaReg.items);
+    if (!child || !path || path[0]?.id !== parentId || path.length < 2 || !agendaBuilderCanEdit(path)
       || (savedParent && !EDITABLE_STATUSES.has(savedParent.approval_status))) {
       toast.error("Only editable draft/reopened child agendas may be removed.");
       return;
+    }
+    if (agendaBuilderHasChildren(id, agendaReg.items)) {
+      toast.error("Remove nested descendants before removing this agenda."); return;
     }
     setSaving(true);
     try {
@@ -758,7 +786,18 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
 
   // ── Open child form ───────────────────────────────────────────────────────
 
-  function openChildForm(child: AgendaSubmission | null) {
+  function openChildForm(child: AgendaSubmission | null, underId?: string) {
+    const destination = child?.parent_agenda_id ?? underId ?? parentId;
+    if (!destination || !parentId) return;
+    const path = agendaBuilderPath(destination, agendaReg.items);
+    if (!path || path[0]?.id !== parentId || path.length > 2 || !agendaBuilderCanEdit(path)) {
+      toast.error("Reopen the parent agenda before changing its children."); return;
+    }
+    if (child && !agendaBuilderCanEdit([child])) {
+      toast.error("Reopen this agenda before editing."); return;
+    }
+    setChildParentId(destination);
+    pendingChildIdRef.current = null;
     if (!child) {
       setCf({ ...EMPTY_CHILD }); setCDirty(false); setCErr({});
     } else {
@@ -854,11 +893,11 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     if (savedParent && !EDITABLE_STATUSES.has(savedParent.approval_status)) {
       toast.error("Reopen this agenda before changing submitted or approved content."); return;
     }
-    if (children.length === 0) {
+    if (children.filter(c => !c.archived_at).length === 0) {
       toast.error("Add at least one child agenda before saving.");
       return;
     }
-    const incomplete = children.filter(c => {
+    const incomplete = children.filter(c => !c.archived_at).filter(c => {
       const bare = (c.description ?? "").replace(/<[^>]*>/g, "").trim();
       return !c.agenda_title?.trim() || !bare || !parseDurMin(c.estimated_duration);
     });
@@ -1128,14 +1167,19 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                   <span style={{ fontSize: "0.72rem" }}>Click the button below to add one.</span>
                 </p>
               )}
-              {children.map((child, i) => {
+              {outlineRows.map(({ item: child, outline, level }) => {
+                const path = agendaBuilderPath(child.id, agendaReg.items);
+                const sibs = path && path.length > 1 ? agendaBuilderSiblings(path[path.length - 2].id, agendaReg.items) : [];
+                const i = sibs.findIndex(c => c.id === child.id);
+                const editable = !!path && agendaBuilderCanEdit(path);
+                const canMoveUp = editable && i > 0 && agendaBuilderCanEdit([sibs[i - 1]]);
+                const canMoveDown = editable && i >= 0 && i < sibs.length - 1 && agendaBuilderCanEdit([sibs[i + 1]]);
                 const isSelected = cf.id === child.id && isChildMode;
-                const isNew      = !cf.id && isChildMode && i === -1; // never true, just guard
                 const docCt      = linkReg.items.filter(l => l.agenda_id === child.id).length;
                 const durMin     = parseDurMin(child.estimated_duration);
                 const isMenuOpen = menuChildId === child.id;
                 return (
-                  <div key={child.id} data-cmenu={child.id} style={{ position: "relative", marginBottom: 4 }}>
+                  <div key={child.id} data-cmenu={child.id} style={{ position: "relative", marginBottom: 4, marginInlineStart: level > 2 ? 12 : 0 }}>
                     <div
                       onClick={() => withGuard(() => openChildForm(child))}
                       style={{
@@ -1150,17 +1194,17 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                       {/* Number + title row */}
                       <div style={{ display: "flex", alignItems: "flex-start", gap: 6, marginBottom: 5 }}>
                         <div style={{ display: "flex", flexDirection: "column", gap: 1, flexShrink: 0, marginTop: 1 }} onClick={e => e.stopPropagation()}>
-                          <button disabled={i === 0} onClick={() => moveChild(child.id, "up")} aria-label="Move up"
+                          <button disabled={!canMoveUp || saving} onClick={() => moveChild(child.id, "up")} aria-label="Move up"
                             style={{ background: "none", border: "none", cursor: i === 0 ? "default" : "pointer", padding: "1px", color: i === 0 ? "var(--color-border)" : "var(--color-text-secondary)", display: "flex", borderRadius: 3 }}>
                             <ChevronUp size={10} />
                           </button>
-                          <button disabled={i === children.length - 1} onClick={() => moveChild(child.id, "down")} aria-label="Move down"
+                          <button disabled={!canMoveDown || saving} onClick={() => moveChild(child.id, "down")} aria-label="Move down"
                             style={{ background: "none", border: "none", cursor: i === children.length - 1 ? "default" : "pointer", padding: "1px", color: i === children.length - 1 ? "var(--color-border)" : "var(--color-text-secondary)", display: "flex", borderRadius: 3 }}>
                             <ChevronDown size={10} />
                           </button>
                         </div>
                         <span style={{ fontSize: "0.68rem", fontWeight: 700, color: isSelected ? "var(--color-primary)" : "var(--color-text-secondary)", flexShrink: 0, paddingTop: 2, minWidth: 24 }}>
-                          {parentNum}.{i + 1}
+                          {outline}
                         </span>
                         <span style={{ flex: 1, fontSize: "0.82rem", fontWeight: 600, color: "var(--color-text-primary)", lineHeight: 1.3, wordBreak: "break-word", minWidth: 0 }}>
                           {child.agenda_title || <span style={{ color: "var(--color-text-secondary)", fontStyle: "italic", fontWeight: 400 }}>Untitled</span>}
@@ -1194,10 +1238,11 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                         onClick={e => e.stopPropagation()}
                       >
                         {[
-                          { label: "Edit",      action: () => { withGuard(() => openChildForm(child)); setMenuChildId(null); } },
-                          { label: "Move Up",   action: () => { moveChild(child.id, "up");   setMenuChildId(null); }, disabled: i === 0 },
-                          { label: "Move Down", action: () => { moveChild(child.id, "down"); setMenuChildId(null); }, disabled: i === children.length - 1 },
-                          { label: "Remove",    action: () => { setRemoveTargetId(child.id); setMenuChildId(null); }, danger: true },
+                          { label: "Edit",      action: () => { withGuard(() => openChildForm(child)); setMenuChildId(null); }, disabled: !editable },
+                          ...(level === 2 ? [{ label: "Add Sub-child Agenda", action: () => { withGuard(() => openChildForm(null, child.id)); setMenuChildId(null); }, disabled: !editable }] : []),
+                          { label: "Move Up",   action: () => { moveChild(child.id, "up");   setMenuChildId(null); }, disabled: !canMoveUp },
+                          { label: "Move Down", action: () => { moveChild(child.id, "down"); setMenuChildId(null); }, disabled: !canMoveDown },
+                          { label: "Remove",    action: () => { setRemoveTargetId(child.id); setMenuChildId(null); }, danger: true, disabled: !editable || agendaBuilderHasChildren(child.id, agendaReg.items) },
                         ].map(item => (
                           <button key={item.label} onClick={item.action} disabled={item.disabled}
                             style={{ display: "block", width: "100%", textAlign: "left", background: "none", border: "none",
@@ -1280,9 +1325,10 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                   <span style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)", maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {parentTitle}
                   </span>
+                  {isSubChild && <><span aria-hidden="true">›</span><span style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>{targetPath?.[1]?.agenda_title}</span></>}
                   <span style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>›</span>
                   <span style={{ fontSize: "0.72rem", fontWeight: 600, color: "var(--color-primary)" }}>
-                    {!cf.id ? "New Child Agenda" : "Edit Child Agenda"}
+                    {!cf.id ? (isSubChild ? "New Sub-child Agenda" : "New Child Agenda") : (isSubChild ? "Edit Sub-child Agenda" : "Edit Child Agenda")}
                   </span>
                   {!cf.id && (
                     <span style={{ marginLeft: "auto", fontSize: "0.7rem", color: "var(--color-text-secondary)", background: "var(--color-muted)", padding: "2px 8px", borderRadius: 4 }}>

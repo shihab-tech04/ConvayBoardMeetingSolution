@@ -28,6 +28,7 @@ import { UnifiedDataTable } from "../../components/tables/UnifiedDataTable";
 import { KpiRow } from "../../components/cards/KpiRow";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { collectAgendaRegisterDescendants, collectAgendaRegisterAncestors } from "./agendaRegisterDescendants";
+import { agendaBuilderPath } from "../../components/agenda/agendaBuilderHierarchy";
 import { buildAgendaPreviewOutline } from "./agendaPreviewOutline";
  import { submitAgendaWithHistory } from "./submitAgendaWithHistory";
 import { sanitizeAgendaHtml } from "../../utils/sanitizeAgendaHtml";
@@ -320,7 +321,9 @@ export function Register4ListPage() {
     const item = registry.items.find(a => a.id === agendaId);
     if (!item) return;
     if (item.parent_agenda_id) {
-      setEditAgendaId(item.parent_agenda_id); setInitialChildId(agendaId);
+      const path = agendaBuilderPath(agendaId, registry.items);
+      if (!path || path.length < 2) { toast.error("Agenda hierarchy is unavailable. Refresh and retry."); return; }
+      setEditAgendaId(path[0].id); setInitialChildId(agendaId);
     } else {
       setEditAgendaId(agendaId); setInitialChildId(childId ?? null);
     }
