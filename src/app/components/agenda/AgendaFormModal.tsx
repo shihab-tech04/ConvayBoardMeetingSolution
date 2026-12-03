@@ -321,6 +321,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   // Locks the entire child save/auto-draft journey until the SQL registry ACK.
   const childWriteInFlight = useRef(false);
   const [documentLinkBusy, setDocumentLinkBusy] = useState(false);
+  const documentLinkInFlight = useRef(false);
 
   // Document picker / uploader
   const [pickerOpen,   setPickerOpen]   = useState(false);
@@ -350,6 +351,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   // Ref used to pass the just-saved child ID into the uploader's onCreated callback
   // without relying on React state (which updates asynchronously)
   const pendingChildIdRef = useRef<string | null>(null);
+  const uploadTargetRef = useRef<string | null>(null);
 
   // ── User helpers ──────────────────────────────────────────────────────────
 
@@ -437,7 +439,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     }
     setPDirty(false); setPErr({});
     setCDirty(false); setCErr({});
-    setPickerOpen(false); setSaving(false); pendingChildIdRef.current = null;
+    setPickerOpen(false); setSaving(false); pendingChildIdRef.current = null; uploadTargetRef.current = null;
     setPendingFn(null); setMenuChildId(null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, agendaId]);
@@ -458,8 +460,9 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   const targetPath = targetParent ? agendaBuilderPath(targetParent, agendaReg.items) : null;
   const isSubChild = targetPath?.length === 2;
 
-  const linkedDocIds = cf.id
-    ? linkReg.items.filter(l => l.agenda_id === cf.id).map(l => l.document_id)
+  const attachmentAgendaId = stage === "parent" ? parentId : childMode ? cf.id : null;
+  const linkedDocIds = attachmentAgendaId
+    ? linkReg.items.filter(l => l.agenda_id === attachmentAgendaId).map(l => l.document_id)
     : [];
 
   // ── Validation ────────────────────────────────────────────────────────────
@@ -619,7 +622,13 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
 
   async function linkDoc(docId: string, childAgendaId: string, reportError = true): Promise<boolean> {
     if (linkReg.items.some(l => l.agenda_id === childAgendaId && l.document_id === docId)) return true;
-    if (documentLinkBusy) return false;
+    if (documentLinkInFlight.current) return false;
+    const target = agendaBuilderPath(childAgendaId, agendaReg.items);
+    if (!target || !agendaBuilderCanEdit(target)) {
+      if (reportError) toast.error("Reopen the agenda before attaching documents.");
+      return false;
+    }
+    documentLinkInFlight.current = true;
     const existing = linkReg.items.filter(l => l.agenda_id === childAgendaId);
     const lid = generateId("ADL", linkReg.items.map(l => l.id));
     setDocumentLinkBusy(true);
@@ -637,13 +646,16 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
       if (reportError) toast.error(error instanceof Error ? error.message : "Unable to link document.");
       await linkReg.refresh?.().catch(() => undefined);
       return false;
-    } finally { setDocumentLinkBusy(false); }
+    } finally { documentLinkInFlight.current = false; setDocumentLinkBusy(false); }
   }
 
   async function unlinkDoc(docId: string, childAgendaId: string) {
-    if (documentLinkBusy) return;
+    if (documentLinkInFlight.current) return;
+    const target = agendaBuilderPath(childAgendaId, agendaReg.items);
+    if (!target || !agendaBuilderCanEdit(target)) { toast.error("Reopen the agenda before unlinking documents."); return; }
     const link = linkReg.items.find(x => x.agenda_id === childAgendaId && x.document_id === docId);
     if (!link) return;
+    documentLinkInFlight.current = true;
     setDocumentLinkBusy(true);
     try {
       const removed = await linkReg.remove(link.id);
@@ -653,12 +665,12 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to unlink document.");
       await linkReg.refresh?.().catch(() => undefined);
-    } finally { setDocumentLinkBusy(false); }
+    } finally { documentLinkInFlight.current = false; setDocumentLinkBusy(false); }
   }
 
   function toggleDocLink(docId: string) {
-    const cid = cf.id ?? pendingChildIdRef.current;
-    if (!cid || documentLinkBusy) return;
+    const cid = attachmentAgendaId;
+    if (!cid || documentLinkInFlight.current) return;
     if (linkReg.items.some(l => l.agenda_id === cid && l.document_id === docId))
       void unlinkDoc(docId, cid);
     else
@@ -739,7 +751,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   // ── Guard child dirty ─────────────────────────────────────────────────────
 
   function withGuard(action: () => void) {
-    if (saving || childWriteInFlight.current) return;
+    if (saving || childWriteInFlight.current || documentLinkInFlight.current || uploaderOpen) return;
     if (cDirty) setPendingFn(() => action);
     else        action();
   }
@@ -770,18 +782,42 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     return cid;
   }
 
+  // The parent and child panels share one acknowledged attachment journey.
+  // Never use a child ID left behind by an earlier editor for a parent upload.
+  async function ensureAttachmentDraft(): Promise<string | null> {
+    if (saving || documentLinkInFlight.current || uploaderOpen) return null;
+    if (stage !== "parent") return ensureChildDraft();
+    if (parentId) {
+      const row = agendaReg.getById(parentId);
+      if (!row || !agendaBuilderCanEdit([row])) {
+        toast.error("Reopen the parent agenda before attaching documents."); return null;
+      }
+      return parentId;
+    }
+    if (!validateParentTitle()) return null;
+    setSaving(true);
+    try {
+      const id = await persistParent("Draft");
+      if (id) setPDirty(false);
+      return id;
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Agenda draft could not be saved.");
+      return null;
+    } finally { setSaving(false); }
+  }
+
   async function handleOpenUploader() {
-    const cid = await ensureChildDraft();
+    const cid = await ensureAttachmentDraft();
     if (!cid) return;
-    pendingChildIdRef.current = cid;
+    uploadTargetRef.current = cid;
     setUploaderOpen(true);
   }
 
   async function handleOpenPicker() {
-    const cid = await ensureChildDraft();
+    if (pickerOpen) { setPickerOpen(false); return; }
+    const cid = await ensureAttachmentDraft();
     if (!cid) return;
-    pendingChildIdRef.current = cid;
-    setPickerOpen(p => !p);
+    setPickerOpen(true);
   }
 
   // ── Open child form ───────────────────────────────────────────────────────
@@ -834,7 +870,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     try {
       if (await persistParent("Draft")) {
         setPDirty(false);
-        setStage("builder");
+        setStage("builder"); setPickerOpen(false);
       }
     } finally { setSaving(false); }
   }
@@ -944,7 +980,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   // ── Close guard ───────────────────────────────────────────────────────────
 
   function handleClose() {
-    if (saving) return; // Do not dismiss a pending server write as if it had completed.
+    if (saving || documentLinkInFlight.current || uploaderOpen) return; // Do not dismiss a pending server write as if it had completed.
     if (pDirty || cDirty) { setShowCloseGuard(true); return; }
     onClose();
   }
@@ -986,6 +1022,70 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
 
   const previewDoc = previewDocId ? docReg.items.find(d => d.id === previewDocId) : null;
   const isChildMode = childMode;
+
+  function renderDocumentAttachments() {
+    return (
+    <div style={{ borderTop: "1px solid var(--color-border)", paddingTop: "1.25rem" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
+        <span style={{ fontSize: "0.85rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
+          Documents {linkedDocIds.length > 0 && <span style={{ fontWeight: 400, color: "var(--color-text-secondary)" }}>({linkedDocIds.length})</span>}
+        </span>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button type="button" onClick={handleOpenUploader} disabled={saving || documentLinkBusy || uploaderOpen}
+            style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 12px", borderRadius: 6, border: "1px solid var(--color-border)", background: "var(--color-card)", cursor: "pointer", fontSize: "0.78rem", fontWeight: 500, color: "var(--color-foreground)" }}>
+            <Upload size={12} /> Upload
+          </button>
+          <button type="button" onClick={handleOpenPicker} disabled={saving || documentLinkBusy || uploaderOpen}
+            style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 12px", borderRadius: 6, border: `1px solid ${pickerOpen ? "var(--color-primary)" : "var(--color-border)"}`, background: pickerOpen ? "color-mix(in srgb, var(--color-primary) 6%, var(--color-card))" : "var(--color-card)", cursor: "pointer", fontSize: "0.78rem", fontWeight: 500, color: pickerOpen ? "var(--color-primary)" : "var(--color-foreground)" }}>
+            <BookOpen size={12} /> Library
+          </button>
+        </div>
+      </div>
+       {pickerOpen && (
+        <DocPickerPanel
+          linkedIds={linkedDocIds}
+          onToggle={toggleDocLink}
+          onPreview={id => setPreviewDocId(id)}
+          docReg={docReg}
+        />
+      )}
+       {linkedDocIds.length > 0 ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: pickerOpen ? 10 : 0 }}>
+          {linkedDocIds.map(docId => {
+            const doc = docReg.items.find(d => d.id === docId);
+              if (!doc) return null;
+            return (
+              <div key={docId} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", border: "1px solid var(--color-border)", borderRadius: 8, background: "var(--color-surface)" }}>
+                <FileText size={14} style={{ color: "var(--color-text-secondary)", flexShrink: 0 }} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: "0.83rem", fontWeight: 500, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {doc.doc_name ?? doc.file_name ?? docId}
+                  </div>
+                  <div style={{ fontSize: "0.7rem", color: "var(--color-text-secondary)", marginTop: 1 }}>
+                    {[doc.doc_type, doc.file_format, doc.version ? `v${doc.version}` : null, doc.approval_status].filter(Boolean).join(" · ")}
+                  </div>
+                </div>
+                <button type="button" onClick={() => setPreviewDocId(docId)} title="Preview"
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: "4px", color: "var(--color-text-secondary)", borderRadius: 4, display: "flex" }}>
+                  <Eye size={13} />
+                </button>
+                <button type="button" onClick={() => { const cid = attachmentAgendaId; if (cid) void unlinkDoc(docId, cid); }} title="Unlink"
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: "4px", color: "var(--color-text-secondary)", borderRadius: 4, display: "flex" }}>
+                  <X size={13} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : !pickerOpen && (
+        <p style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)", margin: 0, padding: "8px 0" }}>
+          No documents attached yet.
+        </p>
+      )}
+    </div>
+
+    );
+  }
 
   // ── Render ────────────────────────────────────────────────────────────────
 
@@ -1118,6 +1218,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                 />
                 {pErr.confidentiality && <p style={{ color: "#ef4444", fontSize: "0.73rem", margin: "3px 0 0" }}>{pErr.confidentiality}</p>}
               </div>
+              {renderDocumentAttachments()}
             </div>
           </div>
         </div>
@@ -1148,7 +1249,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                 {savedParent && <StatusBadge value={savedParent.approval_status} />}
                 {pDirty && <span style={{ fontSize: "0.65rem", fontWeight: 700, color: "#f59e0b", display: "flex", alignItems: "center", gap: 3 }}>● unsaved</span>}
               </div>
-              <Button variant="ghost" size="sm" onClick={() => withGuard(() => setStage("parent"))}>
+              <Button variant="ghost" size="sm" onClick={() => withGuard(() => { setStage("parent"); setPickerOpen(false); })}>
                 Edit Parent Details
               </Button>
               {children.length > 0 && (
@@ -1437,68 +1538,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                         {cErr.duration && <p style={{ color: "#ef4444", fontSize: "0.73rem", margin: "4px 0 0" }}>{cErr.duration}</p>}
                       </div>
 
-                      {/* Document Attachments — always visible; auto-drafts child on first attach */}
-                      <div style={{ borderTop: "1px solid var(--color-border)", paddingTop: "1.25rem" }}>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
-                          <span style={{ fontSize: "0.85rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
-                            Documents {linkedDocIds.length > 0 && <span style={{ fontWeight: 400, color: "var(--color-text-secondary)" }}>({linkedDocIds.length})</span>}
-                          </span>
-                          <div style={{ display: "flex", gap: 6 }}>
-                            <button type="button" onClick={handleOpenUploader} disabled={saving}
-                              style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 12px", borderRadius: 6, border: "1px solid var(--color-border)", background: "var(--color-card)", cursor: "pointer", fontSize: "0.78rem", fontWeight: 500, color: "var(--color-foreground)" }}>
-                              <Upload size={12} /> Upload
-                            </button>
-                            <button type="button" onClick={handleOpenPicker} disabled={saving}
-                              style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 12px", borderRadius: 6, border: `1px solid ${pickerOpen ? "var(--color-primary)" : "var(--color-border)"}`, background: pickerOpen ? "color-mix(in srgb, var(--color-primary) 6%, var(--color-card))" : "var(--color-card)", cursor: "pointer", fontSize: "0.78rem", fontWeight: 500, color: pickerOpen ? "var(--color-primary)" : "var(--color-foreground)" }}>
-                              <BookOpen size={12} /> Library
-                            </button>
-                          </div>
-                        </div>
-
-                        {pickerOpen && (
-                          <DocPickerPanel
-                            linkedIds={linkedDocIds}
-                            onToggle={toggleDocLink}
-                            onPreview={id => setPreviewDocId(id)}
-                            docReg={docReg}
-                          />
-                        )}
-
-                        {linkedDocIds.length > 0 ? (
-                          <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: pickerOpen ? 10 : 0 }}>
-                            {linkedDocIds.map(docId => {
-                              const doc = docReg.items.find(d => d.id === docId);
-                              if (!doc) return null;
-                              return (
-                                <div key={docId} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", border: "1px solid var(--color-border)", borderRadius: 8, background: "var(--color-surface)" }}>
-                                  <FileText size={14} style={{ color: "var(--color-text-secondary)", flexShrink: 0 }} />
-                                  <div style={{ flex: 1, minWidth: 0 }}>
-                                    <div style={{ fontSize: "0.83rem", fontWeight: 500, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                      {doc.doc_name ?? doc.file_name ?? docId}
-                                    </div>
-                                    <div style={{ fontSize: "0.7rem", color: "var(--color-text-secondary)", marginTop: 1 }}>
-                                      {[doc.doc_type, doc.file_format, doc.version ? `v${doc.version}` : null, doc.approval_status].filter(Boolean).join(" · ")}
-                                    </div>
-                                  </div>
-                                  <button type="button" onClick={() => setPreviewDocId(docId)} title="Preview"
-                                    style={{ background: "none", border: "none", cursor: "pointer", padding: "4px", color: "var(--color-text-secondary)", borderRadius: 4, display: "flex" }}>
-                                    <Eye size={13} />
-                                  </button>
-                                  <button type="button" onClick={() => { const cid = cf.id ?? pendingChildIdRef.current; if (cid) unlinkDoc(docId, cid); }} title="Unlink"
-                                    style={{ background: "none", border: "none", cursor: "pointer", padding: "4px", color: "var(--color-text-secondary)", borderRadius: 4, display: "flex" }}>
-                                    <X size={13} />
-                                  </button>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        ) : !pickerOpen && (
-                          <p style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)", margin: 0, padding: "8px 0" }}>
-                            No documents attached yet.
-                          </p>
-                        )}
-                      </div>
-
+                      {renderDocumentAttachments()}
                     </div>
                   </div>
                 </div>
@@ -1526,19 +1566,19 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     {/* Upload new document */}
     <DocumentComposerModal
       open={uploaderOpen}
-      onClose={() => setUploaderOpen(false)}
+      onClose={() => { setUploaderOpen(false); uploadTargetRef.current = null; }}
       initialSource="upload"
       sourceModule="agenda"
-      initialAgendaId={cf.id ?? null}
+      initialAgendaId={uploadTargetRef.current ?? attachmentAgendaId ?? null}
       onCreated={async docId => {
         try {
-          const cid = cf.id ?? pendingChildIdRef.current;
+          const cid = uploadTargetRef.current;
           await requireAgendaDocumentLinkAck(docId, cid, (documentId, agendaId) =>
             linkDoc(documentId, agendaId, false));
         } finally {
           // A successfully saved document stays in the library even if linking
           // fails; closing the composer exposes the existing retry picker.
-          setUploaderOpen(false);
+          setUploaderOpen(false); uploadTargetRef.current = null;
         }
       }}
     />
