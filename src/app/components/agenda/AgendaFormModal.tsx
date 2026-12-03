@@ -23,6 +23,9 @@ import {
   generateId,
   type AgendaSubmission,
   type AgendaDocumentLink,
+  type BoardDocument,
+  type DocumentVersion,
+  useDocumentVersionRegistry,
 } from "../../data/boardMeetingData";
 import { useBmsUserRegistry } from "../../data/bmsUsers";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
@@ -39,6 +42,8 @@ import { agendaDurationInput, validateAgendaDuration, agendaDurationPayload } fr
 import { saveAgendaChildWithAck } from "./agendaChildPersistence";
 import { agendaBuilderPath, agendaBuilderOutline, agendaBuilderSiblings, agendaBuilderCanEdit, agendaBuilderHasChildren } from "./agendaBuilderHierarchy";
 import { requireAgendaDocumentLinkAck } from "./agendaDocumentLinkConfirmation";
+import { resolveAgendaAttachmentVersion, resolvePinnedAgendaPreview } from "./agendaAttachmentVersions";
+import { documentContentStore } from "../../services/repositories/documentContentStore";
 import { convayAuth } from "../../services/supabase/convayAuth";
 import { readAccessSnapshot } from "../../services/supabase/convayAccess";
 import { finalizeOwnSuperAdminContent } from "../../services/supabase/convaySuperAdminAutoApproval";
@@ -294,6 +299,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   const agendaReg   = useAgendaRegistry();
   const govReg      = useGovernanceRegistry();
   const docReg      = useDocumentRegistry();
+  const versionReg  = useDocumentVersionRegistry();
   const linkReg     = useAgendaDocumentLinkRegistry();
   const userReg     = useBmsUserRegistry();
   const currentUser = useCurrentUser();
@@ -327,6 +333,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   const [pickerOpen,   setPickerOpen]   = useState(false);
   const [uploaderOpen, setUploaderOpen] = useState(false);
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
+  const [previewVersionId, setPreviewVersionId] = useState<string | undefined>();
 
   // Child context menu
   const [menuChildId, setMenuChildId] = useState<string | null>(null);
@@ -633,13 +640,26 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     const lid = generateId("ADL", linkReg.items.map(l => l.id));
     setDocumentLinkBusy(true);
     try {
+      // Read fresh version metadata from the same authorized registry used by the library.
+      const [docs, versions] = await Promise.all([
+        convayAuth.registry<BoardDocument>("bms.documents", "list"),
+        convayAuth.registry<DocumentVersion>("bms.documentVersions", "list"),
+      ]);
+      const pin = resolveAgendaAttachmentVersion(docId, docs.records.map(r => r.payload), versions.records.map(r => r.payload));
+      // A metadata row is not proof that the historical original exists.
+      const content = pin.document.content_type === "editor"
+        ? await documentContentStore.getEditorContent(pin.document.id, pin.versionId)
+        : await documentContentStore.getOriginalFile(pin.document.id, pin.versionId);
+      if (content === null) throw new Error("This version has no saved immutable content. Save a document version in the library before attaching it.");
       const saved = await linkReg.add({
-        id: lid, agenda_id: childAgendaId, document_id: docId,
+        id: lid, agenda_id: childAgendaId, document_id: docId, document_version_id: pin.versionId,
         linked_at: new Date().toISOString(), linked_by: currentUser.name,
         is_primary: existing.length === 0, display_order: existing.length + 1,
       } as AgendaDocumentLink);
       if (saved !== true) throw new Error("Document link was not saved in SQL.");
       await linkReg.refresh?.();
+      await versionReg.refresh?.();
+      await docReg.refresh?.();
       toast.success("Document linked.");
       return true;
     } catch (error) {
@@ -1020,7 +1040,19 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
 
   // ── Derived display ───────────────────────────────────────────────────────
 
-  const previewDoc = previewDocId ? docReg.items.find(d => d.id === previewDocId) : null;
+  const previewDoc = previewDocId ? docReg.items.find(d => d.id === previewDocId || d.doc_id === previewDocId) : null;
+  const previewVersion = previewDoc && previewVersionId
+    ? resolvePinnedAgendaPreview(previewDoc, previewVersionId, versionReg.items) : undefined;
+  function openAttachmentPreview(docId: string) {
+    const link = linkReg.items.find(l => l.agenda_id === attachmentAgendaId && l.document_id === docId);
+    const doc = docReg.items.find(d => d.id === docId || d.doc_id === docId);
+    if (!doc) { toast.error("Document is unavailable. Refresh and retry."); return; }
+    if (link?.document_version_id && !resolvePinnedAgendaPreview(doc, link.document_version_id, versionReg.items)) {
+      toast.error("The attached version is unavailable. Refresh the document library before retrying."); return;
+    }
+    setPreviewVersionId(link?.document_version_id || undefined);
+    setPreviewDocId(doc.id);
+  }
   const isChildMode = childMode;
 
   function renderDocumentAttachments() {
@@ -1045,27 +1077,28 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
         <DocPickerPanel
           linkedIds={linkedDocIds}
           onToggle={toggleDocLink}
-          onPreview={id => setPreviewDocId(id)}
+          onPreview={openAttachmentPreview}
           docReg={docReg}
         />
       )}
        {linkedDocIds.length > 0 ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: pickerOpen ? 10 : 0 }}>
           {linkedDocIds.map(docId => {
-            const doc = docReg.items.find(d => d.id === docId);
-              if (!doc) return null;
+            const doc = docReg.items.find(d => d.id === docId || d.doc_id === docId);
+            const link = linkReg.items.find(l => l.agenda_id === attachmentAgendaId && l.document_id === docId);
+            const pinned = doc && link?.document_version_id ? resolvePinnedAgendaPreview(doc, link.document_version_id, versionReg.items) : undefined;
             return (
               <div key={docId} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", border: "1px solid var(--color-border)", borderRadius: 8, background: "var(--color-surface)" }}>
                 <FileText size={14} style={{ color: "var(--color-text-secondary)", flexShrink: 0 }} />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: "0.83rem", fontWeight: 500, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {doc.doc_name ?? doc.file_name ?? docId}
+                    {doc?.doc_name ?? doc?.file_name ?? docId}
                   </div>
                   <div style={{ fontSize: "0.7rem", color: "var(--color-text-secondary)", marginTop: 1 }}>
-                    {[doc.doc_type, doc.file_format, doc.version ? `v${doc.version}` : null, doc.approval_status].filter(Boolean).join(" · ")}
+                    {[doc?.doc_type, doc?.file_format, link?.document_version_id ? (pinned ? `v${pinned.version_number}` : "Attached version unavailable") : "Legacy unpinned attachment", doc?.approval_status].filter(Boolean).join(" · ")}
                   </div>
                 </div>
-                <button type="button" onClick={() => setPreviewDocId(docId)} title="Preview"
+                <button type="button" onClick={() => openAttachmentPreview(docId)} title="Preview"
                   style={{ background: "none", border: "none", cursor: "pointer", padding: "4px", color: "var(--color-text-secondary)", borderRadius: 4, display: "flex" }}>
                   <Eye size={13} />
                 </button>
@@ -1551,15 +1584,15 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     </AppModal>
 
     {/* Document preview */}
-    {previewDocId && (
+    {previewDocId && (!previewVersionId || previewVersion) && (
       <UnifiedDocumentViewer
-        source={{ kind: "stored", documentId: previewDocId }}
+        source={{ kind: "stored", documentId: previewDocId, versionId: previewVersionId }}
         title={previewDoc?.doc_name ?? previewDoc?.file_name ?? previewDocId}
-        version={previewDoc?.version}
+        version={previewVersionId ? previewVersion?.version_number : previewDoc?.version}
         documentId={previewDocId}
         mimeType={previewDoc?.mime_type}
         fileName={previewDoc?.file_name}
-        onClose={() => setPreviewDocId(null)}
+        onClose={() => { setPreviewDocId(null); setPreviewVersionId(undefined); }}
       />
     )}
 
