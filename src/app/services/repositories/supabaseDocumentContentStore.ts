@@ -1,5 +1,6 @@
 import { convayAuth } from "../supabase/convayAuth";
 import type { StoredContent } from "../types/documents";
+import { validatePinnedOriginal } from "./documentOriginalIdentity";
 
 interface DbContent {
   id: string;
@@ -193,6 +194,7 @@ export const supabaseDocumentContentStore = {
   async getOriginalFile(documentId: string, versionId?: string): Promise<File | null> {
     const entry = await byId("file:" + documentId + ":" + (versionId ?? "latest"));
     if (!entry || !entry.storage_path) return null;
+    if (versionId !== undefined) validatePinnedOriginal(entry, documentId, versionId);
     const res = await convayAuth.authenticatedRequest(
       storage("authenticated/convay-documents/" + entry.storage_path),
     );
