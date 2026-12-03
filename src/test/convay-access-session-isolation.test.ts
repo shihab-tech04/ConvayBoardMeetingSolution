@@ -35,7 +35,14 @@ describe("access snapshot account/session isolation", () => {
     { is_super_admin: true, effective_permissions: [], roles: {} },
   ])("fails closed on malformed authorization response %#", async (malformed) => {
     vi.mocked(convayAuth.access)
-      .mockResolvedValueOnce({ is_super_admin: true, effective_permissions: ["mtg_view"] } as never)
+      .mockResolvedValueOnce({
+        is_super_admin: true, effective_permissions: ["mtg_view"],
+        user_role_ids: [], roles: [], user_assignments: [],
+        permissions: [{ id: "mtg_view", label: "View meetings", group_id: "meetings",
+          endpoint: "/meetings", method: "GET", service_name: "meetings",
+          access_label: "AUTHORIZE", status: "Active", is_custom: false,
+          created_at: "", updated_at: "" }],
+      } as never)
       .mockResolvedValueOnce(malformed as never)
       .mockResolvedValueOnce({ is_super_admin: false, effective_permissions: ["home_dashboard"] } as never);
     await reloadAccessSnapshot();
@@ -46,6 +53,15 @@ describe("access snapshot account/session isolation", () => {
     expect(mayVisitPath("/administration/roles-permissions/roles")).toBe(false);
     await reloadAccessSnapshot();
     expect(hasAccess("home_dashboard")).toBe(true);
+    expect(hasAccess("admin_users")).toBe(false);
+  });
+
+  it("rejects incomplete root registers without granting administrator access", async () => {
+    vi.mocked(convayAuth.access).mockResolvedValueOnce({
+      is_super_admin: true, effective_permissions: ["mtg_view"],
+    } as never);
+    await expect(reloadAccessSnapshot()).rejects.toThrow("Incomplete administrator access verification response");
+    expect(readAccessSnapshot()).toMatchObject({ loaded: false, is_super_admin: false, effective_permissions: [] });
     expect(hasAccess("admin_users")).toBe(false);
   });
 
