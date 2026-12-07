@@ -4,13 +4,16 @@ import { toast } from "sonner";
 import {
   Plus, Eye, CheckCircle, XCircle, RefreshCw, Edit2, Send,
   AlertTriangle, Clock, ChevronDown, ChevronUp, Trash2, Archive, FileText,
-  CheckCircle2, Circle, Users, MoreVertical,
+  CheckCircle2, Circle, Users, MoreVertical, Globe, LayoutPanelLeft,
 } from "lucide-react";
 import type { PageCfg, KpiDef, TableRow, ColDef, FilterDef } from "../modulePageUtils";
 import { fc, BADGE } from "../modulePageUtils";
 import {
   useAgendaRegistry,
   useAgendaDocumentLinkRegistry,
+  useDocumentRegistry,
+  useDocumentVersionRegistry,
+  useGovernanceRegistry,
   useMeetingRegistry,
   useLiveMeetingSessionRegistry,
   type Meeting,
@@ -22,6 +25,22 @@ import { useAccessSnapshot, hasAccess } from "../../services/supabase/convayAcce
 import { AgendaFormModal } from "../../components/agenda/AgendaFormModal";
 import { AgendaDecisionContextDetails } from "../../components/agenda/AgendaDecisionContextDetails";
 import { AgendaReviewDocuments } from "../../components/agenda/AgendaReviewDocuments";
+import { DocumentComposerModal } from "../../components/documents/DocumentComposerModal";
+import { UnifiedDocumentViewer } from "../../components/documents/UnifiedDocumentViewer";
+import { AgendaStudioErrorBoundary } from "../../components/agenda/studio/AgendaStudioErrorBoundary";
+import { AgendaSetupView } from "../../components/agenda/studio/AgendaSetupView";
+import { AgendaThreeColumnBuilder } from "../../components/agenda/studio/AgendaThreeColumnBuilder";
+import { AgendaTemplateGalleryView } from "../../components/agenda/studio/AgendaTemplateGalleryView";
+import { AgendaSendReviewView } from "../../components/agenda/studio/AgendaSendReviewView";
+import { AgendaReviewWorkspace } from "../../components/agenda/studio/AgendaReviewWorkspace";
+import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "../../components/agenda/studio/agendaLocalization";
+import {
+  deriveActorScopeForAgenda,
+  summarizeApprovalProgress,
+} from "../../components/agenda/studio/agendaPermissionsAndApproval";
+import { readAgendaStudioMetadata } from "../../components/agenda/studio/agendaStudioTypes";
+import type { AgendaAiTransport } from "../../components/agenda/studio/agendaAiAdapter";
+import { useAgendaStudioController } from "../../components/agenda/studio/useAgendaStudioController";
 import { Button } from "../../components/buttons/Button";
 import { StatusBadge } from "../../components/badges/StatusBadge";
 import { AppTextField } from "../../components/forms/AppTextField";
@@ -126,7 +145,7 @@ function cascadeStatusUp(
 
 // ── View / tab constants ──────────────────────────────────────────────────────
 
-type View = "all" | "approval" | "temp";
+type View = "all" | "mine" | "pending_mine" | "cc" | "temp" | "archived";
 
 const APPROVAL_QUEUE_STATUSES = new Set([
   "Pending Review", "Pending", "Pending Approval",
@@ -211,14 +230,22 @@ const CHILD_DRAWER_COLS = [
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
-export function Register4ListPage() {
+export interface Register4ListPageProps {
+  aiTransportOverride?: AgendaAiTransport;
+}
+
+export function Register4ListPage({ aiTransportOverride }: Register4ListPageProps = {}) {
   const registry    = useAgendaRegistry();
   const linkReg     = useAgendaDocumentLinkRegistry();
+  const docReg      = useDocumentRegistry();
+  const versionReg  = useDocumentVersionRegistry();
+  const govReg      = useGovernanceRegistry();
   const meetingReg  = useMeetingRegistry();
   const sessionReg  = useLiveMeetingSessionRegistry();
   const bmsUserReg  = useBmsUserRegistry();
   const access = useAccessSnapshot();
   const currentUser = useCurrentUser();
+  const [locale, setLocale] = useState<AgendaUiLocale>("en");
 
   // ── View state ────────────────────────────────────────────────────────────
   const [activeView, setActiveView] = useState<View>("all");
@@ -314,6 +341,28 @@ export function Register4ListPage() {
     return revision!;
   }
 
+  const governanceBodyOptions = useMemo(
+    () =>
+      govReg.items
+        .filter((b) => !["archived", "inactive", "deactivated"].includes(b.status?.toLowerCase() ?? ""))
+        .map((b) => b.body_name),
+    [govReg.items],
+  );
+
+  const studio = useAgendaStudioController({
+    registry,
+    linkReg,
+    docReg,
+    versionReg,
+    activeUsers,
+    governanceBodyOptions,
+    access,
+    currentUser,
+    requireAgendaRevision,
+    hasPermission,
+    aiTransportOverride,
+  });
+
   function openAdd() {
     // Mirror the SQL registry's agd_submit capability. A read-only user must
     // never be sent into a form that can only fail on Save.
@@ -325,20 +374,26 @@ export function Register4ListPage() {
       toast.error("Agenda data is not ready. Refresh it before creating an agenda.");
       return;
     }
-    setEditAgendaId(null); setInitialChildId(null); setModalOpen(true);
+    studio.openCreateSetup();
+  }
+  function openLegacyModal(agendaId: string | null, childId?: string | null) {
+    setEditAgendaId(agendaId); setInitialChildId(childId ?? null); setModalOpen(true);
   }
   function openEdit(agendaId: string, childId?: string | null) {
     const item = registry.items.find(a => a.id === agendaId);
     if (!item) return;
-    if (item.parent_agenda_id) {
-      const path = agendaBuilderPath(agendaId, registry.items);
-      if (!path || path.length < 2) { toast.error("Agenda hierarchy is unavailable. Refresh and retry."); return; }
-      setEditAgendaId(path[0].id); setInitialChildId(agendaId);
-    } else {
-      if (item.is_temporary && !localReviewContext(item).ready) { toast.error(localReviewContext(item).reason); return; }
-      setEditAgendaId(agendaId); setInitialChildId(childId ?? null);
+    if (item.is_temporary) {
+      if (!localReviewContext(item).ready) { toast.error(localReviewContext(item).reason); return; }
+      openLegacyModal(agendaId, childId);
+      return;
     }
-    setModalOpen(true);
+    const rootItem = item.parent_agenda_id ? (agendaBuilderPath(agendaId, registry.items)?.[0] ?? item) : item;
+    const rootStatus = rootItem.approval_status ?? "Draft";
+    if (["Draft", "Incomplete", "Reopened", "Revision Requested"].includes(rootStatus)) {
+      studio.openBuilder(childId ?? agendaId);
+      return;
+    }
+    studio.openReviewWorkspace(rootItem.id);
   }
   function closeModal() {
     setModalOpen(false); setEditAgendaId(null); setInitialChildId(null);
@@ -641,18 +696,26 @@ export function Register4ListPage() {
     return new Set(linkReg.items.filter(l => ids.has(l.agenda_id)).map(l => l.document_id)).size;
   }
 
-  // Build a parent table row
   function buildParentRow(parent: AgendaSubmission): TableRow {
     const children = collectAgendaRegisterDescendants(parent.id, allItems);
     const totalMin = children.reduce((s, c) => s + parseDurationMin(c.estimated_duration), 0);
     const docs     = uniqueDocCount(parent.id);
+    const studioMeta = readAgendaStudioMetadata(parent);
+    const progress = summarizeApprovalProgress(studioMeta);
+    const scope = deriveActorScopeForAgenda(parent, currentUser.id, currentUser.name, access);
     const childSearchText = children.map(c =>
       [c.agenda_title, c.purpose, resolveUserName(asRec(c).presenter_user_id ?? ""), c.approval_status].join(" ")
     ).join(" ");
+    const verDisplay = studioMeta.approved_version
+      ? `v${studioMeta.business_version} (Approved v${studioMeta.approved_version})`
+      : `v${studioMeta.business_version}`;
     return {
       id: parent.id,
       agenda_title:   parent.agenda_title ?? "",
       agenda_reference: parent.agenda_reference ?? "",
+      version_display: verDisplay,
+      approval_progress_display: progress.required > 0 ? progress.label : "—",
+      next_action_display: scope.nextActionText,
       child_count:    children.length,
       child_count_display: `${children.length} child${children.length !== 1 ? " agendas" : " agenda"}`,
       owner_name:     resolveUserName(parent.owner_user_id ?? ""),
@@ -673,23 +736,55 @@ export function Register4ListPage() {
   const parentRows = useMemo(() =>
     parentItems.map(buildParentRow),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [parentItems, linkReg.items, bmsUserReg.items],
+    [parentItems, linkReg.items, bmsUserReg.items, currentUser.id, access],
   );
 
-  // Approval queue: parents whose status is pending OR that have pending children
-  const approvalParentItems = useMemo(() =>
-    parentItems.filter(p => {
-      if (APPROVAL_QUEUE_STATUSES.has(p.approval_status ?? "")) return true;
-      return collectAgendaRegisterDescendants(p.id, allItems).some(c => APPROVAL_QUEUE_STATUSES.has(c.approval_status ?? ""));
+  const myParentItems = useMemo(() =>
+    parentItems.filter((p) => p.owner_user_id === currentUser.id || p.submitted_by === currentUser.name),
+    [parentItems, currentUser.id, currentUser.name],
+  );
+
+  const pendingMineParentItems = useMemo(() =>
+    parentItems.filter((p) => {
+      const sc = deriveActorScopeForAgenda(p, currentUser.id, currentUser.name, access);
+      if (sc.isUndecidedToApprover) return true;
+      const studioMeta = readAgendaStudioMetadata(p);
+      return REVIEW_DECISION_STATUSES.has(p.approval_status ?? "") && hasPermission("approve") && studioMeta.recipients_to.length === 0;
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [parentItems, allItems],
+    [parentItems, currentUser.id, currentUser.name, access],
   );
-  const approvalRows = useMemo(() =>
-    approvalParentItems.map(buildParentRow),
+
+  const ccParentItems = useMemo(() =>
+    parentItems.filter((p) => deriveActorScopeForAgenda(p, currentUser.id, currentUser.name, access).isCcRecipient),
+    [parentItems, currentUser.id, currentUser.name, access],
+  );
+
+  const archivedParentItems = useMemo(() =>
+    parentItems.filter((p) => p.approval_status === "Archived"),
+    [parentItems],
+  );
+
+  const myRows = useMemo(() => myParentItems.map(buildParentRow),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [approvalParentItems, linkReg.items, bmsUserReg.items],
+    [myParentItems, linkReg.items, bmsUserReg.items, currentUser.id, access],
   );
+  const pendingMineRows = useMemo(() => pendingMineParentItems.map(buildParentRow),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pendingMineParentItems, linkReg.items, bmsUserReg.items, currentUser.id, access],
+  );
+  const ccRows = useMemo(() => ccParentItems.map(buildParentRow),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ccParentItems, linkReg.items, bmsUserReg.items, currentUser.id, access],
+  );
+  const archivedRows = useMemo(() => archivedParentItems.map(buildParentRow),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [archivedParentItems, linkReg.items, bmsUserReg.items, currentUser.id, access],
+  );
+
+  // Approval queue count kept for KPIs and secondary compatibility
+  const approvalParentItems = pendingMineParentItems;
+  const approvalRows = pendingMineRows;
 
   // Temp-review rows (flat, unchanged behavior)
   const tempRows: TableRow[] = allItems
@@ -724,18 +819,33 @@ export function Register4ListPage() {
     return filteredParentRows.slice(start, start + PER_PAGE);
   }, [filteredParentRows, allPage]);
 
-  // ── Client-side search for Approval view ─────────────────────────────────
+  // ── Client-side search for scoped secondary views ─────────────────────────
 
-  const filteredApprovalRows = useMemo(() => {
+  const filterByApprovalSearch = (rows: TableRow[]) => {
     const q = approvalSearch.trim().toLowerCase();
-    if (!q) return approvalRows;
-    return approvalRows.filter(r => String(r._search ?? "").includes(q) || String(r.agenda_title ?? "").toLowerCase().includes(q));
-  }, [approvalRows, approvalSearch]);
+    if (!q) return rows;
+    return rows.filter(r => String(r._search ?? "").includes(q) || String(r.agenda_title ?? "").toLowerCase().includes(q));
+  };
 
-  const paginatedApprovalRows = useMemo(() => {
+  const activeScopedRows = useMemo(() => {
+    const base =
+      activeView === "mine"
+        ? myRows
+        : activeView === "pending_mine"
+          ? approvalRows
+          : activeView === "cc"
+            ? ccRows
+            : activeView === "archived"
+              ? archivedRows
+              : [];
+    return filterByApprovalSearch(base);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeView, myRows, approvalRows, ccRows, archivedRows, approvalSearch]);
+
+  const paginatedScopedRows = useMemo(() => {
     const start = (approvalPage - 1) * PER_PAGE;
-    return filteredApprovalRows.slice(start, start + PER_PAGE);
-  }, [filteredApprovalRows, approvalPage]);
+    return activeScopedRows.slice(start, start + PER_PAGE);
+  }, [activeScopedRows, approvalPage]);
 
   // ── KPIs ──────────────────────────────────────────────────────────────────
 
@@ -754,34 +864,40 @@ export function Register4ListPage() {
 
   const PARENT_COLS: ColDef[] = [
     fc("agenda_title", "Parent Agenda", {
+      truncate: "normal",
       renderCell: (_val, row) => (
-        <div>
+        <div style={{ minWidth: 160 }}>
           <span style={{ fontWeight: 600, fontSize: "0.875rem", color: "var(--color-text-primary)" }}>
             {String(row.agenda_title ?? "")}
           </span>
-          {row.agenda_reference && (
-            <div style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)", marginTop: 1 }}>
-              {String(row.agenda_reference)}
-            </div>
-          )}
+          <div style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)", marginTop: 2 }}>
+            {[row.agenda_reference, row.child_count_display].filter(Boolean).join(" · ")}
+          </div>
         </div>
       ),
     }),
-    fc("child_count_display", "Child Agendas"),
-    fc("owner_name",          "Owner"),
-    fc("total_duration",      "Total Duration"),
-    fc("doc_count_display",   "Documents"),
-    BADGE("approval_status",  "Status"),
-    fc("updated_at_display",  "Last Updated"),
+    fc("version_display",           "Version",      { truncate: "compact" }),
+    fc("approval_progress_display", "Approvals",    { truncate: "compact" }),
+    fc("next_action_display",       "Next Action",  { truncate: "normal" }),
+    BADGE("approval_status",        "Status"),
+    fc("updated_at_display",        "Last Updated", { truncate: "compact" }),
   ];
 
-  const TABLE_ACTIONS = [{ id: "view", label: "View", icon: Eye, color: "#6b7280" }];
+  const TABLE_ACTIONS = [
+    { id: "open", label: "Open", icon: LayoutPanelLeft, color: "var(--color-primary)" },
+    { id: "view", label: "Details", icon: Eye, color: "#6b7280" },
+  ];
 
   // ── Action click handler ──────────────────────────────────────────────────
 
   function handleTableAction(actionId: string, row: TableRow) {
+    const id = String(row.id ?? "");
+    if (actionId === "open") {
+      openEdit(id, null);
+      return;
+    }
     if (actionId === "view") {
-      openParentDrawer(String(row.id ?? ""));
+      openParentDrawer(id);
     }
   }
 
@@ -1213,135 +1329,308 @@ export function Register4ListPage() {
     return items.length > 0 ? items : undefined;
   })();
 
-  // ── Tab counts ────────────────────────────────────────────────────────────
+  const copy = AGENDA_STUDIO_COPY[locale];
 
   const tabs = [
-    { id: "all",      label: "All Agendas",      count: parentItems.length },
-    { id: "approval", label: "Approval Queue",   count: approvalParentItems.length },
-    { id: "temp",     label: "Temporary Review", count: tempRows.length },
+    { id: "all",          label: copy.tabs.all,               count: parentItems.length },
+    { id: "mine",         label: copy.tabs.mine,              count: myParentItems.length },
+    { id: "pending_mine", label: copy.tabs.pendingMyApproval, count: approvalParentItems.length },
+    { id: "cc",           label: copy.tabs.ccShared,          count: ccParentItems.length },
+    { id: "temp",         label: copy.tabs.temp,              count: tempRows.length },
+    { id: "archived",     label: copy.tabs.archived,          count: archivedParentItems.length },
   ];
+
+  const previewDoc = studio.previewTarget
+    ? docReg.items.find((d) => d.id === studio.previewTarget!.docId)
+    : null;
+  const previewVersion = studio.previewTarget?.versionId
+    ? versionReg.items.find((v) => v.id === studio.previewTarget!.versionId)
+    : undefined;
 
   // ── Render ────────────────────────────────────────────────────────────────
 
   return (
-    <>
-      {/* ── Page header ───────────────────────────────────────────── */}
-      <div style={{ padding: "20px 24px 0" }}>
-        <div className="table-page__header">
-          <div>
-            <h1 className="table-page__title">Agenda Management</h1>
-            <p className="table-page__desc">Build, organize, review, and approve agendas and their supporting documents.</p>
+    <AgendaStudioErrorBoundary onRecoverToRegister={studio.returnToRegister}>
+      {studio.stage === "setup" && (
+        <AgendaSetupView
+          mode={studio.setupMode}
+          locale={locale}
+          values={studio.setupValues}
+          recipientsTo={studio.setupTo}
+          recipientsCc={studio.setupCc}
+          activeUsers={activeUsers}
+          governanceBodyOptions={governanceBodyOptions}
+          access={access}
+          currentUserId={currentUser.id}
+          errors={studio.setupErrors}
+          saving={studio.saving}
+          onChangeValues={studio.setSetupValues}
+          onChangeRecipientsTo={studio.setSetupTo}
+          onChangeRecipientsCc={studio.setSetupCc}
+          onBack={studio.returnToRegister}
+          onSaveDraft={() => void studio.persistSetup("register")}
+          onContinue={() => void studio.persistSetup("builder")}
+        />
+      )}
+
+      {studio.stage === "builder" && studio.activeRoot && (
+        <AgendaThreeColumnBuilder
+          root={studio.activeRoot}
+          childItems={studio.activeDescendants}
+          studioMeta={studio.activeStudioMeta}
+          docLinks={linkReg.items}
+          documents={docReg.items}
+          versions={versionReg.items}
+          activeUsers={activeUsers}
+          governanceBodyOptions={governanceBodyOptions}
+          locale={locale}
+          selectedItemId={studio.selectedItemId || studio.activeRoot.id}
+          saving={studio.saving}
+          docBusy={studio.docBusy}
+          saveStatusText={studio.dirtyComposer ? AGENDA_STUDIO_COPY[locale].builder.unsavedChanges : studio.saveStatusText}
+          composerManager={studio.composerManager}
+          aiTransport={studio.aiTransport}
+          resolveUserName={resolveUserName}
+          onSelectItem={studio.setSelectedItemId}
+          onBackToSetup={() => studio.openEditSetup(studio.activeRoot!.id)}
+          onBackToRegister={studio.returnToRegister}
+          onGoToTemplates={() => studio.setStage("templates")}
+          onGoToSend={() => {
+            studio.setSendSubject(studio.activeStudioMeta.subject || studio.activeRoot!.agenda_title || "");
+            studio.setSendMessage(studio.activeStudioMeta.message || "");
+            studio.setStage("send");
+          }}
+          onAddItem={(pid) => void studio.handleAddItem(pid)}
+          onRenameItem={(id, title) => void studio.handleRenameItem(id, title)}
+          onDuplicateItem={(id) => void studio.handleDuplicateItem(id)}
+          onMoveDrop={studio.handleMoveDrop}
+          onMoveDirection={studio.handleMoveDirection}
+          onMoveToParent={studio.handleMoveToParent}
+          onRequestRemoveItem={(id) => studio.setRemoveConfirmItemId(id)}
+          onSaveItemFields={studio.handleSaveItemFields}
+          onSaveDescription={studio.handleSaveDescription}
+          onUploadDocument={(itemId) => {
+            studio.uploadTargetRef.current = itemId;
+            studio.setUploaderOpen(true);
+          }}
+          onToggleDocumentLink={studio.handleToggleDocLink}
+          onUnlinkDocument={(itemId, docId) => void studio.unlinkDocWithAck(itemId, docId)}
+          onPreviewDocument={(_itemId, docId) => studio.handlePreviewDoc(docId)}
+          onDirtyChange={studio.setDirtyComposer}
+        />
+      )}
+
+      {studio.stage === "templates" && studio.activeRoot && (
+        <AgendaTemplateGalleryView
+          root={studio.activeRoot}
+          childItems={studio.activeDescendants}
+          studioMeta={studio.activeStudioMeta}
+          docLinks={linkReg.items}
+          documents={docReg.items}
+          versions={versionReg.items}
+          locale={locale}
+          saving={studio.saving}
+          resolveUserName={resolveUserName}
+          onSelectTemplate={(key) => void studio.handleSelectTemplate(key)}
+          onBackToBuilder={() => studio.setStage("builder")}
+          onContinueToSend={() => {
+            studio.setSendSubject(studio.activeStudioMeta.subject || studio.activeRoot!.agenda_title || "");
+            studio.setSendMessage(studio.activeStudioMeta.message || "");
+            studio.setStage("send");
+          }}
+        />
+      )}
+
+      {studio.stage === "send" && studio.activeRoot && (
+        <AgendaSendReviewView
+          root={studio.activeRoot}
+          childItems={studio.activeDescendants}
+          studioMeta={studio.effectiveStudioForSend}
+          docLinks={linkReg.items}
+          documents={docReg.items}
+          versions={versionReg.items}
+          locale={locale}
+          currentUserId={currentUser.id}
+          access={access}
+          busy={studio.saving}
+          errorMessage={studio.actionError}
+          resolveUserName={resolveUserName}
+          onChangeSubject={studio.setSendSubject}
+          onChangeMessage={studio.setSendMessage}
+          onBack={() => studio.setStage("templates")}
+          onEditSetupRecipients={() => studio.openEditSetup(studio.activeRoot!.id)}
+          onSaveDraft={() => void studio.handleSaveDraftFromSend()}
+          onSendForApproval={() => void studio.handleSendForApproval()}
+          onSendAndSelfApprove={(mode) => void studio.handleSendAndSelfApprove(mode)}
+        />
+      )}
+
+      {studio.stage === "review" && studio.activeRoot && (
+        <AgendaReviewWorkspace
+          root={studio.activeRoot}
+          childItems={studio.activeDescendants}
+          allAgendas={allItems}
+          studioMeta={studio.activeStudioMeta}
+          docLinks={linkReg.items}
+          documents={docReg.items}
+          versions={versionReg.items}
+          locale={locale}
+          currentUserId={currentUser.id}
+          currentUserName={currentUser.name}
+          access={access}
+          busy={studio.saving}
+          errorMessage={studio.actionError}
+          resolveUserName={resolveUserName}
+          onBackToRegister={studio.returnToRegister}
+          onEditDraft={() => studio.openBuilder(studio.activeRoot!.id)}
+          onCreateNewVersion={() => void studio.handleCreateNewVersion()}
+          onApprove={(note) => void studio.handleReviewDecision("approved", "", note)}
+          onRequestRevision={(reason) => void studio.handleReviewDecision("revision_requested", reason)}
+          onReject={(reason, impact) => void studio.handleReviewDecision("rejected", reason, "", impact)}
+          onPostComment={(input) => void studio.handlePostComment(input)}
+          onPreviewDocument={(docId, versionId) => studio.handlePreviewDoc(docId, versionId)}
+        />
+      )}
+
+      {studio.stage === "register" && (
+        <>
+          {/* ── Page header ───────────────────────────────────────────── */}
+          <div style={{ padding: "20px 24px 0" }}>
+            <div className="table-page__header">
+              <div>
+                <h1 className="table-page__title">{copy.pageTitle}</h1>
+                <p className="table-page__desc">{copy.pageSubtitle}</p>
+              </div>
+              <div className="table-page__actions" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  leadingIcon={Globe}
+                  aria-label="Toggle agenda interface language"
+                  onClick={() => setLocale((l) => (l === "en" ? "bn" : "en"))}
+                >
+                  {locale === "en" ? "বাংলা" : "English"}
+                </Button>
+                {activeView === "all" && hasPermission("create") && !registry.error && (
+                  <Button type="button" variant="primary" size="lg" leadingIcon={Plus} onClick={openAdd}>
+                    {copy.createAgenda}
+                  </Button>
+                )}
+              </div>
+            </div>
           </div>
-          {activeView === "all" && hasPermission("create") && !registry.error && (
-            <div className="table-page__actions">
-              <Button type="button" variant="primary" size="lg" leadingIcon={Plus} onClick={openAdd}>
-                Add Agenda
-              </Button>
+
+          {registry.error && (
+            <div role="alert" style={{ margin: "12px 24px 0", padding: "12px 14px", border: "1px solid var(--color-border)", borderRadius: 8, background: "var(--color-surface)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+              <span style={{ color: "var(--color-text-primary)", fontSize: 13 }}>
+                Agenda data could not be loaded: {registry.error}
+              </span>
+              <Button type="button" variant="secondary" size="sm" onClick={() => { void registry.refresh?.().catch(() => undefined); }}>Retry loading</Button>
             </div>
           )}
-        </div>
-      </div>
 
-      {registry.error && (
-        <div role="alert" style={{ margin: "12px 24px 0", padding: "12px 14px", border: "1px solid var(--color-border)", borderRadius: 8, background: "var(--color-surface)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-          <span style={{ color: "var(--color-text-primary)", fontSize: 13 }}>
-            Agenda data could not be loaded: {registry.error}
-          </span>
-          <Button type="button" variant="secondary" size="sm" onClick={() => { void registry.refresh?.().catch(() => undefined); }}>Retry loading</Button>
-        </div>
-      )}
+          {/* ── KPI row — always visible ───────────────────────────────── */}
+          <div style={{ padding: "16px 24px 0" }}>
+            <KpiRow kpis={kpis} />
+          </div>
 
-      {/* ── KPI row — always visible ───────────────────────────────── */}
-      <div style={{ padding: "16px 24px 0" }}>
-        <KpiRow kpis={kpis} />
-      </div>
+          {/* ── All Agendas ────────────────────────────────────────────── */}
+          {activeView === "all" && (
+            <div style={{ padding: "16px 24px 0" }}>
+              <UnifiedDataTable
+                title={copy.tabs.all}
+                countLabel="parent agendas"
+                totalCount={filteredParentRows.length}
+                cols={PARENT_COLS}
+                rows={paginatedAllRows}
+                actions={TABLE_ACTIONS}
+                onActionClick={handleTableAction}
+                search={allSearch}
+                searchPlaceholder="Search agendas…"
+                onSearchChange={v => { setAllSearch(v); setAllPage(1); }}
+                filterDefs={AGENDA_FILTERS}
+                filterValues={allFilters}
+                appliedFilters={allApplied}
+                onFilterChange={(k, v) => setAllFilters(f => ({ ...f, [k]: v }))}
+                onApplyFilters={() => { setAllApplied({ ...allFilters }); setAllPage(1); }}
+                onResetFilters={() => { setAllFilters({}); setAllApplied({}); setAllPage(1); }}
+                page={allPage}
+                perPage={PER_PAGE}
+                onPageChange={setAllPage}
+                emptyLabel="No parent agendas found."
+                filteredEmptyLabel="No agendas match your search or filters."
+                mobileCardMapping={{ primary: "agenda_title", identifier: "agenda_reference", meta: ["version_display", "approval_progress_display"], status: "approval_status", date: "updated_at_display" }}
+                expandedRowIds={expandedParentIds}
+                onToggleRow={toggleExpand}
+                renderExpandedRow={renderExpandedRow}
+                renderExpandedMobileContent={renderExpandedMobileContent}
+                tabs={tabs}
+                activeTab={activeView}
+                onTabChange={(id) => { setActiveView(id as View); setApprovalPage(1); }}
+              />
+            </div>
+          )}
 
-      {/* ── All Agendas ────────────────────────────────────────────── */}
-      {activeView === "all" && (
-        <div style={{ padding: "16px 24px 0" }}>
-          <UnifiedDataTable
-            title="All Agendas"
-            countLabel="parent agendas"
-            totalCount={filteredParentRows.length}
-            cols={PARENT_COLS}
-            rows={paginatedAllRows}
-            actions={TABLE_ACTIONS}
-            onActionClick={handleTableAction}
-            search={allSearch}
-            searchPlaceholder="Search agendas…"
-            onSearchChange={v => { setAllSearch(v); setAllPage(1); }}
-            filterDefs={AGENDA_FILTERS}
-            filterValues={allFilters}
-            appliedFilters={allApplied}
-            onFilterChange={(k, v) => setAllFilters(f => ({ ...f, [k]: v }))}
-            onApplyFilters={() => { setAllApplied({ ...allFilters }); setAllPage(1); }}
-            onResetFilters={() => { setAllFilters({}); setAllApplied({}); setAllPage(1); }}
-            page={allPage}
-            perPage={PER_PAGE}
-            onPageChange={setAllPage}
-            emptyLabel="No parent agendas found."
-            filteredEmptyLabel="No agendas match your search or filters."
-            mobileCardMapping={{ primary: "agenda_title", identifier: "agenda_reference", meta: ["owner_name", "child_count_display"], status: "approval_status", date: "updated_at_display" }}
-            expandedRowIds={expandedParentIds}
-            onToggleRow={toggleExpand}
-            renderExpandedRow={renderExpandedRow}
-            renderExpandedMobileContent={renderExpandedMobileContent}
-            tabs={tabs}
-            activeTab={activeView}
-            onTabChange={(id) => setActiveView(id as View)}
-          />
-        </div>
-      )}
+          {/* ── Scoped Register Views (My, Pending My Approval, CC / Shared, Archived) ─── */}
+          {(activeView === "mine" || activeView === "pending_mine" || activeView === "cc" || activeView === "archived") && (
+            <div style={{ padding: "16px 24px 0" }}>
+              <UnifiedDataTable
+                title={
+                  activeView === "mine"
+                    ? copy.tabs.mine
+                    : activeView === "pending_mine"
+                      ? copy.tabs.pendingMyApproval
+                      : activeView === "cc"
+                        ? copy.tabs.ccShared
+                        : copy.tabs.archived
+                }
+                countLabel="agendas"
+                totalCount={activeScopedRows.length}
+                cols={PARENT_COLS}
+                rows={paginatedScopedRows}
+                actions={TABLE_ACTIONS}
+                onActionClick={handleTableAction}
+                search={approvalSearch}
+                searchPlaceholder="Search agendas…"
+                onSearchChange={v => { setApprovalSearch(v); setApprovalPage(1); }}
+                page={approvalPage}
+                perPage={PER_PAGE}
+                onPageChange={setApprovalPage}
+                emptyLabel="No agendas in this view."
+                filteredEmptyLabel="No results match your search."
+                mobileCardMapping={{ primary: "agenda_title", identifier: "agenda_reference", meta: ["version_display", "approval_progress_display"], status: "approval_status", date: "updated_at_display" }}
+                expandedRowIds={expandedParentIds}
+                onToggleRow={toggleExpand}
+                renderExpandedRow={renderExpandedRow}
+                renderExpandedMobileContent={renderExpandedMobileContent}
+                tabs={tabs}
+                activeTab={activeView}
+                onTabChange={(id) => { setActiveView(id as View); setApprovalPage(1); }}
+              />
+            </div>
+          )}
 
-      {/* ── Approval Queue ─────────────────────────────────────────── */}
-      {activeView === "approval" && (
-        <div style={{ padding: "16px 24px 0" }}>
-          <UnifiedDataTable
-            title="Approval Queue"
-            countLabel="agendas"
-            totalCount={filteredApprovalRows.length}
-            cols={PARENT_COLS}
-            rows={paginatedApprovalRows}
-            actions={TABLE_ACTIONS}
-            onActionClick={handleTableAction}
-            search={approvalSearch}
-            searchPlaceholder="Search approval queue…"
-            onSearchChange={v => { setApprovalSearch(v); setApprovalPage(1); }}
-            page={approvalPage}
-            perPage={PER_PAGE}
-            onPageChange={setApprovalPage}
-            emptyLabel="No agendas requiring approval."
-            filteredEmptyLabel="No results match your search."
-            mobileCardMapping={{ primary: "agenda_title", meta: ["owner_name", "child_count_display"], status: "approval_status", date: "updated_at_display" }}
-            expandedRowIds={expandedParentIds}
-            onToggleRow={toggleExpand}
-            renderExpandedRow={renderExpandedRow}
-            renderExpandedMobileContent={renderExpandedMobileContent}
-            tabs={tabs}
-            activeTab={activeView}
-            onTabChange={(id) => setActiveView(id as View)}
-          />
-        </div>
-      )}
-
-      {/* ── Temporary Review ───────────────────────────────────────── */}
-      {activeView === "temp" && (
-        <div style={{ padding: "16px 24px 0" }}>
-          <UnifiedDataTable
-            title="Temporary Review"
-            countLabel="agendas"
-            totalCount={tempRows.length}
-            cols={[...SHARED_COLS, fc("source_meeting_display","Source Meeting"), fc("review_availability","Review Availability")]}
-            rows={tempRows}
-            actions={TABLE_ACTIONS}
-            onActionClick={handleTableAction}
-            emptyLabel="No temporary review agendas."
-            mobileCardMapping={SHARED_MOBILE}
-            tabs={tabs}
-            activeTab={activeView}
-            onTabChange={(id) => setActiveView(id as View)}
-          />
-        </div>
+          {/* ── Temporary Review ───────────────────────────────────────── */}
+          {activeView === "temp" && (
+            <div style={{ padding: "16px 24px 0" }}>
+              <UnifiedDataTable
+                title={copy.tabs.temp}
+                countLabel="agendas"
+                totalCount={tempRows.length}
+                cols={[...SHARED_COLS, fc("source_meeting_display","Source Meeting"), fc("review_availability","Review Availability")]}
+                rows={tempRows}
+                actions={TABLE_ACTIONS}
+                onActionClick={handleTableAction}
+                emptyLabel="No temporary review agendas."
+                mobileCardMapping={SHARED_MOBILE}
+                tabs={tabs}
+                activeTab={activeView}
+                onTabChange={(id) => setActiveView(id as View)}
+              />
+            </div>
+          )}
+        </>
       )}
 
       {/* ── Agenda Detail Drawer ────────────────────────────────────── */}
@@ -1552,6 +1841,55 @@ export function Register4ListPage() {
           </AppModal>
         );
       })()}
-    </>
+
+      {/* ── Studio Upload New Document ───────────────────────────────── */}
+      <DocumentComposerModal
+        open={studio.uploaderOpen}
+        onClose={() => { studio.setUploaderOpen(false); studio.uploadTargetRef.current = null; }}
+        initialSource="upload"
+        sourceModule="agenda"
+        initialAgendaId={studio.uploadTargetRef.current ?? (studio.selectedItemId || studio.activeRoot?.id || null)}
+        onCreated={async (docId) => {
+          try {
+            const targetId = studio.uploadTargetRef.current ?? studio.selectedItemId ?? studio.activeRoot?.id ?? null;
+            await studio.requireAgendaDocumentLinkAck(docId, targetId, (documentId, agendaId) =>
+              studio.linkDocWithAck(documentId, agendaId, false),
+            );
+          } finally {
+            studio.setUploaderOpen(false);
+            studio.uploadTargetRef.current = null;
+          }
+        }}
+      />
+
+      {/* ── Studio Document Preview ──────────────────────────────────── */}
+      {previewDoc && (!studio.previewTarget?.versionId || previewVersion) && (
+        <UnifiedDocumentViewer
+          source={{
+            kind: "stored",
+            documentId: previewDoc.id,
+            versionId: studio.previewTarget?.versionId,
+          }}
+          title={previewDoc.doc_name ?? previewDoc.file_name ?? previewDoc.id}
+          version={studio.previewTarget?.versionId ? previewVersion?.version_number : previewDoc.version}
+          documentId={previewDoc.id}
+          mimeType={previewDoc.mime_type}
+          fileName={previewDoc.file_name}
+          onClose={() => studio.setPreviewTarget(null)}
+        />
+      )}
+
+      {/* ── Studio Remove Outline Item Confirm ───────────────────────── */}
+      {studio.removeConfirmItemId && (
+        <SConfirmModal
+          title="Remove Agenda Item?"
+          message="This agenda item and its document links will be removed. The documents remain in the library."
+          confirmLabel="Remove"
+          danger
+          onConfirm={() => { void studio.executeRemoveConfirmedItem(); }}
+          onClose={() => studio.setRemoveConfirmItemId(null)}
+        />
+      )}
+    </AgendaStudioErrorBoundary>
   );
 }

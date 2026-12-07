@@ -1,0 +1,500 @@
+import React, { useEffect, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  FolderOpen,
+  GripVertical,
+  MoreHorizontal,
+  Plus,
+} from "lucide-react";
+import type { AgendaSubmission } from "../../../data/boardMeetingData";
+import { eligibleTargetParents, type DropPlacement, type OutlineNode } from "./agendaHierarchyEngine";
+import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
+
+export interface AgendaOutlinePanelProps {
+  rootId: string;
+  nodes: readonly OutlineNode[];
+  allItems: readonly AgendaSubmission[];
+  selectedItemId: string;
+  locale: AgendaUiLocale;
+  busy: boolean;
+  onSelectItem: (itemId: string) => void;
+  onAddItem: (parentId: string) => void;
+  onRenameItem: (itemId: string, nextTitle: string) => void;
+  onDuplicateItem: (itemId: string) => void;
+  onMoveDrop: (sourceId: string, targetId: string, placement: DropPlacement) => void;
+  onMoveDirection: (itemId: string, direction: "up" | "down") => void;
+  onMoveToParent: (itemId: string, targetParentId: string) => void;
+  onRequestRemoveItem: (itemId: string) => void;
+}
+
+export function AgendaOutlinePanel({
+  rootId,
+  nodes,
+  allItems,
+  selectedItemId,
+  locale,
+  busy,
+  onSelectItem,
+  onAddItem,
+  onRenameItem,
+  onDuplicateItem,
+  onMoveDrop,
+  onMoveDirection,
+  onMoveToParent,
+  onRequestRemoveItem,
+}: AgendaOutlinePanelProps) {
+  const copy = AGENDA_STUDIO_COPY[locale].builder;
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
+  const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [moveSubmenuId, setMoveSubmenuId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropHint, setDropHint] = useState<{ targetId: string; placement: DropPlacement } | null>(null);
+
+  useEffect(() => {
+    if (!menuOpenId) return;
+    const handler = (e: MouseEvent) => {
+      if (!(e.target as Element).closest(`[data-outline-menu="${menuOpenId}"]`)) {
+        setMenuOpenId(null);
+        setMoveSubmenuId(null);
+      }
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [menuOpenId]);
+
+  const toggleCollapse = (id: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const rootEditable = nodes[0]?.editable ?? false;
+
+  const visibleNodes = nodes.filter((node) => {
+    if (node.level === 3 && node.parentId && collapsedIds.has(node.parentId)) {
+      return false;
+    }
+    return true;
+  });
+
+  const commitRename = (id: string) => {
+    const clean = renameDraft.trim();
+    setRenamingId(null);
+    if (clean) onRenameItem(id, clean);
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          padding: "10px 12px",
+          borderBottom: "1px solid var(--color-border)",
+          flexShrink: 0,
+        }}
+      >
+        <span style={{ fontSize: "0.78rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em", color: "var(--color-text-secondary)" }}>
+          {copy.outlineTitle}
+        </span>
+        {rootEditable && (
+          <button
+            type="button"
+            aria-label={copy.addItem}
+            onClick={() => onAddItem(rootId)}
+            disabled={busy}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              padding: "4px 8px",
+              borderRadius: 6,
+              border: "1px solid var(--color-border)",
+              background: "var(--color-surface)",
+              color: "var(--color-primary)",
+              fontSize: "0.75rem",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            <Plus size={12} aria-hidden="true" />
+            <span>Add</span>
+          </button>
+        )}
+      </div>
+
+      <nav aria-label={copy.outlineTitle} style={{ flex: 1, overflowY: "auto", padding: "8px 6px" }}>
+        {visibleNodes.map((node) => {
+          const isRoot = node.level === 1;
+          const isSelected = selectedItemId === node.item.id;
+          const isCollapsed = collapsedIds.has(node.item.id);
+          const isMenuOpen = menuOpenId === node.item.id;
+          const indentPx = node.level === 1 ? 4 : node.level === 2 ? 12 : 28;
+          const siblingsSameParent = nodes.filter(
+            (n) => n.parentId === node.parentId && n.level === node.level,
+          );
+          const siblingIndex = siblingsSameParent.findIndex((n) => n.item.id === node.item.id);
+          const canUp = node.editable && !isRoot && siblingIndex > 0;
+          const canDown = node.editable && !isRoot && siblingIndex >= 0 && siblingIndex < siblingsSameParent.length - 1;
+          const eligibleParents = isRoot ? [] : eligibleTargetParents(rootId, node.item.id, allItems);
+          const dropBefore = dropHint?.targetId === node.item.id && dropHint.placement === "before";
+          const dropInside = dropHint?.targetId === node.item.id && dropHint.placement === "inside";
+          const dropAfter = dropHint?.targetId === node.item.id && dropHint.placement === "after";
+
+          return (
+            <div
+              key={node.item.id}
+              data-outline-menu={node.item.id}
+              style={{
+                position: "relative",
+                marginBottom: 2,
+                borderTop: dropBefore ? "2px solid var(--color-primary)" : "2px solid transparent",
+                borderBottom: dropAfter ? "2px solid var(--color-primary)" : "2px solid transparent",
+              }}
+              draggable={!isRoot && node.editable && !busy}
+              onDragStart={(e) => {
+                if (isRoot || !node.editable) return;
+                setDraggingId(node.item.id);
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", node.item.id);
+              }}
+              onDragEnd={() => {
+                setDraggingId(null);
+                setDropHint(null);
+              }}
+              onDragOver={(e) => {
+                if (!draggingId || draggingId === node.item.id) return;
+                e.preventDefault();
+                const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
+                const relY = e.clientY - rect.top;
+                let placement: DropPlacement = "inside";
+                if (!isRoot) {
+                  if (relY < rect.height * 0.28) placement = "before";
+                  else if (relY > rect.height * 0.72) placement = "after";
+                  else placement = node.level === 2 ? "inside" : "after";
+                }
+                setDropHint({ targetId: node.item.id, placement });
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const sourceId = draggingId || e.dataTransfer.getData("text/plain");
+                const placement = dropHint?.targetId === node.item.id ? dropHint.placement : isRoot ? "inside" : "after";
+                setDraggingId(null);
+                setDropHint(null);
+                if (sourceId && sourceId !== node.item.id) {
+                  onMoveDrop(sourceId, node.item.id, placement);
+                }
+              }}
+            >
+              <div
+                role="button"
+                tabIndex={0}
+                aria-current={isSelected ? "true" : undefined}
+                onClick={() => onSelectItem(node.item.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelectItem(node.item.id);
+                  } else if (e.altKey && e.key === "ArrowUp" && canUp) {
+                    e.preventDefault();
+                    onMoveDirection(node.item.id, "up");
+                  } else if (e.altKey && e.key === "ArrowDown" && canDown) {
+                    e.preventDefault();
+                    onMoveDirection(node.item.id, "down");
+                  }
+                }}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 5,
+                  padding: `6px 6px 6px ${indentPx}px`,
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  background: dropInside
+                    ? "var(--color-primary-alpha-12)"
+                    : isSelected
+                      ? "var(--color-surface-selected)"
+                      : "transparent",
+                  color: isSelected ? "var(--color-primary)" : "var(--color-text-primary)",
+                  outline: "none",
+                }}
+              >
+                {node.level === 2 && node.hasChildren ? (
+                  <button
+                    type="button"
+                    aria-label={isCollapsed ? "Expand child items" : "Collapse child items"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleCollapse(node.item.id);
+                    }}
+                    style={{ border: "none", background: "transparent", padding: 2, cursor: "pointer", color: "var(--color-text-secondary)", display: "flex" }}
+                  >
+                    {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                  </button>
+                ) : (
+                  <span style={{ width: 17, display: "inline-flex", justifyContent: "center", flexShrink: 0, color: "var(--color-text-muted)" }}>
+                    {!isRoot && node.editable ? (
+                      <GripVertical size={12} aria-hidden="true" />
+                    ) : isRoot ? (
+                      <FolderOpen size={13} aria-hidden="true" />
+                    ) : (
+                      <FileText size={12} aria-hidden="true" />
+                    )}
+                  </span>
+                )}
+
+                {!isRoot && (
+                  <span
+                    style={{
+                      fontSize: "0.74rem",
+                      fontWeight: 700,
+                      fontVariantNumeric: "tabular-nums",
+                      color: isSelected ? "var(--color-primary)" : "var(--color-text-secondary)",
+                      minWidth: node.level === 3 ? 28 : 18,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {node.serial}
+                  </span>
+                )}
+
+                {renamingId === node.item.id ? (
+                  <input
+                    autoFocus
+                    value={renameDraft}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onBlur={() => commitRename(node.item.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") commitRename(node.item.id);
+                      if (e.key === "Escape") setRenamingId(null);
+                    }}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      border: "1px solid var(--color-primary)",
+                      borderRadius: 4,
+                      padding: "2px 6px",
+                      fontSize: "0.8rem",
+                      background: "var(--color-input-background)",
+                      color: "var(--color-text-primary)",
+                    }}
+                  />
+                ) : (
+                  <span
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      fontSize: isRoot ? "0.83rem" : "0.81rem",
+                      fontWeight: isRoot || isSelected ? 600 : 500,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {node.item.agenda_title || "Untitled"}
+                  </span>
+                )}
+
+                {node.editable && (
+                  <button
+                    type="button"
+                    aria-label={`Options for ${node.item.agenda_title || node.serial}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMoveSubmenuId(null);
+                      setMenuOpenId(isMenuOpen ? null : node.item.id);
+                    }}
+                    style={{
+                      border: "none",
+                      background: "transparent",
+                      padding: "3px 4px",
+                      borderRadius: 4,
+                      cursor: "pointer",
+                      color: "var(--color-text-secondary)",
+                      display: "flex",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <MoreHorizontal size={14} />
+                  </button>
+                )}
+              </div>
+
+              {isMenuOpen && (
+                <div
+                  role="menu"
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    position: "absolute",
+                    right: 6,
+                    top: "100%",
+                    zIndex: 50,
+                    minWidth: 184,
+                    background: "var(--color-surface)",
+                    border: "1px solid var(--color-border)",
+                    borderRadius: 8,
+                    boxShadow: "var(--shadow-md)",
+                    padding: "4px",
+                  }}
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setRenameDraft(node.item.agenda_title ?? "");
+                      setRenamingId(node.item.id);
+                      setMenuOpenId(null);
+                    }}
+                    style={menuBtnStyle()}
+                  >
+                    Rename
+                  </button>
+
+                  {node.level < 3 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onAddItem(node.item.id);
+                        setMenuOpenId(null);
+                      }}
+                      style={menuBtnStyle()}
+                    >
+                      {isRoot ? copy.addItem : copy.addChild}
+                    </button>
+                  )}
+
+                  {!isRoot && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onDuplicateItem(node.item.id);
+                          setMenuOpenId(null);
+                        }}
+                        style={menuBtnStyle()}
+                      >
+                        Duplicate
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={!canUp}
+                        onClick={() => {
+                          onMoveDirection(node.item.id, "up");
+                          setMenuOpenId(null);
+                        }}
+                        style={menuBtnStyle(canUp)}
+                      >
+                        Move up
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={!canDown}
+                        onClick={() => {
+                          onMoveDirection(node.item.id, "down");
+                          setMenuOpenId(null);
+                        }}
+                        style={menuBtnStyle(canDown)}
+                      >
+                        Move down
+                      </button>
+                      {node.level === 3 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            onMoveToParent(node.item.id, rootId);
+                            setMenuOpenId(null);
+                          }}
+                          style={menuBtnStyle()}
+                        >
+                          Promote to top item
+                        </button>
+                      )}
+                      {eligibleParents.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => setMoveSubmenuId(moveSubmenuId === node.item.id ? null : node.item.id)}
+                            style={menuBtnStyle()}
+                          >
+                            Move to parent…
+                          </button>
+                          {moveSubmenuId === node.item.id && (
+                            <div style={{ paddingLeft: 10, borderTop: "1px solid var(--color-border-subtle)", marginTop: 2, paddingTop: 2 }}>
+                              {eligibleParents
+                                .filter((p) => p.id !== (node.parentId ?? rootId))
+                                .map((p) => (
+                                  <button
+                                    key={p.id}
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      onMoveToParent(node.item.id, p.id);
+                                      setMenuOpenId(null);
+                                      setMoveSubmenuId(null);
+                                    }}
+                                    style={menuBtnStyle()}
+                                  >
+                                    ↳ {p.label}
+                                  </button>
+                                ))}
+                            </div>
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={node.hasChildren}
+                        onClick={() => {
+                          onRequestRemoveItem(node.item.id);
+                          setMenuOpenId(null);
+                        }}
+                        style={menuBtnStyle(!node.hasChildren, true)}
+                      >
+                        {node.hasChildren ? "Remove (empty children first)" : "Remove"}
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}
+
+function menuBtnStyle(enabled = true, danger = false): React.CSSProperties {
+  return {
+    display: "block",
+    width: "100%",
+    textAlign: "left",
+    padding: "6px 10px",
+    borderRadius: 5,
+    border: "none",
+    background: "transparent",
+    cursor: enabled ? "pointer" : "not-allowed",
+    fontSize: "0.78rem",
+    color: !enabled
+      ? "var(--color-text-muted)"
+      : danger
+        ? "var(--color-error)"
+        : "var(--color-text-primary)",
+  };
+}

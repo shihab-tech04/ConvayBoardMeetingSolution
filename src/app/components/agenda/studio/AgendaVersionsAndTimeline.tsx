@@ -1,0 +1,374 @@
+import React, { useMemo, useState } from "react";
+import { ArrowRight, Clock, GitCompare, History, Lock } from "lucide-react";
+import type {
+  AgendaDocumentLink,
+  AgendaSubmission,
+  BoardDocument,
+  DocumentVersion,
+} from "../../../data/boardMeetingData";
+import { formatAgendaHistoryTimestamp } from "../../../pages/register-stock/agendaHistoryPresentation";
+import { StatusBadge } from "../../badges/StatusBadge";
+import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
+import { buildFrozenAgendaSnapshot, diffAgendaSnapshots } from "./agendaVersionDiff";
+import {
+  createDefaultStudioMetadata,
+  type AgendaStudioMetadata,
+  type AgendaVersionSnapshot,
+} from "./agendaStudioTypes";
+
+export interface AgendaVersionsViewProps {
+  root: AgendaSubmission;
+  allAgendas: readonly AgendaSubmission[];
+  docLinks: readonly AgendaDocumentLink[];
+  documents: readonly BoardDocument[];
+  versions: readonly DocumentVersion[];
+  studioMeta: AgendaStudioMetadata;
+  resolveUserName: (id: string) => string;
+}
+
+function hydrateSnapshotSubmission(raw: Record<string, unknown>): AgendaSubmission {
+  return raw as unknown as AgendaSubmission;
+}
+
+export function AgendaVersionsView({
+  root,
+  allAgendas,
+  docLinks,
+  documents,
+  versions,
+  studioMeta,
+  resolveUserName,
+}: AgendaVersionsViewProps) {
+  const workingSnapshot = useMemo<AgendaVersionSnapshot>(
+    () =>
+      buildFrozenAgendaSnapshot({
+        parent: root,
+        allAgendas,
+        docLinks,
+        studio: studioMeta,
+        actorName: root.submitted_by || "Maker",
+        at: root.updated_at || root.created_at || new Date().toISOString(),
+        status: root.approval_status || "Draft",
+      }),
+    [root, allAgendas, docLinks, studioMeta],
+  );
+
+  const versionChoices = useMemo(() => {
+    const snaps = [...studioMeta.snapshots].sort((a, b) => a.version_number - b.version_number);
+    const hasCurrentSnap = snaps.some((s) => s.version_number === studioMeta.business_version);
+    const list: Array<{ id: string; label: string; badge?: string; snapshot: AgendaVersionSnapshot }> = snaps.map((s) => ({
+      id: `v${s.version_number}`,
+      label: `v${s.version_number}${studioMeta.approved_version === s.version_number ? " (Approved)" : ""}`,
+      badge: s.approval_status,
+      snapshot: s,
+    }));
+    if (!hasCurrentSnap) {
+      list.push({
+        id: `draft-v${studioMeta.business_version}`,
+        label: `v${studioMeta.business_version} (Working Draft)`,
+        badge: root.approval_status || "Draft",
+        snapshot: workingSnapshot,
+      });
+    }
+    return list;
+  }, [studioMeta, root.approval_status, workingSnapshot]);
+
+  const [selectedId, setSelectedId] = useState<string>(
+    versionChoices[versionChoices.length - 1]?.id ?? "",
+  );
+  const [compareFromId, setCompareFromId] = useState<string>(
+    versionChoices.length >= 2 ? versionChoices[0].id : "",
+  );
+  const [compareToId, setCompareToId] = useState<string>(
+    versionChoices[versionChoices.length - 1]?.id ?? "",
+  );
+
+  const activeEntry =
+    versionChoices.find((c) => c.id === selectedId) ?? versionChoices[versionChoices.length - 1];
+  const fromSnap = versionChoices.find((c) => c.id === compareFromId)?.snapshot;
+  const toSnap = versionChoices.find((c) => c.id === compareToId)?.snapshot;
+
+  const diffs = useMemo(() => {
+    if (!fromSnap || !toSnap || fromSnap === toSnap) return [];
+    return diffAgendaSnapshots(fromSnap, toSnap);
+  }, [fromSnap, toSnap]);
+
+  const activeSnap = activeEntry?.snapshot ?? workingSnapshot;
+  const activeMeta = createDefaultStudioMetadata({
+    ...studioMeta,
+    business_version: activeSnap.version_number,
+    template_key: activeSnap.template_key,
+    template_revision: activeSnap.template_revision,
+    recipients_to: activeSnap.recipients_to,
+    recipients_cc: activeSnap.recipients_cc,
+    subject: activeSnap.subject ?? "",
+    message: activeSnap.message ?? "",
+  });
+
+  return (
+    <div data-testid="agenda-versions-view" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+      {/* Business Version Selector */}
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          gap: 8,
+          alignItems: "center",
+          padding: "12px 14px",
+          background: "var(--color-surface)",
+          border: "1px solid var(--color-border)",
+          borderRadius: 10,
+        }}
+      >
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.8rem", fontWeight: 700, color: "var(--color-text-secondary)", marginRight: 6 }}>
+          <History size={14} aria-hidden="true" /> Versions:
+        </span>
+        {versionChoices.map((choice) => {
+          const active = choice.id === activeEntry?.id;
+          return (
+            <button
+              key={choice.id}
+              type="button"
+              onClick={() => setSelectedId(choice.id)}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                padding: "5px 10px",
+                borderRadius: 6,
+                border: `1px solid ${active ? "var(--color-primary)" : "var(--color-border)"}`,
+                background: active ? "var(--color-surface-selected)" : "var(--color-surface)",
+                color: active ? "var(--color-primary)" : "var(--color-text-primary)",
+                fontSize: "0.78rem",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              <span>{choice.label}</span>
+              {choice.badge && <StatusBadge value={choice.badge} />}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Version Diff Comparison */}
+      {versionChoices.length >= 2 && (
+        <section
+          style={{
+            background: "var(--color-surface)",
+            border: "1px solid var(--color-border)",
+            borderRadius: 10,
+            padding: "14px 16px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.88rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
+              <GitCompare size={15} style={{ color: "var(--color-primary)" }} aria-hidden="true" />
+              Compare Agenda Versions
+            </span>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: "0.78rem" }}>
+              <select
+                aria-label="Compare older version"
+                value={compareFromId}
+                onChange={(e) => setCompareFromId(e.target.value)}
+                style={selectStyle}
+              >
+                {versionChoices.map((c) => (
+                  <option key={c.id} value={c.id}>{c.label}</option>
+                ))}
+              </select>
+              <ArrowRight size={13} aria-hidden="true" />
+              <select
+                aria-label="Compare newer version"
+                value={compareToId}
+                onChange={(e) => setCompareToId(e.target.value)}
+                style={selectStyle}
+              >
+                {versionChoices.map((c) => (
+                  <option key={c.id} value={c.id}>{c.label}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {diffs.length === 0 ? (
+            <p style={{ margin: 0, fontSize: "0.8rem", color: "var(--color-text-secondary)" }}>
+              No structural, field, attachment, template, or recipient differences detected between these selections.
+            </p>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {diffs.map((d, i) => (
+                <div
+                  key={i}
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: 6,
+                    border: "1px solid var(--color-border-subtle)",
+                    background: "var(--color-background-subtle)",
+                    fontSize: "0.78rem",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                    <span style={{ fontSize: "0.68rem", textTransform: "uppercase", fontWeight: 700, color: "var(--color-primary)", padding: "1px 5px", borderRadius: 4, background: "var(--color-surface-selected)" }}>
+                      {d.section}
+                    </span>
+                    <strong style={{ color: "var(--color-text-primary)" }}>{d.label}</strong>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                    <div style={{ color: "var(--color-text-secondary)", overflowWrap: "anywhere" }}>
+                      <span style={{ fontWeight: 600 }}>Before:</span> {d.before}
+                    </div>
+                    <div style={{ color: "var(--color-text-primary)", overflowWrap: "anywhere" }}>
+                      <span style={{ fontWeight: 600 }}>After:</span> {d.after}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Selected Snapshot Read-Only Document */}
+      <div>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            marginBottom: 8,
+            fontSize: "0.76rem",
+            color: "var(--color-text-secondary)",
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600 }}>
+            <Lock size={12} aria-hidden="true" />
+            {activeEntry?.id.startsWith("draft-")
+              ? `Working Draft v${activeSnap.version_number}`
+              : `Immutable Snapshot v${activeSnap.version_number} · Frozen ${formatAgendaHistoryTimestamp(activeSnap.frozen_at)} by ${activeSnap.frozen_by}`}
+          </span>
+        </div>
+        <AgendaDocumentRenderer
+          root={hydrateSnapshotSubmission(activeSnap.root)}
+          items={activeSnap.items.map(hydrateSnapshotSubmission)}
+          docLinks={activeSnap.attachment_links as unknown as AgendaDocumentLink[]}
+          documents={documents}
+          versions={versions}
+          templateKey={activeSnap.template_key}
+          studioMeta={activeMeta}
+          resolveUserName={resolveUserName}
+        />
+      </div>
+    </div>
+  );
+}
+
+export interface AgendaTimelineViewProps {
+  root: AgendaSubmission;
+  studioMeta: AgendaStudioMetadata;
+}
+
+export function AgendaTimelineView({ root, studioMeta }: AgendaTimelineViewProps) {
+  const events = useMemo(() => {
+    if (studioMeta.timeline.length > 0) {
+      return [...studioMeta.timeline].reverse();
+    }
+    const legacy = (root.approval_history ?? []) as unknown as Array<Record<string, string>>;
+    return [...legacy].reverse().map((entry, idx) => ({
+      id: `LEG-${idx}`,
+      version_number: studioMeta.business_version,
+      actor_id: "",
+      actor_name: entry.by ?? "System",
+      actor_role: entry.actor_role || entry.role || "",
+      actor_capacity: "system" as const,
+      action: entry.action ?? "updated",
+      status_from: entry.prev_status ?? "",
+      status_to: entry.status ?? "",
+      reason: entry.reason,
+      note: entry.note,
+      progress_label: undefined,
+      server_time: entry.at ?? "",
+    }));
+  }, [studioMeta.timeline, studioMeta.business_version, root.approval_history]);
+
+  return (
+    <div
+      data-testid="agenda-timeline-view"
+      style={{
+        background: "var(--color-surface)",
+        border: "1px solid var(--color-border)",
+        borderRadius: 10,
+        padding: "16px 18px",
+      }}
+    >
+      <h2 style={{ margin: "0 0 14px", fontSize: "0.95rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
+        Audit &amp; Approval Timeline
+      </h2>
+
+      {events.length === 0 ? (
+        <p style={{ margin: 0, fontSize: "0.82rem", color: "var(--color-text-secondary)" }}>
+          No timeline events recorded yet.
+        </p>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {events.map((ev) => (
+            <div
+              key={ev.id}
+              style={{
+                padding: "10px 12px",
+                borderRadius: 8,
+                border: "1px solid var(--color-border-subtle)",
+                background: "var(--color-background-subtle)",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "0.72rem", fontWeight: 700, padding: "1px 6px", borderRadius: 4, background: "var(--color-surface-selected)", color: "var(--color-primary)" }}>
+                    v{ev.version_number}
+                  </span>
+                  <strong style={{ fontSize: "0.83rem", color: "var(--color-text-primary)" }}>
+                    {ev.action.replace(/_/g, " ")}
+                  </strong>
+                  {ev.status_to && <StatusBadge value={ev.status_to} />}
+                  {ev.progress_label && (
+                    <span style={{ fontSize: "0.73rem", fontWeight: 600, color: "var(--color-text-secondary)", fontVariantNumeric: "tabular-nums" }}>
+                      ({ev.progress_label} approved)
+                    </span>
+                  )}
+                </div>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: "0.73rem", color: "var(--color-text-muted)", fontVariantNumeric: "tabular-nums" }}>
+                  <Clock size={11} aria-hidden="true" />
+                  {formatAgendaHistoryTimestamp(ev.server_time)}
+                </span>
+              </div>
+
+              <div style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)" }}>
+                Actor: <strong>{ev.actor_name}</strong>
+                {ev.actor_role ? ` (${ev.actor_role})` : ""} · Capacity:{" "}
+                <span style={{ textTransform: "capitalize" }}>{ev.actor_capacity.replace(/_/g, " ")}</span>
+                {ev.status_from && ev.status_to ? ` · ${ev.status_from} → ${ev.status_to}` : ""}
+              </div>
+
+              {(ev.reason || ev.note) && (
+                <div style={{ marginTop: 6, fontSize: "0.79rem", color: "var(--color-text-primary)", fontStyle: "italic" }}>
+                  {ev.reason ? `Reason: ${ev.reason}` : ""}
+                  {ev.reason && ev.note ? " · " : ""}
+                  {ev.note ? ev.note : ""}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const selectStyle: React.CSSProperties = {
+  border: "1px solid var(--color-border)",
+  borderRadius: 6,
+  padding: "4px 8px",
+  background: "var(--color-input-background)",
+  color: "var(--color-text-primary)",
+  fontSize: "0.78rem",
+};

@@ -1,0 +1,313 @@
+import React from "react";
+import { ArrowLeft, CheckCircle2, Info, Mail, Save, Send, ShieldCheck, AlertTriangle } from "lucide-react";
+import type {
+  AgendaDocumentLink,
+  AgendaSubmission,
+  BoardDocument,
+  DocumentVersion,
+} from "../../../data/boardMeetingData";
+import type { AccessSnapshot } from "../../../services/supabase/convayAccess";
+import { Button } from "../../buttons/Button";
+import { AppTextField } from "../../forms/AppTextField";
+import { AppTextArea } from "../../forms/AppTextArea";
+import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
+import { resolveAdminSelfApprovalMode } from "./agendaPermissionsAndApproval";
+import type { AgendaStudioMetadata } from "./agendaStudioTypes";
+import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
+
+export interface AgendaSendReviewViewProps {
+  root: AgendaSubmission;
+  childItems: readonly AgendaSubmission[];
+  studioMeta: AgendaStudioMetadata;
+  docLinks: readonly AgendaDocumentLink[];
+  documents: readonly BoardDocument[];
+  versions: readonly DocumentVersion[];
+  locale: AgendaUiLocale;
+  currentUserId: string;
+  access: AccessSnapshot;
+  busy: boolean;
+  errorMessage?: string | null;
+  resolveUserName: (id: string) => string;
+  onChangeSubject: (subject: string) => void;
+  onChangeMessage: (message: string) => void;
+  onBack: () => void;
+  onEditSetupRecipients: () => void;
+  onSaveDraft: () => void;
+  onSendForApproval: () => void;
+  onSendAndSelfApprove: (mode: "sole" | "partial") => void;
+}
+
+export function AgendaSendReviewView({
+  root,
+  childItems,
+  studioMeta,
+  docLinks,
+  documents,
+  versions,
+  locale,
+  currentUserId,
+  access,
+  busy,
+  errorMessage,
+  resolveUserName,
+  onChangeSubject,
+  onChangeMessage,
+  onBack,
+  onEditSetupRecipients,
+  onSaveDraft,
+  onSendForApproval,
+  onSendAndSelfApprove,
+}: AgendaSendReviewViewProps) {
+  const copy = AGENDA_STUDIO_COPY[locale].send;
+  const selfApprovalMode = resolveAdminSelfApprovalMode(
+    currentUserId,
+    access,
+    studioMeta.recipients_to,
+  );
+  const hasTo = studioMeta.recipients_to.length > 0;
+
+  return (
+    <div
+      data-testid="agenda-send-review"
+      style={{ maxWidth: 1120, margin: "0 auto", padding: "20px 24px 56px" }}
+    >
+      {/* Top Action Bar */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+          marginBottom: 18,
+          flexWrap: "wrap",
+        }}
+      >
+        <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBack} disabled={busy}>
+          Back
+        </Button>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <Button
+            variant="secondary"
+            size="sm"
+            leadingIcon={Save}
+            onClick={onSaveDraft}
+            disabled={busy}
+          >
+            {copy.saveDraft}
+          </Button>
+
+          <Button
+            variant={selfApprovalMode === "none" ? "primary" : "secondary"}
+            size="sm"
+            leadingIcon={Send}
+            onClick={onSendForApproval}
+            disabled={busy || !hasTo}
+          >
+            {busy ? "Sending…" : copy.sendForApproval}
+          </Button>
+
+          {selfApprovalMode === "sole" && (
+            <Button
+              variant="primary"
+              size="sm"
+              leadingIcon={CheckCircle2}
+              onClick={() => onSendAndSelfApprove("sole")}
+              disabled={busy || !hasTo}
+            >
+              {copy.sendAndApproveOwn}
+            </Button>
+          )}
+
+          {selfApprovalMode === "partial" && (
+            <Button
+              variant="primary"
+              size="sm"
+              leadingIcon={ShieldCheck}
+              onClick={() => onSendAndSelfApprove("partial")}
+              disabled={busy || !hasTo}
+            >
+              {copy.sendAndApprovePart}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {errorMessage && (
+        <div
+          role="alert"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "10px 14px",
+            borderRadius: 8,
+            border: "1px solid var(--color-error)",
+            background: "var(--color-error-alpha-8)",
+            color: "var(--color-error)",
+            fontSize: "0.84rem",
+            marginBottom: 16,
+          }}
+        >
+          <AlertTriangle size={15} aria-hidden="true" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
+      {/* Email-Style Composition Card */}
+      <section
+        style={{
+          background: "var(--color-surface)",
+          border: "1px solid var(--color-border)",
+          borderRadius: 10,
+          padding: "20px 22px",
+          marginBottom: 20,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
+          <h1 style={{ margin: 0, fontSize: "1.12rem", fontWeight: 700, color: "var(--color-text-primary)", display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <Mail size={16} style={{ color: "var(--color-primary)" }} aria-hidden="true" />
+            <span>{copy.heading} (v{studioMeta.business_version})</span>
+          </h1>
+          <button
+            type="button"
+            onClick={onEditSetupRecipients}
+            disabled={busy}
+            style={{
+              border: "none",
+              background: "transparent",
+              color: "var(--color-primary)",
+              fontSize: "0.8rem",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Edit Recipients &amp; Setup
+          </button>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "150px 1fr", gap: 10, alignItems: "start", paddingBottom: 10, borderBottom: "1px solid var(--color-border-subtle)" }}>
+            <span style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--color-text-secondary)", paddingTop: 4 }}>
+              {copy.toLabel}
+            </span>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {!hasTo ? (
+                <span style={{ fontSize: "0.82rem", color: "var(--color-error)", fontWeight: 500 }}>
+                  No approvers selected — edit recipients before sending.
+                </span>
+              ) : (
+                studioMeta.recipients_to.map((r) => (
+                  <span
+                    key={r.user_id}
+                    style={{
+                      padding: "3px 9px",
+                      borderRadius: 6,
+                      background: "var(--color-surface-selected)",
+                      border: "1px solid var(--color-border-strong)",
+                      fontSize: "0.78rem",
+                      color: "var(--color-text-primary)",
+                      fontWeight: 500,
+                    }}
+                  >
+                    {r.name}
+                    {r.user_id === currentUserId ? " (You)" : ""}
+                  </span>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "150px 1fr", gap: 10, alignItems: "start", paddingBottom: 10, borderBottom: "1px solid var(--color-border-subtle)" }}>
+            <span style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--color-text-secondary)", paddingTop: 4 }}>
+              {copy.ccLabel}
+            </span>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {studioMeta.recipients_cc.length === 0 ? (
+                <span style={{ fontSize: "0.79rem", color: "var(--color-text-muted)" }}>None</span>
+              ) : (
+                studioMeta.recipients_cc.map((r) => (
+                  <span
+                    key={r.user_id}
+                    style={{
+                      padding: "3px 9px",
+                      borderRadius: 6,
+                      background: "var(--color-surface-secondary)",
+                      border: "1px solid var(--color-border)",
+                      fontSize: "0.78rem",
+                      color: "var(--color-text-secondary)",
+                    }}
+                  >
+                    {r.name}
+                  </span>
+                ))
+              )}
+            </div>
+          </div>
+
+          <AppTextField
+            id="studio-send-subject"
+            label={copy.subjectLabel}
+            value={studioMeta.subject || `${root.agenda_title || "Board Agenda"} (v${studioMeta.business_version})`}
+            onChange={onChangeSubject}
+            disabled={busy}
+          />
+
+          <AppTextArea
+            id="studio-send-message"
+            label={copy.messageLabel}
+            value={studioMeta.message}
+            onChange={onChangeMessage}
+            rows={3}
+            placeholder="Optional context or summary note for approvers and CC recipients…"
+            disabled={busy}
+          />
+
+          <div
+            style={{
+              display: "flex",
+              alignItems: "flex-start",
+              gap: 8,
+              padding: "9px 12px",
+              borderRadius: 8,
+              background: "var(--color-background-subtle)",
+              border: "1px solid var(--color-border-subtle)",
+              fontSize: "0.79rem",
+              color: "var(--color-text-secondary)",
+            }}
+          >
+            <Info size={14} style={{ color: "var(--color-primary)", marginTop: 2, flexShrink: 0 }} aria-hidden="true" />
+            <div>
+              <div>{copy.unanimousNotice}</div>
+              {selfApprovalMode === "sole" && (
+                <div style={{ marginTop: 4, color: "var(--color-text-primary)", fontWeight: 500 }}>
+                  You are the sole selected To approver with dual Maker + Checker permissions. Choosing <strong>Save Draft</strong> keeps it as Draft without approving; choosing <strong>{copy.sendAndApproveOwn}</strong> explicitly records submission and your sole approval.
+                </div>
+              )}
+              {selfApprovalMode === "partial" && (
+                <div style={{ marginTop: 4, color: "var(--color-text-primary)", fontWeight: 500 }}>
+                  You are one of {studioMeta.recipients_to.length} To approvers. Choosing <strong>{copy.sendAndApprovePart}</strong> records your approval immediately while remaining approvers stay Pending until unanimous approval.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Live Document Preview of Frozen Snapshot Payload */}
+      <div style={{ marginBottom: 10, fontSize: "0.78rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em", color: "var(--color-text-secondary)" }}>
+        Exact Version v{studioMeta.business_version} Snapshot Preview
+      </div>
+      <AgendaDocumentRenderer
+        root={root}
+        items={childItems}
+        docLinks={docLinks}
+        documents={documents}
+        versions={versions}
+        templateKey={studioMeta.template_key}
+        studioMeta={studioMeta}
+        resolveUserName={resolveUserName}
+      />
+    </div>
+  );
+}

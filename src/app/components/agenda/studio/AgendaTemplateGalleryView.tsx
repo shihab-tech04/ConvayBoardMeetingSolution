@@ -1,0 +1,218 @@
+import React from "react";
+import { ArrowLeft, ArrowRight, Check, LayoutTemplate } from "lucide-react";
+import type {
+  AgendaDocumentLink,
+  AgendaSubmission,
+  BoardDocument,
+  DocumentVersion,
+} from "../../../data/boardMeetingData";
+import { Button } from "../../buttons/Button";
+import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
+import {
+  AGENDA_TEMPLATES,
+  type AgendaStudioMetadata,
+  type AgendaTemplateKey,
+} from "./agendaStudioTypes";
+import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
+
+export interface AgendaTemplateGalleryViewProps {
+  root: AgendaSubmission;
+  childItems: readonly AgendaSubmission[];
+  studioMeta: AgendaStudioMetadata;
+  docLinks: readonly AgendaDocumentLink[];
+  documents: readonly BoardDocument[];
+  versions: readonly DocumentVersion[];
+  locale: AgendaUiLocale;
+  saving: boolean;
+  resolveUserName: (id: string) => string;
+  onSelectTemplate: (templateKey: AgendaTemplateKey) => void;
+  onBackToBuilder: () => void;
+  onContinueToSend: () => void;
+}
+
+export function AgendaTemplateGalleryView({
+  root,
+  childItems,
+  studioMeta,
+  docLinks,
+  documents,
+  versions,
+  locale,
+  saving,
+  resolveUserName,
+  onSelectTemplate,
+  onBackToBuilder,
+  onContinueToSend,
+}: AgendaTemplateGalleryViewProps) {
+  const copy = AGENDA_STUDIO_COPY[locale].templates;
+  const activeIndex = Math.max(
+    0,
+    AGENDA_TEMPLATES.findIndex((t) => t.key === studioMeta.template_key),
+  );
+
+  const handleGroupKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    e.preventDefault();
+    const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1;
+    const nextIdx = (activeIndex + step + AGENDA_TEMPLATES.length) % AGENDA_TEMPLATES.length;
+    onSelectTemplate(AGENDA_TEMPLATES[nextIdx].key);
+  };
+
+  return (
+    <div
+      data-testid="agenda-template-gallery"
+      style={{ maxWidth: 1180, margin: "0 auto", padding: "20px 24px 48px" }}
+    >
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          marginBottom: 18,
+          flexWrap: "wrap",
+        }}
+      >
+        <Button
+          variant="ghost"
+          size="sm"
+          leadingIcon={ArrowLeft}
+          onClick={onBackToBuilder}
+          disabled={saving}
+        >
+          {copy.backToBuilder}
+        </Button>
+
+        <Button
+          variant="primary"
+          size="sm"
+          trailingIcon={ArrowRight}
+          onClick={onContinueToSend}
+          disabled={saving}
+        >
+          {copy.continueToSend}
+        </Button>
+      </div>
+
+      <div style={{ marginBottom: 20 }}>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--color-primary)", fontSize: "0.78rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+          <LayoutTemplate size={14} aria-hidden="true" />
+          <span>Document Formatting</span>
+        </div>
+        <h1 style={{ margin: "4px 0 6px", fontSize: "1.25rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
+          {copy.heading}
+        </h1>
+        <p style={{ margin: 0, fontSize: "0.85rem", color: "var(--color-text-secondary)", maxWidth: 720 }}>
+          {copy.subheading}
+        </p>
+      </div>
+
+      <div
+        role="radiogroup"
+        aria-label={copy.heading}
+        onKeyDown={handleGroupKeyDown}
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+          gap: 18,
+        }}
+      >
+        {AGENDA_TEMPLATES.map((tpl) => {
+          const selected = studioMeta.template_key === tpl.key;
+          return (
+            <button
+              key={tpl.key}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              data-template-card={tpl.key}
+              onClick={() => onSelectTemplate(tpl.key)}
+              disabled={saving}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                textAlign: "left",
+                padding: 0,
+                borderRadius: 10,
+                border: selected
+                  ? "2px solid var(--color-primary)"
+                  : "1px solid var(--color-border)",
+                background: "var(--color-surface)",
+                boxShadow: selected ? "var(--shadow-md)" : "var(--shadow-xs)",
+                cursor: "pointer",
+                overflow: "hidden",
+                transition: "border-color 140ms ease, box-shadow 140ms ease",
+              }}
+            >
+              {/* Scaled Live Thumbnail of Current Agenda */}
+              <div
+                style={{
+                  position: "relative",
+                  height: 220,
+                  overflow: "hidden",
+                  background: "var(--color-background-subtle)",
+                  borderBottom: "1px solid var(--color-border)",
+                  padding: 10,
+                }}
+              >
+                <div
+                  style={{
+                    transform: "scale(0.62)",
+                    transformOrigin: "top left",
+                    width: "161%",
+                    pointerEvents: "none",
+                  }}
+                >
+                  <AgendaDocumentRenderer
+                    root={root}
+                    items={childItems.slice(0, 3)}
+                    docLinks={docLinks}
+                    documents={documents}
+                    versions={versions}
+                    templateKey={tpl.key}
+                    studioMeta={{ ...studioMeta, template_key: tpl.key, template_revision: tpl.revision }}
+                    resolveUserName={resolveUserName}
+                    compactThumbnail
+                  />
+                </div>
+              </div>
+
+              <div style={{ padding: "14px 16px" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 4 }}>
+                  <span style={{ fontSize: "0.95rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
+                    {tpl.title}
+                  </span>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    {selected && (
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 3,
+                          padding: "2px 7px",
+                          borderRadius: 5,
+                          background: "var(--color-primary)",
+                          color: "var(--color-text-on-primary)",
+                          fontSize: "0.7rem",
+                          fontWeight: 700,
+                        }}
+                      >
+                        <Check size={11} aria-hidden="true" /> Selected
+                      </span>
+                    )}
+                    <span style={{ fontSize: "0.7rem", color: "var(--color-text-muted)", textTransform: "capitalize" }}>
+                      {tpl.density}
+                    </span>
+                  </div>
+                </div>
+                <p style={{ margin: 0, fontSize: "0.79rem", color: "var(--color-text-secondary)", lineHeight: 1.5 }}>
+                  {tpl.summary}
+                </p>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
