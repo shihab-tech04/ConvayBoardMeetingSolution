@@ -76,6 +76,25 @@ export function AddConflictDeclarationModal({ meeting, onClose }: { meeting: Tab
     }
   }, [localAgenda, selectedAgendaId]);
 
+  const selectedAgenda = useMemo(
+    () =>
+      selectedAgendaId
+        ? localAgenda.find((a) => String(a.agenda_id || a.id || "") === selectedAgendaId)
+        : undefined,
+    [localAgenda, selectedAgendaId],
+  );
+
+  const ambiguousAgendaTitleMessage = useMemo(() => {
+    if (!selectedAgenda) return "";
+    const normalized = String(selectedAgenda.agenda_title ?? "").trim().toLowerCase();
+    if (!normalized) return "";
+    const duplicateCount = localAgenda.filter(
+      (a) => String(a.agenda_title ?? "").trim().toLowerCase() === normalized,
+    ).length;
+    if (duplicateCount < 2) return "";
+    return `Multiple agenda items share the title "${selectedAgenda.agenda_title}". Recording a conflict against a duplicate agenda title is blocked until the conflict service persists canonical agenda_id values. Choose a unique agenda item, select "General / All Items", or rename the duplicate agenda title first.`;
+  }, [selectedAgenda, localAgenda]);
+
   const rosterUnavailable = Boolean(participantReg.loading || participantReg.error || localParticipants.length === 0);
 
   const handleSave = useCallback(async () => {
@@ -90,9 +109,12 @@ export function AddConflictDeclarationModal({ meeting, onClose }: { meeting: Tab
       toast.error(msg);
       return;
     }
-    const matchingAgenda = selectedAgendaId
-      ? localAgenda.find((a) => String(a.agenda_id || a.id || "") === selectedAgendaId)
-      : undefined;
+    if (ambiguousAgendaTitleMessage) {
+      action.setError(ambiguousAgendaTitleMessage);
+      toast.error(ambiguousAgendaTitleMessage);
+      return;
+    }
+    const matchingAgenda = selectedAgenda;
 
     await action.run(async (requestId) => {
       await recordConflictDeclarationAtomic({
@@ -112,14 +134,14 @@ export function AddConflictDeclarationModal({ meeting, onClose }: { meeting: Tab
     }, "Could not record conflict declaration.");
   }, [
     selectedParticipantId,
-    selectedAgendaId,
+    selectedAgenda,
+    ambiguousAgendaTitleMessage,
     conflictType,
     description,
     actionTaken,
     meetingId,
     meetingTitle,
     localParticipants,
-    localAgenda,
     conflictReg,
     participantReg,
     action,
@@ -139,7 +161,7 @@ export function AddConflictDeclarationModal({ meeting, onClose }: { meeting: Tab
           <PrimaryButton
             onClick={() => { void handleSave(); }}
             loading={action.saving}
-            disabled={action.saving || rosterUnavailable}
+            disabled={action.saving || rosterUnavailable || Boolean(ambiguousAgendaTitleMessage)}
           >
             Record Declaration
           </PrimaryButton>
@@ -213,7 +235,7 @@ export function AddConflictDeclarationModal({ meeting, onClose }: { meeting: Tab
             <Textarea disabled={action.saving} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Describe the nature of the conflict" rows={3} />
           </Field>
         </div>
-        <div className="mcm-span"><ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} /></div>
+        <div className="mcm-span"><ErrorAlert message={action.error || (!rosterUnavailable ? ambiguousAgendaTitleMessage : "") || ""} recoveredIntent={action.recoveredIntent} /></div>
       </div>
     </AppModal>
   );

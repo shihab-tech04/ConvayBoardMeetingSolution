@@ -1,9 +1,9 @@
 {
-  "schema_version": "1.0.0",
-  "generated_at": "2026-12-07T10:40:11.432Z",
+  "schema_version": "1.1.0",
+  "generated_at": "2026-12-07T12:40:00.000Z",
   "baseline_main_sha": "3af46726289ed3437c43588c8c409a23e31e26f1",
   "ownership": {
-    "frontend_ux_ui": "Gemini (executed in this workspace)",
+    "frontend_ux_ui": "Gemini (executed in this workspace — Master Prompt Rev03)",
     "sql_api_backend_ci_release": "ChatGPT Work (Controller #67 / PR #340)"
   },
   "release_flags": {
@@ -30,17 +30,18 @@
         "p_payload": "object"
       },
       "invariants": [
-        "UUID request_id required on mutations and reused across retries (UX-G09)",
+        "UUID request_id required on mutations and reused across retries (R02/R10, SQL-01)",
         "Readback verification via readManagedTemplate + assertTemplateMutationReadback",
         "Strict tenant_id match checked on list/read/mutation readback",
         "meeting_activation_enabled must equal false",
-        "1..20 ordered steps, max 30 fields per step"
+        "1..20 ordered steps, max 30 fields per step",
+        "approvals.v3_layout schema preserved cleanly across serialize/hydrate"
       ],
       "status": "FROZEN_PRESERVED"
     },
     {
       "name": "convay_entity_records",
-      "transport": "GET /rest/v1/convay_entity_records",
+      "transport": "GET /rest/v1/convay_entity_records + POST /rest/v1/rpc/convay_apply_entity_batch",
       "source": "src/app/pages/return-register/meetingDraftResume.ts; meetingApprovalPrerequisite.ts; CustomLifecycleAnswers.tsx",
       "entities": [
         "bms.meetings",
@@ -88,26 +89,47 @@
       "status": "FROZEN_PRESERVED"
     }
   ],
-  "requested_backend_extensions_for_chatgpt_work": [
+  "requested_backend_extensions_and_ci_items_for_chatgpt_work": [
     {
-      "gap_id": "UX-G08",
-      "rpc": "convay_meeting_template_manage(p_action = \"list\")",
-      "current_frontend_behavior": "Renders truthful status notice in SelectMeetingTemplateModal when templates.length >= 100 while preserving existing single-request contract.",
-      "requested_extension": "Optional server-side pagination/search (limit, offset/cursor, query, total_count) without breaking existing { templates } response.",
-      "blocking_standalone_frontend": false
-    },
-    {
-      "gap_id": "UX-G02 / UX-G03",
+      "ref": "R03 / UX-G03",
       "entity": "bms.conflicts & bms.attendance & bms.actions",
-      "current_frontend_behavior": "Frontend selects strictly by authoritative participant_id and agenda_id and disambiguates duplicate names/titles in UI; persists backward-compatible fields plus ID fields where supported.",
-      "requested_extension": "Confirm SQL/RLS column support & foreign-key/index validation for explicit participant_id and agenda_id on bms.conflicts, bms.attendance, and bms.actions so duplicate display names are uniquely constrained server-side.",
+      "current_frontend_behavior": "AddConflictDeclarationModal keys selection strictly by agenda_id and blocks submission with role='alert' and disabled submit when duplicate agenda titles exist (when !rosterUnavailable). RecordAttendanceModal, ManageRSVPModal, AssignAlternateModal, and AssignActionItemModal key participants by participant_id.",
+      "requested_extension": "Confirm hosted SQL schema/RLS persistence of explicit agenda_id and participant_id columns on bms.conflicts, bms.attendance, and bms.actions so duplicate agenda titles and same-named participants can be safely persisted server-side.",
       "blocking_standalone_frontend": false
     },
     {
-      "gap_id": "UX-G11",
-      "workflow": ".github/workflows/* (protected — not modified by Gemini)",
-      "current_frontend_behavior": "Executable Playwright CLI suite verified locally in src/test/e2e/v3-template-workflow.playwright.mjs with hard assert() gates.",
-      "requested_extension": "Wire runnable Playwright browser verification step into protected CI workflow alongside tsc, Vitest, and production build.",
+      "ref": "R04 / UX-G08",
+      "rpc": "convay_meeting_template_manage(p_action = \"list\")",
+      "current_frontend_behavior": "SelectMeetingTemplateModal computes directoryCapReached = anyScopeHitCap || allEntries.length >= 100 and displays a truthful 100-template directory limit notice without altering the single-request RPC contract.",
+      "requested_extension": "Add backward-compatible optional server-side pagination/search (limit, offset/cursor, query, total_count) without breaking existing { templates } response.",
+      "blocking_standalone_frontend": false
+    },
+    {
+      "ref": "R05 / UX-G11",
+      "workflow": ".github/workflows/* (protected — unmodified by Gemini)",
+      "current_frontend_behavior": "Executable Playwright CLI Chromium script src/test/e2e/v3-template-workflow.playwright.mjs passes locally with hard assertions covering custom ESG schema validation, reload readback, R03 conflict block, and Viewer role denial.",
+      "requested_extension": "Wire playwright-cli run-code \"$(cat src/test/e2e/v3-template-workflow.playwright.mjs)\" into protected CI alongside tsc, Vitest shards, and vite build.",
+      "blocking_standalone_frontend": false
+    },
+    {
+      "ref": "R06",
+      "milestone_scope": "ORIG-M01..M12 vs F01..F12 & MT-01..MT-41 vs RFP MT-17..MT-25",
+      "current_frontend_behavior": "F01-F12 are explicitly classified as supplemental verification groups; ORIG-M01..M12 remain UNVERIFIED because docs/MASTER_PROMPT_VALIDATION.md documents legacy Government Office UI.",
+      "requested_extension": "Complete canonical master ledger crosswalk against hosted SQL integration evidence before marking ORIG-M01..M12 PASS.",
+      "blocking_standalone_frontend": false
+    },
+    {
+      "ref": "R09",
+      "lockfile": "pnpm-lock.yaml",
+      "current_frontend_behavior": "pnpm-lock.yaml is absent in the workspace container; package.json and dependencies remain frozen and unmodified.",
+      "requested_extension": "Run pnpm install --frozen-lockfile against authoritative repository pnpm-lock.yaml in ChatGPT Work CI/release environment.",
+      "blocking_standalone_frontend": false
+    },
+    {
+      "ref": "R11",
+      "hygiene": "public/assets/aistudio/",
+      "current_frontend_behavior": "All internal prompt attachments under public/assets/aistudio/ deleted; dist/ contains only index.html, favicon.svg, and assets/*.",
+      "requested_extension": "Keep CI/deploy guard ensuring no internal AI Studio prompts, CSV registers, or screenshots are bundled into public/ or dist/.",
       "blocking_standalone_frontend": false
     }
   ]

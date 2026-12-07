@@ -287,7 +287,11 @@ describe("Convay Meeting Widget V3 — UX-G01..G13 Closure Verification", () => 
     expect(feedbackDialog.querySelectorAll("label label")).toHaveLength(0);
   });
 
-  it("UX-G02 & UX-G03: disambiguates duplicate participant names and duplicate agenda titles, and submits exact matching participant_id", async () => {
+  it("UX-G02, UX-G03 & R03: disambiguates duplicate participant names/agenda titles, truthfully blocks ambiguous duplicate-title conflict writes, and submits unique agenda with exact participant_id", async () => {
+    registryState.agendas = [
+      ...registryState.agendas,
+      { id: "AG-3", agenda_id: "AG-3", meeting_id: "MTG-UX-01", agenda_title: "Audit Sign-Off", item_order: 3 },
+    ];
     expect(formatParticipantOptionLabel(registryState.participants[1] as never, registryState.participants as never)).toContain("PRT-202");
     expect(formatAgendaOptionLabel(registryState.agendas[1] as never, registryState.agendas as never)).toContain("Item 2");
 
@@ -309,18 +313,31 @@ describe("Convay Meeting Widget V3 — UX-G01..G13 Closure Verification", () => 
     expect(agendaSelect.options[1].value).toBe("AG-1");
     expect(agendaSelect.options[2].value).toBe("AG-2");
     expect(agendaSelect.options[2].textContent).toContain("Item 2");
+    expect(agendaSelect.options[3].value).toBe("AG-3");
 
-    // Select the SECOND "Md. Rahman" (PRT-202) and SECOND "Capital Review" (AG-2)
+    // Select the SECOND "Md. Rahman" (PRT-202) and SECOND duplicate-titled "Capital Review" (AG-2)
     fireEvent.change(declaredBySelect, { target: { value: "PRT-202" } });
     fireEvent.change(agendaSelect, { target: { value: "AG-2" } });
-    fireEvent.click(screen.getByRole("button", { name: /Record Declaration/i }));
+    expect(agendaSelect.value).toBe("AG-2");
+
+    // R03: because backend conflict service serializes agenda_title only, duplicate agenda title must be truthfully blocked
+    expect(screen.getByRole("alert")).toHaveTextContent(/Multiple agenda items share the title "Capital Review"/i);
+    expect(screen.getByRole("button", { name: /Record Declaration/i })).toBeDisabled();
+    expect(lifecycleMocks.recordConflictDeclarationAtomic).not.toHaveBeenCalled();
+
+    // Selecting a unique agenda item (AG-3) unblocks and submits exact matchingParticipantId + unique title
+    fireEvent.change(agendaSelect, { target: { value: "AG-3" } });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    const saveBtn = screen.getByRole("button", { name: /Record Declaration/i });
+    expect(saveBtn).toBeEnabled();
+    fireEvent.click(saveBtn);
 
     await waitFor(() => expect(lifecycleMocks.recordConflictDeclarationAtomic).toHaveBeenCalledTimes(1));
     expect(lifecycleMocks.recordConflictDeclarationAtomic).toHaveBeenCalledWith(
       expect.objectContaining({
         declaredBy: "Md. Rahman",
         matchingParticipantId: "ROW-PRT-2",
-        agendaItem: "Capital Review",
+        agendaItem: "Audit Sign-Off",
       }),
     );
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -635,7 +652,9 @@ describe("Convay Meeting Widget V3 — UX-G01..G13 Closure Verification", () => 
     );
 
     await waitFor(() => {
-      expect(screen.getByRole("status")).toHaveTextContent(/Showing the first 100 published templates/i);
+      expect(screen.getByRole("status")).toHaveTextContent(
+        /100-template directory limit reached.*100 published templates shown/i,
+      );
     });
   });
 
