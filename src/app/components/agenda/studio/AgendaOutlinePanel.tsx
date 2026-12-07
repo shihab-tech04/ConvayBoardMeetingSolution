@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
   ChevronDown,
   ChevronRight,
@@ -53,24 +54,46 @@ export function AgendaOutlinePanel({
   const [renameDraft, setRenameDraft] = useState("");
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropHint, setDropHint] = useState<{ targetId: string; placement: DropPlacement } | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState("");
+  const triggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   useEffect(() => {
     if (!menuOpenId) return;
+    const closeAndFocusTrigger = () => {
+      const prevId = menuOpenId;
+      setMenuOpenId(null);
+      setMoveSubmenuId(null);
+      window.setTimeout(() => {
+        triggerRefs.current.get(prevId)?.focus();
+      }, 0);
+    };
     const handler = (e: MouseEvent) => {
       if (!(e.target as Element).closest(`[data-outline-menu="${menuOpenId}"]`)) {
         setMenuOpenId(null);
         setMoveSubmenuId(null);
       }
     };
+    const keyHandler = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeAndFocusTrigger();
+      }
+    };
     document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
+    document.addEventListener("keydown", keyHandler);
+    return () => {
+      document.removeEventListener("mousedown", handler);
+      document.removeEventListener("keydown", keyHandler);
+    };
   }, [menuOpenId]);
 
-  const toggleCollapse = (id: string) => {
+  const toggleCollapse = (id: string, title: string) => {
     setCollapsedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      const willCollapse = !next.has(id);
+      if (willCollapse) next.add(id);
+      else next.delete(id);
+      setLiveAnnouncement(`${willCollapse ? "Collapsed" : "Expanded"} child items under ${title}`);
       return next;
     });
   };
@@ -87,11 +110,30 @@ export function AgendaOutlinePanel({
   const commitRename = (id: string) => {
     const clean = renameDraft.trim();
     setRenamingId(null);
-    if (clean) onRenameItem(id, clean);
+    if (!clean) {
+      toast.error(locale === "bn" ? "আইটেমের শিরোনাম খালি রাখা যাবে না।" : "Item title cannot be blank.");
+      return;
+    }
+    onRenameItem(id, clean);
+    setLiveAnnouncement(`Renamed item to ${clean}`);
   };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
+      <div
+        aria-live="polite"
+        style={{
+          position: "absolute",
+          width: 1,
+          height: 1,
+          overflow: "hidden",
+          clip: "rect(0 0 0 0)",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {liveAnnouncement}
+      </div>
+
       <div
         style={{
           display: "flex",
@@ -109,16 +151,20 @@ export function AgendaOutlinePanel({
           <button
             type="button"
             aria-label={copy.addItem}
-            onClick={() => onAddItem(rootId)}
+            onClick={() => {
+              onAddItem(rootId);
+              setLiveAnnouncement("Added new agenda item");
+            }}
             disabled={busy}
             style={{
               display: "inline-flex",
               alignItems: "center",
               gap: 4,
               padding: "4px 8px",
+              minHeight: 30,
               borderRadius: 6,
               border: "1px solid var(--color-border)",
-              background: "var(--color-surface)",
+              backgroundColor: "var(--color-surface)",
               color: "var(--color-primary)",
               fontSize: "0.75rem",
               fontWeight: 600,
@@ -191,6 +237,7 @@ export function AgendaOutlinePanel({
                 setDropHint(null);
                 if (sourceId && sourceId !== node.item.id) {
                   onMoveDrop(sourceId, node.item.id, placement);
+                  setLiveAnnouncement(`Reordered item ${placement} ${node.item.agenda_title}`);
                 }
               }}
             >
@@ -206,19 +253,22 @@ export function AgendaOutlinePanel({
                   } else if (e.altKey && e.key === "ArrowUp" && canUp) {
                     e.preventDefault();
                     onMoveDirection(node.item.id, "up");
+                    setLiveAnnouncement(`Moved ${node.item.agenda_title} up`);
                   } else if (e.altKey && e.key === "ArrowDown" && canDown) {
                     e.preventDefault();
                     onMoveDirection(node.item.id, "down");
+                    setLiveAnnouncement(`Moved ${node.item.agenda_title} down`);
                   }
                 }}
                 style={{
                   display: "flex",
                   alignItems: "center",
                   gap: 5,
+                  minHeight: 36,
                   padding: `6px 6px 6px ${indentPx}px`,
                   borderRadius: 6,
                   cursor: "pointer",
-                  background: dropInside
+                  backgroundColor: dropInside
                     ? "var(--color-primary-alpha-12)"
                     : isSelected
                       ? "var(--color-surface-selected)"
@@ -233,9 +283,9 @@ export function AgendaOutlinePanel({
                     aria-label={isCollapsed ? "Expand child items" : "Collapse child items"}
                     onClick={(e) => {
                       e.stopPropagation();
-                      toggleCollapse(node.item.id);
+                      toggleCollapse(node.item.id, node.item.agenda_title || node.serial);
                     }}
-                    style={{ border: "none", background: "transparent", padding: 2, cursor: "pointer", color: "var(--color-text-secondary)", display: "flex" }}
+                    style={{ border: "none", backgroundColor: "transparent", padding: 4, cursor: "pointer", color: "var(--color-text-secondary)", display: "flex" }}
                   >
                     {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
                   </button>
@@ -269,6 +319,7 @@ export function AgendaOutlinePanel({
                 {renamingId === node.item.id ? (
                   <input
                     autoFocus
+                    aria-label="Rename outline item"
                     value={renameDraft}
                     onClick={(e) => e.stopPropagation()}
                     onChange={(e) => setRenameDraft(e.target.value)}
@@ -284,7 +335,7 @@ export function AgendaOutlinePanel({
                       borderRadius: 4,
                       padding: "2px 6px",
                       fontSize: "0.8rem",
-                      background: "var(--color-input-background)",
+                      backgroundColor: "var(--color-input-background)",
                       color: "var(--color-text-primary)",
                     }}
                   />
@@ -306,8 +357,14 @@ export function AgendaOutlinePanel({
 
                 {node.editable && (
                   <button
+                    ref={(el) => {
+                      if (el) triggerRefs.current.set(node.item.id, el);
+                      else triggerRefs.current.delete(node.item.id);
+                    }}
                     type="button"
                     aria-label={`Options for ${node.item.agenda_title || node.serial}`}
+                    aria-haspopup="menu"
+                    aria-expanded={isMenuOpen}
                     onClick={(e) => {
                       e.stopPropagation();
                       setMoveSubmenuId(null);
@@ -315,12 +372,15 @@ export function AgendaOutlinePanel({
                     }}
                     style={{
                       border: "none",
-                      background: "transparent",
-                      padding: "3px 4px",
+                      backgroundColor: "transparent",
+                      width: 28,
+                      height: 28,
                       borderRadius: 4,
                       cursor: "pointer",
                       color: "var(--color-text-secondary)",
                       display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
                       flexShrink: 0,
                     }}
                   >
@@ -339,7 +399,7 @@ export function AgendaOutlinePanel({
                     top: "100%",
                     zIndex: 50,
                     minWidth: 184,
-                    background: "var(--color-surface)",
+                    backgroundColor: "var(--color-surface)",
                     border: "1px solid var(--color-border)",
                     borderRadius: 8,
                     boxShadow: "var(--shadow-md)",
@@ -365,6 +425,7 @@ export function AgendaOutlinePanel({
                       role="menuitem"
                       onClick={() => {
                         onAddItem(node.item.id);
+                        setLiveAnnouncement(`Added item under ${node.item.agenda_title}`);
                         setMenuOpenId(null);
                       }}
                       style={menuBtnStyle()}
@@ -380,6 +441,7 @@ export function AgendaOutlinePanel({
                         role="menuitem"
                         onClick={() => {
                           onDuplicateItem(node.item.id);
+                          setLiveAnnouncement(`Duplicated ${node.item.agenda_title}`);
                           setMenuOpenId(null);
                         }}
                         style={menuBtnStyle()}
@@ -392,6 +454,7 @@ export function AgendaOutlinePanel({
                         disabled={!canUp}
                         onClick={() => {
                           onMoveDirection(node.item.id, "up");
+                          setLiveAnnouncement(`Moved ${node.item.agenda_title} up`);
                           setMenuOpenId(null);
                         }}
                         style={menuBtnStyle(canUp)}
@@ -404,6 +467,7 @@ export function AgendaOutlinePanel({
                         disabled={!canDown}
                         onClick={() => {
                           onMoveDirection(node.item.id, "down");
+                          setLiveAnnouncement(`Moved ${node.item.agenda_title} down`);
                           setMenuOpenId(null);
                         }}
                         style={menuBtnStyle(canDown)}
@@ -416,6 +480,7 @@ export function AgendaOutlinePanel({
                           role="menuitem"
                           onClick={() => {
                             onMoveToParent(node.item.id, rootId);
+                            setLiveAnnouncement(`Promoted ${node.item.agenda_title} to top-level item`);
                             setMenuOpenId(null);
                           }}
                           style={menuBtnStyle()}
@@ -444,6 +509,7 @@ export function AgendaOutlinePanel({
                                     role="menuitem"
                                     onClick={() => {
                                       onMoveToParent(node.item.id, p.id);
+                                      setLiveAnnouncement(`Moved ${node.item.agenda_title} under ${p.label}`);
                                       setMenuOpenId(null);
                                       setMoveSubmenuId(null);
                                     }}
@@ -488,7 +554,7 @@ function menuBtnStyle(enabled = true, danger = false): React.CSSProperties {
     padding: "6px 10px",
     borderRadius: 5,
     border: "none",
-    background: "transparent",
+    backgroundColor: "transparent",
     cursor: enabled ? "pointer" : "not-allowed",
     fontSize: "0.78rem",
     color: !enabled

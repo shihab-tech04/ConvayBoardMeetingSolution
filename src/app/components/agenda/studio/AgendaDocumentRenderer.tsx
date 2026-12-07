@@ -14,6 +14,7 @@ import {
   type AgendaStudioMetadata,
   type AgendaTemplateKey,
 } from "./agendaStudioTypes";
+import type { AgendaUiLocale } from "./agendaLocalization";
 
 export interface AgendaDocumentRendererProps {
   root: AgendaSubmission;
@@ -23,6 +24,7 @@ export interface AgendaDocumentRendererProps {
   versions: readonly DocumentVersion[];
   templateKey: AgendaTemplateKey;
   studioMeta: AgendaStudioMetadata;
+  locale?: AgendaUiLocale;
   selectedItemId?: string | null;
   onSelectItem?: (itemId: string) => void;
   resolveUserName: (userId: string) => string;
@@ -39,6 +41,7 @@ export function AgendaDocumentRenderer({
   versions,
   templateKey,
   studioMeta,
+  locale = "en",
   selectedItemId,
   onSelectItem,
   resolveUserName,
@@ -70,9 +73,10 @@ export function AgendaDocumentRenderer({
   const isFormal = tpl.key === "formal_governance";
   const isModern = tpl.key === "modern_corporate";
   const isCompact = tpl.key === "compact_agenda";
+  const isInteractive = Boolean(onSelectItem) && !compactThumbnail;
 
-  const rootSelected = selectedItemId === root.id;
-  const pagePadding = compactThumbnail ? "16px 18px" : isCompact ? "24px 28px" : "36px 44px";
+  const rootSelected = isInteractive && selectedItemId === root.id;
+  const pagePadding = compactThumbnail ? "16px 18px" : isCompact ? "22px 26px" : "36px 44px";
 
   const renderLinks = (agendaId: string) => {
     const links = linksFor(agendaId);
@@ -150,14 +154,15 @@ export function AgendaDocumentRenderer({
       <dl
         style={{
           display: "grid",
-          gridTemplateColumns: isCompact ? "repeat(3, minmax(0, 1fr))" : "repeat(auto-fit, minmax(150px, 1fr))",
-          gap: isCompact ? "4px 12px" : "6px 16px",
-          margin: "8px 0 0",
-          padding: isCompact ? "6px 8px" : "8px 12px",
+          gridTemplateColumns: isCompact ? "repeat(3, minmax(0, 1fr))" : "repeat(auto-fit, minmax(108px, 1fr))",
+          gap: isCompact ? "4px 10px" : "5px 12px",
+          margin: "6px 0 0",
+          padding: isCompact ? "6px 8px" : "7px 10px",
           borderRadius: 6,
-          background: "var(--color-surface-secondary)",
-          border: "1px solid var(--color-border-subtle)",
-          fontSize: isCompact ? "0.72rem" : "0.76rem",
+          background: isFormal ? "var(--color-background-subtle)" : "var(--color-surface-secondary)",
+          borderTop: "1px solid var(--color-border-subtle)",
+          borderBottom: "1px solid var(--color-border-subtle)",
+          fontSize: isCompact ? "0.71rem" : "0.74rem",
         }}
       >
         {populated.map(([label, value]) => (
@@ -196,7 +201,7 @@ export function AgendaDocumentRenderer({
             }}
           >
             <div style={{ fontWeight: 600, fontSize: "0.7rem", color: "var(--color-primary)", display: "flex", alignItems: "center", gap: 4 }}>
-              <Vote size={11} aria-hidden="true" /> Proposed Decision
+              <Vote size={11} aria-hidden="true" /> {locale === "bn" ? "প্রস্তাবিত সিদ্ধান্ত" : "Proposed Decision"}
             </div>
             <div style={{ marginTop: 2, color: "var(--color-text-primary)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
               {item.proposed_decision}
@@ -214,7 +219,7 @@ export function AgendaDocumentRenderer({
             }}
           >
             <div style={{ fontWeight: 600, fontSize: "0.7rem", color: "var(--color-on-warning-container)", display: "flex", alignItems: "center", gap: 4 }}>
-              <DollarSign size={11} aria-hidden="true" /> Financial Impact
+              <DollarSign size={11} aria-hidden="true" /> {locale === "bn" ? "আর্থিক প্রভাব" : "Financial Impact"}
             </div>
             <div style={{ marginTop: 2, color: "var(--color-text-primary)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
               {item.financial_impact}
@@ -238,7 +243,8 @@ export function AgendaDocumentRenderer({
         border: isFormal
           ? "2px solid var(--color-border-strong)"
           : "1px solid var(--color-border)",
-        borderRadius: compactThumbnail ? 8 : 10,
+        borderTop: isModern ? "4px solid var(--color-primary)" : undefined,
+        borderRadius: compactThumbnail ? 8 : isFormal ? 4 : 10,
         boxShadow: "var(--shadow-sm)",
         padding: pagePadding,
         transform: zoom !== 1 ? `scale(${zoom})` : undefined,
@@ -252,15 +258,16 @@ export function AgendaDocumentRenderer({
         ref={registerRef(root.id)}
         onClick={() => onSelectItem?.(root.id)}
         style={{
-          cursor: onSelectItem ? "pointer" : "default",
-          padding: "10px 12px",
-          margin: "-10px -12px 16px",
-          borderRadius: 8,
+          cursor: isInteractive ? "pointer" : "default",
+          padding: rootSelected ? "8px 10px" : "2px 2px 10px",
+          margin: rootSelected ? "-4px -8px 12px" : "0 0 12px",
+          borderRadius: rootSelected ? 6 : 0,
+          borderLeft: rootSelected ? "3px solid var(--color-primary)" : undefined,
           background: rootSelected ? "var(--color-surface-selected)" : "transparent",
           borderBottom: isModern
             ? "3px solid var(--color-primary)"
             : isFormal
-              ? "2px double var(--color-border-strong)"
+              ? "3px double var(--color-border-strong)"
               : "1px solid var(--color-border)",
           transition: "background 140ms ease",
         }}
@@ -323,7 +330,7 @@ export function AgendaDocumentRenderer({
           >
             <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
               <Users size={12} aria-hidden="true" />
-              <strong>Approvers:</strong> {studioMeta.recipients_to.map((r) => r.name).join(", ")}
+              <strong>{locale === "bn" ? "অনুমোদনকারী:" : "Approvers:"}</strong> {studioMeta.recipients_to.map((r) => r.name).join(", ")}
             </span>
             {studioMeta.recipients_cc.length > 0 && (
               <span>
@@ -352,7 +359,7 @@ export function AgendaDocumentRenderer({
         {renderLinks(root.id)}
       </header>
 
-      {/* Agenda Items & Child Agendas */}
+      {/* Agenda Items & Child Agendas — crisp typographic document flow without boxed cards */}
       {childNodes.length === 0 ? (
         <div
           style={{
@@ -364,13 +371,19 @@ export function AgendaDocumentRenderer({
             fontSize: "0.84rem",
           }}
         >
-          No agenda items added yet. Use <strong>Add Agenda Item</strong> in the outline panel to structure topics.
+          {locale === "bn" ? (
+            <>এখনো কোনো এজেন্ডা আইটেম যোগ করা হয়নি।</>
+          ) : (
+            <>
+              No agenda items added yet. Use <strong>Add Agenda Item</strong> in the outline panel to structure topics.
+            </>
+          )}
         </div>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: isCompact ? 10 : 16 }}>
-          {childNodes.map(({ item: child, serial, level }) => {
-            const isSelected = selectedItemId === child.id;
-            const indent = level === 3 ? (compactThumbnail ? 14 : 24) : 0;
+        <div style={{ display: "flex", flexDirection: "column", gap: isCompact ? 10 : 14 }}>
+          {childNodes.map(({ item: child, serial, level }, idx) => {
+            const isSelected = isInteractive && selectedItemId === child.id;
+            const indent = level === 3 ? (compactThumbnail ? 16 : 26) : 0;
             const bareDesc = (child.description ?? "").replace(/<[^>]*>/g, "").trim();
             return (
               <section
@@ -380,17 +393,16 @@ export function AgendaDocumentRenderer({
                 onClick={() => onSelectItem?.(child.id)}
                 style={{
                   marginLeft: indent,
-                  padding: isCompact ? "10px 12px" : "12px 14px",
-                  borderRadius: 8,
-                  border: isSelected
-                    ? "1.5px solid var(--color-primary)"
-                    : "1px solid var(--color-border-subtle)",
+                  padding: isSelected
+                    ? (isCompact ? "8px 12px" : "10px 14px")
+                    : (isCompact ? "8px 4px" : "12px 4px"),
+                  borderTop: idx > 0 && level === 2 ? "1px solid var(--color-border-subtle)" : "none",
+                  borderLeft: isSelected ? "3px solid var(--color-primary)" : "3px solid transparent",
+                  borderRadius: isSelected ? 6 : 0,
                   background: isSelected
                     ? "var(--color-surface-selected)"
-                    : level === 2 && isModern
-                      ? "var(--color-background-subtle)"
-                      : "var(--color-surface)",
-                  cursor: onSelectItem ? "pointer" : "default",
+                    : "transparent",
+                  cursor: isInteractive ? "pointer" : "default",
                   breakInside: "avoid",
                   transition: "border-color 140ms ease, background 140ms ease",
                 }}
@@ -450,7 +462,7 @@ export function AgendaDocumentRenderer({
                   />
                 ) : (
                   <p style={{ margin: "8px 0 0", fontSize: "0.78rem", color: "var(--color-text-muted)", fontStyle: "italic" }}>
-                    No description written yet.
+                    {locale === "bn" ? "এখনো বিবরণ লেখা হয়নি।" : "No description written yet."}
                   </p>
                 )}
 
@@ -481,7 +493,7 @@ export function AgendaDocumentRenderer({
         >
           <span>
             <Calendar size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} aria-hidden="true" />
-            Submission Date: {root.submission_date || "Draft"}
+            {locale === "bn" ? "জমা দেওয়ার তারিখ:" : "Submission Date:"} {root.submission_date || "Draft"}
           </span>
           <span>
             Template: {tpl.title} (rev {studioMeta.template_revision}) · Version v{studioMeta.business_version}

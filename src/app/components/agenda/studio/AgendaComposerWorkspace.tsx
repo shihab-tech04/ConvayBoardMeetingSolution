@@ -7,30 +7,15 @@ import Link from "@tiptap/extension-link";
 import Placeholder from "@tiptap/extension-placeholder";
 import {
   Bold,
-  BookOpen,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  CornerDownRight,
-  Eye,
-  FileText,
   Italic,
   Link2,
   List,
   ListOrdered,
-  Paperclip,
   Redo2,
-  RefreshCw,
   Send,
-  Sparkles,
   Square as StopIcon,
-  Trash2,
   Underline as UnderlineIcon,
   Undo2,
-  Upload,
-  X,
-  AlertTriangle,
 } from "lucide-react";
 import type {
   AgendaDocumentLink,
@@ -38,16 +23,12 @@ import type {
   BoardDocument,
   DocumentVersion,
 } from "../../../data/boardMeetingData";
-import { AGENDA_CATEGORIES, MEETING_TYPES, PRIORITIES } from "../../../data/boardMeetingData";
 import type { BmsUser } from "../../../data/bmsUsers";
 import { sanitizeAgendaHtml } from "../../../utils/sanitizeAgendaHtml";
-import { resolvePinnedAgendaPreview } from "../agendaAttachmentVersions";
-import { agendaDurationInput, agendaDurationPayload, validateAgendaDuration } from "../agendaSchedulingFields";
-import { validatePreferredAgendaDate } from "../agendaDecisionContext";
 import { Button } from "../../buttons/Button";
 import {
-  AGENDA_AI_QUICK_ACTIONS,
   AgendaAiTransportError,
+  createSessionScopedAiTransport,
   plainTextToSafeParagraphHtml,
   type AgendaAiAction,
   type AgendaAiCapabilityStatus,
@@ -56,6 +37,7 @@ import {
 } from "./agendaAiAdapter";
 import {
   appendHtmlParagraphs,
+  computeContentDigest,
   isSuggestionContextCurrent,
   normalizeComparableHtml,
   ScopedComposerStateManager,
@@ -63,20 +45,8 @@ import {
   type PendingAiSuggestionBinding,
 } from "./agendaComposerStore";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
-
-export interface ChatTurn {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-  suggestion?: PendingAiSuggestionBinding;
-  streaming?: boolean;
-  error?: string;
-  requestPayload?: {
-    action: AgendaAiAction;
-    message: string;
-    contextScope: AgendaAiContextScope;
-  };
-}
+import { AgendaItemContextPanel } from "./AgendaItemContextPanel";
+import { AgendaAiConversationPanel, type ChatTurn } from "./AgendaAiConversationPanel";
 
 export interface AgendaComposerWorkspaceProps {
   agendaId: string;
@@ -94,6 +64,7 @@ export interface AgendaComposerWorkspaceProps {
   versions: readonly DocumentVersion[];
   saving: boolean;
   docBusy: boolean;
+  composerScope?: { userId?: string; tenantId?: string };
   composerManager: ScopedComposerStateManager;
   aiTransport: AgendaAiTransport;
   onDirtyChange: (hasUnsaved: boolean) => void;
@@ -104,9 +75,6 @@ export interface AgendaComposerWorkspaceProps {
   onUnlinkDocument: (itemId: string, docId: string) => void;
   onPreviewDocument: (itemId: string, docId: string) => void;
 }
-
-const PURPOSES = ["For Information", "For Discussion", "For Review", "For Approval", "For Decision"];
-const CONFIDENTIAL = ["Public", "Internal", "Confidential", "Restricted"];
 
 export function AgendaComposerWorkspace({
   agendaId,
@@ -124,6 +92,7 @@ export function AgendaComposerWorkspace({
   versions,
   saving,
   docBusy,
+  composerScope,
   composerManager,
   aiTransport,
   onDirtyChange,
@@ -135,36 +104,42 @@ export function AgendaComposerWorkspace({
   onPreviewDocument,
 }: AgendaComposerWorkspaceProps) {
   const copy = AGENDA_STUDIO_COPY[locale].builder;
+  const userId = composerScope?.userId;
+  const tenantId = composerScope?.tenantId;
+
+  const scopedTransport = useMemo(
+    () => createSessionScopedAiTransport(aiTransport, `${tenantId ?? "default"}::${userId ?? "anon"}`),
+    [aiTransport, userId, tenantId],
+  );
 
   // ── Mode & Composer Draft Scoped State ──────────────────────────────────────
   const [mode, setMode] = useState<ComposerMode>("write");
   const [writeHtml, setWriteHtml] = useState<string>(() =>
     composerManager.getDraft(
-      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write" },
+      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
       selectedItem.description ?? "",
     ),
   );
   const [aiPrompt, setAiPrompt] = useState<string>(() =>
     composerManager.getDraft(
-      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "ai" },
+      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "ai", userId, tenantId },
       "",
     ),
   );
   const [, setUndoRevision] = useState(0);
 
-  // Sync draft state whenever active item/version/agenda changes without losing unsent text
   useEffect(() => {
     const w = composerManager.getDraft(
-      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write" },
+      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
       selectedItem.description ?? "",
     );
     const a = composerManager.getDraft(
-      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "ai" },
+      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "ai", userId, tenantId },
       "",
     );
     setWriteHtml(w);
     setAiPrompt(a);
-  }, [agendaId, businessVersion, selectedItem.id, selectedItem.description, composerManager]);
+  }, [agendaId, businessVersion, selectedItem.id, selectedItem.description, composerManager, userId, tenantId]);
 
   const hasUnsavedWrite =
     normalizeComparableHtml(writeHtml) !== normalizeComparableHtml(selectedItem.description ?? "");
@@ -191,7 +166,7 @@ export function AgendaComposerWorkspace({
       const nextHtml = ed.getHTML();
       setWriteHtml(nextHtml);
       composerManager.setDraft(
-        { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write" },
+        { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
         nextHtml,
       );
     },
@@ -213,129 +188,24 @@ export function AgendaComposerWorkspace({
 
   useEffect(() => () => { editor?.destroy(); }, [editor]);
 
-  // ── Top Context Fields & Attachments ────────────────────────────────────────
-  const [titleInput, setTitleInput] = useState(selectedItem.agenda_title ?? "");
-  const [fieldsExpanded, setFieldsExpanded] = useState(false);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [docSearch, setDocSearch] = useState("");
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-
-  const itemRec = selectedItem as unknown as Record<string, string>;
-  const [metaDraft, setMetaDraft] = useState({
-    agenda_reference: selectedItem.agenda_reference ?? "",
-    committee: selectedItem.committee ?? "",
-    meeting_type: selectedItem.meeting_type ?? "",
-    agenda_category: selectedItem.agenda_category ?? "Governance",
-    submitting_division: selectedItem.submitting_division ?? "",
-    submitted_by: selectedItem.submitted_by ?? "",
-    owner_user_id: selectedItem.owner_user_id ?? "",
-    presenter_user_id: itemRec.presenter_user_id ?? "",
-    purpose: selectedItem.purpose ?? "For Information",
-    priority: selectedItem.priority || "Normal",
-    confidentiality: selectedItem.confidentiality ?? "Internal",
-    voting_required: selectedItem.voting_required || "No",
-    duration_mins: agendaDurationInput(selectedItem.estimated_duration),
-    preferred_meeting_date: selectedItem.preferred_meeting_date ?? "",
-    proposed_decision: selectedItem.proposed_decision ?? "",
-    financial_impact: selectedItem.financial_impact ?? "",
-  });
-
-  useEffect(() => {
-    const r = selectedItem as unknown as Record<string, string>;
-    setTitleInput(selectedItem.agenda_title ?? "");
-    setFieldErrors({});
-    setMetaDraft({
-      agenda_reference: selectedItem.agenda_reference ?? "",
-      committee: selectedItem.committee ?? "",
-      meeting_type: selectedItem.meeting_type ?? "",
-      agenda_category: selectedItem.agenda_category ?? "Governance",
-      submitting_division: selectedItem.submitting_division ?? "",
-      submitted_by: selectedItem.submitted_by ?? "",
-      owner_user_id: selectedItem.owner_user_id ?? "",
-      presenter_user_id: r.presenter_user_id ?? "",
-      purpose: selectedItem.purpose ?? "For Information",
-      priority: selectedItem.priority || "Normal",
-      confidentiality: selectedItem.confidentiality ?? "Internal",
-      voting_required: selectedItem.voting_required || "No",
-      duration_mins: agendaDurationInput(selectedItem.estimated_duration),
-      preferred_meeting_date: selectedItem.preferred_meeting_date ?? "",
-      proposed_decision: selectedItem.proposed_decision ?? "",
-      financial_impact: selectedItem.financial_impact ?? "",
-    });
-  }, [selectedItem]);
-
   const itemLinks = useMemo(
     () => docLinks.filter((l) => l.agenda_id === selectedItem.id),
     [docLinks, selectedItem.id],
   );
   const linkedDocIds = useMemo(() => itemLinks.map((l) => l.document_id), [itemLinks]);
 
-  const handleSaveTitle = async () => {
-    if (!editable) return;
-    const trimmed = titleInput.trim();
-    if (!trimmed) {
-      toast.error("Title is required.");
-      setTitleInput(selectedItem.agenda_title ?? "");
-      return;
-    }
-    if (trimmed !== (selectedItem.agenda_title ?? "")) {
-      await onSaveItemFields(selectedItem.id, { agenda_title: trimmed });
-    }
-  };
-
-  const handleSaveMetadata = async () => {
-    if (!editable) return;
-    const errs: Record<string, string> = {};
-    const durErr = validateAgendaDuration(metaDraft.duration_mins, !isRootSelected);
-    if (durErr) errs.duration_mins = durErr;
-    const dateErr = validatePreferredAgendaDate(metaDraft.preferred_meeting_date);
-    if (dateErr) errs.preferred_meeting_date = dateErr;
-    if (!metaDraft.purpose) errs.purpose = "Purpose is required.";
-    if (Object.keys(errs).length > 0) {
-      setFieldErrors(errs);
-      return;
-    }
-
-    const patch: Record<string, unknown> = {
-      purpose: metaDraft.purpose,
-      presenter_user_id: metaDraft.presenter_user_id,
-      priority: metaDraft.priority,
-      voting_required: metaDraft.voting_required,
-      estimated_duration: agendaDurationPayload(metaDraft.duration_mins),
-      preferred_meeting_date: metaDraft.preferred_meeting_date,
-      proposed_decision: metaDraft.proposed_decision.trim(),
-      financial_impact: metaDraft.financial_impact.trim(),
-    };
-    if (isRootSelected) {
-      Object.assign(patch, {
-        agenda_reference: metaDraft.agenda_reference.trim() || selectedItem.agenda_id,
-        committee: metaDraft.committee,
-        meeting_type: metaDraft.meeting_type,
-        agenda_category: metaDraft.agenda_category,
-        submitting_division: metaDraft.submitting_division.trim(),
-        owner_user_id: metaDraft.owner_user_id,
-        confidentiality: metaDraft.confidentiality,
-      });
-    }
-    const ok = await onSaveItemFields(selectedItem.id, patch);
-    if (ok) {
-      toast.success("Item metadata saved.");
-      setFieldErrors({});
-    }
-  };
-
   const handleSaveWriteDescription = async () => {
     if (!editable) return;
     const sanitized = sanitizeAgendaHtml(writeHtml);
     const prevHtml = selectedItem.description ?? "";
     if (normalizeComparableHtml(prevHtml) !== normalizeComparableHtml(sanitized)) {
-      composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prevHtml);
+      composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prevHtml, composerScope);
       setUndoRevision((r) => r + 1);
     }
     const ok = await onSaveDescription(selectedItem.id, sanitized);
     if (ok) {
       composerManager.setDraft(
-        { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write" },
+        { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
         sanitized,
       );
       setWriteHtml(sanitized);
@@ -344,11 +214,11 @@ export function AgendaComposerWorkspace({
 
   const handleUndoDescription = async () => {
     if (!editable) return;
-    const prev = composerManager.popUndoSnapshot(agendaId, businessVersion, selectedItem.id);
+    const prev = composerManager.popUndoSnapshot(agendaId, businessVersion, selectedItem.id, composerScope);
     if (prev === undefined) return;
     setUndoRevision((r) => r + 1);
     composerManager.setDraft(
-      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write" },
+      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
       prev,
     );
     setWriteHtml(prev);
@@ -369,15 +239,14 @@ export function AgendaComposerWorkspace({
   const [threadsByKey, setThreadsByKey] = useState<Record<string, ChatTurn[]>>({});
   const [streaming, setStreaming] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
-  const chatBottomRef = useRef<HTMLDivElement>(null);
 
-  const threadKey = `${agendaId}::v${businessVersion}::${selectedItem.id}`;
+  const threadKey = `${userId ?? "anon"}::${agendaId}::v${businessVersion}::${selectedItem.id}`;
   const messages = threadsByKey[threadKey] ?? [];
 
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    void aiTransport.getCapabilities(controller.signal).then((cap) => {
+    void scopedTransport.getCapabilities(controller.signal).then((cap) => {
       if (!active) return;
       setAiCap(cap);
       setAiCapLoaded(true);
@@ -388,13 +257,7 @@ export function AgendaComposerWorkspace({
       active = false;
       controller.abort();
     };
-  }, [aiTransport]);
-
-  useEffect(() => {
-    if (chatBottomRef.current && typeof chatBottomRef.current.scrollIntoView === "function") {
-      chatBottomRef.current.scrollIntoView({ behavior: "smooth", block: "end" });
-    }
-  }, [messages.length, streaming]);
+  }, [scopedTransport]);
 
   const sendAiPrompt = async (action: AgendaAiAction, messageText: string) => {
     const cleanMsg = messageText.trim();
@@ -409,7 +272,10 @@ export function AgendaComposerWorkspace({
       aiCap.models.find((m) => m.provider === provRaw && m.model === modelRaw) ?? aiCap.models[0];
 
     const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const baselineDigest = computeContentDigest(writeHtml);
     const targetKey = threadKey;
+    const targetItemId = selectedItem.id;
+    const targetVersion = businessVersion;
     const userTurn: ChatTurn = {
       id: `${requestId}-u`,
       role: "user",
@@ -430,7 +296,7 @@ export function AgendaComposerWorkspace({
     }));
     setAiPrompt("");
     composerManager.setDraft(
-      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "ai" },
+      { agendaId, versionNumber: targetVersion, itemId: targetItemId, mode: "ai", userId, tenantId },
       "",
     );
 
@@ -439,12 +305,12 @@ export function AgendaComposerWorkspace({
     setStreaming(true);
 
     try {
-      const response = await aiTransport.generate(
+      const response = await scopedTransport.generate(
         {
           requestId,
           agendaId,
-          versionNumber: businessVersion,
-          itemId: selectedItem.id,
+          versionNumber: targetVersion,
+          itemId: targetItemId,
           action,
           message: cleanMsg,
           contextScope,
@@ -480,14 +346,25 @@ export function AgendaComposerWorkspace({
         },
       );
 
+      if (response.requestId && response.requestId !== requestId) {
+        throw new AgendaAiTransportError(
+          "BAD_REQUEST",
+          "Mismatched AI response discarded. Please retry.",
+          true,
+        );
+      }
+
       const safeHtml = sanitizeAgendaHtml(
         response.html || plainTextToSafeParagraphHtml(response.text),
       );
       const binding: PendingAiSuggestionBinding = {
         id: requestId,
         agendaId,
-        versionNumber: businessVersion,
-        itemId: selectedItem.id,
+        versionNumber: targetVersion,
+        itemId: targetItemId,
+        userId,
+        tenantId,
+        baselineDigest,
         action,
         modelId: `${response.provider}:${response.model}`,
         contentHtml: safeHtml,
@@ -511,10 +388,9 @@ export function AgendaComposerWorkspace({
           : error instanceof Error
             ? error.message
             : "AI request failed.";
-      // Preserve prompt on failure so user does not lose their query
       setAiPrompt(cleanMsg);
       composerManager.setDraft(
-        { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "ai" },
+        { agendaId, versionNumber: targetVersion, itemId: targetItemId, mode: "ai", userId, tenantId },
         cleanMsg,
       );
       setThreadsByKey((prev) => ({
@@ -537,6 +413,8 @@ export function AgendaComposerWorkspace({
         agendaId,
         versionNumber: businessVersion,
         itemId: selectedItem.id,
+        userId,
+        tenantId,
       })
     ) {
       toast.error("Context changed — return to the original item & version before applying this suggestion.");
@@ -550,13 +428,13 @@ export function AgendaComposerWorkspace({
         : appendHtmlParagraphs(writeHtml || prevHtml, sug.contentHtml);
     const sanitized = sanitizeAgendaHtml(nextHtml);
 
-    composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prevHtml);
+    composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prevHtml, composerScope);
     setUndoRevision((r) => r + 1);
     const ok = await onSaveDescription(selectedItem.id, sanitized);
     if (!ok) return;
 
     composerManager.setDraft(
-      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write" },
+      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
       sanitized,
     );
     setWriteHtml(sanitized);
@@ -590,511 +468,61 @@ export function AgendaComposerWorkspace({
     }));
   };
 
-  const uLabel = (id: string) => activeUsers.find((u) => u.id === id)?.name ?? "— Select User —";
-  const uId = (name: string) =>
-    !name || name.startsWith("—") ? "" : activeUsers.find((u) => u.name === name)?.id ?? "";
-  const userNameOpts = ["— Select User —", ...activeUsers.map((u) => u.name)];
-  const bodyOpts = [
-    "— Select Governance Body —",
-    ...new Set([...governanceBodyOptions, ...(metaDraft.committee ? [metaDraft.committee] : [])]),
-  ];
-
-  const availableDocs = documents.filter(
-    (d) =>
-      d.approval_status !== "Archived" &&
-      (!docSearch.trim() ||
-        (d.doc_name ?? d.file_name ?? "").toLowerCase().includes(docSearch.toLowerCase())),
-  );
-
-  const canUndo = composerManager.canUndo(agendaId, businessVersion, selectedItem.id);
+  const canUndo = composerManager.canUndo(agendaId, businessVersion, selectedItem.id, composerScope);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, background: "var(--color-surface)" }}>
-      {/* ── Top Compact Context Header (NO separate description textarea!) ── */}
-      <div
-        style={{
-          padding: "10px 14px",
-          borderBottom: "1px solid var(--color-border)",
-          background: "var(--color-surface)",
-          flexShrink: 0,
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, backgroundColor: "var(--color-surface)" }}>
+      <AgendaItemContextPanel
+        selectedItem={selectedItem}
+        selectedSerial={selectedSerial}
+        isRootSelected={isRootSelected}
+        editable={editable}
+        locale={locale}
+        activeUsers={activeUsers}
+        governanceBodyOptions={governanceBodyOptions}
+        itemLinks={itemLinks}
+        documents={documents}
+        versions={versions}
+        saving={saving}
+        docBusy={docBusy}
+        onSaveItemFields={onSaveItemFields}
+        onUploadDocument={onUploadDocument}
+        onToggleDocumentLink={onToggleDocumentLink}
+        onUnlinkDocument={onUnlinkDocument}
+        onPreviewDocument={onPreviewDocument}
+      />
+
+      <AgendaAiConversationPanel
+        agendaId={agendaId}
+        businessVersion={businessVersion}
+        selectedItemId={selectedItem.id}
+        composerScope={composerScope}
+        editable={editable}
+        locale={locale}
+        writeHtml={writeHtml}
+        aiCap={aiCap}
+        aiCapLoaded={aiCapLoaded}
+        selectedModel={selectedModel}
+        contextScope={contextScope}
+        streaming={streaming}
+        messages={messages}
+        onChangeContextScope={setContextScope}
+        onChangeModel={setSelectedModel}
+        onRunQuickAction={(action, template) => {
+          setMode("ai");
+          void sendAiPrompt(action, template);
         }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-          <span
-            style={{
-              fontSize: "0.72rem",
-              fontWeight: 700,
-              fontVariantNumeric: "tabular-nums",
-              color: "var(--color-primary)",
-              padding: "2px 6px",
-              borderRadius: 4,
-              background: "var(--color-surface-selected)",
-            }}
-          >
-            {isRootSelected ? "ROOT" : selectedSerial}
-          </span>
-          <input
-            aria-label="Selected item title"
-            value={titleInput}
-            readOnly={!editable}
-            onChange={(e) => setTitleInput(e.target.value)}
-            onBlur={() => void handleSaveTitle()}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                (e.currentTarget as HTMLInputElement).blur();
-              }
-            }}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              border: "1px solid transparent",
-              borderRadius: 6,
-              padding: "3px 6px",
-              fontSize: "0.9rem",
-              fontWeight: 700,
-              background: "transparent",
-              color: "var(--color-text-primary)",
-            }}
-          />
-        </div>
-
-        {/* Attachments Compact Bar */}
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: "0.75rem", color: "var(--color-text-secondary)" }}>
-            <Paperclip size={12} aria-hidden="true" />
-            <span>
-              Attachments ({itemLinks.length})
-            </span>
-            {editable && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onUploadDocument(selectedItem.id)}
-                  disabled={saving || docBusy}
-                  style={smallActionBtnStyle}
-                >
-                  <Upload size={11} /> Upload
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPickerOpen((o) => !o)}
-                  disabled={saving || docBusy}
-                  style={smallActionBtnStyle}
-                >
-                  <BookOpen size={11} /> Library
-                </button>
-              </>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setFieldsExpanded((f) => !f)}
-            aria-expanded={fieldsExpanded}
-            style={{
-              border: "none",
-              background: "transparent",
-              color: "var(--color-primary)",
-              fontSize: "0.75rem",
-              fontWeight: 600,
-              cursor: "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 3,
-              padding: "2px 4px",
-            }}
-          >
-            {fieldsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            <span>Governance Fields</span>
-          </button>
-        </div>
-
-        {itemLinks.length > 0 && (
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
-            {itemLinks.map((link) => {
-              const doc = documents.find((d) => d.id === link.document_id || d.doc_id === link.document_id);
-              const pinned = doc && link.document_version_id ? resolvePinnedAgendaPreview(doc, link.document_version_id, versions) : undefined;
-              return (
-                <span
-                  key={link.id}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 5,
-                    padding: "2px 7px",
-                    borderRadius: 5,
-                    border: "1px solid var(--color-border)",
-                    background: "var(--color-surface-secondary)",
-                    fontSize: "0.72rem",
-                    color: "var(--color-text-primary)",
-                  }}
-                >
-                  <FileText size={11} />
-                  <span>{doc?.doc_name ?? doc?.file_name ?? link.document_id}</span>
-                  <span style={{ opacity: 0.7 }}>{pinned ? `v${pinned.version_number}` : "legacy"}</span>
-                  <button
-                    type="button"
-                    aria-label="Preview document"
-                    onClick={() => onPreviewDocument(selectedItem.id, link.document_id)}
-                    style={{ border: "none", background: "transparent", cursor: "pointer", padding: 0, display: "flex", color: "var(--color-text-secondary)" }}
-                  >
-                    <Eye size={11} />
-                  </button>
-                  {editable && (
-                    <button
-                      type="button"
-                      aria-label="Unlink document"
-                      onClick={() => onUnlinkDocument(selectedItem.id, link.document_id)}
-                      style={{ border: "none", background: "transparent", cursor: "pointer", padding: 0, display: "flex", color: "var(--color-text-secondary)" }}
-                    >
-                      <X size={11} />
-                    </button>
-                  )}
-                </span>
-              );
-            })}
-          </div>
-        )}
-
-        {pickerOpen && editable && (
-          <div style={{ marginTop: 8, border: "1px solid var(--color-border)", borderRadius: 6, maxHeight: 150, overflowY: "auto", background: "var(--color-surface)" }}>
-            <div style={{ padding: "4px 8px", borderBottom: "1px solid var(--color-border-subtle)", display: "flex", alignItems: "center", gap: 6 }}>
-              <input
-                value={docSearch}
-                onChange={(e) => setDocSearch(e.target.value)}
-                placeholder="Search document library…"
-                style={{ flex: 1, border: "none", outline: "none", background: "transparent", fontSize: "0.76rem", color: "var(--color-text-primary)" }}
-              />
-            </div>
-            {availableDocs.map((doc) => {
-              const linked = linkedDocIds.includes(doc.id);
-              return (
-                <button
-                  key={doc.id}
-                  type="button"
-                  onClick={() => onToggleDocumentLink(selectedItem.id, doc.id)}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    width: "100%",
-                    padding: "6px 10px",
-                    border: "none",
-                    borderBottom: "1px solid var(--color-border-subtle)",
-                    background: linked ? "var(--color-surface-selected)" : "transparent",
-                    cursor: "pointer",
-                    fontSize: "0.75rem",
-                    color: "var(--color-text-primary)",
-                  }}
-                >
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {doc.doc_name ?? doc.file_name ?? doc.id}
-                  </span>
-                  {linked && <Check size={12} style={{ color: "var(--color-primary)" }} />}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Progressive-Disclosure Contextual Fields */}
-        {fieldsExpanded && (
-          <div
-            style={{
-              marginTop: 10,
-              paddingTop: 10,
-              borderTop: "1px solid var(--color-border-subtle)",
-              maxHeight: 240,
-              overflowY: "auto",
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr",
-              gap: 8,
-            }}
-          >
-            {isRootSelected && (
-              <>
-                <MiniField label="Reference" value={metaDraft.agenda_reference} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, agenda_reference: v }))} />
-                <MiniSelect label="Governance Body" value={metaDraft.committee || "— Select Governance Body —"} options={bodyOpts} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, committee: v.startsWith("—") ? "" : v }))} />
-                <MiniSelect label="Meeting Type" value={metaDraft.meeting_type || "— Select Meeting Type —"} options={["— Select Meeting Type —", ...MEETING_TYPES]} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, meeting_type: v.startsWith("—") ? "" : v }))} />
-                <MiniSelect label="Category" value={metaDraft.agenda_category} options={AGENDA_CATEGORIES} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, agenda_category: v }))} />
-                <MiniField label="Division" value={metaDraft.submitting_division} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, submitting_division: v }))} />
-                <MiniField label="Submitted By" value={metaDraft.submitted_by} disabled onChange={() => undefined} />
-                <MiniSelect label="Owner" value={uLabel(metaDraft.owner_user_id)} options={userNameOpts} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, owner_user_id: uId(v) }))} />
-                <MiniSelect label="Confidentiality" value={metaDraft.confidentiality} options={CONFIDENTIAL} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, confidentiality: v }))} />
-              </>
-            )}
-            <MiniSelect label="Purpose" value={metaDraft.purpose} options={PURPOSES} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, purpose: v }))} />
-            <MiniSelect label="Presenter" value={uLabel(metaDraft.presenter_user_id)} options={userNameOpts} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, presenter_user_id: uId(v) }))} />
-            <MiniSelect label="Priority" value={metaDraft.priority} options={[...PRIORITIES]} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, priority: v }))} />
-            <MiniSelect label="Voting Required" value={metaDraft.voting_required} options={["Yes", "No"]} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, voting_required: v }))} />
-            <MiniField label={`Duration (min)${!isRootSelected ? " *" : ""}`} value={metaDraft.duration_mins} error={fieldErrors.duration_mins} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, duration_mins: v }))} />
-            <MiniField label="Preferred Date" type="date" value={metaDraft.preferred_meeting_date} error={fieldErrors.preferred_meeting_date} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, preferred_meeting_date: v }))} />
-            <div style={{ gridColumn: "1 / -1", display: "grid", gap: 6 }}>
-              <MiniField label="Proposed Decision" value={metaDraft.proposed_decision} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, proposed_decision: v }))} />
-              <MiniField label="Financial Impact" value={metaDraft.financial_impact} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, financial_impact: v }))} />
-            </div>
-            {editable && (
-              <div style={{ gridColumn: "1 / -1", display: "flex", justifyContent: "flex-end" }}>
-                <Button variant="secondary" size="sm" onClick={() => void handleSaveMetadata()} disabled={saving}>
-                  Save Item Metadata
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* ── Middle Conversation & Guidance Feed ───────────────────────────── */}
-      <div style={{ flex: 1, overflowY: "auto", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10, minHeight: 0 }}>
-        {/* AI Context & Capability Strip */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-            flexWrap: "wrap",
-            padding: "8px 10px",
-            borderRadius: 8,
-            background: "var(--color-surface-secondary)",
-            border: "1px solid var(--color-border-subtle)",
-            fontSize: "0.74rem",
-          }}
-        >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600, color: "var(--color-text-primary)" }}>
-            <Sparkles size={13} style={{ color: "var(--color-primary)" }} aria-hidden="true" />
-            <span>Agenda Writing Assistant</span>
-          </span>
-          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-            <select
-              aria-label="AI context scope"
-              value={contextScope}
-              onChange={(e) => setContextScope(e.target.value as AgendaAiContextScope)}
-              style={{
-                border: "1px solid var(--color-border)",
-                borderRadius: 5,
-                padding: "2px 6px",
-                fontSize: "0.72rem",
-                background: "var(--color-surface)",
-                color: "var(--color-text-primary)",
-              }}
-            >
-              <option value="current_item">Context: Current item</option>
-              <option value="full_agenda">Context: Full agenda outline</option>
-              {aiCap.attachmentAnalysisEnabled && (
-                <option value="attachments_authorized">Context: Authorized attachments</option>
-              )}
-            </select>
-
-            {aiCap.available && aiCap.models.length > 0 && (
-              <select
-                aria-label="AI model"
-                value={selectedModel}
-                onChange={(e) => setSelectedModel(e.target.value)}
-                style={{
-                  border: "1px solid var(--color-border)",
-                  borderRadius: 5,
-                  padding: "2px 6px",
-                  fontSize: "0.72rem",
-                  background: "var(--color-surface)",
-                  color: "var(--color-text-primary)",
-                }}
-              >
-                {aiCap.models.map((m) => (
-                  <option key={`${m.provider}:${m.model}`} value={`${m.provider}:${m.model}`}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-        </div>
-
-        {aiCapLoaded && !aiCap.available && (
-          <div
-            role="status"
-            style={{
-              padding: "8px 10px",
-              borderRadius: 6,
-              border: "1px solid var(--color-border)",
-              background: "var(--color-background-subtle)",
-              fontSize: "0.76rem",
-              color: "var(--color-text-secondary)",
-            }}
-          >
-            {aiCap.reason || "Live AI drafting backend is not configured yet. Use Write mode below to author rich text manually."}
-          </div>
-        )}
-
-        {/* Quick Actions Row */}
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
-          {AGENDA_AI_QUICK_ACTIONS.map((qa) => (
-            <button
-              key={qa.action}
-              type="button"
-              disabled={!aiCap.available || streaming || !editable}
-              onClick={() => {
-                setMode("ai");
-                void sendAiPrompt(qa.action, qa.promptTemplate);
-              }}
-              style={{
-                padding: "4px 8px",
-                borderRadius: 6,
-                border: "1px solid var(--color-border)",
-                background: "var(--color-surface)",
-                color: aiCap.available ? "var(--color-text-primary)" : "var(--color-text-muted)",
-                fontSize: "0.72rem",
-                cursor: aiCap.available && editable && !streaming ? "pointer" : "not-allowed",
-              }}
-            >
-              {locale === "bn" ? qa.labelBn : qa.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Empty State or Message List */}
-        {messages.length === 0 ? (
-          <div style={{ margin: "auto 0", textAlign: "center", padding: "18px 12px", color: "var(--color-text-secondary)", fontSize: "0.8rem", lineHeight: 1.55 }}>
-            <p style={{ margin: "0 0 6px", fontWeight: 600, color: "var(--color-text-primary)" }}>
-              Single Unified Description &amp; AI Workspace
-            </p>
-            <p style={{ margin: 0 }}>
-              Use <strong>{copy.writeMode}</strong> below to write and format the description directly, or switch to <strong>{copy.askAiMode}</strong> when the AI assistant is enabled to generate reviewable suggestions.
-            </p>
-          </div>
-        ) : (
-          messages.map((turn) => {
-            if (turn.role === "user") {
-              return (
-                <div key={turn.id} style={{ display: "flex", justifyContent: "flex-end" }}>
-                  <div
-                    style={{
-                      maxWidth: "85%",
-                      padding: "8px 12px",
-                      borderRadius: 10,
-                      background: "var(--color-primary)",
-                      color: "var(--color-text-on-primary)",
-                      fontSize: "0.82rem",
-                      lineHeight: 1.5,
-                    }}
-                  >
-                    {turn.text}
-                  </div>
-                </div>
-              );
-            }
-
-            const sug = turn.suggestion;
-            const stale =
-              sug &&
-              !isSuggestionContextCurrent(sug, {
-                agendaId,
-                versionNumber: businessVersion,
-                itemId: selectedItem.id,
-              });
-
-            return (
-              <div
-                key={turn.id}
-                style={{
-                  padding: "10px 12px",
-                  borderRadius: 10,
-                  border: "1px solid var(--color-border)",
-                  background: "var(--color-surface-secondary)",
-                  fontSize: "0.82rem",
-                  lineHeight: 1.58,
-                  color: "var(--color-text-primary)",
-                }}
-              >
-                {turn.error ? (
-                  <div style={{ color: "var(--color-error)", display: "flex", flexDirection: "column", gap: 6 }}>
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600 }}>
-                      <AlertTriangle size={13} /> {turn.error}
-                    </span>
-                    {turn.requestPayload && (
-                      <div>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          leadingIcon={RefreshCw}
-                          onClick={() => void sendAiPrompt(turn.requestPayload!.action, turn.requestPayload!.message)}
-                        >
-                          Retry
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-                    {turn.text || (turn.streaming ? "Generating response…" : "")}
-                  </div>
-                )}
-
-                {sug && sug.status !== "discarded" && !turn.streaming && (
-                  <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--color-border-subtle)", display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-                    {stale && (
-                      <span style={{ width: "100%", fontSize: "0.72rem", color: "var(--color-warning)" }}>
-                        Generated for a different item/version. Return to that item to apply.
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      disabled={!editable || stale}
-                      onClick={() => void handleApplySuggestion(turn, "replace")}
-                      style={smallPrimaryBtnStyle(Boolean(editable && !stale))}
-                    >
-                      <Check size={11} /> {copy.applySuggestion}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!editable || stale}
-                      onClick={() => void handleApplySuggestion(turn, "insert")}
-                      style={smallActionBtnStyle}
-                    >
-                      <CornerDownRight size={11} /> {copy.insertSuggestion}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDiscardSuggestion(turn.id)}
-                      style={smallActionBtnStyle}
-                    >
-                      <Trash2 size={11} /> {copy.discardSuggestion}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(turn.text);
-                        toast.success("Copied to clipboard.");
-                      }}
-                      style={smallActionBtnStyle}
-                    >
-                      <Copy size={11} /> {copy.copySuggestion}
-                    </button>
-                    {turn.requestPayload && aiCap.available && (
-                      <button
-                        type="button"
-                        onClick={() => void sendAiPrompt(turn.requestPayload!.action, turn.requestPayload!.message)}
-                        style={smallActionBtnStyle}
-                      >
-                        <RefreshCw size={11} /> {copy.regenerateSuggestion}
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
-        <div ref={chatBottomRef} />
-      </div>
+        onApplySuggestion={(turn, behavior) => void handleApplySuggestion(turn, behavior)}
+        onDiscardSuggestion={handleDiscardSuggestion}
+        onRetryRequest={(action, msg) => void sendAiPrompt(action, msg)}
+      />
 
       {/* ── Fixed Bottom Unified Composer (Single Description Input) ───────── */}
       <div
         data-testid="unified-bottom-composer"
         style={{
           borderTop: "1px solid var(--color-border)",
-          background: "var(--color-surface)",
+          backgroundColor: "var(--color-surface)",
           padding: "10px 12px 12px",
           flexShrink: 0,
         }}
@@ -1150,9 +578,9 @@ export function AgendaComposerWorkspace({
         </div>
 
         {mode === "write" ? (
-          <div style={{ border: "1.5px solid var(--color-border)", borderRadius: 8, overflow: "hidden", background: "var(--color-input-background)" }}>
+          <div style={{ border: "1.5px solid var(--color-border)", borderRadius: 8, overflow: "hidden", backgroundColor: "var(--color-input-background)" }}>
             {editable && editor && (
-              <div style={{ display: "flex", alignItems: "center", gap: 2, padding: "4px 6px", borderBottom: "1px solid var(--color-border-subtle)", background: "var(--color-surface-secondary)", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 2, padding: "4px 6px", borderBottom: "1px solid var(--color-border-subtle)", backgroundColor: "var(--color-surface-secondary)", flexWrap: "wrap" }}>
                 <ToolbarBtn active={editor.isActive("bold")} title="Bold" onClick={() => editor.chain().focus().toggleBold().run()} icon={<Bold size={12} />} />
                 <ToolbarBtn active={editor.isActive("italic")} title="Italic" onClick={() => editor.chain().focus().toggleItalic().run()} icon={<Italic size={12} />} />
                 <ToolbarBtn active={editor.isActive("underline")} title="Underline" onClick={() => editor.chain().focus().toggleUnderline().run()} icon={<UnderlineIcon size={12} />} />
@@ -1179,7 +607,7 @@ export function AgendaComposerWorkspace({
                   value={linkUrlInput}
                   onChange={(e) => setLinkUrlInput(e.target.value)}
                   placeholder="https://example.com"
-                  style={{ flex: 1, border: "1px solid var(--color-border)", borderRadius: 4, padding: "3px 6px", fontSize: "0.76rem", background: "var(--color-surface)", color: "var(--color-text-primary)" }}
+                  style={{ flex: 1, border: "1px solid var(--color-border)", borderRadius: 4, padding: "3px 6px", fontSize: "0.76rem", backgroundColor: "var(--color-surface)", color: "var(--color-text-primary)" }}
                 />
                 <button
                   type="button"
@@ -1213,22 +641,26 @@ export function AgendaComposerWorkspace({
             />
 
             {editable && (
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 8px", borderTop: "1px solid var(--color-border-subtle)", background: "var(--color-surface-secondary)" }}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const current = selectedItem.description ?? "";
-                    setWriteHtml(current);
-                    composerManager.setDraft(
-                      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write" },
-                      current,
-                    );
-                    editor?.commands.setContent(current || "");
-                  }}
-                  style={{ border: "none", background: "transparent", color: "var(--color-text-secondary)", fontSize: "0.73rem", cursor: "pointer" }}
-                >
-                  Edit saved description
-                </button>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 8px", borderTop: "1px solid var(--color-border-subtle)", backgroundColor: "var(--color-surface-secondary)" }}>
+                <div>
+                  {hasUnsavedWrite && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const current = selectedItem.description ?? "";
+                        setWriteHtml(current);
+                        composerManager.setDraft(
+                          { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
+                          current,
+                        );
+                        editor?.commands.setContent(current || "");
+                      }}
+                      style={{ border: "none", backgroundColor: "transparent", color: "var(--color-text-secondary)", fontSize: "0.73rem", cursor: "pointer" }}
+                    >
+                      {locale === "bn" ? "পরিবর্তন বাতিল" : "Discard edit"}
+                    </button>
+                  )}
+                </div>
                 <Button
                   variant="primary"
                   size="sm"
@@ -1241,7 +673,7 @@ export function AgendaComposerWorkspace({
             )}
           </div>
         ) : (
-          <div style={{ border: "1.5px solid var(--color-border)", borderRadius: 8, padding: 8, background: "var(--color-input-background)" }}>
+          <div style={{ border: "1.5px solid var(--color-border)", borderRadius: 8, padding: 8, backgroundColor: "var(--color-input-background)" }}>
             <textarea
               aria-label="Ask AI prompt"
               rows={3}
@@ -1251,7 +683,7 @@ export function AgendaComposerWorkspace({
                 const v = e.target.value;
                 setAiPrompt(v);
                 composerManager.setDraft(
-                  { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "ai" },
+                  { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "ai", userId, tenantId },
                   v,
                 );
               }}
@@ -1267,14 +699,16 @@ export function AgendaComposerWorkspace({
                 border: "none",
                 outline: "none",
                 resize: "none",
-                background: "transparent",
+                backgroundColor: "transparent",
                 fontSize: "0.83rem",
                 color: "var(--color-text-primary)",
               }}
             />
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 6 }}>
               <span style={{ fontSize: "0.7rem", color: "var(--color-text-muted)" }}>
-                Suggestions require confirmation before modifying agenda text.
+                {locale === "bn"
+                  ? "এজেন্ডার লেখায় যুক্ত করার আগে অনুমোদন প্রয়োজন।"
+                  : "Suggestions require confirmation before modifying agenda text."}
               </span>
               {streaming ? (
                 <Button
@@ -1283,7 +717,7 @@ export function AgendaComposerWorkspace({
                   leadingIcon={StopIcon}
                   onClick={() => abortControllerRef.current?.abort()}
                 >
-                  Stop
+                  {locale === "bn" ? "থামুন" : "Stop"}
                 </Button>
               ) : (
                 <Button
@@ -1293,7 +727,7 @@ export function AgendaComposerWorkspace({
                   disabled={!aiCap.available || !aiPrompt.trim() || !editable}
                   onClick={() => void sendAiPrompt("ask", aiPrompt)}
                 >
-                  Ask AI
+                  {copy.askAiMode}
                 </Button>
               )}
             </div>
@@ -1340,82 +774,6 @@ function ToolbarBtn({
     >
       {icon}
     </button>
-  );
-}
-
-function MiniField({
-  label,
-  value,
-  onChange,
-  disabled,
-  error,
-  type = "text",
-}: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-  disabled?: boolean;
-  error?: string;
-  type?: string;
-}) {
-  return (
-    <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: "0.7rem", color: "var(--color-text-secondary)" }}>
-      <span>{label}</span>
-      <input
-        type={type}
-        value={value}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
-        style={{
-          border: `1px solid ${error ? "var(--color-error)" : "var(--color-border)"}`,
-          borderRadius: 5,
-          padding: "4px 7px",
-          fontSize: "0.76rem",
-          background: disabled ? "var(--color-input-disabled)" : "var(--color-input-background)",
-          color: "var(--color-text-primary)",
-        }}
-      />
-      {error && <span style={{ color: "var(--color-error)" }}>{error}</span>}
-    </label>
-  );
-}
-
-function MiniSelect({
-  label,
-  value,
-  options,
-  onChange,
-  disabled,
-}: {
-  label: string;
-  value: string;
-  options: readonly string[];
-  onChange: (v: string) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: "0.7rem", color: "var(--color-text-secondary)" }}>
-      <span>{label}</span>
-      <select
-        value={value}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
-        style={{
-          border: "1px solid var(--color-border)",
-          borderRadius: 5,
-          padding: "4px 6px",
-          fontSize: "0.76rem",
-          background: disabled ? "var(--color-input-disabled)" : "var(--color-input-background)",
-          color: "var(--color-text-primary)",
-        }}
-      >
-        {options.map((opt) => (
-          <option key={opt} value={opt}>
-            {opt}
-          </option>
-        ))}
-      </select>
-    </label>
   );
 }
 

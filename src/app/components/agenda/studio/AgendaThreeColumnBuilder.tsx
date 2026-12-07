@@ -1,9 +1,8 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
   Columns,
-  LayoutTemplate,
   Maximize2,
   Minimize2,
   PanelLeft,
@@ -43,6 +42,7 @@ export interface AgendaThreeColumnBuilderProps {
   saving: boolean;
   docBusy: boolean;
   saveStatusText: string;
+  composerScope?: { userId?: string; tenantId?: string };
   composerManager: ScopedComposerStateManager;
   aiTransport: AgendaAiTransport;
   resolveUserName: (id: string) => string;
@@ -50,7 +50,7 @@ export interface AgendaThreeColumnBuilderProps {
   onBackToSetup: () => void;
   onBackToRegister: () => void;
   onGoToTemplates: () => void;
-  onGoToSend: () => void;
+  onGoToSend?: () => void;
   onAddItem: (parentId: string) => void;
   onRenameItem: (itemId: string, nextTitle: string) => void;
   onDuplicateItem: (itemId: string) => void;
@@ -83,6 +83,7 @@ export function AgendaThreeColumnBuilder({
   saving,
   docBusy,
   saveStatusText,
+  composerScope,
   composerManager,
   aiTransport,
   resolveUserName,
@@ -90,7 +91,6 @@ export function AgendaThreeColumnBuilder({
   onBackToSetup,
   onBackToRegister,
   onGoToTemplates,
-  onGoToSend,
   onAddItem,
   onRenameItem,
   onDuplicateItem,
@@ -107,22 +107,33 @@ export function AgendaThreeColumnBuilder({
   onDirtyChange,
 }: AgendaThreeColumnBuilderProps) {
   const copy = AGENDA_STUDIO_COPY[locale].builder;
+  const containerRef = useRef<HTMLDivElement>(null);
 
-  // Responsive viewport detection
-  const [isMobile, setIsMobile] = useState(
-    typeof window !== "undefined" ? window.innerWidth < 1024 : false,
-  );
+  const initialW = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const [containerWidth, setContainerWidth] = useState(initialW);
   useEffect(() => {
-    const sync = () => setIsMobile(window.innerWidth < 1024);
-    sync();
-    window.addEventListener("resize", sync);
-    return () => window.removeEventListener("resize", sync);
+    const el = containerRef.current;
+    const updateFromWindow = () => setContainerWidth(window.innerWidth);
+    if (el && typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver((entries) => {
+        const w = entries[0]?.contentRect.width;
+        if (typeof w === "number" && w > 0) setContainerWidth(w);
+      });
+      ro.observe(el);
+      if (el.clientWidth > 0) setContainerWidth(el.clientWidth);
+      return () => ro.disconnect();
+    }
+    updateFromWindow();
+    window.addEventListener("resize", updateFromWindow);
+    return () => window.removeEventListener("resize", updateFromWindow);
   }, []);
 
+  const isMobile = containerWidth < 1024;
   const [mobilePane, setMobilePane] = useState<MobilePane>("compose");
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [focusMode, setFocusMode] = useState(false);
+  const preFocusRef = useRef<{ leftOpen: boolean; rightOpen: boolean } | null>(null);
 
   // Percentage widths matching ~21% / 45% / 34% starting layout
   const [leftPct, setLeftPct] = useState(21);
@@ -149,49 +160,92 @@ export function AgendaThreeColumnBuilder({
     [outlineNodes],
   );
 
-  const startResize = (side: "left" | "right", e: React.MouseEvent) => {
+  const showLeft = !focusMode && leftOpen;
+  const showRight = !focusMode && rightOpen;
+
+  // Enforce container-aware clamping so center document column never drops below 360px on desktop
+  const minCenterPx = 360;
+  const minCenterPct = containerWidth >= 1024 ? Math.ceil((minCenterPx / Math.max(containerWidth, 1024)) * 100) : 30;
+  const maxSideBudget = Math.max(30, 100 - minCenterPct);
+
+  const clampSide = (side: "left" | "right", candidatePct: number): number => {
+    const otherPct = side === "left" ? (showRight ? rightPct : 0) : (showLeft ? leftPct : 0);
+    const hardMin = side === "left" ? 15 : 24;
+    const hardMax = side === "left" ? 34 : 46;
+    const budgetMax = Math.max(hardMin, Math.min(hardMax, maxSideBudget - otherPct));
+    return Math.max(hardMin, Math.min(budgetMax, Math.round(candidatePct)));
+  };
+
+  const toggleFocusMode = () => {
+    if (!focusMode) {
+      preFocusRef.current = { leftOpen, rightOpen };
+      setFocusMode(true);
+    } else {
+      const saved = preFocusRef.current;
+      if (saved) {
+        setLeftOpen(saved.leftOpen);
+        setRightOpen(saved.rightOpen);
+      }
+      setFocusMode(false);
+    }
+  };
+
+  const startResize = (side: "left" | "right", e: React.PointerEvent | React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
-    const startLeft = leftPct;
-    const startRight = rightPct;
-    const width = Math.max(window.innerWidth, 900);
+    const startVal = side === "left" ? leftPct : rightPct;
+    const width = Math.max(containerWidth, 900);
 
-    const onMove = (ev: MouseEvent) => {
+    const onMove = (ev: PointerEvent | MouseEvent) => {
       const deltaPct = ((ev.clientX - startX) / width) * 100;
       if (side === "left") {
-        setLeftPct(Math.max(15, Math.min(34, Math.round(startLeft + deltaPct))));
+        setLeftPct(clampSide("left", startVal + deltaPct));
       } else {
-        setRightPct(Math.max(24, Math.min(46, Math.round(startRight - deltaPct))));
+        setRightPct(clampSide("right", startVal - deltaPct));
       }
     };
     const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   };
 
-  const showLeft = !focusMode && leftOpen;
-  const showRight = !focusMode && rightOpen;
+  const handleSeparatorKeyDown = (side: "left" | "right", e: React.KeyboardEvent) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const delta = e.key === "ArrowLeft" ? -2 : 2;
+    if (side === "left") {
+      setLeftPct((p) => clampSide("left", p + delta));
+    } else {
+      setRightPct((p) => clampSide("right", p - delta));
+    }
+  };
+
   const centerPct = Math.max(
-    30,
+    minCenterPct,
     100 - (showLeft ? leftPct : 0) - (showRight ? rightPct : 0),
   );
 
   return (
     <div
+      ref={containerRef}
       data-testid="agenda-three-column-builder"
       style={{
         display: "flex",
         flexDirection: "column",
         height: "calc(100vh - 110px)",
         minHeight: 560,
-        background: "var(--color-background)",
+        backgroundColor: "var(--color-background)",
         borderTop: "1px solid var(--color-border)",
       }}
     >
-      {/* ── Single Compact Top Bar ────────────────────────────────────────── */}
+      {/* ── Single Compact Top Bar with ONE Primary Forward Action ───────── */}
       <header
         style={{
           display: "flex",
@@ -199,7 +253,7 @@ export function AgendaThreeColumnBuilder({
           justifyContent: "space-between",
           gap: 10,
           padding: "8px 16px",
-          background: "var(--color-surface)",
+          backgroundColor: "var(--color-surface)",
           borderBottom: "1px solid var(--color-border)",
           flexShrink: 0,
           flexWrap: "wrap",
@@ -207,7 +261,7 @@ export function AgendaThreeColumnBuilder({
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexWrap: "wrap" }}>
           <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBackToRegister}>
-            Register
+            {locale === "bn" ? "তালিকা" : "Register"}
           </Button>
           <span style={{ color: "var(--color-border-strong)" }}>/</span>
           <button
@@ -215,7 +269,7 @@ export function AgendaThreeColumnBuilder({
             onClick={onBackToSetup}
             style={{
               border: "none",
-              background: "transparent",
+              backgroundColor: "transparent",
               padding: "2px 4px",
               cursor: "pointer",
               fontSize: "0.88rem",
@@ -238,14 +292,14 @@ export function AgendaThreeColumnBuilder({
               color: "var(--color-text-secondary)",
               padding: "2px 7px",
               borderRadius: 4,
-              background: "var(--color-surface-secondary)",
+              backgroundColor: "var(--color-surface-secondary)",
             }}
           >
             v{studioMeta.business_version}
           </span>
           <StatusBadge value={root.approval_status ?? "Draft"} />
           <span style={{ fontSize: "0.74rem", color: "var(--color-text-muted)", fontVariantNumeric: "tabular-nums" }}>
-            {saving ? "Saving…" : saveStatusText}
+            {saving ? (locale === "bn" ? "সংরক্ষণ হচ্ছে…" : "Saving…") : saveStatusText}
           </span>
         </div>
 
@@ -280,7 +334,7 @@ export function AgendaThreeColumnBuilder({
                 type="button"
                 aria-label={focusMode ? copy.exitFocusMode : copy.focusMode}
                 aria-pressed={focusMode}
-                onClick={() => setFocusMode((f) => !f)}
+                onClick={toggleFocusMode}
                 style={topIconBtnStyle(focusMode)}
                 title={focusMode ? copy.exitFocusMode : copy.focusMode}
               >
@@ -289,11 +343,8 @@ export function AgendaThreeColumnBuilder({
             </>
           )}
 
-          <Button variant="secondary" size="sm" leadingIcon={LayoutTemplate} onClick={onGoToTemplates}>
-            Templates
-          </Button>
-          <Button variant="primary" size="sm" trailingIcon={ArrowRight} onClick={onGoToSend}>
-            {copy.sendAction}
+          <Button variant="primary" size="sm" trailingIcon={ArrowRight} onClick={onGoToTemplates}>
+            {copy.templatesAndSend}
           </Button>
         </div>
       </header>
@@ -306,16 +357,16 @@ export function AgendaThreeColumnBuilder({
           style={{
             display: "grid",
             gridTemplateColumns: "1fr 1fr 1fr",
-            background: "var(--color-surface)",
+            backgroundColor: "var(--color-surface)",
             borderBottom: "1px solid var(--color-border)",
             flexShrink: 0,
           }}
         >
           {(
             [
-              ["outline", "Outline"],
-              ["document", "Document"],
-              ["compose", "Write & AI"],
+              ["outline", locale === "bn" ? "কাঠামো" : "Outline"],
+              ["document", locale === "bn" ? "ডকুমেন্ট" : "Document"],
+              ["compose", locale === "bn" ? "লিখুন ও AI" : "Write & AI"],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -328,7 +379,7 @@ export function AgendaThreeColumnBuilder({
                 minHeight: 44,
                 border: "none",
                 borderBottom: mobilePane === id ? "2px solid var(--color-primary)" : "2px solid transparent",
-                background: "transparent",
+                backgroundColor: "transparent",
                 color: mobilePane === id ? "var(--color-primary)" : "var(--color-text-secondary)",
                 fontWeight: 600,
                 fontSize: "0.82rem",
@@ -349,7 +400,7 @@ export function AgendaThreeColumnBuilder({
             style={{
               width: isMobile ? "100%" : `${leftPct}%`,
               minWidth: isMobile ? undefined : 210,
-              background: "var(--color-surface)",
+              backgroundColor: "var(--color-surface)",
               borderRight: isMobile ? "none" : "1px solid var(--color-border)",
               display: "flex",
               flexDirection: "column",
@@ -381,9 +432,14 @@ export function AgendaThreeColumnBuilder({
         {!isMobile && showLeft && (
           <div
             role="separator"
+            tabIndex={0}
             aria-orientation="vertical"
             aria-label="Resize outline panel"
-            onMouseDown={(e) => startResize("left", e)}
+            aria-valuenow={leftPct}
+            aria-valuemin={15}
+            aria-valuemax={34}
+            onPointerDown={(e) => startResize("left", e)}
+            onKeyDown={(e) => handleSeparatorKeyDown("left", e)}
             style={dividerStyle}
           />
         )}
@@ -394,11 +450,11 @@ export function AgendaThreeColumnBuilder({
             style={{
               width: isMobile ? "100%" : `${centerPct}%`,
               flex: 1,
-              minWidth: isMobile ? undefined : 320,
+              minWidth: isMobile ? undefined : minCenterPx,
               display: "flex",
               flexDirection: "column",
               minHeight: 0,
-              background: "var(--color-background)",
+              backgroundColor: "var(--color-background)",
             }}
           >
             <div
@@ -437,12 +493,12 @@ export function AgendaThreeColumnBuilder({
                 <button
                   type="button"
                   onClick={() => setZoom(1)}
-                  style={{ border: "none", background: "transparent", color: "var(--color-primary)", fontSize: "0.72rem", cursor: "pointer", fontWeight: 600 }}
+                  style={{ border: "none", backgroundColor: "transparent", color: "var(--color-primary)", fontSize: "0.72rem", cursor: "pointer", fontWeight: 600 }}
                 >
                   Fit
                 </button>
                 {focusMode && (
-                  <Button variant="secondary" size="sm" leadingIcon={Columns} onClick={() => setFocusMode(false)}>
+                  <Button variant="secondary" size="sm" leadingIcon={Columns} onClick={toggleFocusMode}>
                     {copy.exitFocusMode}
                   </Button>
                 )}
@@ -458,6 +514,7 @@ export function AgendaThreeColumnBuilder({
                 versions={versions}
                 templateKey={studioMeta.template_key}
                 studioMeta={studioMeta}
+                locale={locale}
                 selectedItemId={selectedNode.item.id}
                 onSelectItem={(id) => {
                   onSelectItem(id);
@@ -473,9 +530,14 @@ export function AgendaThreeColumnBuilder({
         {!isMobile && showRight && (
           <div
             role="separator"
+            tabIndex={0}
             aria-orientation="vertical"
             aria-label="Resize writing panel"
-            onMouseDown={(e) => startResize("right", e)}
+            aria-valuenow={rightPct}
+            aria-valuemin={24}
+            aria-valuemax={46}
+            onPointerDown={(e) => startResize("right", e)}
+            onKeyDown={(e) => handleSeparatorKeyDown("right", e)}
             style={dividerStyle}
           />
         )}
@@ -508,6 +570,7 @@ export function AgendaThreeColumnBuilder({
               versions={versions}
               saving={saving}
               docBusy={docBusy}
+              composerScope={composerScope}
               composerManager={composerManager}
               aiTransport={aiTransport}
               onDirtyChange={onDirtyChange}
@@ -526,10 +589,11 @@ export function AgendaThreeColumnBuilder({
 }
 
 const dividerStyle: React.CSSProperties = {
-  width: 5,
+  width: 6,
   cursor: "col-resize",
-  background: "transparent",
+  backgroundColor: "transparent",
   flexShrink: 0,
+  touchAction: "none",
 };
 
 function topIconBtnStyle(active: boolean): React.CSSProperties {
@@ -541,7 +605,7 @@ function topIconBtnStyle(active: boolean): React.CSSProperties {
     height: 28,
     borderRadius: 6,
     border: `1px solid ${active ? "var(--color-primary)" : "var(--color-border)"}`,
-    background: active ? "var(--color-surface-selected)" : "var(--color-surface)",
+    backgroundColor: active ? "var(--color-surface-selected)" : "var(--color-surface)",
     color: active ? "var(--color-primary)" : "var(--color-text-secondary)",
     cursor: "pointer",
   };

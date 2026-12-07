@@ -1,5 +1,6 @@
 import React from "react";
-import { useState, useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { useState, useEffect, useMemo, useRef, useContext, type CSSProperties, type ReactNode } from "react";
+import { ReactReduxContext } from "react-redux";
 import { toast } from "sonner";
 import {
   Plus, Eye, CheckCircle, XCircle, RefreshCw, Edit2, Send,
@@ -8,6 +9,7 @@ import {
 } from "lucide-react";
 import type { PageCfg, KpiDef, TableRow, ColDef, FilterDef } from "../modulePageUtils";
 import { fc, BADGE } from "../modulePageUtils";
+import type { RootState } from "../../store/store";
 import {
   useAgendaRegistry,
   useAgendaDocumentLinkRegistry,
@@ -39,6 +41,7 @@ import {
   summarizeApprovalProgress,
 } from "../../components/agenda/studio/agendaPermissionsAndApproval";
 import { readAgendaStudioMetadata } from "../../components/agenda/studio/agendaStudioTypes";
+import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
 import type { AgendaAiTransport } from "../../components/agenda/studio/agendaAiAdapter";
 import { useAgendaStudioController } from "../../components/agenda/studio/useAgendaStudioController";
 import { Button } from "../../components/buttons/Button";
@@ -245,10 +248,42 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
   const bmsUserReg  = useBmsUserRegistry();
   const access = useAccessSnapshot();
   const currentUser = useCurrentUser();
-  const [locale, setLocale] = useState<AgendaUiLocale>("en");
+  const reduxCtx = useContext(ReactReduxContext);
+  const [fallbackLocale, setFallbackLocale] = useState<AgendaUiLocale>("en");
+  const initialStoreLang = (reduxCtx?.store?.getState() as RootState | undefined)?.settings?.language;
+  const [storeLocale, setStoreLocale] = useState<AgendaUiLocale>(initialStoreLang === "bn" ? "bn" : "en");
+
+  useEffect(() => {
+    const store = reduxCtx?.store;
+    if (!store) return;
+    const sync = () => {
+      const lang = (store.getState() as RootState).settings?.language;
+      setStoreLocale(lang === "bn" ? "bn" : "en");
+    };
+    sync();
+    return store.subscribe(sync);
+  }, [reduxCtx]);
+
+  const hasShellLanguageStore = Boolean(reduxCtx?.store);
+  const locale: AgendaUiLocale = hasShellLanguageStore ? storeLocale : fallbackLocale;
 
   // ── View state ────────────────────────────────────────────────────────────
   const [activeView, setActiveView] = useState<View>("all");
+  const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openRowMenuId) return;
+    const close = () => setOpenRowMenuId(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenRowMenuId(null);
+    };
+    document.addEventListener("click", close);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("click", close);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [openRowMenuId]);
 
   // ── Modal state ───────────────────────────────────────────────────────────
   const [modalOpen,      setModalOpen]      = useState(false);
@@ -448,6 +483,11 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
   function openApprovalDialog(agendaId: string, action: ApprovalDialogAction) {
     const item = registry.items.find(a => a.id === agendaId);
     if (!item) return;
+    if (isStudioManagedAgendaTree(item, registry.items)) {
+      toast.info("Open this agenda in Convay Agenda Studio to submit or review.");
+      openEdit(item.parent_agenda_id || item.id, null);
+      return;
+    }
     // Retain the established owner-submit path, but resolve ownership by stable BMS ID.
     // All persisted updates remain subject to authoritative server/RLS permission checks.
     // SQL requires agd_submit even for the record owner; do not offer an
@@ -489,6 +529,11 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
 
     const item = registry.items.find(a => a.id === agendaId);
     if (!item) { toast.error("Agenda no longer exists. Refresh and retry."); return; }
+    if (isStudioManagedAgendaTree(item, registry.items)) {
+      toast.info("Studio-managed agendas must be submitted and reviewed inside Agenda Studio.");
+      setApprovalDialog(null);
+      return;
+    }
     // Parent approval must never silently bypass child review.
     if (action === "approve" && getDescendants(agendaId, registry.items)
       .some(d => d.approval_status !== "Approved" && d.approval_status !== "Archived")) {
@@ -740,19 +785,23 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
   );
 
   const myParentItems = useMemo(() =>
-    parentItems.filter((p) => p.owner_user_id === currentUser.id || p.submitted_by === currentUser.name),
-    [parentItems, currentUser.id, currentUser.name],
+    parentItems.filter((p) =>
+      Boolean(currentUser.id) &&
+      (p.owner_user_id === currentUser.id || (p as { created_by?: string }).created_by === currentUser.id),
+    ),
+    [parentItems, currentUser.id],
   );
 
   const pendingMineParentItems = useMemo(() =>
     parentItems.filter((p) => {
       const sc = deriveActorScopeForAgenda(p, currentUser.id, currentUser.name, access);
       if (sc.isUndecidedToApprover) return true;
+      if (isStudioManagedAgendaTree(p, allItems)) return false;
       const studioMeta = readAgendaStudioMetadata(p);
       return REVIEW_DECISION_STATUSES.has(p.approval_status ?? "") && hasPermission("approve") && studioMeta.recipients_to.length === 0;
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [parentItems, currentUser.id, currentUser.name, access],
+    [parentItems, allItems, currentUser.id, currentUser.name, access],
   );
 
   const ccParentItems = useMemo(() =>
@@ -861,30 +910,246 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
   ];
 
   // ── Parent table columns ──────────────────────────────────────────────────
+  const copy = AGENDA_STUDIO_COPY[locale];
 
   const PARENT_COLS: ColDef[] = [
-    fc("agenda_title", "Parent Agenda", {
+    fc("agenda_title", copy.register.colAgenda ?? "Parent Agenda", {
       truncate: "normal",
       renderCell: (_val, row) => (
-        <div style={{ minWidth: 160 }}>
-          <span style={{ fontWeight: 600, fontSize: "0.875rem", color: "var(--color-text-primary)" }}>
+        <div style={{ minWidth: 135, maxWidth: 215 }}>
+          <div style={{ fontWeight: 600, fontSize: "0.86rem", color: "var(--color-text-primary)", lineHeight: 1.32, overflowWrap: "anywhere" }}>
             {String(row.agenda_title ?? "")}
-          </span>
-          <div style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)", marginTop: 2 }}>
+          </div>
+          <div style={{ fontSize: "0.71rem", color: "var(--color-text-secondary)", marginTop: 2, overflowWrap: "anywhere" }}>
             {[row.agenda_reference, row.child_count_display].filter(Boolean).join(" · ")}
           </div>
         </div>
       ),
     }),
-    fc("version_display",           "Version",      { truncate: "compact" }),
-    fc("approval_progress_display", "Approvals",    { truncate: "compact" }),
-    fc("next_action_display",       "Next Action",  { truncate: "normal" }),
-    BADGE("approval_status",        "Status"),
-    fc("updated_at_display",        "Last Updated", { truncate: "compact" }),
+    fc("owner_name", copy.register.colMaker ?? "Maker", {
+      truncate: "compact",
+      renderCell: (val) => (
+        <span
+          title={String(val ?? "")}
+          style={{
+            display: "block",
+            maxWidth: 100,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            fontSize: "0.83rem",
+          }}
+        >
+          {String(val ?? "—")}
+        </span>
+      ),
+    }),
+    fc("version_display", locale === "bn" ? "সংস্করণ · অনুমোদন" : "Ver · Appr", {
+      truncate: "compact",
+      renderCell: (_val, row) => (
+        <span
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 5,
+            fontVariantNumeric: "tabular-nums",
+            whiteSpace: "nowrap",
+            fontSize: "0.82rem",
+          }}
+        >
+          <span style={{ fontWeight: 600, color: "var(--color-text-primary)" }}>
+            {String(row.version_display ?? "v1")}
+          </span>
+          <span style={{ color: "var(--color-text-muted)" }}>·</span>
+          <span style={{ color: "var(--color-text-secondary)" }}>
+            {String(row.approval_progress_display ?? "—")}
+          </span>
+        </span>
+      ),
+    }),
+    fc("next_action_display", copy.register.colNextAction ?? "Next Action", {
+      truncate: "normal",
+      renderCell: (val) => (
+        <span
+          title={String(val ?? "")}
+          style={{
+            display: "-webkit-box",
+            WebkitLineClamp: 2,
+            WebkitBoxOrient: "vertical",
+            overflow: "hidden",
+            maxWidth: 160,
+            fontSize: "0.8rem",
+            lineHeight: 1.32,
+            color: "var(--color-text-primary)",
+          }}
+        >
+          {String(val ?? "—")}
+        </span>
+      ),
+    }),
+    BADGE("approval_status", copy.register.colStatus ?? "Status"),
+    fc("updated_at_display", copy.register.colUpdated ?? "Last Updated", {
+      truncate: "compact",
+      renderCell: (val) => (
+        <span style={{ whiteSpace: "nowrap", fontSize: "0.81rem", fontVariantNumeric: "tabular-nums" }}>
+          {String(val ?? "—")}
+        </span>
+      ),
+    }),
+    fc("_more_actions", "", {
+      truncate: "compact",
+      renderCell: (_val, row) => {
+        const id = String(row.id ?? "");
+        const status = String(row.approval_status ?? "Draft");
+        const isOpen = openRowMenuId === id;
+        return (
+          <div style={{ position: "relative", display: "inline-flex", justifyContent: "flex-end" }}>
+            <button
+              type="button"
+              aria-label={`More actions for ${String(row.agenda_title ?? id)}`}
+              aria-haspopup="menu"
+              aria-expanded={isOpen}
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpenRowMenuId((prev) => (prev === id ? null : id));
+              }}
+              style={{
+                width: 30,
+                height: 30,
+                borderRadius: 6,
+                border: "1px solid var(--color-border)",
+                backgroundColor: "var(--color-surface)",
+                color: "var(--color-text-secondary)",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+              }}
+            >
+              <MoreVertical size={14} />
+            </button>
+            {isOpen && (
+              <div
+                role="menu"
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  position: "absolute",
+                  right: 0,
+                  top: 34,
+                  minWidth: 168,
+                  zIndex: 40,
+                  backgroundColor: "var(--color-surface)",
+                  border: "1px solid var(--color-border)",
+                  borderRadius: 8,
+                  boxShadow: "0 10px 24px rgba(15, 23, 42, 0.14)",
+                  padding: 4,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 2,
+                }}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenRowMenuId(null);
+                    openParentDrawer(id);
+                  }}
+                  style={{
+                    width: "100%",
+                    textAlign: "left",
+                    padding: "7px 10px",
+                    borderRadius: 6,
+                    border: "none",
+                    backgroundColor: "transparent",
+                    color: "var(--color-text-primary)",
+                    fontSize: 12.5,
+                    cursor: "pointer",
+                  }}
+                >
+                  View Details
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenRowMenuId(null);
+                    setPreviewParentId(id);
+                  }}
+                  style={{
+                    width: "100%",
+                    textAlign: "left",
+                    padding: "7px 10px",
+                    borderRadius: 6,
+                    border: "none",
+                    backgroundColor: "transparent",
+                    color: "var(--color-text-primary)",
+                    fontSize: 12.5,
+                    cursor: "pointer",
+                  }}
+                >
+                  Full Preview
+                </button>
+                {status === "Archived" && hasPermission("restore") && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenRowMenuId(null);
+                      restoreAgenda(id);
+                    }}
+                    style={{
+                      width: "100%",
+                      textAlign: "left",
+                      padding: "7px 10px",
+                      borderRadius: 6,
+                      border: "none",
+                      backgroundColor: "transparent",
+                      color: "var(--color-primary)",
+                      fontSize: 12.5,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Restore Agenda
+                  </button>
+                )}
+                {status !== "Archived" && hasPermission("archive") && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenRowMenuId(null);
+                      archiveAgenda(id);
+                    }}
+                    style={{
+                      width: "100%",
+                      textAlign: "left",
+                      padding: "7px 10px",
+                      borderRadius: 6,
+                      border: "none",
+                      backgroundColor: "transparent",
+                      color: "#ef4444",
+                      fontSize: 12.5,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Archive Agenda
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      },
+    }),
+  ];
+
+  const PRIMARY_TABLE_ACTIONS = [
+    { id: "open", label: copy.register.openAction ?? "Open", icon: LayoutPanelLeft, color: "var(--color-primary)" },
   ];
 
   const TABLE_ACTIONS = [
-    { id: "open", label: "Open", icon: LayoutPanelLeft, color: "var(--color-primary)" },
+    { id: "open", label: copy.register.openAction ?? "Open", icon: LayoutPanelLeft, color: "var(--color-primary)" },
     { id: "view", label: "Details", icon: Eye, color: "#6b7280" },
   ];
 
@@ -997,44 +1262,62 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
     const children = directChildren(parentId);
     const parentIdx = parentItems.findIndex(p => p.id === parentId);
 
-    if (children.length === 0) {
-      return (
-        <div style={{ margin: "0 12px 12px", padding: "10px 12px", background: "var(--color-muted)", borderRadius: 8, border: "1px solid var(--color-border)" }}>
-          <span style={{ fontSize: "0.8rem", color: "var(--color-text-secondary)" }}>No child agendas added yet.</span>
-        </div>
-      );
-    }
-
     return (
-      <div style={{ margin: "0 12px 12px", display: "flex", flexDirection: "column", gap: 6 }}>
-        {children.map((child, ci) => {
-          const presenter = resolveUserName(asRec(child).presenter_user_id ?? "");
-          return (
-            <button
-              key={child.id}
-              type="button"
-              onClick={() => openChildDrawer(child.id, parentId)}
-              style={{
-                display: "block", width: "100%", textAlign: "left",
-                background: "var(--color-surface)", border: "1px solid var(--color-border)",
-                borderRadius: 8, padding: "10px 12px", cursor: "pointer",
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8, marginBottom: 4 }}>
-                <span style={{ fontSize: "0.82rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>
-                  {parentIdx + 1}.{ci + 1}
-                </span>
-                <StatusBadge value={child.approval_status ?? "Draft"} />
-              </div>
-              <p style={{ fontSize: "0.875rem", fontWeight: 500, color: "var(--color-text-primary)", margin: "0 0 4px" }}>{child.agenda_title}</p>
-              <div style={{ display: "flex", gap: 10, fontSize: "0.75rem", color: "var(--color-text-secondary)", flexWrap: "wrap" }}>
-                {child.purpose && <span>{child.purpose}</span>}
-                {presenter && <span>{presenter}</span>}
-                {child.estimated_duration && <span style={{ display: "flex", alignItems: "center", gap: 3 }}><Clock size={10} /> {child.estimated_duration}</span>}
-              </div>
-            </button>
-          );
-        })}
+      <div style={{ margin: "0 12px 12px", display: "flex", flexDirection: "column", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "6px 0 2px" }}>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            leadingIcon={LayoutPanelLeft}
+            onClick={() => openEdit(parentId, null)}
+          >
+            {copy.register.openAction ?? "Open"}
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            leadingIcon={Eye}
+            onClick={() => openParentDrawer(parentId)}
+          >
+            {locale === "bn" ? "বিস্তারিত দেখুন" : "View Details"}
+          </Button>
+        </div>
+        {children.length === 0 ? (
+          <div style={{ padding: "10px 12px", background: "var(--color-muted)", borderRadius: 8, border: "1px solid var(--color-border)" }}>
+            <span style={{ fontSize: "0.8rem", color: "var(--color-text-secondary)" }}>No child agendas added yet.</span>
+          </div>
+        ) : (
+          children.map((child, ci) => {
+            const presenter = resolveUserName(asRec(child).presenter_user_id ?? "");
+            return (
+              <button
+                key={child.id}
+                type="button"
+                onClick={() => openChildDrawer(child.id, parentId)}
+                style={{
+                  display: "block", width: "100%", textAlign: "left",
+                  background: "var(--color-surface)", border: "1px solid var(--color-border)",
+                  borderRadius: 8, padding: "10px 12px", cursor: "pointer",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8, marginBottom: 4 }}>
+                  <span style={{ fontSize: "0.82rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>
+                    {parentIdx + 1}.{ci + 1}
+                  </span>
+                  <StatusBadge value={child.approval_status ?? "Draft"} />
+                </div>
+                <p style={{ fontSize: "0.875rem", fontWeight: 500, color: "var(--color-text-primary)", margin: "0 0 4px" }}>{child.agenda_title}</p>
+                <div style={{ display: "flex", gap: 10, fontSize: "0.75rem", color: "var(--color-text-secondary)", flexWrap: "wrap" }}>
+                  {child.purpose && <span>{child.purpose}</span>}
+                  {presenter && <span>{presenter}</span>}
+                  {child.estimated_duration && <span style={{ display: "flex", alignItems: "center", gap: 3 }}><Clock size={10} /> {child.estimated_duration}</span>}
+                </div>
+              </button>
+            );
+          })
+        )}
       </div>
     );
   }
@@ -1258,8 +1541,42 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
     if (!drawerItem) return null;
     const status   = drawerItem.approval_status ?? "Draft";
     const review = localReviewContext(drawerItem);
+    const studioManaged = isStudioManagedAgendaTree(drawerItem, allItems);
     const canEdit  = review.ready && hasPermission("edit") && ["Draft", "Revision Requested", "Reopened"].includes(status);
     const canSubmit = SUBMITTABLE_STATUSES.has(status) && hasPermission("submit");
+
+    if (studioManaged) {
+      return (
+        <div style={{ display: "flex", gap: 8 }}>
+          <Button
+            variant="primary"
+            size="sm"
+            leadingIcon={LayoutPanelLeft}
+            onClick={() => {
+              closeDrawer();
+              openEdit(drawerChildId ?? drawerItem.id, null);
+            }}
+          >
+            {["Draft", "Incomplete", "Reopened", "Revision Requested"].includes(status)
+              ? "Open in Studio Builder"
+              : "Open in Studio Review"}
+          </Button>
+          {!drawerChildId && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={Eye}
+              onClick={() => {
+                setPreviewParentId(drawerItem.id);
+                closeDrawer();
+              }}
+            >
+              Preview Full Agenda
+            </Button>
+          )}
+        </div>
+      );
+    }
 
     if (drawerChildId) {
       return (
@@ -1308,17 +1625,20 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
     const items: Array<{ label: string; onClick: () => void; danger?: boolean }> = [];
     const id = drawerChildId ?? drawerItem.id;
     if (!localReviewContext(drawerItem).ready) return undefined;
+    const studioManaged = isStudioManagedAgendaTree(drawerItem, allItems);
 
-    if (SUBMITTABLE_STATUSES.has(status) && hasPermission("submit"))
-      items.push({ label: "Submit for Approval", onClick: () => openApprovalDialog(id, "submit") });
-    if (REVIEW_DECISION_STATUSES.has(status) && hasPermission("approve"))
-      items.push({ label: "Approve", onClick: () => openApprovalDialog(id, "approve") });
-    if (REVIEW_DECISION_STATUSES.has(status) && hasPermission("request_revision"))
-      items.push({ label: "Request Revision", onClick: () => openApprovalDialog(id, "request_revision") });
-    if (REVIEW_DECISION_STATUSES.has(status) && hasPermission("reject"))
-      items.push({ label: "Reject", onClick: () => openApprovalDialog(id, "reject"), danger: true });
-    if (REOPENABLE_STATUSES.has(status) && hasPermission("reopen"))
-      items.push({ label: "Reopen", onClick: () => openApprovalDialog(id, "reopen") });
+    if (!studioManaged) {
+      if (SUBMITTABLE_STATUSES.has(status) && hasPermission("submit"))
+        items.push({ label: "Submit for Approval", onClick: () => openApprovalDialog(id, "submit") });
+      if (REVIEW_DECISION_STATUSES.has(status) && hasPermission("approve"))
+        items.push({ label: "Approve", onClick: () => openApprovalDialog(id, "approve") });
+      if (REVIEW_DECISION_STATUSES.has(status) && hasPermission("request_revision"))
+        items.push({ label: "Request Revision", onClick: () => openApprovalDialog(id, "request_revision") });
+      if (REVIEW_DECISION_STATUSES.has(status) && hasPermission("reject"))
+        items.push({ label: "Reject", onClick: () => openApprovalDialog(id, "reject"), danger: true });
+      if (REOPENABLE_STATUSES.has(status) && hasPermission("reopen"))
+        items.push({ label: "Reopen", onClick: () => openApprovalDialog(id, "reopen") });
+    }
     if (!drawerChildId) {
       if (status === "Archived" && hasPermission("restore"))
         items.push({ label: "Restore", onClick: () => restoreAgenda(drawerItem.id) });
@@ -1328,8 +1648,6 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
 
     return items.length > 0 ? items : undefined;
   })();
-
-  const copy = AGENDA_STUDIO_COPY[locale];
 
   const tabs = [
     { id: "all",          label: copy.tabs.all,               count: parentItems.length },
@@ -1388,18 +1706,14 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
           saving={studio.saving}
           docBusy={studio.docBusy}
           saveStatusText={studio.dirtyComposer ? AGENDA_STUDIO_COPY[locale].builder.unsavedChanges : studio.saveStatusText}
+          composerScope={studio.composerScope}
           composerManager={studio.composerManager}
           aiTransport={studio.aiTransport}
           resolveUserName={resolveUserName}
           onSelectItem={studio.setSelectedItemId}
           onBackToSetup={() => studio.openEditSetup(studio.activeRoot!.id)}
           onBackToRegister={studio.returnToRegister}
-          onGoToTemplates={() => studio.setStage("templates")}
-          onGoToSend={() => {
-            studio.setSendSubject(studio.activeStudioMeta.subject || studio.activeRoot!.agenda_title || "");
-            studio.setSendMessage(studio.activeStudioMeta.message || "");
-            studio.setStage("send");
-          }}
+          onGoToTemplates={studio.goToTemplates}
           onAddItem={(pid) => void studio.handleAddItem(pid)}
           onRenameItem={(id, title) => void studio.handleRenameItem(id, title)}
           onDuplicateItem={(id) => void studio.handleDuplicateItem(id)}
@@ -1414,7 +1728,7 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
             studio.setUploaderOpen(true);
           }}
           onToggleDocumentLink={studio.handleToggleDocLink}
-          onUnlinkDocument={(itemId, docId) => void studio.unlinkDocWithAck(itemId, docId)}
+          onUnlinkDocument={(itemId, docId) => studio.requestUnlinkDoc(itemId, docId)}
           onPreviewDocument={(_itemId, docId) => studio.handlePreviewDoc(docId)}
           onDirtyChange={studio.setDirtyComposer}
         />
@@ -1433,11 +1747,7 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
           resolveUserName={resolveUserName}
           onSelectTemplate={(key) => void studio.handleSelectTemplate(key)}
           onBackToBuilder={() => studio.setStage("builder")}
-          onContinueToSend={() => {
-            studio.setSendSubject(studio.activeStudioMeta.subject || studio.activeRoot!.agenda_title || "");
-            studio.setSendMessage(studio.activeStudioMeta.message || "");
-            studio.setStage("send");
-          }}
+          onContinueToSend={studio.goToSendFromTemplates}
         />
       )}
 
@@ -1449,11 +1759,13 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
           docLinks={linkReg.items}
           documents={docReg.items}
           versions={versionReg.items}
+          activeUsers={activeUsers}
           locale={locale}
           currentUserId={currentUser.id}
           access={access}
           busy={studio.saving}
           errorMessage={studio.actionError}
+          partialRecovery={studio.partialSelfApprovalRecovery}
           resolveUserName={resolveUserName}
           onChangeSubject={studio.setSendSubject}
           onChangeMessage={studio.setSendMessage}
@@ -1462,6 +1774,7 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
           onSaveDraft={() => void studio.handleSaveDraftFromSend()}
           onSendForApproval={() => void studio.handleSendForApproval()}
           onSendAndSelfApprove={(mode) => void studio.handleSendAndSelfApprove(mode)}
+          onRetrySelfApproval={() => void studio.retryPartialSelfApproval()}
         />
       )}
 
@@ -1474,20 +1787,23 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
           docLinks={linkReg.items}
           documents={docReg.items}
           versions={versionReg.items}
+          activeUsers={activeUsers}
           locale={locale}
           currentUserId={currentUser.id}
           currentUserName={currentUser.name}
           access={access}
           busy={studio.saving}
           errorMessage={studio.actionError}
+          partialRecovery={studio.partialSelfApprovalRecovery}
           resolveUserName={resolveUserName}
           onBackToRegister={studio.returnToRegister}
           onEditDraft={() => studio.openBuilder(studio.activeRoot!.id)}
           onCreateNewVersion={() => void studio.handleCreateNewVersion()}
-          onApprove={(note) => void studio.handleReviewDecision("approved", "", note)}
-          onRequestRevision={(reason) => void studio.handleReviewDecision("revision_requested", reason)}
-          onReject={(reason, impact) => void studio.handleReviewDecision("rejected", reason, "", impact)}
-          onPostComment={(input) => void studio.handlePostComment(input)}
+          onRetrySelfApproval={() => void studio.retryPartialSelfApproval()}
+          onApprove={(note) => studio.handleReviewDecision("approved", "", note)}
+          onRequestRevision={(reason) => studio.handleReviewDecision("revision_requested", reason)}
+          onReject={(reason, impact) => studio.handleReviewDecision("rejected", reason, "", impact)}
+          onPostComment={(input) => studio.handlePostComment(input)}
           onPreviewDocument={(docId, versionId) => studio.handlePreviewDoc(docId, versionId)}
         />
       )}
@@ -1502,16 +1818,18 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
                 <p className="table-page__desc">{copy.pageSubtitle}</p>
               </div>
               <div className="table-page__actions" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  leadingIcon={Globe}
-                  aria-label="Toggle agenda interface language"
-                  onClick={() => setLocale((l) => (l === "en" ? "bn" : "en"))}
-                >
-                  {locale === "en" ? "বাংলা" : "English"}
-                </Button>
+                {!hasShellLanguageStore && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    leadingIcon={Globe}
+                    aria-label="Toggle agenda interface language"
+                    onClick={() => setFallbackLocale((l) => (l === "en" ? "bn" : "en"))}
+                  >
+                    {locale === "en" ? "বাংলা" : "English"}
+                  </Button>
+                )}
                 {activeView === "all" && hasPermission("create") && !registry.error && (
                   <Button type="button" variant="primary" size="lg" leadingIcon={Plus} onClick={openAdd}>
                     {copy.createAgenda}
@@ -1544,10 +1862,10 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
                 totalCount={filteredParentRows.length}
                 cols={PARENT_COLS}
                 rows={paginatedAllRows}
-                actions={TABLE_ACTIONS}
+                actions={PRIMARY_TABLE_ACTIONS}
                 onActionClick={handleTableAction}
                 search={allSearch}
-                searchPlaceholder="Search agendas…"
+                searchPlaceholder={copy.register.searchPlaceholder ?? "Search agendas…"}
                 onSearchChange={v => { setAllSearch(v); setAllPage(1); }}
                 filterDefs={AGENDA_FILTERS}
                 filterValues={allFilters}
@@ -1589,10 +1907,10 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
                 totalCount={activeScopedRows.length}
                 cols={PARENT_COLS}
                 rows={paginatedScopedRows}
-                actions={TABLE_ACTIONS}
+                actions={PRIMARY_TABLE_ACTIONS}
                 onActionClick={handleTableAction}
                 search={approvalSearch}
-                searchPlaceholder="Search agendas…"
+                searchPlaceholder={copy.register.searchPlaceholder ?? "Search agendas…"}
                 onSearchChange={v => { setApprovalSearch(v); setApprovalPage(1); }}
                 page={approvalPage}
                 perPage={PER_PAGE}
@@ -1889,6 +2207,63 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
           onConfirm={() => { void studio.executeRemoveConfirmedItem(); }}
           onClose={() => studio.setRemoveConfirmItemId(null)}
         />
+      )}
+
+      {/* ── Studio Unlink Document Confirm ───────────────────────────── */}
+      {studio.unlinkConfirmTarget && (
+        <SConfirmModal
+          title="Unlink Supporting Document?"
+          message={`Unlink "${studio.unlinkConfirmTarget.docName}" from this agenda item? The document will remain available in the document library.`}
+          confirmLabel="Unlink"
+          danger
+          onConfirm={() => { void studio.executeUnlinkConfirmed(); }}
+          onClose={() => studio.setUnlinkConfirmTarget(null)}
+        />
+      )}
+
+      {/* ── Studio Unsaved Edits Navigation Guard ────────────────────── */}
+      {studio.pendingNavigationConfirm && (
+        <AppModal
+          open
+          title={studio.pendingNavigationConfirm.title}
+          onClose={() => studio.setPendingNavigationConfirm(null)}
+          size="sm"
+          footer={
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, width: "100%" }}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={studio.saving}
+                onClick={() => studio.setPendingNavigationConfirm(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={studio.saving}
+                onClick={studio.confirmDiscardAndContinueNavigation}
+              >
+                Discard Changes
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={studio.saving}
+                onClick={() => { void studio.confirmSaveAndContinueNavigation(); }}
+              >
+                Save &amp; Continue
+              </Button>
+            </div>
+          }
+        >
+          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: "var(--color-text-primary)" }}>
+            {studio.pendingNavigationConfirm.message}
+          </p>
+        </AppModal>
       )}
     </AgendaStudioErrorBoundary>
   );

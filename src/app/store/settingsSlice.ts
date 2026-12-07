@@ -6,11 +6,14 @@ import type { FontId, FontSizeId } from "../data/fonts";
 const STORAGE_KEY = "gov_ui_settings";
 
 // ── Types ────────────────────────────────────────────────────────────────────
+export type UiLanguage = "en" | "bn";
+
 export interface SettingsState {
   themeId: ThemeId;
   fontId: FontId;
   fontSizeId: FontSizeId;
   assessmentYear: string;
+  language: UiLanguage;
 }
 
 // ── Defaults ─────────────────────────────────────────────────────────────────
@@ -19,6 +22,7 @@ const DEFAULT_SETTINGS: SettingsState = {
   fontId: "inter",
   fontSizeId: "standard",
   assessmentYear: "2024-25",
+  language: "en",
 };
 
 // ── Persistence helpers ───────────────────────────────────────────────────────
@@ -33,6 +37,7 @@ function loadSettings(): SettingsState {
       fontId: parsed.fontId ?? DEFAULT_SETTINGS.fontId,
       fontSizeId: parsed.fontSizeId ?? DEFAULT_SETTINGS.fontSizeId,
       assessmentYear: parsed.assessmentYear ?? DEFAULT_SETTINGS.assessmentYear,
+      language: parsed.language === "bn" ? "bn" : DEFAULT_SETTINGS.language,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -67,11 +72,14 @@ const settingsSlice = createSlice({
     setAssessmentYear(state, action: PayloadAction<string>) {
       state.assessmentYear = action.payload;
     },
+    setLanguage(state, action: PayloadAction<UiLanguage>) {
+      state.language = action.payload;
+    },
     resetSettings() {
       return DEFAULT_SETTINGS;
     },
   },
 });
 
-export const { setTheme, setFont, setFontSize, setAssessmentYear, resetSettings } = settingsSlice.actions;
+export const { setTheme, setFont, setFontSize, setAssessmentYear, setLanguage, resetSettings } = settingsSlice.actions;
 export default settingsSlice.reducer;

@@ -97,7 +97,7 @@ export function AgendaTemplateGalleryView({
       <div style={{ marginBottom: 20 }}>
         <div style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--color-primary)", fontSize: "0.78rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" }}>
           <LayoutTemplate size={14} aria-hidden="true" />
-          <span>Document Formatting</span>
+          <span>{locale === "bn" ? "ডকুমেন্ট ফরম্যাটিং" : "Document Formatting"}</span>
         </div>
         <h1 style={{ margin: "4px 0 6px", fontSize: "1.25rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
           {copy.heading}
@@ -137,29 +137,32 @@ export function AgendaTemplateGalleryView({
                 border: selected
                   ? "2px solid var(--color-primary)"
                   : "1px solid var(--color-border)",
-                background: "var(--color-surface)",
+                backgroundColor: "var(--color-surface)",
                 boxShadow: selected ? "var(--shadow-md)" : "var(--shadow-xs)",
                 cursor: "pointer",
                 overflow: "hidden",
                 transition: "border-color 140ms ease, box-shadow 140ms ease",
               }}
             >
-              {/* Scaled Live Thumbnail of Current Agenda */}
+              {/* Scaled Live Thumbnail without clipping edge details */}
               <div
                 style={{
                   position: "relative",
-                  height: 220,
+                  aspectRatio: "4 / 3",
+                  width: "100%",
+                  minHeight: 200,
+                  maxHeight: 240,
                   overflow: "hidden",
-                  background: "var(--color-background-subtle)",
+                  backgroundColor: "var(--color-background-subtle)",
                   borderBottom: "1px solid var(--color-border)",
-                  padding: 10,
+                  padding: 12,
                 }}
               >
                 <div
                   style={{
-                    transform: "scale(0.62)",
+                    transform: "scale(0.58)",
                     transformOrigin: "top left",
-                    width: "161%",
+                    width: "172%",
                     pointerEvents: "none",
                   }}
                 >
@@ -171,6 +174,7 @@ export function AgendaTemplateGalleryView({
                     versions={versions}
                     templateKey={tpl.key}
                     studioMeta={{ ...studioMeta, template_key: tpl.key, template_revision: tpl.revision }}
+                    locale={locale}
                     resolveUserName={resolveUserName}
                     compactThumbnail
                   />
@@ -191,13 +195,13 @@ export function AgendaTemplateGalleryView({
                           gap: 3,
                           padding: "2px 7px",
                           borderRadius: 5,
-                          background: "var(--color-primary)",
+                          backgroundColor: "var(--color-primary)",
                           color: "var(--color-text-on-primary)",
                           fontSize: "0.7rem",
                           fontWeight: 700,
                         }}
                       >
-                        <Check size={11} aria-hidden="true" /> Selected
+                        <Check size={11} aria-hidden="true" /> {locale === "bn" ? "নির্বাচিত" : "Selected"}
                       </span>
                     )}
                     <span style={{ fontSize: "0.7rem", color: "var(--color-text-muted)", textTransform: "capitalize" }}>

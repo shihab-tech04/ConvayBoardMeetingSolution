@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   generateId,
@@ -13,6 +13,7 @@ import type { AccessSnapshot } from "../../../services/supabase/convayAccess";
 import { convayAuth } from "../../../services/supabase/convayAuth";
 import { finalizeOwnSuperAdminContent } from "../../../services/supabase/convaySuperAdminAutoApproval";
 import { documentContentStore } from "../../../services/repositories/documentContentStore";
+import { sanitizeAgendaHtml } from "../../../utils/sanitizeAgendaHtml";
 import { agendaBuilderCanEdit, agendaBuilderHasChildren, agendaBuilderPath, agendaBuilderSiblings } from "../agendaBuilderHierarchy";
 import {
   legacyAgendaAttachmentAllowed,
@@ -28,9 +29,10 @@ import { ScopedComposerStateManager } from "./agendaComposerStore";
 import { validateAndPlanHierarchyMove, type DropPlacement } from "./agendaHierarchyEngine";
 import {
   applyParallelApprovalDecision,
+  deriveActorScopeForAgenda,
+  findIneligibleRoundApprovers,
   prepareNewDraftVersion,
   resolveAdminSelfApprovalMode,
-  validateAgendaSetupRecipients,
 } from "./agendaPermissionsAndApproval";
 import {
   AGENDA_TEMPLATES,
@@ -41,6 +43,12 @@ import {
   type AgendaTemplateKey,
   type AgendaTimelineEvent,
 } from "./agendaStudioTypes";
+import {
+  validateBuilderStage,
+  validateFinalSendReadiness,
+  validateSetupStage,
+  validateTemplateStage,
+} from "./agendaValidationAndReadiness";
 import { buildFrozenAgendaSnapshot } from "./agendaVersionDiff";
 import type { AgendaSetupGovernanceValues } from "./AgendaSetupView";
 
@@ -150,8 +158,32 @@ export function useAgendaStudioController({
   const uploadTargetRef = useRef<string | null>(null);
   const [previewTarget, setPreviewTarget] = useState<{ docId: string; versionId?: string } | null>(null);
   const [removeConfirmItemId, setRemoveConfirmItemId] = useState<string | null>(null);
+  const [unlinkConfirmTarget, setUnlinkConfirmTarget] = useState<{
+    itemId: string;
+    docId: string;
+    docName: string;
+  } | null>(null);
+  const [pendingNavigationConfirm, setPendingNavigationConfirm] = useState<{
+    title: string;
+    message: string;
+    dirtyIds: string[];
+    proceed: () => void;
+  } | null>(null);
+  const [partialSelfApprovalRecovery, setPartialSelfApprovalRecovery] = useState<{
+    rootId: string;
+    mode: "sole" | "partial";
+    error: string;
+  } | null>(null);
 
+  const composerScope = useMemo(() => ({ userId: currentUser.id }), [currentUser.id]);
   const composerManager = useMemo(() => new ScopedComposerStateManager(), []);
+  useEffect(() => {
+    composerManager.setSessionScope(currentUser.id);
+    setPartialSelfApprovalRecovery(null);
+    setPendingNavigationConfirm(null);
+    setUnlinkConfirmTarget(null);
+  }, [composerManager, currentUser.id]);
+
   const aiTransport = useMemo(
     () => aiTransportOverride ?? createAuthenticatedAgendaAiTransport(),
     [aiTransportOverride],
@@ -192,7 +224,103 @@ export function useAgendaStudioController({
     return map;
   };
 
-  // ── Navigation Helpers ──────────────────────────────────────────────────────
+  // ── Navigation & Dirty-Draft Guards ─────────────────────────────────────────
+
+  const getActiveDirtyIds = useCallback((): string[] => {
+    if (!activeRoot) return [];
+    const activeTree = [
+      activeRoot,
+      ...activeDescendants.filter((d) => d.id !== activeRoot.id && d.approval_status !== "Archived"),
+    ];
+    return composerManager.getDirtyWriteItems(
+      activeRoot.id,
+      activeStudioMeta.business_version,
+      activeTree,
+      composerScope,
+    );
+  }, [activeDescendants, activeRoot, activeStudioMeta.business_version, composerManager, composerScope]);
+
+  const guardDirtyNavigation = useCallback(
+    (proceed: () => void, label = "leave the builder") => {
+      const dirtyIds = getActiveDirtyIds();
+      if (dirtyIds.length === 0) {
+        proceed();
+        return;
+      }
+      const dirtyTitles = dirtyIds
+        .map((id) => {
+          const item = id === activeRoot?.id ? activeRoot : activeDescendants.find((d) => d.id === id);
+          return item?.agenda_title || id;
+        })
+        .join(", ");
+      setPendingNavigationConfirm({
+        title: "Unsaved Description Changes",
+        message: `You have unsaved description edits (${dirtyTitles}). Save your edits or discard them before you ${label}.`,
+        dirtyIds,
+        proceed,
+      });
+    },
+    [activeDescendants, activeRoot, getActiveDirtyIds],
+  );
+
+  const confirmSaveAndContinueNavigation = async () => {
+    const pending = pendingNavigationConfirm;
+    if (!pending || !activeRoot || saving || writeInFlight.current) return;
+    writeInFlight.current = true;
+    setSaving(true);
+    try {
+      const now = new Date().toISOString();
+      await convayAuth.applyAgendaBatch(
+        pending.dirtyIds.map((itemId) => {
+          const draftHtml = composerManager.getDraft({
+            agendaId: activeRoot.id,
+            versionNumber: activeStudioMeta.business_version,
+            itemId,
+            mode: "write",
+            userId: currentUser.id,
+          });
+          return {
+            entity_key: "bms.agenda" as const,
+            action: "update" as const,
+            record_id: itemId,
+            expected_revision: requireAgendaRevision(itemId),
+            payload: {
+              description: sanitizeAgendaHtml(draftHtml),
+              updated_at: now,
+            },
+          };
+        }),
+      );
+      await registry.refresh?.();
+      setDirtyComposer(false);
+      setSaveStatusText("Saved");
+      setPendingNavigationConfirm(null);
+      toast.success("Unsaved edits saved.");
+      pending.proceed();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not save unsaved edits.");
+    } finally {
+      writeInFlight.current = false;
+      setSaving(false);
+    }
+  };
+
+  const confirmDiscardAndContinueNavigation = () => {
+    const pending = pendingNavigationConfirm;
+    if (!pending) return;
+    if (activeRoot) {
+      composerManager.discardAllWriteDrafts(
+        activeRoot.id,
+        activeStudioMeta.business_version,
+        pending.dirtyIds,
+        composerScope,
+      );
+    }
+    setDirtyComposer(false);
+    setSaveStatusText("Saved");
+    setPendingNavigationConfirm(null);
+    pending.proceed();
+  };
 
   const openCreateSetup = useCallback(() => {
     if (!hasPermission("create")) {
@@ -211,11 +339,12 @@ export function useAgendaStudioController({
     setSetupCc([]);
     setSetupErrors({});
     setActionError(null);
+    setPartialSelfApprovalRecovery(null);
     setSaveStatusText("New draft");
     setStage("setup");
   }, [currentUser.id, currentUser.name, hasPermission, registry.error, registry.loading]);
 
-  const openEditSetup = useCallback(
+  const performOpenEditSetup = useCallback(
     (rootId: string) => {
       const root = registry.items.find((a) => a.id === rootId);
       if (!root) return;
@@ -228,9 +357,21 @@ export function useAgendaStudioController({
       setSetupCc(meta.recipients_cc);
       setSetupErrors({});
       setActionError(null);
+      setPartialSelfApprovalRecovery(null);
       setStage("setup");
     },
     [currentUser.name, registry.items],
+  );
+
+  const openEditSetup = useCallback(
+    (rootId: string) => {
+      if (stage === "builder") {
+        guardDirtyNavigation(() => performOpenEditSetup(rootId), "return to Agenda Setup");
+        return;
+      }
+      performOpenEditSetup(rootId);
+    },
+    [guardDirtyNavigation, performOpenEditSetup, stage],
   );
 
   const openBuilder = useCallback(
@@ -245,6 +386,7 @@ export function useAgendaStudioController({
       setSendSubject(meta.subject || root.agenda_title || "");
       setSendMessage(meta.message || "");
       setActionError(null);
+      setPartialSelfApprovalRecovery(null);
       setSaveStatusText("Saved");
       setStage("builder");
     },
@@ -269,34 +411,124 @@ export function useAgendaStudioController({
   );
 
   const returnToRegister = useCallback(() => {
+    if (stage === "builder") {
+      guardDirtyNavigation(() => {
+        setStage("register");
+        setActionError(null);
+        setPartialSelfApprovalRecovery(null);
+      }, "return to the Register");
+      return;
+    }
     setStage("register");
     setActionError(null);
-  }, []);
+    setPartialSelfApprovalRecovery(null);
+  }, [guardDirtyNavigation, stage]);
+
+  const setStageGuarded = useCallback(
+    (nextStage: AgendaStudioStage) => {
+      if (stage === "builder" && nextStage === "send") {
+        toast.error("Select a document template format before continuing to Final Send.");
+        return;
+      }
+      setActionError(null);
+      setStage(nextStage);
+    },
+    [stage],
+  );
+
+  const goToTemplates = useCallback(() => {
+    if (!activeRoot) return;
+    const proceedToTemplates = () => {
+      const freshActiveChildren = activeDescendants.filter((d) => d.approval_status !== "Archived");
+      const builderRes = validateBuilderStage({
+        root: activeRoot,
+        activeChildren: freshActiveChildren,
+        composerManager,
+        businessVersion: activeStudioMeta.business_version,
+        docLinks: linkReg.items,
+        documents: docReg.items,
+        versions: versionReg.items,
+        userScope: composerScope,
+      });
+      if (!builderRes.valid) {
+        setActionError(builderRes.blockingReasons.join(" "));
+        toast.error(builderRes.blockingReasons[0] ?? "Resolve builder issues before selecting a template.");
+        return;
+      }
+      setActionError(null);
+      setStage("templates");
+    };
+    guardDirtyNavigation(proceedToTemplates, "continue to Template selection");
+  }, [
+    activeDescendants,
+    activeRoot,
+    activeStudioMeta.business_version,
+    composerManager,
+    composerScope,
+    docReg.items,
+    guardDirtyNavigation,
+    linkReg.items,
+    versionReg.items,
+  ]);
+
+  const goToSendFromTemplates = useCallback(() => {
+    if (!activeRoot) return;
+    const tplRes = validateTemplateStage(activeStudioMeta);
+    if (!tplRes.valid) {
+      toast.error(tplRes.error ?? "Select a document template.");
+      return;
+    }
+    const freshActiveChildren = activeDescendants.filter((d) => d.approval_status !== "Archived");
+    const builderRes = validateBuilderStage({
+      root: activeRoot,
+      activeChildren: freshActiveChildren,
+      composerManager,
+      businessVersion: activeStudioMeta.business_version,
+      docLinks: linkReg.items,
+      documents: docReg.items,
+      versions: versionReg.items,
+      userScope: composerScope,
+    });
+    if (!builderRes.valid) {
+      setActionError(builderRes.blockingReasons.join(" "));
+      toast.error(builderRes.blockingReasons[0] ?? "Resolve builder validation errors before sending.");
+      return;
+    }
+    setSendSubject(activeStudioMeta.subject || activeRoot.agenda_title || "");
+    setSendMessage(activeStudioMeta.message || "");
+    setActionError(null);
+    setStage("send");
+  }, [
+    activeDescendants,
+    activeRoot,
+    activeStudioMeta,
+    composerManager,
+    composerScope,
+    docReg.items,
+    linkReg.items,
+    versionReg.items,
+  ]);
 
   // ── Setup Persistence ───────────────────────────────────────────────────────
 
   const persistSetup = async (nextStage: "builder" | "register"): Promise<void> => {
     if (saving || writeInFlight.current) return;
 
-    const recipientValidation = validateAgendaSetupRecipients({
+    const setupCheck = validateSetupStage({
       title: setupValues.title,
       recipientsTo: setupTo,
       recipientsCc: setupCc,
+      activeUsers,
+      access,
+      confidentiality: setupValues.confidentiality,
+      durationMins: setupValues.duration_mins,
+      preferredMeetingDate: setupValues.preferred_meeting_date,
+      presenterUserId: setupValues.presenter_user_id,
+      ownerUserId: setupValues.owner_user_id,
     });
-    const errs: Record<string, string> = { ...recipientValidation.errors };
-    const durErr = validateAgendaDuration(setupValues.duration_mins, false);
-    if (durErr) errs.duration_mins = durErr;
-    const dateErr = validatePreferredAgendaDate(setupValues.preferred_meeting_date);
-    if (dateErr) errs.preferred_meeting_date = dateErr;
-    if (setupValues.presenter_user_id && !activeUsers.some((u) => u.id === setupValues.presenter_user_id)) {
-      errs.presenter_user_id = "Select an active presenter.";
-    }
-    if (setupValues.owner_user_id && !activeUsers.some((u) => u.id === setupValues.owner_user_id)) {
-      errs.owner_user_id = "Select an active owner.";
-    }
 
-    if (Object.keys(errs).length > 0) {
-      setSetupErrors(errs);
+    if (!setupCheck.valid) {
+      setSetupErrors(setupCheck.errors);
       return;
     }
 
@@ -527,27 +759,81 @@ export function useAgendaStudioController({
       const now = new Date().toISOString();
       const sibs = agendaBuilderSiblings(item.parent_agenda_id, registry.items);
       const nextOrder = Math.max(0, ...sibs.map((s) => s.display_order ?? 0)) + 1;
-      const existingIds = registry.items.map((a) => a.agenda_id);
-      const dupId = generateId("AGD", existingIds);
+      const existingIds = [...registry.items.map((a) => a.agenda_id), ...registry.items.map((a) => a.id)];
+      const allocatedIds: string[] = [];
+      const nextUniqueId = () => {
+        const id = generateId("AGD", [...existingIds, ...allocatedIds]);
+        allocatedIds.push(id);
+        return id;
+      };
 
-      const saved = await registry.add({
-        ...item,
-        id: dupId,
-        agenda_id: dupId,
-        agenda_reference: dupId,
-        agenda_title: `${item.agenda_title} (Copy)`,
+      const dupRootId = nextUniqueId();
+      const childSubtree = collectAgendaRegisterDescendants(item.id, registry.items).filter(
+        (d) => d.approval_status !== "Archived",
+      );
+      const idRemap = new Map<string, string>([[item.id, dupRootId]]);
+      for (const desc of childSubtree) {
+        idRemap.set(desc.id, nextUniqueId());
+      }
+
+      const buildClonePayload = (
+        src: AgendaSubmission,
+        cloneId: string,
+        parentId: string,
+        orderVal: number,
+        titleVal: string,
+      ) => ({
+        ...src,
+        id: cloneId,
+        agenda_id: cloneId,
+        agenda_reference: cloneId,
+        agenda_title: titleVal,
+        parent_agenda_id: parentId,
+        display_order: orderVal,
         approval_status: "Draft",
+        meeting_readiness: "In Review",
         approval_history: [],
-        display_order: nextOrder,
         created_at: now,
         updated_at: now,
-      } as never);
-      if (saved !== true) throw new Error("Duplicate was not saved by SQL.");
+      });
+
+      const ops = [
+        {
+          entity_key: "bms.agenda",
+          action: "create" as const,
+          payload: buildClonePayload(
+            item,
+            dupRootId,
+            item.parent_agenda_id,
+            nextOrder,
+            `${item.agenda_title} (Copy)`,
+          ),
+        },
+        ...childSubtree.map((desc, idx) => ({
+          entity_key: "bms.agenda",
+          action: "create" as const,
+          payload: buildClonePayload(
+            desc,
+            idRemap.get(desc.id)!,
+            idRemap.get(desc.parent_agenda_id ?? item.id) ?? dupRootId,
+            desc.display_order ?? idx + 1,
+            desc.agenda_title,
+          ),
+        })),
+      ];
+
+      await convayAuth.applyBatch(ops);
       await registry.refresh?.();
-      setSelectedItemId(dupId);
-      toast.success("Item duplicated.");
+      setSelectedItemId(dupRootId);
+      setSaveStatusText("Saved");
+      toast.success(
+        childSubtree.length > 0
+          ? `Duplicated item with ${childSubtree.length} nested sub-item(s).`
+          : "Item duplicated.",
+      );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not duplicate item.");
+      await registry.refresh?.().catch(() => undefined);
     } finally {
       writeInFlight.current = false;
       setSaving(false);
@@ -795,9 +1081,30 @@ export function useAgendaStudioController({
     }
   };
 
+  const requestUnlinkDoc = (targetAgendaId: string, docId: string) => {
+    const path = agendaBuilderPath(targetAgendaId, registry.items);
+    if (!path || !agendaBuilderCanEdit(path)) {
+      toast.error("Reopen this agenda before modifying attachments.");
+      return;
+    }
+    const doc = docReg.items.find((d) => d.id === docId || d.doc_id === docId);
+    setUnlinkConfirmTarget({
+      itemId: targetAgendaId,
+      docId,
+      docName: doc?.doc_name ?? doc?.file_name ?? docId,
+    });
+  };
+
+  const executeUnlinkConfirmed = async () => {
+    const target = unlinkConfirmTarget;
+    if (!target) return;
+    setUnlinkConfirmTarget(null);
+    await unlinkDocWithAck(target.itemId, target.docId);
+  };
+
   const handleToggleDocLink = (itemId: string, docId: string) => {
     if (linkReg.items.some((l) => l.agenda_id === itemId && l.document_id === docId)) {
-      void unlinkDocWithAck(itemId, docId);
+      requestUnlinkDoc(itemId, docId);
     } else {
       void linkDocWithAck(docId, itemId, true);
     }
@@ -956,12 +1263,23 @@ export function useAgendaStudioController({
 
   const handleSendForApproval = async () => {
     if (!activeRoot || saving || writeInFlight.current) return;
-    if (activeStudioMeta.recipients_to.length === 0) {
-      setActionError("Select at least one approver (To) before sending.");
-      return;
-    }
-    if (!hasPermission("submit")) {
-      setActionError("You do not have permission to submit agendas.");
+    const readiness = validateFinalSendReadiness({
+      root: activeRoot,
+      allAgendas: registry.items,
+      docLinks: linkReg.items,
+      documents: docReg.items,
+      versions: versionReg.items,
+      activeUsers,
+      access,
+      currentUserId: currentUser.id,
+      subject: sendSubject || activeStudioMeta.subject || activeRoot.agenda_title || "",
+      composerManager,
+      studioOverride: activeStudioMeta,
+    });
+    if (!readiness.ready) {
+      const msg = readiness.blockingReasons.join(" ");
+      setActionError(msg);
+      toast.error(readiness.blockingReasons[0] ?? "Resolve blocking issues before sending.");
       return;
     }
 
@@ -973,6 +1291,7 @@ export function useAgendaStudioController({
       const { submitOps } = prepareSubmissionBatch(now);
       await convayAuth.applyAgendaBatch(submitOps);
       await registry.refresh?.();
+      setPartialSelfApprovalRecovery(null);
       toast.success(`Sent v${activeStudioMeta.business_version} for approval.`);
       setStage("review");
     } catch (error) {
@@ -986,8 +1305,179 @@ export function useAgendaStudioController({
     }
   };
 
+  const executeSelfApprovalStep2 = async (
+    submittedRoot: AgendaSubmission,
+    submittedMeta: AgendaStudioMetadata,
+    activeKids: AgendaSubmission[],
+    nowSubmit: string,
+    mode: "sole" | "partial",
+    revs: Map<string, number>,
+  ) => {
+    const nowApprove = new Date().toISOString();
+    const { nextStatus, nextStudio } = applyParallelApprovalDecision({
+      studio: submittedMeta,
+      currentStatus: "Pending Approval",
+      actor: { id: currentUser.id, name: currentUser.name, role: currentUser.designation },
+      decision: "approved",
+      note: mode === "sole" ? "Self-approved as sole To approver" : "Approved my part upon send",
+      at: nowApprove,
+      capacity: "admin_self_approval",
+    });
+
+    const isFinalApproved = nextStatus === "Approved";
+
+    if (isFinalApproved && access.is_super_admin && !submittedRoot.is_temporary) {
+      await convayAuth.applyAgendaBatch([
+        ...activeKids.map((child) => ({
+          entity_key: "bms.agenda" as const,
+          action: "update" as const,
+          record_id: child.id,
+          expected_revision: revs.get(child.id) ?? requireAgendaRevision(child.id) + 1,
+          payload: {
+            approval_status: "Approved",
+            meeting_readiness: "Meeting Ready",
+            approval_history: [
+              ...(child.approval_history ?? []),
+              {
+                status: "Pending Approval",
+                prev_status: child.approval_status ?? "Draft",
+                action: "submit",
+                by: currentUser.name,
+                actor_role: currentUser.designation,
+                at: nowSubmit,
+                note: "",
+                reason: "",
+              },
+              {
+                status: "Approved",
+                prev_status: "Pending Approval",
+                action: "approve",
+                by: currentUser.name,
+                actor_role: currentUser.designation,
+                at: nowApprove,
+                note: "Self-approved as sole approver",
+                reason: "",
+              },
+            ],
+            updated_at: nowApprove,
+          },
+        })),
+        {
+          entity_key: "bms.agenda" as const,
+          action: "update" as const,
+          record_id: submittedRoot.id,
+          expected_revision: revs.get(submittedRoot.id) ?? requireAgendaRevision(submittedRoot.id) + 1,
+          payload: {
+            approval_status: "Approved",
+            meeting_readiness: "Meeting Ready",
+            agenda_studio: nextStudio,
+            approval_history: [
+              ...(submittedRoot.approval_history ?? []),
+              {
+                status: "Pending Approval",
+                prev_status: submittedRoot.approval_status ?? "Draft",
+                action: "submit",
+                by: currentUser.name,
+                actor_role: currentUser.designation,
+                at: nowSubmit,
+                note: "",
+                reason: "",
+              },
+              {
+                status: "Approved",
+                prev_status: "Pending Approval",
+                action: "approve",
+                by: currentUser.name,
+                actor_role: currentUser.designation,
+                at: nowApprove,
+                note: "Self-approved as sole approver",
+                reason: "",
+              },
+            ],
+            updated_at: nowApprove,
+          },
+        },
+      ]);
+      void finalizeOwnSuperAdminContent;
+    } else {
+      await convayAuth.applyAgendaBatch([
+        ...(isFinalApproved
+          ? activeKids.map((child) => ({
+              entity_key: "bms.agenda" as const,
+              action: "update" as const,
+              record_id: child.id,
+              expected_revision: revs.get(child.id) ?? requireAgendaRevision(child.id) + 1,
+              payload: {
+                approval_status: "Approved",
+                meeting_readiness: "Meeting Ready",
+                approval_history: [
+                  ...(child.approval_history ?? []),
+                  {
+                    status: "Approved",
+                    prev_status: "Pending Approval",
+                    action: "approve",
+                    by: currentUser.name,
+                    actor_role: currentUser.designation,
+                    at: nowApprove,
+                    note: "Sole approver sign-off",
+                    reason: "",
+                  },
+                ],
+                updated_at: nowApprove,
+              },
+            }))
+          : []),
+        {
+          entity_key: "bms.agenda" as const,
+          action: "update" as const,
+          record_id: submittedRoot.id,
+          expected_revision: revs.get(submittedRoot.id) ?? requireAgendaRevision(submittedRoot.id) + 1,
+          payload: {
+            approval_status: nextStatus,
+            meeting_readiness: isFinalApproved ? "Meeting Ready" : "In Review",
+            agenda_studio: nextStudio,
+            approval_history: [
+              ...(submittedRoot.approval_history ?? []),
+              {
+                status: nextStatus,
+                prev_status: "Pending Approval",
+                action: "approve",
+                by: currentUser.name,
+                actor_role: currentUser.designation,
+                at: nowApprove,
+                note: mode === "sole" ? "Self-approved as sole To approver" : "Approved my part",
+                reason: "",
+              },
+            ],
+            updated_at: nowApprove,
+          },
+        },
+      ]);
+    }
+  };
+
   const handleSendAndSelfApprove = async (mode: "sole" | "partial") => {
     if (!activeRoot || saving || writeInFlight.current) return;
+    const readiness = validateFinalSendReadiness({
+      root: activeRoot,
+      allAgendas: registry.items,
+      docLinks: linkReg.items,
+      documents: docReg.items,
+      versions: versionReg.items,
+      activeUsers,
+      access,
+      currentUserId: currentUser.id,
+      subject: sendSubject || activeStudioMeta.subject || activeRoot.agenda_title || "",
+      composerManager,
+      studioOverride: activeStudioMeta,
+    });
+    if (!readiness.ready) {
+      const msg = readiness.blockingReasons.join(" ");
+      setActionError(msg);
+      toast.error(readiness.blockingReasons[0] ?? "Resolve blocking issues before sending.");
+      return;
+    }
+
     const verifiedMode = resolveAdminSelfApprovalMode(
       currentUser.id,
       access,
@@ -1001,159 +1491,28 @@ export function useAgendaStudioController({
     writeInFlight.current = true;
     setSaving(true);
     setActionError(null);
+    let step1Succeeded = false;
     try {
       const nowSubmit = new Date().toISOString();
       const { fullSubmittedMeta, submitOps, activeKids } = prepareSubmissionBatch(nowSubmit);
 
       // Step 1: Transition atomically to Pending Approval with frozen snapshot
       await convayAuth.applyAgendaBatch(submitOps);
+      step1Succeeded = true;
 
       // Step 2: Authoritatively approve own part (or whole agenda if sole approver)
       const freshRevs = await fetchFreshRevisionMap();
-      const nowApprove = new Date().toISOString();
-      const { nextStatus, nextStudio } = applyParallelApprovalDecision({
-        studio: fullSubmittedMeta,
-        currentStatus: "Pending Approval",
-        actor: { id: currentUser.id, name: currentUser.name, role: currentUser.designation },
-        decision: "approved",
-        note: mode === "sole" ? "Self-approved as sole To approver" : "Approved my part upon send",
-        at: nowApprove,
-        capacity: "admin_self_approval",
-      });
-
-      const isFinalApproved = nextStatus === "Approved";
-
-      if (isFinalApproved && access.is_super_admin && !activeRoot.is_temporary) {
-        // Record metadata first, then verify official superadmin SQL RPC or update children->root cleanly
-        await convayAuth.applyAgendaBatch([
-          ...activeKids.map((child) => ({
-            entity_key: "bms.agenda" as const,
-            action: "update" as const,
-            record_id: child.id,
-            expected_revision: freshRevs.get(child.id) ?? requireAgendaRevision(child.id) + 1,
-            payload: {
-              approval_status: "Approved",
-              meeting_readiness: "Meeting Ready",
-              approval_history: [
-                ...(child.approval_history ?? []),
-                {
-                  status: "Pending Approval",
-                  prev_status: child.approval_status ?? "Draft",
-                  action: "submit",
-                  by: currentUser.name,
-                  actor_role: currentUser.designation,
-                  at: nowSubmit,
-                  note: "",
-                  reason: "",
-                },
-                {
-                  status: "Approved",
-                  prev_status: "Pending Approval",
-                  action: "approve",
-                  by: currentUser.name,
-                  actor_role: currentUser.designation,
-                  at: nowApprove,
-                  note: "Self-approved as sole approver",
-                  reason: "",
-                },
-              ],
-              updated_at: nowApprove,
-            },
-          })),
-          {
-            entity_key: "bms.agenda" as const,
-            action: "update" as const,
-            record_id: activeRoot.id,
-            expected_revision: freshRevs.get(activeRoot.id) ?? requireAgendaRevision(activeRoot.id) + 1,
-            payload: {
-              approval_status: "Approved",
-              meeting_readiness: "Meeting Ready",
-              agenda_studio: nextStudio,
-              approval_history: [
-                ...(activeRoot.approval_history ?? []),
-                {
-                  status: "Pending Approval",
-                  prev_status: activeRoot.approval_status ?? "Draft",
-                  action: "submit",
-                  by: currentUser.name,
-                  actor_role: currentUser.designation,
-                  at: nowSubmit,
-                  note: "",
-                  reason: "",
-                },
-                {
-                  status: "Approved",
-                  prev_status: "Pending Approval",
-                  action: "approve",
-                  by: currentUser.name,
-                  actor_role: currentUser.designation,
-                  at: nowApprove,
-                  note: "Self-approved as sole approver",
-                  reason: "",
-                },
-              ],
-              updated_at: nowApprove,
-            },
-          },
-        ]);
-        void finalizeOwnSuperAdminContent;
-      } else {
-        await convayAuth.applyAgendaBatch([
-          ...(isFinalApproved
-            ? activeKids.map((child) => ({
-                entity_key: "bms.agenda" as const,
-                action: "update" as const,
-                record_id: child.id,
-                expected_revision: freshRevs.get(child.id) ?? requireAgendaRevision(child.id) + 1,
-                payload: {
-                  approval_status: "Approved",
-                  meeting_readiness: "Meeting Ready",
-                  approval_history: [
-                    ...(child.approval_history ?? []),
-                    {
-                      status: "Approved",
-                      prev_status: "Pending Approval",
-                      action: "approve",
-                      by: currentUser.name,
-                      actor_role: currentUser.designation,
-                      at: nowApprove,
-                      note: "Sole approver sign-off",
-                      reason: "",
-                    },
-                  ],
-                  updated_at: nowApprove,
-                },
-              }))
-            : []),
-          {
-            entity_key: "bms.agenda" as const,
-            action: "update" as const,
-            record_id: activeRoot.id,
-            expected_revision: freshRevs.get(activeRoot.id) ?? requireAgendaRevision(activeRoot.id) + 1,
-            payload: {
-              approval_status: nextStatus,
-              meeting_readiness: isFinalApproved ? "Meeting Ready" : "In Review",
-              agenda_studio: nextStudio,
-              approval_history: [
-                ...(activeRoot.approval_history ?? []),
-                {
-                  status: nextStatus,
-                  prev_status: "Pending Approval",
-                  action: "approve",
-                  by: currentUser.name,
-                  actor_role: currentUser.designation,
-                  at: nowApprove,
-                  note: mode === "sole" ? "Self-approved as sole To approver" : "Approved my part",
-                  reason: "",
-                },
-              ],
-              updated_at: nowApprove,
-            },
-          },
-        ]);
-      }
+      await executeSelfApprovalStep2(
+        activeRoot,
+        fullSubmittedMeta,
+        activeKids,
+        nowSubmit,
+        mode,
+        freshRevs,
+      );
 
       await registry.refresh?.();
+      setPartialSelfApprovalRecovery(null);
       toast.success(
         mode === "sole"
           ? "Sent & approved your agenda cleanly."
@@ -1163,6 +1522,50 @@ export function useAgendaStudioController({
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Could not complete send & self-approval.";
       setActionError(msg);
+      if (step1Succeeded) {
+        setPartialSelfApprovalRecovery({
+          rootId: activeRoot.id,
+          mode,
+          error:
+            "Your agenda was submitted (Pending Approval), but recording your self-approval step failed. Retry recording your approval below without resubmitting.",
+        });
+        toast.error("Submitted to Pending Approval, but self-approval failed. Use Retry Recording My Approval.");
+        await registry.refresh?.().catch(() => undefined);
+        setStage("review");
+      } else {
+        toast.error(msg);
+        await registry.refresh?.().catch(() => undefined);
+      }
+    } finally {
+      writeInFlight.current = false;
+      setSaving(false);
+    }
+  };
+
+  const retryPartialSelfApproval = async () => {
+    if (!partialSelfApprovalRecovery || !activeRoot || saving || writeInFlight.current) return;
+    if (partialSelfApprovalRecovery.rootId !== activeRoot.id) return;
+    writeInFlight.current = true;
+    setSaving(true);
+    setActionError(null);
+    try {
+      const freshRevs = await fetchFreshRevisionMap();
+      const activeKids = activeDescendants.filter((d) => d.approval_status !== "Archived");
+      await executeSelfApprovalStep2(
+        activeRoot,
+        activeStudioMeta,
+        activeKids,
+        new Date().toISOString(),
+        partialSelfApprovalRecovery.mode,
+        freshRevs,
+      );
+      await registry.refresh?.();
+      setPartialSelfApprovalRecovery(null);
+      toast.success("Self-approval recorded cleanly.");
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Retry failed. Please review and try again.";
+      setActionError(msg);
+      setPartialSelfApprovalRecovery((prev) => (prev ? { ...prev, error: msg } : null));
       toast.error(msg);
       await registry.refresh?.().catch(() => undefined);
     } finally {
@@ -1178,8 +1581,45 @@ export function useAgendaStudioController({
     reason = "",
     note = "",
     impact = "",
-  ) => {
-    if (!activeRoot || saving || writeInFlight.current) return;
+  ): Promise<boolean> => {
+    if (!activeRoot || saving || writeInFlight.current) return false;
+
+    const actorScope = deriveActorScopeForAgenda(
+      activeRoot,
+      currentUser.id,
+      currentUser.name,
+      access,
+      activeStudioMeta,
+    );
+    const allowed =
+      decision === "approved"
+        ? actorScope.canApproveRound
+        : decision === "rejected"
+          ? actorScope.canRejectRound
+          : actorScope.canRequestRevisionRound;
+
+    if (!allowed) {
+      const msg = "You are not authorized to record this decision on the current approval round.";
+      setActionError(msg);
+      toast.error(msg);
+      return false;
+    }
+
+    if (decision === "approved") {
+      const ineligible = findIneligibleRoundApprovers(
+        activeStudioMeta,
+        activeUsers,
+        access,
+        activeRoot.confidentiality,
+      );
+      if (ineligible.length > 0) {
+        const msg = `Cannot approve round: approver(s) ${ineligible.map((u) => u.name).join(", ")} are inactive or lack authority. Request a revision to update recipients.`;
+        setActionError(msg);
+        toast.error(msg);
+        return false;
+      }
+    }
+
     writeInFlight.current = true;
     setSaving(true);
     setActionError(null);
@@ -1264,12 +1704,15 @@ export function useAgendaStudioController({
       ]);
 
       await registry.refresh?.();
+      setPartialSelfApprovalRecovery(null);
       toast.success(`Decision recorded (${nextStatus}).`);
+      return true;
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Failed to record decision.";
       setActionError(msg);
       toast.error(msg);
       await registry.refresh?.().catch(() => undefined);
+      return false;
     } finally {
       writeInFlight.current = false;
       setSaving(false);
@@ -1281,8 +1724,19 @@ export function useAgendaStudioController({
     itemId?: string | null;
     itemTitle?: string | null;
     parentCommentId?: string | null;
-  }) => {
-    if (!activeRoot || saving || writeInFlight.current) return;
+  }): Promise<boolean> => {
+    if (!activeRoot || saving || writeInFlight.current) return false;
+    const actorScope = deriveActorScopeForAgenda(
+      activeRoot,
+      currentUser.id,
+      currentUser.name,
+      access,
+      activeStudioMeta,
+    );
+    if (!actorScope.canComment) {
+      toast.error("You do not have permission to comment on this agenda.");
+      return false;
+    }
     writeInFlight.current = true;
     setSaving(true);
     try {
@@ -1322,8 +1776,10 @@ export function useAgendaStudioController({
       ]);
       await registry.refresh?.();
       toast.success("Comment posted.");
+      return true;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to post comment.");
+      return false;
     } finally {
       writeInFlight.current = false;
       setSaving(false);
@@ -1406,6 +1862,9 @@ export function useAgendaStudioController({
       ]);
 
       await registry.refresh?.();
+      composerManager.clearAgendaDrafts(activeRoot.id);
+      setDirtyComposer(false);
+      setPartialSelfApprovalRecovery(null);
       setSelectedItemId(activeRoot.id);
       toast.success(`Draft v${nextMeta.business_version} ready in Builder.`);
       setStage("builder");
@@ -1420,7 +1879,9 @@ export function useAgendaStudioController({
 
   return {
     stage,
-    setStage,
+    setStage: setStageGuarded,
+    goToTemplates,
+    goToSendFromTemplates,
     setupMode,
     activeRoot,
     activeDescendants,
@@ -1446,6 +1907,7 @@ export function useAgendaStudioController({
     setSendSubject,
     sendMessage,
     setSendMessage,
+    composerScope,
     composerManager,
     aiTransport,
     uploaderOpen,
@@ -1455,6 +1917,13 @@ export function useAgendaStudioController({
     setPreviewTarget,
     removeConfirmItemId,
     setRemoveConfirmItemId,
+    unlinkConfirmTarget,
+    setUnlinkConfirmTarget,
+    pendingNavigationConfirm,
+    setPendingNavigationConfirm,
+    partialSelfApprovalRecovery,
+    confirmSaveAndContinueNavigation,
+    confirmDiscardAndContinueNavigation,
     openCreateSetup,
     openEditSetup,
     openBuilder,
@@ -1473,12 +1942,15 @@ export function useAgendaStudioController({
     linkDocWithAck,
     requireAgendaDocumentLinkAck,
     unlinkDocWithAck,
+    requestUnlinkDoc,
+    executeUnlinkConfirmed,
     handleToggleDocLink,
     handlePreviewDoc,
     handleSelectTemplate,
     handleSaveDraftFromSend,
     handleSendForApproval,
     handleSendAndSelfApprove,
+    retryPartialSelfApproval,
     handleReviewDecision,
     handlePostComment,
     handleCreateNewVersion,

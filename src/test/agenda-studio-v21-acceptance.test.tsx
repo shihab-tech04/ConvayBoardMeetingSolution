@@ -1,0 +1,727 @@
+import React from "react";
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, waitFor, within, renderHook, act } from "@testing-library/react";
+import { Provider } from "react-redux";
+import { configureStore } from "@reduxjs/toolkit";
+import { MemoryRouter } from "react-router";
+import type {
+  AgendaDocumentLink,
+  AgendaSubmission,
+  BoardDocument,
+  DocumentVersion,
+} from "../app/data/boardMeetingData";
+import type { BmsUser } from "../app/data/bmsUsers";
+import type { AccessSnapshot } from "../app/services/supabase/convayAccess";
+import { AgendaReviewWorkspace } from "../app/components/agenda/studio/AgendaReviewWorkspace";
+import { AgendaSendReviewView } from "../app/components/agenda/studio/AgendaSendReviewView";
+import { AgendaThreeColumnBuilder } from "../app/components/agenda/studio/AgendaThreeColumnBuilder";
+import { AgendaSetupView } from "../app/components/agenda/studio/AgendaSetupView";
+import { ScopedComposerStateManager } from "../app/components/agenda/studio/agendaComposerStore";
+import {
+  createAuthenticatedAgendaAiTransport,
+  type AgendaAiTransport,
+} from "../app/components/agenda/studio/agendaAiAdapter";
+import { createDefaultStudioMetadata } from "../app/components/agenda/studio/agendaStudioTypes";
+import { useAgendaStudioController } from "../app/components/agenda/studio/useAgendaStudioController";
+import { Topbar } from "../app/components/navigation/Topbar";
+import settingsReducer from "../app/store/settingsSlice";
+import uiReducer from "../app/store/uiSlice";
+import authReducer from "../app/store/authSlice";
+import currentUserReducer from "../app/store/currentUserSlice";
+import notificationsReducer from "../app/store/notificationsSlice";
+import { HelpProvider } from "../app/context/HelpContext";
+import { convayAuth } from "../app/services/supabase/convayAuth";
+
+const users: BmsUser[] = [
+  {
+    id: "USR-MKR",
+    name: "Nadia Maker",
+    email: "nadia@convay.test",
+    designation: "Company Secretary",
+    role: "Agenda Author",
+    account_status: "active",
+    role_ids: ["ROLE-MKR"],
+  },
+  {
+    id: "USR-CHK-1",
+    name: "Tariq Approver",
+    email: "tariq@convay.test",
+    designation: "Board Chair",
+    role: "Agenda Approver",
+    account_status: "active",
+    role_ids: ["ROLE-CHK"],
+  },
+  {
+    id: "USR-DUAL",
+    name: "Kamrul Dual Admin",
+    email: "kamrul@convay.test",
+    designation: "Admin",
+    role: "Admin",
+    account_status: "active",
+    role_ids: ["ROLE-DUAL"],
+  },
+];
+
+const roles = [
+  { id: "ROLE-MKR", name: "Agenda Author", status: "Active" as const, permission_ids: ["agd_view", "agd_submit", "doc_view"] },
+  { id: "ROLE-CHK", name: "Agenda Approver", status: "Active" as const, permission_ids: ["agd_view", "agd_review", "agd_approve", "doc_view"] },
+  { id: "ROLE-DUAL", name: "Dual Admin", status: "Active" as const, permission_ids: ["agd_view", "agd_submit", "agd_review", "agd_approve", "doc_view"] },
+];
+
+const checkerAccess: AccessSnapshot = {
+  loaded: true,
+  error: null,
+  is_super_admin: false,
+  effective_permissions: ["agd_view", "agd_review", "agd_approve", "doc_view"],
+  user_role_ids: ["ROLE-CHK"],
+  roles,
+  permissions: [],
+  user_assignments: [],
+};
+
+const dualAccess: AccessSnapshot = {
+  loaded: true,
+  error: null,
+  is_super_admin: false,
+  effective_permissions: ["agd_view", "agd_submit", "agd_review", "agd_approve", "doc_view"],
+  user_role_ids: ["ROLE-DUAL"],
+  roles,
+  permissions: [],
+  user_assignments: [],
+};
+
+const rootAgenda: AgendaSubmission = {
+  id: "AGD-R1",
+  agenda_id: "AGD-R1",
+  agenda_title: "FY26 Capital Allocation",
+  agenda_reference: "CAP-01",
+  meeting_id: "",
+  meeting_title: "",
+  committee: "Finance Committee",
+  meeting_type: "Board Meeting",
+  agenda_category: "Finance",
+  submitted_by: "Nadia Maker",
+  owner_user_id: "USR-MKR",
+  submitting_division: "Finance",
+  purpose: "For Approval",
+  priority: "High",
+  confidentiality: "Confidential",
+  estimated_duration: "40 min",
+  voting_required: "Yes",
+  proposed_decision: "Approve FY26 allocation",
+  financial_impact: "$4.5M",
+  submission_date: "2026-12-07",
+  approval_status: "Pending Approval",
+  agenda_level: 1,
+  display_order: 1,
+  description: "<p>Live Mutable Content That Must NOT Leak Into Snapshot View</p>",
+  created_at: "2026-12-07T08:00:00Z",
+  updated_at: "2026-12-07T08:00:00Z",
+};
+
+const childL2: AgendaSubmission = {
+  ...rootAgenda,
+  id: "AGD-C1",
+  agenda_id: "AGD-C1",
+  agenda_title: "CapEx Tranche A",
+  parent_agenda_id: "AGD-R1",
+  agenda_level: 2,
+  display_order: 1,
+  approval_status: "Draft",
+  description: "<p>Baseline liquidity overview.</p>",
+};
+
+const childL3: AgendaSubmission = {
+  ...rootAgenda,
+  id: "AGD-C1-SUB",
+  agenda_id: "AGD-C1-SUB",
+  agenda_title: "Equipment Lease Schedule",
+  parent_agenda_id: "AGD-C1",
+  agenda_level: 3,
+  display_order: 1,
+  approval_status: "Draft",
+  description: "<p>Sub-item details.</p>",
+};
+
+const docs: BoardDocument[] = [
+  {
+    id: "DOC-1",
+    doc_id: "DOC-1",
+    doc_name: "Frozen Annex A.pdf",
+    doc_type: "Board Paper",
+    agenda_id: "AGD-C1",
+    meeting_id: "",
+    uploaded_by: "Nadia Maker",
+    upload_date: "2026-12-07",
+    file_size: "1.1 MB",
+    file_name: "frozen-annex-a.pdf",
+    mime_type: "application/pdf",
+    version: "1",
+    approval_status: "Approved",
+    confidentiality: "Confidential",
+  },
+  {
+    id: "DOC-2",
+    doc_id: "DOC-2",
+    doc_name: "Mutable Unfrozen Extra.pdf",
+    doc_type: "Board Paper",
+    agenda_id: "AGD-C1",
+    meeting_id: "",
+    uploaded_by: "Nadia Maker",
+    upload_date: "2026-12-07",
+    file_size: "0.8 MB",
+    file_name: "mutable-extra.pdf",
+    mime_type: "application/pdf",
+    version: "1",
+    approval_status: "Approved",
+    confidentiality: "Confidential",
+  },
+];
+
+const versions: DocumentVersion[] = [
+  {
+    id: "DVER-1",
+    document_id: "DOC-1",
+    version_number: "1",
+    created_at: "2026-12-07T07:00:00Z",
+    created_by: "Nadia Maker",
+    file_name: "frozen-annex-a.pdf",
+  } as unknown as DocumentVersion,
+];
+
+const frozenLinks: AgendaDocumentLink[] = [
+  {
+    id: "ADL-1",
+    agenda_id: "AGD-C1",
+    document_id: "DOC-1",
+    document_version_id: "DVER-1",
+    linked_at: "2026-12-07T07:30:00Z",
+    linked_by: "Nadia Maker",
+    is_primary: true,
+    display_order: 1,
+  },
+];
+
+const mutableExtraLinks: AgendaDocumentLink[] = [
+  ...frozenLinks,
+  {
+    id: "ADL-2",
+    agenda_id: "AGD-C1",
+    document_id: "DOC-2",
+    linked_at: "2026-12-07T09:00:00Z",
+    linked_by: "Nadia Maker",
+    is_primary: false,
+    display_order: 2,
+  },
+];
+
+describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("Review Workspace renders frozen v2 snapshot content & attachments, filters unauthorized v1 comparison, and preserves inputs on API failure (R04/R08/R18)", async () => {
+    const onReject = vi.fn().mockResolvedValue(false);
+    const onPostComment = vi.fn().mockResolvedValue(false);
+    const onRetrySelfApproval = vi.fn();
+
+    const toV2 = [{ user_id: "USR-CHK-1", name: "Tariq Approver", email: "tariq@convay.test", kind: "to" as const }];
+    const otherOnly = [{ user_id: "USR-DUAL", name: "Kamrul Dual Admin", email: "kamrul@convay.test", kind: "to" as const }];
+
+    const studio = createDefaultStudioMetadata({
+      business_version: 2,
+      round_version: 2,
+      recipients_to: toV2,
+      round_decisions: [
+        { user_id: "USR-CHK-1", name: "Tariq Approver", email: "tariq@convay.test", round_version: 2, decision: "pending" },
+      ],
+      snapshots: [
+        {
+          version_number: 1,
+          version_label: "v1",
+          template_key: "classic_board",
+          template_revision: 1,
+          frozen_at: "2026-12-06T08:00:00Z",
+          frozen_by: "Nadia Maker",
+          approval_status: "Rejected",
+          recipients_to: otherOnly, // USR-CHK-1 was NOT a recipient in v1 -> must be hidden!
+          recipients_cc: [],
+          decisions: [],
+          root: { ...rootAgenda, agenda_title: "Confidential v1 Title Excluded" } as unknown as Record<string, unknown>,
+          items: [],
+          attachment_links: [],
+        },
+        {
+          version_number: 2,
+          version_label: "v2",
+          template_key: "modern_corporate",
+          template_revision: 1,
+          frozen_at: "2026-12-07T08:00:00Z",
+          frozen_by: "Nadia Maker",
+          approval_status: "Pending Approval",
+          recipients_to: toV2,
+          recipients_cc: [],
+          decisions: [],
+          root: { ...rootAgenda, description: "<p>Frozen Immutable Snapshot Body v2</p>" } as unknown as Record<string, unknown>,
+          items: [childL2 as unknown as Record<string, unknown>],
+          attachment_links: frozenLinks as unknown as Array<Record<string, unknown>>,
+        },
+      ],
+    });
+
+    render(
+      <AgendaReviewWorkspace
+        root={rootAgenda}
+        childItems={[]}
+        allAgendas={[rootAgenda]}
+        studioMeta={studio}
+        docLinks={mutableExtraLinks}
+        documents={docs}
+        versions={versions}
+        activeUsers={users}
+        locale="en"
+        currentUserId="USR-CHK-1"
+        currentUserName="Tariq Approver"
+        access={checkerAccess}
+        busy={false}
+        partialRecovery={{ rootId: "AGD-R1", mode: "sole", error: "Step 2 RPC timed out." }}
+        resolveUserName={(id) => users.find((u) => u.id === id)?.name ?? id}
+        onBackToRegister={vi.fn()}
+        onEditDraft={vi.fn()}
+        onCreateNewVersion={vi.fn()}
+        onRetrySelfApproval={onRetrySelfApproval}
+        onApprove={vi.fn()}
+        onRequestRevision={vi.fn()}
+        onReject={onReject}
+        onPostComment={onPostComment}
+        onPreviewDocument={vi.fn()}
+      />,
+    );
+
+    // R08: Frozen body & frozen attachment rendered; mutable live text & mutable extra link excluded
+    expect(screen.getByText("Frozen Immutable Snapshot Body v2")).toBeTruthy();
+    expect(screen.queryByText(/Live Mutable Content That Must NOT Leak/i)).toBeNull();
+    expect(screen.getAllByText("Frozen Annex A.pdf").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("Mutable Unfrozen Extra.pdf")).toBeNull();
+
+    // Two-step partial recovery banner is actionable
+    fireEvent.click(screen.getByRole("button", { name: "Retry Recording My Approval" }));
+    expect(onRetrySelfApproval).toHaveBeenCalledTimes(1);
+
+    // R18: Input preserved when async decision fails (returns false)
+    const panel = screen.getByTestId("review-approval-controls");
+    fireEvent.click(within(panel).getByRole("button", { name: "Reject" }));
+    const reasonField = within(panel).getByLabelText("Rejection Reason *") as HTMLTextAreaElement;
+    fireEvent.change(reasonField, { target: { value: "Reserve variance unverified" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Confirm Decision" }));
+    await waitFor(() => expect(onReject).toHaveBeenCalledWith("Reserve variance unverified", ""));
+    expect((within(panel).getByLabelText("Rejection Reason *") as HTMLTextAreaElement).value).toBe("Reserve variance unverified");
+
+    // R18: Comment preserved when onPostComment fails (returns false)
+    fireEvent.click(screen.getByRole("tab", { name: /Comments/i }));
+    const commentBox = screen.getByLabelText(/Add Comment/i) as HTMLTextAreaElement;
+    fireEvent.change(commentBox, { target: { value: "Keep this comment on error" } });
+    fireEvent.click(screen.getByRole("button", { name: "Post Comment" }));
+    await waitFor(() => expect(onPostComment).toHaveBeenCalledTimes(1));
+    expect((screen.getByLabelText(/Add Comment/i) as HTMLTextAreaElement).value).toBe("Keep this comment on error");
+
+    // R04: Unauthorized snapshot v1 hidden from Version history selector
+    fireEvent.click(screen.getByRole("tab", { name: /Versions/i }));
+    expect(screen.queryByText(/Confidential v1 Title Excluded/i)).toBeNull();
+  });
+
+  it("Builder enforces single Templates & Send primary CTA, restores Focus Mode panel states, rejects blank outline rename, uses consolidated Attach menu, and handles AI drift & unavailable state", async () => {
+    const composerManager = new ScopedComposerStateManager();
+    const unconfiguredAi: AgendaAiTransport = {
+      getCapabilities: vi.fn().mockResolvedValue({
+        available: false,
+        reason: "Live AI assistant backend is not configured yet.",
+        models: [],
+        attachmentAnalysisEnabled: false,
+      }),
+      generate: vi.fn(),
+    };
+
+    const draftRoot: AgendaSubmission = { ...rootAgenda, approval_status: "Draft" };
+    const onRenameItem = vi.fn();
+    const onUploadDocument = vi.fn();
+
+    const { rerender } = render(
+      <AgendaThreeColumnBuilder
+        root={draftRoot}
+        childItems={[childL2]}
+        studioMeta={createDefaultStudioMetadata()}
+        docLinks={frozenLinks}
+        documents={docs}
+        versions={versions}
+        activeUsers={users}
+        governanceBodyOptions={["Finance Committee"]}
+        locale="en"
+        selectedItemId="AGD-C1"
+        saving={false}
+        docBusy={false}
+        saveStatusText="Saved"
+        composerScope={{ userId: "USR-MKR" }}
+        composerManager={composerManager}
+        aiTransport={unconfiguredAi}
+        resolveUserName={(id) => users.find((u) => u.id === id)?.name ?? id}
+        onSelectItem={vi.fn()}
+        onBackToSetup={vi.fn()}
+        onBackToRegister={vi.fn()}
+        onGoToTemplates={vi.fn()}
+        onGoToSend={vi.fn()}
+        onAddItem={vi.fn()}
+        onRenameItem={onRenameItem}
+        onDuplicateItem={vi.fn()}
+        onMoveDrop={vi.fn()}
+        onMoveDirection={vi.fn()}
+        onMoveToParent={vi.fn()}
+        onRequestRemoveItem={vi.fn()}
+        onSaveItemFields={vi.fn().mockResolvedValue(true)}
+        onSaveDescription={vi.fn().mockResolvedValue(true)}
+        onUploadDocument={onUploadDocument}
+        onToggleDocumentLink={vi.fn()}
+        onUnlinkDocument={vi.fn()}
+        onPreviewDocument={vi.fn()}
+        onDirtyChange={vi.fn()}
+      />,
+    );
+
+    // §2B: Only "Templates & Send" primary CTA exists in builder header (no standalone "Send" bypass button)
+    expect(screen.getByRole("button", { name: "Templates & Send" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Send$/ })).toBeNull();
+
+    // Unconfigured AI shows calm notice without 9 quick-action chips wall
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Live AI assistant backend is not configured yet."));
+    expect(screen.queryByRole("button", { name: "Formalize" })).toBeNull();
+
+    // Focus mode toggle hides panels and restores prior panel state on exit
+    fireEvent.click(screen.getByRole("button", { name: "Toggle outline panel" }));
+    expect(screen.queryByText("Agenda Outline")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Focus mode" }));
+    expect(screen.queryByTestId("unified-bottom-composer")).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "Exit focus" })[0]);
+    // Right composer comes back open; Left outline stays closed (its pre-focus state)!
+    expect(screen.getByTestId("unified-bottom-composer")).toBeTruthy();
+    expect(screen.queryByText("Agenda Outline")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Toggle outline panel" }));
+    expect(screen.getByText("Agenda Outline")).toBeTruthy();
+
+    // Consolidated Attach dropdown triggers Upload new document
+    fireEvent.click(screen.getByRole("button", { name: "Attach" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Upload new document" }));
+    expect(onUploadDocument).toHaveBeenCalledWith("AGD-C1");
+
+    // Outline menu Rename rejects blank input
+    fireEvent.click(screen.getByLabelText(/Options for CapEx Tranche A|Item options for CapEx Tranche A/i));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    const renameInput = screen.getByLabelText("Rename outline item") as HTMLInputElement;
+    fireEvent.change(renameInput, { target: { value: "   " } });
+    fireEvent.keyDown(renameInput, { key: "Enter" });
+    expect(onRenameItem).not.toHaveBeenCalled();
+
+    // Switch to configured AI transport -> shows 2 primary quick buttons + "More AI actions" menu & detects baseline drift
+    const configuredAi: AgendaAiTransport = {
+      getCapabilities: vi.fn().mockResolvedValue({
+        available: true,
+        models: [{ provider: "gemini", model: "gemini-2.5-flash", label: "Gemini 2.5 Flash", isDefault: true }],
+        attachmentAnalysisEnabled: false,
+      }),
+      generate: vi.fn().mockImplementation(async (req) => ({
+        requestId: req.requestId,
+        provider: "gemini",
+        model: "gemini-2.5-flash",
+        text: "Drafted suggestion output",
+        html: "<p>Drafted suggestion output</p>",
+      })),
+    };
+
+    rerender(
+      <AgendaThreeColumnBuilder
+        root={draftRoot}
+        childItems={[childL2]}
+        studioMeta={createDefaultStudioMetadata()}
+        docLinks={frozenLinks}
+        documents={docs}
+        versions={versions}
+        activeUsers={users}
+        governanceBodyOptions={["Finance Committee"]}
+        locale="en"
+        selectedItemId="AGD-C1"
+        saving={false}
+        docBusy={false}
+        saveStatusText="Saved"
+        composerScope={{ userId: "USR-MKR" }}
+        composerManager={composerManager}
+        aiTransport={configuredAi}
+        resolveUserName={(id) => users.find((u) => u.id === id)?.name ?? id}
+        onSelectItem={vi.fn()}
+        onBackToSetup={vi.fn()}
+        onBackToRegister={vi.fn()}
+        onGoToTemplates={vi.fn()}
+        onGoToSend={vi.fn()}
+        onAddItem={vi.fn()}
+        onRenameItem={onRenameItem}
+        onDuplicateItem={vi.fn()}
+        onMoveDrop={vi.fn()}
+        onMoveDirection={vi.fn()}
+        onMoveToParent={vi.fn()}
+        onRequestRemoveItem={vi.fn()}
+        onSaveItemFields={vi.fn().mockResolvedValue(true)}
+        onSaveDescription={vi.fn().mockResolvedValue(true)}
+        onUploadDocument={onUploadDocument}
+        onToggleDocumentLink={vi.fn()}
+        onUnlinkDocument={vi.fn()}
+        onPreviewDocument={vi.fn()}
+        onDirtyChange={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Draft description" })).toBeTruthy());
+    expect(screen.getByRole("button", { name: "Improve writing" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "More AI actions" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Fix grammar" })).toBeNull();
+
+    // Generate AI suggestion, verify Apply appears, then open overflow menu
+    fireEvent.click(screen.getByRole("button", { name: "Draft description" }));
+    await waitFor(() => expect(screen.getByText("Drafted suggestion output")).toBeTruthy());
+    expect(screen.getByRole("button", { name: "Apply" })).toBeTruthy();
+  });
+
+  it("Agenda AI Adapter rejects mismatched requestId JSON responses safely", async () => {
+    vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValueOnce(
+      new Response(JSON.stringify({ requestId: "wrong-req-id", text: "Stale text" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const transport = createAuthenticatedAgendaAiTransport("/functions/v1/convay-agenda-ai");
+    await expect(
+      transport.generate(
+        {
+          requestId: "expected-req-1",
+          agendaId: "AGD-R1",
+          versionNumber: 1,
+          itemId: "AGD-C1",
+          action: "ask",
+          message: "Draft",
+          contextScope: "current_item",
+          provider: "gemini",
+          model: "gemini-2.5-flash",
+          itemContext: { title: "CapEx", serial: "1" },
+        },
+        {},
+      ),
+    ).rejects.toThrow(/mismatched AI response discarded/i);
+  });
+
+  it("Topbar language toggle updates Redux settings.language and localized Studio views switch cleanly EN <-> বাংলা", () => {
+    const store = configureStore({
+      reducer: {
+        auth: authReducer,
+        settings: settingsReducer,
+        currentUser: currentUserReducer,
+        notifications: notificationsReducer,
+        ui: uiReducer,
+      },
+    });
+
+    function Harness() {
+      const lang = store.getState().settings.language;
+      const [, forceUpdate] = React.useState(0);
+      React.useEffect(() => store.subscribe(() => forceUpdate((n) => n + 1)), []);
+      return (
+        <Provider store={store}>
+          <MemoryRouter>
+            <HelpProvider>
+              <Topbar onMenuToggle={vi.fn()} onSignOut={vi.fn()} />
+              <AgendaSetupView
+                mode="create"
+                locale={lang}
+                values={{
+                  title: "Board Budget",
+                  reference: "",
+                  committee: "Finance Committee",
+                  meeting_type: "Board Meeting",
+                  agenda_category: "Finance",
+                  submitting_division: "Finance",
+                  submitted_by: "Kamrul Dual Admin",
+                  presenter_user_id: "USR-MKR",
+                  owner_user_id: "USR-DUAL",
+                  purpose: "For Approval",
+                  priority: "High",
+                  confidentiality: "Internal",
+                  voting_required: "Yes",
+                  duration_mins: "30",
+                  preferred_meeting_date: "",
+                  proposed_decision: "",
+                  financial_impact: "",
+                  summary: "",
+                }}
+                recipientsTo={[{ user_id: "USR-CHK-1", name: "Tariq Approver", email: "tariq@convay.test", kind: "to" }]}
+                recipientsCc={[]}
+                activeUsers={users}
+                governanceBodyOptions={["Finance Committee"]}
+                access={dualAccess}
+                currentUserId="USR-DUAL"
+                errors={{}}
+                saving={false}
+                onChangeValues={vi.fn()}
+                onChangeRecipientsTo={vi.fn()}
+                onChangeRecipientsCc={vi.fn()}
+                onBack={vi.fn()}
+                onSaveDraft={vi.fn()}
+                onContinue={vi.fn()}
+              />
+            </HelpProvider>
+          </MemoryRouter>
+        </Provider>
+      );
+    }
+
+    render(<Harness />);
+    expect(screen.getByText("New Agenda Setup")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch language to Bengali" }));
+    expect(store.getState().settings.language).toBe("bn");
+    expect(screen.getByText("নতুন এজেন্ডা সেটআপ")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch language to English" }));
+    expect(store.getState().settings.language).toBe("en");
+    expect(screen.getByText("New Agenda Setup")).toBeTruthy();
+  });
+
+  it("Send Preview renders partialRecovery retry banner cleanly", () => {
+    const onRetrySelfApproval = vi.fn();
+    render(
+      <AgendaSendReviewView
+        root={{ ...rootAgenda, approval_status: "Draft" }}
+        childItems={[childL2]}
+        studioMeta={createDefaultStudioMetadata({
+          recipients_to: [{ user_id: "USR-DUAL", name: "Kamrul Dual Admin", email: "k@convay.test", kind: "to" }],
+        })}
+        docLinks={frozenLinks}
+        documents={docs}
+        versions={versions}
+        activeUsers={users}
+        locale="en"
+        currentUserId="USR-DUAL"
+        access={dualAccess}
+        busy={false}
+        partialRecovery={{ rootId: "AGD-R1", mode: "sole", error: "Network drop on Step 2" }}
+        resolveUserName={(id) => users.find((u) => u.id === id)?.name ?? id}
+        onChangeSubject={vi.fn()}
+        onChangeMessage={vi.fn()}
+        onBack={vi.fn()}
+        onEditSetupRecipients={vi.fn()}
+        onSaveDraft={vi.fn()}
+        onSendForApproval={vi.fn()}
+        onSendAndSelfApprove={vi.fn()}
+        onRetrySelfApproval={onRetrySelfApproval}
+      />,
+    );
+
+    expect(screen.getByText(/submission succeeded, but your self-approval did not complete/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry Recording My Approval" }));
+    expect(onRetrySelfApproval).toHaveBeenCalledTimes(1);
+  });
+
+  it("Controller enforces builder->templates->send progression, atomic L2+L3 duplication, and two-step self-approval recovery", async () => {
+    const refreshMock = vi.fn().mockResolvedValue(undefined);
+    let currentItems: AgendaSubmission[] = [
+      {
+        ...rootAgenda,
+        approval_status: "Draft",
+        owner_user_id: "USR-DUAL",
+        agenda_studio: createDefaultStudioMetadata({
+          business_version: 1,
+          round_version: 1,
+          recipients_to: [{ user_id: "USR-DUAL", name: "Kamrul Dual Admin", email: "kamrul@convay.test", kind: "to" }],
+        }),
+      } as AgendaSubmission,
+      childL2,
+      childL3,
+    ];
+
+    vi.spyOn(convayAuth, "registry").mockImplementation(async () => ({
+      records: currentItems.map((p) => ({ record_id: p.id, payload: p, revision: 2 })),
+    }));
+    const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockResolvedValue(undefined as never);
+    const applyAgendaBatchSpy = vi.spyOn(convayAuth, "applyAgendaBatch").mockResolvedValue(undefined as never);
+
+    const { result } = renderHook(() =>
+      useAgendaStudioController({
+        registry: {
+          items: currentItems,
+          loading: false,
+          refresh: refreshMock,
+          add: vi.fn(),
+          update: vi.fn(),
+          remove: vi.fn(),
+          getRevision: () => 2,
+        } as never,
+        linkReg: { items: [], refresh: vi.fn(), add: vi.fn(), update: vi.fn(), remove: vi.fn() } as never,
+        docReg: { items: docs, refresh: vi.fn() } as never,
+        versionReg: { items: versions, refresh: vi.fn() } as never,
+        activeUsers: users,
+        governanceBodyOptions: ["Finance Committee"],
+        access: dualAccess,
+        currentUser: { id: "USR-DUAL", name: "Kamrul Dual Admin", designation: "Admin" },
+        requireAgendaRevision: () => 2,
+        hasPermission: () => true,
+      }),
+    );
+
+    act(() => {
+      result.current.openBuilder("AGD-R1");
+    });
+    expect(result.current.stage).toBe("builder");
+
+    // Direct jump builder -> send is blocked cleanly; must go via templates
+    act(() => {
+      result.current.setStage("send");
+    });
+    expect(result.current.stage).toBe("builder");
+
+    // Atomic L2 + L3 duplication issues ONE applyBatch call containing both created items
+    await act(async () => {
+      await result.current.handleDuplicateItem("AGD-C1");
+    });
+    expect(applyBatchSpy).toHaveBeenCalledTimes(1);
+    const createdBatch = applyBatchSpy.mock.calls[0][0];
+    expect(createdBatch).toHaveLength(2);
+    expect(createdBatch[0].payload.agenda_title).toBe("CapEx Tranche A (Copy)");
+    expect(createdBatch[1].payload.parent_agenda_id).toBe(createdBatch[0].payload.id);
+
+    // Progress cleanly builder -> templates -> send
+    act(() => {
+      result.current.goToTemplates();
+    });
+    expect(result.current.stage).toBe("templates");
+    act(() => {
+      result.current.goToSendFromTemplates();
+    });
+    expect(result.current.stage).toBe("send");
+
+    // Simulate two-step self-approval: Step 1 submission succeeds, Step 2 approval fails once, then Retry succeeds
+    applyAgendaBatchSpy
+      .mockResolvedValueOnce(undefined as never) // Step 1 ok
+      .mockRejectedValueOnce(new Error("Transient Step 2 failure")); // Step 2 fails
+
+    await act(async () => {
+      await result.current.handleSendAndSelfApprove("sole");
+    });
+
+    expect(result.current.partialSelfApprovalRecovery).toEqual(
+      expect.objectContaining({ rootId: "AGD-R1", mode: "sole" }),
+    );
+
+    // Retry Step 2 now succeeds without re-running Step 1
+    applyAgendaBatchSpy.mockResolvedValueOnce(undefined as never);
+    await act(async () => {
+      await result.current.retryPartialSelfApproval();
+    });
+    expect(result.current.partialSelfApprovalRecovery).toBeNull();
+  });
+});

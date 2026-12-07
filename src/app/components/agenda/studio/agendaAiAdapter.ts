@@ -98,6 +98,46 @@ export interface AgendaAiTransport {
 }
 
 /**
+ * Wraps an AgendaAiTransport with per-user capability caching so item navigation
+ * inside the Builder does not re-poll capability discovery repeatedly.
+ */
+export function createSessionScopedAiTransport(
+  inner: AgendaAiTransport,
+  scopeKey: string,
+): AgendaAiTransport {
+  let cachedScope = scopeKey;
+  let cachedPromise: Promise<AgendaAiCapabilityStatus> | null = null;
+  let cachedResult: AgendaAiCapabilityStatus | null = null;
+
+  return {
+    getCapabilities(signal?: AbortSignal): Promise<AgendaAiCapabilityStatus> {
+      if (cachedScope !== scopeKey) {
+        cachedScope = scopeKey;
+        cachedPromise = null;
+        cachedResult = null;
+      }
+      if (cachedResult) {
+        return Promise.resolve(cachedResult);
+      }
+      if (!cachedPromise) {
+        cachedPromise = inner
+          .getCapabilities(signal)
+          .then((res) => {
+            cachedResult = res;
+            return res;
+          })
+          .catch((err) => {
+            cachedPromise = null;
+            throw err;
+          });
+      }
+      return cachedPromise;
+    },
+    generate: inner.generate.bind(inner),
+  };
+}
+
+/**
  * Default runtime frontend adapter for Convay Agenda AI.
  * - Never stores API keys or hits Gemini/OpenAI browser endpoints directly.
  * - Reads advertised capabilities from the authenticated backend Edge Function if configured.
@@ -210,6 +250,14 @@ export function createAuthenticatedAgendaAiTransport(
         let buffer = "";
         let assembled = "";
         while (true) {
+          if (signal?.aborted) {
+            try {
+              await reader.cancel();
+            } catch {
+              // ignore reader cancel error
+            }
+            throw new AgendaAiTransportError("ABORTED", "AI response generation stopped.", true);
+          }
           const { value, done } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
@@ -221,7 +269,14 @@ export function createAuthenticatedAgendaAiTransport(
             const payload = trimmed.slice(5).trim();
             if (payload === "[DONE]") continue;
             try {
-              const parsed = JSON.parse(payload) as { deltaText?: string; text?: string };
+              const parsed = JSON.parse(payload) as {
+                requestId?: string;
+                deltaText?: string;
+                text?: string;
+              };
+              if (parsed.requestId && parsed.requestId !== request.requestId) {
+                continue;
+              }
               const chunkText = parsed.deltaText ?? parsed.text ?? "";
               if (chunkText) {
                 assembled += chunkText;
@@ -243,7 +298,21 @@ export function createAuthenticatedAgendaAiTransport(
       }
 
       const json = (await res.json()) as Partial<AgendaAiResponse>;
-      const text = typeof json.text === "string" ? json.text : "";
+      if (json.requestId && json.requestId !== request.requestId) {
+        throw new AgendaAiTransportError(
+          "BAD_REQUEST",
+          "Stale or mismatched AI response discarded. Please retry.",
+          true,
+        );
+      }
+      if (typeof json.text !== "string") {
+        throw new AgendaAiTransportError(
+          "BAD_REQUEST",
+          "Invalid AI response payload returned from backend.",
+          true,
+        );
+      }
+      const text = json.text;
       const html = typeof json.html === "string" ? json.html : plainTextToSafeParagraphHtml(text);
       if (text) onChunk?.({ deltaText: text, done: true });
       return {

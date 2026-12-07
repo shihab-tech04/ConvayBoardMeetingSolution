@@ -6,6 +6,17 @@ export const AGENDA_STUDIO_COPY: Record<
     pageTitle: string;
     pageSubtitle: string;
     createAgenda: string;
+    register: {
+      colAgenda: string;
+      colMaker: string;
+      colVersion: string;
+      colApprovals: string;
+      colNextAction: string;
+      colStatus: string;
+      colUpdated: string;
+      openAction: string;
+      searchPlaceholder: string;
+    };
     tabs: {
       all: string;
       mine: string;
@@ -86,6 +97,17 @@ export const AGENDA_STUDIO_COPY: Record<
     pageTitle: "Agenda Management",
     pageSubtitle: "Build, review, approve, and manage versioned board agendas and supporting papers.",
     createAgenda: "Create New Agenda",
+    register: {
+      colAgenda: "Parent Agenda",
+      colMaker: "Maker",
+      colVersion: "Version",
+      colApprovals: "Approvals",
+      colNextAction: "Next Action",
+      colStatus: "Status",
+      colUpdated: "Last Updated",
+      openAction: "Open",
+      searchPlaceholder: "Search agendas…",
+    },
     tabs: {
       all: "All agendas",
       mine: "My agendas",
@@ -165,6 +187,17 @@ export const AGENDA_STUDIO_COPY: Record<
     pageTitle: "এজেন্ডা ব্যবস্থাপনা",
     pageSubtitle: "বোর্ড এজেন্ডা ও সংযুক্ত নথিপত্র তৈরি, পর্যালোচনা, অনুমোদন ও সংস্করণ সংরক্ষণ করুন।",
     createAgenda: "নতুন এজেন্ডা তৈরি করুন",
+    register: {
+      colAgenda: "মূল এজেন্ডা",
+      colMaker: "প্রস্তুতকারক",
+      colVersion: "সংস্করণ",
+      colApprovals: "অনুমোদন",
+      colNextAction: "পরবর্তী পদক্ষেপ",
+      colStatus: "অবস্থা",
+      colUpdated: "হালনাগাদ",
+      openAction: "খুলুন",
+      searchPlaceholder: "এজেন্ডা খুঁজুন…",
+    },
     tabs: {
       all: "সকল এজেন্ডা",
       mine: "আমার এজেন্ডা",

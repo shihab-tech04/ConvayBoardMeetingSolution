@@ -1,17 +1,21 @@
 import React from "react";
-import { ArrowLeft, CheckCircle2, Info, Mail, Save, Send, ShieldCheck, AlertTriangle } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Info, Mail, RefreshCw, Save, Send, ShieldCheck, AlertTriangle } from "lucide-react";
 import type {
   AgendaDocumentLink,
   AgendaSubmission,
   BoardDocument,
   DocumentVersion,
 } from "../../../data/boardMeetingData";
+import type { BmsUser } from "../../../data/bmsUsers";
 import type { AccessSnapshot } from "../../../services/supabase/convayAccess";
 import { Button } from "../../buttons/Button";
 import { AppTextField } from "../../forms/AppTextField";
 import { AppTextArea } from "../../forms/AppTextArea";
 import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
-import { resolveAdminSelfApprovalMode } from "./agendaPermissionsAndApproval";
+import {
+  findIneligibleRoundApprovers,
+  resolveAdminSelfApprovalMode,
+} from "./agendaPermissionsAndApproval";
 import type { AgendaStudioMetadata } from "./agendaStudioTypes";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 
@@ -22,11 +26,13 @@ export interface AgendaSendReviewViewProps {
   docLinks: readonly AgendaDocumentLink[];
   documents: readonly BoardDocument[];
   versions: readonly DocumentVersion[];
+  activeUsers?: readonly BmsUser[];
   locale: AgendaUiLocale;
   currentUserId: string;
   access: AccessSnapshot;
   busy: boolean;
   errorMessage?: string | null;
+  partialRecovery?: { rootId: string; mode: "sole" | "partial"; error: string } | null;
   resolveUserName: (id: string) => string;
   onChangeSubject: (subject: string) => void;
   onChangeMessage: (message: string) => void;
@@ -35,6 +41,7 @@ export interface AgendaSendReviewViewProps {
   onSaveDraft: () => void;
   onSendForApproval: () => void;
   onSendAndSelfApprove: (mode: "sole" | "partial") => void;
+  onRetrySelfApproval?: () => void;
 }
 
 export function AgendaSendReviewView({
@@ -44,11 +51,13 @@ export function AgendaSendReviewView({
   docLinks,
   documents,
   versions,
+  activeUsers = [],
   locale,
   currentUserId,
   access,
   busy,
   errorMessage,
+  partialRecovery,
   resolveUserName,
   onChangeSubject,
   onChangeMessage,
@@ -57,6 +66,7 @@ export function AgendaSendReviewView({
   onSaveDraft,
   onSendForApproval,
   onSendAndSelfApprove,
+  onRetrySelfApproval,
 }: AgendaSendReviewViewProps) {
   const copy = AGENDA_STUDIO_COPY[locale].send;
   const selfApprovalMode = resolveAdminSelfApprovalMode(
@@ -65,6 +75,11 @@ export function AgendaSendReviewView({
     studioMeta.recipients_to,
   );
   const hasTo = studioMeta.recipients_to.length > 0;
+  const compromisedApprovers =
+    activeUsers.length > 0
+      ? findIneligibleRoundApprovers(studioMeta, activeUsers, access, root.confidentiality)
+      : [];
+  const hasRecovery = Boolean(partialRecovery && partialRecovery.rootId === root.id);
 
   return (
     <div
@@ -83,7 +98,7 @@ export function AgendaSendReviewView({
         }}
       >
         <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBack} disabled={busy}>
-          Back
+          {locale === "bn" ? "ফিরুন" : "Back"}
         </Button>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -102,7 +117,7 @@ export function AgendaSendReviewView({
             size="sm"
             leadingIcon={Send}
             onClick={onSendForApproval}
-            disabled={busy || !hasTo}
+            disabled={busy || !hasTo || compromisedApprovers.length > 0}
           >
             {busy ? "Sending…" : copy.sendForApproval}
           </Button>
@@ -113,7 +128,7 @@ export function AgendaSendReviewView({
               size="sm"
               leadingIcon={CheckCircle2}
               onClick={() => onSendAndSelfApprove("sole")}
-              disabled={busy || !hasTo}
+              disabled={busy || !hasTo || compromisedApprovers.length > 0}
             >
               {copy.sendAndApproveOwn}
             </Button>
@@ -125,13 +140,74 @@ export function AgendaSendReviewView({
               size="sm"
               leadingIcon={ShieldCheck}
               onClick={() => onSendAndSelfApprove("partial")}
-              disabled={busy || !hasTo}
+              disabled={busy || !hasTo || compromisedApprovers.length > 0}
             >
               {copy.sendAndApprovePart}
             </Button>
           )}
         </div>
       </div>
+
+      {hasRecovery && partialRecovery && (
+        <div
+          role="alert"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            flexWrap: "wrap",
+            padding: "10px 14px",
+            borderRadius: 8,
+            border: "1px solid var(--color-warning)",
+            backgroundColor: "var(--color-warning-alpha-8)",
+            color: "var(--color-on-warning-container)",
+            fontSize: "0.84rem",
+            marginBottom: 14,
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <AlertTriangle size={15} aria-hidden="true" />
+            <span>
+              Version v{studioMeta.business_version} submission succeeded, but your self-approval did not complete: {partialRecovery.error}
+            </span>
+          </span>
+          {onRetrySelfApproval && (
+            <Button
+              variant="primary"
+              size="sm"
+              leadingIcon={RefreshCw}
+              disabled={busy}
+              onClick={onRetrySelfApproval}
+            >
+              Retry Recording My Approval
+            </Button>
+          )}
+        </div>
+      )}
+
+      {compromisedApprovers.length > 0 && (
+        <div
+          role="alert"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "10px 14px",
+            borderRadius: 8,
+            border: "1px solid var(--color-error)",
+            backgroundColor: "var(--color-error-alpha-8)",
+            color: "var(--color-error)",
+            fontSize: "0.84rem",
+            marginBottom: 14,
+          }}
+        >
+          <AlertTriangle size={15} aria-hidden="true" />
+          <span>
+            Ineligible approver(s) selected ({compromisedApprovers.map((c) => c.name).join(", ")}). Update recipients in Setup before sending.
+          </span>
+        </div>
+      )}
 
       {errorMessage && (
         <div
@@ -143,7 +219,7 @@ export function AgendaSendReviewView({
             padding: "10px 14px",
             borderRadius: 8,
             border: "1px solid var(--color-error)",
-            background: "var(--color-error-alpha-8)",
+            backgroundColor: "var(--color-error-alpha-8)",
             color: "var(--color-error)",
             fontSize: "0.84rem",
             marginBottom: 16,
@@ -157,7 +233,7 @@ export function AgendaSendReviewView({
       {/* Email-Style Composition Card */}
       <section
         style={{
-          background: "var(--color-surface)",
+          backgroundColor: "var(--color-surface)",
           border: "1px solid var(--color-border)",
           borderRadius: 10,
           padding: "20px 22px",
@@ -175,7 +251,7 @@ export function AgendaSendReviewView({
             disabled={busy}
             style={{
               border: "none",
-              background: "transparent",
+              backgroundColor: "transparent",
               color: "var(--color-primary)",
               fontSize: "0.8rem",
               fontWeight: 600,
@@ -203,7 +279,7 @@ export function AgendaSendReviewView({
                     style={{
                       padding: "3px 9px",
                       borderRadius: 6,
-                      background: "var(--color-surface-selected)",
+                      backgroundColor: "var(--color-surface-selected)",
                       border: "1px solid var(--color-border-strong)",
                       fontSize: "0.78rem",
                       color: "var(--color-text-primary)",
@@ -232,7 +308,7 @@ export function AgendaSendReviewView({
                     style={{
                       padding: "3px 9px",
                       borderRadius: 6,
-                      background: "var(--color-surface-secondary)",
+                      backgroundColor: "var(--color-surface-secondary)",
                       border: "1px solid var(--color-border)",
                       fontSize: "0.78rem",
                       color: "var(--color-text-secondary)",
@@ -270,7 +346,7 @@ export function AgendaSendReviewView({
               gap: 8,
               padding: "9px 12px",
               borderRadius: 8,
-              background: "var(--color-background-subtle)",
+              backgroundColor: "var(--color-background-subtle)",
               border: "1px solid var(--color-border-subtle)",
               fontSize: "0.79rem",
               color: "var(--color-text-secondary)",
@@ -279,6 +355,9 @@ export function AgendaSendReviewView({
             <Info size={14} style={{ color: "var(--color-primary)", marginTop: 2, flexShrink: 0 }} aria-hidden="true" />
             <div>
               <div>{copy.unanimousNotice}</div>
+              <div style={{ marginTop: 4, fontSize: "0.75rem", color: "var(--color-text-muted)" }}>
+                Submission records this version and recipient assignments in Convay SQL; outbound email notification delivery requires backend notification webhook configuration.
+              </div>
               {selfApprovalMode === "sole" && (
                 <div style={{ marginTop: 4, color: "var(--color-text-primary)", fontWeight: 500 }}>
                   You are the sole selected To approver with dual Maker + Checker permissions. Choosing <strong>Save Draft</strong> keeps it as Draft without approving; choosing <strong>{copy.sendAndApproveOwn}</strong> explicitly records submission and your sole approval.
@@ -306,6 +385,7 @@ export function AgendaSendReviewView({
         versions={versions}
         templateKey={studioMeta.template_key}
         studioMeta={studioMeta}
+        locale={locale}
         resolveUserName={resolveUserName}
       />
     </div>

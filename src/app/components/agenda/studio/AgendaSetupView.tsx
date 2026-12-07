@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Info, Search, Users, X, Check } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { toast } from "sonner";
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Info } from "lucide-react";
 import type { BmsUser } from "../../../data/bmsUsers";
 import { AGENDA_CATEGORIES, MEETING_TYPES, PRIORITIES } from "../../../data/boardMeetingData";
 import type { AccessSnapshot } from "../../../services/supabase/convayAccess";
@@ -8,6 +9,7 @@ import { AppTextField } from "../../forms/AppTextField";
 import { AppSelectField } from "../../forms/AppSelectField";
 import { AppTextArea } from "../../forms/AppTextArea";
 import { AppDateField } from "../../forms/AppDateField";
+import { SearchableRecipientMultiSelect } from "./AgendaRecipientPicker";
 import {
   hasDualMakerCheckerGrants,
   isEligibleApproverCandidate,
@@ -60,273 +62,7 @@ export interface AgendaSetupViewProps {
 
 const PURPOSES = ["For Information", "For Discussion", "For Review", "For Approval", "For Decision"];
 const CONFIDENTIAL = ["Public", "Internal", "Confidential", "Restricted"];
-
-interface RecipientSelectorProps {
-  id: string;
-  label: string;
-  required?: boolean;
-  placeholder: string;
-  selected: readonly AgendaRecipient[];
-  excludedIds: ReadonlySet<string>;
-  candidates: readonly BmsUser[];
-  kind: "to" | "cc";
-  error?: string;
-  helperText?: string;
-  onChange: (next: AgendaRecipient[]) => void;
-}
-
-function SearchableRecipientMultiSelect({
-  id,
-  label,
-  required,
-  placeholder,
-  selected,
-  excludedIds,
-  candidates,
-  kind,
-  error,
-  helperText,
-  onChange,
-}: RecipientSelectorProps) {
-  const [query, setQuery] = useState("");
-  const [open, setOpen] = useState(false);
-  const [highlightIndex, setHighlightIndex] = useState(0);
-  const wrapperRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const handleOutside = (e: Event) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleOutside);
-    document.addEventListener("focusin", handleOutside);
-    return () => {
-      document.removeEventListener("mousedown", handleOutside);
-      document.removeEventListener("focusin", handleOutside);
-    };
-  }, [open]);
-
-  const selectedIds = useMemo(() => new Set(selected.map((r) => r.user_id)), [selected]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return candidates.filter((u) => {
-      if (selectedIds.has(u.id)) return false;
-      if (excludedIds.has(u.id)) return false;
-      if (!q) return true;
-      return (
-        u.name.toLowerCase().includes(q) ||
-        u.email.toLowerCase().includes(q) ||
-        (u.designation ?? "").toLowerCase().includes(q) ||
-        (u.role ?? "").toLowerCase().includes(q)
-      );
-    });
-  }, [candidates, excludedIds, query, selectedIds]);
-
-  const addCandidate = (u: BmsUser) => {
-    if (selectedIds.has(u.id) || excludedIds.has(u.id)) return;
-    onChange([
-      ...selected,
-      {
-        user_id: u.id,
-        name: u.name,
-        email: u.email,
-        designation: u.designation,
-        role: u.role,
-        kind,
-      },
-    ]);
-    setQuery("");
-    setHighlightIndex(0);
-    setOpen(false);
-  };
-
-  const removeRecipient = (userId: string) => {
-    onChange(selected.filter((r) => r.user_id !== userId));
-  };
-
-  return (
-    <div ref={wrapperRef} style={{ display: "flex", flexDirection: "column", gap: 6, position: "relative" }}>
-      <label htmlFor={id} style={{ fontSize: "0.82rem", fontWeight: 600, color: "var(--color-text-primary)" }}>
-        {label} {required && <span style={{ color: "var(--color-error)" }}>*</span>}
-      </label>
-
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: 6,
-          padding: "7px 10px",
-          borderRadius: 8,
-          border: `1.5px solid ${error ? "var(--color-error)" : open ? "var(--color-primary)" : "var(--color-border)"}`,
-          background: "var(--color-input-background)",
-          alignItems: "center",
-          minHeight: 44,
-        }}
-        onClick={() => setOpen(true)}
-      >
-        {selected.map((recipient) => (
-          <span
-            key={recipient.user_id}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              padding: "3px 8px",
-              borderRadius: 6,
-              background: "var(--color-surface-selected)",
-              border: "1px solid var(--color-border-strong)",
-              color: "var(--color-text-primary)",
-              fontSize: "0.78rem",
-              fontWeight: 500,
-            }}
-          >
-            <span>{recipient.name}</span>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                removeRecipient(recipient.user_id);
-              }}
-              aria-label={`Remove ${recipient.name}`}
-              style={{
-                border: "none",
-                background: "transparent",
-                color: "var(--color-text-secondary)",
-                cursor: "pointer",
-                padding: 0,
-                display: "flex",
-              }}
-            >
-              <X size={12} />
-            </button>
-          </span>
-        ))}
-        <div style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 160 }}>
-          <Search size={13} style={{ color: "var(--color-text-muted)", flexShrink: 0 }} aria-hidden="true" />
-          <input
-            id={id}
-            type="text"
-            role="combobox"
-            aria-expanded={open}
-            aria-autocomplete="list"
-            value={query}
-            onFocus={() => setOpen(true)}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setOpen(true);
-              setHighlightIndex(0);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setOpen(true);
-                setHighlightIndex((i) => Math.min(i + 1, Math.max(0, filtered.length - 1)));
-              } else if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setHighlightIndex((i) => Math.max(0, i - 1));
-              } else if (e.key === "Enter" && open && filtered[highlightIndex]) {
-                e.preventDefault();
-                addCandidate(filtered[highlightIndex]);
-              } else if (e.key === "Escape") {
-                setOpen(false);
-              } else if (e.key === "Backspace" && !query && selected.length > 0) {
-                removeRecipient(selected[selected.length - 1].user_id);
-              }
-            }}
-            placeholder={selected.length === 0 ? placeholder : "Add another…"}
-            style={{
-              flex: 1,
-              border: "none",
-              outline: "none",
-              background: "transparent",
-              color: "var(--color-text-primary)",
-              fontSize: "0.84rem",
-              minWidth: 120,
-            }}
-          />
-        </div>
-      </div>
-
-      {open && (
-        <div
-          role="listbox"
-          aria-label={`${label} options`}
-          style={{
-            border: "1px solid var(--color-border)",
-            borderRadius: 8,
-            background: "var(--color-surface)",
-            boxShadow: "var(--shadow-md)",
-            maxHeight: 200,
-            overflowY: "auto",
-            zIndex: 40,
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 10px", borderBottom: "1px solid var(--color-border-subtle)", fontSize: "0.72rem", color: "var(--color-text-muted)" }}>
-            <span>{filtered.length} eligible active user{filtered.length === 1 ? "" : "s"}</span>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              style={{ border: "none", background: "transparent", color: "var(--color-primary)", cursor: "pointer", fontSize: "0.72rem", fontWeight: 600 }}
-            >
-              Done
-            </button>
-          </div>
-          {filtered.length === 0 ? (
-            <div style={{ padding: "12px 14px", fontSize: "0.8rem", color: "var(--color-text-secondary)" }}>
-              No matching eligible users available.
-            </div>
-          ) : (
-            filtered.map((user, idx) => (
-              <button
-                key={user.id}
-                type="button"
-                role="option"
-                aria-selected={idx === highlightIndex}
-                onClick={() => addCandidate(user)}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  width: "100%",
-                  textAlign: "left",
-                  padding: "8px 12px",
-                  border: "none",
-                  borderBottom: "1px solid var(--color-border-subtle)",
-                  background: idx === highlightIndex ? "var(--color-surface-hover)" : "transparent",
-                  cursor: "pointer",
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: "0.83rem", fontWeight: 600, color: "var(--color-text-primary)" }}>
-                    {user.name}
-                  </div>
-                  <div style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>
-                    {[user.designation || user.role, user.email].filter(Boolean).join(" · ")}
-                  </div>
-                </div>
-                <Check size={13} style={{ opacity: 0.35, color: "var(--color-primary)" }} aria-hidden="true" />
-              </button>
-            ))
-          )}
-        </div>
-      )}
-
-      {error && (
-        <p role="alert" style={{ margin: 0, fontSize: "0.75rem", color: "var(--color-error)" }}>
-          {error}
-        </p>
-      )}
-      {helperText && !error && (
-        <p style={{ margin: 0, fontSize: "0.74rem", color: "var(--color-text-secondary)" }}>
-          {helperText}
-        </p>
-      )}
-    </div>
-  );
-}
+const RESTRICTED_LEVELS = new Set(["Confidential", "Restricted"]);
 
 export function AgendaSetupView({
   mode,
@@ -351,12 +87,18 @@ export function AgendaSetupView({
   const [governanceOpen, setGovernanceOpen] = useState(false);
 
   const eligibleToCandidates = useMemo(
-    () => activeUsers.filter((u) => isEligibleApproverCandidate(u, access)),
-    [activeUsers, access],
+    () =>
+      activeUsers.filter((u) =>
+        isEligibleApproverCandidate(u, access, { confidentiality: values.confidentiality }),
+      ),
+    [activeUsers, access, values.confidentiality],
   );
   const eligibleCcCandidates = useMemo(
-    () => activeUsers.filter((u) => isEligibleCcCandidate(u)),
-    [activeUsers],
+    () =>
+      activeUsers.filter((u) =>
+        isEligibleCcCandidate(u, access, { confidentiality: values.confidentiality }),
+      ),
+    [activeUsers, access, values.confidentiality],
   );
 
   const toIdsSet = useMemo(() => new Set(recipientsTo.map((r) => r.user_id)), [recipientsTo]);
@@ -378,6 +120,35 @@ export function AgendaSetupView({
     recipientsCc,
   });
 
+  // Also detect currently selected external recipients if agenda is already Confidential / Restricted
+  const userById = useMemo(() => new Map(activeUsers.map((u) => [u.id, u])), [activeUsers]);
+  const restrictedExternalTo = RESTRICTED_LEVELS.has(values.confidentiality)
+    ? recipientsTo.filter((r) => userById.get(r.user_id)?.user_type === "External Participant")
+    : [];
+  const restrictedExternalCc = RESTRICTED_LEVELS.has(values.confidentiality)
+    ? recipientsCc.filter((r) => userById.get(r.user_id)?.user_type === "External Participant")
+    : [];
+
+  const handleConfidentialityChange = (nextConf: string) => {
+    onChangeValues({ confidentiality: nextConf });
+    if (RESTRICTED_LEVELS.has(nextConf)) {
+      const nextTo = recipientsTo.filter(
+        (r) => userById.get(r.user_id)?.user_type !== "External Participant",
+      );
+      const nextCc = recipientsCc.filter(
+        (r) => userById.get(r.user_id)?.user_type !== "External Participant",
+      );
+      const removedCount = (recipientsTo.length - nextTo.length) + (recipientsCc.length - nextCc.length);
+      if (nextTo.length !== recipientsTo.length) onChangeRecipientsTo(nextTo);
+      if (nextCc.length !== recipientsCc.length) onChangeRecipientsCc(nextCc);
+      if (removedCount > 0) {
+        toast.info(
+          `${removedCount} external participant${removedCount > 1 ? "s" : ""} removed for ${nextConf} confidentiality.`,
+        );
+      }
+    }
+  };
+
   const govErrorsCount = [
     "committee",
     "meeting_type",
@@ -391,6 +162,20 @@ export function AgendaSetupView({
     "duration_mins",
     "preferred_meeting_date",
   ].filter((k) => Boolean(errors[k])).length;
+
+  const toError =
+    errors.recipientsTo ??
+    (restrictedExternalTo.length > 0
+      ? `External participant (${restrictedExternalTo.map((r) => r.name).join(", ")}) cannot approve ${values.confidentiality} agendas.`
+      : !recipientsTo.length
+        ? undefined
+        : recipientLiveCheck.errors.recipientsTo);
+
+  const ccError =
+    errors.recipientsCc ??
+    (restrictedExternalCc.length > 0
+      ? `External participant (${restrictedExternalCc.map((r) => r.name).join(", ")}) cannot access ${values.confidentiality} agendas.`
+      : recipientLiveCheck.errors.recipientsCc);
 
   return (
     <div data-testid="agenda-setup-view" style={{ maxWidth: 820, margin: "0 auto", padding: "20px 24px 48px" }}>
@@ -426,7 +211,7 @@ export function AgendaSetupView({
         }}
       >
         <h1 style={{ margin: "0 0 4px", fontSize: "1.2rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
-          {mode === "edit" ? (values.title || "Agenda Setup") : copy.heading}
+          {mode === "edit" ? (values.title || copy.heading) : copy.heading}
         </h1>
         <p style={{ margin: "0 0 20px", fontSize: "0.84rem", color: "var(--color-text-secondary)" }}>
           {copy.subheading}
@@ -453,7 +238,7 @@ export function AgendaSetupView({
             excludedIds={ccIdsSet}
             candidates={eligibleToCandidates}
             kind="to"
-            error={errors.recipientsTo ?? (!recipientsTo.length ? undefined : recipientLiveCheck.errors.recipientsTo)}
+            error={toError}
             helperText={
               isDualGrantAdmin
                 ? `You hold both Maker and Checker permissions. Select yourself (${activeUsers.find((u) => u.id === currentUserId)?.name ?? "explicitly"}) in To only if you intend to participate as an approver.`
@@ -470,7 +255,7 @@ export function AgendaSetupView({
             excludedIds={toIdsSet}
             candidates={eligibleCcCandidates}
             kind="cc"
-            error={errors.recipientsCc ?? recipientLiveCheck.errors.recipientsCc}
+            error={ccError}
             helperText="CC recipients can open the submitted agenda and post comments, without approval actions."
             onChange={onChangeRecipientsCc}
           />
@@ -505,7 +290,7 @@ export function AgendaSetupView({
               justifyContent: "space-between",
               width: "100%",
               padding: "6px 0",
-              background: "transparent",
+              backgroundColor: "transparent",
               border: "none",
               cursor: "pointer",
               color: "var(--color-text-primary)",
@@ -610,7 +395,7 @@ export function AgendaSetupView({
                 value={values.confidentiality}
                 options={CONFIDENTIAL}
                 error={errors.confidentiality}
-                onChange={(v) => onChangeValues({ confidentiality: v })}
+                onChange={handleConfidentialityChange}
               />
               <AppSelectField
                 id="studio-setup-voting"

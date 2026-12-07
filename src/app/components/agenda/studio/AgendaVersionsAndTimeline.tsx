@@ -12,9 +12,11 @@ import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
 import { buildFrozenAgendaSnapshot, diffAgendaSnapshots } from "./agendaVersionDiff";
 import {
   createDefaultStudioMetadata,
+  type AgendaRecipient,
   type AgendaStudioMetadata,
   type AgendaVersionSnapshot,
 } from "./agendaStudioTypes";
+import type { AgendaUiLocale } from "./agendaLocalization";
 
 export interface AgendaVersionsViewProps {
   root: AgendaSubmission;
@@ -23,6 +25,11 @@ export interface AgendaVersionsViewProps {
   documents: readonly BoardDocument[];
   versions: readonly DocumentVersion[];
   studioMeta: AgendaStudioMetadata;
+  locale?: AgendaUiLocale;
+  canViewSnapshotVersion?: (
+    recipientsTo: readonly AgendaRecipient[],
+    recipientsCc: readonly AgendaRecipient[],
+  ) => boolean;
   resolveUserName: (id: string) => string;
 }
 
@@ -37,6 +44,8 @@ export function AgendaVersionsView({
   documents,
   versions,
   studioMeta,
+  locale = "en",
+  canViewSnapshotVersion,
   resolveUserName,
 }: AgendaVersionsViewProps) {
   const workingSnapshot = useMemo<AgendaVersionSnapshot>(
@@ -54,15 +63,27 @@ export function AgendaVersionsView({
   );
 
   const versionChoices = useMemo(() => {
-    const snaps = [...studioMeta.snapshots].sort((a, b) => a.version_number - b.version_number);
-    const hasCurrentSnap = snaps.some((s) => s.version_number === studioMeta.business_version);
-    const list: Array<{ id: string; label: string; badge?: string; snapshot: AgendaVersionSnapshot }> = snaps.map((s) => ({
+    const visibleSnaps = [...studioMeta.snapshots]
+      .sort((a, b) => a.version_number - b.version_number)
+      .filter((s) =>
+        canViewSnapshotVersion ? canViewSnapshotVersion(s.recipients_to, s.recipients_cc) : true,
+      );
+
+    const hasCurrentSnap = studioMeta.snapshots.some(
+      (s) => s.version_number === studioMeta.business_version,
+    );
+
+    const list: Array<{ id: string; label: string; badge?: string; snapshot: AgendaVersionSnapshot }> = visibleSnaps.map((s) => ({
       id: `v${s.version_number}`,
       label: `v${s.version_number}${studioMeta.approved_version === s.version_number ? " (Approved)" : ""}`,
       badge: s.approval_status,
       snapshot: s,
     }));
-    if (!hasCurrentSnap) {
+
+    if (
+      !hasCurrentSnap &&
+      (!canViewSnapshotVersion || canViewSnapshotVersion(studioMeta.recipients_to, studioMeta.recipients_cc))
+    ) {
       list.push({
         id: `draft-v${studioMeta.business_version}`,
         label: `v${studioMeta.business_version} (Working Draft)`,
@@ -71,7 +92,7 @@ export function AgendaVersionsView({
       });
     }
     return list;
-  }, [studioMeta, root.approval_status, workingSnapshot]);
+  }, [studioMeta, root.approval_status, workingSnapshot, canViewSnapshotVersion]);
 
   const [selectedId, setSelectedId] = useState<string>(
     versionChoices[versionChoices.length - 1]?.id ?? "",
@@ -90,20 +111,40 @@ export function AgendaVersionsView({
 
   const diffs = useMemo(() => {
     if (!fromSnap || !toSnap || fromSnap === toSnap) return [];
-    return diffAgendaSnapshots(fromSnap, toSnap);
-  }, [fromSnap, toSnap]);
+    return diffAgendaSnapshots(fromSnap, toSnap, resolveUserName);
+  }, [fromSnap, toSnap, resolveUserName]);
 
-  const activeSnap = activeEntry?.snapshot ?? workingSnapshot;
-  const activeMeta = createDefaultStudioMetadata({
-    ...studioMeta,
-    business_version: activeSnap.version_number,
-    template_key: activeSnap.template_key,
-    template_revision: activeSnap.template_revision,
-    recipients_to: activeSnap.recipients_to,
-    recipients_cc: activeSnap.recipients_cc,
-    subject: activeSnap.subject ?? "",
-    message: activeSnap.message ?? "",
-  });
+  const activeSnap = activeEntry?.snapshot;
+  const activeMeta = activeSnap
+    ? createDefaultStudioMetadata({
+        ...studioMeta,
+        business_version: activeSnap.version_number,
+        template_key: activeSnap.template_key,
+        template_revision: activeSnap.template_revision,
+        recipients_to: activeSnap.recipients_to,
+        recipients_cc: activeSnap.recipients_cc,
+        subject: activeSnap.subject ?? "",
+        message: activeSnap.message ?? "",
+      })
+    : studioMeta;
+
+  if (versionChoices.length === 0) {
+    return (
+      <div
+        data-testid="agenda-versions-view"
+        style={{
+          backgroundColor: "var(--color-surface)",
+          border: "1px solid var(--color-border)",
+          borderRadius: 10,
+          padding: "20px",
+          color: "var(--color-text-secondary)",
+          fontSize: "0.84rem",
+        }}
+      >
+        No version snapshots are accessible for your account on this agenda.
+      </div>
+    );
+  }
 
   return (
     <div data-testid="agenda-versions-view" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
@@ -115,7 +156,7 @@ export function AgendaVersionsView({
           gap: 8,
           alignItems: "center",
           padding: "12px 14px",
-          background: "var(--color-surface)",
+          backgroundColor: "var(--color-surface)",
           border: "1px solid var(--color-border)",
           borderRadius: 10,
         }}
@@ -137,7 +178,7 @@ export function AgendaVersionsView({
                 padding: "5px 10px",
                 borderRadius: 6,
                 border: `1px solid ${active ? "var(--color-primary)" : "var(--color-border)"}`,
-                background: active ? "var(--color-surface-selected)" : "var(--color-surface)",
+                backgroundColor: active ? "var(--color-surface-selected)" : "var(--color-surface)",
                 color: active ? "var(--color-primary)" : "var(--color-text-primary)",
                 fontSize: "0.78rem",
                 fontWeight: 600,
@@ -155,7 +196,7 @@ export function AgendaVersionsView({
       {versionChoices.length >= 2 && (
         <section
           style={{
-            background: "var(--color-surface)",
+            backgroundColor: "var(--color-surface)",
             border: "1px solid var(--color-border)",
             borderRadius: 10,
             padding: "14px 16px",
@@ -204,12 +245,12 @@ export function AgendaVersionsView({
                     padding: "8px 10px",
                     borderRadius: 6,
                     border: "1px solid var(--color-border-subtle)",
-                    background: "var(--color-background-subtle)",
+                    backgroundColor: "var(--color-background-subtle)",
                     fontSize: "0.78rem",
                   }}
                 >
                   <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-                    <span style={{ fontSize: "0.68rem", textTransform: "uppercase", fontWeight: 700, color: "var(--color-primary)", padding: "1px 5px", borderRadius: 4, background: "var(--color-surface-selected)" }}>
+                    <span style={{ fontSize: "0.68rem", textTransform: "uppercase", fontWeight: 700, color: "var(--color-primary)", padding: "1px 5px", borderRadius: 4, backgroundColor: "var(--color-surface-selected)" }}>
                       {d.section}
                     </span>
                     <strong style={{ color: "var(--color-text-primary)" }}>{d.label}</strong>
@@ -230,35 +271,38 @@ export function AgendaVersionsView({
       )}
 
       {/* Selected Snapshot Read-Only Document */}
-      <div>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: 8,
-            fontSize: "0.76rem",
-            color: "var(--color-text-secondary)",
-          }}
-        >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600 }}>
-            <Lock size={12} aria-hidden="true" />
-            {activeEntry?.id.startsWith("draft-")
-              ? `Working Draft v${activeSnap.version_number}`
-              : `Immutable Snapshot v${activeSnap.version_number} · Frozen ${formatAgendaHistoryTimestamp(activeSnap.frozen_at)} by ${activeSnap.frozen_by}`}
-          </span>
+      {activeSnap && (
+        <div>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              marginBottom: 8,
+              fontSize: "0.76rem",
+              color: "var(--color-text-secondary)",
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600 }}>
+              <Lock size={12} aria-hidden="true" />
+              {activeEntry?.id.startsWith("draft-")
+                ? `Working Draft v${activeSnap.version_number}`
+                : `Immutable Snapshot v${activeSnap.version_number} · Frozen ${formatAgendaHistoryTimestamp(activeSnap.frozen_at)} by ${activeSnap.frozen_by}`}
+            </span>
+          </div>
+          <AgendaDocumentRenderer
+            root={hydrateSnapshotSubmission(activeSnap.root)}
+            items={activeSnap.items.map(hydrateSnapshotSubmission)}
+            docLinks={activeSnap.attachment_links as unknown as AgendaDocumentLink[]}
+            documents={documents}
+            versions={versions}
+            templateKey={activeSnap.template_key}
+            studioMeta={activeMeta}
+            locale={locale}
+            resolveUserName={resolveUserName}
+          />
         </div>
-        <AgendaDocumentRenderer
-          root={hydrateSnapshotSubmission(activeSnap.root)}
-          items={activeSnap.items.map(hydrateSnapshotSubmission)}
-          docLinks={activeSnap.attachment_links as unknown as AgendaDocumentLink[]}
-          documents={documents}
-          versions={versions}
-          templateKey={activeSnap.template_key}
-          studioMeta={activeMeta}
-          resolveUserName={resolveUserName}
-        />
-      </div>
+      )}
     </div>
   );
 }
@@ -295,7 +339,7 @@ export function AgendaTimelineView({ root, studioMeta }: AgendaTimelineViewProps
     <div
       data-testid="agenda-timeline-view"
       style={{
-        background: "var(--color-surface)",
+        backgroundColor: "var(--color-surface)",
         border: "1px solid var(--color-border)",
         borderRadius: 10,
         padding: "16px 18px",
@@ -318,12 +362,12 @@ export function AgendaTimelineView({ root, studioMeta }: AgendaTimelineViewProps
                 padding: "10px 12px",
                 borderRadius: 8,
                 border: "1px solid var(--color-border-subtle)",
-                background: "var(--color-background-subtle)",
+                backgroundColor: "var(--color-background-subtle)",
               }}
             >
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
                 <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <span style={{ fontSize: "0.72rem", fontWeight: 700, padding: "1px 6px", borderRadius: 4, background: "var(--color-surface-selected)", color: "var(--color-primary)" }}>
+                  <span style={{ fontSize: "0.72rem", fontWeight: 700, padding: "1px 6px", borderRadius: 4, backgroundColor: "var(--color-surface-selected)", color: "var(--color-primary)" }}>
                     v{ev.version_number}
                   </span>
                   <strong style={{ fontSize: "0.83rem", color: "var(--color-text-primary)" }}>
@@ -368,7 +412,7 @@ const selectStyle: React.CSSProperties = {
   border: "1px solid var(--color-border)",
   borderRadius: 6,
   padding: "4px 8px",
-  background: "var(--color-input-background)",
+  backgroundColor: "var(--color-input-background)",
   color: "var(--color-text-primary)",
   fontSize: "0.78rem",
 };

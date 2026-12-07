@@ -9,6 +9,7 @@ import {
   FileText,
   Info,
   MessageSquare,
+  RefreshCw,
   RotateCcw,
   Send,
   XCircle,
@@ -19,6 +20,7 @@ import type {
   BoardDocument,
   DocumentVersion,
 } from "../../../data/boardMeetingData";
+import type { BmsUser } from "../../../data/bmsUsers";
 import type { AccessSnapshot } from "../../../services/supabase/convayAccess";
 import { hasAccess } from "../../../services/supabase/convayAccess";
 import { formatAgendaHistoryTimestamp } from "../../../pages/register-stock/agendaHistoryPresentation";
@@ -29,10 +31,14 @@ import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
 import { AgendaTimelineView, AgendaVersionsView } from "./AgendaVersionsAndTimeline";
 import {
   deriveActorScopeForAgenda,
+  findIneligibleRoundApprovers,
   summarizeApprovalProgress,
 } from "./agendaPermissionsAndApproval";
 import { buildStudioOutlineNodes } from "./agendaHierarchyEngine";
-import type { AgendaStudioMetadata } from "./agendaStudioTypes";
+import {
+  createDefaultStudioMetadata,
+  type AgendaStudioMetadata,
+} from "./agendaStudioTypes";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 
 export interface AgendaReviewWorkspaceProps {
@@ -43,25 +49,28 @@ export interface AgendaReviewWorkspaceProps {
   docLinks: readonly AgendaDocumentLink[];
   documents: readonly BoardDocument[];
   versions: readonly DocumentVersion[];
+  activeUsers?: readonly BmsUser[];
   locale: AgendaUiLocale;
   currentUserId: string;
   currentUserName: string;
   access: AccessSnapshot;
   busy: boolean;
   errorMessage?: string | null;
+  partialRecovery?: { rootId: string; mode: "sole" | "partial"; error: string } | null;
   resolveUserName: (id: string) => string;
   onBackToRegister: () => void;
   onEditDraft: () => void;
   onCreateNewVersion: () => void;
-  onApprove: (note: string) => void;
-  onRequestRevision: (reason: string) => void;
-  onReject: (reason: string, impact: string) => void;
+  onRetrySelfApproval?: () => void;
+  onApprove: (note: string) => Promise<boolean> | boolean | void;
+  onRequestRevision: (reason: string) => Promise<boolean> | boolean | void;
+  onReject: (reason: string, impact: string) => Promise<boolean> | boolean | void;
   onPostComment: (input: {
     body: string;
     itemId?: string | null;
     itemTitle?: string | null;
     parentCommentId?: string | null;
-  }) => void;
+  }) => Promise<boolean> | boolean | void;
   onPreviewDocument: (docId: string, versionId?: string) => void;
 }
 
@@ -75,16 +84,19 @@ export function AgendaReviewWorkspace({
   docLinks,
   documents,
   versions,
+  activeUsers = [],
   locale,
   currentUserId,
   currentUserName,
   access,
   busy,
   errorMessage,
+  partialRecovery,
   resolveUserName,
   onBackToRegister,
   onEditDraft,
   onCreateNewVersion,
+  onRetrySelfApproval,
   onApprove,
   onRequestRevision,
   onReject,
@@ -107,21 +119,67 @@ export function AgendaReviewWorkspace({
     String(studioMeta.business_version),
   );
 
+  // R08: Render strictly from the frozen snapshot once submitted beyond Draft/Incomplete
+  const currentFrozenSnapshot = useMemo(() => {
+    if (["Draft", "Incomplete"].includes(root.approval_status ?? "Draft")) return null;
+    return studioMeta.snapshots.find((s) => s.version_number === studioMeta.business_version) ?? null;
+  }, [root.approval_status, studioMeta.business_version, studioMeta.snapshots]);
+
+  const displayRoot = useMemo(() => {
+    if (!currentFrozenSnapshot) return root;
+    return {
+      ...(currentFrozenSnapshot.root as unknown as AgendaSubmission),
+      approval_status: root.approval_status,
+      archived_at: root.archived_at,
+    };
+  }, [currentFrozenSnapshot, root]);
+
+  const displayItems = useMemo(() => {
+    if (!currentFrozenSnapshot) return childItems;
+    return currentFrozenSnapshot.items as unknown as readonly AgendaSubmission[];
+  }, [currentFrozenSnapshot, childItems]);
+
+  const displayDocLinks = useMemo(() => {
+    if (!currentFrozenSnapshot) return docLinks;
+    return currentFrozenSnapshot.attachment_links as unknown as readonly AgendaDocumentLink[];
+  }, [currentFrozenSnapshot, docLinks]);
+
+  const displayMeta = useMemo(() => {
+    if (!currentFrozenSnapshot) return studioMeta;
+    return createDefaultStudioMetadata({
+      ...studioMeta,
+      business_version: currentFrozenSnapshot.version_number,
+      template_key: currentFrozenSnapshot.template_key,
+      template_revision: currentFrozenSnapshot.template_revision,
+      recipients_to: currentFrozenSnapshot.recipients_to,
+      recipients_cc: currentFrozenSnapshot.recipients_cc,
+      subject: currentFrozenSnapshot.subject ?? studioMeta.subject,
+      message: currentFrozenSnapshot.message ?? studioMeta.message,
+    });
+  }, [currentFrozenSnapshot, studioMeta]);
+
   const scope = useMemo(
     () => deriveActorScopeForAgenda(root, currentUserId, currentUserName, access, studioMeta),
     [root, currentUserId, currentUserName, access, studioMeta],
   );
   const progress = useMemo(() => summarizeApprovalProgress(studioMeta), [studioMeta]);
+  const ineligibleApprovers = useMemo(
+    () =>
+      activeUsers.length > 0
+        ? findIneligibleRoundApprovers(studioMeta, activeUsers, access, root.confidentiality)
+        : [],
+    [studioMeta, activeUsers, access, root.confidentiality],
+  );
   const outlineNodes = useMemo(
-    () => buildStudioOutlineNodes(root.id, "0", [root, ...childItems]),
-    [root, childItems],
+    () => buildStudioOutlineNodes(displayRoot.id, "0", [displayRoot, ...displayItems]),
+    [displayRoot, displayItems],
   );
 
   const canReadDocs = !access.error && hasAccess("doc_view", access);
   const treeLinks = useMemo(() => {
-    const ids = new Set([root.id, ...childItems.map((c) => c.id)]);
-    return docLinks.filter((l) => ids.has(l.agenda_id));
-  }, [docLinks, root.id, childItems]);
+    const ids = new Set([displayRoot.id, ...displayItems.map((c) => c.id)]);
+    return displayDocLinks.filter((l) => ids.has(l.agenda_id));
+  }, [displayDocLinks, displayRoot.id, displayItems]);
 
   const roundDecisions = studioMeta.round_decisions.filter(
     (d) => d.round_version === studioMeta.round_version,
@@ -143,11 +201,12 @@ export function AgendaReviewWorkspace({
     setDecisionError("");
   };
 
-  const submitInlineDecision = () => {
+  // R18: Preserve user's typed remark/reason if the async RPC/API action returns false
+  const submitInlineDecision = async () => {
     setDecisionError("");
     if (decisionMode === "approve") {
-      onApprove(noteInput);
-      resetDecisionPanel();
+      const ok = await onApprove(noteInput);
+      if (ok !== false) resetDecisionPanel();
       return;
     }
     if (decisionMode === "revision") {
@@ -155,8 +214,8 @@ export function AgendaReviewWorkspace({
         setDecisionError("Revision reason is required.");
         return;
       }
-      onRequestRevision(reasonInput.trim());
-      resetDecisionPanel();
+      const ok = await onRequestRevision(reasonInput.trim());
+      if (ok !== false) resetDecisionPanel();
       return;
     }
     if (decisionMode === "reject") {
@@ -164,14 +223,30 @@ export function AgendaReviewWorkspace({
         setDecisionError("Rejection reason is required.");
         return;
       }
-      onReject(reasonInput.trim(), impactInput.trim());
-      resetDecisionPanel();
+      const ok = await onReject(reasonInput.trim(), impactInput.trim());
+      if (ok !== false) resetDecisionPanel();
+    }
+  };
+
+  const handleSubmitComment = async () => {
+    if (!commentBody.trim()) return;
+    const chosenNode = outlineNodes.find((n) => n.item.id === commentItemId);
+    const ok = await onPostComment({
+      body: commentBody.trim(),
+      itemId: chosenNode?.item.id ?? null,
+      itemTitle: chosenNode?.item.agenda_title ?? null,
+      parentCommentId: replyToId,
+    });
+    if (ok !== false) {
+      setCommentBody("");
+      setReplyToId(null);
     }
   };
 
   const showDecisionControls =
     !scope.isCcRecipient &&
     (scope.canApproveRound || scope.canRequestRevisionRound || scope.canRejectRound);
+  const hasRecovery = Boolean(partialRecovery && partialRecovery.rootId === root.id);
 
   return (
     <div
@@ -197,7 +272,7 @@ export function AgendaReviewWorkspace({
         }}
       >
         <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBackToRegister}>
-          Back to Register
+          {locale === "bn" ? "তালিকায় ফিরুন" : "Back to Register"}
         </Button>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -220,6 +295,67 @@ export function AgendaReviewWorkspace({
         </div>
       </div>
 
+      {hasRecovery && partialRecovery && (
+        <div
+          role="alert"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            flexWrap: "wrap",
+            padding: "10px 14px",
+            borderRadius: 8,
+            border: "1px solid var(--color-warning)",
+            backgroundColor: "var(--color-warning-alpha-8)",
+            color: "var(--color-on-warning-container)",
+            fontSize: "0.84rem",
+            marginBottom: 14,
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <AlertTriangle size={15} aria-hidden="true" />
+            <span>
+              Version v{studioMeta.business_version} is submitted (Pending Approval), but your self-approval did not complete: {partialRecovery.error}
+            </span>
+          </span>
+          {onRetrySelfApproval && (
+            <Button
+              variant="primary"
+              size="sm"
+              leadingIcon={RefreshCw}
+              disabled={busy}
+              onClick={onRetrySelfApproval}
+            >
+              Retry Recording My Approval
+            </Button>
+          )}
+        </div>
+      )}
+
+      {ineligibleApprovers.length > 0 && (
+        <div
+          role="alert"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "10px 14px",
+            borderRadius: 8,
+            border: "1px solid var(--color-error)",
+            backgroundColor: "var(--color-error-alpha-8)",
+            color: "var(--color-error)",
+            fontSize: "0.84rem",
+            marginBottom: 14,
+          }}
+        >
+          <AlertTriangle size={15} aria-hidden="true" />
+          <span>
+            Assigned approver(s) no longer eligible or deactivated: {ineligibleApprovers.map((c) => c.name).join(", ")}.
+          </span>
+        </div>
+      )}
+
       {errorMessage && (
         <div
           role="alert"
@@ -230,7 +366,7 @@ export function AgendaReviewWorkspace({
             padding: "10px 14px",
             borderRadius: 8,
             border: "1px solid var(--color-error)",
-            background: "var(--color-error-alpha-8)",
+            backgroundColor: "var(--color-error-alpha-8)",
             color: "var(--color-error)",
             fontSize: "0.84rem",
             marginBottom: 14,
@@ -244,7 +380,7 @@ export function AgendaReviewWorkspace({
       {/* Status, Maker, Version & Parallel Unanimous Progress Header */}
       <section
         style={{
-          background: "var(--color-surface)",
+          backgroundColor: "var(--color-surface)",
           border: "1px solid var(--color-border)",
           borderRadius: 10,
           padding: "18px 20px",
@@ -254,11 +390,11 @@ export function AgendaReviewWorkspace({
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
           <div style={{ minWidth: 0, width: "100%" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
-              <span style={{ fontSize: "0.76rem", fontWeight: 700, padding: "2px 8px", borderRadius: 4, background: "var(--color-surface-selected)", color: "var(--color-primary)" }}>
+              <span style={{ fontSize: "0.76rem", fontWeight: 700, padding: "2px 8px", borderRadius: 4, backgroundColor: "var(--color-surface-selected)", color: "var(--color-primary)" }}>
                 Current: v{studioMeta.business_version}
               </span>
               {studioMeta.approved_version && (
-                <span style={{ fontSize: "0.76rem", fontWeight: 700, padding: "2px 8px", borderRadius: 4, background: "var(--color-success-alpha-10)", color: "var(--color-success)" }}>
+                <span style={{ fontSize: "0.76rem", fontWeight: 700, padding: "2px 8px", borderRadius: 4, backgroundColor: "var(--color-success-alpha-10)", color: "var(--color-success)" }}>
                   Approved: v{studioMeta.approved_version}
                 </span>
               )}
@@ -270,10 +406,10 @@ export function AgendaReviewWorkspace({
               )}
             </div>
             <h1 style={{ margin: "0 0 4px", fontSize: "1.2rem", fontWeight: 700, color: "var(--color-text-primary)", overflowWrap: "anywhere" }}>
-              {root.agenda_title || "Untitled Agenda"}
+              {displayRoot.agenda_title || "Untitled Agenda"}
             </h1>
             <div style={{ fontSize: "0.8rem", color: "var(--color-text-secondary)", overflowWrap: "anywhere", lineHeight: 1.5 }}>
-              Maker: <strong>{root.submitted_by || resolveUserName(root.owner_user_id ?? "") || "—"}</strong>
+              Maker: <strong>{displayRoot.submitted_by || resolveUserName(displayRoot.owner_user_id ?? "") || "—"}</strong>
               {" · "}Submitted: {formatAgendaHistoryTimestamp(root.updated_at || root.created_at)}
               {" · "}Next action: <strong>{scope.nextActionText}</strong>
             </div>
@@ -297,7 +433,7 @@ export function AgendaReviewWorkspace({
                     padding: "3px 9px",
                     borderRadius: 6,
                     border: "1px solid var(--color-border)",
-                    background: "var(--color-surface-secondary)",
+                    backgroundColor: "var(--color-surface-secondary)",
                     fontSize: "0.76rem",
                   }}
                 >
@@ -315,7 +451,7 @@ export function AgendaReviewWorkspace({
                   CC:
                 </span>
                 {studioMeta.recipients_cc.map((r) => (
-                  <span key={r.user_id} style={{ fontSize: "0.76rem", color: "var(--color-text-secondary)", padding: "2px 7px", borderRadius: 5, background: "var(--color-background-subtle)", border: "1px solid var(--color-border-subtle)" }}>
+                  <span key={r.user_id} style={{ fontSize: "0.76rem", color: "var(--color-text-secondary)", padding: "2px 7px", borderRadius: 5, backgroundColor: "var(--color-background-subtle)", border: "1px solid var(--color-border-subtle)" }}>
                     {r.name}
                   </span>
                 ))}
@@ -335,7 +471,7 @@ export function AgendaReviewWorkspace({
               gap: 8,
               padding: "8px 12px",
               borderRadius: 8,
-              background: "var(--color-surface-secondary)",
+              backgroundColor: "var(--color-surface-secondary)",
               border: "1px solid var(--color-border)",
               fontSize: "0.8rem",
               color: "var(--color-text-secondary)",
@@ -355,7 +491,7 @@ export function AgendaReviewWorkspace({
               padding: "12px 14px",
               borderRadius: 8,
               border: "1px solid var(--color-border-strong)",
-              background: "var(--color-background-subtle)",
+              backgroundColor: "var(--color-background-subtle)",
             }}
           >
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
@@ -368,7 +504,7 @@ export function AgendaReviewWorkspace({
                     variant="primary"
                     size="sm"
                     leadingIcon={CheckCircle2}
-                    disabled={busy}
+                    disabled={busy || ineligibleApprovers.length > 0}
                     onClick={() => {
                       setDecisionMode("approve");
                       setDecisionError("");
@@ -382,7 +518,7 @@ export function AgendaReviewWorkspace({
                     variant="secondary"
                     size="sm"
                     leadingIcon={RotateCcw}
-                    disabled={busy}
+                    disabled={busy || ineligibleApprovers.length > 0}
                     onClick={() => {
                       setDecisionMode("revision");
                       setDecisionError("");
@@ -396,7 +532,7 @@ export function AgendaReviewWorkspace({
                     variant="destructive-subtle"
                     size="sm"
                     leadingIcon={XCircle}
-                    disabled={busy}
+                    disabled={busy || ineligibleApprovers.length > 0}
                     onClick={() => {
                       setDecisionMode("reject");
                       setDecisionError("");
@@ -467,7 +603,7 @@ export function AgendaReviewWorkspace({
                   <Button variant="ghost" size="sm" onClick={resetDecisionPanel} disabled={busy}>
                     Cancel
                   </Button>
-                  <Button variant="primary" size="sm" onClick={submitInlineDecision} disabled={busy}>
+                  <Button variant="primary" size="sm" onClick={() => void submitInlineDecision()} disabled={busy}>
                     {busy ? "Recording…" : "Confirm Decision"}
                   </Button>
                 </div>
@@ -509,7 +645,7 @@ export function AgendaReviewWorkspace({
                 padding: "8px 10px",
                 border: "none",
                 borderBottom: active ? "2px solid var(--color-primary)" : "2px solid transparent",
-                background: "transparent",
+                backgroundColor: "transparent",
                 color: active ? "var(--color-primary)" : "var(--color-text-secondary)",
                 fontWeight: active ? 700 : 500,
                 fontSize: "0.82rem",
@@ -531,7 +667,7 @@ export function AgendaReviewWorkspace({
         })}
       </div>
 
-      {/* Tab Panel: Agenda */}
+      {/* Tab Panel: Frozen Agenda Document */}
       {activeTab === "agenda" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           {treeLinks.length > 0 && (
@@ -539,7 +675,7 @@ export function AgendaReviewWorkspace({
               style={{
                 padding: "12px 16px",
                 borderRadius: 10,
-                background: "var(--color-surface)",
+                backgroundColor: "var(--color-surface)",
                 border: "1px solid var(--color-border)",
               }}
             >
@@ -562,7 +698,7 @@ export function AgendaReviewWorkspace({
                         padding: "5px 10px",
                         borderRadius: 6,
                         border: "1px solid var(--color-border)",
-                        background: "var(--color-surface-secondary)",
+                        backgroundColor: "var(--color-surface-secondary)",
                         color: canReadDocs ? "var(--color-text-primary)" : "var(--color-text-muted)",
                         fontSize: "0.78rem",
                         cursor: canReadDocs ? "pointer" : "not-allowed",
@@ -579,13 +715,14 @@ export function AgendaReviewWorkspace({
           )}
 
           <AgendaDocumentRenderer
-            root={root}
-            items={childItems}
-            docLinks={docLinks}
+            root={displayRoot}
+            items={displayItems}
+            docLinks={displayDocLinks}
             documents={documents}
             versions={versions}
-            templateKey={studioMeta.template_key}
-            studioMeta={studioMeta}
+            templateKey={displayMeta.template_key}
+            studioMeta={displayMeta}
+            locale={locale}
             resolveUserName={resolveUserName}
           />
         </div>
@@ -596,7 +733,7 @@ export function AgendaReviewWorkspace({
         <section
           data-testid="agenda-comments-panel"
           style={{
-            background: "var(--color-surface)",
+            backgroundColor: "var(--color-surface)",
             border: "1px solid var(--color-border)",
             borderRadius: 10,
             padding: "16px 18px",
@@ -615,7 +752,7 @@ export function AgendaReviewWorkspace({
                 border: "1px solid var(--color-border)",
                 borderRadius: 6,
                 padding: "4px 8px",
-                background: "var(--color-input-background)",
+                backgroundColor: "var(--color-input-background)",
                 color: "var(--color-text-primary)",
                 fontSize: "0.78rem",
               }}
@@ -626,7 +763,7 @@ export function AgendaReviewWorkspace({
           </div>
 
           {scope.canComment && !root.archived_at && (
-            <div style={{ padding: "12px", borderRadius: 8, background: "var(--color-background-subtle)", border: "1px solid var(--color-border-subtle)", marginBottom: 16 }}>
+            <div style={{ padding: "12px", borderRadius: 8, backgroundColor: "var(--color-background-subtle)", border: "1px solid var(--color-border-subtle)", marginBottom: 16 }}>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8, alignItems: "center" }}>
                 <select
                   aria-label="Reference agenda item"
@@ -636,7 +773,7 @@ export function AgendaReviewWorkspace({
                     border: "1px solid var(--color-border)",
                     borderRadius: 6,
                     padding: "4px 8px",
-                    background: "var(--color-surface)",
+                    backgroundColor: "var(--color-surface)",
                     color: "var(--color-text-primary)",
                     fontSize: "0.77rem",
                   }}
@@ -652,7 +789,7 @@ export function AgendaReviewWorkspace({
                   <button
                     type="button"
                     onClick={() => setReplyToId(null)}
-                    style={{ border: "none", background: "transparent", color: "var(--color-primary)", fontSize: "0.75rem", cursor: "pointer" }}
+                    style={{ border: "none", backgroundColor: "transparent", color: "var(--color-primary)", fontSize: "0.75rem", cursor: "pointer" }}
                   >
                     Replying to thread · Cancel reply
                   </button>
@@ -676,17 +813,7 @@ export function AgendaReviewWorkspace({
                   size="sm"
                   leadingIcon={Send}
                   disabled={busy || !commentBody.trim()}
-                  onClick={() => {
-                    const chosenNode = outlineNodes.find((n) => n.item.id === commentItemId);
-                    onPostComment({
-                      body: commentBody.trim(),
-                      itemId: chosenNode?.item.id ?? null,
-                      itemTitle: chosenNode?.item.agenda_title ?? null,
-                      parentCommentId: replyToId,
-                    });
-                    setCommentBody("");
-                    setReplyToId(null);
-                  }}
+                  onClick={() => void handleSubmitComment()}
                 >
                   Post Comment
                 </Button>
@@ -709,16 +836,16 @@ export function AgendaReviewWorkspace({
                       padding: "10px 12px",
                       borderRadius: 8,
                       border: "1px solid var(--color-border-subtle)",
-                      background: "var(--color-surface)",
+                      backgroundColor: "var(--color-surface)",
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
                       <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                         <strong style={{ fontSize: "0.82rem", color: "var(--color-text-primary)" }}>{comment.author_name}</strong>
-                        <span style={{ fontSize: "0.7rem", textTransform: "uppercase", padding: "1px 5px", borderRadius: 4, background: "var(--color-surface-secondary)", color: "var(--color-text-secondary)", fontWeight: 600 }}>
+                        <span style={{ fontSize: "0.7rem", textTransform: "uppercase", padding: "1px 5px", borderRadius: 4, backgroundColor: "var(--color-surface-secondary)", color: "var(--color-text-secondary)", fontWeight: 600 }}>
                           {comment.author_capacity}
                         </span>
-                        <span style={{ fontSize: "0.7rem", padding: "1px 5px", borderRadius: 4, background: "var(--color-surface-selected)", color: "var(--color-primary)", fontWeight: 600 }}>
+                        <span style={{ fontSize: "0.7rem", padding: "1px 5px", borderRadius: 4, backgroundColor: "var(--color-surface-selected)", color: "var(--color-primary)", fontWeight: 600 }}>
                           {comment.version_label}
                         </span>
                         {comment.item_title && (
@@ -738,7 +865,7 @@ export function AgendaReviewWorkspace({
                       <button
                         type="button"
                         onClick={() => setReplyToId(comment.id)}
-                        style={{ border: "none", background: "transparent", padding: 0, color: "var(--color-primary)", fontSize: "0.74rem", fontWeight: 600, cursor: "pointer" }}
+                        style={{ border: "none", backgroundColor: "transparent", padding: 0, color: "var(--color-primary)", fontSize: "0.74rem", fontWeight: 600, cursor: "pointer" }}
                       >
                         Reply
                       </button>
@@ -775,6 +902,8 @@ export function AgendaReviewWorkspace({
           documents={documents}
           versions={versions}
           studioMeta={studioMeta}
+          locale={locale}
+          canViewSnapshotVersion={scope.canViewSnapshotVersion}
           resolveUserName={resolveUserName}
         />
       )}
