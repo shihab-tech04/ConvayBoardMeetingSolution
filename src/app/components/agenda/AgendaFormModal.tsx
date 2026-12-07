@@ -416,7 +416,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
       });
       setParentId(agendaId);
       setChildParentId(agendaId);
-      setStage("builder");
+      setStage(existing?.is_temporary ? "parent" : "builder");
       if (initialChildId) {
         const child = agendaReg.items.find(a => a.id === initialChildId);
         if (child && agendaBuilderPath(child.id, agendaReg.items)?.[0]?.id === agendaId && child.id !== agendaId) {
@@ -548,7 +548,13 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     const now = new Date().toISOString();
     const existing = parentId ? agendaReg.items.find(a => a.id === parentId) : null;
     const id = existing?.id ?? generateId("AGD", agendaReg.items.map(a => a.agenda_id));
-    const metadata = parentMetadata(id);
+    const fullMetadata = parentMetadata(id);
+    const metadata = existing?.is_temporary ? {
+      agenda_title:fullMetadata.agenda_title,description:fullMetadata.description,purpose:fullMetadata.purpose,
+      proposed_decision:fullMetadata.proposed_decision,financial_impact:fullMetadata.financial_impact,
+      preferred_meeting_date:fullMetadata.preferred_meeting_date,priority:fullMetadata.priority,
+      estimated_duration:fullMetadata.estimated_duration,voting_required:fullMetadata.voting_required,
+    } : fullMetadata;
     if (existing && !EDITABLE_STATUSES.has(existing.approval_status)) {
       toast.error("Reopen this agenda before changing approved or submitted content.");
       return null;
@@ -574,7 +580,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   // ── Persist child ─────────────────────────────────────────────────────────
 
   async function persistChild(pid: string): Promise<string | null> {
-    if (saving || childWriteInFlight.current) return null;
+    if (saving || childWriteInFlight.current || savedParent?.is_temporary) return null;
     const destination = childParentId ?? pid;
     const parentPath = agendaBuilderPath(destination, agendaReg.items);
     if (!parentPath || parentPath[0]?.id !== pid || parentPath.length > 2 ||
@@ -921,6 +927,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
 
   async function handleContinue() {
     if (saving || !validateParentFull()) return;
+    if (savedParent?.is_temporary) { toast.error("Temporary agenda remains a standalone item. Save Draft, then submit through Temporary Review."); return; }
     setSaving(true);
     try {
       if (await persistParent("Draft")) {
@@ -1048,7 +1055,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
       <Button variant="ghost" size="sm" onClick={handleClose}>Cancel</Button>
       <div style={{ display: "flex", gap: 8, paddingRight: 52 }}>
         <Button variant="secondary" size="sm" onClick={handleSaveDraftParent} disabled={saving || !pf.title.trim()}>Save Draft</Button>
-        <Button variant="primary" size="sm" onClick={handleContinue} disabled={saving}>Continue to Builder</Button>
+        {savedParent?.is_temporary ? <Button variant="primary" size="sm" onClick={async()=>{if(saving||!validateParentTitle())return;setSaving(true);try{if(await persistParent("Draft")){setPDirty(false);onClose();}}finally{setSaving(false);}}} disabled={saving}>Save Agenda</Button> : <Button variant="primary" size="sm" onClick={handleContinue} disabled={saving}>Continue to Builder</Button>}
       </div>
     </div>
   );

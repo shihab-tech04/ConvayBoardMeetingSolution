@@ -1,0 +1,57 @@
+name: Convay AG-18/19 — isolated temporary agenda lifecycle
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/sql/convay_temporary_agenda_lifecycle_candidate.sql'
+      - 'supabase/tests/temporary_agenda_lifecycle/**'
+      - '.github/workflows/convay-agenda-temporary-isolated.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-schema-auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: supabase/setup-cli@v2
+        with:
+          version: 2.122.1
+      - name: Start disposable unlinked Supabase PostgreSQL 17 and Auth
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_REF DATABASE_URL
+          mkdir -p "$RUNNER_TEMP/convay-agenda-auth"
+          cd "$RUNNER_TEMP/convay-agenda-auth"
+          supabase init
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path("supabase/config.toml")
+          s=p.read_text()
+          s,n=re.subn(r'(?m)^project_id\s*=.*$', 'project_id = "convay-agenda-auth"',s)
+          assert n==1
+          s,n=re.subn(r'(?m)^major_version\s*=.*$', 'major_version = 17',s)
+          assert n==1
+          p.write_text(s)
+          PY
+          supabase start > "$RUNNER_TEMP/convay-agenda-start.log" 2>&1
+          supabase status -o env > "$RUNNER_TEMP/convay-agenda-local.env"
+          chmod 600 "$RUNNER_TEMP/convay-agenda-local.env"
+      - name: Replay original migrations and exercise actual local Auth REST and SQL
+        run: python3 supabase/tests/temporary_agenda_lifecycle/auth_replay.py "$RUNNER_TEMP/convay-agenda-local.env"
+      - name: Destroy local services and ephemeral credentials
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/convay-agenda-auth/supabase/config.toml" ]; then
+            cd "$RUNNER_TEMP/convay-agenda-auth"
+            supabase stop --no-backup >/dev/null 2>&1 || true
+          fi
+          rm -f "$RUNNER_TEMP/convay-agenda-local.env" "$RUNNER_TEMP/convay-agenda-start.log"
