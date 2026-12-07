@@ -56,6 +56,30 @@ function isTopAppModal(panel: HTMLDivElement | null): boolean {
   return panel === (topLayer.at(-1) ?? panels.at(-1));
 }
 
+let activeScrollLockCount = 0;
+let savedBodyOverflow = "";
+let savedBodyPaddingRight = "";
+
+function acquireBodyScrollLock() {
+  if (activeScrollLockCount === 0) {
+    savedBodyOverflow = document.body.style.overflow;
+    savedBodyPaddingRight = document.body.style.paddingRight;
+    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
+    document.body.style.overflow = "hidden";
+    if (scrollbarWidth > 0) document.body.style.paddingRight = `${scrollbarWidth}px`;
+  }
+  activeScrollLockCount += 1;
+}
+
+function releaseBodyScrollLock() {
+  if (activeScrollLockCount <= 0) return;
+  activeScrollLockCount -= 1;
+  if (activeScrollLockCount === 0) {
+    document.body.style.overflow = savedBodyOverflow;
+    document.body.style.paddingRight = savedBodyPaddingRight;
+  }
+}
+
 export function AppModal({
   open,
   title,
@@ -113,17 +137,12 @@ export function AppModal({
     }
   }, [open]);
 
-  // Body scroll lock
+  // Body scroll lock (ref-counted for nested/stacked modals)
   useEffect(() => {
     if (!open) return;
-    const originalOverflow = document.body.style.overflow;
-    const originalPaddingRight = document.body.style.paddingRight;
-    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
-    document.body.style.overflow = "hidden";
-    if (scrollbarWidth > 0) document.body.style.paddingRight = `${scrollbarWidth}px`;
+    acquireBodyScrollLock();
     return () => {
-      document.body.style.overflow = originalOverflow;
-      document.body.style.paddingRight = originalPaddingRight;
+      releaseBodyScrollLock();
     };
   }, [open]);
 
@@ -152,6 +171,7 @@ export function AppModal({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={describedBy}
+        tabIndex={-1}
         className={panelClass}
         onClick={(e) => e.stopPropagation()}
       >

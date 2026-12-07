@@ -1,13 +1,19 @@
 /**
  * Maintained Playwright CLI verification script for the Convay V3 Meeting Template
- * Builder, Template Selector, Add Step (41-option catalog), and Dynamic Meeting Wizard.
+ * Builder, Template Selector, Add Step (41-option catalog), Dynamic Meeting Wizard,
+ * stacked modal keyboard/scroll behavior, responsive breakpoints (320px..1920px + 200%
+ * zoom reflow), and dark mode token rendering.
  *
  * MOCKED NETWORK EVIDENCE ONLY:
  * Intercepts Supabase RPC / Edge Function requests with deterministic mock responses
- * to verify rendered layout, responsive reflow (Desktop 1440x900, Tablet 768x1024,
- * Mobile 390x844), zero pageerrors, and DOM metrics via `playwright-cli run-code`.
+ * to verify rendered layout, executable assertions, responsive reflow, zero pageerrors,
+ * and interactive flows via `playwright-cli run-code`.
  * Excluded from jsdom Vitest runs (`vitest.config.ts`).
- * Run via: playwright-cli run-code "$(cat src/test/e2e/v3-template-workflow.playwright.mjs)"
+ *
+ * Run via:
+ *   playwright-cli open http://localhost:3000/meetings/meeting-templates
+ *   playwright-cli run-code "$(cat src/test/e2e/v3-template-workflow.playwright.mjs)"
+ *   playwright-cli close
  */
 async (page) => {
   const SUPABASE_BASE = "https://cnrueblhgvdonplirlhv.supabase.co";
@@ -15,6 +21,10 @@ async (page) => {
   const COMPANY_ID = "11111111-1111-4111-8111-111111111111";
   const TPL_GLOBAL_ID = "aaaaaaaa-aaaa-4aaa-8aaa-000000000001";
   const TPL_CORP_ID = "bbbbbbbb-bbbb-4bbb-8bbb-000000000002";
+
+  const assert = (cond, msg) => {
+    if (!cond) throw new Error(`PLAYWRIGHT ASSERTION FAILED: ${msg}`);
+  };
 
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
@@ -28,6 +38,8 @@ async (page) => {
     };
     localStorage.setItem("convay.supabase.session.v1", JSON.stringify(session));
   }, USER_ID);
+
+  let failFirstListCall = false;
 
   await page.route(`${SUPABASE_BASE}/**`, async (route) => {
     const url = route.request().url();
@@ -68,6 +80,7 @@ async (page) => {
           "admin_templates",
           "mtg_view",
           "mtg_create",
+          "mtg_update",
           "agd_view",
           "doc_view",
         ],
@@ -98,6 +111,10 @@ async (page) => {
       const action = body.p_action;
       const payload = body.p_payload || {};
       if (action === "list") {
+        if (failFirstListCall) {
+          failFirstListCall = false;
+          return json({ message: "Simulated transient template list failure" }, 503);
+        }
         const tid = payload.tenant_id ?? null;
         if (tid === null) {
           return json({
@@ -157,7 +174,10 @@ async (page) => {
                 {
                   id: "details",
                   title: "Details",
-                  fields: [{ id: "meeting_title", label: "Meeting Title", type: "text", required: true }],
+                  fields: [
+                    { id: "meeting_title", label: "Meeting Title", type: "text", required: true },
+                    { id: "mode", label: "Meeting Mode", type: "select", required: true, options: ["Physical", "Virtual", "Hybrid"] },
+                  ],
                 },
                 { id: "participants", title: "Participants", fields: [] },
                 { id: "agendas", title: "Agendas", fields: [] },
@@ -184,7 +204,7 @@ async (page) => {
   });
   await page.getByRole("heading", { name: "Meeting Template" }).waitFor({ state: "visible", timeout: 20000 });
   await page.getByText("Board Meeting Classic").first().waitFor({ state: "visible", timeout: 15000 });
-  await page.screenshot({ path: ".aistudio/artifacts/computer_use/v3-desktop-directory.png" });
+  await page.screenshot({ path: ".playwright-cli/b05-desktop-directory.png" });
 
   // Open V3 Builder and load 5-step starter
   await page.getByRole("button", { name: "Create Meeting Template" }).click();
@@ -192,67 +212,168 @@ async (page) => {
   await page.getByRole("button", { name: "Templates" }).click();
   await page.getByRole("button", { name: "Board Meeting (5-Step Classic)" }).click();
   await page.getByRole("button", { name: "Step 1: Details" }).waitFor({ state: "visible" });
-  await page.screenshot({ path: ".aistudio/artifacts/computer_use/v3-desktop-builder.png" });
+  await page.screenshot({ path: ".playwright-cli/b05-desktop-builder.png" });
 
-  const desktopMetrics = await page.evaluate(() => ({
-    innerWidth: window.innerWidth,
-    scrollWidth: document.documentElement.scrollWidth,
-    fieldCards: document.querySelectorAll(".tpl-builder__field-card").length,
-  }));
+  const builderFieldCards = await page.locator(".tpl-builder__field-card").count();
+  assert(builderFieldCards > 0, `Expected >0 field cards in 5-step starter, got ${builderFieldCards}`);
 
-  // 2. Desktop Add Step modal (verify 41 options rendered)
+  // 2. Stacked Add Step modal (all 41 options + Escape top-only + scroll lock retention)
   await page.getByRole("button", { name: "Add Step" }).click();
   await page.getByRole("heading", { name: "Add Meeting Step" }).waitFor({ state: "visible" });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(250);
   const catalogCount = await page.locator('[data-testid^="catalog-option-"]').count();
-  await page.screenshot({ path: ".aistudio/artifacts/computer_use/v3-desktop-add-step.png" });
-  await page.locator('[aria-label="Close modal"]').last().click();
+  assert(catalogCount === 41, `Expected 41 catalog options in AddStepModal, got ${catalogCount}`);
+  await page.screenshot({ path: ".playwright-cli/b05-desktop-add-step.png" });
 
-  // 3. Tablet (768x1024) — V3 Builder responsive check
-  await page.setViewportSize({ width: 768, height: 1024 });
-  await page.waitForTimeout(250);
-  await page.screenshot({ path: ".aistudio/artifacts/computer_use/v3-tablet-builder.png" });
-  const tabletMetrics = await page.evaluate(() => ({
-    innerWidth: window.innerWidth,
-    scrollWidth: document.documentElement.scrollWidth,
-  }));
+  // Press Escape: must close ONLY AddStepModal, keeping TemplateBuilderModal open and body overflow hidden
+  await page.keyboard.press("Escape");
+  await page.getByRole("heading", { name: "Add Meeting Step" }).waitFor({ state: "hidden", timeout: 5000 });
+  await page.getByRole("heading", { name: "Create Meeting Template" }).waitFor({ state: "visible" });
+  const overflowAfterChildEscape = await page.evaluate(() => document.body.style.overflow);
+  assert(
+    overflowAfterChildEscape === "hidden",
+    `Expected body overflow to remain 'hidden' while parent modal stays open, got '${overflowAfterChildEscape}'`,
+  );
 
-  // 4. Mobile (390x844) — V3 Builder responsive check
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(250);
-  await page.screenshot({ path: ".aistudio/artifacts/computer_use/v3-mobile-builder.png" });
-  const mobileMetrics = await page.evaluate(() => ({
-    innerWidth: window.innerWidth,
-    scrollWidth: document.documentElement.scrollWidth,
-  }));
+  // 3. Responsive Matrix across 9 viewports (320px..1920px + 200% zoom reflow 640px)
+  const viewports = [
+    { name: "mobile-320", width: 320, height: 568 },
+    { name: "mobile-360", width: 360, height: 800 },
+    { name: "mobile-390", width: 390, height: 844 },
+    { name: "zoom200-640", width: 640, height: 900 },
+    { name: "tablet-768", width: 768, height: 1024 },
+    { name: "laptop-1024", width: 1024, height: 768 },
+    { name: "desktop-1280", width: 1280, height: 800 },
+    { name: "desktop-1440", width: 1440, height: 900 },
+    { name: "fhd-1920", width: 1920, height: 1080 },
+  ];
+  const responsiveMetrics = [];
+  for (const vp of viewports) {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await page.waitForTimeout(180);
+    const m = await page.evaluate(() => {
+      const footer = document.querySelector(".app-modal-footer");
+      const footerRect = footer ? footer.getBoundingClientRect() : null;
+      return {
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+        scrollWidth: document.documentElement.scrollWidth,
+        footerVisible: footerRect ? footerRect.bottom <= window.innerHeight + 2 && footerRect.height > 0 : false,
+      };
+    });
+    responsiveMetrics.push({ viewport: vp.name, ...m });
+    assert(
+      m.scrollWidth <= m.innerWidth + 1,
+      `Horizontal overflow detected at ${vp.name}: scrollWidth=${m.scrollWidth} > innerWidth=${m.innerWidth}`,
+    );
+    assert(m.footerVisible, `Modal sticky footer not reachable inside viewport at ${vp.name}`);
+    if (vp.name === "mobile-390" || vp.name === "tablet-768") {
+      await page.screenshot({ path: `.playwright-cli/b05-${vp.name}-builder.png` });
+    }
+  }
 
-  // 5. Desktop (1440x900) — Template Selector + Dynamic Meeting Wizard launch
+  // 4. Real Dark Mode toggle via Topbar Appearance Settings + Builder & Add Step contrast check
   await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('[aria-label="Close modal"]').last().click();
+  await page.getByRole("button", { name: /Discard/i }).click();
+  await page.getByRole("heading", { name: "Create Meeting Template" }).waitFor({ state: "hidden", timeout: 5000 });
+  const overflowAfterAllClosed = await page.evaluate(() => document.body.style.overflow);
+  assert(
+    overflowAfterAllClosed === "",
+    `Expected body overflow to reset to '' after closing all modals, got '${overflowAfterAllClosed}'`,
+  );
+
+  await page.getByRole("button", { name: "Appearance settings" }).click();
+  await page.getByRole("button", { name: /Dark Mode/i }).click();
+  await page.waitForTimeout(200);
+  const darkTokens = await page.evaluate(() => {
+    const cs = getComputedStyle(document.documentElement);
+    return {
+      surface: cs.getPropertyValue("--color-surface").trim(),
+      error: cs.getPropertyValue("--color-error").trim(),
+      errorBg: cs.getPropertyValue("--color-error-bg").trim(),
+    };
+  });
+  assert(
+    darkTokens.surface.toLowerCase() === "#191b23",
+    `Expected dark mode --color-surface to be #191B23, got '${darkTokens.surface}'`,
+  );
+  assert(darkTokens.error !== "", "Expected --color-error token to resolve in dark mode");
+
+  await page.getByRole("button", { name: "Create Meeting Template" }).click();
+  await page.getByRole("heading", { name: "Create Meeting Template" }).waitFor({ state: "visible" });
+  await page.getByRole("button", { name: "Templates" }).click();
+  await page.getByRole("button", { name: "Board Meeting (5-Step Classic)" }).click();
+  await page.getByRole("button", { name: "Step 1: Details" }).waitFor({ state: "visible" });
+  await page.screenshot({ path: ".playwright-cli/b05-dark-builder.png" });
+  await page.getByRole("button", { name: "Add Step" }).click();
+  await page.getByRole("heading", { name: "Add Meeting Step" }).waitFor({ state: "visible" });
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: ".playwright-cli/b05-dark-add-step.png" });
+  await page.keyboard.press("Escape");
+  await page.getByRole("heading", { name: "Add Meeting Step" }).waitFor({ state: "hidden" });
+  await page.locator('[aria-label="Close modal"]').last().click();
+  await page.getByRole("button", { name: /Discard/i }).click();
+  await page.getByRole("heading", { name: "Create Meeting Template" }).waitFor({ state: "hidden" });
+
+  // Restore Light theme (Indigo Blue) before All Meetings flow
+  await page.getByRole("button", { name: "Appearance settings" }).click();
+  await page.getByRole("button", { name: /Indigo Blue/i }).click();
+  await page.waitForTimeout(150);
+
+  // 5. All Meetings — Quick Meeting stays OFF, Error + Retry recovery in SelectMeetingTemplateModal, DynamicMeetingWizard
   await page.goto("http://localhost:3000/meetings/all-meetings", {
     waitUntil: "networkidle",
     timeout: 45000,
   });
+  const quickMeetingCount = await page.getByRole("button", { name: /Quick Meeting/i }).count();
+  assert(quickMeetingCount === 0, `Quick Meeting must remain OFF, found ${quickMeetingCount} CTA(s)`);
+
+  failFirstListCall = true;
   const createMtgBtn = page.getByRole("button", { name: /Create Meeting/i }).first();
   await createMtgBtn.waitFor({ state: "visible", timeout: 15000 });
   await createMtgBtn.click();
   await page.getByRole("heading", { name: "Select Meeting Template" }).waitFor({ state: "visible", timeout: 15000 });
+
+  // Error recovery: alert visible, then Retry succeeds cleanly
+  const retryBtn = page.getByRole("button", { name: /^Retry$/i });
+  await retryBtn.waitFor({ state: "visible", timeout: 10000 });
+  await retryBtn.click();
   await page.getByText("Board Meeting Classic").first().waitFor({ state: "visible", timeout: 15000 });
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: ".aistudio/artifacts/computer_use/v3-desktop-template-selector.png" });
+  await page.screenshot({ path: ".playwright-cli/b05-desktop-template-selector.png" });
 
   await page.getByRole("button", { name: "Use template Board Meeting Classic" }).click();
   await page.getByRole("heading", { name: /Create Meeting — Board Meeting Classic/i }).waitFor({
     state: "visible",
     timeout: 15000,
   });
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: ".aistudio/artifacts/computer_use/v3-desktop-dynamic-wizard.png" });
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: ".playwright-cli/b05-desktop-dynamic-wizard.png" });
+
+  // Check zero horizontal overflow on DynamicMeetingWizard at 390px mobile
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(200);
+  const wizardMobile = await page.evaluate(() => ({
+    innerWidth: window.innerWidth,
+    scrollWidth: document.documentElement.scrollWidth,
+  }));
+  assert(
+    wizardMobile.scrollWidth <= wizardMobile.innerWidth + 1,
+    `DynamicMeetingWizard overflow on mobile 390px: scrollWidth=${wizardMobile.scrollWidth}`,
+  );
+  await page.screenshot({ path: ".playwright-cli/b05-mobile-dynamic-wizard.png" });
+
+  assert(pageErrors.length === 0, `Uncaught page errors detected: ${pageErrors.join(" | ")}`);
 
   return {
-    desktopMetrics,
-    tabletMetrics,
-    mobileMetrics,
+    passed: true,
+    builderFieldCards,
     catalogCount,
+    overflowAfterChildEscape,
+    responsiveMetrics,
+    darkTokens,
+    quickMeetingCount,
+    wizardMobile,
     pageErrors,
   };
 }

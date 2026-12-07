@@ -221,8 +221,8 @@ export function SelectMeetingTemplateModal({
               gap: 10,
               padding: "10px 12px",
               borderRadius: 8,
-              background: "#fef2f2",
-              color: "#b91c1c",
+              background: "var(--color-error-bg)",
+              color: "var(--color-error)",
               fontSize: 13,
             }}
           >
@@ -287,6 +287,22 @@ export function SelectMeetingTemplateModal({
                 value={search}
                 onChange={setSearch}
               />
+            )}
+            {templates.length >= 100 && (
+              <div
+                role="status"
+                aria-live="polite"
+                style={{
+                  padding: "8px 12px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  background: "var(--surface)",
+                  color: "var(--muted-foreground)",
+                  fontSize: 12,
+                }}
+              >
+                Showing the first {templates.length} published templates returned by the workspace list API. Use the filter above to narrow loaded templates; server-side pagination is tracked for backend API expansion.
+              </div>
             )}
             <div style={{ display: "grid", gap: 10, maxHeight: "55vh", overflowY: "auto", paddingRight: 2 }}>
               {filteredTemplates.map((entry) => {

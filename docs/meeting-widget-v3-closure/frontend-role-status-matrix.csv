@@ -1,0 +1,115 @@
+meeting_status,meeting_role,visible_action_count,visible_action_ids,enabled_action_ids,disabled_action_ids,source_path
+Draft,organizer,3,continue_setup; submit_for_approval; delete,continue_setup; submit_for_approval; delete,,src/app/actions/resolvers/meetingActions.ts
+Draft,host,2,continue_setup; submit_for_approval,continue_setup; submit_for_approval,,src/app/actions/resolvers/meetingActions.ts
+Draft,secretary,3,continue_setup; submit_for_approval; delete,continue_setup; submit_for_approval; delete,,src/app/actions/resolvers/meetingActions.ts
+Draft,approver,0,,,,src/app/actions/resolvers/meetingActions.ts
+Draft,participant,0,,,,src/app/actions/resolvers/meetingActions.ts
+Draft,viewer,0,,,,src/app/actions/resolvers/meetingActions.ts
+Pending Approval,organizer,0,,,,src/app/actions/resolvers/meetingActions.ts
+Pending Approval,host,0,,,,src/app/actions/resolvers/meetingActions.ts
+Pending Approval,secretary,0,,,,src/app/actions/resolvers/meetingActions.ts
+Pending Approval,approver,3,approve; request_revision; reject,approve; request_revision; reject,,src/app/actions/resolvers/meetingActions.ts
+Pending Approval,participant,0,,,,src/app/actions/resolvers/meetingActions.ts
+Pending Approval,viewer,0,,,,src/app/actions/resolvers/meetingActions.ts
+Approved,organizer,4,schedule_meeting; edit; manage_participants; create_availability_poll,schedule_meeting; edit; manage_participants; create_availability_poll,,src/app/actions/resolvers/meetingActions.ts
+Approved,host,4,schedule_meeting; edit; manage_participants; create_availability_poll,schedule_meeting; edit; manage_participants; create_availability_poll,,src/app/actions/resolvers/meetingActions.ts
+Approved,secretary,4,schedule_meeting; edit; manage_participants; create_availability_poll,schedule_meeting; edit; manage_participants; create_availability_poll,,src/app/actions/resolvers/meetingActions.ts
+Approved,approver,0,,,,src/app/actions/resolvers/meetingActions.ts
+Approved,participant,0,,,,src/app/actions/resolvers/meetingActions.ts
+Approved,viewer,0,,,,src/app/actions/resolvers/meetingActions.ts
+Revision Requested,organizer,2,edit; view_record,edit; view_record,,src/app/actions/resolvers/meetingActions.ts
+Revision Requested,host,2,edit; view_record,edit; view_record,,src/app/actions/resolvers/meetingActions.ts
+Revision Requested,secretary,2,edit; view_record,edit; view_record,,src/app/actions/resolvers/meetingActions.ts
+Revision Requested,approver,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Revision Requested,participant,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Revision Requested,viewer,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Rejected,organizer,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Rejected,host,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Rejected,secretary,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Rejected,approver,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Rejected,participant,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Rejected,viewer,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Scheduled,organizer,18,publish_meeting; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; create_availability_poll; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,publish_meeting; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; create_availability_poll; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,,src/app/actions/resolvers/meetingActions.ts
+Scheduled,host,18,publish_meeting; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; create_availability_poll; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,publish_meeting; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; create_availability_poll; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,,src/app/actions/resolvers/meetingActions.ts
+Scheduled,secretary,16,publish_meeting; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; create_availability_poll; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness,publish_meeting; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; create_availability_poll; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness,,src/app/actions/resolvers/meetingActions.ts
+Scheduled,approver,0,,,,src/app/actions/resolvers/meetingActions.ts
+Scheduled,participant,1,track_acknowledgements,track_acknowledgements,,src/app/actions/resolvers/meetingActions.ts
+Scheduled,viewer,0,,,,src/app/actions/resolvers/meetingActions.ts
+Rescheduled,organizer,18,publish_meeting; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; create_availability_poll; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,publish_meeting; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; create_availability_poll; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,,src/app/actions/resolvers/meetingActions.ts
+Rescheduled,host,18,publish_meeting; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; create_availability_poll; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,publish_meeting; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; create_availability_poll; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,,src/app/actions/resolvers/meetingActions.ts
+Rescheduled,secretary,16,publish_meeting; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; create_availability_poll; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness,publish_meeting; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; create_availability_poll; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness,,src/app/actions/resolvers/meetingActions.ts
+Rescheduled,approver,0,,,,src/app/actions/resolvers/meetingActions.ts
+Rescheduled,participant,1,track_acknowledgements,track_acknowledgements,,src/app/actions/resolvers/meetingActions.ts
+Rescheduled,viewer,0,,,,src/app/actions/resolvers/meetingActions.ts
+Postponed,organizer,2,reschedule_meeting; view_record,reschedule_meeting; view_record,,src/app/actions/resolvers/meetingActions.ts
+Postponed,host,2,reschedule_meeting; view_record,reschedule_meeting; view_record,,src/app/actions/resolvers/meetingActions.ts
+Postponed,secretary,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Postponed,approver,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Postponed,participant,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Postponed,viewer,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Published,organizer,17,start; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,start,src/app/actions/resolvers/meetingActions.ts
+Published,host,17,start; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,start,src/app/actions/resolvers/meetingActions.ts
+Published,secretary,15,join; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness,manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness,join,src/app/actions/resolvers/meetingActions.ts
+Published,approver,0,,,,src/app/actions/resolvers/meetingActions.ts
+Published,participant,2,join; track_acknowledgements,track_acknowledgements,join,src/app/actions/resolvers/meetingActions.ts
+Published,viewer,0,,,,src/app/actions/resolvers/meetingActions.ts
+Ready to Start,organizer,17,start; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,start,src/app/actions/resolvers/meetingActions.ts
+Ready to Start,host,17,start; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness; reschedule_meeting; cancel,start,src/app/actions/resolvers/meetingActions.ts
+Ready to Start,secretary,15,join; manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness,manage_participants; send_invitations; manage_rsvp; confirm_participants; assign_alternate; add_external_invitee; add_document; upload_new_version; create_board_pack; publish_board_pack; track_acknowledgements; send_reminders; review_quorum; resolve_readiness,join,src/app/actions/resolvers/meetingActions.ts
+Ready to Start,approver,0,,,,src/app/actions/resolvers/meetingActions.ts
+Ready to Start,participant,2,join; track_acknowledgements,track_acknowledgements,join,src/app/actions/resolvers/meetingActions.ts
+Ready to Start,viewer,0,,,,src/app/actions/resolvers/meetingActions.ts
+In Progress,organizer,7,continue_meeting; review_quorum; record_attendance; verify_quorum; add_conflict_declaration; assign_action_item; end_meeting,continue_meeting; review_quorum; record_attendance; verify_quorum; add_conflict_declaration; assign_action_item; end_meeting,,src/app/actions/resolvers/meetingActions.ts
+In Progress,host,7,continue_meeting; review_quorum; record_attendance; verify_quorum; add_conflict_declaration; assign_action_item; end_meeting,continue_meeting; review_quorum; record_attendance; verify_quorum; add_conflict_declaration; assign_action_item; end_meeting,,src/app/actions/resolvers/meetingActions.ts
+In Progress,secretary,6,rejoin; review_quorum; record_attendance; verify_quorum; add_conflict_declaration; assign_action_item,rejoin; review_quorum; record_attendance; verify_quorum; add_conflict_declaration; assign_action_item,,src/app/actions/resolvers/meetingActions.ts
+In Progress,approver,0,,,,src/app/actions/resolvers/meetingActions.ts
+In Progress,participant,1,rejoin,rejoin,,src/app/actions/resolvers/meetingActions.ts
+In Progress,viewer,0,,,,src/app/actions/resolvers/meetingActions.ts
+Paused,organizer,1,resume_meeting,resume_meeting,,src/app/actions/resolvers/meetingActions.ts
+Paused,host,1,resume_meeting,resume_meeting,,src/app/actions/resolvers/meetingActions.ts
+Paused,secretary,1,rejoin,rejoin,,src/app/actions/resolvers/meetingActions.ts
+Paused,approver,0,,,,src/app/actions/resolvers/meetingActions.ts
+Paused,participant,1,rejoin,rejoin,,src/app/actions/resolvers/meetingActions.ts
+Paused,viewer,0,,,,src/app/actions/resolvers/meetingActions.ts
+On Break,organizer,1,resume_break,resume_break,,src/app/actions/resolvers/meetingActions.ts
+On Break,host,1,resume_break,resume_break,,src/app/actions/resolvers/meetingActions.ts
+On Break,secretary,1,rejoin,rejoin,,src/app/actions/resolvers/meetingActions.ts
+On Break,approver,0,,,,src/app/actions/resolvers/meetingActions.ts
+On Break,participant,1,rejoin,rejoin,,src/app/actions/resolvers/meetingActions.ts
+On Break,viewer,0,,,,src/app/actions/resolvers/meetingActions.ts
+Adjourned,organizer,2,resume_adjourned; reschedule_meeting,resume_adjourned; reschedule_meeting,,src/app/actions/resolvers/meetingActions.ts
+Adjourned,host,2,resume_adjourned; reschedule_meeting,resume_adjourned; reschedule_meeting,,src/app/actions/resolvers/meetingActions.ts
+Adjourned,secretary,0,,,,src/app/actions/resolvers/meetingActions.ts
+Adjourned,approver,0,,,,src/app/actions/resolvers/meetingActions.ts
+Adjourned,participant,0,,,,src/app/actions/resolvers/meetingActions.ts
+Adjourned,viewer,0,,,,src/app/actions/resolvers/meetingActions.ts
+Awaiting Minutes,organizer,5,view_record; review_minutes; publish_minutes; action_followup; meeting_feedback,view_record; review_minutes; publish_minutes; action_followup; meeting_feedback,,src/app/actions/resolvers/meetingActions.ts
+Awaiting Minutes,host,5,view_record; review_minutes; publish_minutes; action_followup; meeting_feedback,view_record; review_minutes; publish_minutes; action_followup; meeting_feedback,,src/app/actions/resolvers/meetingActions.ts
+Awaiting Minutes,secretary,6,prepare_minutes; view_record; review_minutes; publish_minutes; action_followup; meeting_feedback,prepare_minutes; view_record; review_minutes; publish_minutes; action_followup; meeting_feedback,,src/app/actions/resolvers/meetingActions.ts
+Awaiting Minutes,approver,4,view_record; review_minutes; publish_minutes; action_followup,view_record; review_minutes; publish_minutes; action_followup,,src/app/actions/resolvers/meetingActions.ts
+Awaiting Minutes,participant,2,view_record; meeting_feedback,view_record; meeting_feedback,,src/app/actions/resolvers/meetingActions.ts
+Awaiting Minutes,viewer,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Completed,organizer,7,view_record; create_next_meeting; review_minutes; publish_minutes; action_followup; meeting_feedback; archive_meeting,view_record; create_next_meeting; review_minutes; publish_minutes; action_followup; meeting_feedback; archive_meeting,,src/app/actions/resolvers/meetingActions.ts
+Completed,host,7,view_record; create_next_meeting; review_minutes; publish_minutes; action_followup; meeting_feedback; archive_meeting,view_record; create_next_meeting; review_minutes; publish_minutes; action_followup; meeting_feedback; archive_meeting,,src/app/actions/resolvers/meetingActions.ts
+Completed,secretary,7,view_record; create_next_meeting; review_minutes; publish_minutes; action_followup; meeting_feedback; archive_meeting,view_record; create_next_meeting; review_minutes; publish_minutes; action_followup; meeting_feedback; archive_meeting,,src/app/actions/resolvers/meetingActions.ts
+Completed,approver,5,view_record; review_minutes; publish_minutes; action_followup; archive_meeting,view_record; review_minutes; publish_minutes; action_followup; archive_meeting,,src/app/actions/resolvers/meetingActions.ts
+Completed,participant,2,view_record; meeting_feedback,view_record; meeting_feedback,,src/app/actions/resolvers/meetingActions.ts
+Completed,viewer,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Minutes Approved,organizer,7,view_record; create_next_meeting; review_minutes; publish_minutes; action_followup; meeting_feedback; archive_meeting,view_record; create_next_meeting; review_minutes; publish_minutes; action_followup; meeting_feedback; archive_meeting,,src/app/actions/resolvers/meetingActions.ts
+Minutes Approved,host,7,view_record; create_next_meeting; review_minutes; publish_minutes; action_followup; meeting_feedback; archive_meeting,view_record; create_next_meeting; review_minutes; publish_minutes; action_followup; meeting_feedback; archive_meeting,,src/app/actions/resolvers/meetingActions.ts
+Minutes Approved,secretary,7,view_record; create_next_meeting; review_minutes; publish_minutes; action_followup; meeting_feedback; archive_meeting,view_record; create_next_meeting; review_minutes; publish_minutes; action_followup; meeting_feedback; archive_meeting,,src/app/actions/resolvers/meetingActions.ts
+Minutes Approved,approver,5,view_record; review_minutes; publish_minutes; action_followup; archive_meeting,view_record; review_minutes; publish_minutes; action_followup; archive_meeting,,src/app/actions/resolvers/meetingActions.ts
+Minutes Approved,participant,2,view_record; meeting_feedback,view_record; meeting_feedback,,src/app/actions/resolvers/meetingActions.ts
+Minutes Approved,viewer,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Archived,organizer,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Archived,host,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Archived,secretary,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Archived,approver,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Archived,participant,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Archived,viewer,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Cancelled,organizer,3,view_record; create_next_meeting; archive,view_record; create_next_meeting; archive,,src/app/actions/resolvers/meetingActions.ts
+Cancelled,host,2,view_record; create_next_meeting,view_record; create_next_meeting,,src/app/actions/resolvers/meetingActions.ts
+Cancelled,secretary,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Cancelled,approver,2,view_record; archive,view_record; archive,,src/app/actions/resolvers/meetingActions.ts
+Cancelled,participant,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts
+Cancelled,viewer,1,view_record,view_record,,src/app/actions/resolvers/meetingActions.ts

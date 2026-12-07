@@ -69,6 +69,9 @@ export interface FormField {
   max?: number;
   integer?: boolean;
   numberStep?: number | "any";
+  minLength?: number;
+  maxLength?: number;
+  pattern?: string;
   condition?: { field: string; value: string | string[] | boolean | number };
   /** Opt-in typed visibility for dynamic forms with an authoritative condition contract. */
   visibleWhen?: (values: Readonly<Record<string, EntryFormValue>>) => boolean;
@@ -492,19 +495,38 @@ export function EntryForm({
       } else if (f.type === "repeatable-group") {
         // validate sub-rows individually
       } else {
-        const trimmed = (strValues[id] ?? "").trim();
+        const rawVal = strValues[id] ?? "";
+        const trimmed = rawVal.trim();
         if (f.required && !trimmed) {
           errs[id] = req;
-        } else if (f.type === "number" && trimmed !== "") {
-          const parsed = Number(trimmed);
-          if (!Number.isFinite(parsed)) {
-            errs[id] = "Enter a valid number";
-          } else if (f.integer && !Number.isInteger(parsed)) {
-            errs[id] = "Enter a whole number";
-          } else if (f.min !== undefined && parsed < f.min) {
-            errs[id] = `Enter a value of at least ${f.min}`;
-          } else if (f.max !== undefined && parsed > f.max) {
-            errs[id] = `Enter a value of ${f.max} or less`;
+        } else if (trimmed !== "") {
+          if (f.minLength !== undefined && trimmed.length < f.minLength) {
+            errs[id] = `Enter at least ${f.minLength} characters`;
+          } else if (f.maxLength !== undefined && trimmed.length > f.maxLength) {
+            errs[id] = `Enter ${f.maxLength} characters or fewer`;
+          } else if (f.pattern) {
+            try {
+              const re = new RegExp(f.pattern);
+              if (!re.test(rawVal)) {
+                errs[id] = "Value does not match the required format";
+              }
+            } catch {
+              errs[id] = "Field has an invalid pattern configuration";
+            }
+          }
+          if (!errs[id] && f.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+            errs[id] = "Enter a valid email address";
+          } else if (!errs[id] && f.type === "number") {
+            const parsed = Number(trimmed);
+            if (!Number.isFinite(parsed)) {
+              errs[id] = "Enter a valid number";
+            } else if (f.integer && !Number.isInteger(parsed)) {
+              errs[id] = "Enter a whole number";
+            } else if (f.min !== undefined && parsed < f.min) {
+              errs[id] = `Enter a value of at least ${f.min}`;
+            } else if (f.max !== undefined && parsed > f.max) {
+              errs[id] = `Enter a value of ${f.max} or less`;
+            }
           }
         }
       }
@@ -638,27 +660,67 @@ export function EntryForm({
 
       case "radio":
         if (f.variant === "segmented") {
+          const segOpts = f.options ?? [];
+          const currentVal = strValues[id] ?? f.defaultValue;
+          const activeIndex = segOpts.findIndex((o) => optionValue(o) === currentVal);
+          const tabStopIndex = activeIndex >= 0 ? activeIndex : 0;
+          const labelId = `${id}-label`;
+          const helperId = `${id}-helper`;
+
+          const handleSegmentedKeyDown = (
+            e: React.KeyboardEvent<HTMLButtonElement>,
+            currentIdx: number,
+          ) => {
+            if (isFieldDisabled || segOpts.length === 0) return;
+            let nextIdx: number | null = null;
+            if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+              nextIdx = (currentIdx + 1) % segOpts.length;
+            } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+              nextIdx = (currentIdx - 1 + segOpts.length) % segOpts.length;
+            } else if (e.key === "Home") {
+              nextIdx = 0;
+            } else if (e.key === "End") {
+              nextIdx = segOpts.length - 1;
+            }
+            if (nextIdx === null) return;
+            e.preventDefault();
+            const nextVal = optionValue(segOpts[nextIdx]);
+            setStr(id, nextVal);
+            const groupEl = e.currentTarget.closest('[role="radiogroup"]');
+            const buttons = groupEl?.querySelectorAll<HTMLButtonElement>('[role="radio"]:not([disabled])');
+            buttons?.[nextIdx]?.focus();
+          };
+
           return (
             <div key={id} className={cls}>
               <div className="seg-radio__group">
-                <span className="seg-radio__label">
+                <span id={labelId} className="seg-radio__label">
                   {f.label}{f.required && <span className="seg-radio__req" aria-hidden="true"> *</span>}
                 </span>
-                <div className="seg-radio" role="radiogroup" aria-label={f.label} aria-required={f.required}>
-                  {(f.options ?? []).map((o, oi) => {
+                <div
+                  className="seg-radio"
+                  role="radiogroup"
+                  aria-labelledby={labelId}
+                  aria-describedby={err || f.helper ? helperId : undefined}
+                  aria-required={f.required}
+                  aria-invalid={err ? true : undefined}
+                >
+                  {segOpts.map((o, oi) => {
                     const val = optionValue(o);
                     const lbl = optionLabel(o);
                     const Icon = f.optionIcons?.[oi];
-                    const isActive = (strValues[id] ?? f.defaultValue) === val;
+                    const isActive = currentVal === val;
                     return (
                       <button
                         key={val}
                         type="button"
                         role="radio"
                         aria-checked={isActive}
+                        tabIndex={isFieldDisabled ? -1 : oi === tabStopIndex ? 0 : -1}
                         disabled={isFieldDisabled}
                         className={`seg-radio__btn${isActive ? " seg-radio__btn--active" : ""}`}
                         onClick={() => setStr(id, val)}
+                        onKeyDown={(e) => handleSegmentedKeyDown(e, oi)}
                       >
                         {Icon && <Icon size={14} strokeWidth={2} aria-hidden="true" />}
                         {lbl}
@@ -666,7 +728,15 @@ export function EntryForm({
                     );
                   })}
                 </div>
-                {(err || f.helper) && <div className="seg-radio__helper">{err || f.helper}</div>}
+                {(err || f.helper) && (
+                  <div
+                    id={helperId}
+                    role={err ? "alert" : undefined}
+                    className="seg-radio__helper"
+                  >
+                    {err || f.helper}
+                  </div>
+                )}
               </div>
             </div>
           );

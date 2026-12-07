@@ -1,0 +1,114 @@
+{
+  "schema_version": "1.0.0",
+  "generated_at": "2026-12-07T10:40:11.432Z",
+  "baseline_main_sha": "3af46726289ed3437c43588c8c409a23e31e26f1",
+  "ownership": {
+    "frontend_ux_ui": "Gemini (executed in this workspace)",
+    "sql_api_backend_ci_release": "ChatGPT Work (Controller #67 / PR #340)"
+  },
+  "release_flags": {
+    "regular_live_meetings": true,
+    "QUICK_MEETINGS_RELEASED": false,
+    "AI_01_deferred": true,
+    "AD_07_unchanged": true
+  },
+  "frozen_frontend_contracts": [
+    {
+      "name": "convay_meeting_template_manage",
+      "transport": "POST /rest/v1/rpc/convay_meeting_template_manage",
+      "source": "src/app/services/saas/meetingTemplateControl.ts",
+      "actions": [
+        "list",
+        "read",
+        "create",
+        "revise",
+        "publish",
+        "copy"
+      ],
+      "request_envelope": {
+        "p_action": "string",
+        "p_payload": "object"
+      },
+      "invariants": [
+        "UUID request_id required on mutations and reused across retries (UX-G09)",
+        "Readback verification via readManagedTemplate + assertTemplateMutationReadback",
+        "Strict tenant_id match checked on list/read/mutation readback",
+        "meeting_activation_enabled must equal false",
+        "1..20 ordered steps, max 30 fields per step"
+      ],
+      "status": "FROZEN_PRESERVED"
+    },
+    {
+      "name": "convay_entity_records",
+      "transport": "GET /rest/v1/convay_entity_records",
+      "source": "src/app/pages/return-register/meetingDraftResume.ts; meetingApprovalPrerequisite.ts; CustomLifecycleAnswers.tsx",
+      "entities": [
+        "bms.meetings",
+        "bms.meetingParticipantLinks",
+        "bms.meetingAgendaLinks",
+        "bms.meetingDocumentLinks",
+        "bms.participants",
+        "bms.rsvp",
+        "bms.boardpacks",
+        "bms.govbodies",
+        "bms.users",
+        "bms.agenda",
+        "bms.conflicts",
+        "bms.attendance",
+        "bms.actions",
+        "bms.decisions",
+        "bms.resolutions",
+        "bms.minutes",
+        "bms.liveSessions"
+      ],
+      "status": "FROZEN_PRESERVED"
+    },
+    {
+      "name": "convay_delete_draft_meeting",
+      "transport": "POST /rest/v1/rpc/convay_delete_draft_meeting",
+      "source": "src/app/pages/return-register/meetingDraftDeletion.ts",
+      "status": "FROZEN_PRESERVED"
+    },
+    {
+      "name": "convay_create_next_meeting",
+      "transport": "POST /rest/v1/rpc/convay_create_next_meeting",
+      "source": "src/app/pages/return-register/meetingNextCreation.ts",
+      "status": "FROZEN_PRESERVED"
+    },
+    {
+      "name": "convay-livekit",
+      "transport": "POST /functions/v1/convay-livekit",
+      "source": "src/app/pages/meetings/LiveMeetingMedia.tsx",
+      "status": "FROZEN_PRESERVED"
+    },
+    {
+      "name": "convay-attendance",
+      "transport": "POST /functions/v1/convay-attendance",
+      "source": "src/app/pages/meetings/regularMeetingAttendanceTransport.ts",
+      "status": "FROZEN_PRESERVED"
+    }
+  ],
+  "requested_backend_extensions_for_chatgpt_work": [
+    {
+      "gap_id": "UX-G08",
+      "rpc": "convay_meeting_template_manage(p_action = \"list\")",
+      "current_frontend_behavior": "Renders truthful status notice in SelectMeetingTemplateModal when templates.length >= 100 while preserving existing single-request contract.",
+      "requested_extension": "Optional server-side pagination/search (limit, offset/cursor, query, total_count) without breaking existing { templates } response.",
+      "blocking_standalone_frontend": false
+    },
+    {
+      "gap_id": "UX-G02 / UX-G03",
+      "entity": "bms.conflicts & bms.attendance & bms.actions",
+      "current_frontend_behavior": "Frontend selects strictly by authoritative participant_id and agenda_id and disambiguates duplicate names/titles in UI; persists backward-compatible fields plus ID fields where supported.",
+      "requested_extension": "Confirm SQL/RLS column support & foreign-key/index validation for explicit participant_id and agenda_id on bms.conflicts, bms.attendance, and bms.actions so duplicate display names are uniquely constrained server-side.",
+      "blocking_standalone_frontend": false
+    },
+    {
+      "gap_id": "UX-G11",
+      "workflow": ".github/workflows/* (protected — not modified by Gemini)",
+      "current_frontend_behavior": "Executable Playwright CLI suite verified locally in src/test/e2e/v3-template-workflow.playwright.mjs with hard assert() gates.",
+      "requested_extension": "Wire runnable Playwright browser verification step into protected CI workflow alongside tsc, Vitest, and production build.",
+      "blocking_standalone_frontend": false
+    }
+  ]
+}
