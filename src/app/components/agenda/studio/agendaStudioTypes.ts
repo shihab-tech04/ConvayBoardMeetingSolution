@@ -9,6 +9,7 @@ export type AgendaTemplateKey =
 export interface AgendaTemplateDefinition {
   key: AgendaTemplateKey;
   title: string;
+  titleBn: string;
   revision: number;
   summary: string;
   density: "comfortable" | "compact" | "formal";
@@ -19,6 +20,7 @@ export const AGENDA_TEMPLATES: readonly AgendaTemplateDefinition[] = [
   {
     key: "classic_board",
     title: "Classic board agenda",
+    titleBn: "ক্লাসিক বোর্ড এজেন্ডা",
     revision: 1,
     summary: "Balanced governance layout with numbered sections, presenter metadata, and clean decision callouts.",
     density: "comfortable",
@@ -27,6 +29,7 @@ export const AGENDA_TEMPLATES: readonly AgendaTemplateDefinition[] = [
   {
     key: "modern_corporate",
     title: "Modern corporate",
+    titleBn: "আধুনিক কর্পোরেট",
     revision: 1,
     summary: "Clean executive document styling with high-contrast section headers and tabular time budgets.",
     density: "comfortable",
@@ -35,6 +38,7 @@ export const AGENDA_TEMPLATES: readonly AgendaTemplateDefinition[] = [
   {
     key: "formal_governance",
     title: "Formal governance",
+    titleBn: "আনুষ্ঠানিক গভর্ন্যান্স",
     revision: 1,
     summary: "Structured board secretarial register format highlighting voting, confidentiality, and sign-off blocks.",
     density: "formal",
@@ -43,6 +47,7 @@ export const AGENDA_TEMPLATES: readonly AgendaTemplateDefinition[] = [
   {
     key: "compact_agenda",
     title: "Compact agenda",
+    titleBn: "সংক্ষিপ্ত এজেন্ডা",
     revision: 1,
     summary: "Space-efficient multi-item briefing sheet that preserves every governance field without omission.",
     density: "compact",

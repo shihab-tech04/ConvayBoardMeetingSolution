@@ -1,5 +1,5 @@
 import React from "react";
-import { ArrowLeft, ArrowRight, Check, LayoutTemplate } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, LayoutTemplate, X } from "lucide-react";
 import type {
   AgendaDocumentLink,
   AgendaSubmission,
@@ -28,6 +28,7 @@ export interface AgendaTemplateGalleryViewProps {
   onSelectTemplate: (templateKey: AgendaTemplateKey) => void;
   onBackToBuilder: () => void;
   onContinueToSend: () => void;
+  onCloseModal?: () => void;
 }
 
 export function AgendaTemplateGalleryView({
@@ -43,6 +44,7 @@ export function AgendaTemplateGalleryView({
   onSelectTemplate,
   onBackToBuilder,
   onContinueToSend,
+  onCloseModal,
 }: AgendaTemplateGalleryViewProps) {
   const copy = AGENDA_STUDIO_COPY[locale].templates;
   const activeIndex = Math.max(
@@ -61,56 +63,98 @@ export function AgendaTemplateGalleryView({
   return (
     <div
       data-testid="agenda-template-gallery"
-      style={{ maxWidth: 1180, margin: "0 auto", padding: "20px 24px 48px" }}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        minHeight: 0,
+        backgroundColor: "var(--color-background)",
+      }}
     >
-      <div
+      <header
         style={{
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
           gap: 12,
-          marginBottom: 18,
+          padding: "10px 20px",
+          backgroundColor: "var(--color-surface)",
+          borderBottom: "1px solid var(--color-border)",
+          flexShrink: 0,
           flexWrap: "wrap",
         }}
       >
-        <Button
-          variant="ghost"
-          size="sm"
-          leadingIcon={ArrowLeft}
-          onClick={onBackToBuilder}
-          disabled={saving}
-        >
-          {copy.backToBuilder}
-        </Button>
-
-        <Button
-          variant="primary"
-          size="sm"
-          trailingIcon={ArrowRight}
-          onClick={onContinueToSend}
-          disabled={saving}
-        >
-          {copy.continueToSend}
-        </Button>
-      </div>
-
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--color-primary)", fontSize: "0.78rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" }}>
-          <LayoutTemplate size={14} aria-hidden="true" />
-          <span>{locale === "bn" ? "ডকুমেন্ট ফরম্যাটিং" : "Document Formatting"}</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexWrap: "wrap" }}>
+          <Button
+            variant="ghost"
+            size="sm"
+            leadingIcon={ArrowLeft}
+            onClick={onBackToBuilder}
+            disabled={saving}
+          >
+            {copy.backToBuilder}
+          </Button>
+          <span style={{ fontSize: "0.88rem", fontWeight: 700, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 320 }}>
+            {root.agenda_title || "Untitled Agenda"}
+          </span>
+          <span
+            style={{
+              fontSize: "0.73rem",
+              fontWeight: 700,
+              fontVariantNumeric: "tabular-nums",
+              color: "var(--color-text-secondary)",
+              padding: "2px 7px",
+              borderRadius: 4,
+              backgroundColor: "var(--color-surface-secondary)",
+            }}
+          >
+            v{studioMeta.business_version}
+          </span>
         </div>
-        <h1 style={{ margin: "4px 0 6px", fontSize: "1.25rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
-          {copy.heading}
-        </h1>
-        <p style={{ margin: 0, fontSize: "0.85rem", color: "var(--color-text-secondary)", maxWidth: 720 }}>
-          {copy.subheading}
-        </p>
-      </div>
 
-      <div
-        role="radiogroup"
-        aria-label={copy.heading}
-        onKeyDown={handleGroupKeyDown}
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <Button
+            variant="primary"
+            size="sm"
+            trailingIcon={ArrowRight}
+            onClick={onContinueToSend}
+            disabled={saving}
+          >
+            {copy.continueToSend}
+          </Button>
+          {onCloseModal && (
+            <button
+              type="button"
+              onClick={onCloseModal}
+              disabled={saving}
+              className="app-modal-close"
+              aria-label={locale === "bn" ? "বন্ধ করুন" : "Close modal"}
+            >
+              <X size={16} strokeWidth={2} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+        <div style={{ maxWidth: 1180, margin: "0 auto", padding: "20px 24px 48px" }}>
+          <div style={{ marginBottom: 20 }}>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--color-primary)", fontSize: "0.78rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+              <LayoutTemplate size={14} aria-hidden="true" />
+              <span>{locale === "bn" ? "ডকুমেন্ট ফরম্যাটিং" : "Document Formatting"}</span>
+            </div>
+            <h1 style={{ margin: "4px 0 6px", fontSize: "1.25rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
+              {copy.heading}
+            </h1>
+            <p style={{ margin: 0, fontSize: "0.85rem", color: "var(--color-text-secondary)", maxWidth: 720 }}>
+              {copy.subheading}
+            </p>
+          </div>
+
+          <div
+            role="radiogroup"
+            aria-label={copy.heading}
+            onKeyDown={handleGroupKeyDown}
         style={{
           display: "grid",
           gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
@@ -216,6 +260,8 @@ export function AgendaTemplateGalleryView({
             </button>
           );
         })}
+          </div>
+        </div>
       </div>
     </div>
   );

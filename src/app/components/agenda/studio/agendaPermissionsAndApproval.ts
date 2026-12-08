@@ -385,12 +385,12 @@ export function deriveActorScopeForAgenda(
   const status = agenda.approval_status ?? "Draft";
   const isArchived = status === "Archived" || Boolean(agenda.archived_at);
 
-  // Strict user_id identity matching — never match by display name (submitted_by).
+  // Strict user_id identity matching — never match by display name (submitted_by)
+  // and never treat owner_user_id or presenter_user_id as maker when created_by is recorded.
   const createdById = (agenda as { created_by?: string }).created_by;
   const isMaker =
     Boolean(currentUserId) &&
-    (agenda.owner_user_id === currentUserId ||
-      (Boolean(createdById) && createdById === currentUserId));
+    (createdById ? createdById === currentUserId : agenda.owner_user_id === currentUserId);
 
   const presenterId = (agenda as unknown as Record<string, string>).presenter_user_id;
   const isPresenter = Boolean(currentUserId && presenterId && presenterId === currentUserId);
@@ -426,14 +426,27 @@ export function deriveActorScopeForAgenda(
       myDecision.decision === "pending",
   );
 
-  // Studio-managed agendas scope current version visibility strictly to Maker, assigned To/CC on current version, or Super Admin.
+  // Studio-managed agendas scope current version visibility strictly:
+  // - Unsent Studio working drafts (no frozen snapshot for current business_version) are visible ONLY to Maker (never To/CC or blanket super_admin).
+  // - Submitted Studio versions are visible strictly to Maker, current-version To/CC, or Super Admin.
+  const hasStudioRecord = Boolean(
+    studioOverride ||
+      ((agenda as { agenda_studio?: unknown }).agenda_studio &&
+        typeof (agenda as { agenda_studio?: unknown }).agenda_studio === "object"),
+  );
   const hasStudioConfig =
     studio.recipients_to.length > 0 ||
     studio.recipients_cc.length > 0 ||
     studio.snapshots.length > 0;
-  const canViewCurrentVersion = hasStudioConfig
-    ? Boolean(isMaker || isToApprover || isCcRecipient || access.is_super_admin)
-    : Boolean(isMaker || isToApprover || isCcRecipient || access.is_super_admin || hasAccess("agd_view", access));
+  const hasFrozenCurrentSnap = studio.snapshots.some(
+    (s) => s.version_number === studio.business_version,
+  );
+  const isUnsentStudioDraft = hasStudioRecord && isEditableDraft && !hasFrozenCurrentSnap;
+  const canViewCurrentVersion = isUnsentStudioDraft
+    ? Boolean(isMaker)
+    : hasStudioConfig
+      ? Boolean(isMaker || isToApprover || isCcRecipient || access.is_super_admin)
+      : Boolean(isMaker || isToApprover || isCcRecipient || access.is_super_admin || hasAccess("agd_view", access));
 
   const canViewSnapshotVersion = (versionNumber: number): boolean => {
     if (isMaker || access.is_super_admin) return true;
@@ -1017,6 +1030,7 @@ export function prepareNewDraftVersion(
   return {
     ...studio,
     business_version: nextVersion,
+    template_confirmed: false,
     round_version: nextVersion,
     round_decisions: [],
     timeline: [...studio.timeline, event],

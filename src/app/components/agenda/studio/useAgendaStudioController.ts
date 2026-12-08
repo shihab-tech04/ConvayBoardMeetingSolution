@@ -54,6 +54,13 @@ import type { AgendaSetupGovernanceValues } from "./AgendaSetupView";
 
 export type AgendaStudioStage = "register" | "setup" | "builder" | "templates" | "send" | "review";
 
+export interface AgendaValidationFocus {
+  itemId: string;
+  fieldKey?: string;
+  message?: string;
+  nonce: number;
+}
+
 const EDITABLE_STATUSES = new Set(["Draft", "Incomplete", "Reopened", "Revision Requested"]);
 
 export function defaultSetupValues(userName: string, userId: string): AgendaSetupGovernanceValues {
@@ -167,8 +174,9 @@ export function useAgendaStudioController({
     title: string;
     message: string;
     dirtyIds: string[];
-    proceed: () => void;
+    proceed: (savedDescriptions?: Map<string, string>) => void | Promise<void>;
   } | null>(null);
+  const [validationFocus, setValidationFocus] = useState<AgendaValidationFocus | null>(null);
   const [partialSelfApprovalRecovery, setPartialSelfApprovalRecovery] = useState<{
     rootId: string;
     mode: "sole" | "partial";
@@ -262,10 +270,10 @@ export function useAgendaStudioController({
   }, [activeDescendants, activeRoot, activeStudioMeta.business_version, composerManager, composerScope]);
 
   const guardDirtyNavigation = useCallback(
-    (proceed: () => void, label = "leave the builder") => {
+    (proceed: (savedDescriptions?: Map<string, string>) => void | Promise<void>, label = "leave the builder") => {
       const dirtyIds = getActiveDirtyIds();
       if (dirtyIds.length === 0) {
-        proceed();
+        void proceed();
         return;
       }
       const dirtyTitles = dirtyIds
@@ -333,7 +341,7 @@ export function useAgendaStudioController({
       setSaveStatusText("Saved");
       setPendingNavigationConfirm(null);
       toast.success("Unsaved edits saved.");
-      pending.proceed();
+      await pending.proceed(sanitizedById);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not save unsaved edits.");
     } finally {
@@ -356,7 +364,7 @@ export function useAgendaStudioController({
     setDirtyComposer(false);
     setSaveStatusText("Saved");
     setPendingNavigationConfirm(null);
-    pending.proceed();
+    void pending.proceed();
   };
 
   const openCreateSetup = useCallback(() => {
@@ -375,6 +383,7 @@ export function useAgendaStudioController({
     setSetupTo([]);
     setSetupCc([]);
     setSetupErrors({});
+    setValidationFocus(null);
     setActionError(null);
     setPartialSelfApprovalRecovery(null);
     setSaveStatusText("New draft");
@@ -437,6 +446,7 @@ export function useAgendaStudioController({
       setSendSubject(cachedCover?.subject ?? (meta.subject || root.agenda_title || ""));
       setSendMessage(cachedCover?.message ?? (meta.message || ""));
       setActionError(null);
+      setValidationFocus(null);
       setPartialSelfApprovalRecovery(null);
       setSaveStatusText("Saved");
       setStage("builder");
@@ -460,6 +470,7 @@ export function useAgendaStudioController({
       setSelectedItemId(root.id);
       setSendSubject(meta.subject || root.agenda_title || "");
       setSendMessage(meta.message || "");
+      setValidationFocus(null);
       setActionError(null);
       setStage("review");
     },
@@ -470,12 +481,14 @@ export function useAgendaStudioController({
     if (stage === "builder") {
       guardDirtyNavigation(() => {
         setStage("register");
+        setValidationFocus(null);
         setActionError(null);
         setPartialSelfApprovalRecovery(null);
       }, "return to the Register");
       return;
     }
     setStage("register");
+    setValidationFocus(null);
     setActionError(null);
     setPartialSelfApprovalRecovery(null);
   }, [guardDirtyNavigation, stage]);
@@ -486,6 +499,7 @@ export function useAgendaStudioController({
         toast.error("Select a document template format before continuing to Final Send.");
         return;
       }
+      setValidationFocus(null);
       setActionError(null);
       setStage(nextStage);
     },
@@ -494,43 +508,86 @@ export function useAgendaStudioController({
 
   const goToTemplates = useCallback(() => {
     if (!activeRoot) return;
-    const proceedToTemplates = () => {
-      const freshActiveChildren = activeDescendants.filter((d) => d.approval_status !== "Archived");
+    const proceedToTemplates = async (savedDescriptions?: Map<string, string>) => {
+      let currentItems = registry.items;
+      try {
+        const res = await convayAuth.registry<AgendaSubmission>("bms.agenda", "list");
+        if (Array.isArray(res?.records) && res.records.length > 0) {
+          currentItems = res.records.map((r) => r.payload);
+        }
+      } catch {
+        // Fallback cleanly to current registry items when list mock/endpoint is absent
+      }
+      if (savedDescriptions && savedDescriptions.size > 0) {
+        currentItems = currentItems.map((item) =>
+          savedDescriptions.has(item.id)
+            ? { ...item, description: savedDescriptions.get(item.id)! }
+            : item,
+        );
+      }
+      const freshRoot = currentItems.find((a) => a.id === activeRoot.id) ?? activeRoot;
+      const freshActiveChildren = collectAgendaRegisterDescendants(freshRoot.id, currentItems).filter(
+        (d) => d.approval_status !== "Archived",
+      );
+      const freshMeta = readAgendaStudioMetadata(freshRoot);
       const builderRes = validateBuilderStage({
-        root: activeRoot,
+        root: freshRoot,
         activeChildren: freshActiveChildren,
         composerManager,
-        businessVersion: activeStudioMeta.business_version,
+        businessVersion: freshMeta.business_version,
         docLinks: linkReg.items,
         documents: docReg.items,
         versions: versionReg.items,
         userScope: composerScope,
       });
       if (!builderRes.valid) {
+        const firstIssue = builderRes.issues[0];
+        if (firstIssue?.itemId) {
+          setSelectedItemId(firstIssue.itemId);
+          setValidationFocus({
+            itemId: firstIssue.itemId,
+            fieldKey: firstIssue.fieldKey,
+            message: firstIssue.reason,
+            nonce: Date.now(),
+          });
+        }
         setActionError(builderRes.blockingReasons.join(" "));
         toast.error(builderRes.blockingReasons[0] ?? "Resolve builder issues before selecting a template.");
         return;
       }
+      setValidationFocus(null);
       setActionError(null);
       setStage("templates");
     };
     guardDirtyNavigation(proceedToTemplates, "continue to Template selection");
   }, [
-    activeDescendants,
     activeRoot,
-    activeStudioMeta.business_version,
     composerManager,
     composerScope,
     docReg.items,
     guardDirtyNavigation,
     linkReg.items,
+    registry.items,
     versionReg.items,
   ]);
 
-  const goToSendFromTemplates = useCallback(() => {
+  const goToSendFromTemplates = useCallback(async (): Promise<void> => {
     if (!activeRoot) return;
+    let currentItems = registry.items;
+    try {
+      const res = await convayAuth.registry<AgendaSubmission>("bms.agenda", "list");
+      if (Array.isArray(res?.records) && res.records.length > 0) {
+        currentItems = res.records.map((r) => r.payload);
+      }
+    } catch {
+      // Fallback cleanly to current registry items when list mock/endpoint is absent
+    }
+    const freshRoot = currentItems.find((a) => a.id === activeRoot.id) ?? activeRoot;
+    const freshMeta = readAgendaStudioMetadata(freshRoot);
     const confirmedStudio: AgendaStudioMetadata = {
-      ...activeStudioMeta,
+      ...freshMeta,
+      template_key: activeStudioMeta.template_key,
+      template_revision: activeStudioMeta.template_revision,
       template_confirmed: true,
     };
     const tplRes = validateTemplateStage(confirmedStudio);
@@ -538,23 +595,45 @@ export function useAgendaStudioController({
       toast.error(tplRes.error ?? "Select a document template.");
       return;
     }
-    const freshActiveChildren = activeDescendants.filter((d) => d.approval_status !== "Archived");
+    const freshActiveChildren = collectAgendaRegisterDescendants(freshRoot.id, currentItems).filter(
+      (d) => d.approval_status !== "Archived",
+    );
     const builderRes = validateBuilderStage({
-      root: activeRoot,
+      root: freshRoot,
       activeChildren: freshActiveChildren,
       composerManager,
-      businessVersion: activeStudioMeta.business_version,
+      businessVersion: confirmedStudio.business_version,
       docLinks: linkReg.items,
       documents: docReg.items,
       versions: versionReg.items,
       userScope: composerScope,
     });
     if (!builderRes.valid) {
+      const firstIssue = builderRes.issues[0];
+      if (firstIssue?.itemId) {
+        setSelectedItemId(firstIssue.itemId);
+        setValidationFocus({
+          itemId: firstIssue.itemId,
+          fieldKey: firstIssue.fieldKey,
+          message: firstIssue.reason,
+          nonce: Date.now(),
+        });
+      }
       setActionError(builderRes.blockingReasons.join(" "));
       toast.error(builderRes.blockingReasons[0] ?? "Resolve builder validation errors before sending.");
       return;
     }
-    const coverKey = getCoverDraftKey(activeRoot.id, activeStudioMeta.business_version);
+
+    const coverKey = getCoverDraftKey(freshRoot.id, confirmedStudio.business_version);
+    const persistedConfirmed = freshMeta.template_confirmed;
+    if (!persistedConfirmed) {
+      const ok = await handleSaveItemFields(freshRoot.id, { agenda_studio: confirmedStudio });
+      if (!ok) {
+        confirmedTemplatesRef.current.delete(coverKey);
+        return;
+      }
+    }
+
     confirmedTemplatesRef.current.add(coverKey);
     const cachedCover = coverDraftsRef.current.get(coverKey);
     const nextSubj = cachedCover?.subject ?? (activeStudioMeta.subject || activeRoot.agenda_title || "");
@@ -562,11 +641,9 @@ export function useAgendaStudioController({
     setSendSubject(nextSubj);
     setSendMessage(nextMsg);
     coverDraftsRef.current.set(coverKey, { subject: nextSubj, message: nextMsg });
+    setValidationFocus(null);
     setActionError(null);
     setStage("send");
-    if (!activeStudioMeta.template_confirmed) {
-      void handleSaveItemFields(activeRoot.id, { agenda_studio: confirmedStudio });
-    }
   }, [
     activeDescendants,
     activeRoot,
@@ -689,6 +766,7 @@ export function useAgendaStudioController({
         agenda_category: setupValues.agenda_category,
         submitting_division: setupValues.submitting_division.trim(),
         submitted_by: currentUser.name,
+        created_by: currentUser.id,
         presenter_user_id: setupValues.presenter_user_id,
         owner_user_id: setupValues.owner_user_id || currentUser.id,
         description: setupValues.summary,
@@ -702,7 +780,7 @@ export function useAgendaStudioController({
         financial_impact: setupValues.financial_impact.trim(),
         meeting_id: "",
         meeting_title: "",
-        submission_date: now.slice(0, 10),
+        submission_date: "",
         approval_status: "Draft",
         created_at: now,
         updated_at: now,
@@ -762,6 +840,7 @@ export function useAgendaStudioController({
         meeting_type: "",
         agenda_category: activeRoot.agenda_category || "Governance",
         submitted_by: currentUser.name,
+        created_by: currentUser.id,
         owner_user_id: activeRoot.owner_user_id ?? currentUser.id,
         presenter_user_id: "",
         submitting_division: "",
@@ -770,7 +849,7 @@ export function useAgendaStudioController({
         confidentiality: activeRoot.confidentiality ?? "Internal",
         estimated_duration: "15 min",
         voting_required: "No",
-        submission_date: now.slice(0, 10),
+        submission_date: "",
         approval_status: "Draft",
         created_at: now,
         updated_at: now,
@@ -1045,6 +1124,7 @@ export function useAgendaStudioController({
       ]);
       await registry.refresh?.();
       setSaveStatusText("Saved");
+      setValidationFocus((prev) => (prev && prev.itemId === itemId ? null : prev));
       return true;
     } catch (error) {
       setSaveStatusText("Save failed");
@@ -1062,6 +1142,7 @@ export function useAgendaStudioController({
     if (ok) {
       setDirtyComposer(false);
       setSaveStatusText("Saved");
+      setValidationFocus(null);
       toast.success("Description saved.");
     }
     return ok;
@@ -1203,7 +1284,13 @@ export function useAgendaStudioController({
       template_revision: tpl.revision,
       template_confirmed: true,
     });
-    await handleSaveItemFields(activeRoot.id, { agenda_studio: nextMeta });
+    const coverKey = getCoverDraftKey(activeRoot.id, nextMeta.business_version);
+    const ok = await handleSaveItemFields(activeRoot.id, { agenda_studio: nextMeta });
+    if (ok) {
+      confirmedTemplatesRef.current.add(coverKey);
+    } else {
+      confirmedTemplatesRef.current.delete(coverKey);
+    }
   };
 
   // ── Send & Conditional Self-Approval ────────────────────────────────────────
@@ -1294,6 +1381,7 @@ export function useAgendaStudioController({
         payload: {
           approval_status: "Pending Approval",
           meeting_readiness: "In Review",
+          submission_date: child.submission_date || now.slice(0, 10),
           approval_history: [
             ...(child.approval_history ?? []),
             {
@@ -1318,6 +1406,7 @@ export function useAgendaStudioController({
         payload: {
           approval_status: "Pending Approval",
           meeting_readiness: "In Review",
+          submission_date: activeRoot.submission_date || now.slice(0, 10),
           agenda_studio: fullSubmittedMeta,
           approval_history: [
             ...(activeRoot.approval_history ?? []),
@@ -1961,8 +2050,15 @@ export function useAgendaStudioController({
       ]);
 
       await registry.refresh?.();
+      confirmedTemplatesRef.current.delete(
+        getCoverDraftKey(activeRoot.id, activeStudioMeta.business_version),
+      );
+      confirmedTemplatesRef.current.delete(
+        getCoverDraftKey(activeRoot.id, nextMeta.business_version),
+      );
       composerManager.clearAgendaDrafts(activeRoot.id);
       setDirtyComposer(false);
+      setValidationFocus(null);
       setPartialSelfApprovalRecovery(null);
       setSelectedItemId(activeRoot.id);
       toast.success(`Draft v${nextMeta.business_version} ready in Builder.`);
@@ -2050,6 +2146,8 @@ export function useAgendaStudioController({
     setUnlinkConfirmTarget,
     pendingNavigationConfirm,
     setPendingNavigationConfirm,
+    validationFocus,
+    setValidationFocus,
     partialSelfApprovalRecovery,
     confirmSaveAndContinueNavigation,
     confirmDiscardAndContinueNavigation,

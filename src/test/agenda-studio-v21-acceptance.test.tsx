@@ -743,12 +743,13 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
     expect(createdBatch[1].payload.parent_agenda_id).toBe(createdBatch[0].payload.id);
 
     // Progress cleanly builder -> templates -> send (and confirm template_confirmed is set)
-    act(() => {
-      result.current.goToTemplates();
-    });
-    expect(result.current.stage).toBe("templates");
     await act(async () => {
-      result.current.goToSendFromTemplates();
+      result.current.goToTemplates();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(result.current.stage).toBe("templates"));
+    await act(async () => {
+      await result.current.goToSendFromTemplates();
     });
     expect(result.current.stage).toBe("send");
 
@@ -763,11 +764,13 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
     act(() => {
       result.current.setStage("builder");
     });
-    act(() => {
-      result.current.goToTemplates();
-    });
     await act(async () => {
-      result.current.goToSendFromTemplates();
+      result.current.goToTemplates();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(result.current.stage).toBe("templates"));
+    await act(async () => {
+      await result.current.goToSendFromTemplates();
     });
     expect(result.current.sendSubject).toBe("Custom Cover Subject Q4");
     expect(result.current.sendMessage).toBe("Please review Annex A carefully before Friday.");

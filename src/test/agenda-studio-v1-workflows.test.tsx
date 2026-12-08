@@ -210,6 +210,13 @@ const sampleLinks: AgendaDocumentLink[] = [
 describe("Convay Agenda Studio V1.0 — End-to-End Component Workflows", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    if (typeof Range !== "undefined" && typeof Range.prototype.getClientRects !== "function") {
+      Range.prototype.getClientRects = () => ({ length: 0, item: () => null, [Symbol.iterator]: function* () {} }) as unknown as DOMRectList;
+      Range.prototype.getBoundingClientRect = () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    }
+    if (typeof Element !== "undefined" && typeof Element.prototype.getClientRects !== "function") {
+      Element.prototype.getClientRects = () => ({ length: 0, item: () => null, [Symbol.iterator]: function* () {} }) as unknown as DOMRectList;
+    }
   });
 
   it("Setup view enforces email-style recipients, To/CC separation, and dual-grant admin guidance", () => {
@@ -286,7 +293,7 @@ describe("Convay Agenda Studio V1.0 — End-to-End Component Workflows", () => {
     expect(screen.getByRole("alert").textContent).toContain("Select at least one approver (To).");
   });
 
-  it("Builder renders 3 columns with NO duplicate description textarea, preserves Write/Ask AI drafts across switch, and guards stale AI suggestions", async () => {
+  it("Builder renders 3 columns with ONE unified TipTap composer (zero mode tabs, zero second textarea), supports /ai command with error retention & retry, and guards stale AI suggestions", async () => {
     const composerManager = new ScopedComposerStateManager();
     const resolveName = (id: string) => baseUsers.find((u) => u.id === id)?.name ?? id;
 
@@ -318,7 +325,7 @@ describe("Convay Agenda Studio V1.0 — End-to-End Component Workflows", () => {
 
     const baseMeta = createDefaultStudioMetadata({ business_version: 1 });
 
-    const { rerender } = render(
+    const { container, rerender } = render(
       <AgendaThreeColumnBuilder
         root={sampleRoot}
         childItems={[sampleChild1, sampleChild2]}
@@ -357,41 +364,44 @@ describe("Convay Agenda Studio V1.0 — End-to-End Component Workflows", () => {
       />,
     );
 
-    // Ensure there is ONLY ONE composer container and zero duplicate Description textarea above chat
+    // Ensure there is ONLY ONE unified composer container, ZERO Write/Ask AI mode tabs, and ZERO duplicate description/prompt textarea
     expect(screen.getAllByTestId("unified-bottom-composer")).toHaveLength(1);
+    expect(screen.queryByRole("tablist", { name: "Composer mode" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Ask AI" })).toBeNull();
     expect(screen.queryByLabelText(/^Description$/i)).toBeNull();
-
-    // Switch to Ask AI mode cleanly, verify prompt preserved on error + retry recovery works
-    const askTab = screen.getByRole("tab", { name: "Ask AI" });
-    fireEvent.click(askTab);
+    expect(screen.queryByPlaceholderText(/Ask AI to draft/i)).toBeNull();
 
     await waitFor(() => {
-      expect(screen.getByPlaceholderText(/Ask AI to draft/i)).toBeTruthy();
+      expect(screen.getByTitle("Start /ai prompt")).toBeTruthy();
     });
 
-    const aiBox = screen.getByPlaceholderText(/Ask AI to draft/i) as HTMLTextAreaElement;
-    fireEvent.change(aiBox, { target: { value: "Improve treasury briefing" } });
+    // Click the /ai toolbar button & type a command directly into the single ProseMirror composer
+    fireEvent.click(screen.getByTitle("Start /ai prompt"));
+    const proseMirror = container.querySelector(".ProseMirror") as HTMLElement;
+    expect(proseMirror).toBeTruthy();
+    fireEvent.input(proseMirror, { target: { textContent: "/ai Improve treasury briefing" } });
 
-    // Switch back to Write then return to Ask AI -> draft is preserved!
-    fireEvent.click(screen.getByRole("tab", { name: "Write" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Ask AI" }));
-    expect((screen.getByPlaceholderText(/Ask AI to draft/i) as HTMLTextAreaElement).value).toBe("Improve treasury briefing");
+    // Wait for composer to recognize /ai command and expose Ask AI submit button
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Ask AI" })).toBeTruthy();
+    });
+    expect(screen.queryByText(/Unsaved edit/i)).toBeNull();
 
-    // Trigger AI send (1st attempt fails & preserves prompt; Retry succeeds)
-    const sendBtn = screen.getByRole("button", { name: "Ask AI" });
-    fireEvent.click(sendBtn);
+    // Trigger AI send (1st attempt fails & retains /ai command inside unified composer; Retry succeeds)
+    fireEvent.click(screen.getByRole("button", { name: "Ask AI" }));
 
     await waitFor(() => {
       expect(screen.getByText(/Rate limit exceeded/i)).toBeTruthy();
     });
-    // Prompt was preserved on error!
-    expect((screen.getByPlaceholderText(/Ask AI to draft/i) as HTMLTextAreaElement).value).toBe("Improve treasury briefing");
+    expect(proseMirror.textContent).toContain("/ai Improve treasury briefing");
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
     await waitFor(() => {
       expect(screen.getByText(/Refined liquidity narrative with covenant details/i)).toBeTruthy();
     });
+    // /ai prompt did NOT overwrite persisted description when Ask AI ran
+    expect(onSaveDesc).not.toHaveBeenCalled();
 
     // Apply button is enabled for AGD-C1
     const applyBtn = screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement;

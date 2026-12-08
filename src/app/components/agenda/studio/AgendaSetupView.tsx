@@ -52,6 +52,7 @@ export interface AgendaSetupViewProps {
   currentUserId: string;
   errors: Record<string, string>;
   saving: boolean;
+  inModal?: boolean;
   onChangeValues: (patch: Partial<AgendaSetupGovernanceValues>) => void;
   onChangeRecipientsTo: (next: AgendaRecipient[]) => void;
   onChangeRecipientsCc: (next: AgendaRecipient[]) => void;
@@ -76,6 +77,7 @@ export function AgendaSetupView({
   currentUserId,
   errors,
   saving,
+  inModal = false,
   onChangeValues,
   onChangeRecipientsTo,
   onChangeRecipientsCc,
@@ -105,14 +107,19 @@ export function AgendaSetupView({
   const ccIdsSet = useMemo(() => new Set(recipientsCc.map((r) => r.user_id)), [recipientsCc]);
   const isDualGrantAdmin = hasDualMakerCheckerGrants(access);
 
-  const userNameOpts = ["— Select User —", ...activeUsers.map((u) => u.name)];
+  const userNameOpts = [
+    locale === "bn" ? "— ব্যবহারকারী নির্বাচন করুন —" : "— Select User —",
+    ...activeUsers.map((u) => u.name),
+  ];
   const bodyOpts = [
-    "— Select Governance Body —",
+    locale === "bn" ? "— গভর্ন্যান্স বডি নির্বাচন করুন —" : "— Select Governance Body —",
     ...new Set([...governanceBodyOptions, ...(values.committee ? [values.committee] : [])]),
   ];
   const uId = (name: string) =>
     !name || name.startsWith("—") ? "" : activeUsers.find((u) => u.name === name)?.id ?? "";
-  const uLabel = (id: string) => activeUsers.find((u) => u.id === id)?.name ?? "— Select User —";
+  const uLabel = (id: string) =>
+    activeUsers.find((u) => u.id === id)?.name ??
+    (locale === "bn" ? "— ব্যবহারকারী নির্বাচন করুন —" : "— Select User —");
 
   const recipientLiveCheck = validateAgendaSetupRecipients({
     title: values.title,
@@ -178,44 +185,57 @@ export function AgendaSetupView({
       : recipientLiveCheck.errors.recipientsCc);
 
   return (
-    <div data-testid="agenda-setup-view" style={{ maxWidth: 820, margin: "0 auto", padding: "20px 24px 48px" }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 16, flexWrap: "wrap" }}>
-        <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBack} disabled={saving}>
-          {copy.backToRegister}
-        </Button>
-        <div style={{ display: "flex", gap: 8 }}>
-          <Button variant="secondary" size="sm" onClick={onSaveDraft} disabled={saving || !values.title.trim()}>
-            {copy.saveDraft}
+    <div
+      data-testid="agenda-setup-view"
+      style={inModal ? undefined : { maxWidth: 820, margin: "0 auto", padding: "20px 24px 48px" }}
+    >
+      {!inModal && (
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 16, flexWrap: "wrap" }}>
+          <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBack} disabled={saving}>
+            {copy.backToRegister}
           </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            trailingIcon={ArrowRight}
-            onClick={() => {
-              if (govErrorsCount > 0) setGovernanceOpen(true);
-              onContinue();
-            }}
-            disabled={saving}
-          >
-            {copy.continueToBuilder}
-          </Button>
+          <div style={{ display: "flex", gap: 8 }}>
+            <Button variant="secondary" size="sm" onClick={onSaveDraft} disabled={saving || !values.title.trim()}>
+              {copy.saveDraft}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              trailingIcon={ArrowRight}
+              onClick={() => {
+                if (govErrorsCount > 0) setGovernanceOpen(true);
+                onContinue();
+              }}
+              disabled={saving}
+            >
+              {copy.continueToBuilder}
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
 
       <section
-        style={{
-          background: "var(--color-surface)",
-          border: "1px solid var(--color-border)",
-          borderRadius: 10,
-          padding: "24px",
-        }}
+        style={
+          inModal
+            ? undefined
+            : {
+                background: "var(--color-surface)",
+                border: "1px solid var(--color-border)",
+                borderRadius: 10,
+                padding: "24px",
+              }
+        }
       >
-        <h1 style={{ margin: "0 0 4px", fontSize: "1.2rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
-          {mode === "edit" ? (values.title || copy.heading) : copy.heading}
-        </h1>
-        <p style={{ margin: "0 0 20px", fontSize: "0.84rem", color: "var(--color-text-secondary)" }}>
-          {copy.subheading}
-        </p>
+        {!inModal && (
+          <>
+            <h1 style={{ margin: "0 0 4px", fontSize: "1.2rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
+              {mode === "edit" ? (values.title || copy.heading) : copy.heading}
+            </h1>
+            <p style={{ margin: "0 0 20px", fontSize: "0.84rem", color: "var(--color-text-secondary)" }}>
+              {copy.subheading}
+            </p>
+          </>
+        )}
 
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <AppTextField

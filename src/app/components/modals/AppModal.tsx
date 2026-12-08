@@ -39,6 +39,10 @@ export interface AppModalProps {
   subtitle?: string;
   /** Short visible labels for each step (same order as steps). When provided, displayed in the card; full steps[] names are used as aria-labels. */
   stepShortLabels?: string[];
+  /** Hide default modal header when child renders its own compact workspace header (keeps accessible sr-only title). */
+  hideHeader?: boolean;
+  /** Remove default body padding/scroll wrapper for custom multi-pane flex layouts. */
+  flushBody?: boolean;
 }
 
 const SIZE_CLASS: Record<string, string> = {
@@ -99,6 +103,8 @@ export function AppModal({
   stepIcons,
   stepErrors,
   stepShortLabels,
+  hideHeader = false,
+  flushBody = false,
 }: AppModalProps) {
   const titleId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -127,15 +133,17 @@ export function AppModal({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, hasUnsavedChanges, onClose]);
 
-  // Auto-focus close button
+  // Auto-focus close button (or panel when header is custom)
   useEffect(() => {
     if (open) {
       const t = setTimeout(() => {
-        if (isTopAppModal(panelRef.current)) closeRef.current?.focus();
+        if (isTopAppModal(panelRef.current)) {
+          (closeRef.current ?? panelRef.current)?.focus();
+        }
       }, 60);
       return () => clearTimeout(t);
     }
-  }, [open]);
+  }, [open, hideHeader]);
 
   // Body scroll lock (ref-counted for nested/stacked modals)
   useEffect(() => {
@@ -176,24 +184,28 @@ export function AppModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="app-modal-header">
-          <div className="app-modal-header__leading">
-            {icon && <span className="app-modal-header__icon" aria-hidden="true">{icon}</span>}
-            <div className="app-modal-header__title-group">
-              <h2 id={titleId} className="app-modal-header__title">{title}</h2>
-              {subtitle && <p className="app-modal-header__subtitle">{subtitle}</p>}
+        {hideHeader ? (
+          <h2 id={titleId} className="sr-only">{title}</h2>
+        ) : (
+          <div className="app-modal-header">
+            <div className="app-modal-header__leading">
+              {icon && <span className="app-modal-header__icon" aria-hidden="true">{icon}</span>}
+              <div className="app-modal-header__title-group">
+                <h2 id={titleId} className="app-modal-header__title">{title}</h2>
+                {subtitle && <p className="app-modal-header__subtitle">{subtitle}</p>}
+              </div>
             </div>
+            <button
+              ref={closeRef}
+              onClick={handleClose}
+              className="app-modal-close"
+              type="button"
+              aria-label="Close modal"
+            >
+              <X size={16} strokeWidth={2} aria-hidden="true" />
+            </button>
           </div>
-          <button
-            ref={closeRef}
-            onClick={handleClose}
-            className="app-modal-close"
-            type="button"
-            aria-label="Close modal"
-          >
-            <X size={16} strokeWidth={2} aria-hidden="true" />
-          </button>
-        </div>
+        )}
 
         {/* Card-based stepper */}
         {steps && steps.length > 1 && (
@@ -264,7 +276,7 @@ export function AppModal({
         )}
 
         {/* Body */}
-        <div className="app-modal-body">{children}</div>
+        <div className={flushBody ? "app-modal-body app-modal-body--flush" : "app-modal-body"}>{children}</div>
 
         {/* Footer */}
         {footer && <div className="app-modal-footer">{footer}</div>}

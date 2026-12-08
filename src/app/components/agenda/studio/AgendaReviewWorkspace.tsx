@@ -12,6 +12,7 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  X,
   XCircle,
 } from "lucide-react";
 import type {
@@ -72,6 +73,7 @@ export interface AgendaReviewWorkspaceProps {
     parentCommentId?: string | null;
   }) => Promise<boolean>;
   onPreviewDocument: (docId: string, versionId?: string) => void;
+  onCloseModal?: () => void;
 }
 
 type ReviewTab = "agenda" | "comments" | "versions" | "timeline";
@@ -103,6 +105,7 @@ export function AgendaReviewWorkspace({
   onReject,
   onPostComment,
   onPreviewDocument,
+  onCloseModal,
 }: AgendaReviewWorkspaceProps) {
   const copy = AGENDA_STUDIO_COPY[locale].review;
   const [activeTab, setActiveTab] = useState<ReviewTab>("agenda");
@@ -298,33 +301,40 @@ export function AgendaReviewWorkspace({
     <div
       data-testid="agenda-review-workspace"
       style={{
-        boxSizing: "border-box",
-        width: "100%",
-        maxWidth: 1180,
-        margin: "0 auto",
-        padding: "12px clamp(10px, 2.5vw, 24px) 48px",
-        overflowX: "hidden",
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        minHeight: 0,
+        backgroundColor: "var(--color-background)",
       }}
     >
       {/* Top Action Header */}
-      <div
+      <header
         style={{
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
           gap: 10,
-          marginBottom: 12,
+          padding: "10px 20px",
+          backgroundColor: "var(--color-surface)",
+          borderBottom: "1px solid var(--color-border)",
+          flexShrink: 0,
           flexWrap: "wrap",
         }}
       >
-        <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBackToRegister}>
-          {locale === "bn" ? "তালিকায় ফিরুন" : "Back to Register"}
-        </Button>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexWrap: "wrap" }}>
+          <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBackToRegister}>
+            {locale === "bn" ? "তালিকায় ফিরুন" : "Back to Register"}
+          </Button>
+          <span style={{ fontSize: "0.88rem", fontWeight: 700, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 320 }}>
+            {displayRoot.agenda_title || "Untitled Agenda"}
+          </span>
+        </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           {scope.canEditDraft && (
             <Button variant="secondary" size="sm" leadingIcon={Edit2} onClick={onEditDraft} disabled={busy}>
-              Edit in Builder
+              {locale === "bn" ? "বিল্ডারে সম্পাদনা" : "Edit in Builder"}
             </Button>
           )}
           {scope.canCreateNewVersion && (
@@ -338,8 +348,31 @@ export function AgendaReviewWorkspace({
               {copy.createNewVersion} (v{studioMeta.business_version + 1})
             </Button>
           )}
+          {onCloseModal && (
+            <button
+              type="button"
+              onClick={onCloseModal}
+              disabled={busy}
+              className="app-modal-close"
+              aria-label={locale === "bn" ? "বন্ধ করুন" : "Close modal"}
+            >
+              <X size={16} strokeWidth={2} aria-hidden="true" />
+            </button>
+          )}
         </div>
-      </div>
+      </header>
+
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+        <div
+          style={{
+            boxSizing: "border-box",
+            width: "100%",
+            maxWidth: 1180,
+            margin: "0 auto",
+            padding: "12px clamp(10px, 2.5vw, 24px) 48px",
+            overflowX: "hidden",
+          }}
+        >
 
       {hasRecovery && partialRecovery && (
         <div
@@ -1032,6 +1065,8 @@ export function AgendaReviewWorkspace({
 
       {/* Tab Panel: Timeline */}
       {activeTab === "timeline" && <AgendaTimelineView root={displayRoot} studioMeta={displayMeta} />}
+        </div>
+      </div>
     </div>
   );
 }

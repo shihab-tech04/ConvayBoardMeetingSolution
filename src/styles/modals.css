@@ -132,6 +132,14 @@
   padding: 20px 24px;
 }
 
+.app-modal-body--flush {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .app-modal-footer,
 .mobile-modal-footer,
 .modal-form-footer {

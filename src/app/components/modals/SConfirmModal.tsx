@@ -12,6 +12,7 @@ interface SConfirmModalProps {
   onClose: () => void;
   danger?: boolean;
   icon?: React.ReactNode;
+  layer?: "default" | "top";
 }
 
 export function SConfirmModal({
@@ -22,6 +23,7 @@ export function SConfirmModal({
   onClose,
   danger = false,
   icon,
+  layer = "default",
 }: SConfirmModalProps) {
   return (
     <AppModal
@@ -30,6 +32,7 @@ export function SConfirmModal({
       onClose={onClose}
       size="sm"
       icon={icon}
+      layer={layer}
       footer={
         <>
           <SecondaryButton onClick={onClose} size="md">

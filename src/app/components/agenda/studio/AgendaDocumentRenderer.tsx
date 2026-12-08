@@ -121,30 +121,31 @@ export function AgendaDocumentRenderer({
   };
 
   const renderGovernanceGrid = (item: AgendaSubmission, isRootItem: boolean) => {
+    const isBn = locale === "bn";
     const pairs: Array<[string, string | undefined]> = isRootItem
       ? [
-          ["Reference", item.agenda_reference],
-          ["Governance Body", item.committee],
-          ["Meeting Type", item.meeting_type],
-          ["Category", item.agenda_category],
-          ["Submitting Division", item.submitting_division],
-          ["Submitted By", item.submitted_by],
-          ["Owner", item.owner_user_id ? resolveUserName(item.owner_user_id) : undefined],
-          ["Presenter", (item as unknown as Record<string, string>).presenter_user_id ? resolveUserName((item as unknown as Record<string, string>).presenter_user_id) : undefined],
-          ["Purpose", item.purpose],
-          ["Priority", item.priority],
-          ["Confidentiality", item.confidentiality],
-          ["Duration", item.estimated_duration],
-          ["Voting Required", item.voting_required],
-          ["Preferred Date", item.preferred_meeting_date],
+          [isBn ? "সূত্র নং" : "Reference", item.agenda_reference],
+          [isBn ? "গভর্ন্যান্স বডি" : "Governance Body", item.committee],
+          [isBn ? "সভার ধরন" : "Meeting Type", item.meeting_type],
+          [isBn ? "শ্রেণি" : "Category", item.agenda_category],
+          [isBn ? "দাখিলকারী বিভাগ" : "Submitting Division", item.submitting_division],
+          [isBn ? "দাখিলকারী" : "Submitted By", item.submitted_by],
+          [isBn ? "স্বত্বাধিকারী" : "Owner", item.owner_user_id ? resolveUserName(item.owner_user_id) : undefined],
+          [isBn ? "উপস্থাপক" : "Presenter", (item as unknown as Record<string, string>).presenter_user_id ? resolveUserName((item as unknown as Record<string, string>).presenter_user_id) : undefined],
+          [isBn ? "উদ্দেশ্য" : "Purpose", item.purpose],
+          [isBn ? "অগ্রাধিকার" : "Priority", item.priority],
+          [isBn ? "গোপনীয়তা" : "Confidentiality", item.confidentiality],
+          [isBn ? "সময়কাল" : "Duration", item.estimated_duration],
+          [isBn ? "ভোট প্রয়োজন" : "Voting Required", item.voting_required],
+          [isBn ? "পছন্দের তারিখ" : "Preferred Date", item.preferred_meeting_date],
         ]
       : [
-          ["Purpose", item.purpose],
-          ["Presenter", (item as unknown as Record<string, string>).presenter_user_id ? resolveUserName((item as unknown as Record<string, string>).presenter_user_id) : undefined],
-          ["Duration", item.estimated_duration],
-          ["Priority", item.priority],
-          ["Voting Required", item.voting_required],
-          ["Preferred Date", item.preferred_meeting_date],
+          [isBn ? "উদ্দেশ্য" : "Purpose", item.purpose],
+          [isBn ? "উপস্থাপক" : "Presenter", (item as unknown as Record<string, string>).presenter_user_id ? resolveUserName((item as unknown as Record<string, string>).presenter_user_id) : undefined],
+          [isBn ? "সময়কাল" : "Duration", item.estimated_duration],
+          [isBn ? "অগ্রাধিকার" : "Priority", item.priority],
+          [isBn ? "ভোট প্রয়োজন" : "Voting Required", item.voting_required],
+          [isBn ? "পছন্দের তারিখ" : "Preferred Date", item.preferred_meeting_date],
         ];
 
     const populated = pairs.filter(([, val]) => typeof val === "string" && val.trim().length > 0);
@@ -273,10 +274,10 @@ export function AgendaDocumentRenderer({
           }}
         >
           <span style={{ fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: "var(--color-primary)", overflowWrap: "anywhere" }}>
-            {root.committee || "Board Governance Agenda"} · {tpl.title}
+            {root.committee || (locale === "bn" ? "বোর্ড গভর্ন্যান্স এজেন্ডা" : "Board Governance Agenda")} · {locale === "bn" ? tpl.titleBn : tpl.title}
           </span>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-            <span>Version v{studioMeta.business_version}</span>
+            <span>{locale === "bn" ? `সংস্করণ v${studioMeta.business_version}` : `Version v${studioMeta.business_version}`}</span>
             <span>·</span>
             <span>{root.approval_status || "Draft"}</span>
             {root.confidentiality && (
@@ -480,10 +481,13 @@ export function AgendaDocumentRenderer({
         >
           <span>
             <Calendar size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} aria-hidden="true" />
-            {locale === "bn" ? "জমা দেওয়ার তারিখ:" : "Submission Date:"} {root.submission_date || "Draft"}
+            {locale === "bn" ? "জমা দেওয়ার তারিখ:" : "Submission Date:"}{" "}
+            {root.submission_date || (locale === "bn" ? "খসড়া (প্রেরণ করা হয়নি)" : "Draft (Not submitted)")}
           </span>
           <span>
-            Template: {tpl.title} (rev {studioMeta.template_revision}) · Version v{studioMeta.business_version}
+            {locale === "bn"
+              ? `টেমপ্লেট: ${tpl.titleBn} (rev ${studioMeta.template_revision}) · সংস্করণ v${studioMeta.business_version}`
+              : `Template: ${tpl.title} (rev ${studioMeta.template_revision}) · Version v${studioMeta.business_version}`}
           </span>
         </footer>
       )}

@@ -41,6 +41,7 @@ export interface AgendaItemContextPanelProps {
   versions: readonly DocumentVersion[];
   saving: boolean;
   docBusy: boolean;
+  validationFocus?: { itemId: string; fieldKey?: string; message?: string; nonce: number } | null;
   onSaveItemFields: (itemId: string, patch: Record<string, unknown>) => Promise<boolean>;
   onUploadDocument: (itemId: string) => void;
   onToggleDocumentLink: (itemId: string, docId: string) => void;
@@ -61,6 +62,7 @@ export function AgendaItemContextPanel({
   versions,
   saving,
   docBusy,
+  validationFocus,
   onSaveItemFields,
   onUploadDocument,
   onToggleDocumentLink,
@@ -74,6 +76,7 @@ export function AgendaItemContextPanel({
   const [docSearch, setDocSearch] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const attachMenuRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   const itemRec = selectedItem as unknown as Record<string, string>;
   const [metaDraft, setMetaDraft] = useState({
@@ -119,6 +122,36 @@ export function AgendaItemContextPanel({
       financial_impact: selectedItem.financial_impact ?? "",
     });
   }, [selectedItem]);
+
+  useEffect(() => {
+    if (!validationFocus || validationFocus.itemId !== selectedItem.id) return;
+    const key = validationFocus.fieldKey;
+    if (key === "description") {
+      const t = window.setTimeout(() => {
+        const composerEl = document.querySelector<HTMLElement>(
+          '[data-unified-composer="true"] .ProseMirror, [data-unified-composer="true"]',
+        );
+        composerEl?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+        composerEl?.focus?.();
+      }, 40);
+      return () => window.clearTimeout(t);
+    }
+    if (key && key !== "title") {
+      setFieldsExpanded(true);
+    }
+    if (key) {
+      setFieldErrors((prev) => ({
+        ...prev,
+        [key]: validationFocus.message || (locale === "bn" ? "এই তথ্যটি আবশ্যক।" : "This field is required."),
+      }));
+      const t = window.setTimeout(() => {
+        const el = panelRef.current?.querySelector<HTMLElement>(`[data-field-key="${key}"]`);
+        el?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+        el?.focus?.();
+      }, 45);
+      return () => window.clearTimeout(t);
+    }
+  }, [validationFocus, selectedItem.id, locale]);
 
   useEffect(() => {
     if (!attachMenuOpen) return;
@@ -194,12 +227,15 @@ export function AgendaItemContextPanel({
     }
   };
 
-  const uLabel = (id: string) => activeUsers.find((u) => u.id === id)?.name ?? "— Select User —";
+  const selectUserLabel = locale === "bn" ? "— ব্যবহারকারী নির্বাচন করুন —" : "— Select User —";
+  const selectBodyLabel = locale === "bn" ? "— গভর্ন্যান্স বডি নির্বাচন করুন —" : "— Select Governance Body —";
+  const selectMeetingLabel = locale === "bn" ? "— সভার ধরন নির্বাচন করুন —" : "— Select Meeting Type —";
+  const uLabel = (id: string) => activeUsers.find((u) => u.id === id)?.name ?? selectUserLabel;
   const uId = (name: string) =>
     !name || name.startsWith("—") ? "" : activeUsers.find((u) => u.name === name)?.id ?? "";
-  const userNameOpts = ["— Select User —", ...activeUsers.map((u) => u.name)];
+  const userNameOpts = [selectUserLabel, ...activeUsers.map((u) => u.name)];
   const bodyOpts = [
-    "— Select Governance Body —",
+    selectBodyLabel,
     ...new Set([...governanceBodyOptions, ...(metaDraft.committee ? [metaDraft.committee] : [])]),
   ];
 
@@ -212,6 +248,7 @@ export function AgendaItemContextPanel({
 
   return (
     <div
+      ref={panelRef}
       style={{
         padding: "10px 14px",
         borderBottom: "1px solid var(--color-border)",
@@ -234,10 +271,15 @@ export function AgendaItemContextPanel({
           {isRootSelected ? "ROOT" : selectedSerial}
         </span>
         <input
+          data-field-key="title"
           aria-label="Selected item title"
+          aria-invalid={Boolean(fieldErrors.title)}
           value={titleInput}
           readOnly={!editable}
-          onChange={(e) => setTitleInput(e.target.value)}
+          onChange={(e) => {
+            setTitleInput(e.target.value);
+            if (fieldErrors.title) setFieldErrors((p) => ({ ...p, title: "" }));
+          }}
           onBlur={() => void handleSaveTitle()}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
@@ -248,7 +290,7 @@ export function AgendaItemContextPanel({
           style={{
             flex: 1,
             minWidth: 0,
-            border: "1px solid transparent",
+            border: fieldErrors.title ? "1px solid var(--color-error)" : "1px solid transparent",
             borderRadius: 6,
             padding: "3px 6px",
             fontSize: "0.9rem",
@@ -258,6 +300,11 @@ export function AgendaItemContextPanel({
           }}
         />
       </div>
+      {fieldErrors.title && (
+        <div role="alert" style={{ fontSize: "0.72rem", color: "var(--color-error)", marginBottom: 6 }}>
+          {fieldErrors.title}
+        </div>
+      )}
 
       {/* Single consolidated Attach button + Governance Fields toggle */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
@@ -444,44 +491,43 @@ export function AgendaItemContextPanel({
       )}
 
       {fieldsExpanded && (
-        <div
-          style={{
-            marginTop: 10,
-            paddingTop: 10,
-            borderTop: "1px solid var(--color-border-subtle)",
-            maxHeight: 240,
-            overflowY: "auto",
-            display: "grid",
-            gridTemplateColumns: "1fr 1fr",
-            gap: 8,
-          }}
-        >
-          {isRootSelected && (
-            <>
-              <MiniField label="Reference" value={metaDraft.agenda_reference} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, agenda_reference: v }))} />
-              <MiniSelect label="Governance Body" value={metaDraft.committee || "— Select Governance Body —"} options={bodyOpts} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, committee: v.startsWith("—") ? "" : v }))} />
-              <MiniSelect label="Meeting Type" value={metaDraft.meeting_type || "— Select Meeting Type —"} options={["— Select Meeting Type —", ...MEETING_TYPES]} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, meeting_type: v.startsWith("—") ? "" : v }))} />
-              <MiniSelect label="Category" value={metaDraft.agenda_category} options={AGENDA_CATEGORIES} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, agenda_category: v }))} />
-              <MiniField label="Division" value={metaDraft.submitting_division} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, submitting_division: v }))} />
-              <MiniField label="Submitted By" value={metaDraft.submitted_by} disabled onChange={() => undefined} />
-              <MiniSelect label="Owner" value={uLabel(metaDraft.owner_user_id)} options={userNameOpts} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, owner_user_id: uId(v) }))} />
-              <MiniSelect label="Confidentiality" value={metaDraft.confidentiality} options={CONFIDENTIAL} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, confidentiality: v }))} />
-            </>
-          )}
-          <MiniSelect label="Purpose" value={metaDraft.purpose} options={PURPOSES} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, purpose: v }))} />
-          <MiniSelect label="Presenter" value={uLabel(metaDraft.presenter_user_id)} options={userNameOpts} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, presenter_user_id: uId(v) }))} />
-          <MiniSelect label="Priority" value={metaDraft.priority} options={[...PRIORITIES]} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, priority: v }))} />
-          <MiniSelect label="Voting Required" value={metaDraft.voting_required} options={["Yes", "No"]} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, voting_required: v }))} />
-          <MiniField label={`Duration (min)${!isRootSelected ? " *" : ""}`} value={metaDraft.duration_mins} error={fieldErrors.duration_mins} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, duration_mins: v }))} />
-          <MiniField label="Preferred Date" type="date" value={metaDraft.preferred_meeting_date} error={fieldErrors.preferred_meeting_date} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, preferred_meeting_date: v }))} />
-          <div style={{ gridColumn: "1 / -1", display: "grid", gap: 6 }}>
-            <MiniField label="Proposed Decision" value={metaDraft.proposed_decision} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, proposed_decision: v }))} />
-            <MiniField label="Financial Impact" value={metaDraft.financial_impact} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, financial_impact: v }))} />
+        <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--color-border-subtle)" }}>
+          <div
+            style={{
+              maxHeight: 220,
+              overflowY: "auto",
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: 8,
+            }}
+          >
+            {isRootSelected && (
+              <>
+                <MiniField fieldKey="reference" label={locale === "bn" ? "সূত্র নং" : "Reference"} value={metaDraft.agenda_reference} error={fieldErrors.reference} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, agenda_reference: v })); setFieldErrors((p) => ({ ...p, reference: "" })); }} />
+                <MiniSelect fieldKey="committee" label={locale === "bn" ? "গভর্ন্যান্স বডি *" : "Governance Body *"} value={metaDraft.committee || selectBodyLabel} options={bodyOpts} error={fieldErrors.committee} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, committee: v.startsWith("—") ? "" : v })); setFieldErrors((p) => ({ ...p, committee: "" })); }} />
+                <MiniSelect fieldKey="meeting_type" label={locale === "bn" ? "সভার ধরন *" : "Meeting Type *"} value={metaDraft.meeting_type || selectMeetingLabel} options={withCurrentOption([selectMeetingLabel, ...MEETING_TYPES], metaDraft.meeting_type)} error={fieldErrors.meeting_type} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, meeting_type: v.startsWith("—") ? "" : v })); setFieldErrors((p) => ({ ...p, meeting_type: "" })); }} />
+                <MiniSelect fieldKey="agenda_category" label={locale === "bn" ? "শ্রেণি" : "Category"} value={metaDraft.agenda_category} options={withCurrentOption(AGENDA_CATEGORIES, metaDraft.agenda_category)} error={fieldErrors.agenda_category} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, agenda_category: v }))} />
+                <MiniField fieldKey="submitting_division" label={locale === "bn" ? "দাখিলকারী বিভাগ *" : "Division *"} value={metaDraft.submitting_division} error={fieldErrors.submitting_division} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, submitting_division: v })); setFieldErrors((p) => ({ ...p, submitting_division: "" })); }} />
+                <MiniField fieldKey="submitted_by" label={locale === "bn" ? "দাখিলকারী" : "Submitted By"} value={metaDraft.submitted_by} error={fieldErrors.submitted_by} disabled onChange={() => undefined} />
+                <MiniSelect fieldKey="owner_user_id" label={locale === "bn" ? "স্বত্বাধিকারী *" : "Owner *"} value={uLabel(metaDraft.owner_user_id)} options={userNameOpts} error={fieldErrors.owner_user_id} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, owner_user_id: uId(v) })); setFieldErrors((p) => ({ ...p, owner_user_id: "" })); }} />
+                <MiniSelect fieldKey="confidentiality" label={locale === "bn" ? "গোপনীয়তা" : "Confidentiality"} value={metaDraft.confidentiality} options={withCurrentOption(CONFIDENTIAL, metaDraft.confidentiality)} error={fieldErrors.confidentiality} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, confidentiality: v }))} />
+              </>
+            )}
+            <MiniSelect fieldKey="purpose" label={locale === "bn" ? "উদ্দেশ্য *" : "Purpose *"} value={metaDraft.purpose} options={withCurrentOption(PURPOSES, metaDraft.purpose)} error={fieldErrors.purpose} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, purpose: v })); setFieldErrors((p) => ({ ...p, purpose: "" })); }} />
+            <MiniSelect fieldKey="presenter_user_id" label={locale === "bn" ? "উপস্থাপক" : "Presenter"} value={uLabel(metaDraft.presenter_user_id)} options={userNameOpts} error={fieldErrors.presenter_user_id} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, presenter_user_id: uId(v) })); setFieldErrors((p) => ({ ...p, presenter_user_id: "" })); }} />
+            <MiniSelect fieldKey="priority" label={locale === "bn" ? "অগ্রাধিকার" : "Priority"} value={metaDraft.priority} options={withCurrentOption([...PRIORITIES], metaDraft.priority)} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, priority: v }))} />
+            <MiniSelect fieldKey="voting_required" label={locale === "bn" ? "ভোট প্রয়োজন" : "Voting Required"} value={metaDraft.voting_required} options={["Yes", "No"]} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, voting_required: v }))} />
+            <MiniField fieldKey="duration_mins" label={`${locale === "bn" ? "সময়কাল (মিনিট)" : "Duration (min)"}${!isRootSelected ? " *" : ""}`} value={metaDraft.duration_mins} error={fieldErrors.duration_mins} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, duration_mins: v })); setFieldErrors((p) => ({ ...p, duration_mins: "" })); }} />
+            <MiniField fieldKey="preferred_meeting_date" label={locale === "bn" ? "পছন্দের তারিখ" : "Preferred Date"} type="date" value={metaDraft.preferred_meeting_date} error={fieldErrors.preferred_meeting_date} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, preferred_meeting_date: v })); setFieldErrors((p) => ({ ...p, preferred_meeting_date: "" })); }} />
+            <div style={{ gridColumn: "1 / -1", display: "grid", gap: 6 }}>
+              <MiniField fieldKey="proposed_decision" label={locale === "bn" ? "প্রস্তাবিত সিদ্ধান্ত" : "Proposed Decision"} value={metaDraft.proposed_decision} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, proposed_decision: v }))} />
+              <MiniField fieldKey="financial_impact" label={locale === "bn" ? "আর্থিক প্রভাব" : "Financial Impact"} value={metaDraft.financial_impact} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, financial_impact: v }))} />
+            </div>
           </div>
           {editable && (
-            <div style={{ gridColumn: "1 / -1", display: "flex", justifyContent: "flex-end" }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8, paddingTop: 6, borderTop: "1px solid var(--color-border-subtle)" }}>
               <Button variant="secondary" size="sm" onClick={() => void handleSaveMetadata()} disabled={saving}>
-                Save Item Metadata
+                {locale === "bn" ? "আইটেম মেটাডেটা সংরক্ষণ করুন" : "Save Item Metadata"}
               </Button>
             </div>
           )}
@@ -492,6 +538,7 @@ export function AgendaItemContextPanel({
 }
 
 function MiniField({
+  fieldKey,
   label,
   value,
   onChange,
@@ -499,6 +546,7 @@ function MiniField({
   error,
   type = "text",
 }: {
+  fieldKey?: string;
   label: string;
   value: string;
   onChange: (v: string) => void;
@@ -510,6 +558,8 @@ function MiniField({
     <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: "0.7rem", color: "var(--color-text-secondary)" }}>
       <span>{label}</span>
       <input
+        data-field-key={fieldKey}
+        aria-invalid={Boolean(error)}
         type={type}
         value={value}
         disabled={disabled}
@@ -529,27 +579,33 @@ function MiniField({
 }
 
 function MiniSelect({
+  fieldKey,
   label,
   value,
   options,
   onChange,
   disabled,
+  error,
 }: {
+  fieldKey?: string;
   label: string;
   value: string;
   options: readonly string[];
   onChange: (v: string) => void;
   disabled?: boolean;
+  error?: string;
 }) {
   return (
     <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: "0.7rem", color: "var(--color-text-secondary)" }}>
       <span>{label}</span>
       <select
+        data-field-key={fieldKey}
+        aria-invalid={Boolean(error)}
         value={value}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
         style={{
-          border: "1px solid var(--color-border)",
+          border: `1px solid ${error ? "var(--color-error)" : "var(--color-border)"}`,
           borderRadius: 5,
           padding: "4px 6px",
           fontSize: "0.76rem",
@@ -563,8 +619,15 @@ function MiniSelect({
           </option>
         ))}
       </select>
+      {error && <span style={{ color: "var(--color-error)" }}>{error}</span>}
     </label>
   );
+}
+
+function withCurrentOption(options: readonly string[], current?: string | null): string[] {
+  const trimmed = (current ?? "").trim();
+  if (!trimmed || options.includes(trimmed)) return [...options];
+  return [...options, trimmed];
 }
 
 const smallActionBtnStyle: React.CSSProperties = {

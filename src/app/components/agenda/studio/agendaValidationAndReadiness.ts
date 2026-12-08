@@ -164,6 +164,7 @@ export interface ItemValidationIssue {
   serial: string;
   title: string;
   reason: string;
+  fieldKey?: string;
 }
 
 export interface BuilderValidationResult {
@@ -219,7 +220,7 @@ export function validateBuilderStage(params: {
     blockingReasons.push(`Save or discard unsaved description edits before continuing (${labels}).`);
   }
 
-  // 1. Root required governance fields via validateCompleteAgenda
+  // 1. Root required governance fields via validateCompleteAgenda (no owner/presenter conflation)
   const rootRec = root as unknown as Record<string, string>;
   const rootFieldErrors = validateCompleteAgenda({
     title: root.agenda_title ?? "",
@@ -229,7 +230,7 @@ export function validateBuilderStage(params: {
     agenda_category: root.agenda_category ?? "",
     submitting_division: root.submitting_division ?? "",
     submitted_by: root.submitted_by ?? "",
-    presenter_user_id: rootRec.presenter_user_id || root.owner_user_id || "",
+    presenter_user_id: rootRec.presenter_user_id ?? "",
     owner_user_id: root.owner_user_id ?? "",
     purpose: root.purpose ?? "",
     confidentiality: root.confidentiality ?? "",
@@ -237,13 +238,13 @@ export function validateBuilderStage(params: {
 
   if (!(root.agenda_title ?? "").trim()) {
     const reason = "Agenda name is required.";
-    issues.push({ itemId: root.id, serial: "ROOT", title: "Untitled Agenda", reason });
+    issues.push({ itemId: root.id, serial: "ROOT", title: "Untitled Agenda", reason, fieldKey: "title" });
     blockingReasons.push(reason);
   }
   for (const [key, msg] of Object.entries(rootFieldErrors)) {
     if (key === "title" || !msg) continue;
     const reason = `Root agenda: ${msg}`;
-    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason });
+    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: key });
     blockingReasons.push(reason);
   }
 
@@ -252,14 +253,14 @@ export function validateBuilderStage(params: {
     const rootDurErr = validateAgendaDuration(rootDurInput, false);
     if (rootDurErr) {
       const reason = `Root agenda: ${rootDurErr}`;
-      issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason });
+      issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "duration_mins" });
       blockingReasons.push(reason);
     }
   }
   const rootDateErr = validatePreferredAgendaDate(root.preferred_meeting_date ?? "");
   if (rootDateErr) {
     const reason = `Root agenda: ${rootDateErr}`;
-    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason });
+    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "preferred_meeting_date" });
     blockingReasons.push(reason);
   }
 
@@ -311,33 +312,33 @@ export function validateBuilderStage(params: {
 
     if (!title) {
       const reason = `Item ${serial} requires a title.`;
-      issues.push({ itemId: child.id, serial, title: "Untitled", reason });
+      issues.push({ itemId: child.id, serial, title: "Untitled", reason, fieldKey: "title" });
       blockingReasons.push(reason);
     }
 
     const durErr = validateAgendaDuration(agendaDurationInput(child.estimated_duration), true);
     if (durErr) {
       const reason = `Item ${serial} (${title || "Untitled"}): ${durErr}`;
-      issues.push({ itemId: child.id, serial, title: title || "Untitled", reason });
+      issues.push({ itemId: child.id, serial, title: title || "Untitled", reason, fieldKey: "duration_mins" });
       blockingReasons.push(reason);
     }
 
     const dateErr = validatePreferredAgendaDate(child.preferred_meeting_date ?? "");
     if (dateErr) {
       const reason = `Item ${serial} (${title || "Untitled"}): ${dateErr}`;
-      issues.push({ itemId: child.id, serial, title: title || "Untitled", reason });
+      issues.push({ itemId: child.id, serial, title: title || "Untitled", reason, fieldKey: "preferred_meeting_date" });
       blockingReasons.push(reason);
     }
 
     if (!(child.purpose ?? "").trim()) {
       const reason = `Item ${serial} (${title || "Untitled"}): Purpose is required.`;
-      issues.push({ itemId: child.id, serial, title: title || "Untitled", reason });
+      issues.push({ itemId: child.id, serial, title: title || "Untitled", reason, fieldKey: "purpose" });
       blockingReasons.push(reason);
     }
 
     if (!hasVisibleRichTextDescription(child.description)) {
       const reason = `Item ${serial} (${title || "Untitled"}): missing a description.`;
-      issues.push({ itemId: child.id, serial, title: title || "Untitled", reason });
+      issues.push({ itemId: child.id, serial, title: title || "Untitled", reason, fieldKey: "description" });
       blockingReasons.push(reason);
     }
   }

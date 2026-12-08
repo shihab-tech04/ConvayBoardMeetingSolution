@@ -56,6 +56,7 @@ export function AgendaOutlinePanel({
   const [dropHint, setDropHint] = useState<{ targetId: string; placement: DropPlacement } | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
   const triggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const navRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (!menuOpenId) return;
@@ -172,12 +173,12 @@ export function AgendaOutlinePanel({
             }}
           >
             <Plus size={12} aria-hidden="true" />
-            <span>Add</span>
+            <span>{locale === "bn" ? "যোগ করুন" : "Add"}</span>
           </button>
         )}
       </div>
 
-      <nav aria-label={copy.outlineTitle} style={{ flex: 1, overflowY: "auto", padding: "8px 6px" }}>
+      <nav ref={navRef} aria-label={copy.outlineTitle} style={{ flex: 1, overflowY: "auto", padding: "8px 6px" }}>
         {visibleNodes.map((node) => {
           const isRoot = node.level === 1;
           const isSelected = selectedItemId === node.item.id;
@@ -219,6 +220,16 @@ export function AgendaOutlinePanel({
               onDragOver={(e) => {
                 if (!draggingId || draggingId === node.item.id) return;
                 e.preventDefault();
+                const nav = navRef.current;
+                if (nav) {
+                  const navRect = nav.getBoundingClientRect();
+                  const edge = 36;
+                  if (e.clientY < navRect.top + edge) {
+                    nav.scrollTop = Math.max(0, nav.scrollTop - 16);
+                  } else if (e.clientY > navRect.bottom - edge) {
+                    nav.scrollTop += 16;
+                  }
+                }
                 const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
                 const relY = e.clientY - rect.top;
                 let placement: DropPlacement = "inside";

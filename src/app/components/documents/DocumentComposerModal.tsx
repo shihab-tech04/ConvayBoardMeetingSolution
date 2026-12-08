@@ -105,6 +105,8 @@ export interface DocumentComposerModalProps {
   initialGovernanceBodyId?:  string | null;
   /** Which module opened the composer ("agenda", "meeting", "library"). */
   sourceModule?:             string;
+  /** Render above other modals/drawers when opened inside a full-page modal. */
+  layer?:                    "default" | "top";
   /** Called with the new document ID after successful creation. */
   onCreated?:     (docId: string) => void;
 }
@@ -119,6 +121,7 @@ export function DocumentComposerModal({
   initialMeetingId,
   initialGovernanceBodyId,
   sourceModule,
+  layer = "default",
   onCreated,
 }: DocumentComposerModalProps) {
   const registry        = useDocumentRegistry();
@@ -573,6 +576,7 @@ export function DocumentComposerModal({
       open={open}
       title="Add Document"
       size="lg"
+      layer={layer}
       icon={<FilePlus size={18} strokeWidth={1.75} />}
       onClose={tryClose}
       footer={

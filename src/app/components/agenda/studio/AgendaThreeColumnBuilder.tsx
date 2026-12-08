@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft,
   ArrowRight,
   Columns,
   Maximize2,
   Minimize2,
   PanelLeft,
   PanelRight,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -42,6 +42,7 @@ export interface AgendaThreeColumnBuilderProps {
   saving: boolean;
   docBusy: boolean;
   saveStatusText: string;
+  validationFocus?: { itemId: string; fieldKey?: string; message?: string; nonce: number } | null;
   composerScope?: { userId?: string; tenantId?: string };
   composerManager: ScopedComposerStateManager;
   aiTransport: AgendaAiTransport;
@@ -82,6 +83,7 @@ export function AgendaThreeColumnBuilder({
   saving,
   docBusy,
   saveStatusText,
+  validationFocus,
   composerScope,
   composerManager,
   aiTransport,
@@ -238,10 +240,11 @@ export function AgendaThreeColumnBuilder({
       style={{
         display: "flex",
         flexDirection: "column",
-        height: "calc(100vh - 110px)",
-        minHeight: 560,
+        flex: 1,
+        height: "100%",
+        minHeight: 0,
+        width: "100%",
         backgroundColor: "var(--color-background)",
-        borderTop: "1px solid var(--color-border)",
       }}
     >
       {/* ── Single Compact Top Bar with ONE Primary Forward Action ───────── */}
@@ -259,10 +262,6 @@ export function AgendaThreeColumnBuilder({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexWrap: "wrap" }}>
-          <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBackToRegister}>
-            {locale === "bn" ? "তালিকা" : "Register"}
-          </Button>
-          <span style={{ color: "var(--color-border-strong)" }}>/</span>
           <button
             type="button"
             onClick={onBackToSetup}
@@ -345,6 +344,16 @@ export function AgendaThreeColumnBuilder({
           <Button variant="primary" size="sm" trailingIcon={ArrowRight} onClick={onGoToTemplates}>
             {copy.templatesAndSend}
           </Button>
+
+          <button
+            type="button"
+            className="app-modal-close"
+            onClick={onBackToRegister}
+            aria-label={locale === "bn" ? "বন্ধ করুন" : "Close modal"}
+            title={locale === "bn" ? "তালিকায় ফিরুন" : "Close modal"}
+          >
+            <X size={16} strokeWidth={2} aria-hidden="true" />
+          </button>
         </div>
       </header>
 
@@ -365,7 +374,7 @@ export function AgendaThreeColumnBuilder({
             [
               ["outline", locale === "bn" ? "কাঠামো" : "Outline"],
               ["document", locale === "bn" ? "ডকুমেন্ট" : "Document"],
-              ["compose", locale === "bn" ? "লিখুন ও AI" : "Write & AI"],
+              ["compose", locale === "bn" ? "লিখুন" : "Compose"],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -569,6 +578,7 @@ export function AgendaThreeColumnBuilder({
               versions={versions}
               saving={saving}
               docBusy={docBusy}
+              validationFocus={validationFocus}
               composerScope={composerScope}
               composerManager={composerManager}
               aiTransport={aiTransport}

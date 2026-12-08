@@ -115,8 +115,19 @@ export function AgendaAiConversationPanel({
   const primaryActions = AGENDA_AI_QUICK_ACTIONS.slice(0, 2);
   const overflowActions = AGENDA_AI_QUICK_ACTIONS.slice(2);
 
+  const shouldExpandConversation = messages.length > 0 || streaming;
   return (
-    <div style={{ flex: 1, overflowY: "auto", padding: "10px 14px", display: "flex", flexDirection: "column", gap: 8, minHeight: 0 }}>
+    <div
+      style={{
+        flex: shouldExpandConversation ? "1 1 0%" : "0 0 auto",
+        overflowY: shouldExpandConversation ? "auto" : "visible",
+        padding: "10px 14px",
+        display: "flex",
+        flexDirection: "column",
+        gap: 8,
+        minHeight: 0,
+      }}
+    >
       {/* Compact 1-Line AI Context & Capability Strip — only shown when AI is available or user is inspecting AI mode */}
       {(aiCap.available || mode === "ai") && (
         <div
@@ -205,8 +216,8 @@ export function AgendaAiConversationPanel({
           }}
         >
           {locale === "bn" && (!aiCap.reason || aiCap.reason.startsWith("Live AI"))
-            ? "লাইভ AI সহকারী ব্যাকএন্ড এখনো সংযুক্ত নয়। নিচে লিখুন মোডে সরাসরি বিবরণ লিখুন।"
-            : aiCap.reason || "Live AI drafting backend is not configured yet. Use Write mode below to author rich text manually."}
+            ? "লাইভ AI সহকারী ব্যাকএন্ড এখনো সংযুক্ত নয়। নিচের ইউনিফাইড কম্পোজারে সরাসরি বিবরণ লিখুন।"
+            : aiCap.reason || "Live AI drafting backend is not configured yet. Author rich text directly in the unified composer below (or type /ai <prompt> once AI is enabled)."}
         </div>
       ) : aiCap.available ? (
         /* Economical AI quick actions: 2 visible + More AI actions menu (§2B) */

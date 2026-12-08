@@ -1,5 +1,5 @@
 import React from "react";
-import { ArrowLeft, CheckCircle2, Info, Mail, RefreshCw, Save, Send, ShieldCheck, AlertTriangle } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Info, Mail, RefreshCw, Save, Send, ShieldCheck, AlertTriangle, X } from "lucide-react";
 import type {
   AgendaDocumentLink,
   AgendaSubmission,
@@ -42,6 +42,7 @@ export interface AgendaSendReviewViewProps {
   onSendForApproval: () => void;
   onSendAndSelfApprove: (mode: "sole" | "partial") => void;
   onRetrySelfApproval?: () => void;
+  onCloseModal?: () => void;
 }
 
 export function AgendaSendReviewView({
@@ -67,6 +68,7 @@ export function AgendaSendReviewView({
   onSendForApproval,
   onSendAndSelfApprove,
   onRetrySelfApproval,
+  onCloseModal,
 }: AgendaSendReviewViewProps) {
   const copy = AGENDA_STUDIO_COPY[locale].send;
   const selfApprovalMode = resolveAdminSelfApprovalMode(
@@ -84,21 +86,30 @@ export function AgendaSendReviewView({
   return (
     <div
       data-testid="agenda-send-review"
-      style={{ maxWidth: 1120, margin: "0 auto", padding: "20px 24px 56px" }}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        minHeight: 0,
+        backgroundColor: "var(--color-background)",
+      }}
     >
       {/* Top Action Bar */}
-      <div
+      <header
         style={{
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
           gap: 10,
-          marginBottom: 18,
+          padding: "10px 20px",
+          backgroundColor: "var(--color-surface)",
+          borderBottom: "1px solid var(--color-border)",
+          flexShrink: 0,
           flexWrap: "wrap",
         }}
       >
         <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBack} disabled={busy}>
-          {locale === "bn" ? "ফিরুন" : "Back"}
+          {locale === "bn" ? "টেমপ্লেটে ফিরুন" : "Back to Templates"}
         </Button>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -119,7 +130,7 @@ export function AgendaSendReviewView({
             onClick={onSendForApproval}
             disabled={busy || !hasTo || compromisedApprovers.length > 0}
           >
-            {busy ? "Sending…" : copy.sendForApproval}
+            {busy ? (locale === "bn" ? "পাঠানো হচ্ছে…" : "Sending…") : copy.sendForApproval}
           </Button>
 
           {selfApprovalMode === "sole" && (
@@ -145,8 +156,23 @@ export function AgendaSendReviewView({
               {copy.sendAndApprovePart}
             </Button>
           )}
+
+          {onCloseModal && (
+            <button
+              type="button"
+              onClick={onCloseModal}
+              disabled={busy}
+              className="app-modal-close"
+              aria-label={locale === "bn" ? "বন্ধ করুন" : "Close modal"}
+            >
+              <X size={16} strokeWidth={2} aria-hidden="true" />
+            </button>
+          )}
         </div>
-      </div>
+      </header>
+
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+        <div style={{ maxWidth: 1120, margin: "0 auto", padding: "20px 24px 56px" }}>
 
       {hasRecovery && partialRecovery && (
         <div
@@ -388,6 +414,8 @@ export function AgendaSendReviewView({
         locale={locale}
         resolveUserName={resolveUserName}
       />
+        </div>
+      </div>
     </div>
   );
 }
