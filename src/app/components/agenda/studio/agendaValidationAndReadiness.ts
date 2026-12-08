@@ -8,6 +8,12 @@ import type { BmsUser } from "../../../data/bmsUsers";
 import type { AccessSnapshot } from "../../../services/supabase/convayAccess";
 import { hasAccess } from "../../../services/supabase/convayAccess";
 import { collectAgendaRegisterDescendants } from "../../../pages/register-stock/agendaRegisterDescendants";
+import { sanitizeAgendaHtml } from "../../../utils/sanitizeAgendaHtml";
+import {
+  legacyAgendaAttachmentAllowed,
+  resolvePinnedAgendaPreview,
+} from "../agendaAttachmentVersions";
+import { validateCompleteAgenda } from "../agendaCreationFields";
 import { validatePreferredAgendaDate } from "../agendaDecisionContext";
 import { agendaDurationInput, validateAgendaDuration } from "../agendaSchedulingFields";
 import type { ScopedComposerStateManager } from "./agendaComposerStore";
@@ -27,6 +33,22 @@ import {
 } from "./agendaStudioTypes";
 
 const EDITABLE_STATUS_SET = new Set(["Draft", "Incomplete", "Reopened", "Revision Requested"]);
+const MAX_AGENDA_HIERARCHY_DEPTH = 3;
+
+/**
+ * Strips HTML tags and non-breaking spaces after sanitization to verify visible text exists.
+ */
+export function hasVisibleRichTextDescription(html?: string | null): boolean {
+  if (!html || typeof html !== "string") return false;
+  const sanitized = sanitizeAgendaHtml(html);
+  const plain = sanitized
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\u00a0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return plain.length > 0;
+}
 
 /**
  * Determines whether an agenda item belongs to a Convay Agenda Studio hierarchy
@@ -168,10 +190,15 @@ export function validateBuilderStage(params: {
     businessVersion,
     docLinks,
     documents,
+    versions = [],
     userScope,
   } = params;
 
-  const activeTree = [root, ...activeChildren.filter((c) => c.id !== root.id && c.approval_status !== "Archived")];
+  const nonArchivedChildren = activeChildren.filter(
+    (c) => c.id !== root.id && c.approval_status !== "Archived",
+  );
+  const activeTree = [root, ...nonArchivedChildren];
+  const activeById = new Map(activeTree.map((item) => [item.id, item]));
   const outlineNodes = buildStudioOutlineNodes(root.id, "0", activeTree);
   const serialMap = new Map(outlineNodes.map((n) => [n.item.id, n.level === 1 ? "ROOT" : n.serial]));
 
@@ -192,16 +219,95 @@ export function validateBuilderStage(params: {
     blockingReasons.push(`Save or discard unsaved description edits before continuing (${labels}).`);
   }
 
+  // 1. Root required governance fields via validateCompleteAgenda
+  const rootRec = root as unknown as Record<string, string>;
+  const rootFieldErrors = validateCompleteAgenda({
+    title: root.agenda_title ?? "",
+    reference: root.agenda_reference ?? root.id ?? "",
+    committee: root.committee ?? "",
+    meeting_type: root.meeting_type ?? "",
+    agenda_category: root.agenda_category ?? "",
+    submitting_division: root.submitting_division ?? "",
+    submitted_by: root.submitted_by ?? "",
+    presenter_user_id: rootRec.presenter_user_id || root.owner_user_id || "",
+    owner_user_id: root.owner_user_id ?? "",
+    purpose: root.purpose ?? "",
+    confidentiality: root.confidentiality ?? "",
+  });
+
   if (!(root.agenda_title ?? "").trim()) {
     const reason = "Agenda name is required.";
     issues.push({ itemId: root.id, serial: "ROOT", title: "Untitled Agenda", reason });
     blockingReasons.push(reason);
   }
+  for (const [key, msg] of Object.entries(rootFieldErrors)) {
+    if (key === "title" || !msg) continue;
+    const reason = `Root agenda: ${msg}`;
+    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason });
+    blockingReasons.push(reason);
+  }
 
-  for (const child of activeChildren) {
-    if (child.approval_status === "Archived") continue;
+  const rootDurInput = agendaDurationInput(root.estimated_duration);
+  if (rootDurInput) {
+    const rootDurErr = validateAgendaDuration(rootDurInput, false);
+    if (rootDurErr) {
+      const reason = `Root agenda: ${rootDurErr}`;
+      issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason });
+      blockingReasons.push(reason);
+    }
+  }
+  const rootDateErr = validatePreferredAgendaDate(root.preferred_meeting_date ?? "");
+  if (rootDateErr) {
+    const reason = `Root agenda: ${rootDateErr}`;
+    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason });
+    blockingReasons.push(reason);
+  }
+
+  // 2. Minimum child count (at least one active agenda item under root)
+  if (nonArchivedChildren.length === 0) {
+    const reason = "Add at least one agenda item before continuing.";
+    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason });
+    blockingReasons.push(reason);
+  }
+
+  // 3. Hierarchy integrity & child item completeness (title, purpose, duration, date, visible description)
+  for (const child of nonArchivedChildren) {
     const serial = serialMap.get(child.id) ?? "Item";
     const title = (child.agenda_title ?? "").trim();
+
+    // Check hierarchy: parent exists in activeTree, no cycle, depth <= 3
+    let depth = 1;
+    let curParentId = child.parent_agenda_id;
+    const visited = new Set<string>([child.id]);
+    let brokenHierarchyReason: string | null = null;
+
+    if (!curParentId || !activeById.has(curParentId)) {
+      brokenHierarchyReason = `Item "${title || child.id}" references a missing or archived parent agenda.`;
+    } else {
+      while (curParentId) {
+        if (visited.has(curParentId)) {
+          brokenHierarchyReason = `Item "${title || child.id}" contains a hierarchy cycle.`;
+          break;
+        }
+        visited.add(curParentId);
+        depth += 1;
+        const parentItem = activeById.get(curParentId);
+        if (!parentItem) {
+          brokenHierarchyReason = `Item "${title || child.id}" has an unresolved ancestor in the agenda tree.`;
+          break;
+        }
+        if (parentItem.id === root.id) break;
+        curParentId = parentItem.parent_agenda_id;
+      }
+      if (!brokenHierarchyReason && depth > MAX_AGENDA_HIERARCHY_DEPTH) {
+        brokenHierarchyReason = `Item "${title || child.id}" exceeds the maximum 3-level hierarchy depth.`;
+      }
+    }
+
+    if (brokenHierarchyReason) {
+      issues.push({ itemId: child.id, serial, title: title || "Untitled", reason: brokenHierarchyReason });
+      blockingReasons.push(brokenHierarchyReason);
+    }
 
     if (!title) {
       const reason = `Item ${serial} requires a title.`;
@@ -228,20 +334,52 @@ export function validateBuilderStage(params: {
       issues.push({ itemId: child.id, serial, title: title || "Untitled", reason });
       blockingReasons.push(reason);
     }
+
+    if (!hasVisibleRichTextDescription(child.description)) {
+      const reason = `Item ${serial} (${title || "Untitled"}): missing a description.`;
+      issues.push({ itemId: child.id, serial, title: title || "Untitled", reason });
+      blockingReasons.push(reason);
+    }
   }
 
-  // Attachment link integrity check for the active tree
+  // 4. Attachment link & pinned document version integrity check
   const activeIds = new Set(activeTree.map((a) => a.id));
   const docMap = new Map(documents.map((d) => [d.id, d]));
   const relevantLinks = docLinks.filter((l) => activeIds.has(l.agenda_id));
   for (const link of relevantLinks) {
     const doc = docMap.get(link.document_id) ?? documents.find((d) => d.doc_id === link.document_id);
+    const itemTitle = activeTree.find((a) => a.id === link.agenda_id)?.agenda_title ?? link.agenda_id;
+    const itemSerial = serialMap.get(link.agenda_id) ?? "Item";
+
     if (!doc || doc.approval_status === "Archived") {
-      const itemTitle = activeTree.find((a) => a.id === link.agenda_id)?.agenda_title ?? link.agenda_id;
       const reason = `Linked document "${doc?.doc_name ?? link.document_id}" on "${itemTitle}" is archived or missing.`;
       issues.push({
         itemId: link.agenda_id,
-        serial: serialMap.get(link.agenda_id) ?? "Item",
+        serial: itemSerial,
+        title: itemTitle,
+        reason,
+      });
+      blockingReasons.push(reason);
+      continue;
+    }
+
+    if (link.document_version_id) {
+      const pinned = resolvePinnedAgendaPreview(doc, link.document_version_id, versions);
+      if (!pinned) {
+        const reason = `Linked document "${doc.doc_name ?? doc.id}" on "${itemTitle}" is missing a valid pinned version (${link.document_version_id}).`;
+        issues.push({
+          itemId: link.agenda_id,
+          serial: itemSerial,
+          title: itemTitle,
+          reason,
+        });
+        blockingReasons.push(reason);
+      }
+    } else if (!legacyAgendaAttachmentAllowed(doc.id || doc.doc_id, documents, versions)) {
+      const reason = `Linked document "${doc.doc_name ?? doc.id}" on "${itemTitle}" is missing a valid pinned version.`;
+      issues.push({
+        itemId: link.agenda_id,
+        serial: itemSerial,
         title: itemTitle,
         reason,
       });
@@ -264,6 +402,12 @@ export function validateTemplateStage(studio: AgendaStudioMetadata): { valid: bo
   }
   if (!Number.isFinite(studio.template_revision) || studio.template_revision < 1) {
     return { valid: false, error: "Template revision metadata is invalid." };
+  }
+  if (!studio.template_confirmed) {
+    return {
+      valid: false,
+      error: "Confirm a document template in the Template Gallery before continuing to Final Send.",
+    };
   }
   return { valid: true };
 }

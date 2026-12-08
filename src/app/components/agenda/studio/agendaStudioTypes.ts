@@ -137,6 +137,7 @@ export interface AgendaStudioMetadata {
   approved_version?: number | null;
   template_key: AgendaTemplateKey;
   template_revision: number;
+  template_confirmed?: boolean;
   recipients_to: AgendaRecipient[];
   recipients_cc: AgendaRecipient[];
   subject: string;
@@ -162,6 +163,7 @@ export function createDefaultStudioMetadata(seed?: Partial<AgendaStudioMetadata>
     approved_version: seed?.approved_version ?? null,
     template_key: templateKey,
     template_revision: seed?.template_revision ?? getAgendaTemplateDefinition(templateKey).revision,
+    template_confirmed: typeof seed?.template_confirmed === "boolean" ? seed.template_confirmed : false,
     recipients_to: Array.isArray(seed?.recipients_to) ? seed!.recipients_to : [],
     recipients_cc: Array.isArray(seed?.recipients_cc) ? seed!.recipients_cc : [],
     subject: typeof seed?.subject === "string" ? seed.subject : "",

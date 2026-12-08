@@ -45,6 +45,7 @@ export interface AgendaAiConversationPanelProps {
   composerScope?: { userId?: string; tenantId?: string };
   editable: boolean;
   locale: AgendaUiLocale;
+  mode?: "write" | "ai";
   writeHtml: string;
   aiCap: AgendaAiCapabilityStatus;
   aiCapLoaded: boolean;
@@ -67,6 +68,7 @@ export function AgendaAiConversationPanel({
   composerScope,
   editable,
   locale,
+  mode = "write",
   writeHtml,
   aiCap,
   aiCapLoaded,
@@ -114,92 +116,96 @@ export function AgendaAiConversationPanel({
   const overflowActions = AGENDA_AI_QUICK_ACTIONS.slice(2);
 
   return (
-    <div style={{ flex: 1, overflowY: "auto", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10, minHeight: 0 }}>
-      {/* Compact 1-Line AI Context & Capability Strip */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
-          flexWrap: "wrap",
-          padding: "8px 10px",
-          borderRadius: 8,
-          backgroundColor: "var(--color-surface-secondary)",
-          border: "1px solid var(--color-border-subtle)",
-          fontSize: "0.74rem",
-        }}
-      >
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600, color: "var(--color-text-primary)" }}>
-          <Sparkles size={13} style={{ color: "var(--color-primary)" }} aria-hidden="true" />
-          <span>{locale === "bn" ? "এজেন্ডা রচনা সহায়ক" : "Agenda Writing Assistant"}</span>
-        </span>
-        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-          <select
-            aria-label="AI context scope"
-            value={contextScope}
-            onChange={(e) => onChangeContextScope(e.target.value as AgendaAiContextScope)}
-            style={{
-              border: "1px solid var(--color-border)",
-              borderRadius: 5,
-              padding: "2px 6px",
-              fontSize: "0.72rem",
-              backgroundColor: "var(--color-surface)",
-              color: "var(--color-text-primary)",
-            }}
-          >
-            <option value="current_item">
-              {locale === "bn" ? "প্রেক্ষাপট: বর্তমান আইটেম" : "Context: Current item"}
-            </option>
-            <option value="full_agenda">
-              {locale === "bn" ? "প্রেক্ষাপট: সম্পূর্ণ এজেন্ডা" : "Context: Full agenda outline"}
-            </option>
-            {aiCap.attachmentAnalysisEnabled && (
-              <option value="attachments_authorized">
-                {locale === "bn" ? "প্রেক্ষাপট: অনুমোদিত সংযুক্তি" : "Context: Authorized attachments"}
-              </option>
-            )}
-          </select>
-
-          {aiCap.available && aiCap.models.length > 0 && (
-            <select
-              aria-label="AI model"
-              value={selectedModel}
-              onChange={(e) => onChangeModel(e.target.value)}
-              style={{
-                border: "1px solid var(--color-border)",
-                borderRadius: 5,
-                padding: "2px 6px",
-                fontSize: "0.72rem",
-                backgroundColor: "var(--color-surface)",
-                color: "var(--color-text-primary)",
-              }}
-            >
-              {aiCap.models.map((m) => (
-                <option key={`${m.provider}:${m.model}`} value={`${m.provider}:${m.model}`}>
-                  {m.label}
+    <div style={{ flex: 1, overflowY: "auto", padding: "10px 14px", display: "flex", flexDirection: "column", gap: 8, minHeight: 0 }}>
+      {/* Compact 1-Line AI Context & Capability Strip — only shown when AI is available or user is inspecting AI mode */}
+      {(aiCap.available || mode === "ai") && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            flexWrap: "wrap",
+            padding: "7px 10px",
+            borderRadius: 8,
+            backgroundColor: "var(--color-surface-secondary)",
+            border: "1px solid var(--color-border-subtle)",
+            fontSize: "0.73rem",
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600, color: "var(--color-text-primary)" }}>
+            <Sparkles size={13} style={{ color: "var(--color-primary)" }} aria-hidden="true" />
+            <span>{locale === "bn" ? "এজেন্ডা রচনা সহায়ক" : "Agenda Writing Assistant"}</span>
+          </span>
+          {aiCap.available && (
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <select
+                aria-label="AI context scope"
+                value={contextScope}
+                onChange={(e) => onChangeContextScope(e.target.value as AgendaAiContextScope)}
+                style={{
+                  border: "1px solid var(--color-border)",
+                  borderRadius: 5,
+                  padding: "2px 6px",
+                  fontSize: "0.72rem",
+                  backgroundColor: "var(--color-surface)",
+                  color: "var(--color-text-primary)",
+                }}
+              >
+                <option value="current_item">
+                  {locale === "bn" ? "প্রেক্ষাপট: বর্তমান আইটেম" : "Context: Current item"}
                 </option>
-              ))}
-            </select>
+                <option value="full_agenda">
+                  {locale === "bn" ? "প্রেক্ষাপট: সম্পূর্ণ এজেন্ডা" : "Context: Full agenda outline"}
+                </option>
+                {aiCap.attachmentAnalysisEnabled && (
+                  <option value="attachments_authorized">
+                    {locale === "bn" ? "প্রেক্ষাপট: অনুমোদিত সংযুক্তি" : "Context: Authorized attachments"}
+                  </option>
+                )}
+              </select>
+
+              {aiCap.models.length > 0 && (
+                <select
+                  aria-label="AI model"
+                  value={selectedModel}
+                  onChange={(e) => onChangeModel(e.target.value)}
+                  style={{
+                    border: "1px solid var(--color-border)",
+                    borderRadius: 5,
+                    padding: "2px 6px",
+                    fontSize: "0.72rem",
+                    backgroundColor: "var(--color-surface)",
+                    color: "var(--color-text-primary)",
+                  }}
+                >
+                  {aiCap.models.map((m) => (
+                    <option key={`${m.provider}:${m.model}`} value={`${m.provider}:${m.model}`}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
           )}
         </div>
-      </div>
+      )}
 
-      {/* When AI backend is unconfigured: single calm status notice without 9-chip wall */}
+      {/* When AI backend is unconfigured: single compact status notice without redundant instructional box */}
       {aiCapLoaded && !aiCap.available ? (
         <div
           role="status"
           style={{
-            padding: "8px 10px",
+            padding: "7px 10px",
             borderRadius: 6,
             border: "1px solid var(--color-border)",
             backgroundColor: "var(--color-background-subtle)",
-            fontSize: "0.76rem",
+            fontSize: "0.74rem",
             color: "var(--color-text-secondary)",
           }}
         >
           {locale === "bn" && (!aiCap.reason || aiCap.reason.startsWith("Live AI"))
-            ? "লাইভ AI সহকারী ব্যাকএন্ড এখনো সংযুক্ত নয়। নিচে লিখুন মোডে সরাসরি বিবরণ লিখুন বা সংযোগের পর পুনরায় চেষ্টা করুন।"
+            ? "লাইভ AI সহকারী ব্যাকএন্ড এখনো সংযুক্ত নয়। নিচে লিখুন মোডে সরাসরি বিবরণ লিখুন।"
             : aiCap.reason || "Live AI drafting backend is not configured yet. Use Write mode below to author rich text manually."}
         </div>
       ) : aiCap.available ? (
@@ -267,22 +273,13 @@ export function AgendaAiConversationPanel({
 
       {/* Conversation History & Pending Reviewable Suggestions */}
       {messages.length === 0 ? (
-        <div style={{ margin: "auto 0", textAlign: "center", padding: "18px 12px", color: "var(--color-text-secondary)", fontSize: "0.8rem", lineHeight: 1.55 }}>
-          <p style={{ margin: "0 0 6px", fontWeight: 600, color: "var(--color-text-primary)" }}>
-            {locale === "bn" ? "একীভূত বিবরণ ও AI কর্মক্ষেত্র" : "Single Unified Description & AI Workspace"}
-          </p>
-          <p style={{ margin: 0 }}>
-            {locale === "bn" ? (
-              <>
-                নিচে <strong>{copy.writeMode}</strong> মোডে সরাসরি বিবরণ লিখুন ও ফরম্যাট করুন, অথবা AI সহকারী চালু থাকলে <strong>{copy.askAiMode}</strong> মোডে পর্যালোচনাযোগ্য খসড়া তৈরি করুন।
-              </>
-            ) : (
-              <>
-                Use <strong>{copy.writeMode}</strong> below to write and format the description directly, or switch to <strong>{copy.askAiMode}</strong> when the AI assistant is enabled to generate reviewable suggestions.
-              </>
-            )}
-          </p>
-        </div>
+        aiCap.available ? (
+          <div style={{ margin: "auto 0", textAlign: "center", padding: "12px 10px", color: "var(--color-text-secondary)", fontSize: "0.78rem", lineHeight: 1.5 }}>
+            {locale === "bn"
+              ? "এই আইটেমের জন্য পর্যালোচনাযোগ্য AI খসড়া তৈরি করতে উপরের দ্রুত বিকল্প বা নিচের প্রম্পট ব্যবহার করুন।"
+              : "Use the quick actions above or prompt below to generate reviewable suggestions for this item."}
+          </div>
+        ) : null
       ) : (
         messages.map((turn) => {
           if (turn.role === "user") {

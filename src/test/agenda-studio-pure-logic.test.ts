@@ -13,6 +13,7 @@ import {
   applyParallelApprovalDecision,
   prepareNewDraftVersion,
   deriveActorScopeForAgenda,
+  resolveAuthorizedAgendaProjection,
 } from "../app/components/agenda/studio/agendaPermissionsAndApproval";
 import { createDefaultStudioMetadata } from "../app/components/agenda/studio/agendaStudioTypes";
 import {
@@ -34,6 +35,7 @@ import {
   validateTemplateStage,
   validateFinalSendReadiness,
   isStudioManagedAgendaTree,
+  hasVisibleRichTextDescription,
 } from "../app/components/agenda/studio/agendaValidationAndReadiness";
 import {
   isEligibleApproverCandidate,
@@ -82,6 +84,8 @@ const item = (
     meeting_type: "Regular Board",
     agenda_category: "Governance",
     submitted_by: "Maker One",
+    owner_user_id: "u-m",
+    presenter_user_id: "u-m",
     submitting_division: "Finance",
     purpose: "For Approval",
     proposed_decision: "",
@@ -92,6 +96,7 @@ const item = (
     financial_impact: "",
     submission_date: "2026-12-07",
     approval_status: status,
+    description: "<p>Persisted narrative</p>",
     created_at: "2026-12-07T00:00:00Z",
     ...(parent ? { parent_agenda_id: parent } : {}),
     agenda_level: level,
@@ -186,7 +191,7 @@ describe("Agenda Studio Pure Engine — Parallel Unanimous Approvals, CC & Admin
         recipientsTo: [toRecipients[0]],
         recipientsCc: [{ ...toRecipients[0], kind: "cc" }],
       }).errors.recipientsCc,
-    ).toMatch(/both To and CC/);
+    ).toMatch(/already in To.*cannot also be in CC|both To and CC/i);
   });
 
   it("grants Admin self-approval ONLY with dual maker+checker grants AND explicit To selection", () => {
@@ -216,11 +221,16 @@ describe("Agenda Studio Pure Engine — Parallel Unanimous Approvals, CC & Admin
   });
 
   it("requires ALL parallel To approvers; 1/2 stays Partially Approved, 2/2 becomes Approved", () => {
+    const seededDecisions = [
+      { user_id: "u-chk1", name: "Checker One", email: "c1@convay.test", round_version: 1, decision: "pending" as const },
+      { user_id: "u-chk2", name: "Checker Two", email: "c2@convay.test", round_version: 1, decision: "pending" as const },
+    ];
     const studio0 = createDefaultStudioMetadata({
       business_version: 1,
       round_version: 1,
       recipients_to: toRecipients,
       recipients_cc: ccRecipients,
+      round_decisions: seededDecisions,
     });
 
     const step1 = applyParallelApprovalDecision({
@@ -272,6 +282,10 @@ describe("Agenda Studio Pure Engine — Parallel Unanimous Approvals, CC & Admin
       round_version: 1,
       recipients_to: toRecipients,
       recipients_cc: ccRecipients,
+      round_decisions: [
+        { user_id: "u-chk1", name: "Checker One", email: "c1@convay.test", round_version: 1, decision: "pending" },
+        { user_id: "u-chk2", name: "Checker Two", email: "c2@convay.test", round_version: 1, decision: "pending" },
+      ],
     });
 
     const step1 = applyParallelApprovalDecision({
@@ -319,6 +333,10 @@ describe("Agenda Studio Pure Engine — Parallel Unanimous Approvals, CC & Admin
     const studio = createDefaultStudioMetadata({
       recipients_to: toRecipients,
       recipients_cc: [{ user_id: "u-cc1", name: "Maker One", email: "cc@test", kind: "cc" }],
+      round_decisions: [
+        { user_id: "u-chk1", name: "Checker One", email: "c1@convay.test", round_version: 1, decision: "pending" },
+        { user_id: "u-chk2", name: "Checker Two", email: "c2@convay.test", round_version: 1, decision: "pending" },
+      ],
     });
     const agenda = {
       ...item("ROOT", "Main", undefined, 1, 1, "Pending Approval"),
@@ -336,7 +354,7 @@ describe("Agenda Studio Pure Engine — Parallel Unanimous Approvals, CC & Admin
     expect(ccScope.canComment).toBe(true);
   });
 
-  it("enforces fail-closed candidate eligibility across Confidential/Restricted external checks & AccessSnapshot errors", () => {
+  it("enforces fail-closed candidate eligibility across Confidential/Restricted external checks, tenantId, & AccessSnapshot errors (R04)", () => {
     const extChecker: BmsUser = {
       id: "u-ext",
       name: "External Board Observer",
@@ -369,9 +387,20 @@ describe("Agenda Studio Pure Engine — Parallel Unanimous Approvals, CC & Admin
     };
     const loadedAccess = baseAccess(["agd_approve"]);
 
-    // Fails closed when AccessSnapshot is missing or not loaded
+    // Fails closed when AccessSnapshot is missing or not loaded for BOTH To and CC
     expect(isEligibleApproverCandidate(extChecker, unloadedAccess)).toBe(false);
     expect(isEligibleApproverCandidate(extChecker, null)).toBe(false);
+    expect(isEligibleCcCandidate(extChecker, unloadedAccess)).toBe(false);
+    expect(isEligibleCcCandidate(extChecker, null)).toBe(false);
+
+    // Enforces tenantId match when options.tenantId is supplied
+    const tenantUser = { ...extChecker, tenant_id: "tenant-A" } as BmsUser;
+    const noTenantUser = { ...extChecker } as BmsUser;
+    expect(isEligibleApproverCandidate(tenantUser, loadedAccess, { tenantId: "tenant-A" })).toBe(true);
+    expect(isEligibleApproverCandidate(tenantUser, loadedAccess, { tenantId: "tenant-B" })).toBe(false);
+    expect(isEligibleApproverCandidate(noTenantUser, loadedAccess, { tenantId: "tenant-A" })).toBe(false);
+    expect(isEligibleCcCandidate(tenantUser, loadedAccess, { tenantId: "tenant-A" })).toBe(true);
+    expect(isEligibleCcCandidate(noTenantUser, loadedAccess, { tenantId: "tenant-A" })).toBe(false);
 
     // Service accounts never eligible for approval or CC
     expect(isEligibleApproverCandidate(svcAccount, loadedAccess)).toBe(false);
@@ -383,7 +412,7 @@ describe("Agenda Studio Pure Engine — Parallel Unanimous Approvals, CC & Admin
     expect(isEligibleCcCandidate(extChecker, loadedAccess, { confidentiality: "Restricted" })).toBe(false);
   });
 
-  it("validates exact recipients_to set integrity and detects corrupted/duplicate/unassigned round decisions", () => {
+  it("validates exact recipients_to set integrity and detects empty, duplicate, mismatched round_version, and unassigned round decisions (R06)", () => {
     const base = createDefaultStudioMetadata({
       business_version: 1,
       round_version: 1,
@@ -391,27 +420,58 @@ describe("Agenda Studio Pure Engine — Parallel Unanimous Approvals, CC & Admin
     });
     expect(summarizeApprovalProgress(createDefaultStudioMetadata()).label).toBe("—");
 
-    const corrupted = {
-      ...base,
-      round_decisions: [
-        { user_id: "u-chk1", name: "Checker One", email: "c1@convay.test", round_version: 1, decision: "approved" as const },
-        { user_id: "u-intruder", name: "Unknown", email: "x@convay.test", round_version: 1, decision: "approved" as const },
-      ],
-    };
-    const summary = summarizeApprovalProgress(corrupted);
-    expect(summary.validSet).toBe(false);
-    expect(summary.allApproved).toBe(false);
-    expect(summary.integrityError).toMatch(/Unassigned approver/i);
-
+    // Empty round_decisions on a submitted round is invalid (no synthetic pending rows)
+    const emptySubmitted = summarizeApprovalProgress(base);
+    expect(emptySubmitted.validSet).toBe(false);
+    expect(emptySubmitted.integrityError).toMatch(/Missing round decision rows/i);
     expect(() =>
       applyParallelApprovalDecision({
-        studio: corrupted,
+        studio: base,
         currentStatus: "Pending Approval",
         actor: { id: "u-chk1", name: "Checker One", role: "Approver" },
         decision: "approved",
         at: "2026-12-07T03:00:00Z",
       }),
     ).toThrow(/integrity error/i);
+
+    // Duplicate To recipient IDs in recipients_to are caught (not silently deduplicated)
+    const dupTo = createDefaultStudioMetadata({
+      business_version: 1,
+      round_version: 1,
+      recipients_to: [toRecipients[0], toRecipients[0]],
+      round_decisions: [
+        { user_id: "u-chk1", name: "Checker One", email: "c1@convay.test", round_version: 1, decision: "approved" },
+      ],
+    });
+    const dupSummary = summarizeApprovalProgress(dupTo);
+    expect(dupSummary.validSet).toBe(false);
+    expect(dupSummary.integrityError).toMatch(/Duplicate To approver IDs/i);
+
+    // Round version mismatch in round_decisions is caught
+    const wrongRoundVer = {
+      ...base,
+      round_version: 2,
+      round_decisions: [
+        { user_id: "u-chk1", name: "Checker One", email: "c1@convay.test", round_version: 1, decision: "pending" as const },
+        { user_id: "u-chk2", name: "Checker Two", email: "c2@convay.test", round_version: 2, decision: "pending" as const },
+      ],
+    };
+    const verSummary = summarizeApprovalProgress(wrongRoundVer);
+    expect(verSummary.validSet).toBe(false);
+    expect(verSummary.integrityError).toMatch(/version mismatch/i);
+
+    const corrupted = {
+      ...base,
+      round_decisions: [
+        { user_id: "u-chk1", name: "Checker One", email: "c1@convay.test", round_version: 1, decision: "approved" as const },
+        { user_id: "u-chk2", name: "Checker Two", email: "c2@convay.test", round_version: 1, decision: "approved" as const },
+        { user_id: "u-intruder", name: "Unknown", email: "x@convay.test", round_version: 1, decision: "approved" as const },
+      ],
+    };
+    const summary = summarizeApprovalProgress(corrupted);
+    expect(summary.validSet).toBe(false);
+    expect(summary.allApproved).toBe(false);
+    expect(summary.integrityError).toMatch(/Unassigned approver|does not match assigned To approvers/i);
 
     const activeDir: BmsUser[] = [
       { id: "u-chk1", name: "Checker One", email: "c1@convay.test", designation: "Dir", role: "Approver", account_status: "inactive", role_ids: ["R-CHK"] },
@@ -423,7 +483,7 @@ describe("Agenda Studio Pure Engine — Parallel Unanimous Approvals, CC & Admin
 });
 
 describe("Agenda Studio Pure Engine — Validation, Snapshot Diff, Composer Scope, Meeting Binding & AI Adapter", () => {
-  it("validates Setup, Builder, Template, Final Send Readiness, and Studio tree boundaries", () => {
+  it("validates Setup, Builder, Template confirmation, Final Send Readiness, and Studio tree boundaries (R01, R02)", () => {
     const users: BmsUser[] = [
       { id: "u-m", name: "Maker", email: "m@test", designation: "Sec", role: "Author", account_status: "active", role_ids: ["R-MKR"] },
       { id: "u-c", name: "Checker", email: "c@test", designation: "Chair", role: "Approver", account_status: "active", role_ids: ["R-CHK"] },
@@ -443,10 +503,21 @@ describe("Agenda Studio Pure Engine — Validation, Snapshot Diff, Composer Scop
     expect(badSetup.errors.recipientsTo).toMatch(/lacking agd_approve/i);
     expect(badSetup.errors.duration_mins).toBeTruthy();
 
+    // R01: Default template_key without template_confirmed === true fails validateTemplateStage
+    const unconfirmedStudio = createDefaultStudioMetadata({
+      business_version: 1,
+      round_version: 1,
+      template_key: "classic_board",
+      recipients_to: [{ user_id: "u-c", name: "Checker", email: "c@test", kind: "to" }],
+    });
+    expect(unconfirmedStudio.template_confirmed).toBe(false);
+    expect(validateTemplateStage(unconfirmedStudio).valid).toBe(false);
+
     const studio = createDefaultStudioMetadata({
       business_version: 1,
       round_version: 1,
       template_key: "classic_board",
+      template_confirmed: true,
       recipients_to: [{ user_id: "u-c", name: "Checker", email: "c@test", kind: "to" }],
     });
     const root = {
@@ -465,6 +536,75 @@ describe("Agenda Studio Pure Engine — Validation, Snapshot Diff, Composer Scop
     expect(isStudioManagedAgendaTree(root, [root, child, legacy])).toBe(true);
     expect(isStudioManagedAgendaTree(child, [root, child, legacy])).toBe(true);
     expect(isStudioManagedAgendaTree(legacy, [root, child, legacy])).toBe(false);
+
+    // R02: Empty child count, whitespace-only rich-text description, and missing pinned version block validateBuilderStage
+    expect(hasVisibleRichTextDescription("<p>   &nbsp; </p>")).toBe(false);
+    expect(hasVisibleRichTextDescription("<p>Valid narrative</p>")).toBe(true);
+
+    const noChildRes = validateBuilderStage({
+      root,
+      activeChildren: [],
+      composerManager: mgr,
+      businessVersion: 1,
+      docLinks: [],
+      documents: [],
+      userScope: { userId: "u-m" },
+    });
+    expect(noChildRes.valid).toBe(false);
+    expect(noChildRes.blockingReasons.some((r) => /Add at least one agenda item/i.test(r))).toBe(true);
+
+    const emptyDescRes = validateBuilderStage({
+      root,
+      activeChildren: [{ ...child, description: "<p> &nbsp; </p>" }],
+      composerManager: mgr,
+      businessVersion: 1,
+      docLinks: [],
+      documents: [],
+      userScope: { userId: "u-m" },
+    });
+    expect(emptyDescRes.valid).toBe(false);
+    expect(emptyDescRes.blockingReasons.some((r) => /missing a description/i.test(r))).toBe(true);
+
+    const unpinnedDocRes = validateBuilderStage({
+      root,
+      activeChildren: [child],
+      composerManager: mgr,
+      businessVersion: 1,
+      docLinks: [
+        {
+          id: "L1",
+          agenda_id: "C1",
+          document_id: "D1",
+          document_version_id: "MISSING-VER",
+          linked_at: "2026-12-07T00:00:00Z",
+          linked_by: "Maker",
+          is_primary: true,
+          display_order: 1,
+        },
+      ],
+      documents: [
+        {
+          id: "D1",
+          doc_id: "D1",
+          doc_name: "Charter.pdf",
+          doc_type: "Policy",
+          agenda_id: "C1",
+          meeting_id: "",
+          uploaded_by: "Maker",
+          upload_date: "2026-12-07",
+          file_size: "1 MB",
+          file_name: "charter.pdf",
+          mime_type: "application/pdf",
+          version: "1",
+          approval_status: "Approved",
+          confidentiality: "Internal",
+        },
+      ],
+      versions: [],
+      userScope: { userId: "u-m" },
+    });
+    expect(unpinnedDocRes.valid).toBe(false);
+    expect(unpinnedDocRes.blockingReasons.some((r) => /missing a valid pinned version/i.test(r))).toBe(true);
 
     // Dirty composer blocks builder advance & final send readiness
     mgr.setDraft({ agendaId: "R1", versionNumber: 1, itemId: "C1", mode: "write", userId: "u-m" }, "<p>Unsaved edit</p>");
@@ -496,6 +636,106 @@ describe("Agenda Studio Pure Engine — Validation, Snapshot Diff, Composer Scop
     expect(sendRes.blockingReasons.some((r) => /unsaved description edits/i.test(r))).toBe(true);
 
     expect(validateTemplateStage(studio).valid).toBe(true);
+  });
+
+  it("isolates removed v1 historical recipients from v2 mutable state and blocks fallback when a submitted snapshot is missing (R03, R05, R08)", () => {
+    const rootV1 = { ...item("ROOT", "Original V1 Title", undefined, 1, 1, "Revision Requested"), owner_user_id: "u-maker" };
+    const childV1 = { ...item("C1", "V1 Item Only", "ROOT", 1, 2), description: "<p>V1 narrative</p>" };
+    const studioV1 = createDefaultStudioMetadata({
+      business_version: 1,
+      template_key: "classic_board",
+      template_confirmed: true,
+      recipients_to: [
+        { user_id: "u-keep", name: "Kept Approver", email: "k@t", kind: "to" },
+        { user_id: "u-removed", name: "Removed Approver", email: "r@t", kind: "to" },
+      ],
+    });
+    const snap1 = buildFrozenAgendaSnapshot({
+      parent: rootV1,
+      allAgendas: [rootV1, childV1],
+      docLinks: [],
+      studio: studioV1,
+      actorName: "Maker",
+      at: "2026-12-07T01:00:00Z",
+      status: "Revision Requested",
+    });
+
+    // In v2 Draft, u-removed is excluded from recipients_to and a new title + v2 comment exist
+    const rootV2Draft: AgendaSubmission = {
+      ...rootV1,
+      agenda_title: "Secret V2 Draft Title",
+      approval_status: "Draft",
+      agenda_studio: createDefaultStudioMetadata({
+        business_version: 2,
+        round_version: 2,
+        template_key: "modern_corporate",
+        template_confirmed: true,
+        recipients_to: [{ user_id: "u-keep", name: "Kept Approver", email: "k@t", kind: "to" }],
+        snapshots: [snap1],
+        comments: [
+          {
+            id: "CM-1",
+            version_number: 1,
+            author_id: "u-removed",
+            author_name: "Removed Approver",
+            author_role: "Approver",
+            author_capacity: "approver",
+            body: "V1 comment visible to u-removed",
+            created_at: "2026-12-07T01:05:00Z",
+          },
+          {
+            id: "CM-2",
+            version_number: 2,
+            author_id: "u-maker",
+            author_name: "Maker One",
+            author_role: "Author",
+            author_capacity: "maker",
+            body: "Confidential V2 comment",
+            created_at: "2026-12-07T02:05:00Z",
+          },
+        ],
+      }),
+    };
+    const childV2 = { ...item("C2", "Secret V2 Item", "ROOT", 2, 2), description: "<p>V2 narrative</p>" };
+
+    const removedProjection = resolveAuthorizedAgendaProjection({
+      root: rootV2Draft,
+      liveChildItems: [childV1, childV2],
+      liveDocLinks: [],
+      currentUserId: "u-removed",
+      currentUserName: "Removed Approver",
+      access: baseAccess(["agd_view", "agd_approve"]),
+    });
+
+    expect(removedProjection.authorized).toBe(true);
+    expect(removedProjection.isHistoricalOnly).toBe(true);
+    expect(removedProjection.projectedVersionNumber).toBe(1);
+    expect(removedProjection.projectedRoot.agenda_title).toBe("Original V1 Title");
+    expect(removedProjection.projectedChildren.map((c) => c.agenda_title)).toEqual(["V1 Item Only"]);
+    expect(removedProjection.visibleComments.map((c) => c.id)).toEqual(["CM-1"]);
+
+    // Missing frozen snapshot on a submitted Studio agenda fails closed with snapshotIntegrityError
+    const corruptedSubmitted: AgendaSubmission = {
+      ...rootV1,
+      approval_status: "Pending Approval",
+      agenda_studio: createDefaultStudioMetadata({
+        business_version: 2,
+        round_version: 2,
+        recipients_to: [{ user_id: "u-keep", name: "Kept Approver", email: "k@t", kind: "to" }],
+        round_decisions: [{ user_id: "u-keep", name: "Kept Approver", email: "k@t", round_version: 2, decision: "pending" }],
+        snapshots: [snap1], // Missing v2 snapshot!
+      }),
+    };
+    const brokenProj = resolveAuthorizedAgendaProjection({
+      root: corruptedSubmitted,
+      liveChildItems: [childV1, childV2],
+      liveDocLinks: [],
+      currentUserId: "u-keep",
+      currentUserName: "Kept Approver",
+      access: baseAccess(["agd_view", "agd_approve"]),
+    });
+    expect(brokenProj.snapshotIntegrityError).toMatch(/Frozen snapshot for version v2.*is missing/i);
+    expect(brokenProj.projectedChildren).toEqual([]);
   });
 
   it("compares frozen v1 and v2 snapshots across fields, template, and items", () => {

@@ -1,202 +1,197 @@
+import type { AgendaDocumentLink, AgendaSubmission } from "../../../data/boardMeetingData";
 import type { BmsUser } from "../../../data/bmsUsers";
-import type { AgendaSubmission } from "../../../data/boardMeetingData";
 import { hasAccess, type AccessSnapshot } from "../../../services/supabase/convayAccess";
 import {
   createDefaultStudioMetadata,
   readAgendaStudioMetadata,
-  type AgendaExtendedSubmission,
+  type AgendaCommentEntry,
   type AgendaRecipient,
   type AgendaRecipientDecision,
   type AgendaStudioMetadata,
   type AgendaTimelineEvent,
+  type AgendaVersionSnapshot,
 } from "./agendaStudioTypes";
+
+export type AdminSelfApprovalMode = "self_approve_now" | "send_to_approvers";
 
 export interface RecipientValidationResult {
   valid: boolean;
-  errors: {
-    title?: string;
-    recipientsTo?: string;
-    recipientsCc?: string;
-  };
+  errors: Record<string, string>;
 }
 
-export interface CandidateEligibilityOptions {
-  confidentiality?: string;
-  tenantId?: string;
-}
+const DEACTIVATED_ACCOUNT_STATUSES = new Set(["inactive", "deactivated", "archived", "suspended", "disabled"]);
 
-const RESTRICTED_CLASSIFICATIONS = new Set(["Confidential", "Restricted"]);
-
-/**
- * Checks account lifecycle status and temporal access window (start / expiry).
- */
-export function isActiveDirectoryUser(user: BmsUser, nowMs = Date.now()): boolean {
-  const status = (user.account_status ?? "").toLowerCase();
-  if (["inactive", "deactivated", "archived", "suspended", "locked", "draft"].includes(status)) {
-    return false;
-  }
-  if (user.access_start_at) {
-    const start = Date.parse(user.access_start_at);
-    if (!Number.isNaN(start) && start > nowMs) return false;
-  }
-  if (user.access_expires_at) {
-    const expiry = Date.parse(user.access_expires_at);
-    if (!Number.isNaN(expiry) && expiry <= nowMs) return false;
-  }
+export function isActiveDirectoryUser(user?: BmsUser | null): boolean {
+  if (!user || !user.id) return false;
+  const status = (user.account_status ?? "active").toLowerCase().trim();
+  if (DEACTIVATED_ACCOUNT_STATUSES.has(status)) return false;
+  if (user.user_type === "Service Account") return false;
   return true;
 }
 
-function resolveUserEffectiveRoleIds(user: BmsUser, accessSnapshot?: AccessSnapshot | null): string[] {
-  const ids = new Set<string>();
-  if (Array.isArray(user.role_ids)) {
-    for (const id of user.role_ids) if (id) ids.add(id);
+/**
+ * Resolves the effective permission IDs for a candidate BmsUser from the RBAC AccessSnapshot.
+ */
+export function resolveCandidatePermissionSet(
+  user: BmsUser,
+  accessSnapshot?: AccessSnapshot | null,
+): Set<string> {
+  const perms = new Set<string>();
+  if (!accessSnapshot || !accessSnapshot.loaded || accessSnapshot.error) {
+    return perms;
   }
-  if (user.primary_role_id) ids.add(user.primary_role_id);
-  const legacyRoleId = (user as unknown as { role_id?: string }).role_id;
-  if (legacyRoleId) ids.add(legacyRoleId);
 
-  for (const assignment of accessSnapshot?.user_assignments ?? []) {
-    const a = assignment as typeof assignment & { status?: string };
+  const activeRolesById = new Map(
+    (accessSnapshot.roles ?? [])
+      .filter((r) => (r.status ?? "Active").toLowerCase() === "active")
+      .map((r) => [r.id, r]),
+  );
+
+  const candidateRoleIds = new Set<string>(user.role_ids ?? []);
+  for (const assignment of accessSnapshot.user_assignments ?? []) {
+    const assignmentStatus = (assignment as { status?: string }).status ?? "Active";
     if (
-      a.user_id === user.id &&
-      a.role_id &&
-      a.status !== "Inactive" &&
-      a.status !== "Revoked"
+      assignment.user_id === user.id &&
+      assignmentStatus.toLowerCase() === "active"
     ) {
-      ids.add(a.role_id);
+      candidateRoleIds.add(assignment.role_id);
     }
   }
-  return Array.from(ids);
+
+  for (const roleId of candidateRoleIds) {
+    const role = activeRolesById.get(roleId);
+    if (!role) continue;
+    for (const pid of role.permission_ids ?? []) {
+      perms.add(pid);
+    }
+  }
+
+  return perms;
 }
 
 /**
- * Resolves effective role-permission capabilities for any directory candidate FAIL-CLOSED.
- * Admin designation strings or empty role definitions NEVER confer approval authority.
- * Authoritative SQL still enforces RLS/permissions per actor on decision RPCs.
+ * Checks whether a directory user is eligible to be selected as a `To` (required approver)
+ * recipient. Fails closed if AccessSnapshot is unloaded/errored or candidate lacks `agd_approve`.
  */
 export function isEligibleApproverCandidate(
   user: BmsUser,
   accessSnapshot?: AccessSnapshot | null,
-  options?: CandidateEligibilityOptions,
+  options?: {
+    confidentiality?: string;
+    tenantId?: string;
+  },
 ): boolean {
   if (!isActiveDirectoryUser(user)) return false;
-  if (user.user_type === "Service Account") return false;
-  if (options?.confidentiality && RESTRICTED_CLASSIFICATIONS.has(options.confidentiality)) {
-    if (user.user_type === "External Participant") return false;
+  if (!accessSnapshot || !accessSnapshot.loaded || accessSnapshot.error) return false;
+
+  if (options?.tenantId) {
+    const userTenant = (user as { tenant_id?: string }).tenant_id;
+    if (!userTenant || userTenant !== options.tenantId) {
+      return false;
+    }
   }
-  const userTenant = (user as unknown as { tenant_id?: string }).tenant_id;
-  if (options?.tenantId && userTenant && userTenant !== options.tenantId) {
+
+  if (
+    (options?.confidentiality === "Confidential" || options?.confidentiality === "Restricted") &&
+    user.user_type === "External Participant"
+  ) {
     return false;
   }
 
-  // Fail closed unless authoritative role snapshot is loaded without error.
-  if (!accessSnapshot || !accessSnapshot.loaded || accessSnapshot.error) return false;
-
-  const roles = accessSnapshot.roles ?? [];
-  const userRoleIds = resolveUserEffectiveRoleIds(user, accessSnapshot);
-  if (roles.length === 0 || userRoleIds.length === 0) return false;
-
-  const matchedRoles = roles.filter((r) => userRoleIds.includes(r.id) && r.status === "Active");
-  if (matchedRoles.length === 0) return false;
-
-  return matchedRoles.some((r) => Array.isArray(r.permission_ids) && r.permission_ids.includes("agd_approve"));
+  const candidatePerms = resolveCandidatePermissionSet(user, accessSnapshot);
+  return candidatePerms.has("agd_approve");
 }
 
 /**
- * Resolves effective CC viewer/commenter eligibility FAIL-CLOSED when role metadata is present.
+ * Checks whether a directory user is eligible to be selected as a `CC` (read/comment)
+ * recipient. Strictly fails closed if AccessSnapshot is absent/unloaded/errored or roles are empty.
  */
 export function isEligibleCcCandidate(
   user: BmsUser,
   accessSnapshot?: AccessSnapshot | null,
-  options?: CandidateEligibilityOptions,
+  options?: {
+    confidentiality?: string;
+    tenantId?: string;
+  },
 ): boolean {
   if (!isActiveDirectoryUser(user)) return false;
-  if (user.user_type === "Service Account") return false;
-  if (options?.confidentiality && RESTRICTED_CLASSIFICATIONS.has(options.confidentiality)) {
-    if (user.user_type === "External Participant") return false;
+  if (!accessSnapshot || !accessSnapshot.loaded || accessSnapshot.error) return false;
+
+  if (options?.tenantId) {
+    const userTenant = (user as { tenant_id?: string }).tenant_id;
+    if (!userTenant || userTenant !== options.tenantId) {
+      return false;
+    }
   }
-  const userTenant = (user as unknown as { tenant_id?: string }).tenant_id;
-  if (options?.tenantId && userTenant && userTenant !== options.tenantId) {
+
+  if (
+    options?.confidentiality === "Restricted" &&
+    user.user_type === "External Participant"
+  ) {
     return false;
   }
 
-  if (accessSnapshot) {
-    if (!accessSnapshot.loaded || accessSnapshot.error) return false;
-    const roles = accessSnapshot.roles ?? [];
-    if (roles.length > 0) {
-      const userRoleIds = resolveUserEffectiveRoleIds(user, accessSnapshot);
-      if (userRoleIds.length === 0) return false;
-      const matchedRoles = roles.filter((r) => userRoleIds.includes(r.id) && r.status === "Active");
-      if (matchedRoles.length === 0) return false;
-      return matchedRoles.some((r) =>
-        r.permission_ids?.some((p) => ["agd_view", "agd_review", "agd_approve", "agd_submit"].includes(p)),
-      );
-    }
+  const roles = accessSnapshot.roles ?? [];
+  if (roles.length === 0) return false;
+
+  const candidatePerms = resolveCandidatePermissionSet(user, accessSnapshot);
+  if (!candidatePerms.has("agd_view")) return false;
+  if (options?.confidentiality === "Restricted") {
+    return candidatePerms.has("agd_approve") || candidatePerms.has("agd_review");
   }
   return true;
 }
 
 /**
- * Checks whether the signed-in actor holds BOTH effective maker (agd_submit) AND effective checker (agd_approve) grants.
- * Admin designation alone NEVER satisfies this check.
+ * Validates Setup recipient rules:
+ * - Agenda Name required
+ * - At least 1 `To` recipient
+ * - No duplicate users in `To`
+ * - No duplicate users in `CC`
+ * - Same user cannot be in both `To` and `CC`
  */
-export function hasDualMakerCheckerGrants(access: AccessSnapshot): boolean {
-  return (
-    access.loaded &&
-    !access.error &&
-    hasAccess("agd_submit", access) &&
-    hasAccess("agd_approve", access)
-  );
-}
-
-export type SelfApprovalMode = "none" | "sole" | "partial";
-
-/**
- * Determines whether the signed-in dual-grant Admin is explicitly selected in `To` approvers
- * and which self-approval action applies ("Send & approve own agenda" vs "Send & approve my part").
- * Saving a draft or not selecting oneself in `To` returns "none".
- */
-export function resolveAdminSelfApprovalMode(
-  currentUserId: string | null | undefined,
-  access: AccessSnapshot,
-  recipientsTo: readonly AgendaRecipient[],
-): SelfApprovalMode {
-  if (!currentUserId || !hasDualMakerCheckerGrants(access)) return "none";
-  const selectedIds = new Set(recipientsTo.map((r) => r.user_id));
-  if (!selectedIds.has(currentUserId)) return "none";
-  return selectedIds.size === 1 ? "sole" : "partial";
-}
-
-/**
- * Validates Setup email-style recipients and agenda name.
- */
-export function validateAgendaSetupRecipients(input: {
+export function validateAgendaSetupRecipients(params: {
   title: string;
   recipientsTo: readonly AgendaRecipient[];
   recipientsCc: readonly AgendaRecipient[];
 }): RecipientValidationResult {
-  const errors: RecipientValidationResult["errors"] = {};
-  if (!input.title.trim()) {
-    errors.title = "Agenda name is required.";
+  const errors: Record<string, string> = {};
+  if (!params.title.trim()) {
+    errors.title = "Agenda Name is required.";
   }
 
-  const toIds = input.recipientsTo.map((r) => r.user_id);
-  const ccIds = input.recipientsCc.map((r) => r.user_id);
-
-  if (input.recipientsTo.length === 0) {
-    errors.recipientsTo = "Select at least one approver (To).";
-  } else if (new Set(toIds).size !== toIds.length) {
-    errors.recipientsTo = "Duplicate approvers are not allowed.";
+  if (params.recipientsTo.length === 0) {
+    errors.recipientsTo = "Select at least one required Approver (To).";
   }
 
-  if (new Set(ccIds).size !== ccIds.length) {
-    errors.recipientsCc = "Duplicate CC recipients are not allowed.";
-  } else {
-    const toSet = new Set(toIds);
-    const overlapping = input.recipientsCc.filter((c) => toSet.has(c.user_id));
-    if (overlapping.length > 0) {
-      errors.recipientsCc = `Recipient cannot appear in both To and CC (${overlapping.map((o) => o.name).join(", ")}).`;
+  const toIds = new Set<string>();
+  for (const r of params.recipientsTo) {
+    if (!r.user_id) {
+      errors.recipientsTo = "Every To recipient must have a valid user ID.";
+      break;
     }
+    if (toIds.has(r.user_id)) {
+      errors.recipientsTo = `Duplicate To recipient: ${r.name}.`;
+      break;
+    }
+    toIds.add(r.user_id);
+  }
+
+  const ccIds = new Set<string>();
+  for (const r of params.recipientsCc) {
+    if (!r.user_id) {
+      errors.recipientsCc = "Every CC recipient must have a valid user ID.";
+      break;
+    }
+    if (ccIds.has(r.user_id)) {
+      errors.recipientsCc = `Duplicate CC recipient: ${r.name}.`;
+      break;
+    }
+    if (toIds.has(r.user_id)) {
+      errors.recipientsCc = `${r.name} is already in To (Approvers) and cannot also be in CC.`;
+      break;
+    }
+    ccIds.add(r.user_id);
   }
 
   return {
@@ -205,264 +200,640 @@ export function validateAgendaSetupRecipients(input: {
   };
 }
 
+/**
+ * Checks whether the current user holds BOTH maker (`agd_submit`) AND checker (`agd_approve`)
+ * grants in the authoritative server access snapshot.
+ */
+export function hasDualMakerCheckerGrants(access: AccessSnapshot): boolean {
+  if (!access.loaded || access.error) return false;
+  return Boolean(
+    access.is_super_admin ||
+      (hasAccess("agd_submit", access) && hasAccess("agd_approve", access)),
+  );
+}
+
+/**
+ * Determines whether an admin/super-admin user can use immediate self-approval
+ * ("sole" when only self in To, "partial" when self + others in To, or "none").
+ */
+export function resolveAdminSelfApprovalMode(
+  currentUserId: string,
+  access: AccessSnapshot,
+  recipientsTo: readonly AgendaRecipient[],
+): "none" | "sole" | "partial" {
+  if (!hasDualMakerCheckerGrants(access)) return "none";
+  if (!currentUserId) return "none";
+  const uniqueToIds = Array.from(new Set(recipientsTo.map((r) => r.user_id).filter(Boolean)));
+  if (!uniqueToIds.includes(currentUserId)) return "none";
+  return uniqueToIds.length === 1 ? "sole" : "partial";
+}
+
 export interface ApprovalProgressSummary {
   required: number;
   approved: number;
   rejected: number;
   revisionRequested: number;
   pending: number;
-  label: string;
-  remainingApprovers: AgendaRecipientDecision[];
   allApproved: boolean;
   validSet: boolean;
   integrityError?: string;
+  label: string;
 }
 
-/**
- * Summarizes approval progress strictly against the exact set of required `recipients_to` IDs.
- * Never returns `0/0` as progress and rejects corrupted/duplicate/extra/missing-row sets.
- */
-export function summarizeApprovalProgress(studio: AgendaStudioMetadata): ApprovalProgressSummary {
-  const expectedToIds = Array.from(new Set(studio.recipients_to.map((r) => r.user_id).filter(Boolean)));
-  if (expectedToIds.length === 0) {
-    return {
-      required: 0,
-      approved: 0,
-      rejected: 0,
-      revisionRequested: 0,
-      pending: 0,
-      label: "—",
-      remainingApprovers: [],
-      allApproved: false,
-      validSet: false,
-      integrityError: "No required To approvers assigned for this round.",
-    };
-  }
+export function summarizeApprovalProgress(
+  studio: AgendaStudioMetadata,
+  options?: { allowUnsentEmptyRound?: boolean },
+): ApprovalProgressSummary {
+  const rawToIds = studio.recipients_to.map((r) => r.user_id).filter(Boolean);
+  const expectedToIds = Array.from(new Set(rawToIds));
+  const hasDuplicateToRecipients = expectedToIds.length !== rawToIds.length;
+  const required = rawToIds.length;
 
-  const activeRound = studio.round_decisions.filter((d) => d.round_version === studio.round_version);
-  const expectedSet = new Set(expectedToIds);
-  const seenIds = new Set<string>();
+  const allDecisions = studio.round_decisions ?? [];
+  const hasMismatchedRoundVersion = allDecisions.some(
+    (d) => d.round_version !== studio.round_version,
+  );
+  const activeRound = allDecisions.filter((d) => d.round_version === studio.round_version);
+
   let integrityError: string | undefined;
-
-  for (const dec of activeRound) {
-    if (seenIds.has(dec.user_id)) {
-      integrityError = `Duplicate approval entry detected for ${dec.name}.`;
-      break;
+  if (required === 0 && activeRound.length > 0) {
+    integrityError = "Round decisions exist without assigned To approvers.";
+  } else if (hasDuplicateToRecipients) {
+    integrityError = "Duplicate To approver IDs in round configuration.";
+  } else if (hasMismatchedRoundVersion) {
+    integrityError = `Round decision version mismatch: expected round v${studio.round_version}.`;
+  } else if (required > 0 && activeRound.length === 0) {
+    if (!options?.allowUnsentEmptyRound) {
+      integrityError = "Missing round decision rows for assigned To approvers.";
     }
-    if (!expectedSet.has(dec.user_id)) {
-      integrityError = `Unassigned approver entry (${dec.name}) found in round v${studio.round_version}.`;
-      break;
+  } else if (activeRound.length > 0) {
+    const decisionUserIds = activeRound.map((d) => d.user_id);
+    const uniqueDecisionIds = new Set(decisionUserIds);
+    if (uniqueDecisionIds.size !== decisionUserIds.length) {
+      integrityError = "Duplicate approver decision records in active round.";
+    } else if (activeRound.length !== expectedToIds.length) {
+      integrityError = "Round decision count does not match assigned To approvers.";
+    } else {
+      for (const uid of expectedToIds) {
+        if (!uniqueDecisionIds.has(uid)) {
+          integrityError = `Missing round decision record for assigned To approver (${uid}).`;
+          break;
+        }
+      }
+      if (!integrityError) {
+        for (const uid of uniqueDecisionIds) {
+          if (!expectedToIds.includes(uid)) {
+            integrityError = `Unassigned approver (${uid}) found in active round decisions.`;
+            break;
+          }
+        }
+      }
     }
-    seenIds.add(dec.user_id);
   }
 
-  // Build canonical rows indexed by expected To set
-  const decisionById = new Map(activeRound.map((d) => [d.user_id, d]));
-  const canonicalRows: AgendaRecipientDecision[] = studio.recipients_to.map((rec) => {
-    const existing = decisionById.get(rec.user_id);
-    if (existing) return existing;
-    return {
-      user_id: rec.user_id,
-      name: rec.name,
-      email: rec.email,
-      role: rec.role ?? rec.designation,
-      round_version: studio.round_version,
-      decision: "pending",
-    };
-  });
-
-  if (!integrityError && activeRound.length > 0 && seenIds.size !== expectedSet.size) {
-    const missing = studio.recipients_to.filter((r) => !seenIds.has(r.user_id)).map((r) => r.name);
-    integrityError = `Missing round decision record(s) for: ${missing.join(", ")}.`;
-  }
-
-  const required = expectedToIds.length;
-  const approved = canonicalRows.filter((d) => d.decision === "approved").length;
-  const rejected = canonicalRows.filter((d) => d.decision === "rejected").length;
-  const revisionRequested = canonicalRows.filter((d) => d.decision === "revision_requested").length;
-  const pendingDecisions = canonicalRows.filter((d) => d.decision === "pending");
-
-  const exactUnanimous =
-    !integrityError &&
+  const validSet = !integrityError && (required === 0 || activeRound.length === expectedToIds.length || Boolean(options?.allowUnsentEmptyRound && activeRound.length === 0));
+  const approved = expectedToIds.filter((uid) =>
+    activeRound.some((d) => d.user_id === uid && d.decision === "approved"),
+  ).length;
+  const rejected = expectedToIds.filter((uid) =>
+    activeRound.some((d) => d.user_id === uid && d.decision === "rejected"),
+  ).length;
+  const revisionRequested = expectedToIds.filter((uid) =>
+    activeRound.some((d) => d.user_id === uid && d.decision === "revision_requested"),
+  ).length;
+  const pending = Math.max(0, required - approved - rejected - revisionRequested);
+  const allApproved =
+    validSet &&
     required > 0 &&
+    activeRound.length === expectedToIds.length &&
     approved === required &&
     rejected === 0 &&
-    revisionRequested === 0 &&
-    pendingDecisions.length === 0;
+    revisionRequested === 0;
+
+  let label = "—";
+  if (required > 0) {
+    if (integrityError && !(options?.allowUnsentEmptyRound && activeRound.length === 0)) {
+      label = "Round integrity error";
+    } else {
+      label = `${approved}/${required}`;
+    }
+  }
 
   return {
     required,
     approved,
     rejected,
     revisionRequested,
-    pending: pendingDecisions.length,
-    label: `${approved}/${required}`,
-    remainingApprovers: pendingDecisions,
-    allApproved: exactUnanimous,
-    validSet: !integrityError,
+    pending,
+    allApproved,
+    validSet,
     integrityError,
+    label,
   };
 }
 
 /**
- * Checks whether all selected To approvers remain active and eligible in the live user directory.
+ * Checks whether all currently assigned To approvers in an active round still hold active
+ * `agd_approve` eligibility in the directory and RBAC snapshot.
  */
 export function findIneligibleRoundApprovers(
   studio: AgendaStudioMetadata,
-  activeUsers: readonly BmsUser[],
-  accessSnapshot?: AccessSnapshot | null,
+  activeUsers?: readonly BmsUser[],
+  access?: AccessSnapshot | null,
   confidentiality?: string,
+  tenantId?: string,
 ): AgendaRecipient[] {
-  if (!accessSnapshot || !accessSnapshot.loaded || accessSnapshot.error || activeUsers.length === 0) {
-    return [];
-  }
-  const map = new Map(activeUsers.map((u) => [u.id, u]));
-  return studio.recipients_to.filter((rec) => {
-    const u = map.get(rec.user_id);
-    if (!u) return true;
-    return !isEligibleApproverCandidate(u, accessSnapshot, { confidentiality });
+  if (!activeUsers || activeUsers.length === 0 || !access) return [];
+  const userMap = new Map(activeUsers.map((u) => [u.id, u]));
+  return studio.recipients_to.filter((recipient) => {
+    const candidate = userMap.get(recipient.user_id);
+    if (!candidate) return true;
+    return !isEligibleApproverCandidate(candidate, access, {
+      confidentiality,
+      tenantId,
+    });
   });
 }
 
-export interface ActorScopeForAgenda {
+export interface ActorAgendaScope {
   isMaker: boolean;
+  isPresenter: boolean;
   isToApprover: boolean;
   isUndecidedToApprover: boolean;
   isCcRecipient: boolean;
-  canApproveRound: boolean;
-  canRequestRevisionRound: boolean;
-  canRejectRound: boolean;
-  canComment: boolean;
   canEditDraft: boolean;
+  canApproveRound: boolean;
+  canRejectRound: boolean;
+  canRequestRevisionRound: boolean;
   canCreateNewVersion: boolean;
-  canViewSnapshotVersion: (recipientsTo: readonly AgendaRecipient[], recipientsCc: readonly AgendaRecipient[]) => boolean;
+  canComment: boolean;
+  canViewCurrentVersion: boolean;
+  canViewSnapshotVersion: (versionNumber: number) => boolean;
+  permittedSnapshotVersions: number[];
+  myDecision?: AgendaRecipientDecision;
   nextActionText: string;
 }
 
-const EDITABLE_SET = new Set(["Draft", "Incomplete", "Reopened", "Revision Requested"]);
-const PENDING_SET = new Set(["Pending Approval", "Pending Review", "Ready for Review", "Partially Approved"]);
-
 export function deriveActorScopeForAgenda(
   agenda: AgendaSubmission,
-  currentUserId: string | null | undefined,
-  _currentUserName: string | null | undefined,
+  currentUserId: string,
+  _currentUserName: string,
   access: AccessSnapshot,
   studioOverride?: AgendaStudioMetadata,
-): ActorScopeForAgenda {
-  const rawStudio = (agenda as AgendaExtendedSubmission).agenda_studio;
+): ActorAgendaScope {
   const studio = studioOverride ?? readAgendaStudioMetadata(agenda);
   const status = agenda.approval_status ?? "Draft";
-  const createdBy = (agenda as unknown as { created_by?: string }).created_by;
+  const isArchived = status === "Archived" || Boolean(agenda.archived_at);
 
-  // Authoritative identity check: strictly use stable BMS account ID, NEVER display-name equality.
-  const isMaker = Boolean(
-    currentUserId && (agenda.owner_user_id === currentUserId || createdBy === currentUserId),
+  // Strict user_id identity matching — never match by display name (submitted_by).
+  const createdById = (agenda as { created_by?: string }).created_by;
+  const isMaker =
+    Boolean(currentUserId) &&
+    (agenda.owner_user_id === currentUserId ||
+      (Boolean(createdById) && createdById === currentUserId));
+
+  const presenterId = (agenda as unknown as Record<string, string>).presenter_user_id;
+  const isPresenter = Boolean(currentUserId && presenterId && presenterId === currentUserId);
+
+  const isToApprover =
+    Boolean(currentUserId) &&
+    studio.recipients_to.some((r) => r.user_id === currentUserId);
+  const isCcRecipient =
+    Boolean(currentUserId) &&
+    !isToApprover &&
+    studio.recipients_cc.some((r) => r.user_id === currentUserId);
+
+  const activeDecisions = studio.round_decisions.filter(
+    (d) => d.round_version === studio.round_version,
   );
-  const hasStudioMeta = Boolean(studioOverride || (rawStudio && typeof rawStudio === "object"));
+  const myDecision = activeDecisions.find((d) => d.user_id === currentUserId);
+  const isEditableDraft = ["Draft", "Incomplete", "Reopened", "Revision Requested"].includes(status);
+  const isSubmittedPending = ["Pending Approval", "Partially Approved"].includes(status);
 
-  const inTo = Boolean(currentUserId && studio.recipients_to.some((r) => r.user_id === currentUserId));
-  const inCc = Boolean(
-    currentUserId && studio.recipients_cc.some((r) => r.user_id === currentUserId) && !inTo,
+  const hasSubmitGrant = hasAccess("agd_submit", access);
+  const hasApproveGrant = hasAccess("agd_approve", access);
+  const hasReviewGrant = hasAccess("agd_review", access) || hasApproveGrant;
+
+  const progress = summarizeApprovalProgress(studio, {
+    allowUnsentEmptyRound: isEditableDraft,
+  });
+
+  const isUndecidedToApprover = Boolean(
+    isToApprover &&
+      isSubmittedPending &&
+      progress.validSet &&
+      myDecision &&
+      myDecision.decision === "pending",
   );
 
-  const myDecision = currentUserId
-    ? studio.round_decisions.find(
-        (d) => d.round_version === studio.round_version && d.user_id === currentUserId,
-      )
-    : undefined;
+  // Studio-managed agendas scope current version visibility strictly to Maker, assigned To/CC on current version, or Super Admin.
+  const hasStudioConfig =
+    studio.recipients_to.length > 0 ||
+    studio.recipients_cc.length > 0 ||
+    studio.snapshots.length > 0;
+  const canViewCurrentVersion = hasStudioConfig
+    ? Boolean(isMaker || isToApprover || isCcRecipient || access.is_super_admin)
+    : Boolean(isMaker || isToApprover || isCcRecipient || access.is_super_admin || hasAccess("agd_view", access));
 
-  const isPendingRound = PENDING_SET.has(status);
-  const isUndecidedToApprover = isPendingRound && inTo && (!myDecision || myDecision.decision === "pending");
-
-  // CC must NEVER get approval/reject/revision permissions or controls even if user holds general role grants.
-  const canActAsApprover = isUndecidedToApprover && !inCc && hasAccess("agd_view", access);
-  const canApproveRound = canActAsApprover && hasAccess("agd_approve", access);
-  const canRejectRound = canActAsApprover && hasAccess("agd_approve", access);
-  const canRequestRevisionRound =
-    canActAsApprover && (hasAccess("agd_review", access) || hasAccess("agd_approve", access));
-
-  // Comments & Snapshot visibility are scoped to Maker, To approver, or CC participant for Studio agendas
-  const isParticipant = isMaker || inTo || inCc;
-  const canComment = hasStudioMeta
-    ? isParticipant && hasAccess("agd_view", access)
-    : isParticipant || hasAccess("agd_review", access) || hasAccess("agd_approve", access);
-
-  // Edit Draft restricted to assigned Maker/Owner holding agd_submit (and never CC)
-  const canEditDraft =
-    !agenda.archived_at &&
-    EDITABLE_SET.has(status) &&
-    hasAccess("agd_submit", access) &&
-    !inCc &&
-    (isMaker || (!agenda.owner_user_id && access.is_super_admin));
-
-  // Start new draft version: Maker on Revision Requested/Rejected/Approved (or authorized approver reopening)
-  const canCreateNewVersion =
-    !agenda.archived_at &&
-    ["Revision Requested", "Rejected", "Approved"].includes(status) &&
-    hasAccess("agd_submit", access) &&
-    !inCc &&
-    (status === "Revision Requested" ? isMaker : isMaker && hasAccess("agd_approve", access));
-
-  const canViewSnapshotVersion = (
-    snapTo: readonly AgendaRecipient[],
-    snapCc: readonly AgendaRecipient[],
-  ): boolean => {
-    if (!currentUserId || !hasAccess("agd_view", access)) return false;
+  const canViewSnapshotVersion = (versionNumber: number): boolean => {
     if (isMaker || access.is_super_admin) return true;
+    const snap = studio.snapshots.find((s) => s.version_number === versionNumber);
+    if (!snap) {
+      return versionNumber === studio.business_version && canViewCurrentVersion;
+    }
     return (
-      snapTo.some((r) => r.user_id === currentUserId) ||
-      snapCc.some((r) => r.user_id === currentUserId)
+      Boolean(currentUserId) &&
+      (snap.recipients_to.some((r) => r.user_id === currentUserId) ||
+        snap.recipients_cc.some((r) => r.user_id === currentUserId))
     );
   };
 
-  const progress = summarizeApprovalProgress(studio);
-  let nextActionText = "Review agenda details";
-  if (status === "Draft" || status === "Incomplete" || status === "Reopened") {
-    nextActionText = isMaker ? "Complete content & send for approval" : "Author drafting";
-  } else if (isPendingRound) {
-    if (progress.integrityError) {
-      nextActionText = "Round verification issue — review required";
-    } else if (isUndecidedToApprover) {
-      nextActionText = "Your approval decision is required";
-    } else if (inCc) {
-      nextActionText = `Shared as CC (${progress.label} approved)`;
-    } else {
-      const remNames = progress.remainingApprovers.map((r) => r.name).join(", ");
-      nextActionText = remNames ? `Waiting on ${remNames}` : `Pending approval (${progress.label})`;
-    }
-  } else if (status === "Approved") {
-    nextActionText = "Approved & Meeting Ready";
-  } else if (status === "Revision Requested") {
-    nextActionText = isMaker ? "Revise & send new version" : "Revision requested from maker";
-  } else if (status === "Rejected") {
-    nextActionText = isMaker ? "Review rejection or start new version" : "Closed as Rejected";
-  } else if (status === "Archived") {
+  const permittedSnapshotVersions = studio.snapshots
+    .filter((s) => canViewSnapshotVersion(s.version_number))
+    .map((s) => s.version_number);
+
+  const canEditDraft = Boolean(isEditableDraft && !isArchived && isMaker && hasSubmitGrant);
+  const canApproveRound = Boolean(
+    !isArchived && isUndecidedToApprover && hasApproveGrant && progress.validSet,
+  );
+  const canRejectRound = Boolean(
+    !isArchived && isUndecidedToApprover && hasApproveGrant && progress.validSet,
+  );
+  const canRequestRevisionRound = Boolean(
+    !isArchived && isUndecidedToApprover && hasReviewGrant && progress.validSet,
+  );
+  const canCreateNewVersion = Boolean(
+    !isArchived &&
+      isMaker &&
+      hasSubmitGrant &&
+      ["Approved", "Rejected", "Revision Requested", "Pending Approval", "Partially Approved"].includes(status),
+  );
+  const canComment = Boolean(
+    !isArchived && (isMaker || isToApprover || isCcRecipient) && canViewCurrentVersion,
+  );
+
+  let nextActionText = "No action required";
+  if (!canViewCurrentVersion && permittedSnapshotVersions.length > 0) {
+    const latestVer = permittedSnapshotVersions[permittedSnapshotVersions.length - 1];
+    nextActionText = `View only (v${latestVer} snapshot)`;
+  } else if (isArchived) {
     nextActionText = "Archived";
+  } else if (!progress.validSet && isSubmittedPending) {
+    nextActionText = "Round integrity error";
+  } else if (canApproveRound) {
+    nextActionText = "Approve / Request Revision / Reject";
+  } else if (status === "Revision Requested" && isMaker) {
+    nextActionText = "Revise & Resubmit (v" + studio.business_version + ")";
+  } else if (status === "Rejected" && isMaker) {
+    nextActionText = "Create New Version (v" + (studio.business_version + 1) + ")";
+  } else if (isEditableDraft && isMaker) {
+    nextActionText = "Complete & Send for Approval";
+  } else if (isSubmittedPending) {
+    nextActionText = `Waiting for ${progress.pending} approver${progress.pending === 1 ? "" : "s"}`;
+  } else if (status === "Approved") {
+    nextActionText = "Ready for Meeting";
+  } else if (isCcRecipient) {
+    nextActionText = "View & Comment (CC)";
   }
 
   return {
     isMaker,
-    isToApprover: inTo,
+    isPresenter,
+    isToApprover,
     isUndecidedToApprover,
-    isCcRecipient: inCc,
-    canApproveRound,
-    canRequestRevisionRound,
-    canRejectRound,
-    canComment,
+    isCcRecipient,
     canEditDraft,
+    canApproveRound,
+    canRejectRound,
+    canRequestRevisionRound,
     canCreateNewVersion,
+    canComment,
+    canViewCurrentVersion,
     canViewSnapshotVersion,
+    permittedSnapshotVersions,
+    myDecision,
     nextActionText,
   };
 }
 
+export interface AuthorizedAgendaProjection {
+  authorized: boolean;
+  isHistoricalOnly: boolean;
+  snapshotIntegrityError: string | null;
+  displayedVersionNumber: number;
+  projectedVersionNumber: number;
+  displayedStatus: string;
+  displayedRoot: AgendaSubmission;
+  projectedRoot: AgendaSubmission;
+  displayedItems: AgendaSubmission[];
+  projectedChildren: AgendaSubmission[];
+  displayedDocLinks: AgendaDocumentLink[];
+  projectedDocLinks: AgendaDocumentLink[];
+  displayedStudioMeta: AgendaStudioMetadata;
+  projectedStudioMeta: AgendaStudioMetadata;
+  permittedSnapshots: AgendaVersionSnapshot[];
+  activeSnapshot: AgendaVersionSnapshot | null;
+  visibleComments: AgendaCommentEntry[];
+  visibleTimeline: AgendaTimelineEvent[];
+}
+
+const SUBMITTED_SNAPSHOT_REQUIRED_STATUSES = new Set([
+  "Pending Approval",
+  "Partially Approved",
+  "Approved",
+  "Rejected",
+  "Revision Requested",
+]);
+
 /**
- * Transitions the parallel approval round when a To approver makes a decision.
- * Enforces unanimous approval rules cleanly:
- * - Parallel: all exact To approvers must individually approve the same version.
- * - Rejects corrupted round_decisions sets (duplicates, empty To set, extra unknown entries).
- * - 1 reject closes round as Rejected (remaining pending -> closed_unvoted).
- * - 1 request_revision closes round as Revision Requested (remaining pending -> closed_unvoted).
+ * Single authorized view model (R03, R05, R08) used across Register, Drawer, and Review Workspace:
+ * - Isolates historical recipients removed in newer versions to their latest permitted frozen snapshot.
+ * - Filters comments, timeline events, and versions strictly to permitted snapshot versions.
+ * - Never falls back to mutable live data when a submitted Studio agenda is missing its required frozen snapshot.
+ */
+export function resolveAuthorizedAgendaProjection(params: {
+  root: AgendaSubmission;
+  liveChildItems: readonly AgendaSubmission[];
+  liveDocLinks: readonly AgendaDocumentLink[];
+  studioMeta?: AgendaStudioMetadata;
+  scope?: ActorAgendaScope;
+  currentUserId?: string;
+  currentUserName?: string;
+  access?: AccessSnapshot;
+  requestedVersionNumber?: number | null;
+}): AuthorizedAgendaProjection {
+  const { root, liveChildItems, liveDocLinks, requestedVersionNumber } = params;
+  const studioMeta = params.studioMeta ?? readAgendaStudioMetadata(root);
+  const scope =
+    params.scope ??
+    deriveActorScopeForAgenda(
+      root,
+      params.currentUserId ?? "",
+      params.currentUserName ?? "",
+      params.access ?? {
+        loaded: false,
+        error: null,
+        is_super_admin: false,
+        effective_permissions: [],
+        user_role_ids: [],
+        roles: [],
+        permissions: [],
+        user_assignments: [],
+      },
+      studioMeta,
+    );
+
+  const permittedSnapshots = [...studioMeta.snapshots]
+    .filter((s) => scope.canViewSnapshotVersion(s.version_number))
+    .sort((a, b) => a.version_number - b.version_number);
+
+  const canViewVersionNumber = (ver: number): boolean => {
+    if (ver === studioMeta.business_version && scope.canViewCurrentVersion) return true;
+    return scope.canViewSnapshotVersion(ver);
+  };
+
+  const commentVersion = (c: AgendaCommentEntry): number =>
+    c.round_version ?? (c as { version_number?: number }).version_number ?? studioMeta.round_version;
+
+  const visibleComments = studioMeta.comments.filter((c) => canViewVersionNumber(commentVersion(c)));
+  const visibleTimeline = studioMeta.timeline.filter((e) => canViewVersionNumber(e.version_number));
+
+  const withAliases = (base: {
+    authorized: boolean;
+    isHistoricalOnly: boolean;
+    snapshotIntegrityError: string | null;
+    displayedVersionNumber: number;
+    displayedStatus: string;
+    displayedRoot: AgendaSubmission;
+    displayedItems: AgendaSubmission[];
+    displayedDocLinks: AgendaDocumentLink[];
+    displayedStudioMeta: AgendaStudioMetadata;
+    permittedSnapshots: AgendaVersionSnapshot[];
+    activeSnapshot: AgendaVersionSnapshot | null;
+    visibleComments: AgendaCommentEntry[];
+    visibleTimeline: AgendaTimelineEvent[];
+  }): AuthorizedAgendaProjection => ({
+    ...base,
+    projectedVersionNumber: base.displayedVersionNumber,
+    projectedRoot: base.displayedRoot,
+    projectedChildren: base.displayedItems,
+    projectedDocLinks: base.displayedDocLinks,
+    projectedStudioMeta: base.displayedStudioMeta,
+  });
+
+  const projectFromSnapshot = (
+    snap: AgendaVersionSnapshot,
+    isCurrentVersion: boolean,
+  ): AuthorizedAgendaProjection => {
+    const projectedStatus = isCurrentVersion
+      ? (root.approval_status ?? snap.approval_status)
+      : snap.approval_status;
+    const snapComments = visibleComments.filter((c) => commentVersion(c) <= snap.version_number);
+    const snapTimeline = visibleTimeline.filter((e) => e.version_number <= snap.version_number);
+    const projectedStudio: AgendaStudioMetadata = createDefaultStudioMetadata({
+      business_version: snap.version_number,
+      approved_version:
+        studioMeta.approved_version && canViewVersionNumber(studioMeta.approved_version)
+          ? studioMeta.approved_version
+          : projectedStatus === "Approved"
+            ? snap.version_number
+            : null,
+      template_key: snap.template_key,
+      template_revision: snap.template_revision,
+      template_confirmed: true,
+      recipients_to: snap.recipients_to,
+      recipients_cc: snap.recipients_cc,
+      subject: snap.subject ?? "",
+      message: snap.message ?? "",
+      round_version: snap.version_number,
+      round_decisions:
+        isCurrentVersion &&
+        studioMeta.round_version === snap.version_number &&
+        studioMeta.round_decisions.length > 0
+          ? studioMeta.round_decisions
+          : snap.decisions,
+      comments: snapComments,
+      timeline: snapTimeline,
+      snapshots: permittedSnapshots,
+    });
+
+    const projectedRoot = {
+      ...(snap.root as unknown as AgendaSubmission),
+      id: root.id,
+      agenda_id: (snap.root.agenda_id as string) ?? root.agenda_id,
+      approval_status: projectedStatus,
+      agenda_studio: projectedStudio,
+    } as AgendaSubmission;
+
+    return withAliases({
+      authorized: true,
+      isHistoricalOnly: !scope.canViewCurrentVersion,
+      snapshotIntegrityError: null,
+      displayedVersionNumber: snap.version_number,
+      displayedStatus: projectedStatus,
+      displayedRoot: projectedRoot,
+      displayedItems: snap.items as unknown as AgendaSubmission[],
+      displayedDocLinks: snap.attachment_links as unknown as AgendaDocumentLink[],
+      displayedStudioMeta: projectedStudio,
+      permittedSnapshots,
+      activeSnapshot: snap,
+      visibleComments: snapComments,
+      visibleTimeline: snapTimeline,
+    });
+  };
+
+  // Case 1: Actor is NOT authorized on current version
+  if (!scope.canViewCurrentVersion) {
+    if (permittedSnapshots.length === 0) {
+      const redactedStudio = createDefaultStudioMetadata({
+        business_version: 1,
+        snapshots: [],
+      });
+      return withAliases({
+        authorized: false,
+        isHistoricalOnly: false,
+        snapshotIntegrityError: "You do not have permission to view this agenda version.",
+        displayedVersionNumber: 1,
+        displayedStatus: "Restricted",
+        displayedRoot: {
+          id: root.id,
+          agenda_id: root.agenda_id,
+          agenda_title: "Restricted Agenda",
+          approval_status: "Restricted",
+        } as AgendaSubmission,
+        displayedItems: [],
+        displayedDocLinks: [],
+        displayedStudioMeta: redactedStudio,
+        permittedSnapshots: [],
+        activeSnapshot: null,
+        visibleComments: [],
+        visibleTimeline: [],
+      });
+    }
+
+    const targetSnap =
+      (requestedVersionNumber != null
+        ? permittedSnapshots.find((s) => s.version_number === requestedVersionNumber)
+        : undefined) ?? permittedSnapshots[permittedSnapshots.length - 1];
+    return projectFromSnapshot(targetSnap, false);
+  }
+
+  // Case 2: Actor IS authorized on current version, and explicitly requested an older snapshot version
+  if (
+    requestedVersionNumber != null &&
+    requestedVersionNumber !== studioMeta.business_version
+  ) {
+    const requestedSnap = permittedSnapshots.find(
+      (s) => s.version_number === requestedVersionNumber,
+    );
+    if (!requestedSnap) {
+      return withAliases({
+        authorized: true,
+        isHistoricalOnly: false,
+        snapshotIntegrityError: `Frozen snapshot for version v${requestedVersionNumber} is missing or not available.`,
+        displayedVersionNumber: requestedVersionNumber,
+        displayedStatus: root.approval_status ?? "Draft",
+        displayedRoot: { ...root, agenda_title: root.agenda_title ?? "Snapshot Unavailable" },
+        displayedItems: [],
+        displayedDocLinks: [],
+        displayedStudioMeta: {
+          ...studioMeta,
+          comments: visibleComments,
+          timeline: visibleTimeline,
+          snapshots: permittedSnapshots,
+        },
+        permittedSnapshots,
+        activeSnapshot: null,
+        visibleComments,
+        visibleTimeline,
+      });
+    }
+    return projectFromSnapshot(requestedSnap, false);
+  }
+
+  // Case 3: Actor is viewing current business_version
+  const currentStatus = root.approval_status ?? "Draft";
+  const currentFrozenSnap = permittedSnapshots.find(
+    (s) => s.version_number === studioMeta.business_version,
+  );
+
+  // R08: Submitted Studio agendas MUST resolve from an immutable frozen snapshot — never fall back to mutable live items!
+  const isStudioRecord = Boolean(
+    params.studioMeta ||
+      ((root as { agenda_studio?: unknown }).agenda_studio &&
+        typeof (root as { agenda_studio?: unknown }).agenda_studio === "object"),
+  );
+
+  if (SUBMITTED_SNAPSHOT_REQUIRED_STATUSES.has(currentStatus) && isStudioRecord) {
+    if (!currentFrozenSnap) {
+      return withAliases({
+        authorized: true,
+        isHistoricalOnly: false,
+        snapshotIntegrityError: `Frozen snapshot for version v${studioMeta.business_version} (${currentStatus}) is missing. Review and approval actions are blocked until snapshot integrity is restored.`,
+        displayedVersionNumber: studioMeta.business_version,
+        displayedStatus: currentStatus,
+        displayedRoot: {
+          id: root.id,
+          agenda_id: root.agenda_id,
+          agenda_title: root.agenda_title ?? "Snapshot Integrity Error",
+          agenda_reference: root.agenda_reference,
+          committee: root.committee,
+          approval_status: currentStatus,
+        } as AgendaSubmission,
+        displayedItems: [],
+        displayedDocLinks: [],
+        displayedStudioMeta: {
+          ...studioMeta,
+          comments: visibleComments,
+          timeline: visibleTimeline,
+          snapshots: permittedSnapshots,
+        },
+        permittedSnapshots,
+        activeSnapshot: null,
+        visibleComments,
+        visibleTimeline,
+      });
+    }
+    return projectFromSnapshot(currentFrozenSnap, true);
+  }
+
+  // Case 4: Editable draft version (or legacy non-Studio record)
+  return withAliases({
+    authorized: true,
+    isHistoricalOnly: false,
+    snapshotIntegrityError: null,
+    displayedVersionNumber: studioMeta.business_version,
+    displayedStatus: currentStatus,
+    displayedRoot: root,
+    displayedItems: [...liveChildItems],
+    displayedDocLinks: [...liveDocLinks],
+    displayedStudioMeta: {
+      ...studioMeta,
+      comments: visibleComments,
+      timeline: visibleTimeline,
+      snapshots: permittedSnapshots,
+    },
+    permittedSnapshots,
+    activeSnapshot: currentFrozenSnap ?? null,
+    visibleComments,
+    visibleTimeline,
+  });
+}
+
+export interface ParallelDecisionResult {
+  nextStatus: string;
+  nextStudio: AgendaStudioMetadata;
+  summary: ApprovalProgressSummary;
+}
+
+/**
+ * Pure state transition engine for parallel `To` recipient approval rounds:
+ * - Every `To` recipient must approve for status -> `Approved`
+ * - Partial approvals -> `Partially Approved`
+ * - Any 1 `Request Revision` -> `Revision Requested` (closes remaining pending votes in this round)
+ * - Any 1 `Reject` -> `Rejected` (closes remaining pending votes in this round)
+ * - Duplicate votes or CC votes in the same round are rejected.
+ * - Missing or malformed round_decisions are rejected (no synthesized pending rows).
  */
 export function applyParallelApprovalDecision(params: {
   studio: AgendaStudioMetadata;
@@ -473,155 +844,154 @@ export function applyParallelApprovalDecision(params: {
   note?: string;
   at: string;
   capacity?: "approver" | "admin_self_approval";
-}): {
-  nextStatus: string;
-  nextStudio: AgendaStudioMetadata;
-  timelineEvent: AgendaTimelineEvent;
-} {
-  const { studio, currentStatus, actor, decision, reason = "", note = "", at, capacity = "approver" } = params;
+}): ParallelDecisionResult {
+  const {
+    studio,
+    currentStatus,
+    actor,
+    decision,
+    reason = "",
+    note = "",
+    at,
+    capacity = "approver",
+  } = params;
 
-  if (!PENDING_SET.has(currentStatus)) {
-    throw new Error(`This agenda version (v${studio.business_version}) is not pending approval.`);
-  }
-  if (studio.recipients_to.length === 0) {
-    throw new Error("This agenda has no assigned To approvers for approval.");
-  }
-  if (studio.recipients_cc.some((c) => c.user_id === actor.id) && !studio.recipients_to.some((t) => t.user_id === actor.id)) {
-    throw new Error("CC recipients cannot approve, reject, or request revision.");
-  }
-  const targetRecipient = studio.recipients_to.find((t) => t.user_id === actor.id);
-  if (!targetRecipient) {
-    throw new Error("Only selected To approvers for this round may record a decision.");
+  if (!["Pending Approval", "Partially Approved"].includes(currentStatus)) {
+    throw new Error(`Cannot record an approval decision while agenda is in "${currentStatus}" status.`);
   }
 
-  // Validate exact identity set integrity on existing round_decisions if present
-  const expectedIds = new Set(studio.recipients_to.map((r) => r.user_id));
-  const roundRows = studio.round_decisions.filter((d) => d.round_version === studio.round_version);
-  if (roundRows.length > 0) {
-    const seen = new Set<string>();
-    for (const row of roundRows) {
-      if (seen.has(row.user_id)) {
-        throw new Error(`Approval round integrity error: duplicate entry for ${row.name}.`);
-      }
-      if (!expectedIds.has(row.user_id)) {
-        throw new Error(`Approval round integrity error: unassigned approver ${row.name}.`);
-      }
-      seen.add(row.user_id);
+  const isTo = studio.recipients_to.some((r) => r.user_id === actor.id);
+  const isCc = studio.recipients_cc.some((r) => r.user_id === actor.id);
+  if (!isTo) {
+    if (isCc) {
+      throw new Error("CC recipients cannot approve, reject, or request revision.");
     }
-    if (seen.size !== expectedIds.size) {
-      throw new Error("Approval round integrity error: round decision set does not match required To approvers.");
-    }
+    throw new Error("Only assigned To approvers for the active version can record a decision.");
   }
 
-  const existingDecisions: AgendaRecipientDecision[] =
-    studio.round_decisions.length > 0
-      ? studio.round_decisions.map((d) => ({ ...d }))
-      : studio.recipients_to.map((r) => ({
-          user_id: r.user_id,
-          name: r.name,
-          email: r.email,
-          role: r.role ?? r.designation,
-          round_version: studio.round_version,
-          decision: "pending",
-        }));
-
-  const entry = existingDecisions.find(
-    (d) => d.user_id === actor.id && d.round_version === studio.round_version,
-  );
-  if (!entry) {
-    throw new Error("Approver record is not bound to this submission round.");
-  }
-  if (entry.decision !== "pending") {
-    throw new Error("Your decision has already been recorded for this version.");
-  }
-  if (decision === "rejected" && !reason.trim()) {
-    throw new Error("Rejection reason is required.");
-  }
-  if (decision === "revision_requested" && !reason.trim()) {
-    throw new Error("Revision reason is required.");
+  if ((decision === "rejected" || decision === "revision_requested") && !reason.trim()) {
+    throw new Error(
+      decision === "rejected"
+        ? "Rejection reason is required."
+        : "Revision request reason is required.",
+    );
   }
 
-  entry.decision = decision;
-  entry.reason = reason.trim() || undefined;
-  entry.note = note.trim() || undefined;
-  entry.decided_at = at;
-  entry.capacity = capacity;
+  const currentIntegrity = summarizeApprovalProgress(studio);
+  if (!currentIntegrity.validSet) {
+    throw new Error(
+      currentIntegrity.integrityError
+        ? `Approval round integrity error: ${currentIntegrity.integrityError}`
+        : "Approval round configuration does not match assigned To approvers.",
+    );
+  }
+
+  const roundVersion = studio.round_version;
+  const existingRound = studio.round_decisions.filter((d) => d.round_version === roundVersion);
+  const otherRounds = studio.round_decisions.filter((d) => d.round_version !== roundVersion);
+  const activeList: AgendaRecipientDecision[] = existingRound.map((d) => ({ ...d }));
+
+  const targetIdx = activeList.findIndex((d) => d.user_id === actor.id);
+  if (targetIdx < 0) {
+    throw new Error("Approver record not found in active round.");
+  }
+
+  if (activeList[targetIdx].decision !== "pending") {
+    throw new Error("Your decision for this approval round has already been recorded.");
+  }
+
+  activeList[targetIdx] = {
+    ...activeList[targetIdx],
+    decision,
+    reason: reason.trim() || undefined,
+    note: note.trim() || undefined,
+    decided_at: at,
+    capacity,
+  };
 
   let nextStatus = currentStatus;
+  let approvedVersion = studio.approved_version ?? null;
+
   if (decision === "rejected") {
     nextStatus = "Rejected";
-    for (const other of existingDecisions) {
-      if (other.round_version === studio.round_version && other.decision === "pending") {
-        other.decision = "closed_unvoted";
+    for (let i = 0; i < activeList.length; i += 1) {
+      if (activeList[i].decision === "pending") {
+        activeList[i] = { ...activeList[i], decision: "closed_unvoted", decided_at: at };
       }
     }
   } else if (decision === "revision_requested") {
     nextStatus = "Revision Requested";
-    for (const other of existingDecisions) {
-      if (other.round_version === studio.round_version && other.decision === "pending") {
-        other.decision = "closed_unvoted";
+    for (let i = 0; i < activeList.length; i += 1) {
+      if (activeList[i].decision === "pending") {
+        activeList[i] = { ...activeList[i], decision: "closed_unvoted", decided_at: at };
       }
     }
   } else {
-    const active = existingDecisions.filter((d) => d.round_version === studio.round_version);
-    const decidedIds = new Set(active.filter((d) => d.decision === "approved").map((d) => d.user_id));
-    const allExactApproved =
-      expectedIds.size > 0 &&
-      active.length === expectedIds.size &&
-      Array.from(expectedIds).every((id) => decidedIds.has(id));
-    nextStatus = allExactApproved ? "Approved" : "Partially Approved";
+    const tempStudio: AgendaStudioMetadata = {
+      ...studio,
+      round_decisions: [...otherRounds, ...activeList],
+    };
+    const progress = summarizeApprovalProgress(tempStudio);
+    if (!progress.validSet) {
+      throw new Error(progress.integrityError || "Round decision set failed validation.");
+    }
+    if (progress.allApproved) {
+      nextStatus = "Approved";
+      approvedVersion = studio.business_version;
+    } else if (progress.approved > 0) {
+      nextStatus = "Partially Approved";
+    } else {
+      nextStatus = "Pending Approval";
+    }
   }
 
-  const activeAfter = existingDecisions.filter((d) => d.round_version === studio.round_version);
-  const approvedCount = activeAfter.filter((d) => d.decision === "approved").length;
-  const totalReq = expectedIds.size;
-
-  const timelineEvent: AgendaTimelineEvent = {
-    id: `TL-${studio.round_version}-${actor.id}-${Date.now()}`,
-    version_number: studio.business_version,
-    actor_id: actor.id,
-    actor_name: actor.name,
-    actor_role: actor.role,
-    actor_capacity: capacity === "admin_self_approval" ? "admin_dual" : "approver",
-    action:
-      decision === "approved"
-        ? capacity === "admin_self_approval"
-          ? "admin_self_approved"
-          : "approved"
-        : decision,
-    status_from: currentStatus,
-    status_to: nextStatus,
-    reason: reason.trim() || undefined,
-    note: note.trim() || undefined,
-    progress_label: `${approvedCount}/${totalReq}`,
-    server_time: at,
-  };
-
-  // Also keep matching historical snapshot decision status up to date without mutating snapshot content
   const updatedSnapshots = studio.snapshots.map((snap) =>
     snap.version_number === studio.business_version
       ? {
           ...snap,
           approval_status: nextStatus,
-          decisions: activeAfter.map((d) => ({ ...d })),
+          decisions: activeList.map((d) => ({ ...d })),
         }
       : snap,
   );
 
-  const nextStudio: AgendaStudioMetadata = {
+  const preliminaryStudio: AgendaStudioMetadata = {
     ...studio,
-    approved_version: nextStatus === "Approved" ? studio.business_version : studio.approved_version,
-    round_decisions: existingDecisions,
-    timeline: [...studio.timeline, timelineEvent],
+    approved_version: approvedVersion,
+    round_decisions: [...otherRounds, ...activeList],
     snapshots: updatedSnapshots,
   };
+  const summary = summarizeApprovalProgress(preliminaryStudio);
 
-  return { nextStatus, nextStudio, timelineEvent };
+  const timelineEvent: AgendaTimelineEvent = {
+    id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    version_number: studio.business_version,
+    actor_id: actor.id,
+    actor_name: actor.name,
+    actor_role: actor.role,
+    actor_capacity: capacity === "admin_self_approval" ? "admin_dual" : capacity,
+    action: decision,
+    status_from: currentStatus,
+    status_to: nextStatus,
+    reason: reason.trim() || undefined,
+    note: note.trim() || undefined,
+    progress_label: summary.label,
+    server_time: at,
+  };
+
+  return {
+    nextStatus,
+    nextStudio: {
+      ...preliminaryStudio,
+      timeline: [...studio.timeline, timelineEvent],
+    },
+    summary,
+  };
 }
 
 /**
- * Prepares fresh draft metadata for creating a new business version after Revision Requested / Rejected / Reopen,
- * preserving all historical snapshots strictly immutable.
+ * Transitions an agenda to a new editable business version (`vN -> vN+1`),
+ * preserving all frozen snapshots and approved_version while clearing active round votes.
  */
 export function prepareNewDraftVersion(
   studio: AgendaStudioMetadata,
@@ -629,27 +999,26 @@ export function prepareNewDraftVersion(
   currentStatus: string,
   at: string,
 ): AgendaStudioMetadata {
-  const nextVersion = Math.max(studio.business_version, ...studio.snapshots.map((s) => s.version_number), 0) + 1;
+  const nextVersion = studio.business_version + 1;
   const event: AgendaTimelineEvent = {
-    id: `TL-NEWVER-${nextVersion}-${Date.now()}`,
+    id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     version_number: nextVersion,
     actor_id: actor.id,
     actor_name: actor.name,
     actor_role: actor.role,
     actor_capacity: "maker",
-    action: "new_version_draft",
+    action: "create_new_version",
     status_from: currentStatus,
     status_to: "Draft",
-    note: `Started new draft version v${nextVersion} from v${studio.business_version}`,
+    note: `Created editable draft version v${nextVersion} from v${studio.business_version}.`,
     server_time: at,
   };
 
-  return createDefaultStudioMetadata({
+  return {
     ...studio,
     business_version: nextVersion,
     round_version: nextVersion,
     round_decisions: [],
     timeline: [...studio.timeline, event],
-    snapshots: studio.snapshots, // untouched immutable snapshots
-  });
+  };
 }

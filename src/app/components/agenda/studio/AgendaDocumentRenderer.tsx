@@ -154,23 +154,23 @@ export function AgendaDocumentRenderer({
       <dl
         style={{
           display: "grid",
-          gridTemplateColumns: isCompact ? "repeat(3, minmax(0, 1fr))" : "repeat(auto-fit, minmax(108px, 1fr))",
-          gap: isCompact ? "4px 10px" : "5px 12px",
+          gridTemplateColumns: isCompact
+            ? "repeat(auto-fit, minmax(110px, 1fr))"
+            : "repeat(auto-fit, minmax(128px, 1fr))",
+          gap: isCompact ? "3px 10px" : "4px 14px",
           margin: "6px 0 0",
-          padding: isCompact ? "6px 8px" : "7px 10px",
-          borderRadius: 6,
-          background: isFormal ? "var(--color-background-subtle)" : "var(--color-surface-secondary)",
+          padding: "5px 0",
           borderTop: "1px solid var(--color-border-subtle)",
-          borderBottom: "1px solid var(--color-border-subtle)",
+          borderBottom: isRootItem ? "1px solid var(--color-border-subtle)" : "none",
           fontSize: isCompact ? "0.71rem" : "0.74rem",
         }}
       >
         {populated.map(([label, value]) => (
-          <div key={label} style={{ minWidth: 0 }}>
-            <dt style={{ color: "var(--color-text-muted)", fontWeight: 600, fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.03em" }}>
-              {label}
+          <div key={label} style={{ minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "2px 5px" }}>
+            <dt style={{ color: "var(--color-text-muted)", fontWeight: 600, fontSize: "0.67rem", textTransform: "uppercase", letterSpacing: "0.03em" }}>
+              {label}:
             </dt>
-            <dd style={{ margin: "1px 0 0", color: "var(--color-text-primary)", fontWeight: 500, fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere" }}>
+            <dd style={{ margin: 0, color: "var(--color-text-primary)", fontWeight: 500, fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere" }}>
               {value}
             </dd>
           </div>
@@ -185,45 +185,32 @@ export function AgendaDocumentRenderer({
       <div
         style={{
           marginTop: 8,
+          paddingTop: 6,
+          borderTop: "1px dashed var(--color-border-subtle)",
           display: "grid",
-          gap: 6,
+          gap: "4px 14px",
           gridTemplateColumns: item.proposed_decision?.trim() && item.financial_impact?.trim() ? "1fr 1fr" : "1fr",
+          fontSize: "0.78rem",
         }}
       >
         {item.proposed_decision?.trim() && (
-          <div
-            style={{
-              padding: "6px 10px",
-              borderRadius: 6,
-              borderLeft: "3px solid var(--color-primary)",
-              background: "var(--color-primary-alpha-3)",
-              fontSize: "0.78rem",
-            }}
-          >
-            <div style={{ fontWeight: 600, fontSize: "0.7rem", color: "var(--color-primary)", display: "flex", alignItems: "center", gap: 4 }}>
-              <Vote size={11} aria-hidden="true" /> {locale === "bn" ? "প্রস্তাবিত সিদ্ধান্ত" : "Proposed Decision"}
-            </div>
-            <div style={{ marginTop: 2, color: "var(--color-text-primary)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+          <div style={{ minWidth: 0 }}>
+            <span style={{ fontWeight: 700, fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.03em", color: "var(--color-text-secondary)", display: "inline-flex", alignItems: "center", gap: 4, marginRight: 6 }}>
+              <Vote size={11} aria-hidden="true" /> {locale === "bn" ? "প্রস্তাবিত সিদ্ধান্ত:" : "Proposed Decision:"}
+            </span>
+            <span style={{ color: "var(--color-text-primary)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
               {item.proposed_decision}
-            </div>
+            </span>
           </div>
         )}
         {item.financial_impact?.trim() && (
-          <div
-            style={{
-              padding: "6px 10px",
-              borderRadius: 6,
-              borderLeft: "3px solid var(--color-warning)",
-              background: "var(--color-warning-alpha-8)",
-              fontSize: "0.78rem",
-            }}
-          >
-            <div style={{ fontWeight: 600, fontSize: "0.7rem", color: "var(--color-on-warning-container)", display: "flex", alignItems: "center", gap: 4 }}>
-              <DollarSign size={11} aria-hidden="true" /> {locale === "bn" ? "আর্থিক প্রভাব" : "Financial Impact"}
-            </div>
-            <div style={{ marginTop: 2, color: "var(--color-text-primary)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+          <div style={{ minWidth: 0 }}>
+            <span style={{ fontWeight: 700, fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.03em", color: "var(--color-text-secondary)", display: "inline-flex", alignItems: "center", gap: 4, marginRight: 6 }}>
+              <DollarSign size={11} aria-hidden="true" /> {locale === "bn" ? "আর্থিক প্রভাব:" : "Financial Impact:"}
+            </span>
+            <span style={{ color: "var(--color-text-primary)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
               {item.financial_impact}
-            </div>
+            </span>
           </div>
         )}
       </div>
@@ -236,7 +223,7 @@ export function AgendaDocumentRenderer({
       data-template={tpl.key}
       style={{
         boxSizing: "border-box",
-        width: compactThumbnail ? "100%" : "min(820px, 100%)",
+        width: compactThumbnail ? "100%" : "min(920px, 100%)",
         margin: "0 auto",
         background: "var(--color-surface)",
         color: "var(--color-text-primary)",

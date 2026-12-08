@@ -1,6 +1,6 @@
 import React from "react";
 import { useRef, useState, useEffect, startTransition } from "react";
-import { Menu, ChevronDown, Bell, CircleHelp, Globe } from "lucide-react";
+import { Menu, ChevronDown, Bell, CircleHelp } from "lucide-react";
 import { SearchField } from "../shared/SearchField";
 import { AppSelectField } from "../forms/AppSelectField";
 import { useDispatch } from "react-redux";
@@ -11,7 +11,7 @@ import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useNotificationsState } from "../../hooks/useNotificationsState";
 import { notificationDestinationPath } from "../../services/supabase/convayNotifications";
 import { useUIState } from "../../hooks/useUI";
-import { setAssessmentYear, setLanguage } from "../../store/settingsSlice";
+import { setAssessmentYear } from "../../store/settingsSlice";
 import { ASSESSMENT_YEARS } from "../../data/navigation";
 import { AppearanceIconButton } from "../appearance/AppearanceIconButton";
 import { AppearanceSettingsPanel } from "../appearance/AppearanceSettingsPanel";
@@ -27,7 +27,7 @@ interface TopbarProps {
 export function Topbar({ onMenuToggle, onSignOut }: TopbarProps) {
   const dispatch = useDispatch<AppDispatch>();
   const navigate = useNavigate();
-  const { assessmentYear, language = "en" } = useSettings();
+  const { assessmentYear } = useSettings();
   const currentUser = useCurrentUser();
   const { notifications, unreadCount, markRead, markAllRead, loading, error, reload } = useNotificationsState();
   const { isDesktop } = useUIState();
@@ -143,19 +143,6 @@ export function Topbar({ onMenuToggle, onSignOut }: TopbarProps) {
         >
           <CircleHelp size={17} strokeWidth={1.75} className="topbar__icon-button-icon" />
         </button> */}
-
-        {/* Shell language switcher (EN / বাংলা) */}
-        <button
-          type="button"
-          onClick={() => dispatch(setLanguage(language === "en" ? "bn" : "en"))}
-          className="topbar-assessment-year"
-          aria-label={language === "en" ? "Switch language to Bengali" : "Switch language to English"}
-          title={language === "en" ? "Switch interface language to বাংলা" : "Switch interface language to English"}
-          style={{ cursor: "pointer", minHeight: 36 }}
-        >
-          <Globe size={15} strokeWidth={1.75} />
-          <span>{language === "en" ? "বাংলা" : "EN"}</span>
-        </button>
 
         {/* Appearance */}
         <div className="topbar__appearance-wrapper" ref={switcherRef}>

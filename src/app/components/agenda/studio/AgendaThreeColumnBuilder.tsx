@@ -50,7 +50,6 @@ export interface AgendaThreeColumnBuilderProps {
   onBackToSetup: () => void;
   onBackToRegister: () => void;
   onGoToTemplates: () => void;
-  onGoToSend?: () => void;
   onAddItem: (parentId: string) => void;
   onRenameItem: (itemId: string, nextTitle: string) => void;
   onDuplicateItem: (itemId: string) => void;

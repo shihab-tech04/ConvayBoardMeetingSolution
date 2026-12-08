@@ -341,6 +341,7 @@ export function AgendaOutlinePanel({
                   />
                 ) : (
                   <span
+                    title={node.item.agenda_title || "Untitled"}
                     style={{
                       flex: 1,
                       minWidth: 0,

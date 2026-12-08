@@ -151,7 +151,22 @@ export function AgendaComposerWorkspace({
   // ── TipTap Rich Editor for Write Mode ───────────────────────────────────────
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState("");
+  const currentItemBindingRef = useRef({
+    agendaId,
+    businessVersion,
+    itemId: selectedItem.id,
+    userId,
+    tenantId,
+  });
+  currentItemBindingRef.current = {
+    agendaId,
+    businessVersion,
+    itemId: selectedItem.id,
+    userId,
+    tenantId,
+  };
   const lastLoadedItemRef = useRef<string>(`${agendaId}:${businessVersion}:${selectedItem.id}`);
+  const isProgrammaticSyncRef = useRef(false);
 
   const editor = useEditor({
     extensions: [
@@ -163,10 +178,21 @@ export function AgendaComposerWorkspace({
     editable,
     content: writeHtml || "",
     onUpdate: ({ editor: ed }) => {
+      if (isProgrammaticSyncRef.current) return;
+      const binding = currentItemBindingRef.current;
+      const activeKey = `${binding.agendaId}:${binding.businessVersion}:${binding.itemId}`;
+      if (lastLoadedItemRef.current !== activeKey) return;
       const nextHtml = ed.getHTML();
       setWriteHtml(nextHtml);
       composerManager.setDraft(
-        { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
+        {
+          agendaId: binding.agendaId,
+          versionNumber: binding.businessVersion,
+          itemId: binding.itemId,
+          mode: "write",
+          userId: binding.userId,
+          tenantId: binding.tenantId,
+        },
         nextHtml,
       );
     },
@@ -182,7 +208,9 @@ export function AgendaComposerWorkspace({
     const key = `${agendaId}:${businessVersion}:${selectedItem.id}`;
     if (lastLoadedItemRef.current !== key || editor.getHTML() !== writeHtml) {
       lastLoadedItemRef.current = key;
+      isProgrammaticSyncRef.current = true;
       editor.commands.setContent(writeHtml || "");
+      isProgrammaticSyncRef.current = false;
     }
   }, [editor, agendaId, businessVersion, selectedItem.id, writeHtml]);
 
@@ -240,7 +268,7 @@ export function AgendaComposerWorkspace({
   const [streaming, setStreaming] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  const threadKey = `${userId ?? "anon"}::${agendaId}::v${businessVersion}::${selectedItem.id}`;
+  const threadKey = `${tenantId ?? "default"}::${userId ?? "anon"}::${agendaId}::v${businessVersion}::${selectedItem.id}`;
   const messages = threadsByKey[threadKey] ?? [];
 
   useEffect(() => {
@@ -499,6 +527,7 @@ export function AgendaComposerWorkspace({
         composerScope={composerScope}
         editable={editable}
         locale={locale}
+        mode={mode}
         writeHtml={writeHtml}
         aiCap={aiCap}
         aiCapLoaded={aiCapLoaded}

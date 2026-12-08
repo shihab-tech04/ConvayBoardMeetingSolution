@@ -330,7 +330,50 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
     expect(screen.queryByText(/Confidential v1 Title Excluded/i)).toBeNull();
   });
 
-  it("Builder enforces single Templates & Send primary CTA, restores Focus Mode panel states, rejects blank outline rename, uses consolidated Attach menu, and handles AI drift & unavailable state", async () => {
+  it("Review Workspace fails closed with snapshot-integrity-error-banner when a submitted Studio agenda is missing its frozen snapshot (R08)", () => {
+    const studioMissingV2 = createDefaultStudioMetadata({
+      business_version: 2,
+      round_version: 2,
+      recipients_to: [{ user_id: "USR-CHK-1", name: "Tariq Approver", email: "tariq@convay.test", kind: "to" }],
+      round_decisions: [
+        { user_id: "USR-CHK-1", name: "Tariq Approver", email: "tariq@convay.test", round_version: 2, decision: "pending" },
+      ],
+      snapshots: [],
+    });
+
+    render(
+      <AgendaReviewWorkspace
+        root={{ ...rootAgenda, approval_status: "Pending Approval" }}
+        childItems={[childL2]}
+        allAgendas={[rootAgenda, childL2]}
+        studioMeta={studioMissingV2}
+        docLinks={mutableExtraLinks}
+        documents={docs}
+        versions={versions}
+        activeUsers={users}
+        locale="en"
+        currentUserId="USR-CHK-1"
+        currentUserName="Tariq Approver"
+        access={checkerAccess}
+        busy={false}
+        resolveUserName={(id) => users.find((u) => u.id === id)?.name ?? id}
+        onBackToRegister={vi.fn()}
+        onEditDraft={vi.fn()}
+        onCreateNewVersion={vi.fn()}
+        onApprove={vi.fn()}
+        onRequestRevision={vi.fn()}
+        onReject={vi.fn()}
+        onPostComment={vi.fn()}
+        onPreviewDocument={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("snapshot-integrity-error-banner")).toBeTruthy();
+    expect(screen.getByTestId("snapshot-missing-document-placeholder")).toBeTruthy();
+    expect(screen.queryByText(/Live Mutable Content That Must NOT Leak/i)).toBeNull();
+  });
+
+  it("Builder enforces single Choose Template primary CTA, restores Focus Mode panel states, rejects blank outline rename, uses consolidated Attach menu, and keeps Write primary when AI is unavailable (R01, R12, R13)", async () => {
     const composerManager = new ScopedComposerStateManager();
     const unconfiguredAi: AgendaAiTransport = {
       getCapabilities: vi.fn().mockResolvedValue({
@@ -342,7 +385,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
       generate: vi.fn(),
     };
 
-    const draftRoot: AgendaSubmission = { ...rootAgenda, approval_status: "Draft" };
+    const draftRoot: AgendaSubmission = { ...rootAgenda, approval_status: "Draft", presenter_user_id: "USR-MKR" };
     const onRenameItem = vi.fn();
     const onUploadDocument = vi.fn();
 
@@ -369,7 +412,6 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
         onBackToSetup={vi.fn()}
         onBackToRegister={vi.fn()}
         onGoToTemplates={vi.fn()}
-        onGoToSend={vi.fn()}
         onAddItem={vi.fn()}
         onRenameItem={onRenameItem}
         onDuplicateItem={vi.fn()}
@@ -387,12 +429,13 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
       />,
     );
 
-    // §2B: Only "Templates & Send" primary CTA exists in builder header (no standalone "Send" bypass button)
-    expect(screen.getByRole("button", { name: "Templates & Send" })).toBeTruthy();
+    // R01: Only "Choose Template" primary CTA exists in builder header (no standalone "Send" bypass button)
+    expect(screen.getByRole("button", { name: "Choose Template" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Send$/ })).toBeNull();
 
-    // Unconfigured AI shows calm notice without 9 quick-action chips wall
-    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Live AI assistant backend is not configured yet."));
+    // R13: Unconfigured AI keeps Write primary without rendering the AI context dropdown or chip wall
+    await waitFor(() => expect(unconfiguredAi.getCapabilities).toHaveBeenCalled());
+    expect(screen.queryByLabelText("AI context scope")).toBeNull();
     expect(screen.queryByRole("button", { name: "Formalize" })).toBeNull();
 
     // Focus mode toggle hides panels and restores prior panel state on exit
@@ -459,7 +502,6 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
         onBackToSetup={vi.fn()}
         onBackToRegister={vi.fn()}
         onGoToTemplates={vi.fn()}
-        onGoToSend={vi.fn()}
         onAddItem={vi.fn()}
         onRenameItem={onRenameItem}
         onDuplicateItem={vi.fn()}
@@ -516,7 +558,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
     ).rejects.toThrow(/mismatched AI response discarded/i);
   });
 
-  it("Topbar language toggle updates Redux settings.language and localized Studio views switch cleanly EN <-> বাংলা", () => {
+  it("Topbar omits unapproved global language switch while Studio views honor Redux settings.language EN <-> বাংলা (R18)", () => {
     const store = configureStore({
       reducer: {
         auth: authReducer,
@@ -582,12 +624,17 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
 
     render(<Harness />);
     expect(screen.getByText("New Agenda Setup")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Switch language/i })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Switch language to Bengali" }));
+    act(() => {
+      store.dispatch({ type: "settings/setLanguage", payload: "bn" });
+    });
     expect(store.getState().settings.language).toBe("bn");
     expect(screen.getByText("নতুন এজেন্ডা সেটআপ")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Switch language to English" }));
+    act(() => {
+      store.dispatch({ type: "settings/setLanguage", payload: "en" });
+    });
     expect(store.getState().settings.language).toBe("en");
     expect(screen.getByText("New Agenda Setup")).toBeTruthy();
   });
@@ -627,21 +674,22 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
     expect(onRetrySelfApproval).toHaveBeenCalledTimes(1);
   });
 
-  it("Controller enforces builder->templates->send progression, atomic L2+L3 duplication, and two-step self-approval recovery", async () => {
+  it("Controller enforces builder->templates->send progression, preserves cover subject/message across Back navigation, supports atomic L2+L3 duplication, and handles two-step self-approval recovery (R01, R02)", async () => {
     const refreshMock = vi.fn().mockResolvedValue(undefined);
-    let currentItems: AgendaSubmission[] = [
+    const currentItems: AgendaSubmission[] = [
       {
         ...rootAgenda,
         approval_status: "Draft",
         owner_user_id: "USR-DUAL",
+        presenter_user_id: "USR-MKR",
         agenda_studio: createDefaultStudioMetadata({
           business_version: 1,
           round_version: 1,
           recipients_to: [{ user_id: "USR-DUAL", name: "Kamrul Dual Admin", email: "kamrul@convay.test", kind: "to" }],
         }),
       } as AgendaSubmission,
-      childL2,
-      childL3,
+      { ...childL2, presenter_user_id: "USR-MKR" },
+      { ...childL3, presenter_user_id: "USR-MKR" },
     ];
 
     vi.spyOn(convayAuth, "registry").mockImplementation(async () => ({
@@ -694,15 +742,35 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
     expect(createdBatch[0].payload.agenda_title).toBe("CapEx Tranche A (Copy)");
     expect(createdBatch[1].payload.parent_agenda_id).toBe(createdBatch[0].payload.id);
 
-    // Progress cleanly builder -> templates -> send
+    // Progress cleanly builder -> templates -> send (and confirm template_confirmed is set)
     act(() => {
       result.current.goToTemplates();
     });
     expect(result.current.stage).toBe("templates");
-    act(() => {
+    await act(async () => {
       result.current.goToSendFromTemplates();
     });
     expect(result.current.stage).toBe("send");
+
+    // R02: Edit cover subject and message on Send stage, navigate Back -> Templates -> Builder -> Templates -> Send, verify unsent cover text is preserved!
+    act(() => {
+      result.current.setSendSubject("Custom Cover Subject Q4");
+      result.current.setSendMessage("Please review Annex A carefully before Friday.");
+    });
+    act(() => {
+      result.current.setStage("templates");
+    });
+    act(() => {
+      result.current.setStage("builder");
+    });
+    act(() => {
+      result.current.goToTemplates();
+    });
+    await act(async () => {
+      result.current.goToSendFromTemplates();
+    });
+    expect(result.current.sendSubject).toBe("Custom Cover Subject Q4");
+    expect(result.current.sendMessage).toBe("Please review Annex A carefully before Friday.");
 
     // Simulate two-step self-approval: Step 1 submission succeeds, Step 2 approval fails once, then Retry succeeds
     applyAgendaBatchSpy

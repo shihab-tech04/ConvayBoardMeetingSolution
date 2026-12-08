@@ -175,14 +175,32 @@ export function useAgendaStudioController({
     error: string;
   } | null>(null);
 
-  const composerScope = useMemo(() => ({ userId: currentUser.id }), [currentUser.id]);
+  const activeTenantId =
+    (currentUser as { tenant_id?: string }).tenant_id ??
+    access.company_admin_tenant_ids?.[0] ??
+    "default";
+  const composerScope = useMemo(
+    () => ({ userId: currentUser.id, tenantId: activeTenantId }),
+    [currentUser.id, activeTenantId],
+  );
   const composerManager = useMemo(() => new ScopedComposerStateManager(), []);
+  const coverDraftsRef = useRef<Map<string, { subject: string; message: string }>>(new Map());
+  const confirmedTemplatesRef = useRef<Set<string>>(new Set());
+  const lastSubmittedMetaByRootRef = useRef<Map<string, AgendaStudioMetadata>>(new Map());
+  const getCoverDraftKey = useCallback(
+    (rootId: string, versionNumber: number) => `${rootId}::v${versionNumber}`,
+    [],
+  );
+
   useEffect(() => {
-    composerManager.setSessionScope(currentUser.id);
+    composerManager.setSessionScope(currentUser.id, activeTenantId);
+    coverDraftsRef.current.clear();
+    confirmedTemplatesRef.current.clear();
+    lastSubmittedMetaByRootRef.current.clear();
     setPartialSelfApprovalRecovery(null);
     setPendingNavigationConfirm(null);
     setUnlinkConfirmTarget(null);
-  }, [composerManager, currentUser.id]);
+  }, [composerManager, currentUser.id, activeTenantId]);
 
   const aiTransport = useMemo(
     () => aiTransportOverride ?? createAuthenticatedAgendaAiTransport(),
@@ -199,10 +217,13 @@ export function useAgendaStudioController({
     [activeRoot, registry.items],
   );
 
-  const activeStudioMeta = useMemo<AgendaStudioMetadata>(
-    () => readAgendaStudioMetadata(activeRoot),
-    [activeRoot],
-  );
+  const activeStudioMeta = useMemo<AgendaStudioMetadata>(() => {
+    const base = readAgendaStudioMetadata(activeRoot);
+    if (activeRoot && confirmedTemplatesRef.current.has(getCoverDraftKey(activeRoot.id, base.business_version))) {
+      return { ...base, template_confirmed: true };
+    }
+    return base;
+  }, [activeRoot, getCoverDraftKey, stage]);
 
   const effectiveStudioForSend = useMemo<AgendaStudioMetadata>(
     () => ({
@@ -270,28 +291,44 @@ export function useAgendaStudioController({
     setSaving(true);
     try {
       const now = new Date().toISOString();
-      await convayAuth.applyAgendaBatch(
-        pending.dirtyIds.map((itemId) => {
-          const draftHtml = composerManager.getDraft({
+      const sanitizedById = new Map<string, string>();
+      const ops = pending.dirtyIds.map((itemId) => {
+        const draftHtml = composerManager.getDraft({
+          agendaId: activeRoot.id,
+          versionNumber: activeStudioMeta.business_version,
+          itemId,
+          mode: "write",
+          userId: composerScope.userId,
+          tenantId: composerScope.tenantId,
+        });
+        const cleanHtml = sanitizeAgendaHtml(draftHtml);
+        sanitizedById.set(itemId, cleanHtml);
+        return {
+          entity_key: "bms.agenda" as const,
+          action: "update" as const,
+          record_id: itemId,
+          expected_revision: requireAgendaRevision(itemId),
+          payload: {
+            description: cleanHtml,
+            updated_at: now,
+          },
+        };
+      });
+      await convayAuth.applyAgendaBatch(ops);
+      await registry.refresh?.();
+      for (const [itemId, cleanHtml] of sanitizedById.entries()) {
+        composerManager.setDraft(
+          {
             agendaId: activeRoot.id,
             versionNumber: activeStudioMeta.business_version,
             itemId,
             mode: "write",
-            userId: currentUser.id,
-          });
-          return {
-            entity_key: "bms.agenda" as const,
-            action: "update" as const,
-            record_id: itemId,
-            expected_revision: requireAgendaRevision(itemId),
-            payload: {
-              description: sanitizeAgendaHtml(draftHtml),
-              updated_at: now,
-            },
-          };
-        }),
-      );
-      await registry.refresh?.();
+            userId: composerScope.userId,
+            tenantId: composerScope.tenantId,
+          },
+          cleanHtml,
+        );
+      }
       setDirtyComposer(false);
       setSaveStatusText("Saved");
       setPendingNavigationConfirm(null);
@@ -380,17 +417,31 @@ export function useAgendaStudioController({
       if (!target) return;
       const path = agendaBuilderPath(target.id, registry.items);
       const root = path?.[0] ?? target;
+      const scope = deriveActorScopeForAgenda(root, currentUser.id, currentUser.name, access);
+      if (!scope.canEditDraft) {
+        if (scope.canViewCurrentVersion || scope.permittedSnapshotVersions.length > 0) {
+          setActiveRootId(root.id);
+          setSelectedItemId(root.id);
+          setActionError(null);
+          setStage("review");
+        } else {
+          toast.error("You do not have permission to edit or view this agenda.");
+        }
+        return;
+      }
       const meta = readAgendaStudioMetadata(root);
+      const coverKey = getCoverDraftKey(root.id, meta.business_version);
+      const cachedCover = coverDraftsRef.current.get(coverKey);
       setActiveRootId(root.id);
       setSelectedItemId(target.id);
-      setSendSubject(meta.subject || root.agenda_title || "");
-      setSendMessage(meta.message || "");
+      setSendSubject(cachedCover?.subject ?? (meta.subject || root.agenda_title || ""));
+      setSendMessage(cachedCover?.message ?? (meta.message || ""));
       setActionError(null);
       setPartialSelfApprovalRecovery(null);
       setSaveStatusText("Saved");
       setStage("builder");
     },
-    [registry.items],
+    [access, currentUser.id, currentUser.name, getCoverDraftKey, registry.items],
   );
 
   const openReviewWorkspace = useCallback(
@@ -399,6 +450,11 @@ export function useAgendaStudioController({
       if (!target) return;
       const path = agendaBuilderPath(target.id, registry.items);
       const root = path?.[0] ?? target;
+      const scope = deriveActorScopeForAgenda(root, currentUser.id, currentUser.name, access);
+      if (!scope.canViewCurrentVersion && scope.permittedSnapshotVersions.length === 0) {
+        toast.error("You do not have permission to view this agenda.");
+        return;
+      }
       const meta = readAgendaStudioMetadata(root);
       setActiveRootId(root.id);
       setSelectedItemId(root.id);
@@ -407,7 +463,7 @@ export function useAgendaStudioController({
       setActionError(null);
       setStage("review");
     },
-    [registry.items],
+    [access, currentUser.id, currentUser.name, registry.items],
   );
 
   const returnToRegister = useCallback(() => {
@@ -473,7 +529,11 @@ export function useAgendaStudioController({
 
   const goToSendFromTemplates = useCallback(() => {
     if (!activeRoot) return;
-    const tplRes = validateTemplateStage(activeStudioMeta);
+    const confirmedStudio: AgendaStudioMetadata = {
+      ...activeStudioMeta,
+      template_confirmed: true,
+    };
+    const tplRes = validateTemplateStage(confirmedStudio);
     if (!tplRes.valid) {
       toast.error(tplRes.error ?? "Select a document template.");
       return;
@@ -494,10 +554,19 @@ export function useAgendaStudioController({
       toast.error(builderRes.blockingReasons[0] ?? "Resolve builder validation errors before sending.");
       return;
     }
-    setSendSubject(activeStudioMeta.subject || activeRoot.agenda_title || "");
-    setSendMessage(activeStudioMeta.message || "");
+    const coverKey = getCoverDraftKey(activeRoot.id, activeStudioMeta.business_version);
+    confirmedTemplatesRef.current.add(coverKey);
+    const cachedCover = coverDraftsRef.current.get(coverKey);
+    const nextSubj = cachedCover?.subject ?? (activeStudioMeta.subject || activeRoot.agenda_title || "");
+    const nextMsg = cachedCover?.message ?? (activeStudioMeta.message || "");
+    setSendSubject(nextSubj);
+    setSendMessage(nextMsg);
+    coverDraftsRef.current.set(coverKey, { subject: nextSubj, message: nextMsg });
     setActionError(null);
     setStage("send");
+    if (!activeStudioMeta.template_confirmed) {
+      void handleSaveItemFields(activeRoot.id, { agenda_studio: confirmedStudio });
+    }
   }, [
     activeDescendants,
     activeRoot,
@@ -505,6 +574,7 @@ export function useAgendaStudioController({
     composerManager,
     composerScope,
     docReg.items,
+    getCoverDraftKey,
     linkReg.items,
     versionReg.items,
   ]);
@@ -1131,6 +1201,7 @@ export function useAgendaStudioController({
       ...activeStudioMeta,
       template_key: tpl.key,
       template_revision: tpl.revision,
+      template_confirmed: true,
     });
     await handleSaveItemFields(activeRoot.id, { agenda_studio: nextMeta });
   };
@@ -1141,6 +1212,7 @@ export function useAgendaStudioController({
     if (!activeRoot || saving || writeInFlight.current) return;
     const nextMeta = createDefaultStudioMetadata({
       ...activeStudioMeta,
+      template_confirmed: true,
       subject: sendSubject.trim() || activeRoot.agenda_title || "",
       message: sendMessage,
     });
@@ -1152,8 +1224,18 @@ export function useAgendaStudioController({
 
   const prepareSubmissionBatch = (now: string) => {
     if (!activeRoot) throw new Error("Agenda record not found.");
+    if (
+      activeStudioMeta.snapshots.some(
+        (s) => s.version_number === activeStudioMeta.business_version,
+      )
+    ) {
+      throw new Error(
+        `Frozen snapshot v${activeStudioMeta.business_version} already exists. Create a new version before submitting.`,
+      );
+    }
     const meta = createDefaultStudioMetadata({
       ...activeStudioMeta,
+      template_confirmed: true,
       subject: sendSubject.trim() || activeRoot.agenda_title || "",
       message: sendMessage,
       round_version: activeStudioMeta.business_version,
@@ -1197,12 +1279,9 @@ export function useAgendaStudioController({
       status: "Pending Approval",
     });
 
-    const filteredSnaps = submittedMeta.snapshots.filter(
-      (s) => s.version_number !== frozenSnap.version_number,
-    );
     const fullSubmittedMeta: AgendaStudioMetadata = {
       ...submittedMeta,
-      snapshots: [...filteredSnaps, frozenSnap],
+      snapshots: [...submittedMeta.snapshots, frozenSnap],
     };
 
     const activeKids = activeDescendants.filter((d) => d.approval_status !== "Archived");
@@ -1492,9 +1571,11 @@ export function useAgendaStudioController({
     setSaving(true);
     setActionError(null);
     let step1Succeeded = false;
+    let submittedMetaForRecovery: AgendaStudioMetadata | null = null;
     try {
       const nowSubmit = new Date().toISOString();
       const { fullSubmittedMeta, submitOps, activeKids } = prepareSubmissionBatch(nowSubmit);
+      submittedMetaForRecovery = fullSubmittedMeta;
 
       // Step 1: Transition atomically to Pending Approval with frozen snapshot
       await convayAuth.applyAgendaBatch(submitOps);
@@ -1523,6 +1604,9 @@ export function useAgendaStudioController({
       const msg = error instanceof Error ? error.message : "Could not complete send & self-approval.";
       setActionError(msg);
       if (step1Succeeded) {
+        if (submittedMetaForRecovery) {
+          lastSubmittedMetaByRootRef.current.set(activeRoot.id, submittedMetaForRecovery);
+        }
         setPartialSelfApprovalRecovery({
           rootId: activeRoot.id,
           mode,
@@ -1551,15 +1635,20 @@ export function useAgendaStudioController({
     try {
       const freshRevs = await fetchFreshRevisionMap();
       const activeKids = activeDescendants.filter((d) => d.approval_status !== "Archived");
+      const metaForStep2 =
+        activeStudioMeta.round_decisions.length > 0
+          ? activeStudioMeta
+          : (lastSubmittedMetaByRootRef.current.get(activeRoot.id) ?? activeStudioMeta);
       await executeSelfApprovalStep2(
         activeRoot,
-        activeStudioMeta,
+        metaForStep2,
         activeKids,
         new Date().toISOString(),
         partialSelfApprovalRecovery.mode,
         freshRevs,
       );
       await registry.refresh?.();
+      lastSubmittedMetaByRootRef.current.delete(activeRoot.id);
       setPartialSelfApprovalRecovery(null);
       toast.success("Self-approval recorded cleanly.");
     } catch (error) {
@@ -1788,12 +1877,22 @@ export function useAgendaStudioController({
 
   const handleCreateNewVersion = async () => {
     if (!activeRoot || saving || writeInFlight.current) return;
+    const scope = deriveActorScopeForAgenda(
+      activeRoot,
+      currentUser.id,
+      currentUser.name,
+      access,
+    );
+    if (!scope.canCreateNewVersion) {
+      toast.error("Only the authorized agenda maker can create a new draft version.");
+      return;
+    }
     const prevStatus = activeRoot.approval_status || "Draft";
     const targetDraftStatus =
       prevStatus === "Revision Requested" ? "Revision Requested" : "Reopened";
 
-    if (targetDraftStatus === "Reopened" && !hasPermission("reopen")) {
-      toast.error("Reopening an approved or rejected agenda requires approver authorization.");
+    if (targetDraftStatus === "Reopened" && !hasPermission("reopen") && !scope.isMaker) {
+      toast.error("Reopening an approved or rejected agenda requires maker or approver authorization.");
       return;
     }
 
@@ -1877,6 +1976,36 @@ export function useAgendaStudioController({
     }
   };
 
+  const updateSendSubject = useCallback(
+    (nextSubject: string) => {
+      setSendSubject(nextSubject);
+      if (activeRootId) {
+        const key = getCoverDraftKey(activeRootId, activeStudioMeta.business_version);
+        const existing = coverDraftsRef.current.get(key);
+        coverDraftsRef.current.set(key, {
+          subject: nextSubject,
+          message: existing?.message ?? sendMessage,
+        });
+      }
+    },
+    [activeRootId, activeStudioMeta.business_version, getCoverDraftKey, sendMessage],
+  );
+
+  const updateSendMessage = useCallback(
+    (nextMessage: string) => {
+      setSendMessage(nextMessage);
+      if (activeRootId) {
+        const key = getCoverDraftKey(activeRootId, activeStudioMeta.business_version);
+        const existing = coverDraftsRef.current.get(key);
+        coverDraftsRef.current.set(key, {
+          subject: existing?.subject ?? sendSubject,
+          message: nextMessage,
+        });
+      }
+    },
+    [activeRootId, activeStudioMeta.business_version, getCoverDraftKey, sendSubject],
+  );
+
   return {
     stage,
     setStage: setStageGuarded,
@@ -1904,9 +2033,9 @@ export function useAgendaStudioController({
     saveStatusText,
     actionError,
     sendSubject,
-    setSendSubject,
+    setSendSubject: updateSendSubject,
     sendMessage,
-    setSendMessage,
+    setSendMessage: updateSendMessage,
     composerScope,
     composerManager,
     aiTransport,

@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import {
   Plus, Eye, CheckCircle, XCircle, RefreshCw, Edit2, Send,
   AlertTriangle, Clock, ChevronDown, ChevronUp, Trash2, Archive, FileText,
-  CheckCircle2, Circle, Users, MoreVertical, Globe, LayoutPanelLeft,
+  CheckCircle2, Circle, Users, MoreVertical, LayoutPanelLeft,
 } from "lucide-react";
 import type { PageCfg, KpiDef, TableRow, ColDef, FilterDef } from "../modulePageUtils";
 import { fc, BADGE } from "../modulePageUtils";
@@ -38,6 +38,7 @@ import { AgendaReviewWorkspace } from "../../components/agenda/studio/AgendaRevi
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "../../components/agenda/studio/agendaLocalization";
 import {
   deriveActorScopeForAgenda,
+  resolveAuthorizedAgendaProjection,
   summarizeApprovalProgress,
 } from "../../components/agenda/studio/agendaPermissionsAndApproval";
 import { readAgendaStudioMetadata } from "../../components/agenda/studio/agendaStudioTypes";
@@ -249,23 +250,30 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
   const access = useAccessSnapshot();
   const currentUser = useCurrentUser();
   const reduxCtx = useContext(ReactReduxContext);
-  const [fallbackLocale, setFallbackLocale] = useState<AgendaUiLocale>("en");
   const initialStoreLang = (reduxCtx?.store?.getState() as RootState | undefined)?.settings?.language;
-  const [storeLocale, setStoreLocale] = useState<AgendaUiLocale>(initialStoreLang === "bn" ? "bn" : "en");
+  const prefLang = (currentUser as { preferred_language?: string }).preferred_language;
+  const userPrefBn =
+    prefLang?.toLowerCase().startsWith("bn") ||
+    prefLang?.toLowerCase() === "bengali";
+  const [storeLocale, setStoreLocale] = useState<AgendaUiLocale>(
+    initialStoreLang === "bn" ? "bn" : initialStoreLang === "en" ? "en" : userPrefBn ? "bn" : "en",
+  );
 
   useEffect(() => {
     const store = reduxCtx?.store;
-    if (!store) return;
+    if (!store) {
+      setStoreLocale(userPrefBn ? "bn" : "en");
+      return;
+    }
     const sync = () => {
       const lang = (store.getState() as RootState).settings?.language;
       setStoreLocale(lang === "bn" ? "bn" : "en");
     };
     sync();
     return store.subscribe(sync);
-  }, [reduxCtx]);
+  }, [reduxCtx, userPrefBn]);
 
-  const hasShellLanguageStore = Boolean(reduxCtx?.store);
-  const locale: AgendaUiLocale = hasShellLanguageStore ? storeLocale : fallbackLocale;
+  const locale: AgendaUiLocale = storeLocale;
 
   // ── View state ────────────────────────────────────────────────────────────
   const [activeView, setActiveView] = useState<View>("all");
@@ -437,9 +445,25 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
   // ── Drawer helpers ────────────────────────────────────────────────────────
 
   function openParentDrawer(parentId: string) {
+    const parent = registry.items.find((a) => a.id === parentId);
+    if (parent && isStudioManagedAgendaTree(parent, registry.items)) {
+      const sc = deriveActorScopeForAgenda(parent, currentUser.id, currentUser.name, access);
+      if (!sc.canViewCurrentVersion && sc.permittedSnapshotVersions.length === 0) {
+        toast.error("You do not have permission to view this agenda.");
+        return;
+      }
+    }
     setDrawerParentId(parentId); setDrawerChildId(null); setDrawerOpen(true);
   }
   function openChildDrawer(childId: string, parentId: string) {
+    const parent = registry.items.find((a) => a.id === parentId);
+    if (parent && isStudioManagedAgendaTree(parent, registry.items)) {
+      const sc = deriveActorScopeForAgenda(parent, currentUser.id, currentUser.name, access);
+      if (!sc.canViewCurrentVersion && sc.permittedSnapshotVersions.length === 0) {
+        toast.error("You do not have permission to view this agenda.");
+        return;
+      }
+    }
     setDrawerParentId(parentId); setDrawerChildId(childId); setDrawerOpen(true);
   }
   function closeDrawer() {
@@ -634,6 +658,14 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
       toast.error("You cannot archive this agenda.");
       return;
     }
+    if (isStudioManagedAgendaTree(item, registry.items)) {
+      const rootItem = item.parent_agenda_id ? (agendaBuilderPath(item.id, registry.items)?.[0] ?? item) : item;
+      const sc = deriveActorScopeForAgenda(rootItem, currentUser.id, currentUser.name, access);
+      if (!sc.isMaker && !access.is_super_admin) {
+        toast.error("Only the authorized agenda maker or Super Admin may archive this Studio agenda.");
+        return;
+      }
+    }
     const descendants = getDescendants(id, registry.items);
     setConfirmDialog({
       title: "Archive Agenda",
@@ -679,6 +711,14 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
     if (!item || item.approval_status !== "Archived" || !hasPermission("restore")) {
       toast.error("Only an authorized approver may restore an archived agenda.");
       return;
+    }
+    if (isStudioManagedAgendaTree(item, registry.items)) {
+      const rootItem = item.parent_agenda_id ? (agendaBuilderPath(item.id, registry.items)?.[0] ?? item) : item;
+      const sc = deriveActorScopeForAgenda(rootItem, currentUser.id, currentUser.name, access);
+      if (!sc.isMaker && !access.is_super_admin) {
+        toast.error("Only the authorized agenda maker or Super Admin may restore this Studio agenda.");
+        return;
+      }
     }
     const members = [item, ...getDescendants(id, registry.items)]
       .filter(row => row.approval_status === "Archived");
@@ -729,11 +769,29 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
     [allItems],
   );
 
-  // Direct children of a parent (L2 only)
-  const directChildren = (parentId: string) =>
-    allItems
+  // Direct children of a parent (L2 only), isolated by authorized snapshot projection
+  const directChildren = (parentId: string) => {
+    const parent = allItems.find((a) => a.id === parentId);
+    if (parent && isStudioManagedAgendaTree(parent, allItems)) {
+      const sc = deriveActorScopeForAgenda(parent, currentUser.id, currentUser.name, access);
+      const liveKids = collectAgendaRegisterDescendants(parentId, allItems);
+      const proj = resolveAuthorizedAgendaProjection({
+        root: parent,
+        liveChildItems: liveKids,
+        liveDocLinks: linkReg.items,
+        scope: sc,
+      });
+      if (!proj.authorized) return [];
+      if (proj.isHistoricalOnly) {
+        return proj.displayedItems
+          .filter((a) => a.parent_agenda_id === parentId && (a.agenda_level ?? 2) === 2)
+          .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
+      }
+    }
+    return allItems
       .filter(a => a.parent_agenda_id === parentId && (a.agenda_level ?? 2) === 2)
       .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
+  };
 
   // Unique document count across parent and every nested agenda level
   function uniqueDocCount(parentId: string): number {
@@ -741,13 +799,29 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
     return new Set(linkReg.items.filter(l => ids.has(l.agenda_id)).map(l => l.document_id)).size;
   }
 
-  function buildParentRow(parent: AgendaSubmission): TableRow {
-    const children = collectAgendaRegisterDescendants(parent.id, allItems);
+  function buildParentRow(rawParent: AgendaSubmission): TableRow {
+    const liveChildren = collectAgendaRegisterDescendants(rawParent.id, allItems);
+    const rawStudioMeta = readAgendaStudioMetadata(rawParent);
+    const scope = deriveActorScopeForAgenda(rawParent, currentUser.id, currentUser.name, access);
+    const proj = resolveAuthorizedAgendaProjection({
+      root: rawParent,
+      liveChildItems: liveChildren,
+      liveDocLinks: linkReg.items,
+      studioMeta: rawStudioMeta,
+      scope,
+    });
+    const parent = proj.displayedRoot;
+    const children = proj.isHistoricalOnly ? proj.displayedItems : liveChildren;
+    const studioMeta = proj.displayedStudioMeta;
+    const effectiveStatus = proj.displayedStatus;
+    const isEditableDraft = ["Draft", "Incomplete", "Reopened", "Revision Requested"].includes(effectiveStatus);
+    const progress = summarizeApprovalProgress(studioMeta, {
+      allowUnsentEmptyRound: isEditableDraft,
+    });
     const totalMin = children.reduce((s, c) => s + parseDurationMin(c.estimated_duration), 0);
-    const docs     = uniqueDocCount(parent.id);
-    const studioMeta = readAgendaStudioMetadata(parent);
-    const progress = summarizeApprovalProgress(studioMeta);
-    const scope = deriveActorScopeForAgenda(parent, currentUser.id, currentUser.name, access);
+    const docs     = proj.isHistoricalOnly
+      ? new Set(proj.displayedDocLinks.map((l) => l.document_id)).size
+      : uniqueDocCount(rawParent.id);
     const childSearchText = children.map(c =>
       [c.agenda_title, c.purpose, resolveUserName(asRec(c).presenter_user_id ?? ""), c.approval_status].join(" ")
     ).join(" ");
@@ -755,7 +829,7 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
       ? `v${studioMeta.business_version} (Approved v${studioMeta.approved_version})`
       : `v${studioMeta.business_version}`;
     return {
-      id: parent.id,
+      id: rawParent.id,
       agenda_title:   parent.agenda_title ?? "",
       agenda_reference: parent.agenda_reference ?? "",
       version_display: verDisplay,
@@ -767,13 +841,13 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
       total_duration: formatMinutes(totalMin),
       doc_count:      docs,
       doc_count_display: docs > 0 ? String(docs) : "—",
-      approval_status: parent.approval_status ?? "Draft",
+      approval_status: effectiveStatus,
       confidentiality: parent.confidentiality ?? "",
       purpose_filter:  parent.purpose ?? "",
       _purpose_values: [parent.purpose, ...children.map(child => child.purpose)],
       updated_at_display: formatDate(parent.updated_at ?? parent.created_at),
       has_children:   children.length > 0 ? "Yes" : "No",
-      // Combined search text (searched client-side)
+      // Combined search text (searched client-side — strictly isolated to authorized projection)
       _search:        `${parent.agenda_title ?? ""} ${parent.agenda_reference ?? ""} ${resolveUserName(parent.owner_user_id ?? "")} ${childSearchText}`.toLowerCase(),
     };
   }
@@ -805,7 +879,17 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
   );
 
   const ccParentItems = useMemo(() =>
-    parentItems.filter((p) => deriveActorScopeForAgenda(p, currentUser.id, currentUser.name, access).isCcRecipient),
+    parentItems.filter((p) => {
+      const sc = deriveActorScopeForAgenda(p, currentUser.id, currentUser.name, access);
+      if (sc.isCcRecipient) return true;
+      if (!sc.canViewCurrentVersion && sc.permittedSnapshotVersions.length > 0) {
+        const meta = readAgendaStudioMetadata(p);
+        const latestVer = sc.permittedSnapshotVersions[sc.permittedSnapshotVersions.length - 1];
+        const snap = meta.snapshots.find((s) => s.version_number === latestVer);
+        return Boolean(snap?.recipients_cc.some((r) => r.user_id === currentUser.id));
+      }
+      return false;
+    }),
     [parentItems, currentUser.id, currentUser.name, access],
   );
 
@@ -1324,14 +1408,30 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
 
   // ── Drawer content ────────────────────────────────────────────────────────
 
-  const drawerItem = drawerChildId
-    ? allItems.find(a => a.id === drawerChildId)
-    : drawerParentId
-    ? allItems.find(a => a.id === drawerParentId)
-    : null;
+  const rawDrawerParent = drawerParentId ? allItems.find(a => a.id === drawerParentId) : null;
+  const drawerProjection = useMemo(() => {
+    if (!rawDrawerParent) return null;
+    const sc = deriveActorScopeForAgenda(rawDrawerParent, currentUser.id, currentUser.name, access);
+    const liveKids = collectAgendaRegisterDescendants(rawDrawerParent.id, allItems);
+    return resolveAuthorizedAgendaProjection({
+      root: rawDrawerParent,
+      liveChildItems: liveKids,
+      liveDocLinks: linkReg.items,
+      scope: sc,
+    });
+  }, [access, allItems, currentUser.id, currentUser.name, linkReg.items, rawDrawerParent]);
 
-  const drawerParent = drawerParentId ? allItems.find(a => a.id === drawerParentId) : null;
-  const drawerParentIdx = drawerParent ? parentItems.findIndex(p => p.id === drawerParent.id) : -1;
+  const drawerParent = drawerProjection?.isHistoricalOnly
+    ? drawerProjection.displayedRoot
+    : rawDrawerParent;
+
+  const drawerItem = drawerChildId
+    ? (drawerProjection?.isHistoricalOnly
+        ? drawerProjection.displayedItems.find(a => a.id === drawerChildId)
+        : allItems.find(a => a.id === drawerChildId)) ?? null
+    : drawerParent;
+
+  const drawerParentIdx = rawDrawerParent ? parentItems.findIndex(p => p.id === rawDrawerParent.id) : -1;
 
   const drawerRowData: TableRow | null = drawerItem ? (() => {
     const r = asRec(drawerItem);
@@ -1818,18 +1918,6 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
                 <p className="table-page__desc">{copy.pageSubtitle}</p>
               </div>
               <div className="table-page__actions" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                {!hasShellLanguageStore && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    leadingIcon={Globe}
-                    aria-label="Toggle agenda interface language"
-                    onClick={() => setFallbackLocale((l) => (l === "en" ? "bn" : "en"))}
-                  >
-                    {locale === "en" ? "বাংলা" : "English"}
-                  </Button>
-                )}
                 {activeView === "all" && hasPermission("create") && !registry.error && (
                   <Button type="button" variant="primary" size="lg" leadingIcon={Plus} onClick={openAdd}>
                     {copy.createAgenda}
@@ -2091,22 +2179,22 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
                 const desc = getDescendants(ad.agendaId, allItems).filter(d => d.approval_status !== "Archived");
                 const notApproved = desc.filter(d => d.approval_status !== "Approved");
                 return notApproved.length > 0 ? (
-                  <div style={{ display: "flex", gap: 8, padding: "10px 12px", background: "#fef9c3", borderRadius: 8 }}>
-                    <AlertTriangle size={16} style={{ color: "#f59e0b", flexShrink: 0 }} />
-                    <span style={{ fontSize: 13, color: "#92400e" }}>{notApproved.length} descendant{notApproved.length !== 1 ? "s" : ""} not yet approved — approve every active descendant before approving the parent.</span>
+                  <div style={{ display: "flex", gap: 8, padding: "10px 12px", background: "var(--color-warning-alpha-12)", border: "1px solid var(--color-warning)", borderRadius: 8 }}>
+                    <AlertTriangle size={16} style={{ color: "var(--color-warning)", flexShrink: 0 }} />
+                    <span style={{ fontSize: 13, color: "var(--color-on-warning-container)" }}>{notApproved.length} descendant{notApproved.length !== 1 ? "s" : ""} not yet approved — approve every active descendant before approving the parent.</span>
                   </div>
                 ) : (
-                  <div style={{ display: "flex", gap: 8, padding: "10px 12px", background: "#f0fdf4", borderRadius: 8 }}>
-                    <CheckCircle2 size={16} style={{ color: "#22c55e", flexShrink: 0 }} />
-                    <span style={{ fontSize: 13, color: "#15803d" }}>All descendants are approved. Ready to approve.</span>
+                  <div style={{ display: "flex", gap: 8, padding: "10px 12px", background: "var(--color-success-alpha-12)", border: "1px solid var(--color-success)", borderRadius: 8 }}>
+                    <CheckCircle2 size={16} style={{ color: "var(--color-success)", flexShrink: 0 }} />
+                    <span style={{ fontSize: 13, color: "var(--color-success)" }}>All descendants are approved. Ready to approve.</span>
                   </div>
                 );
               })()}
 
               {ad.action === "reopen" && (
-                <div style={{ display: "flex", gap: 8, padding: "10px 12px", background: "#fef9c3", borderRadius: 8 }}>
-                  <AlertTriangle size={16} style={{ color: "#f59e0b", flexShrink: 0 }} />
-                  <span style={{ fontSize: 13, color: "#92400e" }}>Reopening removes the Approved status. Ancestor statuses will be recalculated.</span>
+                <div style={{ display: "flex", gap: 8, padding: "10px 12px", background: "var(--color-warning-alpha-12)", border: "1px solid var(--color-warning)", borderRadius: 8 }}>
+                  <AlertTriangle size={16} style={{ color: "var(--color-warning)", flexShrink: 0 }} />
+                  <span style={{ fontSize: 13, color: "var(--color-on-warning-container)" }}>Reopening removes the Approved status. Ancestor statuses will be recalculated.</span>
                 </div>
               )}
 

@@ -26,10 +26,7 @@ export interface AgendaVersionsViewProps {
   versions: readonly DocumentVersion[];
   studioMeta: AgendaStudioMetadata;
   locale?: AgendaUiLocale;
-  canViewSnapshotVersion?: (
-    recipientsTo: readonly AgendaRecipient[],
-    recipientsCc: readonly AgendaRecipient[],
-  ) => boolean;
+  canViewSnapshotVersion?: (versionNumber: number) => boolean;
   resolveUserName: (id: string) => string;
 }
 
@@ -66,11 +63,14 @@ export function AgendaVersionsView({
     const visibleSnaps = [...studioMeta.snapshots]
       .sort((a, b) => a.version_number - b.version_number)
       .filter((s) =>
-        canViewSnapshotVersion ? canViewSnapshotVersion(s.recipients_to, s.recipients_cc) : true,
+        canViewSnapshotVersion ? canViewSnapshotVersion(s.version_number) : true,
       );
 
     const hasCurrentSnap = studioMeta.snapshots.some(
       (s) => s.version_number === studioMeta.business_version,
+    );
+    const isEditableDraft = ["Draft", "Incomplete", "Reopened", "Revision Requested"].includes(
+      root.approval_status || "Draft",
     );
 
     const list: Array<{ id: string; label: string; badge?: string; snapshot: AgendaVersionSnapshot }> = visibleSnaps.map((s) => ({
@@ -81,8 +81,9 @@ export function AgendaVersionsView({
     }));
 
     if (
+      isEditableDraft &&
       !hasCurrentSnap &&
-      (!canViewSnapshotVersion || canViewSnapshotVersion(studioMeta.recipients_to, studioMeta.recipients_cc))
+      (!canViewSnapshotVersion || canViewSnapshotVersion(studioMeta.business_version))
     ) {
       list.push({
         id: `draft-v${studioMeta.business_version}`,
