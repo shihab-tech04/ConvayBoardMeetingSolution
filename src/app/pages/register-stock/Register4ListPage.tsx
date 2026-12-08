@@ -27,12 +27,12 @@ import { useAccessSnapshot, hasAccess } from "../../services/supabase/convayAcce
 import { AgendaFormModal } from "../../components/agenda/AgendaFormModal";
 import { AgendaDecisionContextDetails } from "../../components/agenda/AgendaDecisionContextDetails";
 import { AgendaReviewDocuments } from "../../components/agenda/AgendaReviewDocuments";
-import { DocumentComposerModal } from "../../components/documents/DocumentComposerModal";
 import { UnifiedDocumentViewer } from "../../components/documents/UnifiedDocumentViewer";
 import { AgendaStudioErrorBoundary } from "../../components/agenda/studio/AgendaStudioErrorBoundary";
 import { AgendaSetupView } from "../../components/agenda/studio/AgendaSetupView";
 import { AgendaThreeColumnBuilder } from "../../components/agenda/studio/AgendaThreeColumnBuilder";
 import { AgendaTemplateGalleryView } from "../../components/agenda/studio/AgendaTemplateGalleryView";
+import { AgendaFinalPreviewView } from "../../components/agenda/studio/AgendaFinalPreviewView";
 import { AgendaSendReviewView } from "../../components/agenda/studio/AgendaSendReviewView";
 import { AgendaReviewWorkspace } from "../../components/agenda/studio/AgendaReviewWorkspace";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "../../components/agenda/studio/agendaLocalization";
@@ -41,9 +41,16 @@ import {
   resolveAuthorizedAgendaProjection,
   summarizeApprovalProgress,
 } from "../../components/agenda/studio/agendaPermissionsAndApproval";
-import { readAgendaStudioMetadata } from "../../components/agenda/studio/agendaStudioTypes";
+import {
+  readAgendaStudioMetadata,
+  type AgendaGovernanceBodyOption,
+} from "../../components/agenda/studio/agendaStudioTypes";
 import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
 import type { AgendaAiTransport } from "../../components/agenda/studio/agendaAiAdapter";
+import {
+  validateAgendaStagedUploadFile,
+  type AgendaStudioRpcTransport,
+} from "../../components/agenda/studio/agendaStudioApi";
 import { useAgendaStudioController } from "../../components/agenda/studio/useAgendaStudioController";
 import { Button } from "../../components/buttons/Button";
 import { StatusBadge } from "../../components/badges/StatusBadge";
@@ -176,7 +183,7 @@ const AGENDA_FILTERS: FilterDef[] = [
   { key: "purpose_filter", label: "Purpose",         type: "select",
     options: ["For Information", "For Discussion", "For Review", "For Approval", "For Decision", "For noting"] },
   { key: "confidentiality", label: "Confidentiality", type: "select",
-    options: ["Public", "Internal", "Confidential", "Restricted"] },
+    options: ["Public", "Internal", "Confidential", "Strictly Confidential", "Restricted"] },
   { key: "has_children",  label: "Has Child Agendas", type: "select", options: ["Yes", "No"] },
 ];
 
@@ -236,9 +243,13 @@ const CHILD_DRAWER_COLS = [
 
 export interface Register4ListPageProps {
   aiTransportOverride?: AgendaAiTransport;
+  studioRpcClientOverride?: AgendaStudioRpcTransport;
 }
 
-export function Register4ListPage({ aiTransportOverride }: Register4ListPageProps = {}) {
+export function Register4ListPage({
+  aiTransportOverride,
+  studioRpcClientOverride,
+}: Register4ListPageProps = {}) {
   const registry    = useAgendaRegistry();
   const linkReg     = useAgendaDocumentLinkRegistry();
   const docReg      = useDocumentRegistry();
@@ -384,13 +395,23 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
     return revision!;
   }
 
-  const governanceBodyOptions = useMemo(
+  const governanceBodies = useMemo<AgendaGovernanceBodyOption[]>(
     () =>
       govReg.items
         .filter((b) => !["archived", "inactive", "deactivated"].includes(b.status?.toLowerCase() ?? ""))
-        .map((b) => b.body_name),
+        .map((b) => ({ id: b.id, name: b.body_name })),
     [govReg.items],
   );
+  const governanceBodyOptions = useMemo(
+    () => governanceBodies.map((b) => b.name),
+    [governanceBodies],
+  );
+
+  const registerScrollYRef = useRef<number>(0);
+  const registerTriggerElRef = useRef<HTMLElement | null>(null);
+  const prevStudioStageRef = useRef<string>("register");
+  const [stagedUploadFile, setStagedUploadFile] = useState<File | null>(null);
+  const [stagedUploadError, setStagedUploadError] = useState<string | null>(null);
 
   const studio = useAgendaStudioController({
     registry,
@@ -399,12 +420,36 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
     versionReg,
     activeUsers,
     governanceBodyOptions,
+    governanceBodies,
     access,
     currentUser,
     requireAgendaRevision,
     hasPermission,
     aiTransportOverride,
+    studioRpcClientOverride,
   });
+
+  useEffect(() => {
+    const prev = prevStudioStageRef.current;
+    prevStudioStageRef.current = studio.stage;
+    if (prev !== "register" && studio.stage === "register") {
+      if (typeof window !== "undefined") {
+        window.scrollTo({ top: registerScrollYRef.current });
+      }
+      if (registerTriggerElRef.current && typeof registerTriggerElRef.current.focus === "function") {
+        registerTriggerElRef.current.focus();
+      }
+    }
+  }, [studio.stage]);
+
+  function captureRegisterContext() {
+    if (typeof window !== "undefined") {
+      registerScrollYRef.current = window.scrollY;
+    }
+    if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
+      registerTriggerElRef.current = document.activeElement;
+    }
+  }
 
   function openAdd() {
     // Mirror the SQL registry's agd_submit capability. A read-only user must
@@ -417,6 +462,7 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
       toast.error("Agenda data is not ready. Refresh it before creating an agenda.");
       return;
     }
+    captureRegisterContext();
     studio.openCreateSetup();
   }
   function openLegacyModal(agendaId: string | null, childId?: string | null) {
@@ -430,6 +476,7 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
       openLegacyModal(agendaId, childId);
       return;
     }
+    captureRegisterContext();
     const rootItem = item.parent_agenda_id ? (agendaBuilderPath(agendaId, registry.items)?.[0] ?? item) : item;
     const rootStatus = rootItem.approval_status ?? "Draft";
     if (["Draft", "Incomplete", "Reopened", "Revision Requested"].includes(rootStatus)) {
@@ -1797,6 +1844,7 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
   const isFullPageStudio =
     studio.stage === "builder" ||
     studio.stage === "templates" ||
+    studio.stage === "final_preview" ||
     studio.stage === "send" ||
     studio.stage === "review";
 
@@ -1934,13 +1982,13 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
         )}
       </div>
 
-      {/* ── Step 1 Setup Modal (Standard lg AppModal) ───────────────── */}
+      {/* ── Step 1 Setup Modal (V2.0 B01: 3 fields + ONLY Cancel & Continue footer) ── */}
       <AppModal
         open={studio.stage === "setup"}
         size="lg"
         title={
           studio.setupMode === "edit"
-            ? (locale === "bn" ? "এজেন্ডা সেটআপ সম্পাদনা" : "Edit Agenda Setup")
+            ? (locale === "bn" ? "এজেন্ডা প্রাপক ও শিরোনাম সম্পাদনা" : "Edit Agenda Recipients & Title")
             : copy.setup.heading
         }
         subtitle={copy.setup.subheading}
@@ -1954,28 +2002,17 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
               disabled={studio.saving}
               onClick={studio.returnToRegister}
             >
-              {locale === "bn" ? "বাতিল" : "Cancel"}
+              {copy.setup.cancel}
             </Button>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={studio.saving}
-                onClick={() => void studio.persistSetup("register")}
-              >
-                {copy.setup.saveDraft}
-              </Button>
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                disabled={studio.saving}
-                onClick={() => void studio.persistSetup("builder")}
-              >
-                {copy.setup.continueToBuilder}
-              </Button>
-            </div>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={studio.saving}
+              onClick={() => void studio.persistSetup("builder")}
+            >
+              {copy.setup.continueToBuilder}
+            </Button>
           </div>
         }
       >
@@ -2001,7 +2038,7 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
         />
       </AppModal>
 
-      {/* ── Persistent Full-Page Studio AppModal (Builder -> Templates -> Send -> Review) ── */}
+      {/* ── Persistent Full-Page Studio AppModal (Builder -> Templates -> Final Preview -> Send -> Review) ── */}
       <AppModal
         open={isFullPageStudio && Boolean(studio.activeRoot)}
         fullPage
@@ -2021,20 +2058,27 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
             versions={versionReg.items}
             activeUsers={activeUsers}
             governanceBodyOptions={governanceBodyOptions}
+            governanceBodies={governanceBodies}
             locale={locale}
             selectedItemId={studio.selectedItemId || studio.activeRoot.id}
             saving={studio.saving}
             docBusy={studio.docBusy}
-            saveStatusText={studio.dirtyComposer ? AGENDA_STUDIO_COPY[locale].builder.unsavedChanges : studio.saveStatusText}
+            saveStatusText={
+              studio.hasUnsavedBuilderChanges
+                ? AGENDA_STUDIO_COPY[locale].builder.unsavedChanges
+                : studio.saveStatusText
+            }
             validationFocus={studio.validationFocus}
             composerScope={studio.composerScope}
             composerManager={studio.composerManager}
             aiTransport={studio.aiTransport}
+            backendCapabilities={studio.backendCapabilities}
             resolveUserName={resolveUserName}
             onSelectItem={studio.setSelectedItemId}
             onBackToSetup={() => studio.openEditSetup(studio.activeRoot!.id)}
             onBackToRegister={studio.returnToRegister}
-            onGoToTemplates={studio.goToTemplates}
+            onSaveDraft={() => void studio.handleHeaderSaveDraft()}
+            onGoToTemplates={() => void studio.goToTemplates()}
             onAddItem={(pid) => void studio.handleAddItem(pid)}
             onRenameItem={(id, title) => void studio.handleRenameItem(id, title)}
             onDuplicateItem={(id) => void studio.handleDuplicateItem(id)}
@@ -2046,12 +2090,15 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
             onSaveDescription={studio.handleSaveDescription}
             onUploadDocument={(itemId) => {
               studio.uploadTargetRef.current = itemId;
+              setStagedUploadFile(null);
+              setStagedUploadError(null);
               studio.setUploaderOpen(true);
             }}
             onToggleDocumentLink={studio.handleToggleDocLink}
             onUnlinkDocument={(itemId, docId) => studio.requestUnlinkDoc(itemId, docId)}
             onPreviewDocument={(_itemId, docId) => studio.handlePreviewDoc(docId)}
             onDirtyChange={studio.setDirtyComposer}
+            onMetaDirtyChange={studio.handleMetaDirtyChange}
           />
         )}
 
@@ -2068,7 +2115,24 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
             resolveUserName={resolveUserName}
             onSelectTemplate={(key) => void studio.handleSelectTemplate(key)}
             onBackToBuilder={() => studio.setStage("builder")}
-            onContinueToSend={() => void studio.goToSendFromTemplates()}
+            onContinueToSend={() => void studio.goToFinalPreviewFromTemplates()}
+            onCloseModal={studio.returnToRegister}
+          />
+        )}
+
+        {studio.stage === "final_preview" && studio.activeRoot && (
+          <AgendaFinalPreviewView
+            root={studio.activeRoot}
+            childItems={studio.activeDescendants}
+            studioMeta={studio.activeStudioMeta}
+            docLinks={linkReg.items}
+            documents={docReg.items}
+            versions={versionReg.items}
+            locale={locale}
+            saving={studio.saving}
+            resolveUserName={resolveUserName}
+            onBackToTemplates={() => studio.setStage("templates")}
+            onContinueToSend={() => void studio.goToSendFromFinalPreview()}
             onCloseModal={studio.returnToRegister}
           />
         )}
@@ -2091,7 +2155,7 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
             resolveUserName={resolveUserName}
             onChangeSubject={studio.setSendSubject}
             onChangeMessage={studio.setSendMessage}
-            onBack={() => studio.setStage("templates")}
+            onBack={() => studio.setStage("final_preview")}
             onEditSetupRecipients={() => studio.openEditSetup(studio.activeRoot!.id)}
             onSaveDraft={() => void studio.handleSaveDraftFromSend()}
             onSendForApproval={() => void studio.handleSendForApproval()}
@@ -2348,26 +2412,121 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
         );
       })()}
 
-      {/* ── Studio Upload New Document ───────────────────────────────── */}
-      <DocumentComposerModal
-        open={studio.uploaderOpen}
-        layer={isFullPageStudio ? "top" : "default"}
-        onClose={() => { studio.setUploaderOpen(false); studio.uploadTargetRef.current = null; }}
-        initialSource="upload"
-        sourceModule="agenda"
-        initialAgendaId={studio.uploadTargetRef.current ?? (studio.selectedItemId || studio.activeRoot?.id || null)}
-        onCreated={async (docId) => {
-          try {
-            const targetId = studio.uploadTargetRef.current ?? studio.selectedItemId ?? studio.activeRoot?.id ?? null;
-            await studio.requireAgendaDocumentLinkAck(docId, targetId, (documentId, agendaId) =>
-              studio.linkDocWithAck(documentId, agendaId, false),
-            );
-          } finally {
+      {/* ── Studio Private Staged Upload Modal (V2.0 B04 / C05 — NEVER invokes legacy DocumentComposerModal) ── */}
+      {studio.uploaderOpen && (
+        <AppModal
+          open
+          size="md"
+          layer={isFullPageStudio ? "top" : "default"}
+          title={locale === "bn" ? "নতুন ডকুমেন্ট আপলোড" : "Upload new document"}
+          onClose={() => {
             studio.setUploaderOpen(false);
             studio.uploadTargetRef.current = null;
+            setStagedUploadFile(null);
+            setStagedUploadError(null);
+          }}
+          footer={
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, width: "100%" }}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={studio.docBusy}
+                onClick={() => {
+                  studio.setUploaderOpen(false);
+                  studio.uploadTargetRef.current = null;
+                  setStagedUploadFile(null);
+                  setStagedUploadError(null);
+                }}
+              >
+                {copy.setup.cancel}
+              </Button>
+              {studio.backendCapabilities.privateUploadStagingAvailable && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={studio.docBusy || !stagedUploadFile || Boolean(stagedUploadError)}
+                  onClick={() => {
+                    const targetId =
+                      studio.uploadTargetRef.current ?? studio.selectedItemId ?? studio.activeRoot?.id;
+                    if (!targetId || !stagedUploadFile) return;
+                    void studio.handleUploadStagedDocument(targetId, stagedUploadFile).then((res) => {
+                      if (res.ok) {
+                        studio.setUploaderOpen(false);
+                        studio.uploadTargetRef.current = null;
+                        setStagedUploadFile(null);
+                        setStagedUploadError(null);
+                      } else if (res.error) {
+                        setStagedUploadError(res.error);
+                      }
+                    });
+                  }}
+                >
+                  {studio.docBusy
+                    ? "Uploading…"
+                    : locale === "bn"
+                      ? "নতুন ডকুমেন্ট আপলোড"
+                      : "Upload new document"}
+                </Button>
+              )}
+            </div>
           }
-        }}
-      />
+        >
+          <div data-testid="agenda-c05-upload-modal" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {!studio.backendCapabilities.privateUploadStagingAvailable ? (
+              <div
+                role="alert"
+                data-testid="c05-modal-staging-unavailable"
+                style={{
+                  padding: "12px 14px",
+                  borderRadius: 8,
+                  border: "1px solid var(--color-warning)",
+                  background: "var(--color-warning-alpha-12)",
+                  color: "var(--color-text-primary)",
+                }}
+              >
+                <strong style={{ display: "block", marginBottom: 4, fontSize: "0.86rem" }}>
+                  {copy.builder.privateUploadUnavailableTitle}
+                </strong>
+                <p style={{ margin: 0, fontSize: "0.82rem", lineHeight: 1.5, color: "var(--color-text-secondary)" }}>
+                  {copy.builder.privateUploadUnavailableBody}
+                </p>
+              </div>
+            ) : (
+              <>
+                <p style={{ margin: 0, fontSize: "0.82rem", color: "var(--color-text-secondary)", lineHeight: 1.5 }}>
+                  Files uploaded here remain strictly private to this draft and are never published into the shared Document Library. Max 15 MiB (PDF, DOCX, XLSX, PPTX, TXT, CSV, PNG, JPEG).
+                </p>
+                <label htmlFor="agenda-c05-file-input" style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--color-text-primary)" }}>
+                  Select file
+                </label>
+                <input
+                  id="agenda-c05-file-input"
+                  data-testid="agenda-c05-file-input"
+                  type="file"
+                  accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.png,.jpg,.jpeg"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    setStagedUploadFile(file);
+                    if (!file) {
+                      setStagedUploadError(null);
+                      return;
+                    }
+                    const check = validateAgendaStagedUploadFile(file);
+                    setStagedUploadError(check.valid ? null : (check.error ?? "Invalid file."));
+                  }}
+                />
+                {stagedUploadError && (
+                  <p role="alert" style={{ margin: 0, fontSize: "0.78rem", color: "var(--color-error)" }}>
+                    {stagedUploadError}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        </AppModal>
+      )}
 
       {/* ── Studio Document Preview ──────────────────────────────────── */}
       {previewDoc && (!studio.previewTarget?.versionId || previewVersion) && (
@@ -2412,24 +2571,24 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
         />
       )}
 
-      {/* ── Studio Unsaved Edits Navigation Guard ────────────────────── */}
+      {/* ── Studio Unsaved Edits Close Confirmation (V2.0 B06) ───────── */}
       {studio.pendingNavigationConfirm && (
         <AppModal
           open
           layer={isFullPageStudio ? "top" : "default"}
-          title={studio.pendingNavigationConfirm.title}
+          title={copy.dirtyClose.title}
           onClose={() => studio.setPendingNavigationConfirm(null)}
           size="sm"
           footer={
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, width: "100%" }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, width: "100%", flexWrap: "wrap" }}>
               <Button
                 type="button"
-                variant="secondary"
+                variant="ghost"
                 size="sm"
                 disabled={studio.saving}
                 onClick={() => studio.setPendingNavigationConfirm(null)}
               >
-                Cancel
+                {copy.dirtyClose.cancel}
               </Button>
               <Button
                 type="button"
@@ -2438,7 +2597,7 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
                 disabled={studio.saving}
                 onClick={studio.confirmDiscardAndContinueNavigation}
               >
-                Discard Changes
+                {copy.dirtyClose.discardChanges}
               </Button>
               <Button
                 type="button"
@@ -2447,7 +2606,7 @@ export function Register4ListPage({ aiTransportOverride }: Register4ListPageProp
                 disabled={studio.saving}
                 onClick={() => { void studio.confirmSaveAndContinueNavigation(); }}
               >
-                Save &amp; Continue
+                {copy.dirtyClose.saveAndClose}
               </Button>
             </div>
           }

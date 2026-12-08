@@ -1,11 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
-  Columns,
-  Maximize2,
-  Minimize2,
-  PanelLeft,
-  PanelRight,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  Save,
   X,
   ZoomIn,
   ZoomOut,
@@ -25,7 +24,12 @@ import { AgendaComposerWorkspace } from "./AgendaComposerWorkspace";
 import { buildStudioOutlineNodes, type DropPlacement } from "./agendaHierarchyEngine";
 import type { ScopedComposerStateManager } from "./agendaComposerStore";
 import type { AgendaAiTransport } from "./agendaAiAdapter";
-import type { AgendaStudioMetadata } from "./agendaStudioTypes";
+import type { AgendaStudioBackendCapabilities } from "./agendaStudioApi";
+import type {
+  AgendaExtendedSubmission,
+  AgendaGovernanceBodyOption,
+  AgendaStudioMetadata,
+} from "./agendaStudioTypes";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 
 export interface AgendaThreeColumnBuilderProps {
@@ -37,11 +41,13 @@ export interface AgendaThreeColumnBuilderProps {
   versions: readonly DocumentVersion[];
   activeUsers: readonly BmsUser[];
   governanceBodyOptions: readonly string[];
+  governanceBodies?: readonly AgendaGovernanceBodyOption[];
   locale: AgendaUiLocale;
   selectedItemId: string;
   saving: boolean;
   docBusy: boolean;
   saveStatusText: string;
+  backendCapabilities?: AgendaStudioBackendCapabilities;
   validationFocus?: { itemId: string; fieldKey?: string; message?: string; nonce: number } | null;
   composerScope?: { userId?: string; tenantId?: string };
   composerManager: ScopedComposerStateManager;
@@ -50,6 +56,7 @@ export interface AgendaThreeColumnBuilderProps {
   onSelectItem: (itemId: string) => void;
   onBackToSetup: () => void;
   onBackToRegister: () => void;
+  onSaveDraft: () => void;
   onGoToTemplates: () => void;
   onAddItem: (parentId: string) => void;
   onRenameItem: (itemId: string, nextTitle: string) => void;
@@ -65,9 +72,10 @@ export interface AgendaThreeColumnBuilderProps {
   onUnlinkDocument: (itemId: string, docId: string) => void;
   onPreviewDocument: (itemId: string, docId: string) => void;
   onDirtyChange: (dirty: boolean) => void;
+  onMetaDirtyChange?: (itemId: string, patch: Record<string, unknown> | null) => void;
 }
 
-type MobilePane = "outline" | "document" | "compose";
+type MobilePane = "outline" | "compose" | "preview";
 
 export function AgendaThreeColumnBuilder({
   root,
@@ -78,11 +86,13 @@ export function AgendaThreeColumnBuilder({
   versions,
   activeUsers,
   governanceBodyOptions,
+  governanceBodies,
   locale,
   selectedItemId,
   saving,
   docBusy,
   saveStatusText,
+  backendCapabilities,
   validationFocus,
   composerScope,
   composerManager,
@@ -91,6 +101,7 @@ export function AgendaThreeColumnBuilder({
   onSelectItem,
   onBackToSetup,
   onBackToRegister,
+  onSaveDraft,
   onGoToTemplates,
   onAddItem,
   onRenameItem,
@@ -106,6 +117,7 @@ export function AgendaThreeColumnBuilder({
   onUnlinkDocument,
   onPreviewDocument,
   onDirtyChange,
+  onMetaDirtyChange,
 }: AgendaThreeColumnBuilderProps) {
   const copy = AGENDA_STUDIO_COPY[locale].builder;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -130,16 +142,61 @@ export function AgendaThreeColumnBuilder({
   }, []);
 
   const isMobile = containerWidth < 1024;
+  const isCompactHeader = containerWidth < 768;
   const [mobilePane, setMobilePane] = useState<MobilePane>("compose");
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
-  const [focusMode, setFocusMode] = useState(false);
-  const preFocusRef = useRef<{ leftOpen: boolean; rightOpen: boolean } | null>(null);
 
-  // Percentage widths matching ~21% / 45% / 34% starting layout
-  const [leftPct, setLeftPct] = useState(21);
-  const [rightPct, setRightPct] = useState(34);
+  // V2.0 B02 column widths: Left Outline (~20%), Center Composer (flex: 1, >=380px), Right Preview (~36%)
+  const [leftPct, setLeftPct] = useState(20);
+  const [rightPct, setRightPct] = useState(36);
   const [zoom, setZoom] = useState(1);
+
+  // Live working-draft overlays for real-time Preview sync without mutating persisted records
+  const [liveOverrides, setLiveOverrides] = useState<Record<string, Partial<AgendaExtendedSubmission>>>({});
+
+  // Clear live overrides whenever persisted root/children version updates after save/refresh
+  useEffect(() => {
+    setLiveOverrides({});
+  }, [root, childItems, studioMeta.business_version]);
+
+  const handleLiveDescriptionChange = useCallback((itemId: string, html: string) => {
+    setLiveOverrides((prev) => ({
+      ...prev,
+      [itemId]: { ...(prev[itemId] ?? {}), description: html },
+    }));
+  }, []);
+
+  const handleMetaDirtyWithPreview = useCallback(
+    (itemId: string, patch: Record<string, unknown> | null) => {
+      onMetaDirtyChange?.(itemId, patch);
+      setLiveOverrides((prev) => {
+        const currentDesc = prev[itemId]?.description;
+        if (!patch) {
+          if (currentDesc === undefined) {
+            const next = { ...prev };
+            delete next[itemId];
+            return next;
+          }
+          return { ...prev, [itemId]: { description: currentDesc } };
+        }
+        return {
+          ...prev,
+          [itemId]: {
+            ...(currentDesc !== undefined ? { description: currentDesc } : {}),
+            ...(patch as Partial<AgendaExtendedSubmission>),
+          },
+        };
+      });
+    },
+    [onMetaDirtyChange],
+  );
+
+  // Track active pointer resize listeners so they always clean up on unmount
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    resizeCleanupRef.current?.();
+  }, []);
 
   const allRows = useMemo(
     () => [root, ...childItems.filter((c) => c.id !== root.id)],
@@ -161,41 +218,26 @@ export function AgendaThreeColumnBuilder({
     [outlineNodes],
   );
 
-  const showLeft = !focusMode && leftOpen;
-  const showRight = !focusMode && rightOpen;
-
-  // Enforce container-aware clamping so center document column never drops below 360px on desktop
-  const minCenterPx = 360;
-  const minCenterPct = containerWidth >= 1024 ? Math.ceil((minCenterPx / Math.max(containerWidth, 1024)) * 100) : 30;
-  const maxSideBudget = Math.max(30, 100 - minCenterPct);
+  // Enforce container-aware clamping so center Writing & AI column never drops below 380px on desktop
+  const minCenterPx = 380;
+  const minCenterPct =
+    containerWidth >= 1024 ? Math.ceil((minCenterPx / Math.max(containerWidth, 1024)) * 100) : 34;
+  const maxSideBudget = Math.max(28, 100 - minCenterPct);
 
   const clampSide = (side: "left" | "right", candidatePct: number): number => {
-    const otherPct = side === "left" ? (showRight ? rightPct : 0) : (showLeft ? leftPct : 0);
+    const otherPct = side === "left" ? (rightOpen ? rightPct : 4) : (leftOpen ? leftPct : 4);
     const hardMin = side === "left" ? 15 : 24;
-    const hardMax = side === "left" ? 34 : 46;
+    const hardMax = side === "left" ? 32 : 48;
     const budgetMax = Math.max(hardMin, Math.min(hardMax, maxSideBudget - otherPct));
     return Math.max(hardMin, Math.min(budgetMax, Math.round(candidatePct)));
   };
 
-  const toggleFocusMode = () => {
-    if (!focusMode) {
-      preFocusRef.current = { leftOpen, rightOpen };
-      setFocusMode(true);
-    } else {
-      const saved = preFocusRef.current;
-      if (saved) {
-        setLeftOpen(saved.leftOpen);
-        setRightOpen(saved.rightOpen);
-      }
-      setFocusMode(false);
-    }
-  };
-
   const startResize = (side: "left" | "right", e: React.PointerEvent | React.MouseEvent) => {
     e.preventDefault();
+    resizeCleanupRef.current?.();
     const startX = e.clientX;
     const startVal = side === "left" ? leftPct : rightPct;
-    const width = Math.max(containerWidth, 900);
+    const width = Math.max(containerWidth, 1024);
 
     const onMove = (ev: PointerEvent | MouseEvent) => {
       const deltaPct = ((ev.clientX - startX) / width) * 100;
@@ -205,16 +247,18 @@ export function AgendaThreeColumnBuilder({
         setRightPct(clampSide("right", startVal - deltaPct));
       }
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointerup", cleanup);
       window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("mouseup", cleanup);
+      if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointerup", cleanup);
     window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("mouseup", cleanup);
   };
 
   const handleSeparatorKeyDown = (side: "left" | "right", e: React.KeyboardEvent) => {
@@ -228,10 +272,7 @@ export function AgendaThreeColumnBuilder({
     }
   };
 
-  const centerPct = Math.max(
-    minCenterPct,
-    100 - (showLeft ? leftPct : 0) - (showRight ? rightPct : 0),
-  );
+  const headerSaveLabel = saving ? copy.savingState : saveStatusText;
 
   return (
     <div
@@ -247,21 +288,33 @@ export function AgendaThreeColumnBuilder({
         backgroundColor: "var(--color-background)",
       }}
     >
-      {/* ── Single Compact Top Bar with ONE Primary Forward Action ───────── */}
+      {/* ── V2.0 Single Non-Wrapping Builder Header (NO panel/focus/fullscreen/back/discard icons) ── */}
       <header
+        data-testid="agenda-builder-header"
         style={{
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
           gap: 10,
-          padding: "8px 16px",
+          padding: isCompactHeader ? "8px 10px" : "8px 16px",
           backgroundColor: "var(--color-surface)",
           borderBottom: "1px solid var(--color-border)",
           flexShrink: 0,
-          flexWrap: "wrap",
+          flexWrap: "nowrap",
+          minHeight: 48,
+          overflow: "hidden",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexWrap: "wrap" }}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: isCompactHeader ? 6 : 10,
+            minWidth: 0,
+            flex: "1 1 auto",
+            overflow: "hidden",
+          }}
+        >
           <button
             type="button"
             onClick={onBackToSetup}
@@ -270,79 +323,79 @@ export function AgendaThreeColumnBuilder({
               backgroundColor: "transparent",
               padding: "2px 4px",
               cursor: "pointer",
-              fontSize: "0.88rem",
+              fontSize: isCompactHeader ? "0.82rem" : "0.88rem",
               fontWeight: 700,
               color: "var(--color-text-primary)",
-              maxWidth: 260,
+              minWidth: 0,
+              flex: "0 1 auto",
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
             }}
-            title="Edit Setup & Recipients"
+            title={locale === "bn" ? "শিরোনাম ও প্রাপক সম্পাদনা করুন" : "Edit Agenda Name & Recipients"}
           >
             {root.agenda_title || "Untitled Agenda"}
           </button>
           <span
             style={{
-              fontSize: "0.74rem",
+              fontSize: "0.72rem",
               fontWeight: 700,
               fontVariantNumeric: "tabular-nums",
               color: "var(--color-text-secondary)",
-              padding: "2px 7px",
+              padding: "2px 6px",
               borderRadius: 4,
               backgroundColor: "var(--color-surface-secondary)",
+              flexShrink: 0,
             }}
           >
             v{studioMeta.business_version}
           </span>
-          <StatusBadge value={root.approval_status ?? "Draft"} />
-          <span style={{ fontSize: "0.74rem", color: "var(--color-text-muted)", fontVariantNumeric: "tabular-nums" }}>
-            {saving ? (locale === "bn" ? "সংরক্ষণ হচ্ছে…" : "Saving…") : saveStatusText}
+          {!isCompactHeader && (
+            <span style={{ flexShrink: 0 }}>
+              <StatusBadge value={root.approval_status ?? "Draft"} />
+            </span>
+          )}
+          <span
+            data-testid="builder-save-status"
+            style={{
+              fontSize: "0.73rem",
+              color:
+                headerSaveLabel === copy.saveFailedState
+                  ? "var(--color-error)"
+                  : headerSaveLabel === copy.unsavedChanges
+                    ? "var(--color-warning)"
+                    : "var(--color-text-muted)",
+              fontWeight: headerSaveLabel === copy.unsavedChanges || headerSaveLabel === copy.saveFailedState ? 600 : 400,
+              fontVariantNumeric: "tabular-nums",
+              whiteSpace: "nowrap",
+              flexShrink: 0,
+            }}
+          >
+            {headerSaveLabel}
           </span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-          {!isMobile && (
-            <>
-              <button
-                type="button"
-                aria-label="Toggle outline panel"
-                aria-pressed={showLeft}
-                onClick={() => {
-                  setFocusMode(false);
-                  setLeftOpen((v) => !v);
-                }}
-                style={topIconBtnStyle(showLeft)}
-              >
-                <PanelLeft size={14} />
-              </button>
-              <button
-                type="button"
-                aria-label="Toggle composer panel"
-                aria-pressed={showRight}
-                onClick={() => {
-                  setFocusMode(false);
-                  setRightOpen((v) => !v);
-                }}
-                style={topIconBtnStyle(showRight)}
-              >
-                <PanelRight size={14} />
-              </button>
-              <button
-                type="button"
-                aria-label={focusMode ? copy.exitFocusMode : copy.focusMode}
-                aria-pressed={focusMode}
-                onClick={toggleFocusMode}
-                style={topIconBtnStyle(focusMode)}
-                title={focusMode ? copy.exitFocusMode : copy.focusMode}
-              >
-                {focusMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-              </button>
-            </>
-          )}
+        <div style={{ display: "flex", alignItems: "center", gap: isCompactHeader ? 4 : 8, flexShrink: 0 }}>
+          <Button
+            variant="secondary"
+            size="sm"
+            leadingIcon={isCompactHeader ? undefined : Save}
+            onClick={onSaveDraft}
+            disabled={saving}
+            aria-label={copy.saveDraft}
+          >
+            {copy.saveDraft}
+          </Button>
 
-          <Button variant="primary" size="sm" trailingIcon={ArrowRight} onClick={onGoToTemplates}>
-            {copy.templatesAndSend}
+          <Button
+            variant="primary"
+            size="sm"
+            trailingIcon={ArrowRight}
+            onClick={onGoToTemplates}
+            disabled={saving}
+            aria-label={copy.saveAndProceed}
+          >
+            {isCompactHeader ? copy.saveAndProceedShort : copy.saveAndProceed}
           </Button>
 
           <button
@@ -351,13 +404,14 @@ export function AgendaThreeColumnBuilder({
             onClick={onBackToRegister}
             aria-label={locale === "bn" ? "বন্ধ করুন" : "Close modal"}
             title={locale === "bn" ? "তালিকায় ফিরুন" : "Close modal"}
+            style={{ flexShrink: 0 }}
           >
             <X size={16} strokeWidth={2} aria-hidden="true" />
           </button>
         </div>
       </header>
 
-      {/* ── Mobile / Tablet View Switcher ─────────────────────────────────── */}
+      {/* ── Mobile / Tablet View Switcher (<1024px): Outline | Writing & AI | Preview ── */}
       {isMobile && (
         <div
           role="tablist"
@@ -372,9 +426,9 @@ export function AgendaThreeColumnBuilder({
         >
           {(
             [
-              ["outline", locale === "bn" ? "কাঠামো" : "Outline"],
-              ["document", locale === "bn" ? "ডকুমেন্ট" : "Document"],
-              ["compose", locale === "bn" ? "লিখুন" : "Compose"],
+              ["outline", copy.tabOutline],
+              ["compose", copy.tabWritingAi],
+              ["preview", copy.tabPreview],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -400,14 +454,42 @@ export function AgendaThreeColumnBuilder({
         </div>
       )}
 
-      {/* ── Three-Column Body ─────────────────────────────────────────────── */}
+      {/* ── V2.0 B02 Three-Column Body: LEFT Outline | CENTER Writing & AI | RIGHT Live Preview ── */}
       <div style={{ flex: 1, display: "flex", minHeight: 0, overflow: "hidden" }}>
-        {/* LEFT: Google Docs-inspired Outline */}
-        {(!isMobile ? showLeft : mobilePane === "outline") && (
+        {/* LEFT COLUMN: Outline (with local collapse rail on desktop) */}
+        {!isMobile && !leftOpen && (
+          <div
+            data-testid="outline-collapsed-rail"
+            style={{
+              width: 40,
+              flexShrink: 0,
+              backgroundColor: "var(--color-surface)",
+              borderRight: "1px solid var(--color-border)",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              paddingTop: 8,
+            }}
+          >
+            <button
+              type="button"
+              aria-label={copy.expandOutline}
+              title={copy.expandOutline}
+              onClick={() => setLeftOpen(true)}
+              style={railBtnStyle}
+            >
+              <PanelLeftOpen size={15} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {(!isMobile ? leftOpen : mobilePane === "outline") && (
           <aside
+            data-testid="builder-column-outline"
             style={{
               width: isMobile ? "100%" : `${leftPct}%`,
               minWidth: isMobile ? undefined : 210,
+              flexShrink: 0,
               backgroundColor: "var(--color-surface)",
               borderRight: isMobile ? "none" : "1px solid var(--color-border)",
               display: "flex",
@@ -422,6 +504,7 @@ export function AgendaThreeColumnBuilder({
               selectedItemId={selectedNode.item.id}
               locale={locale}
               busy={saving}
+              onCollapsePanel={!isMobile ? () => setLeftOpen(false) : undefined}
               onSelectItem={(id) => {
                 onSelectItem(id);
                 if (isMobile) setMobilePane("compose");
@@ -437,7 +520,7 @@ export function AgendaThreeColumnBuilder({
           </aside>
         )}
 
-        {!isMobile && showLeft && (
+        {!isMobile && leftOpen && (
           <div
             role="separator"
             tabIndex={0}
@@ -445,121 +528,24 @@ export function AgendaThreeColumnBuilder({
             aria-label="Resize outline panel"
             aria-valuenow={leftPct}
             aria-valuemin={15}
-            aria-valuemax={34}
+            aria-valuemax={32}
             onPointerDown={(e) => startResize("left", e)}
             onKeyDown={(e) => handleSeparatorKeyDown("left", e)}
             style={dividerStyle}
           />
         )}
 
-        {/* MIDDLE: Live Document Preview */}
-        {(!isMobile || mobilePane === "document") && (
+        {/* CENTER COLUMN: Context + Single Unified Rich-Text & Ask AI Composer */}
+        {(!isMobile || mobilePane === "compose") && (
           <main
+            data-testid="builder-column-composer"
             style={{
-              width: isMobile ? "100%" : `${centerPct}%`,
-              flex: 1,
-              minWidth: isMobile ? undefined : minCenterPx,
+              flex: "1 1 0%",
+              minWidth: isMobile ? 0 : minCenterPx,
               display: "flex",
               flexDirection: "column",
               minHeight: 0,
-              backgroundColor: "var(--color-background)",
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                padding: "6px 14px",
-                borderBottom: "1px solid var(--color-border-subtle)",
-                fontSize: "0.74rem",
-                color: "var(--color-text-secondary)",
-                flexShrink: 0,
-              }}
-            >
-              <span>{copy.previewTitle}</span>
-              <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                <button
-                  type="button"
-                  aria-label="Zoom out"
-                  onClick={() => setZoom((z) => Math.max(0.75, +(z - 0.1).toFixed(2)))}
-                  style={topIconBtnStyle(false)}
-                >
-                  <ZoomOut size={13} />
-                </button>
-                <span style={{ fontVariantNumeric: "tabular-nums", minWidth: 38, textAlign: "center" }}>
-                  {Math.round(zoom * 100)}%
-                </span>
-                <button
-                  type="button"
-                  aria-label="Zoom in"
-                  onClick={() => setZoom((z) => Math.min(1.25, +(z + 0.1).toFixed(2)))}
-                  style={topIconBtnStyle(false)}
-                >
-                  <ZoomIn size={13} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setZoom(1)}
-                  style={{ border: "none", backgroundColor: "transparent", color: "var(--color-primary)", fontSize: "0.72rem", cursor: "pointer", fontWeight: 600 }}
-                >
-                  Fit
-                </button>
-                {focusMode && (
-                  <Button variant="secondary" size="sm" leadingIcon={Columns} onClick={toggleFocusMode}>
-                    {copy.exitFocusMode}
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            <div style={{ flex: 1, overflowY: "auto", padding: isMobile ? "14px 10px" : "22px 24px" }}>
-              <AgendaDocumentRenderer
-                root={root}
-                items={childItems}
-                docLinks={docLinks}
-                documents={documents}
-                versions={versions}
-                templateKey={studioMeta.template_key}
-                studioMeta={studioMeta}
-                locale={locale}
-                selectedItemId={selectedNode.item.id}
-                onSelectItem={(id) => {
-                  onSelectItem(id);
-                  if (isMobile) setMobilePane("compose");
-                }}
-                resolveUserName={resolveUserName}
-                zoom={zoom}
-              />
-            </div>
-          </main>
-        )}
-
-        {!isMobile && showRight && (
-          <div
-            role="separator"
-            tabIndex={0}
-            aria-orientation="vertical"
-            aria-label="Resize writing panel"
-            aria-valuenow={rightPct}
-            aria-valuemin={24}
-            aria-valuemax={46}
-            onPointerDown={(e) => startResize("right", e)}
-            onKeyDown={(e) => handleSeparatorKeyDown("right", e)}
-            style={dividerStyle}
-          />
-        )}
-
-        {/* RIGHT: Context + Unified Write / Ask AI Composer */}
-        {(!isMobile ? showRight : mobilePane === "compose") && (
-          <aside
-            style={{
-              width: isMobile ? "100%" : `${rightPct}%`,
-              minWidth: isMobile ? undefined : 290,
-              borderLeft: isMobile ? "none" : "1px solid var(--color-border)",
-              display: "flex",
-              flexDirection: "column",
-              minHeight: 0,
+              backgroundColor: "var(--color-surface)",
             }}
           >
             <AgendaComposerWorkspace
@@ -573,16 +559,21 @@ export function AgendaThreeColumnBuilder({
               allOutlineText={allOutlineText}
               activeUsers={activeUsers}
               governanceBodyOptions={governanceBodyOptions}
+              governanceBodies={governanceBodies}
               docLinks={docLinks}
               documents={documents}
               versions={versions}
               saving={saving}
               docBusy={docBusy}
+              backendCapabilities={backendCapabilities}
               validationFocus={validationFocus}
               composerScope={composerScope}
               composerManager={composerManager}
               aiTransport={aiTransport}
+              onEditRecipients={onBackToSetup}
               onDirtyChange={onDirtyChange}
+              onLiveDescriptionChange={handleLiveDescriptionChange}
+              onMetaDirtyChange={handleMetaDirtyWithPreview}
               onSaveItemFields={onSaveItemFields}
               onSaveDescription={onSaveDescription}
               onUploadDocument={onUploadDocument}
@@ -590,7 +581,141 @@ export function AgendaThreeColumnBuilder({
               onUnlinkDocument={onUnlinkDocument}
               onPreviewDocument={onPreviewDocument}
             />
+          </main>
+        )}
+
+        {!isMobile && rightOpen && (
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label="Resize preview panel"
+            aria-valuenow={rightPct}
+            aria-valuemin={24}
+            aria-valuemax={48}
+            onPointerDown={(e) => startResize("right", e)}
+            onKeyDown={(e) => handleSeparatorKeyDown("right", e)}
+            style={dividerStyle}
+          />
+        )}
+
+        {/* RIGHT COLUMN: Live Document Preview (with local collapse button & restore rail) */}
+        {(!isMobile ? rightOpen : mobilePane === "preview") && (
+          <aside
+            data-testid="builder-column-preview"
+            style={{
+              width: isMobile ? "100%" : `${rightPct}%`,
+              minWidth: isMobile ? undefined : 290,
+              flexShrink: 0,
+              borderLeft: isMobile ? "none" : "1px solid var(--color-border)",
+              display: "flex",
+              flexDirection: "column",
+              minHeight: 0,
+              backgroundColor: "var(--color-background)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                padding: "6px 12px",
+                borderBottom: "1px solid var(--color-border-subtle)",
+                backgroundColor: "var(--color-surface)",
+                fontSize: "0.74rem",
+                color: "var(--color-text-secondary)",
+                flexShrink: 0,
+              }}
+            >
+              <span style={{ fontWeight: 600 }}>{copy.previewTitle}</span>
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <button
+                  type="button"
+                  aria-label="Zoom out"
+                  onClick={() => setZoom((z) => Math.max(0.75, +(z - 0.1).toFixed(2)))}
+                  style={topIconBtnStyle}
+                >
+                  <ZoomOut size={13} />
+                </button>
+                <span style={{ fontVariantNumeric: "tabular-nums", minWidth: 36, textAlign: "center" }}>
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  aria-label="Zoom in"
+                  onClick={() => setZoom((z) => Math.min(1.25, +(z + 0.1).toFixed(2)))}
+                  style={topIconBtnStyle}
+                >
+                  <ZoomIn size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom(1)}
+                  style={{ border: "none", backgroundColor: "transparent", color: "var(--color-primary)", fontSize: "0.72rem", cursor: "pointer", fontWeight: 600 }}
+                >
+                  Fit
+                </button>
+                {!isMobile && (
+                  <button
+                    type="button"
+                    aria-label={copy.collapsePreview}
+                    title={copy.collapsePreview}
+                    onClick={() => setRightOpen(false)}
+                    style={topIconBtnStyle}
+                  >
+                    <PanelRightClose size={13} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div style={{ flex: 1, overflowY: "auto", padding: isMobile ? "14px 10px" : "18px 18px" }}>
+              <AgendaDocumentRenderer
+                root={root}
+                items={childItems}
+                docLinks={docLinks}
+                documents={documents}
+                versions={versions}
+                templateKey={studioMeta.template_key}
+                studioMeta={studioMeta}
+                locale={locale}
+                selectedItemId={selectedNode.item.id}
+                liveOverridesByItemId={liveOverrides}
+                onSelectItem={(id) => {
+                  onSelectItem(id);
+                  if (isMobile) setMobilePane("compose");
+                }}
+                resolveUserName={resolveUserName}
+                zoom={zoom}
+              />
+            </div>
           </aside>
+        )}
+
+        {!isMobile && !rightOpen && (
+          <div
+            data-testid="preview-collapsed-rail"
+            style={{
+              width: 40,
+              flexShrink: 0,
+              backgroundColor: "var(--color-surface)",
+              borderLeft: "1px solid var(--color-border)",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              paddingTop: 8,
+            }}
+          >
+            <button
+              type="button"
+              aria-label={copy.expandPreview}
+              title={copy.expandPreview}
+              onClick={() => setRightOpen(true)}
+              style={railBtnStyle}
+            >
+              <PanelRightOpen size={15} aria-hidden="true" />
+            </button>
+          </div>
         )}
       </div>
     </div>
@@ -605,17 +730,28 @@ const dividerStyle: React.CSSProperties = {
   touchAction: "none",
 };
 
-function topIconBtnStyle(active: boolean): React.CSSProperties {
-  return {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    width: 28,
-    height: 28,
-    borderRadius: 6,
-    border: `1px solid ${active ? "var(--color-primary)" : "var(--color-border)"}`,
-    backgroundColor: active ? "var(--color-surface-selected)" : "var(--color-surface)",
-    color: active ? "var(--color-primary)" : "var(--color-text-secondary)",
-    cursor: "pointer",
-  };
-}
+const topIconBtnStyle: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: 26,
+  height: 26,
+  borderRadius: 6,
+  border: "1px solid var(--color-border)",
+  backgroundColor: "var(--color-surface)",
+  color: "var(--color-text-secondary)",
+  cursor: "pointer",
+};
+
+const railBtnStyle: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: 28,
+  height: 28,
+  borderRadius: 6,
+  border: "1px solid var(--color-border)",
+  backgroundColor: "var(--color-surface)",
+  color: "var(--color-text-secondary)",
+  cursor: "pointer",
+};

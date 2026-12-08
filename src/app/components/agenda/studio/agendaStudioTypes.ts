@@ -137,12 +137,30 @@ export interface AgendaVersionSnapshot {
   attachment_links: Array<Record<string, unknown>>;
 }
 
+export interface AgendaGovernanceBodyOption {
+  id: string;
+  name: string;
+}
+
+export interface AgendaStagedAttachmentLink {
+  id: string;
+  agenda_id: string;
+  staged_attachment_id: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  uploaded_at: string;
+  uploaded_by: string;
+  visibility: "private_agenda_draft";
+}
+
 export interface AgendaStudioMetadata {
   business_version: number;
   approved_version?: number | null;
   template_key: AgendaTemplateKey;
   template_revision: number;
   template_confirmed?: boolean;
+  template_confirmed_sha256?: string | null;
   recipients_to: AgendaRecipient[];
   recipients_cc: AgendaRecipient[];
   subject: string;
@@ -156,6 +174,10 @@ export interface AgendaStudioMetadata {
 
 export type AgendaExtendedSubmission = AgendaSubmission & {
   agenda_studio?: AgendaStudioMetadata;
+  background_summary?: string;
+  governance_body_id?: string;
+  presenter_user_id?: string;
+  created_by?: string;
 };
 
 export function createDefaultStudioMetadata(seed?: Partial<AgendaStudioMetadata>): AgendaStudioMetadata {
@@ -169,6 +191,8 @@ export function createDefaultStudioMetadata(seed?: Partial<AgendaStudioMetadata>
     template_key: templateKey,
     template_revision: seed?.template_revision ?? getAgendaTemplateDefinition(templateKey).revision,
     template_confirmed: typeof seed?.template_confirmed === "boolean" ? seed.template_confirmed : false,
+    template_confirmed_sha256:
+      typeof seed?.template_confirmed_sha256 === "string" ? seed.template_confirmed_sha256 : null,
     recipients_to: Array.isArray(seed?.recipients_to) ? seed!.recipients_to : [],
     recipients_cc: Array.isArray(seed?.recipients_cc) ? seed!.recipients_cc : [],
     subject: typeof seed?.subject === "string" ? seed.subject : "",

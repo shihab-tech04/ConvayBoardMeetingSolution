@@ -17,6 +17,7 @@ import {
   resolveAdminSelfApprovalMode,
 } from "./agendaPermissionsAndApproval";
 import type { AgendaStudioMetadata } from "./agendaStudioTypes";
+import { buildDefaultAgendaSubject } from "./agendaValidationAndReadiness";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 
 export interface AgendaSendReviewViewProps {
@@ -109,7 +110,7 @@ export function AgendaSendReviewView({
         }}
       >
         <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBack} disabled={busy}>
-          {locale === "bn" ? "টেমপ্লেটে ফিরুন" : "Back to Templates"}
+          {copy.backToFinalPreview}
         </Button>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -350,7 +351,7 @@ export function AgendaSendReviewView({
           <AppTextField
             id="studio-send-subject"
             label={copy.subjectLabel}
-            value={studioMeta.subject || `${root.agenda_title || "Board Agenda"} (v${studioMeta.business_version})`}
+            value={studioMeta.subject || buildDefaultAgendaSubject(root.agenda_title)}
             onChange={onChangeSubject}
             disabled={busy}
           />

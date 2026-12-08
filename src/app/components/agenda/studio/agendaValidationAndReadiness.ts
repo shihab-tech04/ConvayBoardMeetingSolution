@@ -19,21 +19,59 @@ import { agendaDurationInput, validateAgendaDuration } from "../agendaScheduling
 import type { ScopedComposerStateManager } from "./agendaComposerStore";
 import { buildStudioOutlineNodes } from "./agendaHierarchyEngine";
 import {
+  confidentialityRank,
   isActiveDirectoryUser,
   isEligibleApproverCandidate,
   isEligibleCcCandidate,
+  isKnownConfidentiality,
   validateAgendaSetupRecipients,
 } from "./agendaPermissionsAndApproval";
 import {
   AGENDA_TEMPLATES,
   readAgendaStudioMetadata,
   type AgendaExtendedSubmission,
+  type AgendaGovernanceBodyOption,
   type AgendaRecipient,
   type AgendaStudioMetadata,
 } from "./agendaStudioTypes";
 
 const EDITABLE_STATUS_SET = new Set(["Draft", "Incomplete", "Reopened", "Revision Requested"]);
 const MAX_AGENDA_HIERARCHY_DEPTH = 3;
+
+// A03/A04 normative field limits (in Unicode code points)
+export const AGENDA_TITLE_MAX_CP = 250;
+export const AGENDA_DIVISION_MAX_CP = 250;
+export const AGENDA_DECISION_MAX_CP = 4000;
+export const AGENDA_FINANCIAL_MAX_CP = 4000;
+export const AGENDA_SUMMARY_MAX_CP = 4000;
+export const AGENDA_DESCRIPTION_MAX_CP = 100000;
+export const AGENDA_SUBJECT_MAX_CP = 180;
+export const AGENDA_MESSAGE_MAX_CP = 4000;
+
+export const DECISION_REQUIRED_PURPOSES = new Set(["For Decision", "For Approval"]);
+
+export function codePointLength(value?: string | null): number {
+  if (!value) return 0;
+  return Array.from(value).length;
+}
+
+export function truncateCodePoints(value: string, maxCodePoints: number): string {
+  const chars = Array.from(value);
+  if (chars.length <= maxCodePoints) return value;
+  return chars.slice(0, maxCodePoints).join("");
+}
+
+/**
+ * Generates the default Send cover subject (`<Agenda Name> — Approval required`),
+ * truncating safely at 180 Unicode code points without splitting surrogate pairs.
+ */
+export function buildDefaultAgendaSubject(agendaTitle?: string | null): string {
+  const base = (agendaTitle ?? "").trim() || "Board Agenda";
+  const suffix = " — Approval required";
+  const maxBase = Math.max(0, AGENDA_SUBJECT_MAX_CP - codePointLength(suffix));
+  const clippedBase = truncateCodePoints(base, maxBase).trimEnd();
+  return `${clippedBase}${suffix}`;
+}
 
 /**
  * Strips HTML tags and non-breaking spaces after sanitization to verify visible text exists.
@@ -103,11 +141,19 @@ export function validateSetupStage(input: SetupValidationInput): SetupStageValid
   });
   const errors: Record<string, string> = { ...recipientValidation.errors };
 
+  if (!errors.title && codePointLength(input.title.trim()) > AGENDA_TITLE_MAX_CP) {
+    errors.title = `Agenda Name must be ${AGENDA_TITLE_MAX_CP} characters or fewer.`;
+  }
+
   const durErr = validateAgendaDuration(input.durationMins ?? "", false);
   if (durErr) errors.duration_mins = durErr;
 
   const dateErr = validatePreferredAgendaDate(input.preferredMeetingDate ?? "");
   if (dateErr) errors.preferred_meeting_date = dateErr;
+
+  if (input.confidentiality && !isKnownConfidentiality(input.confidentiality)) {
+    errors.confidentiality = "Select a valid confidentiality classification.";
+  }
 
   const userMap = new Map(input.activeUsers.map((u) => [u.id, u]));
 
@@ -182,6 +228,7 @@ export function validateBuilderStage(params: {
   docLinks: readonly AgendaDocumentLink[];
   documents: readonly BoardDocument[];
   versions?: readonly DocumentVersion[];
+  governanceBodies?: readonly AgendaGovernanceBodyOption[];
   userScope?: { userId?: string; tenantId?: string };
 }): BuilderValidationResult {
   const {
@@ -192,6 +239,7 @@ export function validateBuilderStage(params: {
     docLinks,
     documents,
     versions = [],
+    governanceBodies,
     userScope,
   } = params;
 
@@ -220,7 +268,8 @@ export function validateBuilderStage(params: {
     blockingReasons.push(`Save or discard unsaved description edits before continuing (${labels}).`);
   }
 
-  // 1. Root required governance fields via validateCompleteAgenda (no owner/presenter conflation)
+  // 1. Root required governance fields & A03/A04 length/enum constraints
+  const rootExt = root as AgendaExtendedSubmission;
   const rootRec = root as unknown as Record<string, string>;
   const rootFieldErrors = validateCompleteAgenda({
     title: root.agenda_title ?? "",
@@ -240,11 +289,83 @@ export function validateBuilderStage(params: {
     const reason = "Agenda name is required.";
     issues.push({ itemId: root.id, serial: "ROOT", title: "Untitled Agenda", reason, fieldKey: "title" });
     blockingReasons.push(reason);
+  } else if (codePointLength(root.agenda_title.trim()) > AGENDA_TITLE_MAX_CP) {
+    const reason = `Agenda name must be ${AGENDA_TITLE_MAX_CP} characters or fewer.`;
+    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title, reason, fieldKey: "title" });
+    blockingReasons.push(reason);
   }
+
   for (const [key, msg] of Object.entries(rootFieldErrors)) {
     if (key === "title" || !msg) continue;
     const reason = `Root agenda: ${msg}`;
     issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: key });
+    blockingReasons.push(reason);
+  }
+
+  // Governance body stable-ID & legacy ambiguity validation when catalog is supplied
+  if (governanceBodies && governanceBodies.length > 0 && (root.committee ?? "").trim()) {
+    const govId = rootExt.governance_body_id?.trim() ?? "";
+    if (govId) {
+      const matchedById = governanceBodies.find((b) => b.id === govId);
+      if (!matchedById) {
+        const reason = "Root agenda: Selected Governance Body is no longer active. Choose an authorized Governance Body.";
+        issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "committee" });
+        blockingReasons.push(reason);
+      }
+    } else {
+      const byName = governanceBodies.filter(
+        (b) => b.name.trim().toLowerCase() === (root.committee ?? "").trim().toLowerCase(),
+      );
+      if (byName.length > 1) {
+        const reason = "Root agenda: Governance Body label matches multiple active bodies. Select a specific Governance Body.";
+        issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "committee" });
+        blockingReasons.push(reason);
+      }
+    }
+  }
+
+  if (root.confidentiality && !isKnownConfidentiality(root.confidentiality)) {
+    const reason = `Root agenda: Unknown confidentiality level "${root.confidentiality}".`;
+    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "confidentiality" });
+    blockingReasons.push(reason);
+  }
+
+  if (codePointLength(root.submitting_division) > AGENDA_DIVISION_MAX_CP) {
+    const reason = `Root agenda: Submitting division must be ${AGENDA_DIVISION_MAX_CP} characters or fewer.`;
+    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "submitting_division" });
+    blockingReasons.push(reason);
+  }
+
+  if (codePointLength(rootExt.background_summary) > AGENDA_SUMMARY_MAX_CP) {
+    const reason = `Root agenda: Background or summary must be ${AGENDA_SUMMARY_MAX_CP} characters or fewer.`;
+    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "background_summary" });
+    blockingReasons.push(reason);
+  }
+
+  if (codePointLength(root.description) > AGENDA_DESCRIPTION_MAX_CP) {
+    const reason = `Root agenda: Description exceeds ${AGENDA_DESCRIPTION_MAX_CP.toLocaleString()} characters.`;
+    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "description" });
+    blockingReasons.push(reason);
+  }
+
+  if (codePointLength(root.proposed_decision) > AGENDA_DECISION_MAX_CP) {
+    const reason = `Root agenda: Proposed decision must be ${AGENDA_DECISION_MAX_CP} characters or fewer.`;
+    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "proposed_decision" });
+    blockingReasons.push(reason);
+  }
+
+  if (codePointLength(root.financial_impact) > AGENDA_FINANCIAL_MAX_CP) {
+    const reason = `Root agenda: Financial impact must be ${AGENDA_FINANCIAL_MAX_CP} characters or fewer.`;
+    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "financial_impact" });
+    blockingReasons.push(reason);
+  }
+
+  // A04: voting_required=Yes OR purpose in {For Decision, For Approval} requires nonblank proposed_decision
+  const rootNeedsDecision =
+    root.voting_required === "Yes" || DECISION_REQUIRED_PURPOSES.has((root.purpose ?? "").trim());
+  if (rootNeedsDecision && !(root.proposed_decision ?? "").trim()) {
+    const reason = "Root agenda: Proposed decision is required when voting is required or purpose is For Approval / For Decision.";
+    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "proposed_decision" });
     blockingReasons.push(reason);
   }
 
@@ -271,12 +392,12 @@ export function validateBuilderStage(params: {
     blockingReasons.push(reason);
   }
 
-  // 3. Hierarchy integrity & child item completeness (title, purpose, duration, date, visible description)
+  // 3. Hierarchy integrity & child item completeness (title, purpose, duration, date, visible description, A04 rules)
+  const rootConfRank = confidentialityRank(root.confidentiality);
   for (const child of nonArchivedChildren) {
     const serial = serialMap.get(child.id) ?? "Item";
     const title = (child.agenda_title ?? "").trim();
 
-    // Check hierarchy: parent exists in activeTree, no cycle, depth <= 3
     let depth = 1;
     let curParentId = child.parent_agenda_id;
     const visited = new Set<string>([child.id]);
@@ -314,6 +435,10 @@ export function validateBuilderStage(params: {
       const reason = `Item ${serial} requires a title.`;
       issues.push({ itemId: child.id, serial, title: "Untitled", reason, fieldKey: "title" });
       blockingReasons.push(reason);
+    } else if (codePointLength(title) > AGENDA_TITLE_MAX_CP) {
+      const reason = `Item ${serial} title must be ${AGENDA_TITLE_MAX_CP} characters or fewer.`;
+      issues.push({ itemId: child.id, serial, title, reason, fieldKey: "title" });
+      blockingReasons.push(reason);
     }
 
     const durErr = validateAgendaDuration(agendaDurationInput(child.estimated_duration), true);
@@ -336,6 +461,45 @@ export function validateBuilderStage(params: {
       blockingReasons.push(reason);
     }
 
+    // A04: Child confidentiality cannot be unknown and cannot weaken root confidentiality
+    if (child.confidentiality) {
+      if (!isKnownConfidentiality(child.confidentiality)) {
+        const reason = `Item ${serial} (${title || "Untitled"}): Unknown confidentiality level "${child.confidentiality}".`;
+        issues.push({ itemId: child.id, serial, title: title || "Untitled", reason, fieldKey: "confidentiality" });
+        blockingReasons.push(reason);
+      } else if (rootConfRank > 0 && confidentialityRank(child.confidentiality) < rootConfRank) {
+        const reason = `Item ${serial} (${title || "Untitled"}): Confidentiality (${child.confidentiality}) cannot be less restrictive than root agenda (${root.confidentiality}).`;
+        issues.push({ itemId: child.id, serial, title: title || "Untitled", reason, fieldKey: "confidentiality" });
+        blockingReasons.push(reason);
+      }
+    }
+
+    const childNeedsDecision =
+      child.voting_required === "Yes" || DECISION_REQUIRED_PURPOSES.has((child.purpose ?? "").trim());
+    if (childNeedsDecision && !(child.proposed_decision ?? "").trim()) {
+      const reason = `Item ${serial} (${title || "Untitled"}): Proposed decision is required when voting is required or purpose is For Approval / For Decision.`;
+      issues.push({ itemId: child.id, serial, title: title || "Untitled", reason, fieldKey: "proposed_decision" });
+      blockingReasons.push(reason);
+    }
+
+    if (codePointLength(child.proposed_decision) > AGENDA_DECISION_MAX_CP) {
+      const reason = `Item ${serial} (${title || "Untitled"}): Proposed decision must be ${AGENDA_DECISION_MAX_CP} characters or fewer.`;
+      issues.push({ itemId: child.id, serial, title: title || "Untitled", reason, fieldKey: "proposed_decision" });
+      blockingReasons.push(reason);
+    }
+
+    if (codePointLength(child.financial_impact) > AGENDA_FINANCIAL_MAX_CP) {
+      const reason = `Item ${serial} (${title || "Untitled"}): Financial impact must be ${AGENDA_FINANCIAL_MAX_CP} characters or fewer.`;
+      issues.push({ itemId: child.id, serial, title: title || "Untitled", reason, fieldKey: "financial_impact" });
+      blockingReasons.push(reason);
+    }
+
+    if (codePointLength(child.description) > AGENDA_DESCRIPTION_MAX_CP) {
+      const reason = `Item ${serial} (${title || "Untitled"}): Description exceeds ${AGENDA_DESCRIPTION_MAX_CP.toLocaleString()} characters.`;
+      issues.push({ itemId: child.id, serial, title: title || "Untitled", reason, fieldKey: "description" });
+      blockingReasons.push(reason);
+    }
+
     if (!hasVisibleRichTextDescription(child.description)) {
       const reason = `Item ${serial} (${title || "Untitled"}): missing a description.`;
       issues.push({ itemId: child.id, serial, title: title || "Untitled", reason, fieldKey: "description" });
@@ -343,14 +507,25 @@ export function validateBuilderStage(params: {
     }
   }
 
-  // 4. Attachment link & pinned document version integrity check
+  // 4. Attachment link & pinned document version integrity check + no duplicate (doc, ver) on same item
   const activeIds = new Set(activeTree.map((a) => a.id));
   const docMap = new Map(documents.map((d) => [d.id, d]));
   const relevantLinks = docLinks.filter((l) => activeIds.has(l.agenda_id));
+  const seenItemDocVer = new Set<string>();
+
   for (const link of relevantLinks) {
     const doc = docMap.get(link.document_id) ?? documents.find((d) => d.doc_id === link.document_id);
     const itemTitle = activeTree.find((a) => a.id === link.agenda_id)?.agenda_title ?? link.agenda_id;
     const itemSerial = serialMap.get(link.agenda_id) ?? "Item";
+
+    const dupKey = `${link.agenda_id}::${link.document_id}::${link.document_version_id ?? ""}`;
+    if (seenItemDocVer.has(dupKey)) {
+      const reason = `Duplicate attachment pin for "${doc?.doc_name ?? link.document_id}" on "${itemTitle}".`;
+      issues.push({ itemId: link.agenda_id, serial: itemSerial, title: itemTitle, reason });
+      blockingReasons.push(reason);
+      continue;
+    }
+    seenItemDocVer.add(dupKey);
 
     if (!doc || doc.approval_status === "Archived") {
       const reason = `Linked document "${doc?.doc_name ?? link.document_id}" on "${itemTitle}" is archived or missing.`;
@@ -396,7 +571,10 @@ export function validateBuilderStage(params: {
   };
 }
 
-export function validateTemplateStage(studio: AgendaStudioMetadata): { valid: boolean; error?: string } {
+export function validateTemplateStage(
+  studio: AgendaStudioMetadata,
+  expectedContentSha256?: string | null,
+): { valid: boolean; error?: string } {
   const tpl = AGENDA_TEMPLATES.find((t) => t.key === studio.template_key);
   if (!tpl) {
     return { valid: false, error: "Select a valid document template format before continuing." };
@@ -407,7 +585,17 @@ export function validateTemplateStage(studio: AgendaStudioMetadata): { valid: bo
   if (!studio.template_confirmed) {
     return {
       valid: false,
-      error: "Confirm a document template in the Template Gallery before continuing to Final Send.",
+      error: "Confirm a document template in the Template Gallery before continuing.",
+    };
+  }
+  if (
+    expectedContentSha256 &&
+    studio.template_confirmed_sha256 &&
+    studio.template_confirmed_sha256 !== expectedContentSha256
+  ) {
+    return {
+      valid: false,
+      error: "Agenda content changed after template confirmation. Re-confirm the template and Final Preview before sending.",
     };
   }
   return { valid: true };
@@ -426,9 +614,12 @@ export function validateFinalSendReadiness(params: {
   documents: readonly BoardDocument[];
   versions?: readonly DocumentVersion[];
   activeUsers: readonly BmsUser[];
+  governanceBodies?: readonly AgendaGovernanceBodyOption[];
   access: AccessSnapshot;
   currentUserId: string;
   subject: string;
+  message?: string;
+  expectedContentSha256?: string | null;
   composerManager?: ScopedComposerStateManager;
   studioOverride?: AgendaStudioMetadata;
   tenantId?: string;
@@ -440,9 +631,12 @@ export function validateFinalSendReadiness(params: {
     documents,
     versions,
     activeUsers,
+    governanceBodies,
     access,
     currentUserId,
     subject,
+    message = "",
+    expectedContentSha256,
     composerManager,
     studioOverride,
     tenantId,
@@ -495,19 +689,27 @@ export function validateFinalSendReadiness(params: {
     docLinks,
     documents,
     versions,
+    governanceBodies,
     userScope: { userId: currentUserId, tenantId },
   });
   for (const br of builderRes.blockingReasons) {
     reasons.push(br);
   }
 
-  const tplRes = validateTemplateStage(studio);
+  const tplRes = validateTemplateStage(studio, expectedContentSha256);
   if (!tplRes.valid && tplRes.error) {
     reasons.push(tplRes.error);
   }
 
-  if (!subject.trim() && !(root.agenda_title ?? "").trim()) {
+  const trimmedSubject = subject.trim();
+  if (!trimmedSubject && !(root.agenda_title ?? "").trim()) {
     reasons.push("Cover email subject is required.");
+  } else if (codePointLength(trimmedSubject) > AGENDA_SUBJECT_MAX_CP) {
+    reasons.push(`Cover subject must be ${AGENDA_SUBJECT_MAX_CP} characters or fewer.`);
+  }
+
+  if (codePointLength(message) > AGENDA_MESSAGE_MAX_CP) {
+    reasons.push(`Cover message must be ${AGENDA_MESSAGE_MAX_CP} characters or fewer.`);
   }
 
   return {

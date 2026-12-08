@@ -11,6 +11,7 @@ import { resolveAgendaReviewDocument } from "../agendaReviewDocument";
 import { buildStudioOutlineNodes } from "./agendaHierarchyEngine";
 import {
   getAgendaTemplateDefinition,
+  type AgendaExtendedSubmission,
   type AgendaStudioMetadata,
   type AgendaTemplateKey,
 } from "./agendaStudioTypes";
@@ -31,6 +32,10 @@ export interface AgendaDocumentRendererProps {
   zoom?: number;
   compactThumbnail?: boolean;
   emptyDescriptionNotice?: boolean;
+  /** Live local working-draft overlay (unsaved descriptions/metadata) for Builder live preview sync */
+  liveOverridesByItemId?: Record<string, Partial<AgendaExtendedSubmission>>;
+  /** B08: Optional future margin anchor hook rendered outside print output */
+  renderSectionAnchor?: (itemId: string, level: 1 | 2 | 3) => React.ReactNode;
 }
 
 export function AgendaDocumentRenderer({
@@ -47,11 +52,24 @@ export function AgendaDocumentRenderer({
   resolveUserName,
   zoom = 1,
   compactThumbnail = false,
+  liveOverridesByItemId,
+  renderSectionAnchor,
 }: AgendaDocumentRendererProps) {
   const sectionRefs = useRef<Map<string, HTMLElement>>(new Map());
   const tpl = getAgendaTemplateDefinition(templateKey);
-  const allRows = [root, ...items.filter((i) => i.id !== root.id)];
-  const outlineNodes = buildStudioOutlineNodes(root.id, "0", allRows);
+
+  const applyOverlay = (item: AgendaSubmission): AgendaExtendedSubmission => {
+    const ov = liveOverridesByItemId?.[item.id];
+    if (!ov) return item as AgendaExtendedSubmission;
+    return { ...(item as AgendaExtendedSubmission), ...ov };
+  };
+
+  const effectiveRoot = applyOverlay(root);
+  const allRows = [
+    effectiveRoot,
+    ...items.filter((i) => i.id !== root.id).map(applyOverlay),
+  ];
+  const outlineNodes = buildStudioOutlineNodes(effectiveRoot.id, "0", allRows);
   const childNodes = outlineNodes.filter((n) => n.level > 1);
 
   useEffect(() => {
@@ -75,7 +93,7 @@ export function AgendaDocumentRenderer({
   const isCompact = tpl.key === "compact_agenda";
   const isInteractive = Boolean(onSelectItem) && !compactThumbnail;
 
-  const rootSelected = isInteractive && selectedItemId === root.id;
+  const rootSelected = isInteractive && selectedItemId === effectiveRoot.id;
   const pagePadding = compactThumbnail ? "16px 18px" : isCompact ? "22px 26px" : "36px 44px";
 
   const renderLinks = (agendaId: string) => {
@@ -120,8 +138,9 @@ export function AgendaDocumentRenderer({
     );
   };
 
-  const renderGovernanceGrid = (item: AgendaSubmission, isRootItem: boolean) => {
+  const renderGovernanceGrid = (item: AgendaExtendedSubmission, isRootItem: boolean) => {
     const isBn = locale === "bn";
+    const presenterId = item.presenter_user_id;
     const pairs: Array<[string, string | undefined]> = isRootItem
       ? [
           [isBn ? "সূত্র নং" : "Reference", item.agenda_reference],
@@ -131,7 +150,7 @@ export function AgendaDocumentRenderer({
           [isBn ? "দাখিলকারী বিভাগ" : "Submitting Division", item.submitting_division],
           [isBn ? "দাখিলকারী" : "Submitted By", item.submitted_by],
           [isBn ? "স্বত্বাধিকারী" : "Owner", item.owner_user_id ? resolveUserName(item.owner_user_id) : undefined],
-          [isBn ? "উপস্থাপক" : "Presenter", (item as unknown as Record<string, string>).presenter_user_id ? resolveUserName((item as unknown as Record<string, string>).presenter_user_id) : undefined],
+          [isBn ? "উপস্থাপক" : "Presenter", presenterId ? resolveUserName(presenterId) : undefined],
           [isBn ? "উদ্দেশ্য" : "Purpose", item.purpose],
           [isBn ? "অগ্রাধিকার" : "Priority", item.priority],
           [isBn ? "গোপনীয়তা" : "Confidentiality", item.confidentiality],
@@ -141,9 +160,10 @@ export function AgendaDocumentRenderer({
         ]
       : [
           [isBn ? "উদ্দেশ্য" : "Purpose", item.purpose],
-          [isBn ? "উপস্থাপক" : "Presenter", (item as unknown as Record<string, string>).presenter_user_id ? resolveUserName((item as unknown as Record<string, string>).presenter_user_id) : undefined],
+          [isBn ? "উপস্থাপক" : "Presenter", presenterId ? resolveUserName(presenterId) : undefined],
           [isBn ? "সময়কাল" : "Duration", item.estimated_duration],
           [isBn ? "অগ্রাধিকার" : "Priority", item.priority],
+          [isBn ? "গোপনীয়তা" : "Confidentiality", item.confidentiality],
           [isBn ? "ভোট প্রয়োজন" : "Voting Required", item.voting_required],
           [isBn ? "পছন্দের তারিখ" : "Preferred Date", item.preferred_meeting_date],
         ];
@@ -222,6 +242,7 @@ export function AgendaDocumentRenderer({
     <article
       data-testid="agenda-document-renderer"
       data-template={tpl.key}
+      data-template-revision={studioMeta.template_revision}
       style={{
         boxSizing: "border-box",
         width: compactThumbnail ? "100%" : "min(920px, 100%)",
@@ -241,11 +262,18 @@ export function AgendaDocumentRenderer({
         lineHeight: isCompact ? 1.45 : 1.62,
       }}
     >
-      {/* Template Masthead */}
+      {/* Print safety: ensure margin anchor hooks are hidden when printing */}
+      <style>{`@media print { .agenda-no-print { display: none !important; } }`}</style>
+
+      {/* Template Masthead (Root Section Anchor) */}
       <header
-        ref={registerRef(root.id)}
-        onClick={() => onSelectItem?.(root.id)}
+        id={compactThumbnail ? undefined : `agenda-section-${effectiveRoot.id}`}
+        data-agenda-anchor-id={effectiveRoot.id}
+        data-agenda-anchor-level={1}
+        ref={registerRef(effectiveRoot.id)}
+        onClick={() => onSelectItem?.(effectiveRoot.id)}
         style={{
+          position: "relative",
           cursor: isInteractive ? "pointer" : "default",
           padding: rootSelected ? "8px 10px" : "2px 2px 10px",
           margin: rootSelected ? "-4px -8px 12px" : "0 0 12px",
@@ -274,35 +302,43 @@ export function AgendaDocumentRenderer({
           }}
         >
           <span style={{ fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: "var(--color-primary)", overflowWrap: "anywhere" }}>
-            {root.committee || (locale === "bn" ? "বোর্ড গভর্ন্যান্স এজেন্ডা" : "Board Governance Agenda")} · {locale === "bn" ? tpl.titleBn : tpl.title}
+            {effectiveRoot.committee || (locale === "bn" ? "বোর্ড গভর্ন্যান্স এজেন্ডা" : "Board Governance Agenda")} · {locale === "bn" ? tpl.titleBn : tpl.title}
           </span>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
             <span>{locale === "bn" ? `সংস্করণ v${studioMeta.business_version}` : `Version v${studioMeta.business_version}`}</span>
             <span>·</span>
-            <span>{root.approval_status || "Draft"}</span>
-            {root.confidentiality && (
+            <span>{effectiveRoot.approval_status || "Draft"}</span>
+            {effectiveRoot.confidentiality && (
               <>
                 <span>·</span>
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
-                  <ShieldCheck size={11} aria-hidden="true" /> {root.confidentiality}
+                  <ShieldCheck size={11} aria-hidden="true" /> {effectiveRoot.confidentiality}
                 </span>
               </>
             )}
           </span>
         </div>
 
-        <h1
-          style={{
-            margin: "0 0 6px",
-            fontSize: compactThumbnail ? "0.95rem" : isFormal ? "1.35rem" : "1.45rem",
-            fontWeight: 700,
-            color: "var(--color-text-primary)",
-            lineHeight: 1.28,
-            overflowWrap: "anywhere",
-          }}
-        >
-          {root.agenda_title || "Untitled Agenda"}
-        </h1>
+        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
+          <h1
+            style={{
+              margin: "0 0 6px",
+              flex: 1,
+              fontSize: compactThumbnail ? "0.95rem" : isFormal ? "1.35rem" : "1.45rem",
+              fontWeight: 700,
+              color: "var(--color-text-primary)",
+              lineHeight: 1.28,
+              overflowWrap: "anywhere",
+            }}
+          >
+            {effectiveRoot.agenda_title || "Untitled Agenda"}
+          </h1>
+          {!compactThumbnail && renderSectionAnchor && (
+            <div className="agenda-no-print" data-agenda-margin-anchor={effectiveRoot.id} onClick={(e) => e.stopPropagation()}>
+              {renderSectionAnchor(effectiveRoot.id, 1)}
+            </div>
+          )}
+        </div>
 
         {studioMeta.recipients_to.length > 0 && !compactThumbnail && (
           <div
@@ -328,9 +364,32 @@ export function AgendaDocumentRenderer({
           </div>
         )}
 
-        {renderGovernanceGrid(root, true)}
+        {renderGovernanceGrid(effectiveRoot, true)}
 
-        {root.description?.trim() && (
+        {/* Distinct Background / Summary (A03) separate from rich-text Description */}
+        {effectiveRoot.background_summary?.trim() && (
+          <div
+            data-testid="agenda-root-background-summary"
+            style={{
+              marginTop: 10,
+              padding: "8px 10px",
+              borderRadius: 6,
+              backgroundColor: "var(--color-surface-secondary)",
+              borderLeft: "2px solid var(--color-primary)",
+              fontSize: compactThumbnail ? "0.72rem" : "0.84rem",
+              color: "var(--color-text-primary)",
+              whiteSpace: "pre-wrap",
+              overflowWrap: "anywhere",
+            }}
+          >
+            <div style={{ fontSize: "0.68rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.03em", color: "var(--color-text-muted)", marginBottom: 3 }}>
+              {locale === "bn" ? "প্রেক্ষাপট ও সারসংক্ষেপ" : "Background & Summary"}
+            </div>
+            {effectiveRoot.background_summary}
+          </div>
+        )}
+
+        {effectiveRoot.description?.trim() && (
           <div
             className="drawer-rich-html"
             style={{
@@ -339,15 +398,15 @@ export function AgendaDocumentRenderer({
               color: "var(--color-text-primary)",
               overflowWrap: "anywhere",
             }}
-            dangerouslySetInnerHTML={{ __html: sanitizeAgendaHtml(root.description) }}
+            dangerouslySetInnerHTML={{ __html: sanitizeAgendaHtml(effectiveRoot.description) }}
           />
         )}
 
-        {renderDecisionBlock(root)}
-        {renderLinks(root.id)}
+        {renderDecisionBlock(effectiveRoot)}
+        {renderLinks(effectiveRoot.id)}
       </header>
 
-      {/* Agenda Items & Child Agendas — crisp typographic document flow without boxed cards */}
+      {/* Agenda Items & Child Agendas — crisp typographic document flow with stable section anchors */}
       {childNodes.length === 0 ? (
         <div
           style={{
@@ -363,23 +422,28 @@ export function AgendaDocumentRenderer({
             <>এখনো কোনো এজেন্ডা আইটেম যোগ করা হয়নি।</>
           ) : (
             <>
-              No agenda items added yet. Use <strong>Add Agenda Item</strong> in the outline panel to structure topics.
+              No agenda items added yet. Use <strong>Add</strong> in the outline panel to structure topics.
             </>
           )}
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: isCompact ? 10 : 14 }}>
           {childNodes.map(({ item: child, serial, level }, idx) => {
+            const extChild = child as AgendaExtendedSubmission;
             const isSelected = isInteractive && selectedItemId === child.id;
             const indent = level === 3 ? (compactThumbnail ? 16 : 26) : 0;
             const bareDesc = (child.description ?? "").replace(/<[^>]*>/g, "").trim();
             return (
               <section
                 key={child.id}
+                id={compactThumbnail ? undefined : `agenda-section-${child.id}`}
                 ref={registerRef(child.id)}
                 data-preview-item-id={child.id}
+                data-agenda-anchor-id={child.id}
+                data-agenda-anchor-level={level}
                 onClick={() => onSelectItem?.(child.id)}
                 style={{
+                  position: "relative",
                   marginLeft: indent,
                   padding: isSelected
                     ? (isCompact ? "8px 12px" : "10px 14px")
@@ -433,9 +497,14 @@ export function AgendaDocumentRenderer({
                       <Clock size={11} aria-hidden="true" /> {child.estimated_duration}
                     </span>
                   )}
+                  {!compactThumbnail && renderSectionAnchor && (
+                    <div className="agenda-no-print" data-agenda-margin-anchor={child.id} onClick={(e) => e.stopPropagation()}>
+                      {renderSectionAnchor(child.id, level as 2 | 3)}
+                    </div>
+                  )}
                 </div>
 
-                {renderGovernanceGrid(child, false)}
+                {renderGovernanceGrid(extChild, false)}
 
                 {bareDesc ? (
                   <div
@@ -482,7 +551,7 @@ export function AgendaDocumentRenderer({
           <span>
             <Calendar size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} aria-hidden="true" />
             {locale === "bn" ? "জমা দেওয়ার তারিখ:" : "Submission Date:"}{" "}
-            {root.submission_date || (locale === "bn" ? "খসড়া (প্রেরণ করা হয়নি)" : "Draft (Not submitted)")}
+            {effectiveRoot.submission_date || (locale === "bn" ? "খসড়া (প্রেরণ করা হয়নি)" : "Draft (Not submitted)")}
           </span>
           <span>
             {locale === "bn"

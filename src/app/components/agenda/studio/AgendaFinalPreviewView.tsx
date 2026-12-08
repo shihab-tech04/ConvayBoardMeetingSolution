@@ -1,0 +1,219 @@
+import React from "react";
+import { ArrowLeft, ArrowRight, Eye, Users, X } from "lucide-react";
+import type {
+  AgendaDocumentLink,
+  AgendaSubmission,
+  BoardDocument,
+  DocumentVersion,
+} from "../../../data/boardMeetingData";
+import { Button } from "../../buttons/Button";
+import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
+import {
+  getAgendaTemplateDefinition,
+  type AgendaStudioMetadata,
+} from "./agendaStudioTypes";
+import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
+
+export interface AgendaFinalPreviewViewProps {
+  root: AgendaSubmission;
+  childItems: readonly AgendaSubmission[];
+  studioMeta: AgendaStudioMetadata;
+  docLinks: readonly AgendaDocumentLink[];
+  documents: readonly BoardDocument[];
+  versions: readonly DocumentVersion[];
+  locale: AgendaUiLocale;
+  saving: boolean;
+  resolveUserName: (id: string) => string;
+  onBackToTemplates: () => void;
+  onContinueToSend: () => void;
+  onCloseModal?: () => void;
+}
+
+/**
+ * V2.0 B05 Dedicated Final Preview Stage inside the persistent fullPage AppModal.
+ * Renders the complete formatted document with exact selected template & revision
+ * plus a compact recipient summary — no editor and no duplicate preview controls.
+ */
+export function AgendaFinalPreviewView({
+  root,
+  childItems,
+  studioMeta,
+  docLinks,
+  documents,
+  versions,
+  locale,
+  saving,
+  resolveUserName,
+  onBackToTemplates,
+  onContinueToSend,
+  onCloseModal,
+}: AgendaFinalPreviewViewProps) {
+  const copy = AGENDA_STUDIO_COPY[locale].finalPreview;
+  const tpl = getAgendaTemplateDefinition(studioMeta.template_key);
+
+  return (
+    <div
+      data-testid="agenda-final-preview"
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        minHeight: 0,
+        backgroundColor: "var(--color-background)",
+      }}
+    >
+      <header
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+          padding: "10px 20px",
+          backgroundColor: "var(--color-surface)",
+          borderBottom: "1px solid var(--color-border)",
+          flexShrink: 0,
+          flexWrap: "nowrap",
+          overflow: "hidden",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: "1 1 auto", overflow: "hidden" }}>
+          <Button
+            variant="ghost"
+            size="sm"
+            leadingIcon={ArrowLeft}
+            onClick={onBackToTemplates}
+            disabled={saving}
+          >
+            {copy.backToTemplates}
+          </Button>
+          <span
+            style={{
+              fontSize: "0.88rem",
+              fontWeight: 700,
+              color: "var(--color-text-primary)",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+              minWidth: 0,
+            }}
+          >
+            {root.agenda_title || "Untitled Agenda"}
+          </span>
+          <span
+            style={{
+              fontSize: "0.73rem",
+              fontWeight: 700,
+              fontVariantNumeric: "tabular-nums",
+              color: "var(--color-text-secondary)",
+              padding: "2px 7px",
+              borderRadius: 4,
+              backgroundColor: "var(--color-surface-secondary)",
+              flexShrink: 0,
+            }}
+          >
+            v{studioMeta.business_version}
+          </span>
+          <span
+            style={{
+              fontSize: "0.73rem",
+              color: "var(--color-primary)",
+              padding: "2px 7px",
+              borderRadius: 4,
+              backgroundColor: "var(--color-surface-selected)",
+              fontWeight: 600,
+              whiteSpace: "nowrap",
+              flexShrink: 0,
+            }}
+          >
+            {locale === "bn" ? tpl.titleBn : tpl.title} · rev {studioMeta.template_revision}
+          </span>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+          <Button
+            variant="primary"
+            size="sm"
+            trailingIcon={ArrowRight}
+            onClick={onContinueToSend}
+            disabled={saving}
+          >
+            {copy.continueToSend}
+          </Button>
+          {onCloseModal && (
+            <button
+              type="button"
+              onClick={onCloseModal}
+              disabled={saving}
+              className="app-modal-close"
+              aria-label={locale === "bn" ? "বন্ধ করুন" : "Close modal"}
+            >
+              <X size={16} strokeWidth={2} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+        <div style={{ maxWidth: 980, margin: "0 auto", padding: "20px 24px 56px" }}>
+          <div style={{ marginBottom: 14 }}>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--color-primary)", fontSize: "0.76rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+              <Eye size={13} aria-hidden="true" />
+              <span>{copy.heading}</span>
+            </div>
+            <p style={{ margin: "4px 0 0", fontSize: "0.84rem", color: "var(--color-text-secondary)" }}>
+              {copy.subheading}
+            </p>
+          </div>
+
+          {/* Compact Recipient Summary */}
+          <section
+            aria-label={copy.recipientsSummaryLabel}
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              gap: "8px 18px",
+              padding: "10px 14px",
+              borderRadius: 8,
+              border: "1px solid var(--color-border)",
+              backgroundColor: "var(--color-surface)",
+              marginBottom: 18,
+              fontSize: "0.8rem",
+              color: "var(--color-text-secondary)",
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--color-text-primary)", fontWeight: 600 }}>
+              <Users size={13} style={{ color: "var(--color-primary)" }} aria-hidden="true" />
+              <span>{locale === "bn" ? "অনুমোদনকারী (To):" : "Approvers (To):"}</span>
+              <span style={{ fontWeight: 500 }}>
+                {studioMeta.recipients_to.length > 0
+                  ? studioMeta.recipients_to.map((r) => r.name).join(", ")
+                  : (locale === "bn" ? "নির্বাচিত নয়" : "None selected")}
+              </span>
+            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <strong style={{ color: "var(--color-text-primary)" }}>CC:</strong>
+              <span>
+                {studioMeta.recipients_cc.length > 0
+                  ? studioMeta.recipients_cc.map((r) => r.name).join(", ")
+                  : (locale === "bn" ? "কোনোটি নয়" : "None")}
+              </span>
+            </span>
+          </section>
+
+          <AgendaDocumentRenderer
+            root={root}
+            items={childItems}
+            docLinks={docLinks}
+            documents={documents}
+            versions={versions}
+            templateKey={studioMeta.template_key}
+            studioMeta={studioMeta}
+            locale={locale}
+            resolveUserName={resolveUserName}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -76,15 +76,16 @@ export function AgendaTemplateGalleryView({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 12,
+          gap: 10,
           padding: "10px 20px",
           backgroundColor: "var(--color-surface)",
           borderBottom: "1px solid var(--color-border)",
           flexShrink: 0,
-          flexWrap: "wrap",
+          flexWrap: "nowrap",
+          overflow: "hidden",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: "1 1 auto", overflow: "hidden" }}>
           <Button
             variant="ghost"
             size="sm"
@@ -94,7 +95,7 @@ export function AgendaTemplateGalleryView({
           >
             {copy.backToBuilder}
           </Button>
-          <span style={{ fontSize: "0.88rem", fontWeight: 700, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 320 }}>
+          <span style={{ fontSize: "0.88rem", fontWeight: 700, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
             {root.agenda_title || "Untitled Agenda"}
           </span>
           <span
@@ -106,13 +107,14 @@ export function AgendaTemplateGalleryView({
               padding: "2px 7px",
               borderRadius: 4,
               backgroundColor: "var(--color-surface-secondary)",
+              flexShrink: 0,
             }}
           >
             v{studioMeta.business_version}
           </span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
           <Button
             variant="primary"
             size="sm"
@@ -120,7 +122,7 @@ export function AgendaTemplateGalleryView({
             onClick={onContinueToSend}
             disabled={saving}
           >
-            {copy.continueToSend}
+            {copy.continueToPreview}
           </Button>
           {onCloseModal && (
             <button

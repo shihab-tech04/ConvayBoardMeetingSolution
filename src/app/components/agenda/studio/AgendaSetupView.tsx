@@ -11,9 +11,11 @@ import { AppTextArea } from "../../forms/AppTextArea";
 import { AppDateField } from "../../forms/AppDateField";
 import { SearchableRecipientMultiSelect } from "./AgendaRecipientPicker";
 import {
+  CANONICAL_CONFIDENTIALITY_LEVELS,
   hasDualMakerCheckerGrants,
   isEligibleApproverCandidate,
   isEligibleCcCandidate,
+  isStrictConfidentiality,
   validateAgendaSetupRecipients,
 } from "./agendaPermissionsAndApproval";
 import type { AgendaRecipient } from "./agendaStudioTypes";
@@ -22,6 +24,7 @@ import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 export interface AgendaSetupGovernanceValues {
   title: string;
   reference: string;
+  governance_body_id?: string;
   committee: string;
   meeting_type: string;
   agenda_category: string;
@@ -62,8 +65,7 @@ export interface AgendaSetupViewProps {
 }
 
 const PURPOSES = ["For Information", "For Discussion", "For Review", "For Approval", "For Decision"];
-const CONFIDENTIAL = ["Public", "Internal", "Confidential", "Restricted"];
-const RESTRICTED_LEVELS = new Set(["Confidential", "Restricted"]);
+const CONFIDENTIAL = [...CANONICAL_CONFIDENTIALITY_LEVELS];
 
 export function AgendaSetupView({
   mode,
@@ -127,18 +129,18 @@ export function AgendaSetupView({
     recipientsCc,
   });
 
-  // Also detect currently selected external recipients if agenda is already Confidential / Restricted
+  // Also detect currently selected external recipients if agenda is Confidential / Strictly Confidential (or legacy Restricted)
   const userById = useMemo(() => new Map(activeUsers.map((u) => [u.id, u])), [activeUsers]);
-  const restrictedExternalTo = RESTRICTED_LEVELS.has(values.confidentiality)
+  const restrictedExternalTo = isStrictConfidentiality(values.confidentiality)
     ? recipientsTo.filter((r) => userById.get(r.user_id)?.user_type === "External Participant")
     : [];
-  const restrictedExternalCc = RESTRICTED_LEVELS.has(values.confidentiality)
+  const restrictedExternalCc = isStrictConfidentiality(values.confidentiality)
     ? recipientsCc.filter((r) => userById.get(r.user_id)?.user_type === "External Participant")
     : [];
 
   const handleConfidentialityChange = (nextConf: string) => {
     onChangeValues({ confidentiality: nextConf });
-    if (RESTRICTED_LEVELS.has(nextConf)) {
+    if (isStrictConfidentiality(nextConf)) {
       const nextTo = recipientsTo.filter(
         (r) => userById.get(r.user_id)?.user_type !== "External Participant",
       );
@@ -298,7 +300,8 @@ export function AgendaSetupView({
           </div>
         </div>
 
-        {/* Contextual Governance & Classification Details */}
+        {/* Contextual Governance & Classification Details — hidden in V2.0 B01 initial Setup modal (edited in Builder context panel) */}
+        {!inModal && (
         <div style={{ marginTop: 22, borderTop: "1px solid var(--color-border)", paddingTop: 16 }}>
           <button
             type="button"
@@ -467,6 +470,7 @@ export function AgendaSetupView({
             </div>
           )}
         </div>
+        )}
       </section>
     </div>
   );

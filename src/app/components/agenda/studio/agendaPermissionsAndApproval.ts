@@ -69,6 +69,44 @@ export function resolveCandidatePermissionSet(
   return perms;
 }
 
+export const CANONICAL_CONFIDENTIALITY_LEVELS = [
+  "Public",
+  "Internal",
+  "Confidential",
+  "Strictly Confidential",
+] as const;
+
+export function isStrictConfidentiality(level?: string | null): boolean {
+  const v = (level ?? "").trim();
+  return v === "Strictly Confidential" || v === "Restricted";
+}
+
+export function isKnownConfidentiality(level?: string | null): boolean {
+  const v = (level ?? "").trim();
+  return (
+    v === "Public" ||
+    v === "Internal" ||
+    v === "Confidential" ||
+    v === "Strictly Confidential" ||
+    v === "Restricted"
+  );
+}
+
+export function confidentialityRank(level?: string | null): number {
+  const v = (level ?? "").trim();
+  if (v === "Public") return 1;
+  if (v === "Internal") return 2;
+  if (v === "Confidential") return 3;
+  if (v === "Strictly Confidential" || v === "Restricted") return 4;
+  return -1;
+}
+
+export function normalizeConfidentialityForWrite(level?: string | null): string {
+  const v = (level ?? "").trim();
+  if (v === "Restricted") return "Strictly Confidential";
+  return v;
+}
+
 /**
  * Checks whether a directory user is eligible to be selected as a `To` (required approver)
  * recipient. Fails closed if AccessSnapshot is unloaded/errored or candidate lacks `agd_approve`.
@@ -92,7 +130,7 @@ export function isEligibleApproverCandidate(
   }
 
   if (
-    (options?.confidentiality === "Confidential" || options?.confidentiality === "Restricted") &&
+    (options?.confidentiality === "Confidential" || isStrictConfidentiality(options?.confidentiality)) &&
     user.user_type === "External Participant"
   ) {
     return false;
@@ -125,7 +163,7 @@ export function isEligibleCcCandidate(
   }
 
   if (
-    options?.confidentiality === "Restricted" &&
+    isStrictConfidentiality(options?.confidentiality) &&
     user.user_type === "External Participant"
   ) {
     return false;
@@ -136,7 +174,7 @@ export function isEligibleCcCandidate(
 
   const candidatePerms = resolveCandidatePermissionSet(user, accessSnapshot);
   if (!candidatePerms.has("agd_view")) return false;
-  if (options?.confidentiality === "Restricted") {
+  if (isStrictConfidentiality(options?.confidentiality)) {
     return candidatePerms.has("agd_approve") || candidatePerms.has("agd_review");
   }
   return true;

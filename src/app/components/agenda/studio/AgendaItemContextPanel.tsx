@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
+  AlertCircle,
   BookOpen,
   Check,
   ChevronDown,
@@ -9,6 +10,7 @@ import {
   FileText,
   Paperclip,
   Upload,
+  Users,
   X,
 } from "lucide-react";
 import type {
@@ -17,18 +19,31 @@ import type {
   BoardDocument,
   DocumentVersion,
 } from "../../../data/boardMeetingData";
-import { AGENDA_CATEGORIES, MEETING_TYPES, PRIORITIES } from "../../../data/boardMeetingData";
+import {
+  AGENDA_CATEGORIES,
+  CONFIDENTIALITY_LEVELS,
+  MEETING_TYPES,
+  PRIORITIES,
+} from "../../../data/boardMeetingData";
 import type { BmsUser } from "../../../data/bmsUsers";
 import { resolvePinnedAgendaPreview } from "../agendaAttachmentVersions";
 import { agendaDurationInput, agendaDurationPayload, validateAgendaDuration } from "../agendaSchedulingFields";
 import { validatePreferredAgendaDate } from "../agendaDecisionContext";
 import { Button } from "../../buttons/Button";
-import type { AgendaUiLocale } from "./agendaLocalization";
+import type { ScopedComposerStateManager } from "./agendaComposerStore";
+import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
+import {
+  isStrictConfidentiality,
+  normalizeConfidentialityForWrite,
+} from "./agendaPermissionsAndApproval";
+import type { AgendaStudioBackendCapabilities } from "./agendaStudioApi";
+import type { AgendaExtendedSubmission, AgendaGovernanceBodyOption } from "./agendaStudioTypes";
 
 const PURPOSES = ["For Information", "For Discussion", "For Review", "For Approval", "For Decision"];
-const CONFIDENTIAL = ["Public", "Internal", "Confidential", "Restricted"];
 
 export interface AgendaItemContextPanelProps {
+  agendaId: string;
+  businessVersion: number;
   selectedItem: AgendaSubmission;
   selectedSerial: string;
   isRootSelected: boolean;
@@ -36,12 +51,18 @@ export interface AgendaItemContextPanelProps {
   locale: AgendaUiLocale;
   activeUsers: readonly BmsUser[];
   governanceBodyOptions: readonly string[];
+  governanceBodies?: readonly AgendaGovernanceBodyOption[];
   itemLinks: readonly AgendaDocumentLink[];
   documents: readonly BoardDocument[];
   versions: readonly DocumentVersion[];
   saving: boolean;
   docBusy: boolean;
+  backendCapabilities?: AgendaStudioBackendCapabilities;
+  composerManager?: ScopedComposerStateManager;
+  composerScope?: { userId?: string; tenantId?: string };
   validationFocus?: { itemId: string; fieldKey?: string; message?: string; nonce: number } | null;
+  onEditRecipients?: () => void;
+  onMetaDirtyChange?: (itemId: string, patch: Record<string, unknown> | null) => void;
   onSaveItemFields: (itemId: string, patch: Record<string, unknown>) => Promise<boolean>;
   onUploadDocument: (itemId: string) => void;
   onToggleDocumentLink: (itemId: string, docId: string) => void;
@@ -49,7 +70,54 @@ export interface AgendaItemContextPanelProps {
   onPreviewDocument: (itemId: string, docId: string) => void;
 }
 
+interface MetaDraftState {
+  agenda_reference: string;
+  committee: string;
+  governance_body_id: string;
+  meeting_type: string;
+  agenda_category: string;
+  submitting_division: string;
+  submitted_by: string;
+  owner_user_id: string;
+  presenter_user_id: string;
+  purpose: string;
+  priority: string;
+  confidentiality: string;
+  voting_required: string;
+  duration_mins: string;
+  preferred_meeting_date: string;
+  proposed_decision: string;
+  financial_impact: string;
+  background_summary: string;
+}
+
+function buildInitialMetaDraft(item: AgendaSubmission): MetaDraftState {
+  const ext = item as AgendaExtendedSubmission;
+  return {
+    agenda_reference: item.agenda_reference ?? "",
+    committee: item.committee ?? "",
+    governance_body_id: ext.governance_body_id ?? "",
+    meeting_type: item.meeting_type ?? "",
+    agenda_category: item.agenda_category ?? "Governance",
+    submitting_division: item.submitting_division ?? "",
+    submitted_by: item.submitted_by ?? "",
+    owner_user_id: item.owner_user_id ?? "",
+    presenter_user_id: ext.presenter_user_id ?? "",
+    purpose: item.purpose ?? "For Discussion",
+    priority: item.priority || "Normal",
+    confidentiality: item.confidentiality ?? "Internal",
+    voting_required: item.voting_required || "No",
+    duration_mins: agendaDurationInput(item.estimated_duration),
+    preferred_meeting_date: item.preferred_meeting_date ?? "",
+    proposed_decision: item.proposed_decision ?? "",
+    financial_impact: item.financial_impact ?? "",
+    background_summary: ext.background_summary ?? "",
+  };
+}
+
 export function AgendaItemContextPanel({
+  agendaId,
+  businessVersion,
   selectedItem,
   selectedSerial,
   isRootSelected,
@@ -57,71 +125,189 @@ export function AgendaItemContextPanel({
   locale,
   activeUsers,
   governanceBodyOptions,
+  governanceBodies,
   itemLinks,
   documents,
   versions,
   saving,
   docBusy,
+  backendCapabilities,
+  composerManager,
+  composerScope,
   validationFocus,
+  onEditRecipients,
+  onMetaDirtyChange,
   onSaveItemFields,
   onUploadDocument,
   onToggleDocumentLink,
   onUnlinkDocument,
   onPreviewDocument,
 }: AgendaItemContextPanelProps) {
+  const copy = AGENDA_STUDIO_COPY[locale].builder;
   const [titleInput, setTitleInput] = useState(selectedItem.agenda_title ?? "");
   const [fieldsExpanded, setFieldsExpanded] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [stagingNoticeOpen, setStagingNoticeOpen] = useState(false);
   const [docSearch, setDocSearch] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const attachMenuRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
-  const itemRec = selectedItem as unknown as Record<string, string>;
-  const [metaDraft, setMetaDraft] = useState({
-    agenda_reference: selectedItem.agenda_reference ?? "",
-    committee: selectedItem.committee ?? "",
-    meeting_type: selectedItem.meeting_type ?? "",
-    agenda_category: selectedItem.agenda_category ?? "Governance",
-    submitting_division: selectedItem.submitting_division ?? "",
-    submitted_by: selectedItem.submitted_by ?? "",
-    owner_user_id: selectedItem.owner_user_id ?? "",
-    presenter_user_id: itemRec.presenter_user_id ?? "",
-    purpose: selectedItem.purpose ?? "For Information",
-    priority: selectedItem.priority || "Normal",
-    confidentiality: selectedItem.confidentiality ?? "Internal",
-    voting_required: selectedItem.voting_required || "No",
-    duration_mins: agendaDurationInput(selectedItem.estimated_duration),
-    preferred_meeting_date: selectedItem.preferred_meeting_date ?? "",
-    proposed_decision: selectedItem.proposed_decision ?? "",
-    financial_impact: selectedItem.financial_impact ?? "",
-  });
+  const [metaDraft, setMetaDraft] = useState<MetaDraftState>(() => buildInitialMetaDraft(selectedItem));
 
+  const bodyCatalog = useMemo<AgendaGovernanceBodyOption[]>(() => {
+    if (governanceBodies && governanceBodies.length > 0) return [...governanceBodies];
+    return governanceBodyOptions.map((name) => ({ id: "", name }));
+  }, [governanceBodies, governanceBodyOptions]);
+
+  // Restore any pending unsaved metadata patch when switching items or refreshing
   useEffect(() => {
-    const r = selectedItem as unknown as Record<string, string>;
-    setTitleInput(selectedItem.agenda_title ?? "");
+    const base = buildInitialMetaDraft(selectedItem);
+    const pending = composerManager?.getPendingMetaPatch(
+      agendaId,
+      businessVersion,
+      selectedItem.id,
+      composerScope,
+    );
+    if (pending) {
+      setTitleInput(
+        typeof pending.agenda_title === "string"
+          ? pending.agenda_title
+          : selectedItem.agenda_title ?? "",
+      );
+      setMetaDraft({
+        ...base,
+        committee: typeof pending.committee === "string" ? pending.committee : base.committee,
+        governance_body_id:
+          typeof pending.governance_body_id === "string"
+            ? pending.governance_body_id
+            : base.governance_body_id,
+        meeting_type:
+          typeof pending.meeting_type === "string" ? pending.meeting_type : base.meeting_type,
+        agenda_category:
+          typeof pending.agenda_category === "string"
+            ? pending.agenda_category
+            : base.agenda_category,
+        submitting_division:
+          typeof pending.submitting_division === "string"
+            ? pending.submitting_division
+            : base.submitting_division,
+        owner_user_id:
+          typeof pending.owner_user_id === "string" ? pending.owner_user_id : base.owner_user_id,
+        presenter_user_id:
+          typeof pending.presenter_user_id === "string"
+            ? pending.presenter_user_id
+            : base.presenter_user_id,
+        purpose: typeof pending.purpose === "string" ? pending.purpose : base.purpose,
+        priority: typeof pending.priority === "string" ? pending.priority : base.priority,
+        confidentiality:
+          typeof pending.confidentiality === "string"
+            ? pending.confidentiality
+            : base.confidentiality,
+        voting_required:
+          typeof pending.voting_required === "string"
+            ? pending.voting_required
+            : base.voting_required,
+        duration_mins:
+          typeof pending.estimated_duration === "string"
+            ? agendaDurationInput(pending.estimated_duration)
+            : base.duration_mins,
+        preferred_meeting_date:
+          typeof pending.preferred_meeting_date === "string"
+            ? pending.preferred_meeting_date
+            : base.preferred_meeting_date,
+        proposed_decision:
+          typeof pending.proposed_decision === "string"
+            ? pending.proposed_decision
+            : base.proposed_decision,
+        financial_impact:
+          typeof pending.financial_impact === "string"
+            ? pending.financial_impact
+            : base.financial_impact,
+        background_summary:
+          typeof pending.background_summary === "string"
+            ? pending.background_summary
+            : base.background_summary,
+      });
+    } else {
+      setTitleInput(selectedItem.agenda_title ?? "");
+      setMetaDraft(base);
+    }
     setFieldErrors({});
     setAttachMenuOpen(false);
-    setMetaDraft({
-      agenda_reference: selectedItem.agenda_reference ?? "",
-      committee: selectedItem.committee ?? "",
-      meeting_type: selectedItem.meeting_type ?? "",
-      agenda_category: selectedItem.agenda_category ?? "Governance",
-      submitting_division: selectedItem.submitting_division ?? "",
-      submitted_by: selectedItem.submitted_by ?? "",
-      owner_user_id: selectedItem.owner_user_id ?? "",
-      presenter_user_id: r.presenter_user_id ?? "",
-      purpose: selectedItem.purpose ?? "For Information",
-      priority: selectedItem.priority || "Normal",
-      confidentiality: selectedItem.confidentiality ?? "Internal",
-      voting_required: selectedItem.voting_required || "No",
-      duration_mins: agendaDurationInput(selectedItem.estimated_duration),
-      preferred_meeting_date: selectedItem.preferred_meeting_date ?? "",
-      proposed_decision: selectedItem.proposed_decision ?? "",
-      financial_impact: selectedItem.financial_impact ?? "",
+    setStagingNoticeOpen(false);
+  }, [selectedItem, agendaId, businessVersion, composerManager, composerScope]);
+
+  // Compute exact dirty metadata diff against persisted selectedItem
+  const computePendingPatch = (nextTitle: string, nextMeta: MetaDraftState): Record<string, unknown> | null => {
+    const base = buildInitialMetaDraft(selectedItem);
+    const patch: Record<string, unknown> = {};
+
+    if (nextTitle.trim() !== (selectedItem.agenda_title ?? "").trim()) {
+      patch.agenda_title = nextTitle;
+    }
+    if (nextMeta.purpose !== base.purpose) patch.purpose = nextMeta.purpose;
+    if (nextMeta.presenter_user_id !== base.presenter_user_id) {
+      patch.presenter_user_id = nextMeta.presenter_user_id;
+    }
+    if (nextMeta.priority !== base.priority) patch.priority = nextMeta.priority;
+    if (nextMeta.voting_required !== base.voting_required) {
+      patch.voting_required = nextMeta.voting_required;
+    }
+    if (nextMeta.duration_mins !== base.duration_mins) {
+      patch.estimated_duration = agendaDurationPayload(nextMeta.duration_mins);
+    }
+    if (nextMeta.preferred_meeting_date !== base.preferred_meeting_date) {
+      patch.preferred_meeting_date = nextMeta.preferred_meeting_date;
+    }
+    if (nextMeta.proposed_decision !== base.proposed_decision) {
+      patch.proposed_decision = nextMeta.proposed_decision;
+    }
+    if (nextMeta.financial_impact !== base.financial_impact) {
+      patch.financial_impact = nextMeta.financial_impact;
+    }
+    if (nextMeta.confidentiality !== base.confidentiality) {
+      patch.confidentiality = normalizeConfidentialityForWrite(nextMeta.confidentiality);
+    }
+    if (isRootSelected) {
+      if (nextMeta.committee !== base.committee || nextMeta.governance_body_id !== base.governance_body_id) {
+        patch.committee = nextMeta.committee;
+        patch.governance_body_id = nextMeta.governance_body_id;
+      }
+      if (nextMeta.meeting_type !== base.meeting_type) patch.meeting_type = nextMeta.meeting_type;
+      if (nextMeta.agenda_category !== base.agenda_category) {
+        patch.agenda_category = nextMeta.agenda_category;
+      }
+      if (nextMeta.submitting_division !== base.submitting_division) {
+        patch.submitting_division = nextMeta.submitting_division;
+      }
+      if (nextMeta.owner_user_id !== base.owner_user_id) {
+        patch.owner_user_id = nextMeta.owner_user_id;
+      }
+      if (nextMeta.background_summary !== base.background_summary) {
+        patch.background_summary = nextMeta.background_summary;
+      }
+    }
+    return Object.keys(patch).length > 0 ? patch : null;
+  };
+
+  const syncPendingMeta = (nextTitle: string, nextMeta: MetaDraftState) => {
+    const patch = computePendingPatch(nextTitle, nextMeta);
+    composerManager?.setPendingMetaPatch(agendaId, businessVersion, selectedItem.id, patch, composerScope);
+    onMetaDirtyChange?.(selectedItem.id, patch);
+  };
+
+  const updateMeta = (updater: Partial<MetaDraftState>, clearErrorKey?: string) => {
+    setMetaDraft((prev) => {
+      const next = { ...prev, ...updater };
+      syncPendingMeta(titleInput, next);
+      return next;
     });
-  }, [selectedItem]);
+    if (clearErrorKey) {
+      setFieldErrors((p) => ({ ...p, [clearErrorKey]: "" }));
+    }
+  };
 
   useEffect(() => {
     if (!validationFocus || validationFocus.itemId !== selectedItem.id) return;
@@ -179,10 +365,20 @@ export function AgendaItemContextPanel({
     if (!trimmed) {
       toast.error(locale === "bn" ? "শিরোনাম আবশ্যক।" : "Title is required.");
       setTitleInput(selectedItem.agenda_title ?? "");
+      syncPendingMeta(selectedItem.agenda_title ?? "", metaDraft);
       return;
     }
     if (trimmed !== (selectedItem.agenda_title ?? "")) {
-      await onSaveItemFields(selectedItem.id, { agenda_title: trimmed });
+      const ok = await onSaveItemFields(selectedItem.id, { agenda_title: trimmed });
+      if (ok) {
+        const remaining = computePendingPatch(trimmed, metaDraft);
+        if (remaining) {
+          delete remaining.agenda_title;
+        }
+        const cleaned = remaining && Object.keys(remaining).length > 0 ? remaining : null;
+        composerManager?.setPendingMetaPatch(agendaId, businessVersion, selectedItem.id, cleaned, composerScope);
+        onMetaDirtyChange?.(selectedItem.id, cleaned);
+      }
     }
   };
 
@@ -208,20 +404,26 @@ export function AgendaItemContextPanel({
       preferred_meeting_date: metaDraft.preferred_meeting_date,
       proposed_decision: metaDraft.proposed_decision.trim(),
       financial_impact: metaDraft.financial_impact.trim(),
+      confidentiality: normalizeConfidentialityForWrite(metaDraft.confidentiality),
     };
+    if (titleInput.trim() && titleInput.trim() !== (selectedItem.agenda_title ?? "").trim()) {
+      patch.agenda_title = titleInput.trim();
+    }
     if (isRootSelected) {
       Object.assign(patch, {
-        agenda_reference: metaDraft.agenda_reference.trim() || selectedItem.agenda_id,
         committee: metaDraft.committee,
+        governance_body_id: metaDraft.governance_body_id,
         meeting_type: metaDraft.meeting_type,
         agenda_category: metaDraft.agenda_category,
         submitting_division: metaDraft.submitting_division.trim(),
         owner_user_id: metaDraft.owner_user_id,
-        confidentiality: metaDraft.confidentiality,
+        background_summary: metaDraft.background_summary.trim(),
       });
     }
     const ok = await onSaveItemFields(selectedItem.id, patch);
     if (ok) {
+      composerManager?.setPendingMetaPatch(agendaId, businessVersion, selectedItem.id, null, composerScope);
+      onMetaDirtyChange?.(selectedItem.id, null);
       toast.success(locale === "bn" ? "আইটেম মেটাডেটা সংরক্ষিত হয়েছে।" : "Item metadata saved.");
       setFieldErrors({});
     }
@@ -236,8 +438,15 @@ export function AgendaItemContextPanel({
   const userNameOpts = [selectUserLabel, ...activeUsers.map((u) => u.name)];
   const bodyOpts = [
     selectBodyLabel,
-    ...new Set([...governanceBodyOptions, ...(metaDraft.committee ? [metaDraft.committee] : [])]),
+    ...new Set([...bodyCatalog.map((b) => b.name), ...(metaDraft.committee ? [metaDraft.committee] : [])]),
   ];
+
+  // Canonical confidentiality dropdown options; display legacy "Restricted" cleanly as "Strictly Confidential"
+  // while keeping legacy value readable until changed.
+  const displayedConfValue = isStrictConfidentiality(metaDraft.confidentiality)
+    ? "Strictly Confidential"
+    : metaDraft.confidentiality;
+  const confidentialityOpts = withCurrentOption(CONFIDENTIALITY_LEVELS, displayedConfValue);
 
   const availableDocs = documents.filter(
     (d) =>
@@ -245,6 +454,18 @@ export function AgendaItemContextPanel({
       (!docSearch.trim() ||
         (d.doc_name ?? d.file_name ?? "").toLowerCase().includes(docSearch.toLowerCase())),
   );
+
+  const c05Available = backendCapabilities?.privateUploadStagingAvailable === true;
+
+  const handleUploadActionClick = () => {
+    setAttachMenuOpen(false);
+    if (!c05Available) {
+      setStagingNoticeOpen(true);
+      toast.info(copy.privateUploadUnavailableTitle);
+      return;
+    }
+    onUploadDocument(selectedItem.id);
+  };
 
   return (
     <div
@@ -277,7 +498,9 @@ export function AgendaItemContextPanel({
           value={titleInput}
           readOnly={!editable}
           onChange={(e) => {
-            setTitleInput(e.target.value);
+            const next = e.target.value;
+            setTitleInput(next);
+            syncPendingMeta(next, metaDraft);
             if (fieldErrors.title) setFieldErrors((p) => ({ ...p, title: "" }));
           }}
           onBlur={() => void handleSaveTitle()}
@@ -299,6 +522,18 @@ export function AgendaItemContextPanel({
             color: "var(--color-text-primary)",
           }}
         />
+        {isRootSelected && editable && onEditRecipients && (
+          <button
+            type="button"
+            onClick={onEditRecipients}
+            disabled={saving}
+            style={smallActionBtnStyle}
+            title={copy.editRecipients}
+          >
+            <Users size={11} aria-hidden="true" />
+            <span>{copy.editRecipients}</span>
+          </button>
+        )}
       </div>
       {fieldErrors.title && (
         <div role="alert" style={{ fontSize: "0.72rem", color: "var(--color-error)", marginBottom: 6 }}>
@@ -338,7 +573,7 @@ export function AgendaItemContextPanel({
                 top: "100%",
                 left: 0,
                 marginTop: 4,
-                minWidth: 185,
+                minWidth: 215,
                 backgroundColor: "var(--color-surface)",
                 border: "1px solid var(--color-border)",
                 borderRadius: 8,
@@ -350,24 +585,29 @@ export function AgendaItemContextPanel({
               <button
                 type="button"
                 role="menuitem"
-                onClick={() => {
-                  setAttachMenuOpen(false);
-                  onUploadDocument(selectedItem.id);
+                data-testid="attach-upload-new-document"
+                onClick={handleUploadActionClick}
+                style={{
+                  ...menuItemStyle,
+                  opacity: c05Available ? 1 : 0.72,
                 }}
-                style={menuItemStyle}
               >
-                <Upload size={12} /> {locale === "bn" ? "নতুন ডকুমেন্ট আপলোড" : "Upload new document"}
+                <Upload size={12} />
+                <span>{locale === "bn" ? "নতুন ডকুমেন্ট আপলোড" : "Upload new document"}</span>
               </button>
               <button
                 type="button"
                 role="menuitem"
+                data-testid="attach-choose-from-library"
                 onClick={() => {
                   setAttachMenuOpen(false);
+                  setStagingNoticeOpen(false);
                   setPickerOpen((p) => !p);
                 }}
                 style={menuItemStyle}
               >
-                <BookOpen size={12} /> {locale === "bn" ? "লাইব্রেরি থেকে বাছাই" : "Choose from library"}
+                <BookOpen size={12} />
+                <span>{locale === "bn" ? "লাইব্রেরি থেকে বাছাই" : "Choose from Document Library"}</span>
               </button>
             </div>
           )}
@@ -394,6 +634,42 @@ export function AgendaItemContextPanel({
           <span>{locale === "bn" ? "গভর্ন্যান্স ফিল্ডসমূহ" : "Governance Fields"}</span>
         </button>
       </div>
+
+      {/* Fail-closed C05 Private Upload Staging Notice (never falls back to public Document Library upload) */}
+      {stagingNoticeOpen && !c05Available && (
+        <div
+          role="status"
+          data-testid="c05-staging-unavailable-notice"
+          style={{
+            marginTop: 8,
+            padding: "8px 10px",
+            borderRadius: 6,
+            border: "1px solid var(--color-warning)",
+            backgroundColor: "var(--color-warning-alpha-8)",
+            color: "var(--color-text-primary)",
+            fontSize: "0.74rem",
+            display: "flex",
+            alignItems: "flex-start",
+            gap: 8,
+          }}
+        >
+          <AlertCircle size={14} style={{ color: "var(--color-warning)", flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+          <div style={{ flex: 1 }}>
+            <div style={{ fontWeight: 700, marginBottom: 2 }}>{copy.privateUploadUnavailableTitle}</div>
+            <div style={{ color: "var(--color-text-secondary)", lineHeight: 1.45 }}>
+              {backendCapabilities?.reason || copy.privateUploadUnavailableBody}
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss staging notice"
+            onClick={() => setStagingNoticeOpen(false)}
+            style={{ border: "none", background: "transparent", cursor: "pointer", padding: 2, color: "var(--color-text-secondary)" }}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
 
       {itemLinks.length > 0 && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
@@ -448,7 +724,7 @@ export function AgendaItemContextPanel({
             <input
               value={docSearch}
               onChange={(e) => setDocSearch(e.target.value)}
-              placeholder="Search document library…"
+              placeholder={locale === "bn" ? "ডকুমেন্ট লাইব্রেরি খুঁজুন…" : "Search document library…"}
               style={{ flex: 1, border: "none", outline: "none", backgroundColor: "transparent", fontSize: "0.76rem", color: "var(--color-text-primary)" }}
             />
             <button
@@ -456,7 +732,7 @@ export function AgendaItemContextPanel({
               onClick={() => setPickerOpen(false)}
               style={{ border: "none", backgroundColor: "transparent", color: "var(--color-primary)", fontSize: "0.72rem", cursor: "pointer", fontWeight: 600 }}
             >
-              Close
+              {locale === "bn" ? "বন্ধ" : "Close"}
             </button>
           </div>
           {availableDocs.map((doc) => {
@@ -494,7 +770,7 @@ export function AgendaItemContextPanel({
         <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--color-border-subtle)" }}>
           <div
             style={{
-              maxHeight: 220,
+              maxHeight: 240,
               overflowY: "auto",
               display: "grid",
               gridTemplateColumns: "1fr 1fr",
@@ -503,25 +779,168 @@ export function AgendaItemContextPanel({
           >
             {isRootSelected && (
               <>
-                <MiniField fieldKey="reference" label={locale === "bn" ? "সূত্র নং" : "Reference"} value={metaDraft.agenda_reference} error={fieldErrors.reference} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, agenda_reference: v })); setFieldErrors((p) => ({ ...p, reference: "" })); }} />
-                <MiniSelect fieldKey="committee" label={locale === "bn" ? "গভর্ন্যান্স বডি *" : "Governance Body *"} value={metaDraft.committee || selectBodyLabel} options={bodyOpts} error={fieldErrors.committee} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, committee: v.startsWith("—") ? "" : v })); setFieldErrors((p) => ({ ...p, committee: "" })); }} />
-                <MiniSelect fieldKey="meeting_type" label={locale === "bn" ? "সভার ধরন *" : "Meeting Type *"} value={metaDraft.meeting_type || selectMeetingLabel} options={withCurrentOption([selectMeetingLabel, ...MEETING_TYPES], metaDraft.meeting_type)} error={fieldErrors.meeting_type} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, meeting_type: v.startsWith("—") ? "" : v })); setFieldErrors((p) => ({ ...p, meeting_type: "" })); }} />
-                <MiniSelect fieldKey="agenda_category" label={locale === "bn" ? "শ্রেণি" : "Category"} value={metaDraft.agenda_category} options={withCurrentOption(AGENDA_CATEGORIES, metaDraft.agenda_category)} error={fieldErrors.agenda_category} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, agenda_category: v }))} />
-                <MiniField fieldKey="submitting_division" label={locale === "bn" ? "দাখিলকারী বিভাগ *" : "Division *"} value={metaDraft.submitting_division} error={fieldErrors.submitting_division} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, submitting_division: v })); setFieldErrors((p) => ({ ...p, submitting_division: "" })); }} />
-                <MiniField fieldKey="submitted_by" label={locale === "bn" ? "দাখিলকারী" : "Submitted By"} value={metaDraft.submitted_by} error={fieldErrors.submitted_by} disabled onChange={() => undefined} />
-                <MiniSelect fieldKey="owner_user_id" label={locale === "bn" ? "স্বত্বাধিকারী *" : "Owner *"} value={uLabel(metaDraft.owner_user_id)} options={userNameOpts} error={fieldErrors.owner_user_id} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, owner_user_id: uId(v) })); setFieldErrors((p) => ({ ...p, owner_user_id: "" })); }} />
-                <MiniSelect fieldKey="confidentiality" label={locale === "bn" ? "গোপনীয়তা" : "Confidentiality"} value={metaDraft.confidentiality} options={withCurrentOption(CONFIDENTIAL, metaDraft.confidentiality)} error={fieldErrors.confidentiality} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, confidentiality: v }))} />
+                <MiniField
+                  fieldKey="reference"
+                  label={locale === "bn" ? "সূত্র নং (স্বয়ংক্রিয়)" : "Reference (read-only)"}
+                  value={metaDraft.agenda_reference || selectedItem.agenda_id}
+                  error={fieldErrors.reference}
+                  disabled
+                  onChange={() => undefined}
+                />
+                <MiniSelect
+                  fieldKey="committee"
+                  label={locale === "bn" ? "গভর্ন্যান্স বডি *" : "Governance Body *"}
+                  value={metaDraft.committee || selectBodyLabel}
+                  options={bodyOpts}
+                  error={fieldErrors.committee}
+                  disabled={!editable}
+                  onChange={(v) => {
+                    const nextName = v.startsWith("—") ? "" : v;
+                    const matched = bodyCatalog.find((b) => b.name === nextName);
+                    updateMeta(
+                      { committee: nextName, governance_body_id: matched?.id ?? "" },
+                      "committee",
+                    );
+                  }}
+                />
+                <MiniSelect
+                  fieldKey="meeting_type"
+                  label={locale === "bn" ? "সভার ধরন *" : "Meeting Type *"}
+                  value={metaDraft.meeting_type || selectMeetingLabel}
+                  options={withCurrentOption([selectMeetingLabel, ...MEETING_TYPES], metaDraft.meeting_type)}
+                  error={fieldErrors.meeting_type}
+                  disabled={!editable}
+                  onChange={(v) => updateMeta({ meeting_type: v.startsWith("—") ? "" : v }, "meeting_type")}
+                />
+                <MiniSelect
+                  fieldKey="agenda_category"
+                  label={locale === "bn" ? "শ্রেণি" : "Category"}
+                  value={metaDraft.agenda_category}
+                  options={withCurrentOption(AGENDA_CATEGORIES, metaDraft.agenda_category)}
+                  error={fieldErrors.agenda_category}
+                  disabled={!editable}
+                  onChange={(v) => updateMeta({ agenda_category: v }, "agenda_category")}
+                />
+                <MiniField
+                  fieldKey="submitting_division"
+                  label={locale === "bn" ? "দাখিলকারী বিভাগ *" : "Division *"}
+                  value={metaDraft.submitting_division}
+                  error={fieldErrors.submitting_division}
+                  disabled={!editable}
+                  onChange={(v) => updateMeta({ submitting_division: v }, "submitting_division")}
+                />
+                <MiniField
+                  fieldKey="submitted_by"
+                  label={locale === "bn" ? "দাখিলকারী" : "Submitted By"}
+                  value={metaDraft.submitted_by}
+                  error={fieldErrors.submitted_by}
+                  disabled
+                  onChange={() => undefined}
+                />
+                <MiniSelect
+                  fieldKey="owner_user_id"
+                  label={locale === "bn" ? "স্বত্বাধিকারী *" : "Owner *"}
+                  value={uLabel(metaDraft.owner_user_id)}
+                  options={userNameOpts}
+                  error={fieldErrors.owner_user_id}
+                  disabled={!editable}
+                  onChange={(v) => updateMeta({ owner_user_id: uId(v) }, "owner_user_id")}
+                />
               </>
             )}
-            <MiniSelect fieldKey="purpose" label={locale === "bn" ? "উদ্দেশ্য *" : "Purpose *"} value={metaDraft.purpose} options={withCurrentOption(PURPOSES, metaDraft.purpose)} error={fieldErrors.purpose} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, purpose: v })); setFieldErrors((p) => ({ ...p, purpose: "" })); }} />
-            <MiniSelect fieldKey="presenter_user_id" label={locale === "bn" ? "উপস্থাপক" : "Presenter"} value={uLabel(metaDraft.presenter_user_id)} options={userNameOpts} error={fieldErrors.presenter_user_id} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, presenter_user_id: uId(v) })); setFieldErrors((p) => ({ ...p, presenter_user_id: "" })); }} />
-            <MiniSelect fieldKey="priority" label={locale === "bn" ? "অগ্রাধিকার" : "Priority"} value={metaDraft.priority} options={withCurrentOption([...PRIORITIES], metaDraft.priority)} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, priority: v }))} />
-            <MiniSelect fieldKey="voting_required" label={locale === "bn" ? "ভোট প্রয়োজন" : "Voting Required"} value={metaDraft.voting_required} options={["Yes", "No"]} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, voting_required: v }))} />
-            <MiniField fieldKey="duration_mins" label={`${locale === "bn" ? "সময়কাল (মিনিট)" : "Duration (min)"}${!isRootSelected ? " *" : ""}`} value={metaDraft.duration_mins} error={fieldErrors.duration_mins} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, duration_mins: v })); setFieldErrors((p) => ({ ...p, duration_mins: "" })); }} />
-            <MiniField fieldKey="preferred_meeting_date" label={locale === "bn" ? "পছন্দের তারিখ" : "Preferred Date"} type="date" value={metaDraft.preferred_meeting_date} error={fieldErrors.preferred_meeting_date} disabled={!editable} onChange={(v) => { setMetaDraft((d) => ({ ...d, preferred_meeting_date: v })); setFieldErrors((p) => ({ ...p, preferred_meeting_date: "" })); }} />
+            <MiniSelect
+              fieldKey="confidentiality"
+              label={locale === "bn" ? "গোপনীয়তা" : "Confidentiality"}
+              value={displayedConfValue}
+              options={confidentialityOpts}
+              error={fieldErrors.confidentiality}
+              disabled={!editable}
+              onChange={(v) => updateMeta({ confidentiality: v }, "confidentiality")}
+            />
+            <MiniSelect
+              fieldKey="purpose"
+              label={locale === "bn" ? "উদ্দেশ্য *" : "Purpose *"}
+              value={metaDraft.purpose}
+              options={withCurrentOption(PURPOSES, metaDraft.purpose)}
+              error={fieldErrors.purpose}
+              disabled={!editable}
+              onChange={(v) => updateMeta({ purpose: v }, "purpose")}
+            />
+            <MiniSelect
+              fieldKey="presenter_user_id"
+              label={locale === "bn" ? "উপস্থাপক" : "Presenter"}
+              value={uLabel(metaDraft.presenter_user_id)}
+              options={userNameOpts}
+              error={fieldErrors.presenter_user_id}
+              disabled={!editable}
+              onChange={(v) => updateMeta({ presenter_user_id: uId(v) }, "presenter_user_id")}
+            />
+            <MiniSelect
+              fieldKey="priority"
+              label={locale === "bn" ? "অগ্রাধিকার" : "Priority"}
+              value={metaDraft.priority}
+              options={withCurrentOption([...PRIORITIES], metaDraft.priority)}
+              disabled={!editable}
+              onChange={(v) => updateMeta({ priority: v })}
+            />
+            <MiniSelect
+              fieldKey="voting_required"
+              label={locale === "bn" ? "ভোট প্রয়োজন" : "Voting Required"}
+              value={metaDraft.voting_required}
+              options={["Yes", "No"]}
+              disabled={!editable}
+              onChange={(v) => updateMeta({ voting_required: v })}
+            />
+            <MiniField
+              fieldKey="duration_mins"
+              label={`${locale === "bn" ? "সময়কাল (মিনিট)" : "Duration (min)"}${!isRootSelected ? " *" : ""}`}
+              value={metaDraft.duration_mins}
+              error={fieldErrors.duration_mins}
+              disabled={!editable}
+              onChange={(v) => updateMeta({ duration_mins: v }, "duration_mins")}
+            />
+            <MiniField
+              fieldKey="preferred_meeting_date"
+              label={locale === "bn" ? "পছন্দের তারিখ" : "Preferred Date"}
+              type="date"
+              value={metaDraft.preferred_meeting_date}
+              error={fieldErrors.preferred_meeting_date}
+              disabled={!editable}
+              onChange={(v) => updateMeta({ preferred_meeting_date: v }, "preferred_meeting_date")}
+            />
             <div style={{ gridColumn: "1 / -1", display: "grid", gap: 6 }}>
-              <MiniField fieldKey="proposed_decision" label={locale === "bn" ? "প্রস্তাবিত সিদ্ধান্ত" : "Proposed Decision"} value={metaDraft.proposed_decision} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, proposed_decision: v }))} />
-              <MiniField fieldKey="financial_impact" label={locale === "bn" ? "আর্থিক প্রভাব" : "Financial Impact"} value={metaDraft.financial_impact} disabled={!editable} onChange={(v) => setMetaDraft((d) => ({ ...d, financial_impact: v }))} />
+              {isRootSelected && (
+                <MiniField
+                  fieldKey="background_summary"
+                  label={locale === "bn" ? "প্রেক্ষাপট / সারসংক্ষেপ" : "Background / Summary"}
+                  value={metaDraft.background_summary}
+                  error={fieldErrors.background_summary}
+                  disabled={!editable}
+                  onChange={(v) => updateMeta({ background_summary: v }, "background_summary")}
+                />
+              )}
+              <MiniField
+                fieldKey="proposed_decision"
+                label={
+                  metaDraft.voting_required === "Yes" ||
+                  metaDraft.purpose === "For Decision" ||
+                  metaDraft.purpose === "For Approval"
+                    ? (locale === "bn" ? "প্রস্তাবিত সিদ্ধান্ত *" : "Proposed Decision *")
+                    : (locale === "bn" ? "প্রস্তাবিত সিদ্ধান্ত" : "Proposed Decision")
+                }
+                value={metaDraft.proposed_decision}
+                error={fieldErrors.proposed_decision}
+                disabled={!editable}
+                onChange={(v) => updateMeta({ proposed_decision: v }, "proposed_decision")}
+              />
+              <MiniField
+                fieldKey="financial_impact"
+                label={locale === "bn" ? "আর্থিক প্রভাব" : "Financial Impact"}
+                value={metaDraft.financial_impact}
+                error={fieldErrors.financial_impact}
+                disabled={!editable}
+                onChange={(v) => updateMeta({ financial_impact: v }, "financial_impact")}
+              />
             </div>
           </div>
           {editable && (

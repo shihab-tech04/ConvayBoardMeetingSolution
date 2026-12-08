@@ -411,6 +411,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
         onSelectItem={vi.fn()}
         onBackToSetup={vi.fn()}
         onBackToRegister={vi.fn()}
+        onSaveDraft={vi.fn()}
         onGoToTemplates={vi.fn()}
         onAddItem={vi.fn()}
         onRenameItem={onRenameItem}
@@ -429,31 +430,29 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
       />,
     );
 
-    // R01: Only "Choose Template" primary CTA exists in builder header (no standalone "Send" bypass button)
-    expect(screen.getByRole("button", { name: "Choose Template" })).toBeTruthy();
+    // V2.0 B02: Minimal single-row Builder header has Save draft + Save and proceed to next + Close (NO Send bypass, NO Focus mode, NO header panel toggles)
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Save and proceed to next" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Send$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Toggle outline panel" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Focus mode" })).toBeNull();
 
     // R13: Unconfigured AI keeps Write primary without rendering the AI context dropdown or chip wall
     await waitFor(() => expect(unconfiguredAi.getCapabilities).toHaveBeenCalled());
     expect(screen.queryByLabelText("AI context scope")).toBeNull();
     expect(screen.queryByRole("button", { name: "Formalize" })).toBeNull();
 
-    // Focus mode toggle hides panels and restores prior panel state on exit
-    fireEvent.click(screen.getByRole("button", { name: "Toggle outline panel" }));
+    // V2.0 B02: Local outline panel collapse + restore rail (no header toggle button)
+    fireEvent.click(screen.getByRole("button", { name: "Collapse outline panel" }));
     expect(screen.queryByText("Agenda Outline")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Focus mode" }));
-    expect(screen.queryByTestId("unified-bottom-composer")).toBeNull();
-    fireEvent.click(screen.getAllByRole("button", { name: "Exit focus" })[0]);
-    // Right composer comes back open; Left outline stays closed (its pre-focus state)!
-    expect(screen.getByTestId("unified-bottom-composer")).toBeTruthy();
-    expect(screen.queryByText("Agenda Outline")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Toggle outline panel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expand outline panel" }));
     expect(screen.getByText("Agenda Outline")).toBeTruthy();
 
-    // Consolidated Attach dropdown triggers Upload new document
+    // V2.0 B04: Consolidated Attach dropdown fails closed on Upload new document when C05 staging is unavailable
     fireEvent.click(screen.getByRole("button", { name: "Attach" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Upload new document" }));
-    expect(onUploadDocument).toHaveBeenCalledWith("AGD-C1");
+    expect(onUploadDocument).not.toHaveBeenCalled();
+    expect(screen.getByTestId("c05-staging-unavailable-notice")).toBeTruthy();
 
     // Outline menu Rename rejects blank input
     fireEvent.click(screen.getByLabelText(/Options for CapEx Tranche A|Item options for CapEx Tranche A/i));
@@ -501,6 +500,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
         onSelectItem={vi.fn()}
         onBackToSetup={vi.fn()}
         onBackToRegister={vi.fn()}
+        onSaveDraft={vi.fn()}
         onGoToTemplates={vi.fn()}
         onAddItem={vi.fn()}
         onRenameItem={onRenameItem}
@@ -742,21 +742,35 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
     expect(createdBatch[0].payload.agenda_title).toBe("CapEx Tranche A (Copy)");
     expect(createdBatch[1].payload.parent_agenda_id).toBe(createdBatch[0].payload.id);
 
-    // Progress cleanly builder -> templates -> send (and confirm template_confirmed is set)
+    // Progress cleanly builder -> templates -> final_preview -> send (V2.0 B05)
     await act(async () => {
-      result.current.goToTemplates();
-      await Promise.resolve();
+      await result.current.goToTemplates();
     });
-    await waitFor(() => expect(result.current.stage).toBe("templates"));
+    expect(result.current.stage).toBe("templates");
+
+    // Direct jump templates -> send is blocked cleanly; must pass through final_preview
+    act(() => {
+      result.current.setStage("send");
+    });
+    expect(result.current.stage).toBe("templates");
+
     await act(async () => {
-      await result.current.goToSendFromTemplates();
+      await result.current.goToFinalPreviewFromTemplates();
+    });
+    expect(result.current.stage).toBe("final_preview");
+
+    await act(async () => {
+      await result.current.goToSendFromFinalPreview();
     });
     expect(result.current.stage).toBe("send");
 
-    // R02: Edit cover subject and message on Send stage, navigate Back -> Templates -> Builder -> Templates -> Send, verify unsent cover text is preserved!
+    // R02: Edit cover subject and message on Send stage, navigate Back -> Final Preview -> Templates -> Builder -> Templates -> Final Preview -> Send, verify unsent cover text is preserved!
     act(() => {
       result.current.setSendSubject("Custom Cover Subject Q4");
       result.current.setSendMessage("Please review Annex A carefully before Friday.");
+    });
+    act(() => {
+      result.current.setStage("final_preview");
     });
     act(() => {
       result.current.setStage("templates");
@@ -765,12 +779,15 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
       result.current.setStage("builder");
     });
     await act(async () => {
-      result.current.goToTemplates();
-      await Promise.resolve();
+      await result.current.goToTemplates();
     });
-    await waitFor(() => expect(result.current.stage).toBe("templates"));
+    expect(result.current.stage).toBe("templates");
     await act(async () => {
-      await result.current.goToSendFromTemplates();
+      await result.current.goToFinalPreviewFromTemplates();
+    });
+    expect(result.current.stage).toBe("final_preview");
+    await act(async () => {
+      await result.current.goToSendFromFinalPreview();
     });
     expect(result.current.sendSubject).toBe("Custom Cover Subject Q4");
     expect(result.current.sendMessage).toBe("Please review Annex A carefully before Friday.");

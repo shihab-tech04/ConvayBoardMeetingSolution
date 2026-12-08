@@ -17,6 +17,7 @@ import {
   Square as StopIcon,
   Underline as UnderlineIcon,
   Undo2,
+  X,
 } from "lucide-react";
 import type {
   AgendaDocumentLink,
@@ -45,6 +46,8 @@ import {
   type PendingAiSuggestionBinding,
 } from "./agendaComposerStore";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
+import type { AgendaStudioBackendCapabilities } from "./agendaStudioApi";
+import type { AgendaGovernanceBodyOption } from "./agendaStudioTypes";
 import { AgendaItemContextPanel } from "./AgendaItemContextPanel";
 import { AgendaAiConversationPanel, type ChatTurn } from "./AgendaAiConversationPanel";
 
@@ -59,16 +62,21 @@ export interface AgendaComposerWorkspaceProps {
   allOutlineText: string;
   activeUsers: readonly BmsUser[];
   governanceBodyOptions: readonly string[];
+  governanceBodies?: readonly AgendaGovernanceBodyOption[];
   docLinks: readonly AgendaDocumentLink[];
   documents: readonly BoardDocument[];
   versions: readonly DocumentVersion[];
   saving: boolean;
   docBusy: boolean;
+  backendCapabilities?: AgendaStudioBackendCapabilities;
   validationFocus?: { itemId: string; fieldKey?: string; message?: string; nonce: number } | null;
   composerScope?: { userId?: string; tenantId?: string };
   composerManager: ScopedComposerStateManager;
   aiTransport: AgendaAiTransport;
+  onEditRecipients?: () => void;
   onDirtyChange: (hasUnsaved: boolean) => void;
+  onLiveDescriptionChange?: (itemId: string, html: string) => void;
+  onMetaDirtyChange?: (itemId: string, patch: Record<string, unknown> | null) => void;
   onSaveItemFields: (itemId: string, patch: Record<string, unknown>) => Promise<boolean>;
   onSaveDescription: (itemId: string, sanitizedHtml: string) => Promise<boolean>;
   onUploadDocument: (itemId: string) => void;
@@ -88,16 +96,21 @@ export function AgendaComposerWorkspace({
   allOutlineText,
   activeUsers,
   governanceBodyOptions,
+  governanceBodies,
   docLinks,
   documents,
   versions,
   saving,
   docBusy,
+  backendCapabilities,
   validationFocus,
   composerScope,
   composerManager,
   aiTransport,
+  onEditRecipients,
   onDirtyChange,
+  onLiveDescriptionChange,
+  onMetaDirtyChange,
   onSaveItemFields,
   onSaveDescription,
   onUploadDocument,
@@ -114,7 +127,7 @@ export function AgendaComposerWorkspace({
     [aiTransport, userId, tenantId],
   );
 
-  // ── Single Persistent Unified Composer State ────────────────────────────────
+  // ── Single Persistent Unified Composer State (B03 Protected Buffer) ────────
   const [writeHtml, setWriteHtml] = useState<string>(() =>
     composerManager.getDraft(
       { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
@@ -124,35 +137,71 @@ export function AgendaComposerWorkspace({
   const [editorText, setEditorText] = useState<string>(() =>
     htmlToPlainCommandText(writeHtml),
   );
+  const [instructionMode, setInstructionMode] = useState(false);
+  const [instructionText, setInstructionText] = useState("");
+  const lastManualHtmlRef = useRef<string>(writeHtml);
+  const capturedSelectionRef = useRef<{ from: number; to: number } | null>(null);
   const [, setUndoRevision] = useState(0);
 
+  // Sync editor when switching item, version, or after a confirmed save
   useEffect(() => {
-    const w = composerManager.getDraft(
-      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
-      selectedItem.description ?? "",
+    // Abort any running stream when switching items or session scope
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    const protectedSnap = composerManager.getProtectedWriteSnapshot(
+      agendaId,
+      businessVersion,
+      selectedItem.id,
+      composerScope,
     );
+    const w =
+      protectedSnap?.html ??
+      composerManager.getDraft(
+        { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
+        selectedItem.description ?? "",
+      );
+    composerManager.clearProtectedWriteSnapshot(agendaId, businessVersion, selectedItem.id, composerScope);
+    setInstructionMode(false);
+    setInstructionText("");
+    lastManualHtmlRef.current = w;
+    capturedSelectionRef.current = null;
     setWriteHtml(w);
     setEditorText(htmlToPlainCommandText(w));
-  }, [agendaId, businessVersion, selectedItem.id, selectedItem.description, composerManager, userId, tenantId]);
+  }, [agendaId, businessVersion, selectedItem.id, selectedItem.description, composerManager, composerScope, userId, tenantId]);
 
-  const aiCommandMatch = useMemo(() => {
+  const slashAiMatch = useMemo(() => {
     const trimmed = editorText.trim();
     const match = trimmed.match(/^\/ai(?:\s+([\s\S]*))?$/i);
     if (!match) return null;
     return { prompt: (match[1] ?? "").trim() };
   }, [editorText]);
-  const isAiCommand = aiCommandMatch !== null;
-  const aiCommandPrompt = aiCommandMatch?.prompt ?? "";
+
+  const isAiCommand = instructionMode || slashAiMatch !== null;
+  const aiCommandPrompt = instructionMode
+    ? instructionText.trim().replace(/^\/ai\s*/i, "").trim()
+    : (slashAiMatch?.prompt ?? "");
+
+  // The true manual description HTML — NEVER overwritten by AI instruction text
+  const effectiveManualHtml = isAiCommand
+    ? (composerManager.getProtectedWriteSnapshot(
+        agendaId,
+        businessVersion,
+        selectedItem.id,
+        composerScope,
+      )?.html ?? lastManualHtmlRef.current)
+    : writeHtml;
 
   const hasUnsavedWrite =
-    !isAiCommand &&
-    normalizeComparableHtml(writeHtml) !== normalizeComparableHtml(selectedItem.description ?? "");
+    normalizeComparableHtml(effectiveManualHtml) !==
+    normalizeComparableHtml(selectedItem.description ?? "");
 
   useEffect(() => {
     onDirtyChange(hasUnsavedWrite);
   }, [hasUnsavedWrite, onDirtyChange]);
 
-  // ── TipTap Rich Editor for Write Mode ───────────────────────────────────────
+  // ── TipTap Rich Editor (Single Unified Editor) ─────────────────────────────
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState("");
   const currentItemBindingRef = useRef({
@@ -169,6 +218,8 @@ export function AgendaComposerWorkspace({
     userId,
     tenantId,
   };
+  const instructionModeRef = useRef(instructionMode);
+  instructionModeRef.current = instructionMode;
   const lastLoadedItemRef = useRef<string>(`${agendaId}:${businessVersion}:${selectedItem.id}`);
   const isProgrammaticSyncRef = useRef(false);
 
@@ -186,10 +237,48 @@ export function AgendaComposerWorkspace({
       const binding = currentItemBindingRef.current;
       const activeKey = `${binding.agendaId}:${binding.businessVersion}:${binding.itemId}`;
       if (lastLoadedItemRef.current !== activeKey) return;
+
       const nextHtml = ed.getHTML();
       const nextPlain = ed.getText();
-      setWriteHtml(nextHtml);
       setEditorText(nextPlain);
+
+      // If in explicit AI instruction mode OR typing `/ai ...`, protect the manual description buffer
+      const typedSlashAi = /^\/ai(?:\s|$)/i.test(nextPlain.trim());
+      if (instructionModeRef.current || typedSlashAi) {
+        if (!instructionModeRef.current && typedSlashAi) {
+          // Capture previous manual HTML before `/ai` took over so dirty edits are never lost
+          const prevProtected = composerManager.getProtectedWriteSnapshot(
+            binding.agendaId,
+            binding.businessVersion,
+            binding.itemId,
+            { userId: binding.userId, tenantId: binding.tenantId },
+          );
+          if (!prevProtected) {
+            composerManager.setProtectedWriteSnapshot(
+              binding.agendaId,
+              binding.businessVersion,
+              binding.itemId,
+              {
+                html: lastManualHtmlRef.current,
+                selection: capturedSelectionRef.current,
+              },
+              { userId: binding.userId, tenantId: binding.tenantId },
+            );
+          }
+          setInstructionMode(true);
+        }
+        setInstructionText(nextPlain);
+        // DO NOT write `/ai ...` into `mode: "write"` draft!
+        return;
+      }
+
+      // Normal manual rich-text edit: update manual buffer, scoped write draft, and live preview
+      lastManualHtmlRef.current = nextHtml;
+      capturedSelectionRef.current = {
+        from: ed.state.selection.from,
+        to: ed.state.selection.to,
+      };
+      setWriteHtml(nextHtml);
       composerManager.setDraft(
         {
           agendaId: binding.agendaId,
@@ -201,6 +290,7 @@ export function AgendaComposerWorkspace({
         },
         nextHtml,
       );
+      onLiveDescriptionChange?.(binding.itemId, nextHtml);
     },
   });
 
@@ -211,6 +301,7 @@ export function AgendaComposerWorkspace({
 
   useEffect(() => {
     if (!editor) return;
+    if (instructionMode) return;
     const key = `${agendaId}:${businessVersion}:${selectedItem.id}`;
     if (lastLoadedItemRef.current !== key || editor.getHTML() !== writeHtml) {
       lastLoadedItemRef.current = key;
@@ -218,7 +309,7 @@ export function AgendaComposerWorkspace({
       editor.commands.setContent(writeHtml || "");
       isProgrammaticSyncRef.current = false;
     }
-  }, [editor, agendaId, businessVersion, selectedItem.id, writeHtml]);
+  }, [editor, agendaId, businessVersion, selectedItem.id, writeHtml, instructionMode]);
 
   useEffect(() => () => { editor?.destroy(); }, [editor]);
 
@@ -228,6 +319,76 @@ export function AgendaComposerWorkspace({
   );
   const linkedDocIds = useMemo(() => itemLinks.map((l) => l.document_id), [itemLinks]);
 
+  /**
+   * Enters AI instruction mode inside the single TipTap editor while safeguarding
+   * the exact current dirty manual HTML and editor selection in scoped memory.
+   */
+  const enterAiInstructionMode = () => {
+    if (!editable || !editor) return;
+    const currentManualHtml = instructionMode ? effectiveManualHtml : editor.getHTML();
+    const sel = { from: editor.state.selection.from, to: editor.state.selection.to };
+    lastManualHtmlRef.current = currentManualHtml;
+    capturedSelectionRef.current = sel;
+    composerManager.setProtectedWriteSnapshot(
+      agendaId,
+      businessVersion,
+      selectedItem.id,
+      { html: currentManualHtml, selection: sel },
+      composerScope,
+    );
+    setInstructionMode(true);
+    setInstructionText("/ai ");
+    setEditorText("/ai ");
+    isProgrammaticSyncRef.current = true;
+    editor.commands.setContent("<p>/ai </p>");
+    isProgrammaticSyncRef.current = false;
+    editor.chain().focus("end", { scrollIntoView: false }).run();
+  };
+
+  /**
+   * Restores the exact protected dirty manual HTML and selection back into the TipTap editor.
+   */
+  const exitAiInstructionModeAndRestore = () => {
+    const snap = composerManager.getProtectedWriteSnapshot(
+      agendaId,
+      businessVersion,
+      selectedItem.id,
+      composerScope,
+    );
+    const restoredHtml = snap?.html ?? lastManualHtmlRef.current;
+    const restoredSel = snap?.selection ?? capturedSelectionRef.current;
+    composerManager.clearProtectedWriteSnapshot(
+      agendaId,
+      businessVersion,
+      selectedItem.id,
+      composerScope,
+    );
+    setInstructionMode(false);
+    setInstructionText("");
+    setWriteHtml(restoredHtml);
+    setEditorText(htmlToPlainCommandText(restoredHtml));
+    composerManager.setDraft(
+      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
+      restoredHtml,
+    );
+    onLiveDescriptionChange?.(selectedItem.id, restoredHtml);
+    if (editor) {
+      isProgrammaticSyncRef.current = true;
+      editor.commands.setContent(restoredHtml || "");
+      isProgrammaticSyncRef.current = false;
+      if (restoredSel) {
+        const docSize = editor.state.doc.content.size;
+        const from = Math.max(0, Math.min(restoredSel.from, docSize));
+        const to = Math.max(from, Math.min(restoredSel.to, docSize));
+        try {
+          editor.commands.setTextSelection({ from, to });
+        } catch {
+          // ignore out-of-range selection restore
+        }
+      }
+    }
+  };
+
   const handleSaveWriteDescription = async () => {
     if (!editable) return;
     if (isAiCommand) {
@@ -235,7 +396,7 @@ export function AgendaComposerWorkspace({
         toast.info(locale === "bn" ? "/ai এর পরে একটি নির্দেশনা লিখুন।" : "Type a prompt after /ai to ask the assistant.");
         return;
       }
-      await sendAiPrompt("ask", aiCommandPrompt, { clearAiCommandFromComposer: true });
+      await sendAiPrompt("ask", aiCommandPrompt, { restoreProtectedOnDone: true });
       return;
     }
     const sanitized = sanitizeAgendaHtml(writeHtml);
@@ -246,12 +407,14 @@ export function AgendaComposerWorkspace({
     }
     const ok = await onSaveDescription(selectedItem.id, sanitized);
     if (ok) {
+      lastManualHtmlRef.current = sanitized;
       composerManager.setDraft(
         { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
         sanitized,
       );
       setWriteHtml(sanitized);
       setEditorText(htmlToPlainCommandText(sanitized));
+      onLiveDescriptionChange?.(selectedItem.id, sanitized);
     }
   };
 
@@ -260,13 +423,21 @@ export function AgendaComposerWorkspace({
     const prev = composerManager.popUndoSnapshot(agendaId, businessVersion, selectedItem.id, composerScope);
     if (prev === undefined) return;
     setUndoRevision((r) => r + 1);
+    lastManualHtmlRef.current = prev;
     composerManager.setDraft(
       { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
       prev,
     );
+    setInstructionMode(false);
+    setInstructionText("");
     setWriteHtml(prev);
     setEditorText(htmlToPlainCommandText(prev));
-    editor?.commands.setContent(prev || "");
+    if (editor) {
+      isProgrammaticSyncRef.current = true;
+      editor.commands.setContent(prev || "");
+      isProgrammaticSyncRef.current = false;
+    }
+    onLiveDescriptionChange?.(selectedItem.id, prev);
     await onSaveDescription(selectedItem.id, prev);
     toast.info("Reverted previous description edit.");
   };
@@ -283,9 +454,15 @@ export function AgendaComposerWorkspace({
   const [threadsByKey, setThreadsByKey] = useState<Record<string, ChatTurn[]>>({});
   const [streaming, setStreaming] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const activeRequestIdRef = useRef<string | null>(null);
 
   const threadKey = `${tenantId ?? "default"}::${userId ?? "anon"}::${agendaId}::v${businessVersion}::${selectedItem.id}`;
   const messages = threadsByKey[threadKey] ?? [];
+
+  // Clear AI threads on session/user change
+  useEffect(() => {
+    setThreadsByKey({});
+  }, [userId, tenantId]);
 
   useEffect(() => {
     let active = true;
@@ -306,12 +483,15 @@ export function AgendaComposerWorkspace({
   const sendAiPrompt = async (
     action: AgendaAiAction,
     messageText: string,
-    opts?: { clearAiCommandFromComposer?: boolean },
+    opts?: { restoreProtectedOnDone?: boolean },
   ) => {
     const cleanMsg = messageText.trim();
     if (!cleanMsg || streaming) return;
     if (!aiCap.available || aiCap.models.length === 0) {
       toast.error(aiCap.reason || "Live AI assistant backend is not configured.");
+      if (opts?.restoreProtectedOnDone || instructionMode) {
+        exitAiInstructionModeAndRestore();
+      }
       return;
     }
 
@@ -320,11 +500,22 @@ export function AgendaComposerWorkspace({
       aiCap.models.find((m) => m.provider === provRaw && m.model === modelRaw) ?? aiCap.models[0];
 
     const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const baselineHtmlSnapshot = isAiCommand ? (selectedItem.description ?? "") : writeHtml;
+    activeRequestIdRef.current = requestId;
+
+    // Baseline is ALWAYS the protected manual dirty HTML (never persisted fallback that discards edits!)
+    const protectedSnap = composerManager.getProtectedWriteSnapshot(
+      agendaId,
+      businessVersion,
+      selectedItem.id,
+      composerScope,
+    );
+    const baselineHtmlSnapshot = protectedSnap?.html ?? effectiveManualHtml;
+    const capturedSel = protectedSnap?.selection ?? capturedSelectionRef.current;
     const baselineDigest = computeContentDigest(baselineHtmlSnapshot);
     const targetKey = threadKey;
     const targetItemId = selectedItem.id;
     const targetVersion = businessVersion;
+
     const userTurn: ChatTurn = {
       id: `${requestId}-u`,
       role: "user",
@@ -379,7 +570,7 @@ export function AgendaComposerWorkspace({
         {
           signal: controller.signal,
           onChunk: (chunk) => {
-            if (!chunk.deltaText) return;
+            if (!chunk.deltaText || activeRequestIdRef.current !== requestId) return;
             setThreadsByKey((prev) => ({
               ...prev,
               [targetKey]: (prev[targetKey] ?? []).map((t) =>
@@ -389,6 +580,16 @@ export function AgendaComposerWorkspace({
           },
         },
       );
+
+      // Ignore stale/out-of-context responses after item switch or cancel
+      if (
+        controller.signal.aborted ||
+        activeRequestIdRef.current !== requestId ||
+        currentItemBindingRef.current.itemId !== targetItemId ||
+        currentItemBindingRef.current.businessVersion !== targetVersion
+      ) {
+        return;
+      }
 
       if (response.requestId && response.requestId !== requestId) {
         throw new AgendaAiTransportError(
@@ -409,6 +610,7 @@ export function AgendaComposerWorkspace({
         userId,
         tenantId,
         baselineDigest,
+        capturedSelection: capturedSel,
         action,
         modelId: `${response.provider}:${response.model}`,
         contentHtml: safeHtml,
@@ -426,36 +628,34 @@ export function AgendaComposerWorkspace({
         ),
       }));
 
-      // Restore the persisted saved item description in the unified composer after successful /ai prompt
-      if (
-        opts?.clearAiCommandFromComposer ||
-        htmlToPlainCommandText(writeHtml).trim().toLowerCase().startsWith("/ai")
-      ) {
-        const savedHtml = selectedItem.description ?? "";
-        composerManager.setDraft(
-          { agendaId, versionNumber: targetVersion, itemId: targetItemId, mode: "write", userId, tenantId },
-          savedHtml,
-        );
-        setWriteHtml(savedHtml);
-        setEditorText(htmlToPlainCommandText(savedHtml));
-        editor?.commands.setContent(savedHtml || "");
+      // Restore EXACT protected dirty manual description back into the unified editor
+      if (opts?.restoreProtectedOnDone || instructionModeRef.current) {
+        exitAiInstructionModeAndRestore();
       }
     } catch (error) {
-      const errMsg =
-        error instanceof AgendaAiTransportError
-          ? error.message
-          : error instanceof Error
+      if (activeRequestIdRef.current === requestId) {
+        const errMsg =
+          error instanceof AgendaAiTransportError
             ? error.message
-            : "AI request failed.";
-      setThreadsByKey((prev) => ({
-        ...prev,
-        [targetKey]: (prev[targetKey] ?? []).map((t) =>
-          t.id === assistantTurnId ? { ...t, streaming: false, error: errMsg } : t,
-        ),
-      }));
+            : error instanceof Error
+              ? error.message
+              : "AI request failed.";
+        setThreadsByKey((prev) => ({
+          ...prev,
+          [targetKey]: (prev[targetKey] ?? []).map((t) =>
+            t.id === assistantTurnId ? { ...t, streaming: false, error: errMsg } : t,
+          ),
+        }));
+        // Always restore protected dirty manual description on abort/error
+        if (opts?.restoreProtectedOnDone || instructionModeRef.current) {
+          exitAiInstructionModeAndRestore();
+        }
+      }
     } finally {
       if (abortControllerRef.current === controller) abortControllerRef.current = null;
-      setStreaming(false);
+      if (activeRequestIdRef.current === requestId) {
+        setStreaming(false);
+      }
     }
   };
 
@@ -475,26 +675,57 @@ export function AgendaComposerWorkspace({
       return;
     }
 
-    const prevHtml = selectedItem.description ?? "";
-    const baseHtmlForInsert = isAiCommand ? prevHtml : writeHtml || prevHtml;
-    const nextHtml =
-      behavior === "replace"
-        ? sug.contentHtml
-        : appendHtmlParagraphs(baseHtmlForInsert, sug.contentHtml);
+    // If still in instruction mode, exit and restore first so we operate on the manual buffer
+    const currentManual = effectiveManualHtml;
+    if (instructionMode) {
+      exitAiInstructionModeAndRestore();
+    }
+
+    let nextHtml: string;
+    if (behavior === "replace") {
+      nextHtml = sug.contentHtml;
+    } else if (
+      editor &&
+      sug.capturedSelection &&
+      sug.capturedSelection.from >= 0 &&
+      sug.capturedSelection.to >= sug.capturedSelection.from &&
+      sug.capturedSelection.to <= editor.state.doc.content.size &&
+      normalizeComparableHtml(currentManual).length > 0
+    ) {
+      // Selection-aware insertion inside the TipTap document at the captured range
+      isProgrammaticSyncRef.current = true;
+      editor.commands.setContent(currentManual);
+      const docSize = editor.state.doc.content.size;
+      const from = Math.max(0, Math.min(sug.capturedSelection.from, docSize));
+      const to = Math.max(from, Math.min(sug.capturedSelection.to, docSize));
+      editor.chain().setTextSelection({ from, to }).insertContent(sug.contentHtml).run();
+      nextHtml = editor.getHTML();
+      isProgrammaticSyncRef.current = false;
+    } else {
+      nextHtml = appendHtmlParagraphs(currentManual, sug.contentHtml);
+    }
+
     const sanitized = sanitizeAgendaHtml(nextHtml);
+    const prevHtml = selectedItem.description ?? "";
 
     composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prevHtml, composerScope);
     setUndoRevision((r) => r + 1);
     const ok = await onSaveDescription(selectedItem.id, sanitized);
     if (!ok) return;
 
+    lastManualHtmlRef.current = sanitized;
     composerManager.setDraft(
       { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
       sanitized,
     );
     setWriteHtml(sanitized);
     setEditorText(htmlToPlainCommandText(sanitized));
-    editor?.commands.setContent(sanitized || "");
+    onLiveDescriptionChange?.(selectedItem.id, sanitized);
+    if (editor) {
+      isProgrammaticSyncRef.current = true;
+      editor.commands.setContent(sanitized || "");
+      isProgrammaticSyncRef.current = false;
+    }
 
     setThreadsByKey((prev) => ({
       ...prev,
@@ -529,6 +760,8 @@ export function AgendaComposerWorkspace({
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, backgroundColor: "var(--color-surface)" }}>
       <AgendaItemContextPanel
+        agendaId={agendaId}
+        businessVersion={businessVersion}
         selectedItem={selectedItem}
         selectedSerial={selectedSerial}
         isRootSelected={isRootSelected}
@@ -536,12 +769,18 @@ export function AgendaComposerWorkspace({
         locale={locale}
         activeUsers={activeUsers}
         governanceBodyOptions={governanceBodyOptions}
+        governanceBodies={governanceBodies}
         itemLinks={itemLinks}
         documents={documents}
         versions={versions}
         saving={saving}
         docBusy={docBusy}
+        backendCapabilities={backendCapabilities}
+        composerManager={composerManager}
+        composerScope={composerScope}
         validationFocus={validationFocus}
+        onEditRecipients={onEditRecipients}
+        onMetaDirtyChange={onMetaDirtyChange}
         onSaveItemFields={onSaveItemFields}
         onUploadDocument={onUploadDocument}
         onToggleDocumentLink={onToggleDocumentLink}
@@ -556,7 +795,7 @@ export function AgendaComposerWorkspace({
         composerScope={composerScope}
         editable={editable}
         locale={locale}
-        writeHtml={isAiCommand ? (selectedItem.description ?? "") : writeHtml}
+        writeHtml={effectiveManualHtml}
         aiCap={aiCap}
         aiCapLoaded={aiCapLoaded}
         selectedModel={selectedModel}
@@ -570,13 +809,14 @@ export function AgendaComposerWorkspace({
         }}
         onApplySuggestion={(turn, behavior) => void handleApplySuggestion(turn, behavior)}
         onDiscardSuggestion={handleDiscardSuggestion}
-        onRetryRequest={(action, msg) => void sendAiPrompt(action, msg, { clearAiCommandFromComposer: true })}
+        onRetryRequest={(action, msg) => void sendAiPrompt(action, msg, { restoreProtectedOnDone: true })}
       />
 
-      {/* ── Fixed Bottom Unified Composer (Single Persistent TipTap Input) ─── */}
+      {/* ── Single Persistent Unified Rich-Text & Ask AI Composer ──────────── */}
       <div
         data-testid="unified-bottom-composer"
         data-unified-composer="true"
+        data-ai-instruction-mode={isAiCommand ? "true" : "false"}
         style={{
           borderTop: "1px solid var(--color-border)",
           backgroundColor: "var(--color-surface)",
@@ -588,10 +828,14 @@ export function AgendaComposerWorkspace({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6, flexWrap: "wrap", flexShrink: 0 }}>
-          <span style={{ fontSize: "0.73rem", color: "var(--color-text-secondary)", fontWeight: 600 }}>
+          <span style={{ fontSize: "0.73rem", color: isAiCommand ? "var(--color-primary)" : "var(--color-text-secondary)", fontWeight: 600 }}>
             {isAiCommand
-              ? (locale === "bn" ? "/ai কমান্ড সক্রিয় — AI-কে পাঠান" : "/ai command active — submit prompt to assistant")
-              : (locale === "bn" ? "ইউনিফাইড কম্পোজার (/ai লিখে AI ডাকুন)" : "Unified Composer (type /ai <prompt> for AI)")}
+              ? (locale === "bn"
+                  ? "AI নির্দেশনা মোড (Esc চেপে আপনার লেখা ফিরিয়ে আনুন)"
+                  : "AI instruction mode — your draft text is protected (Esc to return)")
+              : (locale === "bn"
+                  ? "ইউনিফাইড কম্পোজার (Ask AI বা /ai ব্যবহার করুন)"
+                  : "Unified Composer (click Ask AI or type /ai)")}
           </span>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "0.73rem" }}>
@@ -608,9 +852,12 @@ export function AgendaComposerWorkspace({
 
         <div
           style={{
-            border: validationFocus?.itemId === selectedItem.id && validationFocus.fieldKey === "description"
-              ? "1.5px solid var(--color-error)"
-              : "1.5px solid var(--color-border)",
+            border:
+              validationFocus?.itemId === selectedItem.id && validationFocus.fieldKey === "description"
+                ? "1.5px solid var(--color-error)"
+                : isAiCommand
+                  ? "1.5px solid var(--color-primary)"
+                  : "1.5px solid var(--color-border)",
             borderRadius: 8,
             overflow: "hidden",
             backgroundColor: "var(--color-input-background)",
@@ -641,23 +888,32 @@ export function AgendaComposerWorkspace({
                 <ToolbarBtn active={false} title="Editor redo" onClick={() => editor.chain().focus().redo().run()} icon={<Redo2 size={12} />} />
               </div>
 
-              {aiCap.available && (
+              {isAiCommand ? (
                 <button
                   type="button"
+                  onClick={exitAiInstructionModeAndRestore}
+                  style={smallActionBtnStyle}
+                  title={locale === "bn" ? "নির্দেশনা বাতিল করে লেখায় ফিরুন" : "Cancel AI instruction and restore draft"}
+                >
+                  <X size={11} />
+                  <span>{locale === "bn" ? "বাতিল" : "Cancel"}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="composer-ask-ai-trigger"
                   onClick={() => {
-                    const nextHtml = "<p>/ai </p>";
-                    setWriteHtml(nextHtml);
-                    setEditorText("/ai ");
-                    isProgrammaticSyncRef.current = true;
-                    editor.commands.setContent(nextHtml);
-                    isProgrammaticSyncRef.current = false;
-                    editor.chain().focus("end", { scrollIntoView: false }).run();
+                    if (!aiCap.available) {
+                      toast.info(aiCap.reason || "Live AI assistant backend is not configured yet. Manual rich-text writing works normally.");
+                      return;
+                    }
+                    enterAiInstructionMode();
                   }}
                   style={smallActionBtnStyle}
-                  title={locale === "bn" ? "/ai কমান্ড শুরু করুন" : "Start /ai prompt"}
+                  title={copy.askAiMode}
                 >
                   <Sparkles size={11} />
-                  <span>/ai</span>
+                  <span>{copy.askAiMode}</span>
                 </button>
               )}
             </div>
@@ -694,9 +950,17 @@ export function AgendaComposerWorkspace({
           <EditorContent
             editor={editor}
             onKeyDown={(e) => {
+              if (e.key === "Escape" && isAiCommand) {
+                e.preventDefault();
+                if (streaming) {
+                  abortControllerRef.current?.abort();
+                }
+                exitAiInstructionModeAndRestore();
+                return;
+              }
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && isAiCommand && aiCommandPrompt && !streaming) {
                 e.preventDefault();
-                void sendAiPrompt("ask", aiCommandPrompt, { clearAiCommandFromComposer: true });
+                void sendAiPrompt("ask", aiCommandPrompt, { restoreProtectedOnDone: true });
               }
             }}
             style={{
@@ -713,24 +977,38 @@ export function AgendaComposerWorkspace({
           {editable && (
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 8px", borderTop: "1px solid var(--color-border-subtle)", backgroundColor: "var(--color-surface-secondary)" }}>
               <div>
-                {(hasUnsavedWrite || isAiCommand) && (
+                {isAiCommand ? (
+                  <button
+                    type="button"
+                    onClick={exitAiInstructionModeAndRestore}
+                    style={{ border: "none", backgroundColor: "transparent", color: "var(--color-text-secondary)", fontSize: "0.73rem", cursor: "pointer" }}
+                  >
+                    {locale === "bn" ? "লেখায় ফিরে যান" : "Return to draft"}
+                  </button>
+                ) : hasUnsavedWrite ? (
                   <button
                     type="button"
                     onClick={() => {
                       const current = selectedItem.description ?? "";
+                      lastManualHtmlRef.current = current;
                       setWriteHtml(current);
                       setEditorText(htmlToPlainCommandText(current));
                       composerManager.setDraft(
                         { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
                         current,
                       );
-                      editor?.commands.setContent(current || "");
+                      onLiveDescriptionChange?.(selectedItem.id, current);
+                      if (editor) {
+                        isProgrammaticSyncRef.current = true;
+                        editor.commands.setContent(current || "");
+                        isProgrammaticSyncRef.current = false;
+                      }
                     }}
                     style={{ border: "none", backgroundColor: "transparent", color: "var(--color-text-secondary)", fontSize: "0.73rem", cursor: "pointer" }}
                   >
                     {locale === "bn" ? "পরিবর্তন বাতিল" : "Discard edit"}
                   </button>
-                )}
+                ) : null}
               </div>
 
               {streaming ? (
@@ -744,11 +1022,12 @@ export function AgendaComposerWorkspace({
                 </Button>
               ) : isAiCommand ? (
                 <Button
+                  data-testid="composer-send-ai-btn"
                   variant="primary"
                   size="sm"
                   leadingIcon={Send}
                   disabled={!aiCap.available || !aiCommandPrompt || !editable || saving}
-                  onClick={() => void sendAiPrompt("ask", aiCommandPrompt, { clearAiCommandFromComposer: true })}
+                  onClick={() => void sendAiPrompt("ask", aiCommandPrompt, { restoreProtectedOnDone: true })}
                 >
                   {copy.askAiMode}
                 </Button>

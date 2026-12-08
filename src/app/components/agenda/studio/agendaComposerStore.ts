@@ -9,6 +9,11 @@ export interface ComposerDraftKeyParams {
   tenantId?: string;
 }
 
+export interface ProtectedWriteSnapshot {
+  html: string;
+  selection?: { from: number; to: number } | null;
+}
+
 export interface PendingAiSuggestionBinding {
   id: string;
   agendaId: string;
@@ -17,6 +22,7 @@ export interface PendingAiSuggestionBinding {
   userId?: string;
   tenantId?: string;
   baselineDigest?: string;
+  capturedSelection?: { from: number; to: number } | null;
   action: string;
   modelId: string;
   contentHtml: string;
@@ -70,10 +76,14 @@ export function hasSuggestionBaselineDrift(
 }
 
 /**
- * Pure store helper managing user/tenant-scoped per-item/mode unsent drafts and per-item HTML undo history.
+ * Pure store helper managing user/tenant-scoped per-item unsaved write buffers,
+ * protected AI-instruction buffers/selections, unsaved metadata patches, and per-item undo history.
+ * Strictly in-memory (never persisted to localStorage).
  */
 export class ScopedComposerStateManager {
   private drafts = new Map<string, string>();
+  private protectedSnapshots = new Map<string, ProtectedWriteSnapshot>();
+  private pendingMetaPatches = new Map<string, Record<string, unknown>>();
   private undoStacks = new Map<string, string[]>();
   private activeScopeKey = "";
 
@@ -87,20 +97,32 @@ export class ScopedComposerStateManager {
 
   clearAll(): void {
     this.drafts.clear();
+    this.protectedSnapshots.clear();
+    this.pendingMetaPatches.clear();
     this.undoStacks.clear();
   }
 
   clearAgendaDrafts(agendaId: string): void {
-    for (const key of Array.from(this.drafts.keys())) {
-      if (key.includes(`${agendaId}::`)) {
-        this.drafts.delete(key);
+    for (const map of [this.drafts, this.protectedSnapshots, this.pendingMetaPatches, this.undoStacks]) {
+      for (const key of Array.from(map.keys())) {
+        if (key.includes(`${agendaId}::`)) {
+          map.delete(key);
+        }
       }
     }
-    for (const key of Array.from(this.undoStacks.keys())) {
-      if (key.includes(`${agendaId}::`)) {
-        this.undoStacks.delete(key);
-      }
-    }
+  }
+
+  private itemScopedKey(
+    agendaId: string,
+    versionNumber: number,
+    itemId: string,
+    scope?: { userId?: string; tenantId?: string },
+  ): string {
+    const prefix =
+      scope?.userId || scope?.tenantId
+        ? `${scope?.tenantId ?? "default"}::${scope?.userId ?? "anon"}::`
+        : "";
+    return `${prefix}${agendaId}::v${versionNumber}::${itemId}`;
   }
 
   getDraft(params: ComposerDraftKeyParams, fallback = ""): string {
@@ -110,6 +132,104 @@ export class ScopedComposerStateManager {
 
   setDraft(params: ComposerDraftKeyParams, value: string): void {
     this.drafts.set(composerDraftKey(params), value);
+  }
+
+  // ── Protected Dirty Buffer for AI Instruction Mode (B03) ───────────────────
+
+  setProtectedWriteSnapshot(
+    agendaId: string,
+    versionNumber: number,
+    itemId: string,
+    snapshot: ProtectedWriteSnapshot,
+    scope?: { userId?: string; tenantId?: string },
+  ): void {
+    const key = this.itemScopedKey(agendaId, versionNumber, itemId, scope);
+    this.protectedSnapshots.set(key, snapshot);
+    // Keep canonical "write" draft synced to protected manual HTML so header Save Draft always saves manual HTML
+    this.setDraft(
+      {
+        agendaId,
+        versionNumber,
+        itemId,
+        mode: "write",
+        userId: scope?.userId,
+        tenantId: scope?.tenantId,
+      },
+      snapshot.html,
+    );
+  }
+
+  getProtectedWriteSnapshot(
+    agendaId: string,
+    versionNumber: number,
+    itemId: string,
+    scope?: { userId?: string; tenantId?: string },
+  ): ProtectedWriteSnapshot | undefined {
+    return this.protectedSnapshots.get(this.itemScopedKey(agendaId, versionNumber, itemId, scope));
+  }
+
+  clearProtectedWriteSnapshot(
+    agendaId: string,
+    versionNumber: number,
+    itemId: string,
+    scope?: { userId?: string; tenantId?: string },
+  ): void {
+    this.protectedSnapshots.delete(this.itemScopedKey(agendaId, versionNumber, itemId, scope));
+  }
+
+  // ── Pending Contextual Metadata Edits (B06) ────────────────────────────────
+
+  setPendingMetaPatch(
+    agendaId: string,
+    versionNumber: number,
+    itemId: string,
+    patch: Record<string, unknown> | null,
+    scope?: { userId?: string; tenantId?: string },
+  ): void {
+    const key = this.itemScopedKey(agendaId, versionNumber, itemId, scope);
+    if (!patch || Object.keys(patch).length === 0) {
+      this.pendingMetaPatches.delete(key);
+      return;
+    }
+    this.pendingMetaPatches.set(key, patch);
+  }
+
+  getPendingMetaPatch(
+    agendaId: string,
+    versionNumber: number,
+    itemId: string,
+    scope?: { userId?: string; tenantId?: string },
+  ): Record<string, unknown> | undefined {
+    return this.pendingMetaPatches.get(this.itemScopedKey(agendaId, versionNumber, itemId, scope));
+  }
+
+  getAllPendingMetaPatches(
+    agendaId: string,
+    versionNumber: number,
+    itemIds: readonly string[],
+    scope?: { userId?: string; tenantId?: string },
+  ): Map<string, Record<string, unknown>> {
+    const out = new Map<string, Record<string, unknown>>();
+    for (const itemId of itemIds) {
+      const patch = this.pendingMetaPatches.get(
+        this.itemScopedKey(agendaId, versionNumber, itemId, scope),
+      );
+      if (patch && Object.keys(patch).length > 0) {
+        out.set(itemId, patch);
+      }
+    }
+    return out;
+  }
+
+  discardAllPendingMetaPatches(
+    agendaId: string,
+    versionNumber: number,
+    itemIds: readonly string[],
+    scope?: { userId?: string; tenantId?: string },
+  ): void {
+    for (const itemId of itemIds) {
+      this.pendingMetaPatches.delete(this.itemScopedKey(agendaId, versionNumber, itemId, scope));
+    }
   }
 
   hasUnsavedWriteDraft(
@@ -165,17 +285,8 @@ export class ScopedComposerStateManager {
         tenantId: scope?.tenantId,
       });
       this.drafts.delete(key);
+      this.protectedSnapshots.delete(this.itemScopedKey(agendaId, versionNumber, itemId, scope));
     }
-  }
-
-  private undoKey(
-    agendaId: string,
-    versionNumber: number,
-    itemId: string,
-    scope?: { userId?: string; tenantId?: string },
-  ): string {
-    const prefix = scope?.userId || scope?.tenantId ? `${scope?.tenantId ?? "default"}::${scope?.userId ?? "anon"}::` : "";
-    return `${prefix}${agendaId}::v${versionNumber}::${itemId}`;
   }
 
   pushUndoSnapshot(
@@ -185,7 +296,7 @@ export class ScopedComposerStateManager {
     previousHtml: string,
     scope?: { userId?: string; tenantId?: string },
   ): void {
-    const key = this.undoKey(agendaId, versionNumber, itemId, scope);
+    const key = this.itemScopedKey(agendaId, versionNumber, itemId, scope);
     const stack = this.undoStacks.get(key) ?? [];
     if (stack[stack.length - 1] !== previousHtml) {
       stack.push(previousHtml);
@@ -200,7 +311,7 @@ export class ScopedComposerStateManager {
     itemId: string,
     scope?: { userId?: string; tenantId?: string },
   ): boolean {
-    const key = this.undoKey(agendaId, versionNumber, itemId, scope);
+    const key = this.itemScopedKey(agendaId, versionNumber, itemId, scope);
     return (this.undoStacks.get(key)?.length ?? 0) > 0;
   }
 
@@ -210,7 +321,7 @@ export class ScopedComposerStateManager {
     itemId: string,
     scope?: { userId?: string; tenantId?: string },
   ): string | undefined {
-    const key = this.undoKey(agendaId, versionNumber, itemId, scope);
+    const key = this.itemScopedKey(agendaId, versionNumber, itemId, scope);
     const stack = this.undoStacks.get(key);
     if (!stack || stack.length === 0) return undefined;
     return stack.pop();

@@ -7,6 +7,7 @@ import {
   FolderOpen,
   GripVertical,
   MoreHorizontal,
+  PanelLeftClose,
   Plus,
 } from "lucide-react";
 import type { AgendaSubmission } from "../../../data/boardMeetingData";
@@ -20,6 +21,7 @@ export interface AgendaOutlinePanelProps {
   selectedItemId: string;
   locale: AgendaUiLocale;
   busy: boolean;
+  onCollapsePanel?: () => void;
   onSelectItem: (itemId: string) => void;
   onAddItem: (parentId: string) => void;
   onRenameItem: (itemId: string, nextTitle: string) => void;
@@ -37,6 +39,7 @@ export function AgendaOutlinePanel({
   selectedItemId,
   locale,
   busy,
+  onCollapsePanel,
   onSelectItem,
   onAddItem,
   onRenameItem,
@@ -140,42 +143,67 @@ export function AgendaOutlinePanel({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          padding: "10px 12px",
+          gap: 6,
+          padding: "8px 10px",
           borderBottom: "1px solid var(--color-border)",
           flexShrink: 0,
         }}
       >
-        <span style={{ fontSize: "0.78rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em", color: "var(--color-text-secondary)" }}>
+        <span style={{ fontSize: "0.75rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em", color: "var(--color-text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {copy.outlineTitle}
         </span>
-        {rootEditable && (
-          <button
-            type="button"
-            aria-label={copy.addItem}
-            onClick={() => {
-              onAddItem(rootId);
-              setLiveAnnouncement("Added new agenda item");
-            }}
-            disabled={busy}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              padding: "4px 8px",
-              minHeight: 30,
-              borderRadius: 6,
-              border: "1px solid var(--color-border)",
-              backgroundColor: "var(--color-surface)",
-              color: "var(--color-primary)",
-              fontSize: "0.75rem",
-              fontWeight: 600,
-              cursor: "pointer",
-            }}
-          >
-            <Plus size={12} aria-hidden="true" />
-            <span>{locale === "bn" ? "যোগ করুন" : "Add"}</span>
-          </button>
-        )}
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+          {rootEditable && (
+            <button
+              type="button"
+              aria-label={copy.addItem}
+              onClick={() => {
+                onAddItem(rootId);
+                setLiveAnnouncement("Added new agenda item");
+              }}
+              disabled={busy}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                padding: "4px 8px",
+                minHeight: 28,
+                borderRadius: 6,
+                border: "1px solid var(--color-border)",
+                backgroundColor: "var(--color-surface)",
+                color: "var(--color-primary)",
+                fontSize: "0.74rem",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              <Plus size={12} aria-hidden="true" />
+              <span>{locale === "bn" ? "যোগ করুন" : "Add"}</span>
+            </button>
+          )}
+          {onCollapsePanel && (
+            <button
+              type="button"
+              aria-label={copy.collapseOutline}
+              title={copy.collapseOutline}
+              onClick={onCollapsePanel}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                width: 28,
+                height: 28,
+                borderRadius: 6,
+                border: "1px solid var(--color-border)",
+                backgroundColor: "var(--color-surface)",
+                color: "var(--color-text-secondary)",
+                cursor: "pointer",
+              }}
+            >
+              <PanelLeftClose size={13} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
 
       <nav ref={navRef} aria-label={copy.outlineTitle} style={{ flex: 1, overflowY: "auto", padding: "8px 6px" }}>

@@ -38,6 +38,7 @@ export const AGENDA_STUDIO_COPY: Record<
       backToRegister: string;
       continueToBuilder: string;
       saveDraft: string;
+      cancel: string;
     };
     builder: {
       outlineTitle: string;
@@ -46,12 +47,17 @@ export const AGENDA_STUDIO_COPY: Record<
       previewTitle: string;
       focusMode: string;
       exitFocusMode: string;
+      saveDraft: string;
+      saveAndProceed: string;
+      saveAndProceedShort: string;
       templatesAndSend: string;
       writeMode: string;
       askAiMode: string;
       saveDescription: string;
       unsavedChanges: string;
       savedState: string;
+      savingState: string;
+      saveFailedState: string;
       sendAction: string;
       askPlaceholder: string;
       writePlaceholder: string;
@@ -61,15 +67,34 @@ export const AGENDA_STUDIO_COPY: Record<
       copySuggestion: string;
       regenerateSuggestion: string;
       undoEdit: string;
+      tabOutline: string;
+      tabWritingAi: string;
+      tabPreview: string;
+      collapseOutline: string;
+      expandOutline: string;
+      collapsePreview: string;
+      expandPreview: string;
+      editRecipients: string;
+      privateUploadUnavailableTitle: string;
+      privateUploadUnavailableBody: string;
     };
     templates: {
       heading: string;
       subheading: string;
       backToBuilder: string;
+      continueToPreview: string;
       continueToSend: string;
+    };
+    finalPreview: {
+      heading: string;
+      subheading: string;
+      backToTemplates: string;
+      continueToSend: string;
+      recipientsSummaryLabel: string;
     };
     send: {
       heading: string;
+      backToFinalPreview: string;
       toLabel: string;
       ccLabel: string;
       subjectLabel: string;
@@ -79,6 +104,13 @@ export const AGENDA_STUDIO_COPY: Record<
       sendForApproval: string;
       sendAndApproveOwn: string;
       sendAndApprovePart: string;
+    };
+    dirtyClose: {
+      title: string;
+      message: string;
+      saveAndClose: string;
+      discardChanges: string;
+      cancel: string;
     };
     review: {
       agendaTab: string;
@@ -118,7 +150,7 @@ export const AGENDA_STUDIO_COPY: Record<
     },
     setup: {
       heading: "New Agenda Setup",
-      subheading: "Set the agenda title, required To approvers, optional CC recipients, and governance context.",
+      subheading: "Set the agenda name, required To approvers, and optional CC recipients.",
       agendaName: "Agenda Name",
       approversTo: "Approvers (To)",
       approversPlaceholder: "Search active eligible approvers…",
@@ -127,8 +159,9 @@ export const AGENDA_STUDIO_COPY: Record<
       unanimousRule: "Unanimous approval rule: every selected To approver must approve this version individually. Any single rejection or revision request closes the round.",
       governanceDetailsToggle: "Governance & Classification Details",
       backToRegister: "Back to Register",
-      continueToBuilder: "Continue to Builder",
-      saveDraft: "Save Draft",
+      continueToBuilder: "Continue",
+      saveDraft: "Save draft",
+      cancel: "Cancel",
     },
     builder: {
       outlineTitle: "Agenda Outline",
@@ -137,12 +170,17 @@ export const AGENDA_STUDIO_COPY: Record<
       previewTitle: "Live Document Preview",
       focusMode: "Focus mode",
       exitFocusMode: "Exit focus",
-      templatesAndSend: "Choose Template",
+      saveDraft: "Save draft",
+      saveAndProceed: "Save and proceed to next",
+      saveAndProceedShort: "Next",
+      templatesAndSend: "Save and proceed to next",
       writeMode: "Write",
       askAiMode: "Ask AI",
       saveDescription: "Save Description",
-      unsavedChanges: "Unsaved edit",
+      unsavedChanges: "Unsaved",
       savedState: "Saved",
+      savingState: "Saving…",
+      saveFailedState: "Save failed",
       sendAction: "Send",
       askPlaceholder: "Ask AI to draft, refine, translate, or explain this agenda item…",
       writePlaceholder: "Write the description for this item directly in the unified composer…",
@@ -152,24 +190,51 @@ export const AGENDA_STUDIO_COPY: Record<
       copySuggestion: "Copy",
       regenerateSuggestion: "Regenerate",
       undoEdit: "Undo",
+      tabOutline: "Outline",
+      tabWritingAi: "Writing & AI",
+      tabPreview: "Preview",
+      collapseOutline: "Collapse outline panel",
+      expandOutline: "Expand outline panel",
+      collapsePreview: "Collapse preview panel",
+      expandPreview: "Expand preview panel",
+      editRecipients: "Edit Recipients",
+      privateUploadUnavailableTitle: "Private agenda upload staging unavailable",
+      privateUploadUnavailableBody:
+        "Fresh agenda attachments stay private until final approval and require backend staging service (C05), which is not deployed on this environment yet. You can still link an authorized Document Library version.",
     },
     templates: {
       heading: "Select Document Format",
       subheading: "Presentation formatting changes the layout only. All agenda items, metadata, and attachments remain intact.",
-      backToBuilder: "Back to Builder",
-      continueToSend: "Continue to Final Send",
+      backToBuilder: "Back",
+      continueToPreview: "Continue",
+      continueToSend: "Continue",
+    },
+    finalPreview: {
+      heading: "Final Preview",
+      subheading: "Review the complete formatted agenda document and recipient summary before proceeding to Send.",
+      backToTemplates: "Back",
+      continueToSend: "Continue to Send",
+      recipientsSummaryLabel: "Recipient Summary",
     },
     send: {
       heading: "Send Agenda for Approval",
+      backToFinalPreview: "Back",
       toLabel: "To (Required Approvers)",
       ccLabel: "CC (View & Comment Only)",
       subjectLabel: "Subject",
       messageLabel: "Cover Message",
       unanimousNotice: "Sending freezes this version snapshot, all item content, hierarchy, attachment versions, template format, and recipient list.",
-      saveDraft: "Save Draft",
-      sendForApproval: "Send for Approval",
+      saveDraft: "Save draft",
+      sendForApproval: "Send for approval",
       sendAndApproveOwn: "Send & Approve Own Agenda",
       sendAndApprovePart: "Send & Approve My Part",
+    },
+    dirtyClose: {
+      title: "Unsaved Changes",
+      message: "You have unsaved changes in this agenda draft. Save your draft before closing, or discard unsaved local edits.",
+      saveAndClose: "Save draft and close",
+      discardChanges: "Discard unsaved changes",
+      cancel: "Cancel",
     },
     review: {
       agendaTab: "Agenda",
@@ -208,7 +273,7 @@ export const AGENDA_STUDIO_COPY: Record<
     },
     setup: {
       heading: "নতুন এজেন্ডা সেটআপ",
-      subheading: "এজেন্ডার নাম, অনুমোদনকারী (To), ঐচ্ছিক CC প্রাপক এবং গভর্ন্যান্স তথ্য নির্ধারণ করুন।",
+      subheading: "এজেন্ডার নাম, অনুমোদনকারী (To) এবং ঐচ্ছিক CC প্রাপক নির্ধারণ করুন।",
       agendaName: "এজেন্ডার নাম",
       approversTo: "অনুমোদনকারী (To)",
       approversPlaceholder: "সক্রিয় অনুমোদনকারী খুঁজুন…",
@@ -217,8 +282,9 @@ export const AGENDA_STUDIO_COPY: Record<
       unanimousRule: "সর্বসম্মত অনুমোদন নীতি: নির্বাচিত প্রত্যেক To অনুমোদনকারীকে পৃথকভাবে অনুমোদন দিতে হবে। একটি বাতিল বা সংশোধন অনুরোধে ধাপটি বন্ধ হবে।",
       governanceDetailsToggle: "গভর্ন্যান্স ও শ্রেণিবিন্যাস তথ্য",
       backToRegister: "তালিকায় ফিরুন",
-      continueToBuilder: "বিল্ডারে যান",
+      continueToBuilder: "এগিয়ে যান",
       saveDraft: "খসড়া সংরক্ষণ",
+      cancel: "বাতিল",
     },
     builder: {
       outlineTitle: "এজেন্ডা কাঠামো",
@@ -227,12 +293,17 @@ export const AGENDA_STUDIO_COPY: Record<
       previewTitle: "লাইভ ডকুমেন্ট প্রিভিউ",
       focusMode: "ফোকাস মোড",
       exitFocusMode: "ফোকাস বন্ধ করুন",
-      templatesAndSend: "টেমপ্লেট নির্বাচন",
+      saveDraft: "খসড়া সংরক্ষণ",
+      saveAndProceed: "সংরক্ষণ করে পরবর্তী ধাপে যান",
+      saveAndProceedShort: "পরবর্তী",
+      templatesAndSend: "সংরক্ষণ করে পরবর্তী ধাপে যান",
       writeMode: "লিখুন",
       askAiMode: "AI জিজ্ঞাসা",
       saveDescription: "বিবরণ সংরক্ষণ করুন",
-      unsavedChanges: "অসংরক্ষিত পরিবর্তন",
+      unsavedChanges: "অসংরক্ষিত",
       savedState: "সংরক্ষিত",
+      savingState: "সংরক্ষণ হচ্ছে…",
+      saveFailedState: "সংরক্ষণ ব্যর্থ",
       sendAction: "পাঠান",
       askPlaceholder: "এই আইটেমের বিবরণ লিখতে, অনুবাদ বা পরিমার্জন করতে AI-কে বলুন…",
       writePlaceholder: "এই ইউনিফাইড কম্পোজারে সরাসরি আইটেমের বিবরণ লিখুন…",
@@ -242,15 +313,35 @@ export const AGENDA_STUDIO_COPY: Record<
       copySuggestion: "কপি",
       regenerateSuggestion: "পুনরায় তৈরি",
       undoEdit: "পূর্বাবস্থায় ফিরুন",
+      tabOutline: "কাঠামো",
+      tabWritingAi: "লেখা ও AI",
+      tabPreview: "প্রিভিউ",
+      collapseOutline: "কাঠামো প্যানেল সংকুচিত করুন",
+      expandOutline: "কাঠামো প্যানেল প্রসারিত করুন",
+      collapsePreview: "প্রিভিউ প্যানেল সংকুচিত করুন",
+      expandPreview: "প্রিভিউ প্যানেল প্রসারিত করুন",
+      editRecipients: "প্রাপক সম্পাদনা",
+      privateUploadUnavailableTitle: "ব্যক্তিগত এজেন্ডা আপলোড স্টেজিং উপলব্ধ নয়",
+      privateUploadUnavailableBody:
+        "নতুন এজেন্ডা সংযুক্তি চূড়ান্ত অনুমোদনের আগে ব্যক্তিগত থাকে এবং ব্যাকএন্ড স্টেজিং সার্ভিস (C05) প্রয়োজন, যা এখনো এই পরিবেশে চালু নয়। আপনি অনুমোদিত ডকুমেন্ট লাইব্রেরি সংস্করণ যুক্ত করতে পারবেন।",
     },
     templates: {
       heading: "ডকুমেন্ট ফরম্যাট নির্বাচন করুন",
       subheading: "টেমপ্লেট শুধুমাত্র উপস্থাপনা পরিবর্তন করে; সব আইটেম, তথ্য ও নথি অপরিবর্তিত থাকে।",
-      backToBuilder: "বিল্ডারে ফিরুন",
-      continueToSend: "চূড়ান্ত প্রেরণে যান",
+      backToBuilder: "ফিরুন",
+      continueToPreview: "এগিয়ে যান",
+      continueToSend: "এগিয়ে যান",
+    },
+    finalPreview: {
+      heading: "চূড়ান্ত প্রিভিউ",
+      subheading: "প্রেরণ করার আগে সম্পূর্ণ ফরম্যাট করা এজেন্ডা ডকুমেন্ট এবং প্রাপক তালিকা যাচাই করুন।",
+      backToTemplates: "ফিরুন",
+      continueToSend: "প্রেরণে এগিয়ে যান",
+      recipientsSummaryLabel: "প্রাপক সারসংক্ষেপ",
     },
     send: {
       heading: "অনুমোদনের জন্য এজেন্ডা পাঠান",
+      backToFinalPreview: "ফিরুন",
       toLabel: "প্রাপক অনুমোদনকারী (To)",
       ccLabel: "সিসি (শুধু দেখা ও মন্তব্য)",
       subjectLabel: "বিষয়",
@@ -260,6 +351,13 @@ export const AGENDA_STUDIO_COPY: Record<
       sendForApproval: "অনুমোদনের জন্য পাঠান",
       sendAndApproveOwn: "পাঠান ও নিজ এজেন্ডা অনুমোদন করুন",
       sendAndApprovePart: "পাঠান ও আমার অংশ অনুমোদন করুন",
+    },
+    dirtyClose: {
+      title: "অসংরক্ষিত পরিবর্তন",
+      message: "এই খসড়া এজেন্ডায় অসংরক্ষিত পরিবর্তন রয়েছে। বন্ধ করার আগে খসড়া সংরক্ষণ করুন অথবা স্থানীয় পরিবর্তন বাতিল করুন।",
+      saveAndClose: "খসড়া সংরক্ষণ ও বন্ধ",
+      discardChanges: "অসংরক্ষিত পরিবর্তন বাতিল",
+      cancel: "বাতিল",
     },
     review: {
       agendaTab: "এজেন্ডা",

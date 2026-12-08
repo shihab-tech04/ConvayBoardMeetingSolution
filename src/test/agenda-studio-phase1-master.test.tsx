@@ -371,21 +371,24 @@ describe("Convay Agenda Studio Phase 1 Master Acceptance (P1-01 to P1-30)", () =
       );
     });
 
-    // Click Choose Template -> opens pendingNavigationConfirm (never window.confirm)
+    // Clicking close/returnToRegister with dirty edits opens pendingNavigationConfirm (never window.confirm)
     act(() => {
-      result.current.goToTemplates();
+      result.current.returnToRegister();
     });
     expect(result.current.pendingNavigationConfirm).toBeTruthy();
+    act(() => {
+      result.current.setPendingNavigationConfirm(null);
+    });
 
-    // Confirm Save & Continue -> saves description AND transitions to templates without stale closure error!
+    // V2.0 B06: "Save and proceed to next" flushes dirty drafts automatically (no discard-to-proceed shortcut) and advances to templates
     await act(async () => {
-      await result.current.confirmSaveAndContinueNavigation();
+      await result.current.goToTemplates();
     });
     expect(result.current.stage).toBe("templates");
 
-    // Now attempt goToSendFromTemplates when applyAgendaBatch rejects -> stays on templates!
+    // Now attempt goToFinalPreviewFromTemplates when applyAgendaBatch rejects -> stays on templates!
     await act(async () => {
-      await result.current.goToSendFromTemplates();
+      await result.current.goToFinalPreviewFromTemplates();
     });
     expect(applyAgendaBatchSpy).toHaveBeenCalledTimes(2);
     expect(result.current.stage).toBe("templates");
