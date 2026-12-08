@@ -22,7 +22,7 @@ import { AgendaOutlinePanel } from "./AgendaOutlinePanel";
 import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
 import { AgendaComposerWorkspace } from "./AgendaComposerWorkspace";
 import { buildStudioOutlineNodes, type DropPlacement } from "./agendaHierarchyEngine";
-import type { ScopedComposerStateManager } from "./agendaComposerStore";
+import { normalizeComparableHtml, type ScopedComposerStateManager } from "./agendaComposerStore";
 import type { AgendaAiTransport } from "./agendaAiAdapter";
 import type { AgendaStudioBackendCapabilities } from "./agendaStudioApi";
 import type {
@@ -70,7 +70,9 @@ export interface AgendaThreeColumnBuilderProps {
   onUploadDocument: (itemId: string) => void;
   onToggleDocumentLink: (itemId: string, docId: string) => void;
   onUnlinkDocument: (itemId: string, docId: string) => void;
-  onPreviewDocument: (itemId: string, docId: string) => void;
+  onPreviewDocument: (itemId: string, docId: string, versionId?: string) => void;
+  onUnlinkStagedAttachment?: (itemId: string, linkId: string, uploadId: string) => void;
+  onPreviewStagedAttachment?: (uploadId: string, fileName: string) => void;
   onDirtyChange: (dirty: boolean) => void;
   onMetaDirtyChange?: (itemId: string, patch: Record<string, unknown> | null) => void;
 }
@@ -116,6 +118,8 @@ export function AgendaThreeColumnBuilder({
   onToggleDocumentLink,
   onUnlinkDocument,
   onPreviewDocument,
+  onUnlinkStagedAttachment,
+  onPreviewStagedAttachment,
   onDirtyChange,
   onMetaDirtyChange,
 }: AgendaThreeColumnBuilderProps) {
@@ -152,13 +156,90 @@ export function AgendaThreeColumnBuilder({
   const [rightPct, setRightPct] = useState(36);
   const [zoom, setZoom] = useState(1);
 
-  // Live working-draft overlays for real-time Preview sync without mutating persisted records
+  // R2-07: Live working-draft overlays derived from scoped composerManager + local edits.
+  // Never wiped by unrelated registry refreshes while unsaved edits still differ from persisted records.
   const [liveOverrides, setLiveOverrides] = useState<Record<string, Partial<AgendaExtendedSubmission>>>({});
 
-  // Clear live overrides whenever persisted root/children version updates after save/refresh
+  const allRows = useMemo(
+    () => [root, ...childItems.filter((c) => c.id !== root.id)],
+    [root, childItems],
+  );
+
+  // Reconcile local liveOverrides only when an item's persisted record matches or switches agenda/version
+  const lastScopeKeyRef = useRef<string>(`${root.id}:${studioMeta.business_version}`);
   useEffect(() => {
-    setLiveOverrides({});
-  }, [root, childItems, studioMeta.business_version]);
+    const scopeKey = `${root.id}:${studioMeta.business_version}`;
+    if (lastScopeKeyRef.current !== scopeKey) {
+      lastScopeKeyRef.current = scopeKey;
+      setLiveOverrides({});
+      return;
+    }
+    setLiveOverrides((prev) => {
+      const next: Record<string, Partial<AgendaExtendedSubmission>> = {};
+      let changed = false;
+      for (const [itemId, ov] of Object.entries(prev)) {
+        const persisted = allRows.find((r) => r.id === itemId) as AgendaExtendedSubmission | undefined;
+        if (!persisted) {
+          changed = true;
+          continue;
+        }
+        const remaining: Partial<AgendaExtendedSubmission> = {};
+        for (const [k, v] of Object.entries(ov)) {
+          if (k === "description") {
+            if (normalizeComparableHtml(String(v ?? "")) !== normalizeComparableHtml(persisted.description ?? "")) {
+              remaining.description = v as string;
+            } else {
+              changed = true;
+            }
+          } else {
+            const persistedVal = (persisted as unknown as Record<string, unknown>)[k];
+            if (persistedVal !== v) {
+              (remaining as Record<string, unknown>)[k] = v;
+            } else {
+              changed = true;
+            }
+          }
+        }
+        if (Object.keys(remaining).length > 0) {
+          next[itemId] = remaining;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [allRows, root.id, studioMeta.business_version]);
+
+  // Merge scoped composerManager pending drafts + meta patches with liveOverrides so Preview stays strictly synced
+  const mergedLiveOverrides = useMemo(() => {
+    const out: Record<string, Partial<AgendaExtendedSubmission>> = { ...liveOverrides };
+    for (const row of allRows) {
+      const storedDraft = composerManager.getDraft(
+        {
+          agendaId: root.id,
+          versionNumber: studioMeta.business_version,
+          itemId: row.id,
+          mode: "write",
+          userId: composerScope?.userId,
+          tenantId: composerScope?.tenantId,
+        },
+        row.description ?? "",
+      );
+      if (normalizeComparableHtml(storedDraft) !== normalizeComparableHtml(row.description ?? "")) {
+        out[row.id] = { ...(out[row.id] ?? {}), description: storedDraft };
+      }
+      const pendingMeta = composerManager.getPendingMetaPatch(
+        root.id,
+        studioMeta.business_version,
+        row.id,
+        composerScope,
+      );
+      if (pendingMeta) {
+        out[row.id] = { ...(out[row.id] ?? {}), ...(pendingMeta as Partial<AgendaExtendedSubmission>) };
+      }
+    }
+    return out;
+  }, [allRows, composerManager, composerScope, liveOverrides, root.id, studioMeta.business_version]);
 
   const handleLiveDescriptionChange = useCallback((itemId: string, html: string) => {
     setLiveOverrides((prev) => ({
@@ -198,10 +279,6 @@ export function AgendaThreeColumnBuilder({
     resizeCleanupRef.current?.();
   }, []);
 
-  const allRows = useMemo(
-    () => [root, ...childItems.filter((c) => c.id !== root.id)],
-    [root, childItems],
-  );
   const outlineNodes = useMemo(
     () => buildStudioOutlineNodes(root.id, "0", allRows),
     [root.id, allRows],
@@ -315,14 +392,11 @@ export function AgendaThreeColumnBuilder({
             overflow: "hidden",
           }}
         >
-          <button
-            type="button"
-            onClick={onBackToSetup}
+          <h1
+            data-testid="builder-header-title"
             style={{
-              border: "none",
-              backgroundColor: "transparent",
+              margin: 0,
               padding: "2px 4px",
-              cursor: "pointer",
               fontSize: isCompactHeader ? "0.82rem" : "0.88rem",
               fontWeight: 700,
               color: "var(--color-text-primary)",
@@ -332,10 +406,10 @@ export function AgendaThreeColumnBuilder({
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
             }}
-            title={locale === "bn" ? "শিরোনাম ও প্রাপক সম্পাদনা করুন" : "Edit Agenda Name & Recipients"}
+            title={root.agenda_title || "Untitled Agenda"}
           >
             {root.agenda_title || "Untitled Agenda"}
-          </button>
+          </h1>
           <span
             style={{
               fontSize: "0.72rem",
@@ -561,6 +635,7 @@ export function AgendaThreeColumnBuilder({
               governanceBodyOptions={governanceBodyOptions}
               governanceBodies={governanceBodies}
               docLinks={docLinks}
+              stagedAttachments={studioMeta.staged_attachments}
               documents={documents}
               versions={versions}
               saving={saving}
@@ -580,6 +655,8 @@ export function AgendaThreeColumnBuilder({
               onToggleDocumentLink={onToggleDocumentLink}
               onUnlinkDocument={onUnlinkDocument}
               onPreviewDocument={onPreviewDocument}
+              onUnlinkStagedAttachment={onUnlinkStagedAttachment}
+              onPreviewStagedAttachment={onPreviewStagedAttachment}
             />
           </main>
         )}
@@ -680,7 +757,8 @@ export function AgendaThreeColumnBuilder({
                 studioMeta={studioMeta}
                 locale={locale}
                 selectedItemId={selectedNode.item.id}
-                liveOverridesByItemId={liveOverrides}
+                liveOverridesByItemId={mergedLiveOverrides}
+                stagedAttachments={studioMeta.staged_attachments}
                 onSelectItem={(id) => {
                   onSelectItem(id);
                   if (isMobile) setMobilePane("compose");

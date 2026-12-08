@@ -1,18 +1,25 @@
 import { convayAuth } from "../../../services/supabase/convayAuth";
 import type { AgendaDocumentLink, AgendaSubmission } from "../../../data/boardMeetingData";
-import type { AgendaStudioMetadata, AgendaTemplateKey } from "./agendaStudioTypes";
+import type { AccessSnapshot } from "../../../services/supabase/convayAccess";
+import type {
+  AgendaStagedAttachmentLink,
+  AgendaStudioMetadata,
+  AgendaTemplateKey,
+} from "./agendaStudioTypes";
 
 /**
- * Canonical A09 SQL RPC operation names for `public.convay_agenda_studio(p_operation, p_request)`.
- * SQL/RLS implementation is owned by the backend workstream (C01-C06).
+ * Provisional A09 SQL RPC operation names for `public.convay_agenda_studio(p_operation, p_request)`.
+ * Contract revision and exact operation registry must be confirmed by the SQL owner (C01-C16).
  */
 export type AgendaStudioRpcOperation =
   | "capabilities"
+  | "result"
   | "setup_create"
   | "setup_update"
   | "draft_read"
   | "draft_save_batch"
   | "item_mutate"
+  | "recipients_search"
   | "template_confirm"
   | "attachment_reserve"
   | "attachment_complete"
@@ -31,14 +38,124 @@ export type AgendaStudioErrorCode =
   | "CONFLICT"
   | "DEPENDENCY_UNAVAILABLE"
   | "INVALID_STATE"
+  | "INVALID_SNAPSHOT"
+  | "UNKNOWN_COMMIT"
+  | "QUOTA_EXCEEDED"
   | "UNAVAILABLE"
   | "NETWORK";
 
+const KNOWN_ERROR_CODES = new Set<AgendaStudioErrorCode>([
+  "FORBIDDEN",
+  "VALIDATION",
+  "CONFLICT",
+  "DEPENDENCY_UNAVAILABLE",
+  "INVALID_STATE",
+  "INVALID_SNAPSHOT",
+  "UNKNOWN_COMMIT",
+  "QUOTA_EXCEEDED",
+  "UNAVAILABLE",
+  "NETWORK",
+]);
+
+const MUTATION_OPERATIONS = new Set<AgendaStudioRpcOperation>([
+  "setup_create",
+  "setup_update",
+  "draft_save_batch",
+  "item_mutate",
+  "template_confirm",
+  "attachment_reserve",
+  "attachment_complete",
+  "attachment_link",
+  "attachment_unlink",
+  "send_submit",
+  "review_decision",
+  "comment_post",
+  "version_create",
+]);
+
+const REQUIRED_C05_STAGING_OPERATIONS = [
+  "attachment_reserve",
+  "attachment_complete",
+  "attachment_link",
+  "attachment_unlink",
+  "attachment_read",
+  "attachment_list_library",
+] as const;
+
+export const SUPPORTED_STUDIO_CONTRACT_REVISIONS = new Set(["1", "2", "v1", "v2", "v2.0"]);
+
+// ── RFC 4122 UUID & Decimal-String Revision Helpers (R2-02) ──────────────────
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const DECIMAL_REVISION_REGEX = /^[1-9]\d*$/;
+
+export function isValidUuid(value?: string | null): boolean {
+  return typeof value === "string" && UUID_REGEX.test(value.trim());
+}
+
+export function createStudioRequestId(): string {
+  if (typeof globalThis.crypto !== "undefined") {
+    if (typeof globalThis.crypto.randomUUID === "function") {
+      return globalThis.crypto.randomUUID();
+    }
+    if (typeof globalThis.crypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(16);
+      globalThis.crypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 0x0f) | 0x40; // version 4
+      bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 4122 variant
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+  }
+  throw new AgendaStudioApiError({
+    code: "DEPENDENCY_UNAVAILABLE",
+    message: "Cryptographic UUID generator is unavailable in this browser context.",
+  });
+}
+
+export function isValidRevisionDecimalString(value: unknown): value is string {
+  return typeof value === "string" && DECIMAL_REVISION_REGEX.test(value.trim());
+}
+
+export function toRevisionDecimalString(value: string | number | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value) || value < 1) return null;
+    return String(value);
+  }
+  const trimmed = value.trim();
+  return DECIMAL_REVISION_REGEX.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Builds a deterministic capability cache key scoped by authenticated actor,
+ * active tenant, AND relevant access context (roles & permissions).
+ */
+export function buildCapabilityScopeKey(
+  userId: string,
+  tenantId: string,
+  access?: Pick<AccessSnapshot, "is_super_admin" | "effective_permissions" | "user_role_ids" | "company_admin_tenant_ids"> | null,
+): string {
+  const perms = Array.isArray(access?.effective_permissions)
+    ? [...access.effective_permissions].sort(compareUtf8CodeUnits).join(",")
+    : "";
+  const roles = Array.isArray(access?.user_role_ids)
+    ? [...access.user_role_ids].sort(compareUtf8CodeUnits).join(",")
+    : "";
+  const companyTenants = Array.isArray(access?.company_admin_tenant_ids)
+    ? [...access.company_admin_tenant_ids].sort(compareUtf8CodeUnits).join(",")
+    : "";
+  const flags = `${access?.is_super_admin ? "1" : "0"}:${companyTenants}`;
+  return `${userId || "anon"}::${tenantId || "default"}::${flags}::${roles}::${perms}`;
+}
+
 export interface AgendaStudioRpcRequest<TArgs = Record<string, unknown>> {
+  /** Mandatory RFC 4122 UUID */
   request_id: string;
   root_id?: string | null;
   version_no?: number | null;
-  expected_revision?: number | null;
+  /** Mandatory positive decimal string on mutations (null on create/read/capabilities/result) */
+  expected_revision?: string | null;
   args: TArgs;
 }
 
@@ -47,7 +164,8 @@ export interface AgendaStudioRpcSuccess<TData = Record<string, unknown>> {
   request_id: string;
   root_id?: string | null;
   version_no?: number | null;
-  revision?: number | null;
+  /** Decimal string revision returned by server */
+  revision?: string | null;
   status?: string | null;
   server_time?: string;
   data: TData;
@@ -70,22 +188,38 @@ export type AgendaStudioRpcEnvelope<TData = Record<string, unknown>> =
 export interface AgendaStudioBackendCapabilities {
   probed: boolean;
   rpcAvailable: boolean;
-  /** C05 private staged upload bucket + reserve/complete/promote RPCs */
+  contractRevision?: string | null;
+  /** C01/C02 authoritative create/read/save RPC availability */
+  authoritativeWriteReadAvailable: boolean;
+  /** C04 scoped server-side recipient search availability */
+  scopedRecipientsAvailable: boolean;
+  /** C05 private staged upload bucket + ALL required sub-ops (reserve/complete/link/unlink/read/list_library) */
   privateUploadStagingAvailable: boolean;
-  /** C06 template confirmation + content hash enforcement */
+  /** C06 server-acknowledged template confirmation + SHA-256 enforcement */
   templateHashConfirmationAvailable: boolean;
-  /** C01-C04 authoritative Studio RPC operations */
+  /** Phase 2 C07 submit/send authoritative RPC availability */
+  c07SubmitAvailable: boolean;
+  /** Phase 2 C08 review decision / self-approve authoritative RPC availability */
+  c08DecideAvailable: boolean;
+  /** Exact declared operation list from server */
   studioRpcOperations: string[];
+  transientError?: boolean;
   reason?: string;
 }
 
 export const DEFAULT_FAIL_CLOSED_CAPABILITIES: AgendaStudioBackendCapabilities = {
   probed: false,
   rpcAvailable: false,
+  contractRevision: null,
+  authoritativeWriteReadAvailable: false,
+  scopedRecipientsAvailable: false,
   privateUploadStagingAvailable: false,
   templateHashConfirmationAvailable: false,
+  c07SubmitAvailable: false,
+  c08DecideAvailable: false,
   studioRpcOperations: [],
-  reason: "Private agenda attachment staging (C05) is awaiting backend capability verification.",
+  transientError: false,
+  reason: "Agenda Studio backend capabilities (C01-C06) are awaiting verification.",
 };
 
 export class AgendaStudioApiError extends Error {
@@ -119,7 +253,8 @@ export class AgendaStudioApiError extends Error {
  * 23514 -> INVALID_STATE
  */
 export function mapSqlStateToStudioErrorCode(sqlState?: string | null, httpStatus?: number): AgendaStudioErrorCode {
-  switch ((sqlState ?? "").trim()) {
+  const normalized = (sqlState ?? "").trim();
+  switch (normalized) {
     case "42501":
       return "FORBIDDEN";
     case "22023":
@@ -131,9 +266,14 @@ export function mapSqlStateToStudioErrorCode(sqlState?: string | null, httpStatu
     case "23514":
       return "INVALID_STATE";
     default:
+      if (KNOWN_ERROR_CODES.has(normalized as AgendaStudioErrorCode)) {
+        return normalized as AgendaStudioErrorCode;
+      }
       if (httpStatus === 401 || httpStatus === 403) return "FORBIDDEN";
       if (httpStatus === 409) return "CONFLICT";
-      if (httpStatus === 404 || httpStatus === 501) return "UNAVAILABLE";
+      if (httpStatus === 429) return "QUOTA_EXCEEDED";
+      if (httpStatus === 404 || httpStatus === 501 || httpStatus === 503) return "UNAVAILABLE";
+      if (httpStatus && httpStatus >= 500) return "UNKNOWN_COMMIT";
       if (httpStatus && httpStatus >= 400 && httpStatus < 500) return "VALIDATION";
       return "UNAVAILABLE";
   }
@@ -248,15 +388,162 @@ export function validateAgendaStagedUploadFile(file: {
   return { valid: true, extension: ext };
 }
 
-// ── Deterministic Content SHA-256 for C06 Template Confirmation ───────────────
+/**
+ * R2-03: Strict HTTPS validation for scoped expiring upload/download URLs.
+ */
+export function validateSignedTransferUrl(url?: string | null): boolean {
+  if (!url || typeof url !== "string") return false;
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === "https:" && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export async function readFileBytes(file: Blob): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === "function") {
+    return new Uint8Array(await file.arrayBuffer());
+  }
+  if (typeof FileReader !== "undefined") {
+    return await new Promise<Uint8Array>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+      reader.onerror = () => reject(reader.error ?? new Error("Could not read file bytes."));
+      reader.readAsArrayBuffer(file);
+    });
+  }
+  throw new AgendaStudioApiError({
+    code: "DEPENDENCY_UNAVAILABLE",
+    message: "Unable to read local file bytes for SHA-256 verification.",
+  });
+}
+
+export interface SignedByteUploadParams {
+  uploadUrl: string;
+  bytes: Uint8Array;
+  mimeType: string;
+  signal?: AbortSignal;
+  onProgress?: (percent: number) => void;
+}
+
+export async function uploadBytesToSignedUrl(params: SignedByteUploadParams): Promise<void> {
+  const { uploadUrl, bytes, mimeType, signal, onProgress } = params;
+  if (!validateSignedTransferUrl(uploadUrl)) {
+    throw new AgendaStudioApiError({
+      code: "VALIDATION",
+      message: "Backend returned an invalid or non-HTTPS upload URL. Upload aborted safely.",
+    });
+  }
+  if (signal?.aborted) {
+    throw new AgendaStudioApiError({
+      code: "NETWORK",
+      message: "Upload cancelled.",
+      retryable: true,
+    });
+  }
+
+  onProgress?.(5);
+  const bodyBlob = new Blob([bytes.buffer as ArrayBuffer], { type: mimeType || "application/octet-stream" });
+
+  let res: Response;
+  try {
+    res = await fetch(uploadUrl, {
+      method: "PUT",
+      headers: {
+        "Content-Type": mimeType || "application/octet-stream",
+      },
+      body: bodyBlob,
+      signal,
+    });
+  } catch (error) {
+    const aborted = Boolean(signal?.aborted) || (error instanceof DOMException && error.name === "AbortError");
+    throw new AgendaStudioApiError({
+      code: aborted ? "NETWORK" : "UNKNOWN_COMMIT",
+      message: aborted
+        ? "Upload cancelled before completion."
+        : error instanceof Error
+          ? error.message
+          : "Network error transferring private attachment bytes.",
+      retryable: true,
+    });
+  }
+
+  if (!res.ok) {
+    const expired = res.status === 401 || res.status === 403 || res.status === 410;
+    throw new AgendaStudioApiError({
+      code: expired ? "FORBIDDEN" : res.status >= 500 ? "UNKNOWN_COMMIT" : "VALIDATION",
+      message: expired
+        ? "Upload URL expired or was rejected by storage policy. Please retry."
+        : `Private attachment upload failed with HTTP ${res.status}.`,
+      retryable: expired || res.status >= 500,
+    });
+  }
+  onProgress?.(100);
+}
+
+// ── R2-05: Real Cryptographic FIPS 180-4 SHA-256 & Canonical Serialization ────
+
+export function compareUtf8CodeUnits(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+export function canonicalizeJsonValue(value: unknown): unknown {
+  if (value === null || value === undefined) return null;
+  if (Array.isArray(value)) {
+    return value.map((entry) => canonicalizeJsonValue(entry));
+  }
+  if (typeof value === "object") {
+    const rec = value as Record<string, unknown>;
+    const sortedKeys = Object.keys(rec).sort(compareUtf8CodeUnits);
+    const out: Record<string, unknown> = {};
+    for (const k of sortedKeys) {
+      if (rec[k] !== undefined) {
+        out[k] = canonicalizeJsonValue(rec[k]);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Computes a genuine FIPS 180-4 SHA-256 hex digest using Web Crypto SubtleCrypto.
+ * Fails closed (throws AgendaStudioApiError) if Web Crypto SHA-256 is unavailable —
+ * NEVER falls back to a non-cryptographic or custom toy hash.
+ */
+export async function computeSha256Hex(input: string | Uint8Array): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle || typeof subtle.digest !== "function") {
+    throw new AgendaStudioApiError({
+      code: "DEPENDENCY_UNAVAILABLE",
+      message: "Cryptographic SHA-256 (Web Crypto SubtleCrypto) is unavailable in this environment.",
+      retryable: false,
+    });
+  }
+  const rawBytes =
+    typeof input === "string"
+      ? new TextEncoder().encode(input)
+      : input;
+  const copy = new Uint8Array(rawBytes.byteLength);
+  copy.set(rawBytes);
+  const digest = await subtle.digest("SHA-256", copy);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
 
 export function buildCanonicalAgendaHashPayload(params: {
   root: AgendaSubmission;
   items: readonly AgendaSubmission[];
   studioMeta: AgendaStudioMetadata;
   docLinks: readonly AgendaDocumentLink[];
+  stagedAttachments?: readonly AgendaStagedAttachmentLink[];
 }): string {
   const { root, items, studioMeta, docLinks } = params;
+  const stagedList = params.stagedAttachments ?? studioMeta.staged_attachments ?? [];
+
   const activeItems = items
     .filter((i) => i.id !== root.id && i.approval_status !== "Archived")
     .sort((a, b) => {
@@ -265,78 +552,95 @@ export function buildCanonicalAgendaHashPayload(params: {
       if (la !== lb) return la - lb;
       const pa = a.parent_agenda_id ?? "";
       const pb = b.parent_agenda_id ?? "";
-      if (pa !== pb) return pa.localeCompare(pb);
+      if (pa !== pb) return compareUtf8CodeUnits(pa, pb);
       const oa = a.display_order ?? 0;
       const ob = b.display_order ?? 0;
       if (oa !== ob) return oa - ob;
-      return a.id.localeCompare(b.id);
+      return compareUtf8CodeUnits(a.id, b.id);
     });
 
   const activeIds = new Set([root.id, ...activeItems.map((i) => i.id)]);
-  const sortedLinks = docLinks
+
+  const sortedLibraryLinks = docLinks
     .filter((l) => activeIds.has(l.agenda_id))
     .map((l) => ({
+      origin: "library",
       agenda_id: l.agenda_id,
       document_id: l.document_id,
       document_version_id: l.document_version_id ?? "",
       display_order: l.display_order ?? 0,
     }))
     .sort((a, b) =>
-      `${a.agenda_id}:${a.document_id}:${a.document_version_id}`.localeCompare(
-        `${b.agenda_id}:${b.document_id}:${b.document_version_id}`,
+      compareUtf8CodeUnits(
+        `${a.agenda_id}\0${a.display_order}\0${a.document_id}\0${a.document_version_id}`,
+        `${b.agenda_id}\0${b.display_order}\0${b.document_id}\0${b.document_version_id}`,
+      ),
+    );
+
+  const sortedStagedLinks = stagedList
+    .filter((s) => activeIds.has(s.agenda_id))
+    .map((s) => ({
+      origin: "staged",
+      agenda_id: s.agenda_id,
+      upload_id: s.upload_id,
+      file_name: s.file_name,
+      mime_type: s.mime_type,
+      bytes: s.bytes,
+      sha256: s.sha256,
+      display_order: s.display_order ?? 0,
+    }))
+    .sort((a, b) =>
+      compareUtf8CodeUnits(
+        `${a.agenda_id}\0${a.display_order}\0${a.upload_id}\0${a.sha256}`,
+        `${b.agenda_id}\0${b.display_order}\0${b.upload_id}\0${b.sha256}`,
       ),
     );
 
   const normalizeRow = (r: AgendaSubmission) => {
     const rec = r as unknown as Record<string, unknown>;
     return {
-      id: r.id,
-      parent_agenda_id: r.parent_agenda_id ?? "",
-      agenda_level: r.agenda_level ?? 1,
-      display_order: r.display_order ?? 0,
-      agenda_title: (r.agenda_title ?? "").trim(),
-      agenda_reference: (r.agenda_reference ?? "").trim(),
-      committee: (r.committee ?? "").trim(),
-      governance_body_id: typeof rec.governance_body_id === "string" ? rec.governance_body_id : "",
-      meeting_type: (r.meeting_type ?? "").trim(),
       agenda_category: (r.agenda_category ?? "").trim(),
-      submitting_division: (r.submitting_division ?? "").trim(),
-      owner_user_id: r.owner_user_id ?? "",
-      presenter_user_id: typeof rec.presenter_user_id === "string" ? rec.presenter_user_id : "",
-      purpose: (r.purpose ?? "").trim(),
-      priority: (r.priority ?? "").trim(),
-      confidentiality: (r.confidentiality ?? "").trim(),
-      voting_required: (r.voting_required ?? "").trim(),
-      estimated_duration: (r.estimated_duration ?? "").trim(),
-      preferred_meeting_date: (r.preferred_meeting_date ?? "").trim(),
-      proposed_decision: (r.proposed_decision ?? "").trim(),
-      financial_impact: (r.financial_impact ?? "").trim(),
+      agenda_level: r.agenda_level ?? 1,
+      agenda_reference: (r.agenda_reference ?? "").trim(),
+      agenda_title: (r.agenda_title ?? "").trim(),
       background_summary: typeof rec.background_summary === "string" ? rec.background_summary.trim() : "",
+      committee: (r.committee ?? "").trim(),
+      confidentiality: (r.confidentiality ?? "").trim(),
       description: (r.description ?? "").trim(),
+      display_order: r.display_order ?? 0,
+      estimated_duration: (r.estimated_duration ?? "").trim(),
+      financial_impact: (r.financial_impact ?? "").trim(),
+      governance_body_id: typeof rec.governance_body_id === "string" ? rec.governance_body_id.trim() : "",
+      id: r.id,
+      meeting_type: (r.meeting_type ?? "").trim(),
+      owner_user_id: r.owner_user_id ?? "",
+      parent_agenda_id: r.parent_agenda_id ?? "",
+      preferred_meeting_date: (r.preferred_meeting_date ?? "").trim(),
+      presenter_user_id: typeof rec.presenter_user_id === "string" ? rec.presenter_user_id.trim() : "",
+      priority: (r.priority ?? "").trim(),
+      proposed_decision: (r.proposed_decision ?? "").trim(),
+      purpose: (r.purpose ?? "").trim(),
+      submitting_division: (r.submitting_division ?? "").trim(),
+      voting_required: (r.voting_required ?? "").trim(),
     };
   };
 
-  return JSON.stringify({
-    v: studioMeta.business_version,
+  const canonicalObject = canonicalizeJsonValue({
+    schema_version: "convay.agenda.v2",
+    business_version: studioMeta.business_version,
+    template_key: studioMeta.template_key,
+    template_revision: studioMeta.template_revision,
+    subject: (studioMeta.subject ?? "").trim(),
+    message: (studioMeta.message ?? "").trim(),
     root: normalizeRow(root),
     items: activeItems.map(normalizeRow),
-    to: studioMeta.recipients_to.map((r) => r.user_id).sort(),
-    cc: studioMeta.recipients_cc.map((r) => r.user_id).sort(),
-    links: sortedLinks,
+    recipients_to: studioMeta.recipients_to.map((r) => r.user_id).sort(compareUtf8CodeUnits),
+    recipients_cc: studioMeta.recipients_cc.map((r) => r.user_id).sort(compareUtf8CodeUnits),
+    attachments_library: sortedLibraryLinks,
+    attachments_staged: sortedStagedLinks,
   });
-}
 
-function fallbackDeterministicHex256(input: string): string {
-  // Deterministic 256-bit digest fallback for environments without SubtleCrypto
-  const seeds = [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35, 0x27d4eb2f, 0x165667b1, 0xd6e8feb8, 0xa5a3564e];
-  const lanes = [...seeds];
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input.charCodeAt(i);
-    for (let l = 0; l < lanes.length; l += 1) {
-      lanes[l] = Math.imul(lanes[l] ^ (ch + l * 31 + i), 16777619) >>> 0;
-    }
-  }
-  return lanes.map((n) => n.toString(16).padStart(8, "0")).join("");
+  return JSON.stringify(canonicalObject);
 }
 
 export async function computeCanonicalContentSha256(params: {
@@ -344,23 +648,13 @@ export async function computeCanonicalContentSha256(params: {
   items: readonly AgendaSubmission[];
   studioMeta: AgendaStudioMetadata;
   docLinks: readonly AgendaDocumentLink[];
+  stagedAttachments?: readonly AgendaStagedAttachmentLink[];
 }): Promise<string> {
   const payload = buildCanonicalAgendaHashPayload(params);
-  try {
-    if (typeof crypto !== "undefined" && crypto.subtle && typeof TextEncoder !== "undefined") {
-      const bytes = new TextEncoder().encode(payload);
-      const digest = await crypto.subtle.digest("SHA-256", bytes);
-      return Array.from(new Uint8Array(digest))
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
-    }
-  } catch {
-    // Fall through to deterministic digest in non-secure test contexts
-  }
-  return fallbackDeterministicHex256(payload);
+  return computeSha256Hex(payload);
 }
 
-// ── A09 RPC Transport & Session-Scoped Capability Cache ───────────────────────
+// ── A09 RPC Transport & Scoped Capability Cache (R2-02) ──────────────────────
 
 export interface AgendaStudioRpcTransport {
   invoke<TData = Record<string, unknown>>(
@@ -368,7 +662,15 @@ export interface AgendaStudioRpcTransport {
     request: AgendaStudioRpcRequest,
     signal?: AbortSignal,
   ): Promise<AgendaStudioRpcEnvelope<TData>>;
-  probeCapabilities(scopeKey: string, signal?: AbortSignal): Promise<AgendaStudioBackendCapabilities>;
+  lookupOperationResult<TData = Record<string, unknown>>(
+    originalRequestId: string,
+    rootId?: string | null,
+    signal?: AbortSignal,
+  ): Promise<AgendaStudioRpcEnvelope<TData>>;
+  probeCapabilities(
+    scopeKey: string,
+    options?: { signal?: AbortSignal; forceRetry?: boolean },
+  ): Promise<AgendaStudioBackendCapabilities>;
   resetCapabilityCache(scopeKey?: string): void;
 }
 
@@ -376,14 +678,28 @@ export interface StagedAttachmentReserveArgs {
   item_id: string;
   file_name: string;
   mime_type: string;
-  size_bytes: number;
-  sha256?: string;
+  bytes: number;
+  sha256: string;
 }
 
 export interface StagedAttachmentReserveData {
-  staged_attachment_id: string;
+  upload_id: string;
   upload_url: string;
-  storage_path: string;
+  storage_path?: string;
+  expires_at?: string;
+}
+
+export interface StagedAttachmentCompleteArgs {
+  item_id: string;
+  upload_id: string;
+  file_name: string;
+  mime_type: string;
+  bytes: number;
+  sha256: string;
+}
+
+export interface StagedAttachmentReadData {
+  download_url: string;
   expires_at?: string;
 }
 
@@ -393,17 +709,59 @@ export interface TemplateConfirmArgs {
   content_sha256: string;
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v && typeof v === "object" && !Array.isArray(v));
+}
+
 export function createAgendaStudioRpcClient(
   rpcPath = "/rest/v1/rpc/convay_agenda_studio",
 ): AgendaStudioRpcTransport {
   const capCache = new Map<string, AgendaStudioBackendCapabilities>();
   const inflightCap = new Map<string, Promise<AgendaStudioBackendCapabilities>>();
+  const inflightControllers = new Map<string, AbortController>();
+  let cacheEpoch = 0;
 
   async function invoke<TData = Record<string, unknown>>(
     operation: AgendaStudioRpcOperation,
     request: AgendaStudioRpcRequest,
     signal?: AbortSignal,
   ): Promise<AgendaStudioRpcEnvelope<TData>> {
+    // R2-02: Enforce RFC 4122 UUID request_id
+    if (!isValidUuid(request.request_id)) {
+      return {
+        ok: false,
+        request_id: request.request_id,
+        code: "VALIDATION",
+        message: "Invalid request_id: RFC 4122 UUID is required.",
+        retryable: false,
+      };
+    }
+
+    // R2-02: Enforce mandatory decimal-string expected_revision on mutations (null only on create/read/capabilities/result)
+    const requiresRevision = MUTATION_OPERATIONS.has(operation) && operation !== "setup_create";
+    if (requiresRevision && !isValidRevisionDecimalString(request.expected_revision)) {
+      return {
+        ok: false,
+        request_id: request.request_id,
+        code: "VALIDATION",
+        message: "Mutation requires a valid decimal-string expected_revision.",
+        retryable: false,
+      };
+    }
+    if (
+      request.expected_revision !== null &&
+      request.expected_revision !== undefined &&
+      !isValidRevisionDecimalString(request.expected_revision)
+    ) {
+      return {
+        ok: false,
+        request_id: request.request_id,
+        code: "VALIDATION",
+        message: "expected_revision must be a positive decimal string or null.",
+        retryable: false,
+      };
+    }
+
     let res: Response;
     try {
       res = await convayAuth.authenticatedRequest(rpcPath, {
@@ -416,134 +774,311 @@ export function createAgendaStudioRpcClient(
         signal,
       });
     } catch (error) {
+      const aborted = Boolean(signal?.aborted) || (error instanceof DOMException && error.name === "AbortError");
       return {
         ok: false,
         request_id: request.request_id,
-        code: "NETWORK",
-        message: error instanceof Error ? error.message : "Network error calling Agenda Studio RPC.",
+        code: aborted ? "NETWORK" : MUTATION_OPERATIONS.has(operation) ? "UNKNOWN_COMMIT" : "NETWORK",
+        message: aborted
+          ? "Request was aborted."
+          : error instanceof Error
+            ? error.message
+            : "Network error calling Agenda Studio RPC.",
         retryable: true,
       };
     }
 
-    const body = (await res.json().catch(() => null)) as
-      | (Partial<AgendaStudioRpcEnvelope<TData>> & { code?: string; message?: string; hint?: string })
-      | null;
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
 
     if (!res.ok) {
-      const mappedCode = mapSqlStateToStudioErrorCode(body?.code, res.status);
+      const errObj = isPlainObject(body) ? body : {};
+      const mappedCode = mapSqlStateToStudioErrorCode(
+        typeof errObj.code === "string" ? errObj.code : undefined,
+        res.status,
+      );
       return {
         ok: false,
-        request_id: request.request_id,
+        request_id:
+          typeof errObj.request_id === "string" && isValidUuid(errObj.request_id)
+            ? errObj.request_id
+            : request.request_id,
         code: mappedCode,
         message:
-          body?.message ||
-          (res.status === 404
-            ? "Agenda Studio backend RPC (convay_agenda_studio) is not deployed on this environment."
-            : `Agenda Studio RPC failed (${res.status}).`),
-        retryable: mappedCode === "CONFLICT" || res.status >= 500,
+          typeof errObj.message === "string" && errObj.message.trim()
+            ? errObj.message
+            : res.status === 404
+              ? "Agenda Studio backend RPC (convay_agenda_studio) is not deployed on this environment."
+              : `Agenda Studio RPC failed (${res.status}).`,
+        field: typeof errObj.field === "string" ? errObj.field : undefined,
+        item_id: typeof errObj.item_id === "string" ? errObj.item_id : undefined,
+        retryable:
+          typeof errObj.retryable === "boolean"
+            ? errObj.retryable
+            : mappedCode === "CONFLICT" || mappedCode === "UNKNOWN_COMMIT" || res.status >= 500,
       };
     }
 
-    if (body && typeof body === "object" && "ok" in body) {
-      if (body.ok === true) {
-        return {
-          ok: true,
-          request_id: body.request_id ?? request.request_id,
-          root_id: body.root_id,
-          version_no: body.version_no,
-          revision: body.revision,
-          status: body.status,
-          server_time: body.server_time,
-          data: (body.data ?? {}) as TData,
-        };
-      }
-      const failBody = body as Partial<AgendaStudioRpcFailure>;
+    // R2-02: Strict response envelope validation — NEVER treat arbitrary 2xx JSON/null as success!
+    if (!isPlainObject(body) || typeof body.ok !== "boolean") {
       return {
         ok: false,
-        request_id: failBody.request_id ?? request.request_id,
-        code: (failBody.code as AgendaStudioErrorCode) || "VALIDATION",
-        message: failBody.message || "Agenda Studio request was rejected by server.",
-        field: failBody.field,
-        item_id: failBody.item_id,
-        retryable: Boolean(failBody.retryable),
+        request_id: request.request_id,
+        code: "UNKNOWN_COMMIT",
+        message: "Server returned a malformed Agenda Studio envelope; commit outcome is unknown.",
+        retryable: true,
+      };
+    }
+
+    if (body.ok === false) {
+      const rawCode = typeof body.code === "string" ? body.code : undefined;
+      const mappedCode = mapSqlStateToStudioErrorCode(rawCode, 400);
+      return {
+        ok: false,
+        request_id: typeof body.request_id === "string" ? body.request_id : request.request_id,
+        code: mappedCode,
+        message:
+          typeof body.message === "string" && body.message.trim()
+            ? body.message
+            : "Agenda Studio request was rejected by server.",
+        field: typeof body.field === "string" ? body.field : undefined,
+        item_id: typeof body.item_id === "string" ? body.item_id : undefined,
+        retryable: Boolean(body.retryable),
+      };
+    }
+
+    // body.ok === true: strictly verify echoed request_id, data object, and decimal-string revision!
+    if (typeof body.request_id !== "string" || body.request_id !== request.request_id) {
+      return {
+        ok: false,
+        request_id: request.request_id,
+        code: "UNKNOWN_COMMIT",
+        message: "Server response request_id did not match the submitted request UUID.",
+        retryable: true,
+      };
+    }
+    if (!isPlainObject(body.data)) {
+      return {
+        ok: false,
+        request_id: request.request_id,
+        code: "UNKNOWN_COMMIT",
+        message: "Server response omitted a valid data payload.",
+        retryable: true,
+      };
+    }
+    const returnedRevision = body.revision;
+    if (
+      returnedRevision !== undefined &&
+      returnedRevision !== null &&
+      !isValidRevisionDecimalString(returnedRevision)
+    ) {
+      return {
+        ok: false,
+        request_id: request.request_id,
+        code: "UNKNOWN_COMMIT",
+        message: "Server returned a non-decimal revision token.",
+        retryable: true,
+      };
+    }
+    if (MUTATION_OPERATIONS.has(operation) && !isValidRevisionDecimalString(returnedRevision)) {
+      return {
+        ok: false,
+        request_id: request.request_id,
+        code: "UNKNOWN_COMMIT",
+        message: "Mutation response did not include an authoritative decimal-string revision.",
+        retryable: true,
       };
     }
 
     return {
       ok: true,
-      request_id: request.request_id,
-      data: (body ?? {}) as TData,
+      request_id: body.request_id,
+      root_id: typeof body.root_id === "string" ? body.root_id : null,
+      version_no: typeof body.version_no === "number" ? body.version_no : null,
+      revision: typeof returnedRevision === "string" ? returnedRevision : null,
+      status: typeof body.status === "string" ? body.status : null,
+      server_time: typeof body.server_time === "string" ? body.server_time : undefined,
+      data: body.data as TData,
     };
+  }
+
+  /**
+   * R2-02: Looks up the committed outcome of an ambiguous/timed-out mutation
+   * using the EXACT SAME original RFC 4122 request UUID.
+   */
+  async function lookupOperationResult<TData = Record<string, unknown>>(
+    originalRequestId: string,
+    rootId?: string | null,
+    signal?: AbortSignal,
+  ): Promise<AgendaStudioRpcEnvelope<TData>> {
+    return invoke<TData>(
+      "result",
+      {
+        request_id: originalRequestId,
+        root_id: rootId ?? null,
+        expected_revision: null,
+        args: { lookup_request_id: originalRequestId },
+      },
+      signal,
+    );
   }
 
   async function probeCapabilities(
     scopeKey: string,
-    signal?: AbortSignal,
+    options?: { signal?: AbortSignal; forceRetry?: boolean },
   ): Promise<AgendaStudioBackendCapabilities> {
-    const cached = capCache.get(scopeKey);
-    if (cached) return cached;
-    const pending = inflightCap.get(scopeKey);
-    if (pending) return pending;
-
-    const promise = (async (): Promise<AgendaStudioBackendCapabilities> => {
-      const reqId = `cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const res = await invoke<{
-        operations?: string[];
-        private_upload_staging?: boolean;
-        template_hash_confirmation?: boolean;
-      }>("capabilities", { request_id: reqId, args: {} }, signal);
-
-      let result: AgendaStudioBackendCapabilities;
-      if (!res.ok) {
-        result = {
-          probed: true,
-          rpcAvailable: false,
-          privateUploadStagingAvailable: false,
-          templateHashConfirmationAvailable: false,
-          studioRpcOperations: [],
-          reason:
-            res.code === "FORBIDDEN"
-              ? "Your account is not permitted to use private agenda attachment staging."
-              : "Private agenda attachment staging (C05) is awaiting backend SQL/Storage deployment. Choose an existing Document Library version or wait for backend staging deployment.",
-        };
-      } else {
-        const ops = Array.isArray(res.data?.operations) ? res.data.operations : [];
-        const hasStaging =
-          Boolean(res.data?.private_upload_staging) ||
-          (ops.includes("attachment_reserve") && ops.includes("attachment_complete"));
-        result = {
-          probed: true,
-          rpcAvailable: true,
-          privateUploadStagingAvailable: hasStaging,
-          templateHashConfirmationAvailable:
-            Boolean(res.data?.template_hash_confirmation) || ops.includes("template_confirm"),
-          studioRpcOperations: ops,
-          reason: hasStaging
-            ? undefined
-            : "Private agenda attachment staging (C05) is not enabled on this backend yet.",
-        };
-      }
-
-      capCache.set(scopeKey, result);
+    const forceRetry = Boolean(options?.forceRetry);
+    if (!forceRetry) {
+      const cached = capCache.get(scopeKey);
+      if (cached) return cached;
+      const pending = inflightCap.get(scopeKey);
+      if (pending) return pending;
+    } else {
+      const prevCtrl = inflightControllers.get(scopeKey);
+      prevCtrl?.abort();
+      inflightControllers.delete(scopeKey);
       inflightCap.delete(scopeKey);
-      return result;
+      capCache.delete(scopeKey);
+    }
+
+    const startEpoch = cacheEpoch;
+    const localController = new AbortController();
+    inflightControllers.set(scopeKey, localController);
+
+    const onExternalAbort = () => localController.abort();
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        localController.abort();
+      } else {
+        options.signal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+
+    let currentPromise: Promise<AgendaStudioBackendCapabilities> | null = null;
+    currentPromise = (async (): Promise<AgendaStudioBackendCapabilities> => {
+      try {
+        const reqId = createStudioRequestId();
+        const res = await invoke<{
+          contract_revision?: string | number;
+          operations?: string[];
+          private_upload_staging?: boolean;
+          template_hash_confirmation?: boolean;
+        }>(
+          "capabilities",
+          {
+            request_id: reqId,
+            root_id: null,
+            expected_revision: null,
+            args: {},
+          },
+          localController.signal,
+        );
+
+        let result: AgendaStudioBackendCapabilities;
+        if (!res.ok) {
+          const isTransient = res.code === "NETWORK" || res.code === "UNKNOWN_COMMIT";
+          result = {
+            ...DEFAULT_FAIL_CLOSED_CAPABILITIES,
+            probed: true,
+            transientError: isTransient,
+            reason:
+              res.code === "FORBIDDEN"
+                ? "Your account is not permitted to use Agenda Studio server capabilities."
+                : isTransient
+                  ? "Could not reach Agenda Studio capability endpoint. Retry manually once connectivity recovers."
+                  : "Agenda Studio backend contracts (C01-C06) are not deployed on this environment yet.",
+          };
+        } else {
+          const rawContractRev =
+            res.data.contract_revision !== undefined && res.data.contract_revision !== null
+              ? String(res.data.contract_revision).trim()
+              : "";
+          const contractValid = SUPPORTED_STUDIO_CONTRACT_REVISIONS.has(rawContractRev);
+          const ops = Array.isArray(res.data.operations)
+            ? res.data.operations.filter((o): o is string => typeof o === "string")
+            : [];
+          const opSet = new Set(ops);
+
+          // R2-02: Require valid contract_revision AND exact required operation sets
+          const hasAllC05Ops =
+            contractValid &&
+            REQUIRED_C05_STAGING_OPERATIONS.every((op) => opSet.has(op));
+          const hasC06 = contractValid && opSet.has("template_confirm");
+          const hasC01C02 =
+            contractValid &&
+            opSet.has("setup_create") &&
+            opSet.has("draft_read") &&
+            opSet.has("draft_save_batch");
+          const hasC04 = contractValid && opSet.has("recipients_search");
+          const hasC07 = contractValid && opSet.has("send_submit");
+          const hasC08 = contractValid && opSet.has("review_decision");
+
+          result = {
+            probed: true,
+            rpcAvailable: contractValid,
+            contractRevision: rawContractRev || null,
+            authoritativeWriteReadAvailable: hasC01C02,
+            scopedRecipientsAvailable: hasC04,
+            privateUploadStagingAvailable: hasAllC05Ops,
+            templateHashConfirmationAvailable: hasC06,
+            c07SubmitAvailable: hasC07,
+            c08DecideAvailable: hasC08,
+            studioRpcOperations: ops,
+            transientError: false,
+            reason: !contractValid
+              ? "Agenda Studio backend returned an unsupported or missing contract_revision."
+              : hasAllC05Ops
+                ? undefined
+                : "Private agenda attachment staging (C05) requires all staging operations to be deployed on the backend.",
+          };
+        }
+
+        // R2-02: Never let aborted or stale-epoch probes repopulate cache after logout/scope change!
+        if (startEpoch === cacheEpoch && !localController.signal.aborted) {
+          if (!result.transientError) {
+            capCache.set(scopeKey, result);
+          }
+          inflightCap.delete(scopeKey);
+          inflightControllers.delete(scopeKey);
+        }
+        return result;
+      } finally {
+        options?.signal?.removeEventListener("abort", onExternalAbort);
+        if (inflightControllers.get(scopeKey) === localController) {
+          inflightControllers.delete(scopeKey);
+        }
+        if (inflightCap.get(scopeKey) === currentPromise) {
+          inflightCap.delete(scopeKey);
+        }
+      }
     })();
 
-    inflightCap.set(scopeKey, promise);
-    return promise;
+    inflightCap.set(scopeKey, currentPromise);
+    return currentPromise;
   }
 
   function resetCapabilityCache(scopeKey?: string): void {
+    cacheEpoch += 1;
     if (scopeKey) {
+      inflightControllers.get(scopeKey)?.abort();
+      inflightControllers.delete(scopeKey);
       capCache.delete(scopeKey);
       inflightCap.delete(scopeKey);
     } else {
+      for (const ctrl of inflightControllers.values()) {
+        ctrl.abort();
+      }
+      inflightControllers.clear();
       capCache.clear();
       inflightCap.clear();
     }
   }
 
-  return { invoke, probeCapabilities, resetCapabilityCache };
+  return { invoke, lookupOperationResult, probeCapabilities, resetCapabilityCache };
 }
 
 export const defaultAgendaStudioRpcClient = createAgendaStudioRpcClient();

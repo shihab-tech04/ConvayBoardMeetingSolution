@@ -23,6 +23,7 @@ export interface AgendaFinalPreviewViewProps {
   versions: readonly DocumentVersion[];
   locale: AgendaUiLocale;
   saving: boolean;
+  errorMessage?: string | null;
   resolveUserName: (id: string) => string;
   onBackToTemplates: () => void;
   onContinueToSend: () => void;
@@ -43,6 +44,7 @@ export function AgendaFinalPreviewView({
   versions,
   locale,
   saving,
+  errorMessage,
   resolveUserName,
   onBackToTemplates,
   onContinueToSend,
@@ -163,6 +165,24 @@ export function AgendaFinalPreviewView({
             <p style={{ margin: "4px 0 0", fontSize: "0.84rem", color: "var(--color-text-secondary)" }}>
               {copy.subheading}
             </p>
+            {errorMessage && (
+              <div
+                role="alert"
+                data-testid="final-preview-error"
+                style={{
+                  marginTop: 10,
+                  padding: "10px 14px",
+                  borderRadius: 8,
+                  border: "1px solid var(--color-error)",
+                  backgroundColor: "var(--color-error-alpha-12)",
+                  color: "var(--color-error)",
+                  fontSize: "0.82rem",
+                  lineHeight: 1.45,
+                }}
+              >
+                {errorMessage}
+              </div>
+            )}
           </div>
 
           {/* Compact Recipient Summary */}
@@ -205,6 +225,7 @@ export function AgendaFinalPreviewView({
             root={root}
             items={childItems}
             docLinks={docLinks}
+            stagedAttachments={studioMeta.staged_attachments}
             documents={documents}
             versions={versions}
             templateKey={studioMeta.template_key}

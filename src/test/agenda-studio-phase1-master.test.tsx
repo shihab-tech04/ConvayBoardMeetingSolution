@@ -318,10 +318,17 @@ describe("Convay Agenda Studio Phase 1 Master Acceptance (P1-01 to P1-30)", () =
       description: "", // empty initially in stale closure!
     };
     const itemsRef = [root, childEmptyInitially];
+    const revMap = new Map<string, number>([
+      ["AGD-R1", 2],
+      ["AGD-C1", 2],
+    ]);
 
-    vi.spyOn(convayAuth, "registry").mockImplementation(async () => ({
-      records: itemsRef.map((p) => ({ record_id: p.id, payload: p, revision: 2 })),
-    }));
+    vi.spyOn(convayAuth, "registry").mockImplementation(async (entity) => {
+      if (entity === "bms.agenda_doc_links") return { records: [] };
+      return {
+        records: itemsRef.map((p) => ({ record_id: p.id, payload: p, revision: revMap.get(p.id) ?? 2 })),
+      };
+    });
     const applyAgendaBatchSpy = vi
       .spyOn(convayAuth, "applyAgendaBatch")
       .mockImplementationOnce(async (ops) => {
@@ -330,10 +337,34 @@ describe("Convay Agenda Studio Phase 1 Master Acceptance (P1-01 to P1-30)", () =
           if (target && op.payload && typeof (op.payload as { description?: string }).description === "string") {
             target.description = (op.payload as { description: string }).description;
           }
+          if (op.record_id) revMap.set(op.record_id, (revMap.get(op.record_id) ?? 2) + 1);
         }
         return undefined as never;
-      })
-      .mockRejectedValueOnce(new Error("Write failed")); // fails template confirm save
+      });
+
+    const invokeTemplateFail = vi.fn().mockResolvedValue({
+      ok: false,
+      code: "CONFLICT",
+      message: "Write failed",
+      retryable: true,
+    });
+    const rpcDouble = {
+      invoke: invokeTemplateFail,
+      probeCapabilities: vi.fn().mockResolvedValue({
+        probed: true,
+        rpcAvailable: true,
+        contractRevision: "2026-06-01",
+        authoritativeWriteReadAvailable: false,
+        scopedRecipientsAvailable: false,
+        privateUploadStagingAvailable: false,
+        templateHashConfirmationAvailable: true,
+        c07SubmitAvailable: false,
+        c08DecideAvailable: false,
+        studioRpcOperations: ["template_confirm"],
+      }),
+      lookupOperationResult: vi.fn(),
+      resetCapabilityCache: vi.fn(),
+    };
 
     const { result } = renderHook(() =>
       useAgendaStudioController({
@@ -344,7 +375,7 @@ describe("Convay Agenda Studio Phase 1 Master Acceptance (P1-01 to P1-30)", () =
           add: vi.fn(),
           update: vi.fn(),
           remove: vi.fn(),
-          getRevision: () => 2,
+          getRevision: (id: string) => revMap.get(id) ?? 2,
         } as never,
         linkReg: { items: [], refresh: vi.fn(), add: vi.fn(), update: vi.fn(), remove: vi.fn() } as never,
         docReg: { items: sampleDocs, refresh: vi.fn() } as never,
@@ -353,8 +384,9 @@ describe("Convay Agenda Studio Phase 1 Master Acceptance (P1-01 to P1-30)", () =
         governanceBodyOptions: ["Audit Committee"],
         access: makerAccess,
         currentUser: { id: "USR-MAKER", name: "Nadia Maker", designation: "Company Secretary" },
-        requireAgendaRevision: () => 2,
+        requireAgendaRevision: (id: string) => revMap.get(id) ?? 2,
         hasPermission: () => true,
+        studioRpcClientOverride: rpcDouble as never,
       }),
     );
 
@@ -384,13 +416,14 @@ describe("Convay Agenda Studio Phase 1 Master Acceptance (P1-01 to P1-30)", () =
     await act(async () => {
       await result.current.goToTemplates();
     });
+    expect(applyAgendaBatchSpy).toHaveBeenCalledTimes(1);
     expect(result.current.stage).toBe("templates");
 
-    // Now attempt goToFinalPreviewFromTemplates when applyAgendaBatch rejects -> stays on templates!
+    // Now attempt goToFinalPreviewFromTemplates when C06 template_confirm fails -> stays on templates!
     await act(async () => {
       await result.current.goToFinalPreviewFromTemplates();
     });
-    expect(applyAgendaBatchSpy).toHaveBeenCalledTimes(2);
+    expect(invokeTemplateFail).toHaveBeenCalledWith("template_confirm", expect.anything());
     expect(result.current.stage).toBe("templates");
   });
 

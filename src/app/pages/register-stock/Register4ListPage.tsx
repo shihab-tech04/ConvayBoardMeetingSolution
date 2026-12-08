@@ -423,6 +423,7 @@ export function Register4ListPage({
     governanceBodies,
     access,
     currentUser,
+    locale,
     requireAgendaRevision,
     hasPermission,
     aiTransportOverride,
@@ -2096,7 +2097,13 @@ export function Register4ListPage({
             }}
             onToggleDocumentLink={studio.handleToggleDocLink}
             onUnlinkDocument={(itemId, docId) => studio.requestUnlinkDoc(itemId, docId)}
-            onPreviewDocument={(_itemId, docId) => studio.handlePreviewDoc(docId)}
+            onPreviewDocument={(_itemId, docId, versionId) => studio.handlePreviewDoc(docId, versionId)}
+            onUnlinkStagedAttachment={(itemId, linkId, uploadId) =>
+              void studio.handleUnlinkStagedAttachment(itemId, linkId, uploadId)
+            }
+            onPreviewStagedAttachment={(uploadId, fileName) =>
+              void studio.handlePreviewStagedAttachment(uploadId, fileName)
+            }
             onDirtyChange={studio.setDirtyComposer}
             onMetaDirtyChange={studio.handleMetaDirtyChange}
           />
@@ -2112,6 +2119,7 @@ export function Register4ListPage({
             versions={versionReg.items}
             locale={locale}
             saving={studio.saving}
+            errorMessage={studio.actionError}
             resolveUserName={resolveUserName}
             onSelectTemplate={(key) => void studio.handleSelectTemplate(key)}
             onBackToBuilder={() => studio.setStage("builder")}
@@ -2130,6 +2138,7 @@ export function Register4ListPage({
             versions={versionReg.items}
             locale={locale}
             saving={studio.saving}
+            errorMessage={studio.actionError}
             resolveUserName={resolveUserName}
             onBackToTemplates={() => studio.setStage("templates")}
             onContinueToSend={() => void studio.goToSendFromFinalPreview()}
@@ -2420,6 +2429,9 @@ export function Register4ListPage({
           layer={isFullPageStudio ? "top" : "default"}
           title={locale === "bn" ? "নতুন ডকুমেন্ট আপলোড" : "Upload new document"}
           onClose={() => {
+            if (studio.docBusy) {
+              studio.cancelActiveUpload();
+            }
             studio.setUploaderOpen(false);
             studio.uploadTargetRef.current = null;
             setStagedUploadFile(null);
@@ -2431,15 +2443,20 @@ export function Register4ListPage({
                 type="button"
                 variant="secondary"
                 size="sm"
-                disabled={studio.docBusy}
                 onClick={() => {
+                  if (studio.docBusy) {
+                    studio.cancelActiveUpload();
+                    return;
+                  }
                   studio.setUploaderOpen(false);
                   studio.uploadTargetRef.current = null;
                   setStagedUploadFile(null);
                   setStagedUploadError(null);
                 }}
               >
-                {copy.setup.cancel}
+                {studio.docBusy
+                  ? (locale === "bn" ? "আপলোড বাতিল করুন" : "Cancel upload")
+                  : copy.setup.cancel}
               </Button>
               {studio.backendCapabilities.privateUploadStagingAvailable && (
                 <Button
@@ -2464,7 +2481,7 @@ export function Register4ListPage({
                   }}
                 >
                   {studio.docBusy
-                    ? "Uploading…"
+                    ? (studio.uploadProgressPct !== null ? `Uploading ${studio.uploadProgressPct}%…` : "Uploading…")
                     : locale === "bn"
                       ? "নতুন ডকুমেন্ট আপলোড"
                       : "Upload new document"}
@@ -2506,6 +2523,7 @@ export function Register4ListPage({
                   data-testid="agenda-c05-file-input"
                   type="file"
                   accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.png,.jpg,.jpeg"
+                  disabled={studio.docBusy}
                   onChange={(e) => {
                     const file = e.target.files?.[0] ?? null;
                     setStagedUploadFile(file);
@@ -2517,6 +2535,31 @@ export function Register4ListPage({
                     setStagedUploadError(check.valid ? null : (check.error ?? "Invalid file."));
                   }}
                 />
+                {studio.uploadProgressPct !== null && (
+                  <div
+                    role="progressbar"
+                    aria-valuenow={studio.uploadProgressPct}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    data-testid="agenda-c05-upload-progress"
+                    style={{
+                      width: "100%",
+                      height: 6,
+                      borderRadius: 4,
+                      backgroundColor: "var(--color-surface-secondary)",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: `${studio.uploadProgressPct}%`,
+                        height: "100%",
+                        backgroundColor: "var(--color-primary)",
+                        transition: "width 120ms ease",
+                      }}
+                    />
+                  </div>
+                )}
                 {stagedUploadError && (
                   <p role="alert" style={{ margin: 0, fontSize: "0.78rem", color: "var(--color-error)" }}>
                     {stagedUploadError}

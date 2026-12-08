@@ -414,16 +414,51 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master Rev01 Acceptance", ()
 
     // Controller C05 upload with test-double RPC transport (test-double verification)
     const { root, child } = makeDraftTree();
-    const invokeMock = vi.fn().mockImplementation(async (op: string) => {
+    const stagedList: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
+    vi.spyOn(convayAuth, "registry").mockImplementation(async (entity) => {
+      if (entity === "bms.agenda_doc_links") return { records: [] };
+      const rootWithStaged = {
+        ...root,
+        agenda_studio: {
+          ...((root as unknown as { agenda_studio: Record<string, unknown> }).agenda_studio),
+          staged_attachments: stagedList,
+        },
+      };
+      return {
+        records: [
+          { record_id: root.id, payload: rootWithStaged, revision: 3 },
+          { record_id: child.id, payload: child, revision: 2 },
+        ],
+      };
+    });
+
+    const invokeMock = vi.fn().mockImplementation(async (op: string, req: { request_id: string; args?: Record<string, unknown> }) => {
       if (op === "attachment_reserve") {
         return {
           ok: true,
-          request_id: "req-1",
-          data: { staged_attachment_id: "STG-1", storage_path: "private/T-1/AGD-R1/STG-1" },
+          request_id: req.request_id,
+          revision: "2",
+          data: {
+            upload_id: "STG-1",
+            upload_url: "https://storage.convay.test/private-upload/STG-1?sig=ok",
+            storage_path: "private/T-1/AGD-R1/STG-1",
+          },
         };
       }
       if (op === "attachment_complete") {
-        return { ok: true, request_id: "req-2", data: { staged_attachment_id: "STG-1" } };
+        stagedList.push({
+          origin: "staged",
+          link_id: "STL-1",
+          agenda_id: String(req.args?.item_id ?? "AGD-C1"),
+          upload_id: "STG-1",
+          file_name: String(req.args?.file_name ?? "board-memo.pdf"),
+          mime_type: String(req.args?.mime_type ?? "application/pdf"),
+          bytes: Number(req.args?.bytes ?? 9),
+          sha256: String(req.args?.sha256 ?? ""),
+          display_order: 1,
+        });
+        return { ok: true, request_id: req.request_id, revision: "3", data: { upload_id: "STG-1", linked: true, link_id: "STL-1" } };
       }
       return { ok: false, code: "UNAVAILABLE", message: "Unsupported", retryable: false };
     });
@@ -433,10 +468,24 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master Rev01 Acceptance", ()
       probeCapabilities: vi.fn().mockResolvedValue({
         probed: true,
         rpcAvailable: true,
+        contractRevision: "2026-06-01",
+        authoritativeWriteReadAvailable: false,
+        scopedRecipientsAvailable: false,
         privateUploadStagingAvailable: true,
         templateHashConfirmationAvailable: true,
-        studioRpcOperations: ["attachment_reserve", "attachment_complete", "template_confirm"],
+        c07SubmitAvailable: false,
+        c08DecideAvailable: false,
+        studioRpcOperations: [
+          "attachment_reserve",
+          "attachment_complete",
+          "attachment_link",
+          "attachment_unlink",
+          "attachment_read",
+          "attachment_list_library",
+          "template_confirm",
+        ],
       }),
+      lookupOperationResult: vi.fn(),
       resetCapabilityCache: vi.fn(),
     };
 
@@ -476,28 +525,89 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master Rev01 Acceptance", ()
       uploadOutcome = await result.current.handleUploadStagedDocument("AGD-C1", validFile);
     });
     expect(uploadOutcome.ok).toBe(true);
-    expect(invokeMock).toHaveBeenCalledWith("attachment_reserve", expect.anything());
-    expect(invokeMock).toHaveBeenCalledWith("attachment_complete", expect.anything());
+    expect(invokeMock).toHaveBeenCalledWith("attachment_reserve", expect.anything(), expect.anything());
+    expect(invokeMock).toHaveBeenCalledWith("attachment_complete", expect.anything(), expect.anything());
   });
 
   it("B05 & B06 (AT-16/AT-17/AT-18/AT-19): Authoritative readback failure fails closed, Final Preview renders between Templates & Send, and header Save draft flushes descriptions + metadata without readiness validation", async () => {
     const { root, child } = makeDraftTree();
     let itemsRef: AgendaSubmission[] = [root, child];
+    const revMap = new Map<string, number>([
+      ["AGD-R1", 3],
+      ["AGD-C1", 3],
+    ]);
+    let failNextAgendaList = false;
+
     const applyAgendaBatchSpy = vi
       .spyOn(convayAuth, "applyAgendaBatch")
       .mockImplementation(async (ops: Array<{ record_id?: string; action?: string; payload?: Record<string, unknown> }>) => {
         itemsRef = itemsRef.map((item) => {
           const op = ops.find((o) => o.action === "update" && o.record_id === item.id);
+          if (op?.record_id) {
+            revMap.set(op.record_id, (revMap.get(op.record_id) ?? 3) + 1);
+          }
           return op?.payload ? ({ ...item, ...op.payload } as AgendaSubmission) : item;
         });
         return undefined as never;
       });
     const registryListSpy = vi
       .spyOn(convayAuth, "registry")
-      .mockRejectedValueOnce(new Error("Authoritative readback offline"))
-      .mockImplementation(async () => ({
-        records: itemsRef.map((p) => ({ record_id: p.id, payload: p, revision: 3 })),
-      }));
+      .mockImplementation(async (entity) => {
+        if (entity === "bms.agenda_doc_links") return { records: [] };
+        if (failNextAgendaList) {
+          failNextAgendaList = false;
+          throw new Error("Authoritative readback offline");
+        }
+        return {
+          records: itemsRef.map((p) => ({ record_id: p.id, payload: p, revision: revMap.get(p.id) ?? 3 })),
+        };
+      });
+
+    const rpcDouble: AgendaStudioRpcTransport = {
+      invoke: vi.fn().mockImplementation(async (op: string, req: { request_id: string; args?: Record<string, unknown> }) => {
+        if (op === "template_confirm") {
+          const sha = String(req.args?.content_sha256 ?? "");
+          const tplKey = String(req.args?.template_key ?? "classic_board");
+          const tplRev = Number(req.args?.template_revision ?? 1);
+          itemsRef = itemsRef.map((item) =>
+            item.id === "AGD-R1"
+              ? ({
+                  ...item,
+                  agenda_studio: {
+                    ...((item as unknown as { agenda_studio: Record<string, unknown> }).agenda_studio),
+                    template_key: tplKey,
+                    template_revision: tplRev,
+                    template_confirmed: true,
+                    template_confirmed_sha256: sha,
+                  },
+                } as unknown as AgendaSubmission)
+              : item,
+          );
+          revMap.set("AGD-R1", (revMap.get("AGD-R1") ?? 3) + 1);
+          return {
+            ok: true,
+            request_id: req.request_id,
+            revision: String(revMap.get("AGD-R1")),
+            data: { template_confirmed: true, content_sha256: sha, template_key: tplKey, template_revision: tplRev },
+          };
+        }
+        return { ok: false, code: "UNAVAILABLE", message: "Unsupported", retryable: false };
+      }),
+      probeCapabilities: vi.fn().mockResolvedValue({
+        probed: true,
+        rpcAvailable: true,
+        contractRevision: "2026-06-01",
+        authoritativeWriteReadAvailable: false,
+        scopedRecipientsAvailable: false,
+        privateUploadStagingAvailable: false,
+        templateHashConfirmationAvailable: true,
+        c07SubmitAvailable: false,
+        c08DecideAvailable: false,
+        studioRpcOperations: ["template_confirm"],
+      }),
+      lookupOperationResult: vi.fn(),
+      resetCapabilityCache: vi.fn(),
+    };
 
     const { result, rerender } = renderHook(() =>
       useAgendaStudioController({
@@ -510,7 +620,7 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master Rev01 Acceptance", ()
           add: vi.fn(),
           update: vi.fn(),
           remove: vi.fn(),
-          getRevision: () => 3,
+          getRevision: (id: string) => revMap.get(id) ?? 3,
         } as never,
         linkReg: { items: [], refresh: vi.fn(), add: vi.fn(), update: vi.fn(), remove: vi.fn() } as never,
         docReg: { items: sampleDocs, refresh: vi.fn() } as never,
@@ -520,10 +630,13 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master Rev01 Acceptance", ()
         governanceBodies: [{ id: "GB-FIN", name: "Finance Committee" }],
         access: makerAccess,
         currentUser: { id: "USR-MKR", name: "Farhan Maker", designation: "Company Secretary" },
-        requireAgendaRevision: () => 3,
+        requireAgendaRevision: (id: string) => revMap.get(id) ?? 3,
         hasPermission: () => true,
+        studioRpcClientOverride: rpcDouble,
       }),
     );
+
+    await waitFor(() => expect(result.current.backendCapabilities.templateHashConfirmationAvailable).toBe(true));
 
     act(() => {
       result.current.openBuilder("AGD-R1");
@@ -555,6 +668,7 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master Rev01 Acceptance", ()
     expect(result.current.saveStatusText).toBe("Saved");
 
     // 1st goToTemplates fails closed because authoritative convayAuth.registry("bms.agenda","list") rejects!
+    failNextAgendaList = true;
     await act(async () => {
       await result.current.goToTemplates();
     });

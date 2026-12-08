@@ -10,8 +10,10 @@ import { sanitizeAgendaHtml } from "../../../utils/sanitizeAgendaHtml";
 import { resolveAgendaReviewDocument } from "../agendaReviewDocument";
 import { buildStudioOutlineNodes } from "./agendaHierarchyEngine";
 import {
+  buildAgendaAttachmentProjections,
   getAgendaTemplateDefinition,
   type AgendaExtendedSubmission,
+  type AgendaStagedAttachmentLink,
   type AgendaStudioMetadata,
   type AgendaTemplateKey,
 } from "./agendaStudioTypes";
@@ -34,6 +36,8 @@ export interface AgendaDocumentRendererProps {
   emptyDescriptionNotice?: boolean;
   /** Live local working-draft overlay (unsaved descriptions/metadata) for Builder live preview sync */
   liveOverridesByItemId?: Record<string, Partial<AgendaExtendedSubmission>>;
+  /** R2-03: Explicit private staged attachments (falls back to studioMeta.staged_attachments) */
+  stagedAttachments?: readonly AgendaStagedAttachmentLink[];
   /** B08: Optional future margin anchor hook rendered outside print output */
   renderSectionAnchor?: (itemId: string, level: 1 | 2 | 3) => React.ReactNode;
 }
@@ -53,6 +57,7 @@ export function AgendaDocumentRenderer({
   zoom = 1,
   compactThumbnail = false,
   liveOverridesByItemId,
+  stagedAttachments,
   renderSectionAnchor,
 }: AgendaDocumentRendererProps) {
   const sectionRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -85,8 +90,16 @@ export function AgendaDocumentRenderer({
     else sectionRefs.current.delete(id);
   };
 
-  const linksFor = (agendaId: string) =>
-    docLinks.filter((l) => l.agenda_id === agendaId);
+  const effectiveStaged = stagedAttachments ?? studioMeta.staged_attachments ?? [];
+  const allProjectedAttachments = buildAgendaAttachmentProjections({
+    docLinks,
+    stagedAttachments: effectiveStaged,
+    documents,
+    versions,
+  });
+
+  const attachmentsFor = (agendaId: string) =>
+    allProjectedAttachments.filter((a) => a.agenda_id === agendaId);
 
   const isFormal = tpl.key === "formal_governance";
   const isModern = tpl.key === "modern_corporate";
@@ -97,8 +110,8 @@ export function AgendaDocumentRenderer({
   const pagePadding = compactThumbnail ? "16px 18px" : isCompact ? "22px 26px" : "36px 44px";
 
   const renderLinks = (agendaId: string) => {
-    const links = linksFor(agendaId);
-    if (links.length === 0) return null;
+    const projected = attachmentsFor(agendaId);
+    if (projected.length === 0) return null;
     return (
       <div
         style={{
@@ -109,13 +122,37 @@ export function AgendaDocumentRenderer({
           alignItems: "center",
         }}
       >
-        {links.map((link) => {
-          const resolved = resolveAgendaReviewDocument(link, documents, versions);
-          const name = resolved?.document.doc_name ?? resolved?.document.file_name ?? link.document_id;
-          const ver = resolved?.pinned ? `v${resolved.versionLabel}` : "Unpinned";
+        {projected.map((att) => {
+          if (att.origin === "staged") {
+            return (
+              <span
+                key={`staged-${att.link_id}`}
+                data-attachment-origin="staged"
+                data-upload-id={att.upload_id}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  fontSize: "0.73rem",
+                  padding: "2px 8px",
+                  borderRadius: 4,
+                  border: "1px dashed var(--color-primary)",
+                  background: "var(--color-surface-selected)",
+                  color: "var(--color-text-primary)",
+                }}
+              >
+                <FileText size={11} aria-hidden="true" />
+                <span>{att.file_name}</span>
+                <span style={{ fontVariantNumeric: "tabular-nums", opacity: 0.85 }}>
+                  ({locale === "bn" ? "ব্যক্তিগত খসড়া" : "Private draft"})
+                </span>
+              </span>
+            );
+          }
           return (
             <span
-              key={link.id}
+              key={`library-${att.link_id}`}
+              data-attachment-origin="library"
               style={{
                 display: "inline-flex",
                 alignItems: "center",
@@ -129,8 +166,8 @@ export function AgendaDocumentRenderer({
               }}
             >
               <FileText size={11} aria-hidden="true" />
-              <span>{name}</span>
-              <span style={{ fontVariantNumeric: "tabular-nums", opacity: 0.8 }}>({ver})</span>
+              <span>{att.file_name}</span>
+              <span style={{ fontVariantNumeric: "tabular-nums", opacity: 0.8 }}>({att.version_label})</span>
             </span>
           );
         })}

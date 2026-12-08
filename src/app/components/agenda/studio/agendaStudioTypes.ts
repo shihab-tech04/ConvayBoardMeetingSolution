@@ -1,4 +1,10 @@
-import type { AgendaSubmission } from "../../../data/boardMeetingData";
+import type {
+  AgendaDocumentLink,
+  AgendaSubmission,
+  BoardDocument,
+  DocumentVersion,
+} from "../../../data/boardMeetingData";
+import { resolvePinnedAgendaPreview } from "../agendaAttachmentVersions";
 
 export type AgendaTemplateKey =
   | "classic_board"
@@ -143,15 +149,84 @@ export interface AgendaGovernanceBodyOption {
 }
 
 export interface AgendaStagedAttachmentLink {
-  id: string;
+  origin: "staged";
+  link_id: string;
   agenda_id: string;
-  staged_attachment_id: string;
+  upload_id: string;
   file_name: string;
   mime_type: string;
-  size_bytes: number;
-  uploaded_at: string;
-  uploaded_by: string;
-  visibility: "private_agenda_draft";
+  bytes: number;
+  sha256: string;
+  display_order?: number;
+  uploaded_at?: string;
+  uploaded_by?: string;
+  visibility?: "private_agenda_draft";
+}
+
+export interface AgendaLibraryAttachmentLink {
+  origin: "library";
+  link_id: string;
+  agenda_id: string;
+  document_id: string;
+  document_version_id: string;
+  file_name: string;
+  version_label: string;
+  mime_type?: string;
+  display_order?: number;
+}
+
+export type AgendaAttachmentProjection =
+  | AgendaStagedAttachmentLink
+  | AgendaLibraryAttachmentLink;
+
+export function buildAgendaAttachmentProjections(params: {
+  itemIds?: readonly string[];
+  stagedAttachments?: readonly AgendaStagedAttachmentLink[];
+  docLinks: readonly AgendaDocumentLink[];
+  documents: readonly BoardDocument[];
+  versions: readonly DocumentVersion[];
+}): AgendaAttachmentProjection[] {
+  const { itemIds, stagedAttachments = [], docLinks, documents, versions } = params;
+  const itemSet = itemIds ? new Set(itemIds) : null;
+  const out: AgendaAttachmentProjection[] = [];
+
+  for (const s of stagedAttachments) {
+    if (itemSet && !itemSet.has(s.agenda_id)) continue;
+    out.push({
+      ...s,
+      origin: "staged",
+      visibility: s.visibility ?? "private_agenda_draft",
+    });
+  }
+
+  for (const link of docLinks) {
+    if (itemSet && !itemSet.has(link.agenda_id)) continue;
+    const doc = documents.find((d) => d.id === link.document_id || d.doc_id === link.document_id);
+    if (!doc) continue;
+    const pinned = link.document_version_id
+      ? resolvePinnedAgendaPreview(doc, link.document_version_id, versions)
+      : undefined;
+    const versionLabel = pinned?.version_number
+      ? `v${pinned.version_number}`
+      : link.document_version_id
+        ? `v(${link.document_version_id})`
+        : doc.version
+          ? `v${doc.version}`
+          : "v1";
+    out.push({
+      origin: "library",
+      link_id: link.id,
+      agenda_id: link.agenda_id,
+      document_id: link.document_id,
+      document_version_id: link.document_version_id ?? "",
+      file_name: doc.doc_name || doc.file_name || link.document_id,
+      version_label: versionLabel,
+      mime_type: doc.mime_type,
+      display_order: link.display_order,
+    });
+  }
+
+  return out;
 }
 
 export interface AgendaStudioMetadata {
@@ -161,6 +236,7 @@ export interface AgendaStudioMetadata {
   template_revision: number;
   template_confirmed?: boolean;
   template_confirmed_sha256?: string | null;
+  template_confirmed_revision?: number | null;
   recipients_to: AgendaRecipient[];
   recipients_cc: AgendaRecipient[];
   subject: string;
@@ -170,6 +246,7 @@ export interface AgendaStudioMetadata {
   comments: AgendaCommentEntry[];
   timeline: AgendaTimelineEvent[];
   snapshots: AgendaVersionSnapshot[];
+  staged_attachments?: AgendaStagedAttachmentLink[];
 }
 
 export type AgendaExtendedSubmission = AgendaSubmission & {
@@ -193,6 +270,8 @@ export function createDefaultStudioMetadata(seed?: Partial<AgendaStudioMetadata>
     template_confirmed: typeof seed?.template_confirmed === "boolean" ? seed.template_confirmed : false,
     template_confirmed_sha256:
       typeof seed?.template_confirmed_sha256 === "string" ? seed.template_confirmed_sha256 : null,
+    template_confirmed_revision:
+      typeof seed?.template_confirmed_revision === "number" ? seed.template_confirmed_revision : null,
     recipients_to: Array.isArray(seed?.recipients_to) ? seed!.recipients_to : [],
     recipients_cc: Array.isArray(seed?.recipients_cc) ? seed!.recipients_cc : [],
     subject: typeof seed?.subject === "string" ? seed.subject : "",
@@ -202,6 +281,7 @@ export function createDefaultStudioMetadata(seed?: Partial<AgendaStudioMetadata>
     comments: Array.isArray(seed?.comments) ? seed!.comments : [],
     timeline: Array.isArray(seed?.timeline) ? seed!.timeline : [],
     snapshots: Array.isArray(seed?.snapshots) ? seed!.snapshots : [],
+    staged_attachments: Array.isArray(seed?.staged_attachments) ? seed!.staged_attachments : [],
   };
 }
 

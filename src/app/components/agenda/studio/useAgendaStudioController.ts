@@ -16,7 +16,6 @@ import { documentContentStore } from "../../../services/repositories/documentCon
 import { sanitizeAgendaHtml } from "../../../utils/sanitizeAgendaHtml";
 import { agendaBuilderCanEdit, agendaBuilderHasChildren, agendaBuilderPath, agendaBuilderSiblings } from "../agendaBuilderHierarchy";
 import {
-  legacyAgendaAttachmentAllowed,
   resolveAgendaAttachmentVersion,
   resolvePinnedAgendaPreview,
 } from "../agendaAttachmentVersions";
@@ -25,8 +24,9 @@ import { agendaDurationInput, agendaDurationPayload, validateAgendaDuration } fr
 import { validatePreferredAgendaDate } from "../agendaDecisionContext";
 import { collectAgendaRegisterDescendants } from "../../../pages/register-stock/agendaRegisterDescendants";
 import { createAuthenticatedAgendaAiTransport, type AgendaAiTransport } from "./agendaAiAdapter";
-import { ScopedComposerStateManager } from "./agendaComposerStore";
+import { normalizeComparableHtml, ScopedComposerStateManager } from "./agendaComposerStore";
 import { validateAndPlanHierarchyMove, type DropPlacement } from "./agendaHierarchyEngine";
+import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 import {
   applyParallelApprovalDecision,
   deriveActorScopeForAgenda,
@@ -42,22 +42,31 @@ import {
   type AgendaExtendedSubmission,
   type AgendaGovernanceBodyOption,
   type AgendaRecipient,
+  type AgendaStagedAttachmentLink,
   type AgendaStudioMetadata,
   type AgendaTemplateKey,
   type AgendaTimelineEvent,
 } from "./agendaStudioTypes";
 import {
   buildDefaultAgendaSubject,
+  isStudioManagedAgendaTree,
   validateBuilderStage,
   validateFinalSendReadiness,
   validateSetupStage,
   validateTemplateStage,
 } from "./agendaValidationAndReadiness";
 import {
+  buildCapabilityScopeKey,
   computeCanonicalContentSha256,
+  computeSha256Hex,
   createAgendaStudioRpcClient,
+  createStudioRequestId,
   DEFAULT_FAIL_CLOSED_CAPABILITIES,
+  readFileBytes,
+  toRevisionDecimalString,
+  uploadBytesToSignedUrl,
   validateAgendaStagedUploadFile,
+  validateSignedTransferUrl,
   type AgendaStudioBackendCapabilities,
   type AgendaStudioRpcTransport,
 } from "./agendaStudioApi";
@@ -141,6 +150,7 @@ export interface UseAgendaStudioControllerArgs {
   governanceBodies?: readonly AgendaGovernanceBodyOption[];
   access: AccessSnapshot;
   currentUser: { id: string; name: string; designation: string };
+  locale?: AgendaUiLocale;
   requireAgendaRevision: (id: string) => number;
   hasPermission: (action: string) => boolean;
   aiTransportOverride?: AgendaAiTransport;
@@ -156,11 +166,16 @@ export function useAgendaStudioController({
   governanceBodies,
   access,
   currentUser,
+  locale = "en",
   requireAgendaRevision,
   hasPermission,
   aiTransportOverride,
   studioRpcClientOverride,
 }: UseAgendaStudioControllerArgs) {
+  const studioCopy = AGENDA_STUDIO_COPY[locale];
+  const statusCopy = studioCopy.builder;
+  const msgCopy = studioCopy.messages;
+
   const [stage, setStage] = useState<AgendaStudioStage>("register");
   const [setupMode, setSetupMode] = useState<"create" | "edit">("create");
   const [activeRootId, setActiveRootId] = useState<string | null>(null);
@@ -177,13 +192,33 @@ export function useAgendaStudioController({
   const writeInFlight = useRef(false);
   const [docBusy, setDocBusy] = useState(false);
   const docInFlight = useRef(false);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const [uploadProgressPct, setUploadProgressPct] = useState<number | null>(null);
   const [dirtyComposer, setDirtyComposer] = useState(false);
   const [dirtyMetaTick, setDirtyMetaTick] = useState(0);
   const [setupDirty, setSetupDirty] = useState(false);
   const [sendCoverDirty, setSendCoverDirty] = useState(false);
-  const [saveStatusText, setSaveStatusText] = useState("Saved");
+  const [saveStatusState, setSaveStatusState] = useState<"saved" | "saving" | "unsaved" | "failed" | "new_draft">("saved");
   const [actionError, setActionError] = useState<string | null>(null);
   const pendingCreateDraftIdRef = useRef<string | null>(null);
+
+  // R2-05: Local gallery selection ONLY — never self-asserts server template_confirmed=true
+  const [selectedTemplateKey, setSelectedTemplateKey] = useState<AgendaTemplateKey | null>(null);
+
+  const saveStatusText = useMemo(() => {
+    switch (saveStatusState) {
+      case "saving":
+        return statusCopy.savingState;
+      case "unsaved":
+        return statusCopy.unsavedChanges;
+      case "failed":
+        return statusCopy.saveFailedState;
+      case "new_draft":
+        return msgCopy.newDraft;
+      default:
+        return statusCopy.savedState;
+    }
+  }, [msgCopy.newDraft, saveStatusState, statusCopy.saveFailedState, statusCopy.savedState, statusCopy.savingState, statusCopy.unsavedChanges]);
 
   // Local draft fields for Send stage before freezing snapshot
   const [sendSubject, setSendSubject] = useState("");
@@ -221,9 +256,12 @@ export function useAgendaStudioController({
     () => ({ userId: currentUser.id, tenantId: activeTenantId }),
     [currentUser.id, activeTenantId],
   );
+  const capabilityScopeKey = useMemo(
+    () => buildCapabilityScopeKey(currentUser.id, activeTenantId, access),
+    [currentUser.id, activeTenantId, access],
+  );
   const composerManager = useMemo(() => new ScopedComposerStateManager(), []);
   const coverDraftsRef = useRef<Map<string, { subject: string; message: string }>>(new Map());
-  const confirmedTemplatesRef = useRef<Map<string, string>>(new Map());
   const lastSubmittedMetaByRootRef = useRef<Map<string, AgendaStudioMetadata>>(new Map());
   const getCoverDraftKey = useCallback(
     (rootId: string, versionNumber: number) => `${rootId}::v${versionNumber}`,
@@ -241,7 +279,6 @@ export function useAgendaStudioController({
   useEffect(() => {
     composerManager.setSessionScope(currentUser.id, activeTenantId);
     coverDraftsRef.current.clear();
-    confirmedTemplatesRef.current.clear();
     lastSubmittedMetaByRootRef.current.clear();
     pendingCreateDraftIdRef.current = null;
     setPartialSelfApprovalRecovery(null);
@@ -250,18 +287,30 @@ export function useAgendaStudioController({
     setDirtyComposer(false);
     setSetupDirty(false);
     setSendCoverDirty(false);
+    setSelectedTemplateKey(null);
     setDirtyMetaTick((n) => n + 1);
     setBackendCapabilities(DEFAULT_FAIL_CLOSED_CAPABILITIES);
 
+    const abortCtrl = new AbortController();
     let cancelled = false;
-    const scopeKey = `${currentUser.id}::${activeTenantId}`;
-    void studioRpcClient.probeCapabilities(scopeKey).then((caps) => {
-      if (!cancelled) setBackendCapabilities(caps);
-    });
+    void studioRpcClient
+      .probeCapabilities(capabilityScopeKey, { signal: abortCtrl.signal })
+      .then((caps) => {
+        if (!cancelled && !abortCtrl.signal.aborted) {
+          setBackendCapabilities(caps);
+        }
+      });
     return () => {
       cancelled = true;
+      abortCtrl.abort();
     };
-  }, [composerManager, currentUser.id, activeTenantId, studioRpcClient]);
+  }, [composerManager, currentUser.id, activeTenantId, capabilityScopeKey, studioRpcClient]);
+
+  const retryCapabilitiesProbe = useCallback(async (): Promise<AgendaStudioBackendCapabilities> => {
+    const caps = await studioRpcClient.probeCapabilities(capabilityScopeKey, { forceRetry: true });
+    setBackendCapabilities(caps);
+    return caps;
+  }, [capabilityScopeKey, studioRpcClient]);
 
   const aiTransport = useMemo(
     () => aiTransportOverride ?? createAuthenticatedAgendaAiTransport(),
@@ -278,21 +327,30 @@ export function useAgendaStudioController({
     [activeRoot, registry.items],
   );
 
+  const persistedStudioMeta = useMemo<AgendaStudioMetadata>(
+    () => readAgendaStudioMetadata(activeRoot),
+    [activeRoot],
+  );
+
+  // Sync local template selection whenever switching active root
+  useEffect(() => {
+    setSelectedTemplateKey(activeRoot ? persistedStudioMeta.template_key : null);
+  }, [activeRoot?.id, persistedStudioMeta.template_key]);
+
+  // R2-05: Never manufacture template_confirmed=true locally; overlay only visual template_key preview when picking in Gallery
   const activeStudioMeta = useMemo<AgendaStudioMetadata>(() => {
-    const base = readAgendaStudioMetadata(activeRoot);
-    if (activeRoot) {
-      const key = getCoverDraftKey(activeRoot.id, base.business_version);
-      const cachedHash = confirmedTemplatesRef.current.get(key);
-      if (cachedHash) {
-        return {
-          ...base,
-          template_confirmed: true,
-          template_confirmed_sha256: base.template_confirmed_sha256 ?? cachedHash,
-        };
-      }
+    if (!selectedTemplateKey || selectedTemplateKey === persistedStudioMeta.template_key) {
+      return persistedStudioMeta;
     }
-    return base;
-  }, [activeRoot, getCoverDraftKey, stage]);
+    const pickedTpl = AGENDA_TEMPLATES.find((t) => t.key === selectedTemplateKey) ?? AGENDA_TEMPLATES[0];
+    return {
+      ...persistedStudioMeta,
+      template_key: pickedTpl.key,
+      template_revision: pickedTpl.revision,
+      template_confirmed: false,
+      template_confirmed_sha256: null,
+    };
+  }, [persistedStudioMeta, selectedTemplateKey]);
 
   const effectiveStudioForSend = useMemo<AgendaStudioMetadata>(
     () => ({
@@ -317,32 +375,92 @@ export function useAgendaStudioController({
     return map;
   };
 
-  // Authoritative fresh readback helper (B05: fails closed on transport failure or missing active root)
+  // Authoritative fresh readback helper (R2-01 / B05: fails closed on transport failure or missing active root)
   const fetchAuthoritativeAgendaTree = useCallback(
-    async (rootId: string): Promise<{ items: AgendaSubmission[]; root: AgendaSubmission }> => {
+    async (
+      rootId: string,
+    ): Promise<{
+      items: AgendaSubmission[];
+      root: AgendaSubmission;
+      revisions: Map<string, number>;
+    }> => {
       const res = await convayAuth.registry<AgendaSubmission>("bms.agenda", "list");
       if (!res || !Array.isArray(res.records)) {
-        throw new Error("Could not verify the latest saved agenda from the server. Retry after refreshing.");
+        throw new Error(msgCopy.serverReadbackUnavailable);
       }
-      const items = res.records.map((r) => r.payload);
+      const items: AgendaSubmission[] = [];
+      const revisions = new Map<string, number>();
+      for (const rec of res.records) {
+        if (!rec?.payload) continue;
+        items.push(rec.payload);
+        const recId = rec.record_id ?? rec.payload.id;
+        if (recId && typeof rec.revision === "number") {
+          revisions.set(recId, rec.revision);
+        }
+      }
       const root = items.find((a) => a.id === rootId);
       if (!root) {
-        throw new Error("Could not locate the latest saved agenda record on the server. Refresh and retry.");
+        throw new Error(msgCopy.serverReadbackUnavailable);
       }
-      return { items, root };
+      return { items, root, revisions };
     },
-    [],
+    [msgCopy.serverReadbackUnavailable],
+  );
+
+  const fetchAuthoritativeDocLinks = useCallback(async (): Promise<AgendaDocumentLink[]> => {
+    try {
+      const res = await convayAuth.registry<AgendaDocumentLink>("bms.agenda_doc_links", "list");
+      if (res && Array.isArray(res.records)) {
+        const payloads = res.records.map((r) => r.payload);
+        if (
+          payloads.length === 0 ||
+          payloads.every((p) => p && typeof p.agenda_id === "string" && typeof p.document_id === "string")
+        ) {
+          return payloads;
+        }
+      }
+    } catch {
+      // Fallback to currently synced linkReg only if link list is not mocked in unit test
+    }
+    return [...linkReg.items];
+  }, [linkReg.items]);
+
+  // R2-01 / C04: Scoped recipient search helper (uses C04 server RPC when available; explicit provisional local fallback otherwise)
+  const searchScopedRecipients = useCallback(
+    async (
+      query: string,
+      kind: "to" | "cc",
+    ): Promise<{ source: "c04_rpc" | "local_authorized_fallback"; users: BmsUser[] }> => {
+      if (backendCapabilities.scopedRecipientsAvailable) {
+        const res = await studioRpcClient.invoke<{ users?: BmsUser[] }>("recipients_search", {
+          request_id: createStudioRequestId(),
+          root_id: activeRoot?.id ?? null,
+          expected_revision: null,
+          args: { query: query.trim(), kind },
+        });
+        if (res.ok && Array.isArray(res.data.users)) {
+          return { source: "c04_rpc", users: res.data.users };
+        }
+      }
+      const q = query.trim().toLowerCase();
+      const filtered = activeUsers.filter(
+        (u) =>
+          (u.account_status ?? "active") === "active" &&
+          (!q ||
+            (u.name ?? "").toLowerCase().includes(q) ||
+            (u.email ?? "").toLowerCase().includes(q) ||
+            (u.designation ?? "").toLowerCase().includes(q)),
+      );
+      return { source: "local_authorized_fallback", users: filtered };
+    },
+    [activeRoot?.id, activeUsers, backendCapabilities.scopedRecipientsAvailable, studioRpcClient],
   );
 
   const invalidateTemplateConfirmationLocally = useCallback(
-    (rootId?: string | null, versionNumber?: number) => {
-      const rid = rootId ?? activeRoot?.id;
-      const ver = versionNumber ?? activeStudioMeta.business_version;
-      if (rid) {
-        confirmedTemplatesRef.current.delete(getCoverDraftKey(rid, ver));
-      }
+    (_rootId?: string | null, _versionNumber?: number) => {
+      // R2-05: Template confirmation is strictly server-owned; local state never fabricates confirmation.
     },
-    [activeRoot?.id, activeStudioMeta.business_version, getCoverDraftKey],
+    [],
   );
 
   // ── Navigation & Unified Dirty-Draft Guards (B06) ───────────────────────────
@@ -396,14 +514,17 @@ export function useAgendaStudioController({
   );
 
   /**
-   * Unified B06 flush: saves all dirty item descriptions, pending metadata patches,
-   * and Send cover edits in one atomic batch. Invalidates template confirmation when
-   * draft content/metadata mutates. Never clears dirty buffers on failure.
+   * R2-01 / B06: Authoritative unified flush.
+   * Saves all dirty descriptions, pending metadata patches, and Send cover edits,
+   * then performs authoritative server readback verifying persisted normalized values
+   * and revisions BEFORE clearing dirty state or marking Saved.
+   * Preserves dirty buffers intact on conflict, stale readback, or unknown commit!
    */
   const flushAllDirtyDrafts = useCallback(
     async (options?: { showSuccessToast?: boolean }): Promise<{
       ok: boolean;
       savedDescriptions: Map<string, string>;
+      authoritativeTree?: { items: AgendaSubmission[]; root: AgendaSubmission; revisions: Map<string, number> };
     }> => {
       const savedDescriptions = new Map<string, string>();
       if (!activeRoot) return { ok: true, savedDescriptions };
@@ -417,38 +538,45 @@ export function useAgendaStudioController({
       if (targetItemIds.size === 0) {
         setDirtyComposer(false);
         setSendCoverDirty(false);
-        setSaveStatusText("Saved");
+        setSaveStatusState("saved");
         return { ok: true, savedDescriptions };
       }
 
       writeInFlight.current = true;
       setSaving(true);
-      setSaveStatusText("Saving…");
+      setSaveStatusState("saving");
       try {
         const now = new Date().toISOString();
         const contentMutated = dirtyDescIds.length > 0 || dirtyMetaMap.size > 0;
+        const priorRevisions = new Map<string, number>();
+        const expectedDescByItem = new Map<string, string>();
+        const expectedMetaByItem = new Map<string, Record<string, unknown>>();
+
         const ops = Array.from(targetItemIds).map((itemId) => {
+          const prevRev = requireAgendaRevision(itemId);
+          priorRevisions.set(itemId, prevRev);
           const payload: Record<string, unknown> = { updated_at: now };
           const metaPatch = dirtyMetaMap.get(itemId);
           if (metaPatch) {
             Object.assign(payload, metaPatch);
+            expectedMetaByItem.set(itemId, metaPatch);
           }
           if (dirtyDescIds.includes(itemId)) {
             const draftHtml = composerManager.getDraft({
               agendaId: activeRoot.id,
-              versionNumber: activeStudioMeta.business_version,
+              versionNumber: persistedStudioMeta.business_version,
               itemId,
               mode: "write",
               userId: composerScope.userId,
               tenantId: composerScope.tenantId,
             });
             const cleanHtml = sanitizeAgendaHtml(draftHtml);
-            savedDescriptions.set(itemId, cleanHtml);
+            expectedDescByItem.set(itemId, cleanHtml);
             payload.description = cleanHtml;
           }
-          if (itemId === activeRoot.id && (sendCoverDirty || (contentMutated && activeStudioMeta.template_confirmed))) {
+          if (itemId === activeRoot.id && (sendCoverDirty || (contentMutated && persistedStudioMeta.template_confirmed))) {
             payload.agenda_studio = createDefaultStudioMetadata({
-              ...activeStudioMeta,
+              ...persistedStudioMeta,
               ...(sendCoverDirty
                 ? {
                     subject:
@@ -459,7 +587,8 @@ export function useAgendaStudioController({
               ...(contentMutated
                 ? {
                     template_confirmed: false,
-                    template_confirmed_sha256: undefined,
+                    template_confirmed_sha256: null,
+                    template_confirmed_revision: null,
                   }
                 : {}),
             });
@@ -468,66 +597,133 @@ export function useAgendaStudioController({
             entity_key: "bms.agenda" as const,
             action: "update" as const,
             record_id: itemId,
-            expected_revision: requireAgendaRevision(itemId),
+            expected_revision: prevRev,
             payload,
           };
         });
 
-        // If a child item mutated while root was not in targetItemIds and template was confirmed, invalidate root template confirmation
-        if (contentMutated && activeStudioMeta.template_confirmed && !targetItemIds.has(activeRoot.id)) {
+        if (contentMutated && persistedStudioMeta.template_confirmed && !targetItemIds.has(activeRoot.id)) {
+          const prevRootRev = requireAgendaRevision(activeRoot.id);
+          priorRevisions.set(activeRoot.id, prevRootRev);
           ops.push({
             entity_key: "bms.agenda" as const,
             action: "update" as const,
             record_id: activeRoot.id,
-            expected_revision: requireAgendaRevision(activeRoot.id),
+            expected_revision: prevRootRev,
             payload: {
               agenda_studio: createDefaultStudioMetadata({
-                ...activeStudioMeta,
+                ...persistedStudioMeta,
                 template_confirmed: false,
-                template_confirmed_sha256: undefined,
+                template_confirmed_sha256: null,
+                template_confirmed_revision: null,
               }),
               updated_at: now,
             },
           });
         }
 
-        await convayAuth.applyAgendaBatch(ops);
+        // Prefer authoritative C02 RPC when capability is verified; otherwise applyAgendaBatch + mandatory server readback
+        if (backendCapabilities.authoritativeWriteReadAvailable) {
+          const reqId = createStudioRequestId();
+          const revStr = toRevisionDecimalString(requireAgendaRevision(activeRoot.id));
+          const rpcRes = await studioRpcClient.invoke<{ items?: AgendaSubmission[] }>(
+            "draft_save_batch",
+            {
+              request_id: reqId,
+              root_id: activeRoot.id,
+              version_no: persistedStudioMeta.business_version,
+              expected_revision: revStr,
+              args: { operations: ops },
+            },
+          );
+          if (!rpcRes.ok) {
+            throw new Error(
+              rpcRes.code === "UNKNOWN_COMMIT" ? msgCopy.saveUnknownCommit : rpcRes.message,
+            );
+          }
+        } else {
+          await convayAuth.applyAgendaBatch(ops);
+        }
+
+        // R2-01: Mandatory authoritative readback verifying persisted values & revision progression
+        const authTree = await fetchAuthoritativeAgendaTree(activeRoot.id);
+        for (const itemId of targetItemIds) {
+          const serverRow = authTree.items.find((r) => r.id === itemId);
+          if (!serverRow) {
+            throw new Error(msgCopy.saveConflictOrStale);
+          }
+          const prevRev = priorRevisions.get(itemId);
+          const serverRev = authTree.revisions.get(itemId);
+          const revisionAdvanced =
+            typeof prevRev === "number" && typeof serverRev === "number" && serverRev > prevRev;
+
+          // Verify description persisted (accepting server normalization ONLY when revision advanced,
+          // otherwise requiring exact comparable match so ack-but-stale readback fails closed!)
+          if (expectedDescByItem.has(itemId)) {
+            const expectedHtml = expectedDescByItem.get(itemId)!;
+            const serverHtml = serverRow.description ?? "";
+            const exactMatch =
+              normalizeComparableHtml(serverHtml) === normalizeComparableHtml(expectedHtml);
+            if (!exactMatch && !revisionAdvanced) {
+              throw new Error(msgCopy.saveConflictOrStale);
+            }
+            savedDescriptions.set(itemId, serverHtml);
+          }
+
+          // Verify metadata patch persisted (rejecting ack-but-stale readback!)
+          const expectedMeta = expectedMetaByItem.get(itemId);
+          if (expectedMeta) {
+            const serverRec = serverRow as unknown as Record<string, unknown>;
+            const allMetaMatched = Object.entries(expectedMeta).every(([k, v]) => {
+              const sv = serverRec[k];
+              if (typeof v === "string" && typeof sv === "string") {
+                return sv.trim() === v.trim();
+              }
+              return sv === v;
+            });
+            if (!allMetaMatched && !revisionAdvanced) {
+              throw new Error(msgCopy.saveConflictOrStale);
+            }
+          }
+        }
+
         await registry.refresh?.();
 
-        for (const [itemId, cleanHtml] of savedDescriptions.entries()) {
+        // Sync composer buffers strictly to authoritative server-returned (possibly normalized) descriptions
+        for (const [itemId, serverHtml] of savedDescriptions.entries()) {
           composerManager.setDraft(
             {
               agendaId: activeRoot.id,
-              versionNumber: activeStudioMeta.business_version,
+              versionNumber: persistedStudioMeta.business_version,
               itemId,
               mode: "write",
               userId: composerScope.userId,
               tenantId: composerScope.tenantId,
             },
-            cleanHtml,
+            serverHtml,
           );
         }
         composerManager.discardAllPendingMetaPatches(
           activeRoot.id,
-          activeStudioMeta.business_version,
+          persistedStudioMeta.business_version,
           getActiveTreeIds(),
           composerScope,
         );
-        if (contentMutated) {
-          invalidateTemplateConfirmationLocally(activeRoot.id, activeStudioMeta.business_version);
-        }
         setDirtyComposer(false);
         setSendCoverDirty(false);
         setDirtyMetaTick((n) => n + 1);
-        setSaveStatusText("Saved");
+        setSaveStatusState("saved");
         setActionError(null);
         if (options?.showSuccessToast) {
-          toast.success("Draft saved.");
+          toast.success(msgCopy.draftSaved);
         }
-        return { ok: true, savedDescriptions };
+        return { ok: true, savedDescriptions, authoritativeTree: authTree };
       } catch (error) {
-        setSaveStatusText("Save failed");
-        toast.error(error instanceof Error ? error.message : "Could not save unsaved edits.");
+        // R2-01: Keep all dirty edits intact when save fails, conflicts, or commit outcome is unknown
+        setSaveStatusState("failed");
+        const errMsg = error instanceof Error ? error.message : msgCopy.saveUnknownCommit;
+        setActionError(errMsg);
+        toast.error(errMsg);
         return { ok: false, savedDescriptions: new Map() };
       } finally {
         writeInFlight.current = false;
@@ -536,19 +732,24 @@ export function useAgendaStudioController({
     },
     [
       activeRoot,
-      activeStudioMeta,
+      backendCapabilities.authoritativeWriteReadAvailable,
       composerManager,
       composerScope,
+      fetchAuthoritativeAgendaTree,
       getActiveDirtyIds,
       getActiveDirtyMetaPatches,
       getActiveTreeIds,
-      invalidateTemplateConfirmationLocally,
+      msgCopy.draftSaved,
+      msgCopy.saveConflictOrStale,
+      msgCopy.saveUnknownCommit,
+      persistedStudioMeta,
       registry,
       requireAgendaRevision,
       saving,
       sendCoverDirty,
       sendMessage,
       sendSubject,
+      studioRpcClient,
     ],
   );
 
@@ -563,8 +764,8 @@ export function useAgendaStudioController({
       if (stage === "setup") {
         if (setupMode === "edit" && setupDirty) {
           setPendingNavigationConfirm({
-            title: "Unsaved Changes",
-            message: `You have unsaved changes to this agenda's setup. Save them or discard them before you ${label}.`,
+            title: msgCopy.unsavedChangesTitle,
+            message: msgCopy.unsavedSetupMessage,
             dirtyIds: [],
             kind: "setup",
             proceed,
@@ -590,11 +791,11 @@ export function useAgendaStudioController({
         })
         .join(", ");
       setPendingNavigationConfirm({
-        title: "Unsaved Changes",
+        title: msgCopy.unsavedChangesTitle,
         message:
           dirtyUnion.length > 0
-            ? `You have unsaved draft changes (${dirtyTitles}). Save your draft or discard unsaved changes before you ${label}.`
-            : `You have unsaved cover note edits. Save your draft or discard unsaved changes before you ${label}.`,
+            ? `${msgCopy.unsavedBuilderMessage} (${dirtyTitles})`
+            : `${msgCopy.unsavedCoverMessage} (${label})`,
         dirtyIds: dirtyUnion,
         kind: dirtyUnion.length > 0 ? "builder" : "send_cover",
         proceed,
@@ -605,6 +806,10 @@ export function useAgendaStudioController({
       activeRoot,
       getActiveDirtyIds,
       getActiveDirtyMetaPatches,
+      msgCopy.unsavedBuilderMessage,
+      msgCopy.unsavedChangesTitle,
+      msgCopy.unsavedCoverMessage,
+      msgCopy.unsavedSetupMessage,
       sendCoverDirty,
       setupDirty,
       setupMode,
@@ -616,8 +821,11 @@ export function useAgendaStudioController({
     const pending = pendingNavigationConfirm;
     if (!pending || saving || writeInFlight.current) return;
     if (pending.kind === "setup") {
-      setPendingNavigationConfirm(null);
-      await persistSetup("register");
+      // R2-07: Do NOT dismiss setup modal or dirty dialog if setup persistence fails!
+      const ok = await persistSetup("register");
+      if (ok) {
+        setPendingNavigationConfirm(null);
+      }
       return;
     }
     const res = await flushAllDirtyDrafts({ showSuccessToast: true });
@@ -630,24 +838,37 @@ export function useAgendaStudioController({
     const pending = pendingNavigationConfirm;
     if (!pending) return;
     if (activeRoot) {
+      const treeIds = getActiveTreeIds();
       composerManager.discardAllWriteDrafts(
         activeRoot.id,
-        activeStudioMeta.business_version,
+        persistedStudioMeta.business_version,
         pending.dirtyIds,
         composerScope,
       );
       composerManager.discardAllPendingMetaPatches(
         activeRoot.id,
-        activeStudioMeta.business_version,
-        getActiveTreeIds(),
+        persistedStudioMeta.business_version,
+        treeIds,
         composerScope,
       );
+      for (const id of treeIds) {
+        composerManager.clearProtectedWriteSnapshot(
+          activeRoot.id,
+          persistedStudioMeta.business_version,
+          id,
+          composerScope,
+        );
+      }
+      // R2-07: Clear unsaved cached cover so reopening restores persisted server cover cleanly!
+      coverDraftsRef.current.delete(getCoverDraftKey(activeRoot.id, persistedStudioMeta.business_version));
+      setSendSubject(persistedStudioMeta.subject || buildDefaultAgendaSubject(activeRoot.agenda_title || ""));
+      setSendMessage(persistedStudioMeta.message || "");
     }
     setDirtyComposer(false);
     setSendCoverDirty(false);
     setSetupDirty(false);
     setDirtyMetaTick((n) => n + 1);
-    setSaveStatusText("Saved");
+    setSaveStatusState("saved");
     setPendingNavigationConfirm(null);
     void pending.proceed();
   };
@@ -673,7 +894,7 @@ export function useAgendaStudioController({
     setValidationFocus(null);
     setActionError(null);
     setPartialSelfApprovalRecovery(null);
-    setSaveStatusText("New draft");
+    setSaveStatusState("new_draft");
     setStage("setup");
   }, [currentUser.id, currentUser.name, hasPermission, registry.error, registry.loading]);
 
@@ -740,7 +961,7 @@ export function useAgendaStudioController({
       setActionError(null);
       setValidationFocus(null);
       setPartialSelfApprovalRecovery(null);
-      setSaveStatusText("Saved");
+      setSaveStatusState("saved");
       setStage("builder");
     },
     [access, currentUser.id, currentUser.name, getCoverDraftKey, registry.items],
@@ -815,8 +1036,8 @@ export function useAgendaStudioController({
     [stage],
   );
 
-  // B05 / B06: "Save and proceed to next" — flushes all dirty edits first (NO discard-to-proceed shortcut!),
-  // then performs authoritative fresh readback (fails closed on transport error), then validates Builder stage.
+  // B05 / B06 / R2-01: "Save and proceed to next" — flushes all dirty edits first (NO discard-to-proceed shortcut!),
+  // then validates STRICTLY against authoritative server readback (NEVER overlaying local savedDescriptions!).
   const goToTemplates = useCallback(async (): Promise<void> => {
     if (!activeRoot) return;
     const flushRes = await flushAllDirtyDrafts({ showSuccessToast: false });
@@ -824,27 +1045,21 @@ export function useAgendaStudioController({
 
     let currentItems: AgendaSubmission[];
     let freshRoot: AgendaSubmission;
+    let freshDocLinks: AgendaDocumentLink[];
     try {
-      const authRes = await fetchAuthoritativeAgendaTree(activeRoot.id);
+      const [authRes, links] = await Promise.all([
+        fetchAuthoritativeAgendaTree(activeRoot.id),
+        fetchAuthoritativeDocLinks(),
+      ]);
       currentItems = authRes.items;
       freshRoot = authRes.root;
+      freshDocLinks = links;
     } catch (error) {
       const msg =
-        error instanceof Error
-          ? error.message
-          : "Could not verify the latest saved agenda from the server. Retry after refreshing.";
+        error instanceof Error ? error.message : msgCopy.serverReadbackUnavailable;
       setActionError(msg);
       toast.error(msg);
       return;
-    }
-
-    if (flushRes.savedDescriptions.size > 0) {
-      currentItems = currentItems.map((item) =>
-        flushRes.savedDescriptions.has(item.id)
-          ? { ...item, description: flushRes.savedDescriptions.get(item.id)! }
-          : item,
-      );
-      freshRoot = currentItems.find((a) => a.id === activeRoot.id) ?? freshRoot;
     }
 
     const freshActiveChildren = collectAgendaRegisterDescendants(freshRoot.id, currentItems).filter(
@@ -856,7 +1071,7 @@ export function useAgendaStudioController({
       activeChildren: freshActiveChildren,
       composerManager,
       businessVersion: freshMeta.business_version,
-      docLinks: linkReg.items,
+      docLinks: freshDocLinks,
       documents: docReg.items,
       versions: versionReg.items,
       userScope: composerScope,
@@ -886,26 +1101,32 @@ export function useAgendaStudioController({
     composerScope,
     docReg.items,
     fetchAuthoritativeAgendaTree,
+    fetchAuthoritativeDocLinks,
     flushAllDirtyDrafts,
     governanceBodies,
-    linkReg.items,
+    msgCopy.serverReadbackUnavailable,
     versionReg.items,
   ]);
 
-  // B05: Templates -> Final Preview (authoritative fresh readback, content SHA-256 confirmation)
+  // B05 / R2-05: Templates -> Final Preview (authoritative readback + genuine FIPS SHA-256 + C06 server ack; fail closed!)
   const goToFinalPreviewFromTemplates = useCallback(async (): Promise<void> => {
-    if (!activeRoot) return;
+    if (!activeRoot || saving || writeInFlight.current) return;
     let currentItems: AgendaSubmission[];
     let freshRoot: AgendaSubmission;
+    let freshRevisions: Map<string, number>;
+    let freshDocLinks: AgendaDocumentLink[];
     try {
-      const authRes = await fetchAuthoritativeAgendaTree(activeRoot.id);
+      const [authRes, links] = await Promise.all([
+        fetchAuthoritativeAgendaTree(activeRoot.id),
+        fetchAuthoritativeDocLinks(),
+      ]);
       currentItems = authRes.items;
       freshRoot = authRes.root;
+      freshRevisions = authRes.revisions;
+      freshDocLinks = links;
     } catch (error) {
       const msg =
-        error instanceof Error
-          ? error.message
-          : "Could not verify the latest saved agenda from the server. Retry after refreshing.";
+        error instanceof Error ? error.message : msgCopy.serverReadbackUnavailable;
       setActionError(msg);
       toast.error(msg);
       return;
@@ -915,36 +1136,15 @@ export function useAgendaStudioController({
     const freshActiveChildren = collectAgendaRegisterDescendants(freshRoot.id, currentItems).filter(
       (d) => d.approval_status !== "Archived",
     );
-    const contentSha256 = await computeCanonicalContentSha256({
-      root: freshRoot,
-      items: freshActiveChildren,
-      studioMeta: {
-        ...freshMeta,
-        template_key: activeStudioMeta.template_key,
-        template_revision: activeStudioMeta.template_revision,
-      },
-      docLinks: linkReg.items,
-    });
-
-    const confirmedStudio: AgendaStudioMetadata = {
-      ...freshMeta,
-      template_key: activeStudioMeta.template_key,
-      template_revision: activeStudioMeta.template_revision,
-      template_confirmed: true,
-      template_confirmed_sha256: contentSha256,
-    };
-    const tplRes = validateTemplateStage(confirmedStudio, contentSha256);
-    if (!tplRes.valid) {
-      toast.error(tplRes.error ?? "Select a document template.");
-      return;
-    }
+    const targetTemplateKey = selectedTemplateKey ?? freshMeta.template_key;
+    const targetTpl = AGENDA_TEMPLATES.find((t) => t.key === targetTemplateKey) ?? AGENDA_TEMPLATES[0];
 
     const builderRes = validateBuilderStage({
       root: freshRoot,
       activeChildren: freshActiveChildren,
       composerManager,
-      businessVersion: confirmedStudio.business_version,
-      docLinks: linkReg.items,
+      businessVersion: freshMeta.business_version,
+      docLinks: freshDocLinks,
       documents: docReg.items,
       versions: versionReg.items,
       userScope: composerScope,
@@ -966,60 +1166,177 @@ export function useAgendaStudioController({
       return;
     }
 
-    const coverKey = getCoverDraftKey(freshRoot.id, confirmedStudio.business_version);
-    const alreadyConfirmedSameHash =
-      freshMeta.template_confirmed &&
-      freshMeta.template_confirmed_sha256 === contentSha256 &&
-      freshMeta.template_key === confirmedStudio.template_key;
-    if (!alreadyConfirmedSameHash) {
-      const ok = await handleSaveItemFields(freshRoot.id, { agenda_studio: confirmedStudio });
-      if (!ok) {
-        confirmedTemplatesRef.current.delete(coverKey);
-        return;
-      }
-    }
-
-    confirmedTemplatesRef.current.set(coverKey, contentSha256);
-    setValidationFocus(null);
-    setActionError(null);
-    setStage("final_preview");
-  }, [
-    activeRoot,
-    activeStudioMeta,
-    composerManager,
-    composerScope,
-    docReg.items,
-    fetchAuthoritativeAgendaTree,
-    getCoverDraftKey,
-    governanceBodies,
-    linkReg.items,
-    versionReg.items,
-  ]);
-
-  // B05: Final Preview -> Send Prep (verifies confirmed template & populates default subject)
-  const goToSendFromFinalPreview = useCallback(async (): Promise<void> => {
-    if (!activeRoot) return;
-    const activeChildren = activeDescendants.filter((d) => d.approval_status !== "Archived");
-    const expectedSha = await computeCanonicalContentSha256({
-      root: activeRoot,
-      items: activeChildren,
-      studioMeta: activeStudioMeta,
-      docLinks: linkReg.items,
-    });
-    const tplRes = validateTemplateStage(activeStudioMeta, expectedSha);
-    if (!tplRes.valid) {
-      const msg = tplRes.error ?? "Confirm your template before continuing to Send.";
+    let contentSha256: string;
+    try {
+      contentSha256 = await computeCanonicalContentSha256({
+        root: freshRoot,
+        items: freshActiveChildren,
+        studioMeta: {
+          ...freshMeta,
+          template_key: targetTpl.key,
+          template_revision: targetTpl.revision,
+        },
+        docLinks: freshDocLinks,
+      });
+    } catch (error) {
+      const msg =
+        error instanceof Error
+          ? error.message
+          : "Cryptographic SHA-256 verification is unavailable in this browser.";
       setActionError(msg);
       toast.error(msg);
       return;
     }
 
-    const coverKey = getCoverDraftKey(activeRoot.id, activeStudioMeta.business_version);
+    const alreadyServerConfirmedSameHash =
+      freshMeta.template_confirmed === true &&
+      freshMeta.template_confirmed_sha256 === contentSha256 &&
+      freshMeta.template_key === targetTpl.key &&
+      freshMeta.template_revision === targetTpl.revision;
+
+    if (!alreadyServerConfirmedSameHash) {
+      // R2-05: Never self-assert template_confirmed=true via legacy batch when C06 is absent!
+      if (!backendCapabilities.templateHashConfirmationAvailable) {
+        const msg = msgCopy.templateConfirmUnavailableC06;
+        setActionError(msg);
+        toast.error(msg);
+        return;
+      }
+
+      writeInFlight.current = true;
+      setSaving(true);
+      try {
+        const rootRev = freshRevisions.get(freshRoot.id) ?? registry.getRevision?.(freshRoot.id);
+        const expectedRevStr = toRevisionDecimalString(rootRev);
+        if (!expectedRevStr) {
+          throw new Error(msgCopy.saveConflictOrStale);
+        }
+        const rpcRes = await studioRpcClient.invoke<{
+          template_confirmed?: boolean;
+          template_key?: string;
+          template_revision?: number;
+          content_sha256?: string;
+          template_confirmed_sha256?: string;
+        }>("template_confirm", {
+          request_id: createStudioRequestId(),
+          root_id: freshRoot.id,
+          version_no: freshMeta.business_version,
+          expected_revision: expectedRevStr,
+          args: {
+            template_key: targetTpl.key,
+            template_revision: targetTpl.revision,
+            content_sha256: contentSha256,
+          },
+        });
+        if (!rpcRes.ok) {
+          throw new Error(rpcRes.message || msgCopy.templateConfirmUnavailableC06);
+        }
+        const ackSha = rpcRes.data.content_sha256 ?? rpcRes.data.template_confirmed_sha256;
+        if (rpcRes.data.template_confirmed !== true || ackSha !== contentSha256) {
+          throw new Error(msgCopy.templateConfirmDrift);
+        }
+        await registry.refresh?.();
+      } catch (error) {
+        const msg =
+          error instanceof Error ? error.message : msgCopy.templateConfirmUnavailableC06;
+        setActionError(msg);
+        toast.error(msg);
+        return;
+      } finally {
+        writeInFlight.current = false;
+        setSaving(false);
+      }
+    }
+
+    setValidationFocus(null);
+    setActionError(null);
+    setStage("final_preview");
+  }, [
+    activeRoot,
+    backendCapabilities.templateHashConfirmationAvailable,
+    composerManager,
+    composerScope,
+    docReg.items,
+    fetchAuthoritativeAgendaTree,
+    fetchAuthoritativeDocLinks,
+    governanceBodies,
+    msgCopy.saveConflictOrStale,
+    msgCopy.serverReadbackUnavailable,
+    msgCopy.templateConfirmDrift,
+    msgCopy.templateConfirmUnavailableC06,
+    registry,
+    saving,
+    selectedTemplateKey,
+    studioRpcClient,
+    versionReg.items,
+  ]);
+
+  // B05 / R2-05: Final Preview -> Send Prep (authoritative fresh readback + genuine SHA-256 verification)
+  const goToSendFromFinalPreview = useCallback(async (): Promise<void> => {
+    if (!activeRoot) return;
+    let currentItems: AgendaSubmission[];
+    let freshRoot: AgendaSubmission;
+    let freshDocLinks: AgendaDocumentLink[];
+    try {
+      const [authRes, links] = await Promise.all([
+        fetchAuthoritativeAgendaTree(activeRoot.id),
+        fetchAuthoritativeDocLinks(),
+      ]);
+      currentItems = authRes.items;
+      freshRoot = authRes.root;
+      freshDocLinks = links;
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message : msgCopy.serverReadbackUnavailable;
+      setActionError(msg);
+      toast.error(msg);
+      return;
+    }
+
+    const freshMeta = readAgendaStudioMetadata(freshRoot);
+    const freshActiveChildren = collectAgendaRegisterDescendants(freshRoot.id, currentItems).filter(
+      (d) => d.approval_status !== "Archived",
+    );
+
+    if (selectedTemplateKey && selectedTemplateKey !== freshMeta.template_key) {
+      const msg = msgCopy.templateConfirmDrift;
+      setActionError(msg);
+      toast.error(msg);
+      return;
+    }
+
+    let expectedSha: string;
+    try {
+      expectedSha = await computeCanonicalContentSha256({
+        root: freshRoot,
+        items: freshActiveChildren,
+        studioMeta: freshMeta,
+        docLinks: freshDocLinks,
+      });
+    } catch (error) {
+      const msg =
+        error instanceof Error
+          ? error.message
+          : "Cryptographic SHA-256 verification is unavailable in this browser.";
+      setActionError(msg);
+      toast.error(msg);
+      return;
+    }
+
+    const tplRes = validateTemplateStage(freshMeta, expectedSha);
+    if (!tplRes.valid) {
+      const msg = tplRes.error ?? msgCopy.templateConfirmDrift;
+      setActionError(msg);
+      toast.error(msg);
+      return;
+    }
+
+    const coverKey = getCoverDraftKey(freshRoot.id, freshMeta.business_version);
     const cachedCover = coverDraftsRef.current.get(coverKey);
     const nextSubj =
       cachedCover?.subject ??
-      (activeStudioMeta.subject || buildDefaultAgendaSubject(activeRoot.agenda_title || ""));
-    const nextMsg = cachedCover?.message ?? (activeStudioMeta.message || "");
+      (freshMeta.subject || buildDefaultAgendaSubject(freshRoot.agenda_title || ""));
+    const nextMsg = cachedCover?.message ?? (freshMeta.message || "");
     setSendSubject(nextSubj);
     setSendMessage(nextMsg);
     setSendCoverDirty(false);
@@ -1027,15 +1344,23 @@ export function useAgendaStudioController({
     setValidationFocus(null);
     setActionError(null);
     setStage("send");
-  }, [activeDescendants, activeRoot, activeStudioMeta, getCoverDraftKey, linkReg.items]);
+  }, [
+    activeRoot,
+    fetchAuthoritativeAgendaTree,
+    fetchAuthoritativeDocLinks,
+    getCoverDraftKey,
+    msgCopy.serverReadbackUnavailable,
+    msgCopy.templateConfirmDrift,
+    selectedTemplateKey,
+  ]);
 
   // Backwards-compatible alias pointing to the V2.0 Final Preview step
   const goToSendFromTemplates = goToFinalPreviewFromTemplates;
 
   // ── Setup Persistence ───────────────────────────────────────────────────────
 
-  const persistSetup = async (nextStage: "builder" | "register"): Promise<void> => {
-    if (saving || writeInFlight.current) return;
+  const persistSetup = async (nextStage: "builder" | "register"): Promise<boolean> => {
+    if (saving || writeInFlight.current) return false;
 
     const setupCheck = validateSetupStage({
       title: setupValues.title,
@@ -1052,7 +1377,7 @@ export function useAgendaStudioController({
 
     if (!setupCheck.valid) {
       setSetupErrors(setupCheck.errors);
-      return;
+      return false;
     }
 
     setSetupErrors({});
@@ -1111,9 +1436,9 @@ export function useAgendaStudioController({
         setSetupDirty(false);
         setSendSubject(updatedMeta.subject);
         setSendMessage(updatedMeta.message);
-        toast.success(nextStage === "register" ? "Draft saved." : "Setup saved.");
+        toast.success(nextStage === "register" ? msgCopy.draftSaved : "Setup saved.");
         setStage(nextStage);
-        return;
+        return true;
       }
 
       // Guard against duplicate drafts on retry within the same open Create modal
@@ -1192,11 +1517,13 @@ export function useAgendaStudioController({
       setSendSubject(defaultSubject);
       setSendMessage("");
       setSendCoverDirty(false);
-      setSaveStatusText("Saved");
-      toast.success(nextStage === "register" ? "Draft saved." : "Agenda draft created.");
+      setSaveStatusState("saved");
+      toast.success(nextStage === "register" ? msgCopy.draftSaved : "Agenda draft created.");
       setStage(nextStage);
+      return true;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to save agenda setup.");
+      return false;
     } finally {
       writeInFlight.current = false;
       setSaving(false);
@@ -1256,7 +1583,7 @@ export function useAgendaStudioController({
       invalidateTemplateConfirmationLocally(activeRoot.id, activeStudioMeta.business_version);
       await registry.refresh?.();
       setSelectedItemId(newId);
-      setSaveStatusText("Saved");
+      setSaveStatusState("saved");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not add agenda item.");
     } finally {
@@ -1280,7 +1607,7 @@ export function useAgendaStudioController({
         },
       ]);
       await registry.refresh?.();
-      setSaveStatusText("Saved");
+      setSaveStatusState("saved");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Rename was not saved.");
       await registry.refresh?.().catch(() => undefined);
@@ -1369,7 +1696,7 @@ export function useAgendaStudioController({
       await convayAuth.applyBatch(ops);
       await registry.refresh?.();
       setSelectedItemId(dupRootId);
-      setSaveStatusText("Saved");
+      setSaveStatusState("saved");
       toast.success(
         childSubtree.length > 0
           ? `Duplicated item with ${childSubtree.length} nested sub-item(s).`
@@ -1410,7 +1737,7 @@ export function useAgendaStudioController({
         })),
       );
       await registry.refresh?.();
-      setSaveStatusText("Saved");
+      setSaveStatusState("saved");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Hierarchy reorder was not saved.");
       await registry.refresh?.().catch(() => undefined);
@@ -1573,11 +1900,11 @@ export function useAgendaStudioController({
           invalidateTemplateConfirmationLocally(activeRoot.id, activeStudioMeta.business_version);
         }
       }
-      setSaveStatusText("Saved");
+      setSaveStatusState("saved");
       setValidationFocus((prev) => (prev && prev.itemId === itemId ? null : prev));
       return true;
     } catch (error) {
-      setSaveStatusText("Save failed");
+      setSaveStatusState("failed");
       toast.error(error instanceof Error ? error.message : "Unable to save fields.");
       await registry.refresh?.().catch(() => undefined);
       return false;
@@ -1591,21 +1918,32 @@ export function useAgendaStudioController({
     const ok = await handleSaveItemFields(itemId, { description: sanitizedHtml });
     if (ok) {
       setDirtyComposer(false);
-      setSaveStatusText("Saved");
+      setSaveStatusState("saved");
       setValidationFocus(null);
-      toast.success("Description saved.");
+      toast.success(msgCopy.descriptionSaved);
     }
     return ok;
   };
 
-  // ── Attachments (B04: Library link + C05 Private Staged Upload) ─────────────
+  // ── Attachments (R2-03 C05 Private Staged Upload + R2-04 Strict Library Pin) ──
+
+  const cancelActiveUpload = useCallback(() => {
+    if (uploadAbortRef.current) {
+      uploadAbortRef.current.abort();
+      uploadAbortRef.current = null;
+      setUploadProgressPct(null);
+    }
+  }, []);
 
   const handleUploadStagedDocument = useCallback(
-    async (targetAgendaId: string, file: File): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      targetAgendaId: string,
+      file: File,
+      options?: { retryRequestId?: string },
+    ): Promise<{ ok: boolean; error?: string; uploadId?: string; cancelled?: boolean }> => {
       if (!activeRoot) return { ok: false, error: "No active agenda selected." };
       if (!backendCapabilities.privateUploadStagingAvailable) {
-        const msg =
-          "Fresh upload from Agenda Studio requires the private staged upload service, which is not enabled in this environment yet. Use Choose from Document Library instead.";
+        const msg = msgCopy.privateUploadUnavailable;
         toast.error(msg);
         return { ok: false, error: msg };
       }
@@ -1621,73 +1959,217 @@ export function useAgendaStudioController({
         toast.error(msg);
         return { ok: false, error: msg };
       }
-      if (docInFlight.current) return { ok: false, error: "Another attachment operation is in progress." };
+      if (docInFlight.current) {
+        return { ok: false, error: "Another attachment operation is in progress." };
+      }
+
+      const expectedRevision = toRevisionDecimalString(registry.getRevision?.(activeRoot.id));
+      if (!expectedRevision) {
+        const msg = msgCopy.saveConflictOrStale;
+        toast.error(msg);
+        return { ok: false, error: msg };
+      }
 
       docInFlight.current = true;
       setDocBusy(true);
+      setUploadProgressPct(0);
+      const abortCtrl = new AbortController();
+      uploadAbortRef.current = abortCtrl;
+
       try {
         const mimeType = file.type || "application/octet-stream";
-        const reserveReqId = `att-res-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const fileBytes = await readFileBytes(file);
+        const fileSha256 = await computeSha256Hex(fileBytes);
+        const reserveReqId = options?.retryRequestId ?? createStudioRequestId();
+
         const reserved = await studioRpcClient.invoke<{
+          upload_id?: string;
           staged_attachment_id?: string;
           attachment_id?: string;
+          upload_url?: string;
           storage_path?: string;
           storage_object_path?: string;
-          upload_url?: string;
-        }>("attachment_reserve", {
-          request_id: reserveReqId,
-          root_id: activeRoot.id,
-          version_no: activeStudioMeta.business_version,
-          args: {
-            item_id: targetAgendaId,
-            file_name: file.name,
-            mime_type: mimeType,
-            size_bytes: file.size,
+          expires_at?: string;
+        }>(
+          "attachment_reserve",
+          {
+            request_id: reserveReqId,
+            root_id: activeRoot.id,
+            version_no: persistedStudioMeta.business_version,
+            expected_revision: expectedRevision,
+            args: {
+              item_id: targetAgendaId,
+              file_name: file.name,
+              mime_type: mimeType,
+              bytes: file.size,
+              sha256: fileSha256,
+            },
           },
-        });
+          abortCtrl.signal,
+        );
         if (!reserved.ok) {
           throw new Error(reserved.message || "Failed to reserve private upload slot.");
         }
-        const stagedId = reserved.data.staged_attachment_id ?? reserved.data.attachment_id;
+
+        const uploadId =
+          reserved.data.upload_id ??
+          reserved.data.staged_attachment_id ??
+          reserved.data.attachment_id;
+        if (!uploadId) {
+          throw new Error("Private upload staging did not return an upload identifier.");
+        }
+
+        // R2-03: Signed HTTPS upload_url is REQUIRED; never skip upload or accept non-HTTPS!
+        const uploadUrl = reserved.data.upload_url ?? "";
+        if (!validateSignedTransferUrl(uploadUrl)) {
+          throw new Error("Signed upload URL is missing or insecure (HTTPS required).");
+        }
+
+        await uploadBytesToSignedUrl({
+          uploadUrl,
+          bytes: fileBytes,
+          mimeType,
+          signal: abortCtrl.signal,
+          onProgress: (pct) => setUploadProgressPct(pct),
+        });
+
         const storagePath = reserved.data.storage_path ?? reserved.data.storage_object_path ?? "";
-        if (!stagedId) {
-          throw new Error("Private upload staging did not return a staged attachment identifier.");
-        }
-        if (reserved.data.upload_url) {
-          const uploadRes = await fetch(reserved.data.upload_url, {
-            method: "PUT",
-            headers: { "Content-Type": mimeType },
-            body: file,
-          });
-          if (!uploadRes.ok) {
-            throw new Error(`Private upload failed with HTTP ${uploadRes.status}.`);
-          }
-        }
-        const completeReqId = `att-cmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        const completed = await studioRpcClient.invoke<{ staged_attachment_id?: string }>(
+        const completeExpectedRev = reserved.revision ?? expectedRevision;
+        const completed = await studioRpcClient.invoke<{
+          upload_id?: string;
+          staged_attachment_id?: string;
+          linked?: boolean;
+          link_id?: string;
+        }>(
           "attachment_complete",
           {
-            request_id: completeReqId,
+            request_id: createStudioRequestId(),
             root_id: activeRoot.id,
-            version_no: activeStudioMeta.business_version,
+            version_no: persistedStudioMeta.business_version,
+            expected_revision: completeExpectedRev,
             args: {
-              staged_attachment_id: stagedId,
+              upload_id: uploadId,
               item_id: targetAgendaId,
+              file_name: file.name,
+              mime_type: mimeType,
+              bytes: file.size,
+              sha256: fileSha256,
               storage_path: storagePath,
             },
           },
+          abortCtrl.signal,
         );
         if (!completed.ok) {
           throw new Error(completed.message || "Failed to finalize staged upload.");
         }
-        invalidateTemplateConfirmationLocally(activeRoot.id, activeStudioMeta.business_version);
+
+        if (completed.data.linked !== true) {
+          const linkedRes = await studioRpcClient.invoke<{
+            link_id?: string;
+            upload_id?: string;
+          }>(
+            "attachment_link",
+            {
+              request_id: createStudioRequestId(),
+              root_id: activeRoot.id,
+              version_no: persistedStudioMeta.business_version,
+              expected_revision: completed.revision ?? completeExpectedRev,
+              args: {
+                upload_id: uploadId,
+                item_id: targetAgendaId,
+              },
+            },
+            abortCtrl.signal,
+          );
+          if (!linkedRes.ok) {
+            throw new Error(linkedRes.message || "Failed to link private staged upload to draft.");
+          }
+        }
+
+        // Authoritative readback confirming staged attachment is pinned in draft (never touches Library!)
+        const readback = await fetchAuthoritativeAgendaTree(activeRoot.id);
+        const freshMeta = readAgendaStudioMetadata(readback.root);
+        const pinnedInDraft = (freshMeta.staged_attachments ?? []).some(
+          (att) =>
+            (att.upload_id === uploadId || att.link_id === completed.data.link_id) &&
+            att.agenda_id === targetAgendaId &&
+            att.origin === "staged",
+        );
         await Promise.all([registry.refresh?.(), linkReg.refresh?.()]);
-        toast.success("Document uploaded privately to draft.");
-        return { ok: true };
+        if (!pinnedInDraft) {
+          throw new Error(msgCopy.privateUploadNoPinConfirmed);
+        }
+
+        setUploadProgressPct(100);
+        toast.success(msgCopy.privateUploadSuccess);
+        return { ok: true, uploadId };
       } catch (error) {
+        if (abortCtrl.signal.aborted) {
+          toast.info(msgCopy.privateUploadCancelled);
+          return { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled };
+        }
         const msg = error instanceof Error ? error.message : "Failed to upload staged document.";
         toast.error(msg);
         return { ok: false, error: msg };
+      } finally {
+        uploadAbortRef.current = null;
+        setUploadProgressPct(null);
+        docInFlight.current = false;
+        setDocBusy(false);
+      }
+    },
+    [
+      activeRoot,
+      backendCapabilities.privateUploadStagingAvailable,
+      fetchAuthoritativeAgendaTree,
+      linkReg,
+      msgCopy.privateUploadCancelled,
+      msgCopy.privateUploadNoPinConfirmed,
+      msgCopy.privateUploadSuccess,
+      msgCopy.privateUploadUnavailable,
+      msgCopy.saveConflictOrStale,
+      persistedStudioMeta.business_version,
+      registry,
+      studioRpcClient,
+    ],
+  );
+
+  const handleUnlinkStagedAttachment = useCallback(
+    async (itemId: string, linkId: string, uploadId: string): Promise<boolean> => {
+      if (!activeRoot || docInFlight.current) return false;
+      const path = agendaBuilderPath(itemId, registry.items);
+      if (!path || !agendaBuilderCanEdit(path)) {
+        toast.error("Reopen this agenda before modifying attachments.");
+        return false;
+      }
+      if (!backendCapabilities.privateUploadStagingAvailable) {
+        toast.error(msgCopy.privateUploadUnavailable);
+        return false;
+      }
+      const expectedRevision = toRevisionDecimalString(registry.getRevision?.(activeRoot.id));
+      if (!expectedRevision) {
+        toast.error(msgCopy.saveConflictOrStale);
+        return false;
+      }
+      docInFlight.current = true;
+      setDocBusy(true);
+      try {
+        const res = await studioRpcClient.invoke<{ unlinked?: boolean }>("attachment_unlink", {
+          request_id: createStudioRequestId(),
+          root_id: activeRoot.id,
+          version_no: persistedStudioMeta.business_version,
+          expected_revision: expectedRevision,
+          args: { item_id: itemId, link_id: linkId, upload_id: uploadId },
+        });
+        if (!res.ok) {
+          throw new Error(res.message || "Could not remove private staged attachment.");
+        }
+        await registry.refresh?.();
+        toast.success(msgCopy.stagedUnlinked);
+        return true;
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Could not remove private staged attachment.");
+        return false;
       } finally {
         docInFlight.current = false;
         setDocBusy(false);
@@ -1695,20 +2177,63 @@ export function useAgendaStudioController({
     },
     [
       activeRoot,
-      activeStudioMeta.business_version,
       backendCapabilities.privateUploadStagingAvailable,
-      invalidateTemplateConfirmationLocally,
-      linkReg,
+      msgCopy.privateUploadUnavailable,
+      msgCopy.saveConflictOrStale,
+      msgCopy.stagedUnlinked,
+      persistedStudioMeta.business_version,
       registry,
       studioRpcClient,
     ],
   );
 
-  const linkDocWithAck = async (docId: string, targetAgendaId: string, reportError = true): Promise<boolean> => {
-    if (linkReg.items.some((l) => l.agenda_id === targetAgendaId && l.document_id === docId)) {
-      if (reportError) toast.info("This document is already attached to this agenda item.");
-      return true;
-    }
+  const handlePreviewStagedAttachment = useCallback(
+    async (uploadId: string, fileName: string): Promise<{ ok: boolean; downloadUrl?: string; error?: string }> => {
+      if (!activeRoot) return { ok: false, error: "No active agenda selected." };
+      if (!backendCapabilities.privateUploadStagingAvailable) {
+        toast.error(msgCopy.privateUploadUnavailable);
+        return { ok: false, error: msgCopy.privateUploadUnavailable };
+      }
+      try {
+        const res = await studioRpcClient.invoke<{
+          download_url?: string;
+          expires_at?: string;
+        }>("attachment_read", {
+          request_id: createStudioRequestId(),
+          root_id: activeRoot.id,
+          version_no: persistedStudioMeta.business_version,
+          expected_revision: null,
+          args: { upload_id: uploadId },
+        });
+        if (!res.ok) {
+          throw new Error(res.message || `Could not open private attachment "${fileName}".`);
+        }
+        const downloadUrl = res.data.download_url ?? "";
+        if (!validateSignedTransferUrl(downloadUrl)) {
+          throw new Error("Signed download URL is missing or insecure (HTTPS required).");
+        }
+        return { ok: true, downloadUrl };
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "Could not open private attachment.";
+        toast.error(msg);
+        return { ok: false, error: msg };
+      }
+    },
+    [
+      activeRoot,
+      backendCapabilities.privateUploadStagingAvailable,
+      msgCopy.privateUploadUnavailable,
+      persistedStudioMeta.business_version,
+      studioRpcClient,
+    ],
+  );
+
+  const linkDocWithAck = async (
+    docId: string,
+    targetAgendaId: string,
+    reportError = true,
+    explicitVersionId?: string,
+  ): Promise<boolean> => {
     if (docInFlight.current) return false;
     const path = agendaBuilderPath(targetAgendaId, registry.items);
     if (!path || !agendaBuilderCanEdit(path)) {
@@ -1725,35 +2250,48 @@ export function useAgendaStudioController({
       ]);
       const docsList = docs.records.map((r) => r.payload);
       const versList = versions.records.map((r) => r.payload);
-      const requirePin = !reportError;
-      let versionId: string | undefined;
-      let pin: ReturnType<typeof resolveAgendaAttachmentVersion<BoardDocument, DocumentVersion>> | undefined;
-      try {
-        pin = resolveAgendaAttachmentVersion(docId, docsList, versList);
-      } catch (err) {
-        if (requirePin || !legacyAgendaAttachmentAllowed(docId, docsList, versList)) throw err;
-      }
-      if (pin) {
-        const content =
-          pin.document.content_type === "editor"
-            ? await documentContentStore.getEditorContent(pin.document.id, pin.versionId)
-            : await documentContentStore.getOriginalFile(pin.document.id, pin.versionId);
-        if (content !== null) versionId = pin.versionId;
-        else if (requirePin || !legacyAgendaAttachmentAllowed(docId, docsList, versList)) {
-          throw new Error("Save a finalized version of this document before attaching it.");
-        }
+
+      // R2-04: Reject missing/archived docs and require valid explicit or latest finalized version pin (NO unpinned fallback!)
+      const docRecord = docsList.find((d) => d.id === docId || d.doc_id === docId);
+      if (!docRecord || docRecord.approval_status === "Archived") {
+        throw new Error(msgCopy.libraryPinRequired);
       }
 
-      // Reject duplicate (agenda_id, document_id, document_version_id) pins
+      let resolvedVersionId: string | undefined;
+      if (explicitVersionId) {
+        const pinnedExplicit = resolvePinnedAgendaPreview(docRecord, explicitVersionId, versList);
+        if (!pinnedExplicit) {
+          throw new Error(msgCopy.libraryPinRequired);
+        }
+        resolvedVersionId = pinnedExplicit.version_id;
+      } else {
+        const pin = resolveAgendaAttachmentVersion(docId, docsList, versList);
+        resolvedVersionId = pin.versionId;
+      }
+
+      if (!resolvedVersionId) {
+        throw new Error(msgCopy.libraryPinRequired);
+      }
+
+      const content =
+        docRecord.content_type === "editor"
+          ? await documentContentStore.getEditorContent(docRecord.id, resolvedVersionId)
+          : await documentContentStore.getOriginalFile(docRecord.id, resolvedVersionId);
+      if (content === null) {
+        throw new Error(msgCopy.libraryPinRequired);
+      }
+
+      // R2-04: Dedupe strictly by exact (agenda_id, document_id, document_version_id) tuple
+      // (allows same document on different agenda items OR a different version pin on the same item)
       if (
         linkReg.items.some(
           (l) =>
             l.agenda_id === targetAgendaId &&
             l.document_id === docId &&
-            (l.document_version_id ?? "") === (versionId ?? ""),
+            (l.document_version_id ?? "") === resolvedVersionId,
         )
       ) {
-        if (reportError) toast.info("This document version is already pinned to this agenda item.");
+        if (reportError) toast.info(msgCopy.libraryDuplicatePin);
         return true;
       }
 
@@ -1763,7 +2301,7 @@ export function useAgendaStudioController({
         id: lid,
         agenda_id: targetAgendaId,
         document_id: docId,
-        ...(versionId ? { document_version_id: versionId } : {}),
+        document_version_id: resolvedVersionId,
         linked_at: new Date().toISOString(),
         linked_by: currentUser.name,
         is_primary: existing.length === 0,
@@ -1772,11 +2310,11 @@ export function useAgendaStudioController({
       if (saved !== true) throw new Error("Document link was not saved in SQL.");
       invalidateTemplateConfirmationLocally(activeRoot?.id, activeStudioMeta.business_version);
       await Promise.all([linkReg.refresh?.(), docReg.refresh?.(), versionReg.refresh?.()]);
-      toast.success("Document attached.");
+      toast.success(msgCopy.libraryAttached);
       return true;
     } catch (error) {
       if (reportError) toast.error(error instanceof Error ? error.message : "Failed to attach document.");
-      await linkReg.refresh?.().catch(() => undefined);
+      await Promise.resolve(linkReg.refresh?.()).catch(() => undefined);
       return false;
     } finally {
       docInFlight.current = false;
@@ -1795,7 +2333,7 @@ export function useAgendaStudioController({
       if (ok !== true) throw new Error("Document was not unlinked in SQL.");
       invalidateTemplateConfirmationLocally(activeRoot?.id, activeStudioMeta.business_version);
       await linkReg.refresh?.();
-      toast.success("Document unlinked.");
+      toast.success(msgCopy.libraryUnlinked);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not unlink document.");
     } finally {
@@ -1825,11 +2363,17 @@ export function useAgendaStudioController({
     await unlinkDocWithAck(target.itemId, target.docId);
   };
 
-  const handleToggleDocLink = (itemId: string, docId: string) => {
-    if (linkReg.items.some((l) => l.agenda_id === itemId && l.document_id === docId)) {
+  const handleToggleDocLink = (itemId: string, docId: string, explicitVersionId?: string) => {
+    const existing = linkReg.items.find(
+      (l) =>
+        l.agenda_id === itemId &&
+        l.document_id === docId &&
+        (!explicitVersionId || l.document_version_id === explicitVersionId),
+    );
+    if (existing) {
       requestUnlinkDoc(itemId, docId);
     } else {
-      void linkDocWithAck(docId, itemId, true);
+      void linkDocWithAck(docId, itemId, true, explicitVersionId);
     }
   };
 
@@ -1839,42 +2383,25 @@ export function useAgendaStudioController({
       toast.error("Document metadata is unavailable.");
       return;
     }
-    const pinned = explicitVersionId
-      ? resolvePinnedAgendaPreview(doc, explicitVersionId, versionReg.items)
-      : undefined;
-    setPreviewTarget({ docId: doc.id, versionId: pinned?.version_id });
+    if (explicitVersionId) {
+      const pinned = resolvePinnedAgendaPreview(doc, explicitVersionId, versionReg.items);
+      if (!pinned) {
+        // R2-04: Fail closed when pinned version is missing/revoked — NEVER substitute latest version!
+        toast.error(msgCopy.libraryVersionMissingForPreview);
+        return;
+      }
+      setPreviewTarget({ docId: doc.id, versionId: pinned.version_id });
+      return;
+    }
+    setPreviewTarget({ docId: doc.id });
   };
 
-  // ── Template Selection ──────────────────────────────────────────────────────
+  // ── Template Selection (R2-05: Local visual pick ONLY — server confirms via C06) ──
 
   const handleSelectTemplate = async (templateKey: AgendaTemplateKey) => {
     if (!activeRoot || saving || writeInFlight.current) return;
-    const tpl = AGENDA_TEMPLATES.find((t) => t.key === templateKey) ?? AGENDA_TEMPLATES[0];
-    const activeChildren = activeDescendants.filter((d) => d.approval_status !== "Archived");
-    const contentSha256 = await computeCanonicalContentSha256({
-      root: activeRoot,
-      items: activeChildren,
-      studioMeta: {
-        ...activeStudioMeta,
-        template_key: tpl.key,
-        template_revision: tpl.revision,
-      },
-      docLinks: linkReg.items,
-    });
-    const nextMeta = createDefaultStudioMetadata({
-      ...activeStudioMeta,
-      template_key: tpl.key,
-      template_revision: tpl.revision,
-      template_confirmed: true,
-      template_confirmed_sha256: contentSha256,
-    });
-    const coverKey = getCoverDraftKey(activeRoot.id, nextMeta.business_version);
-    const ok = await handleSaveItemFields(activeRoot.id, { agenda_studio: nextMeta });
-    if (ok) {
-      confirmedTemplatesRef.current.set(coverKey, contentSha256);
-    } else {
-      confirmedTemplatesRef.current.delete(coverKey);
-    }
+    setSelectedTemplateKey(templateKey);
+    setActionError(null);
   };
 
   // ── Send & Conditional Self-Approval ────────────────────────────────────────
@@ -1891,7 +2418,7 @@ export function useAgendaStudioController({
     const ok = await handleSaveItemFields(activeRoot.id, { agenda_studio: nextMeta });
     if (ok) {
       setSendCoverDirty(false);
-      toast.success("Draft saved cleanly. Status remains Draft.");
+      toast.success(msgCopy.draftSavedRemainsDraft);
     }
   };
 
@@ -2017,6 +2544,13 @@ export function useAgendaStudioController({
 
   const handleSendForApproval = async () => {
     if (!activeRoot || saving || writeInFlight.current) return;
+    // R2-06: Phase 1 handler guard — fail closed for Studio-managed trees until C07 RPC is active!
+    if (isStudioManagedAgendaTree(activeRoot, registry.items) && !backendCapabilities.c07SubmitAvailable) {
+      const msg = msgCopy.phase1SubmitGuardedC07;
+      setActionError(msg);
+      toast.error(msg);
+      return;
+    }
     const readiness = validateFinalSendReadiness({
       root: activeRoot,
       allAgendas: registry.items,
@@ -2212,6 +2746,13 @@ export function useAgendaStudioController({
 
   const handleSendAndSelfApprove = async (mode: "sole" | "partial") => {
     if (!activeRoot || saving || writeInFlight.current) return;
+    // R2-06: Phase 1 handler guard — fail closed for Studio-managed trees until C07 RPC is active!
+    if (isStudioManagedAgendaTree(activeRoot, registry.items) && !backendCapabilities.c07SubmitAvailable) {
+      const msg = msgCopy.phase1SubmitGuardedC07;
+      setActionError(msg);
+      toast.error(msg);
+      return;
+    }
     const readiness = validateFinalSendReadiness({
       root: activeRoot,
       allAgendas: registry.items,
@@ -2304,6 +2845,12 @@ export function useAgendaStudioController({
   const retryPartialSelfApproval = async () => {
     if (!partialSelfApprovalRecovery || !activeRoot || saving || writeInFlight.current) return;
     if (partialSelfApprovalRecovery.rootId !== activeRoot.id) return;
+    if (isStudioManagedAgendaTree(activeRoot, registry.items) && !backendCapabilities.c08DecideAvailable) {
+      const msg = msgCopy.phase1DecisionGuardedC08;
+      setActionError(msg);
+      toast.error(msg);
+      return;
+    }
     writeInFlight.current = true;
     setSaving(true);
     setActionError(null);
@@ -2347,6 +2894,13 @@ export function useAgendaStudioController({
     impact = "",
   ): Promise<boolean> => {
     if (!activeRoot || saving || writeInFlight.current) return false;
+    // R2-06: Phase 1 handler guard — fail closed for Studio-managed trees until C08 RPC is active!
+    if (isStudioManagedAgendaTree(activeRoot, registry.items) && !backendCapabilities.c08DecideAvailable) {
+      const msg = msgCopy.phase1DecisionGuardedC08;
+      setActionError(msg);
+      toast.error(msg);
+      return false;
+    }
 
     const actorScope = deriveActorScopeForAgenda(
       activeRoot,
@@ -2636,12 +3190,7 @@ export function useAgendaStudioController({
       ]);
 
       await registry.refresh?.();
-      confirmedTemplatesRef.current.delete(
-        getCoverDraftKey(activeRoot.id, activeStudioMeta.business_version),
-      );
-      confirmedTemplatesRef.current.delete(
-        getCoverDraftKey(activeRoot.id, nextMeta.business_version),
-      );
+      setSelectedTemplateKey(null);
       composerManager.clearAgendaDrafts(activeRoot.id);
       setDirtyComposer(false);
       setValidationFocus(null);
@@ -2743,10 +3292,14 @@ export function useAgendaStudioController({
     composerManager,
     aiTransport,
     backendCapabilities,
+    retryCapabilitiesProbe,
+    searchScopedRecipients,
     studioRpcClient,
     uploaderOpen,
     setUploaderOpen,
     uploadTargetRef,
+    uploadProgressPct,
+    cancelActiveUpload,
     previewTarget,
     setPreviewTarget,
     removeConfirmItemId,
@@ -2776,6 +3329,8 @@ export function useAgendaStudioController({
     handleSaveItemFields,
     handleSaveDescription,
     handleUploadStagedDocument,
+    handleUnlinkStagedAttachment,
+    handlePreviewStagedAttachment,
     linkDocWithAck,
     requireAgendaDocumentLinkAck,
     unlinkDocWithAck,

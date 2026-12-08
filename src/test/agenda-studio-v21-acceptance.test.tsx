@@ -676,7 +676,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
 
   it("Controller enforces builder->templates->send progression, preserves cover subject/message across Back navigation, supports atomic L2+L3 duplication, and handles two-step self-approval recovery (R01, R02)", async () => {
     const refreshMock = vi.fn().mockResolvedValue(undefined);
-    const currentItems: AgendaSubmission[] = [
+    let currentItems: AgendaSubmission[] = [
       {
         ...rootAgenda,
         approval_status: "Draft",
@@ -692,13 +692,70 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
       { ...childL3, presenter_user_id: "USR-MKR" },
     ];
 
-    vi.spyOn(convayAuth, "registry").mockImplementation(async () => ({
-      records: currentItems.map((p) => ({ record_id: p.id, payload: p, revision: 2 })),
-    }));
+    const revMap = new Map<string, number>([
+      ["AGD-R1", 2],
+      ["AGD-C1", 2],
+      ["AGD-C2", 2],
+    ]);
+    vi.spyOn(convayAuth, "registry").mockImplementation(async (entity) => {
+      if (entity === "bms.agenda_doc_links") return { records: [] };
+      return {
+        records: currentItems.map((p) => ({ record_id: p.id, payload: p, revision: revMap.get(p.id) ?? 2 })),
+      };
+    });
     const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockResolvedValue(undefined as never);
     const applyAgendaBatchSpy = vi.spyOn(convayAuth, "applyAgendaBatch").mockResolvedValue(undefined as never);
 
-    const { result } = renderHook(() =>
+    const rpcDouble = {
+      invoke: vi.fn().mockImplementation(async (op: string, req: { request_id: string; args?: Record<string, unknown> }) => {
+        if (op === "template_confirm") {
+          const sha = String(req.args?.content_sha256 ?? "");
+          const tplKey = String(req.args?.template_key ?? "classic_board");
+          const tplRev = Number(req.args?.template_revision ?? 1);
+          const rootRec = currentItems[0] as AgendaSubmission & { agenda_studio?: Record<string, unknown> };
+          currentItems[0] = {
+            ...rootRec,
+            agenda_studio: {
+              ...(rootRec.agenda_studio ?? {}),
+              template_key: tplKey,
+              template_revision: tplRev,
+              template_confirmed: true,
+              template_confirmed_sha256: sha,
+            },
+          } as AgendaSubmission;
+          currentItems = [...currentItems];
+          revMap.set("AGD-R1", (revMap.get("AGD-R1") ?? 2) + 1);
+          return {
+            ok: true,
+            request_id: req.request_id,
+            revision: String(revMap.get("AGD-R1")),
+            data: { template_confirmed: true, content_sha256: sha, template_key: tplKey, template_revision: tplRev },
+          };
+        }
+        return { ok: false, code: "UNAVAILABLE", message: "Unsupported", retryable: false };
+      }),
+      probeCapabilities: vi.fn().mockResolvedValue({
+        probed: true,
+        rpcAvailable: true,
+        contractRevision: "2026-06-01",
+        authoritativeWriteReadAvailable: false,
+        scopedRecipientsAvailable: false,
+        privateUploadStagingAvailable: false,
+        templateHashConfirmationAvailable: true,
+        c07SubmitAvailable: true,
+        c08DecideAvailable: true,
+        studioRpcOperations: ["template_confirm", "send_submit", "review_decision"],
+      }),
+      lookupOperationResult: vi.fn(),
+      resetCapabilityCache: vi.fn(),
+    };
+
+    let rerenderHook: () => void = () => {};
+    refreshMock.mockImplementation(async () => {
+      rerenderHook();
+    });
+
+    const { result, rerender } = renderHook(() =>
       useAgendaStudioController({
         registry: {
           items: currentItems,
@@ -707,7 +764,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
           add: vi.fn(),
           update: vi.fn(),
           remove: vi.fn(),
-          getRevision: () => 2,
+          getRevision: (id: string) => revMap.get(id) ?? 2,
         } as never,
         linkReg: { items: [], refresh: vi.fn(), add: vi.fn(), update: vi.fn(), remove: vi.fn() } as never,
         docReg: { items: docs, refresh: vi.fn() } as never,
@@ -716,10 +773,14 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
         governanceBodyOptions: ["Finance Committee"],
         access: dualAccess,
         currentUser: { id: "USR-DUAL", name: "Kamrul Dual Admin", designation: "Admin" },
-        requireAgendaRevision: () => 2,
+        requireAgendaRevision: (id: string) => revMap.get(id) ?? 2,
         hasPermission: () => true,
+        studioRpcClientOverride: rpcDouble as never,
       }),
     );
+    rerenderHook = rerender;
+
+    await waitFor(() => expect(result.current.backendCapabilities.c07SubmitAvailable).toBe(true));
 
     act(() => {
       result.current.openBuilder("AGD-R1");

@@ -24,6 +24,7 @@ export interface AgendaTemplateGalleryViewProps {
   versions: readonly DocumentVersion[];
   locale: AgendaUiLocale;
   saving: boolean;
+  errorMessage?: string | null;
   resolveUserName: (id: string) => string;
   onSelectTemplate: (templateKey: AgendaTemplateKey) => void;
   onBackToBuilder: () => void;
@@ -40,6 +41,7 @@ export function AgendaTemplateGalleryView({
   versions,
   locale,
   saving,
+  errorMessage,
   resolveUserName,
   onSelectTemplate,
   onBackToBuilder,
@@ -151,6 +153,24 @@ export function AgendaTemplateGalleryView({
             <p style={{ margin: 0, fontSize: "0.85rem", color: "var(--color-text-secondary)", maxWidth: 720 }}>
               {copy.subheading}
             </p>
+            {errorMessage && (
+              <div
+                role="alert"
+                data-testid="template-gallery-error"
+                style={{
+                  marginTop: 12,
+                  padding: "10px 14px",
+                  borderRadius: 8,
+                  border: "1px solid var(--color-error)",
+                  backgroundColor: "var(--color-error-alpha-12)",
+                  color: "var(--color-error)",
+                  fontSize: "0.82rem",
+                  lineHeight: 1.45,
+                }}
+              >
+                {errorMessage}
+              </div>
+            )}
           </div>
 
           <div
@@ -216,6 +236,7 @@ export function AgendaTemplateGalleryView({
                     root={root}
                     items={childItems.slice(0, 3)}
                     docLinks={docLinks}
+                    stagedAttachments={studioMeta.staged_attachments}
                     documents={documents}
                     versions={versions}
                     templateKey={tpl.key}

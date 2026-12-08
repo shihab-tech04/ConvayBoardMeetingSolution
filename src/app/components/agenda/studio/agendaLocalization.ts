@@ -123,6 +123,33 @@ export const AGENDA_STUDIO_COPY: Record<
       ccReadOnlyNotice: string;
       createNewVersion: string;
     };
+    messages: {
+      newDraft: string;
+      draftSaved: string;
+      draftSavedRemainsDraft: string;
+      descriptionSaved: string;
+      saveConflictOrStale: string;
+      saveUnknownCommit: string;
+      serverReadbackUnavailable: string;
+      templateConfirmUnavailableC06: string;
+      templateConfirmDrift: string;
+      phase1SubmitGuardedC07: string;
+      phase1DecisionGuardedC08: string;
+      privateUploadUnavailable: string;
+      privateUploadSuccess: string;
+      privateUploadCancelled: string;
+      privateUploadNoPinConfirmed: string;
+      libraryPinRequired: string;
+      libraryVersionMissingForPreview: string;
+      libraryDuplicatePin: string;
+      libraryAttached: string;
+      libraryUnlinked: string;
+      stagedUnlinked: string;
+      unsavedChangesTitle: string;
+      unsavedSetupMessage: string;
+      unsavedBuilderMessage: string;
+      unsavedCoverMessage: string;
+    };
   }
 > = {
   en: {
@@ -247,6 +274,33 @@ export const AGENDA_STUDIO_COPY: Record<
       ccReadOnlyNotice: "Copied as CC — View and comment access only. Approval actions are disabled.",
       createNewVersion: "Create New Draft Version",
     },
+    messages: {
+      newDraft: "New draft",
+      draftSaved: "Draft saved.",
+      draftSavedRemainsDraft: "Draft saved cleanly. Status remains Draft.",
+      descriptionSaved: "Description saved.",
+      saveConflictOrStale: "Server readback did not confirm your latest edits (stale revision or conflict). Your local edits were preserved; refresh and retry.",
+      saveUnknownCommit: "Save outcome is uncertain due to a transport or envelope error. Your local edits were preserved; verify before retrying.",
+      serverReadbackUnavailable: "Could not verify the latest saved agenda from the server. Retry after refreshing.",
+      templateConfirmUnavailableC06: "Server template confirmation (C06) is not available on this backend yet. Template selection stays local and cannot be confirmed until backend contract C06 is deployed.",
+      templateConfirmDrift: "Agenda content changed after template confirmation. Re-confirm the template in the Template Gallery before continuing.",
+      phase1SubmitGuardedC07: "Agenda Studio submission (C07) is gated behind Phase 2 backend deployment. Drafts remain safely in Draft status until C07 is active.",
+      phase1DecisionGuardedC08: "Agenda Studio review decisions and self-approval (C08) are gated behind Phase 2 backend deployment.",
+      privateUploadUnavailable: "Fresh upload from Agenda Studio requires the private staged upload service (C05), which is not enabled in this environment yet. Choose an authorized Document Library version instead.",
+      privateUploadSuccess: "Document uploaded privately to draft.",
+      privateUploadCancelled: "Private upload cancelled.",
+      privateUploadNoPinConfirmed: "Upload did not appear in authoritative draft readback; no attachment pin was added.",
+      libraryPinRequired: "An active, finalized Document Library version pin is required before attaching.",
+      libraryVersionMissingForPreview: "The pinned Document Library version is missing or archived and cannot be substituted with a different version.",
+      libraryDuplicatePin: "This exact document version is already pinned to this agenda item.",
+      libraryAttached: "Document version pinned.",
+      libraryUnlinked: "Document unlinked.",
+      stagedUnlinked: "Private draft attachment removed.",
+      unsavedChangesTitle: "Unsaved Changes",
+      unsavedSetupMessage: "You have unsaved changes to this agenda's setup. Save or discard them before leaving.",
+      unsavedBuilderMessage: "You have unsaved draft changes. Save your draft or discard unsaved changes before leaving.",
+      unsavedCoverMessage: "You have unsaved cover note edits. Save your draft or discard unsaved changes before leaving.",
+    },
   },
   bn: {
     pageTitle: "এজেন্ডা ব্যবস্থাপনা",
@@ -369,6 +423,33 @@ export const AGENDA_STUDIO_COPY: Record<
       reject: "প্রত্যাখ্যান",
       ccReadOnlyNotice: "সিসি প্রাপক — শুধু দেখা ও মন্তব্য করার অনুমতি আছে।",
       createNewVersion: "নতুন খসড়া সংস্করণ তৈরি করুন",
+    },
+    messages: {
+      newDraft: "নতুন খসড়া",
+      draftSaved: "খসড়া সংরক্ষিত হয়েছে।",
+      draftSavedRemainsDraft: "খসড়া সংরক্ষিত হয়েছে। অবস্থা এখনো খসড়া রয়েছে।",
+      descriptionSaved: "বিবরণ সংরক্ষিত হয়েছে।",
+      saveConflictOrStale: "সার্ভার রিডব্যাক আপনার সর্বশেষ পরিবর্তন নিশ্চিত করেনি (পুরনো রিভিশন বা দ্বন্দ্ব)। আপনার স্থানীয় লেখা সুরক্ষিত আছে; রিফ্রেশ করে আবার চেষ্টা করুন।",
+      saveUnknownCommit: "নেটওয়ার্ক বা রেসপন্স ত্রুটির কারণে সংরক্ষণ নিশ্চিত হয়নি। আপনার স্থানীয় পরিবর্তন সুরক্ষিত আছে।",
+      serverReadbackUnavailable: "সার্ভার থেকে সর্বশেষ সংরক্ষিত এজেন্ডা যাচাই করা যায়নি। রিফ্রেশ করে আবার চেষ্টা করুন।",
+      templateConfirmUnavailableC06: "সার্ভার টেমপ্লেট নিশ্চিতকরণ (C06) এই ব্যাকএন্ডে এখনো চালু হয়নি। C06 চালু না হওয়া পর্যন্ত টেমপ্লেট নিশ্চিত করা যাবে না।",
+      templateConfirmDrift: "টেমপ্লেট নিশ্চিতকরণের পর এজেন্ডার বিষয়বস্তু পরিবর্তিত হয়েছে। এগিয়ে যাওয়ার আগে পুনরায় টেমপ্লেট নিশ্চিত করুন।",
+      phase1SubmitGuardedC07: "এজেন্ডা স্টুডিও প্রেরণ (C07) ফেজ-২ ব্যাকএন্ড স্থাপনের জন্য সংরক্ষিত। C07 চালু না হওয়া পর্যন্ত খসড়া নিরাপদে সংরক্ষিত থাকবে।",
+      phase1DecisionGuardedC08: "এজেন্ডা স্টুডিও অনুমোদন ও স্ব-অনুমোদন (C08) ফেজ-২ ব্যাকএন্ড স্থাপনের জন্য সংরক্ষিত।",
+      privateUploadUnavailable: "এজেন্ডা স্টুডিও থেকে নতুন আপলোডের জন্য ব্যক্তিগত স্টেজিং সার্ভিস (C05) প্রয়োজন, যা এখনো চালু নয়। অনুমোদিত ডকুমেন্ট লাইব্রেরি সংস্করণ বেছে নিন।",
+      privateUploadSuccess: "নথি ব্যক্তিগতভাবে খসড়ায় আপলোড হয়েছে।",
+      privateUploadCancelled: "ব্যক্তিগত আপলোড বাতিল করা হয়েছে।",
+      privateUploadNoPinConfirmed: "সার্ভার রিডব্যাকে আপলোড করা নথি নিশ্চিত হয়নি; কোনো সংযুক্তি যোগ করা হয়নি।",
+      libraryPinRequired: "সংযুক্ত করার জন্য সক্রিয় ও চূড়ান্ত ডকুমেন্ট লাইব্রেরি সংস্করণ প্রয়োজন।",
+      libraryVersionMissingForPreview: "পিন করা ডকুমেন্ট সংস্করণ অনুপস্থিত বা আর্কাইভকৃত; অন্য সংস্করণ দিয়ে প্রতিস্থাপন করা যাবে না।",
+      libraryDuplicatePin: "এই একই ডকুমেন্ট সংস্করণ ইতিমধ্যে এই আইটেমে পিন করা আছে।",
+      libraryAttached: "ডকুমেন্ট সংস্করণ সংযুক্ত হয়েছে।",
+      libraryUnlinked: "ডকুমেন্ট সংযোগ বিচ্ছিন্ন হয়েছে।",
+      stagedUnlinked: "ব্যক্তিগত খসড়া সংযুক্তি সরানো হয়েছে।",
+      unsavedChangesTitle: "অসংরক্ষিত পরিবর্তন",
+      unsavedSetupMessage: "এই এজেন্ডার সেটআপে অসংরক্ষিত পরিবর্তন আছে। বের হওয়ার আগে সংরক্ষণ বা বাতিল করুন।",
+      unsavedBuilderMessage: "খসড়ায় অসংরক্ষিত পরিবর্তন আছে। বের হওয়ার আগে সংরক্ষণ বা বাতিল করুন।",
+      unsavedCoverMessage: "কভার বার্তায় অসংরক্ষিত পরিবর্তন আছে। বের হওয়ার আগে সংরক্ষণ বা বাতিল করুন।",
     },
   },
 };

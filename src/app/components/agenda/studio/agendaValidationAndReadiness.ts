@@ -588,11 +588,7 @@ export function validateTemplateStage(
       error: "Confirm a document template in the Template Gallery before continuing.",
     };
   }
-  if (
-    expectedContentSha256 &&
-    studio.template_confirmed_sha256 &&
-    studio.template_confirmed_sha256 !== expectedContentSha256
-  ) {
+  if (expectedContentSha256 && studio.template_confirmed_sha256 !== expectedContentSha256) {
     return {
       valid: false,
       error: "Agenda content changed after template confirmation. Re-confirm the template and Final Preview before sending.",

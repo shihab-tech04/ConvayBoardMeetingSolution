@@ -37,7 +37,11 @@ import {
   normalizeConfidentialityForWrite,
 } from "./agendaPermissionsAndApproval";
 import type { AgendaStudioBackendCapabilities } from "./agendaStudioApi";
-import type { AgendaExtendedSubmission, AgendaGovernanceBodyOption } from "./agendaStudioTypes";
+import type {
+  AgendaExtendedSubmission,
+  AgendaGovernanceBodyOption,
+  AgendaStagedAttachmentLink,
+} from "./agendaStudioTypes";
 
 const PURPOSES = ["For Information", "For Discussion", "For Review", "For Approval", "For Decision"];
 
@@ -53,6 +57,7 @@ export interface AgendaItemContextPanelProps {
   governanceBodyOptions: readonly string[];
   governanceBodies?: readonly AgendaGovernanceBodyOption[];
   itemLinks: readonly AgendaDocumentLink[];
+  itemStagedAttachments?: readonly AgendaStagedAttachmentLink[];
   documents: readonly BoardDocument[];
   versions: readonly DocumentVersion[];
   saving: boolean;
@@ -67,7 +72,9 @@ export interface AgendaItemContextPanelProps {
   onUploadDocument: (itemId: string) => void;
   onToggleDocumentLink: (itemId: string, docId: string) => void;
   onUnlinkDocument: (itemId: string, docId: string) => void;
-  onPreviewDocument: (itemId: string, docId: string) => void;
+  onPreviewDocument: (itemId: string, docId: string, versionId?: string) => void;
+  onUnlinkStagedAttachment?: (itemId: string, linkId: string, uploadId: string) => void;
+  onPreviewStagedAttachment?: (uploadId: string, fileName: string) => void;
 }
 
 interface MetaDraftState {
@@ -127,6 +134,7 @@ export function AgendaItemContextPanel({
   governanceBodyOptions,
   governanceBodies,
   itemLinks,
+  itemStagedAttachments = [],
   documents,
   versions,
   saving,
@@ -142,6 +150,8 @@ export function AgendaItemContextPanel({
   onToggleDocumentLink,
   onUnlinkDocument,
   onPreviewDocument,
+  onUnlinkStagedAttachment,
+  onPreviewStagedAttachment,
 }: AgendaItemContextPanelProps) {
   const copy = AGENDA_STUDIO_COPY[locale].builder;
   const [titleInput, setTitleInput] = useState(selectedItem.agenda_title ?? "");
@@ -549,7 +559,7 @@ export function AgendaItemContextPanel({
         >
           <Paperclip size={12} aria-hidden="true" />
           <span>
-            {locale === "bn" ? "সংযুক্তি" : "Attachments"} ({itemLinks.length})
+            {locale === "bn" ? "সংযুক্তি" : "Attachments"} ({itemLinks.length + itemStagedAttachments.length})
           </span>
           {editable && (
             <button
@@ -671,14 +681,59 @@ export function AgendaItemContextPanel({
         </div>
       )}
 
-      {itemLinks.length > 0 && (
+      {(itemLinks.length > 0 || itemStagedAttachments.length > 0) && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+          {itemStagedAttachments.map((staged) => (
+            <span
+              key={`staged-${staged.link_id}`}
+              data-testid={`staged-attachment-chip-${staged.upload_id}`}
+              data-attachment-origin="staged"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                padding: "2px 7px",
+                borderRadius: 5,
+                border: "1px dashed var(--color-primary)",
+                backgroundColor: "var(--color-surface-selected)",
+                fontSize: "0.72rem",
+                color: "var(--color-text-primary)",
+              }}
+            >
+              <FileText size={11} />
+              <span>{staged.file_name}</span>
+              <span style={{ opacity: 0.78 }}>
+                {locale === "bn" ? "ব্যক্তিগত খসড়া" : "Private draft"}
+              </span>
+              {onPreviewStagedAttachment && (
+                <button
+                  type="button"
+                  aria-label="Preview staged attachment"
+                  onClick={() => onPreviewStagedAttachment(staged.upload_id, staged.file_name)}
+                  style={{ border: "none", backgroundColor: "transparent", cursor: "pointer", padding: 2, display: "flex", color: "var(--color-text-secondary)" }}
+                >
+                  <Eye size={11} />
+                </button>
+              )}
+              {editable && onUnlinkStagedAttachment && (
+                <button
+                  type="button"
+                  aria-label="Remove staged attachment"
+                  onClick={() => onUnlinkStagedAttachment(selectedItem.id, staged.link_id, staged.upload_id)}
+                  style={{ border: "none", backgroundColor: "transparent", cursor: "pointer", padding: 2, display: "flex", color: "var(--color-text-secondary)" }}
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </span>
+          ))}
           {itemLinks.map((link) => {
             const doc = documents.find((d) => d.id === link.document_id || d.doc_id === link.document_id);
             const pinned = doc && link.document_version_id ? resolvePinnedAgendaPreview(doc, link.document_version_id, versions) : undefined;
             return (
               <span
                 key={link.id}
+                data-attachment-origin="library"
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
@@ -697,7 +752,7 @@ export function AgendaItemContextPanel({
                 <button
                   type="button"
                   aria-label="Preview document"
-                  onClick={() => onPreviewDocument(selectedItem.id, link.document_id)}
+                  onClick={() => onPreviewDocument(selectedItem.id, link.document_id, link.document_version_id)}
                   style={{ border: "none", backgroundColor: "transparent", cursor: "pointer", padding: 2, display: "flex", color: "var(--color-text-secondary)" }}
                 >
                   <Eye size={11} />

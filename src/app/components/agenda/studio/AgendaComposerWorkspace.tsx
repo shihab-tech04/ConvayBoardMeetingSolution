@@ -47,7 +47,10 @@ import {
 } from "./agendaComposerStore";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 import type { AgendaStudioBackendCapabilities } from "./agendaStudioApi";
-import type { AgendaGovernanceBodyOption } from "./agendaStudioTypes";
+import type {
+  AgendaGovernanceBodyOption,
+  AgendaStagedAttachmentLink,
+} from "./agendaStudioTypes";
 import { AgendaItemContextPanel } from "./AgendaItemContextPanel";
 import { AgendaAiConversationPanel, type ChatTurn } from "./AgendaAiConversationPanel";
 
@@ -64,6 +67,7 @@ export interface AgendaComposerWorkspaceProps {
   governanceBodyOptions: readonly string[];
   governanceBodies?: readonly AgendaGovernanceBodyOption[];
   docLinks: readonly AgendaDocumentLink[];
+  stagedAttachments?: readonly AgendaStagedAttachmentLink[];
   documents: readonly BoardDocument[];
   versions: readonly DocumentVersion[];
   saving: boolean;
@@ -82,7 +86,9 @@ export interface AgendaComposerWorkspaceProps {
   onUploadDocument: (itemId: string) => void;
   onToggleDocumentLink: (itemId: string, docId: string) => void;
   onUnlinkDocument: (itemId: string, docId: string) => void;
-  onPreviewDocument: (itemId: string, docId: string) => void;
+  onPreviewDocument: (itemId: string, docId: string, versionId?: string) => void;
+  onUnlinkStagedAttachment?: (itemId: string, linkId: string, uploadId: string) => void;
+  onPreviewStagedAttachment?: (uploadId: string, fileName: string) => void;
 }
 
 export function AgendaComposerWorkspace({
@@ -98,6 +104,7 @@ export function AgendaComposerWorkspace({
   governanceBodyOptions,
   governanceBodies,
   docLinks,
+  stagedAttachments,
   documents,
   versions,
   saving,
@@ -117,6 +124,8 @@ export function AgendaComposerWorkspace({
   onToggleDocumentLink,
   onUnlinkDocument,
   onPreviewDocument,
+  onUnlinkStagedAttachment,
+  onPreviewStagedAttachment,
 }: AgendaComposerWorkspaceProps) {
   const copy = AGENDA_STUDIO_COPY[locale].builder;
   const userId = composerScope?.userId;
@@ -771,6 +780,7 @@ export function AgendaComposerWorkspace({
         governanceBodyOptions={governanceBodyOptions}
         governanceBodies={governanceBodies}
         itemLinks={itemLinks}
+        itemStagedAttachments={(stagedAttachments ?? []).filter((s) => s.agenda_id === selectedItem.id)}
         documents={documents}
         versions={versions}
         saving={saving}
@@ -786,6 +796,8 @@ export function AgendaComposerWorkspace({
         onToggleDocumentLink={onToggleDocumentLink}
         onUnlinkDocument={onUnlinkDocument}
         onPreviewDocument={onPreviewDocument}
+        onUnlinkStagedAttachment={onUnlinkStagedAttachment}
+        onPreviewStagedAttachment={onPreviewStagedAttachment}
       />
 
       <AgendaAiConversationPanel
