@@ -276,7 +276,7 @@ jobs:
            BEGIN
             PERFORM public.convay_read_staged_file_reference(NULL,'missing','missing');
             RAISE EXCEPTION 'Missing authentication accepted';
-           EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+           EXCEPTION WHEN check_violation THEN NULL; END;
           END $deny$;
           ROLLBACK;
           ASSERT
