@@ -1,0 +1,58 @@
+\set ON_ERROR_STOP on
+-- Disposable fixture from the Phase 1 unit suite. No production claims.
+BEGIN;
+\ir ../../sql/agenda_studio_phase2_frozen_round.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111';
+ b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
+ r text:='phase2-round-fixture'; r2 text:='phase2-round-fixture-two'; item text:='phase2-item'; h text:=repeat('a',64);
+ out jsonb; cm uuid; n int:=0; k text; q jsonb;
+BEGIN
+ -- Fixture roles are explicit, never production grants.
+ UPDATE convay_private.tenant_memberships SET revoked_at=NULL,membership_state='active' WHERE tenant_id=t AND user_id IN(a,b);
+ UPDATE convay_private.tenant_memberships SET membership_role='tenant_admin' WHERE tenant_id=t AND user_id=a;
+ INSERT INTO public.convay_role_permissions VALUES(1,'agd_approve') ON CONFLICT DO NOTHING;
+ PERFORM set_config('test.actor',a::text,true);
+ FOREACH k IN ARRAY ARRAY[r,r2] LOOP
+  INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,state,created_by) VALUES(t,k,1,'Draft',a);
+  q:=jsonb_build_object('tenant_id',t,'version_no',1,'root',jsonb_build_object('id',k,'governance_body_id','body-1','confidentiality','Internal'),
+  'items',jsonb_build_array(jsonb_build_object('id',item)),'links','[]'::jsonb,'staged_attachments','[]'::jsonb);
+  INSERT INTO convay_private.studio_snapshots(tenant_id,root_id,version_no,frozen_by,content,template_key,template_revision,presentation,artifact_path,artifact_sha256,content_sha256)
+  VALUES(t,k,1,a,q,'classic_board',1,'{}','fixture/private/'||k,h,h);
+  INSERT INTO convay_private.studio_recipients VALUES(t,k,1,a,CASE WHEN k=r THEN 'to' ELSE 'cc' END,'{}'),(t,k,1,b,'to','{}');
+  UPDATE convay_private.studio_versions SET state='Pending Approval' WHERE tenant_id=t AND root_id=k AND version_no=1;
+ END LOOP;
+ PERFORM set_config('test.actor',b::text,true);
+ out:=convay_private.studio_plan_round_decision(t,r,1,'approved');
+ IF out->>'status_to'<>'Partially Approved' OR out->>'total_to'<>'2' OR out->>'approved_count'<>'1' OR out->>'final_approval'<>'false' THEN RAISE EXCEPTION 'partial plan incorrect %',out; END IF;n:=n+1;
+ out:=convay_private.studio_plan_round_decision(t,r,1,'rejected','Reason');
+ IF out->>'status_to'<>'Rejected' OR out->'closed_unvoted' IS DISTINCT FROM jsonb_build_array(a) THEN RAISE EXCEPTION 'rejection plan incorrect %',out; END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_plan_round_decision(t,r,1,'revision_requested','   '); RAISE EXCEPTION 'blank reason allowed';EXCEPTION WHEN SQLSTATE '22023' THEN NULL;END;n:=n+1;
+ INSERT INTO convay_private.studio_decisions(tenant_id,root_id,version_no,user_id,decision,capacity) VALUES(t,r,1,b,'approved','checker');
+ UPDATE convay_private.studio_versions SET state='Partially Approved' WHERE tenant_id=t AND root_id=r AND version_no=1;
+ BEGIN PERFORM convay_private.studio_plan_round_decision(t,r,1,'approved');RAISE EXCEPTION 'duplicate vote allowed';EXCEPTION WHEN unique_violation THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ out:=convay_private.studio_plan_round_decision(t,r,1,'approved');
+ IF out->>'status_to'<>'Approved' OR out->>'approved_count'<>'2' OR out->>'final_approval'<>'true' THEN RAISE EXCEPTION 'unanimous plan incorrect %',out; END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_plan_round_decision(t,r2,1,'approved');RAISE EXCEPTION 'CC vote allowed';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ BEGIN INSERT INTO convay_private.studio_decisions(tenant_id,root_id,version_no,user_id,decision,capacity) VALUES(t,r2,1,a,'approved','checker');RAISE EXCEPTION 'direct CC decision allowed';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM convay_private.studio_plan_round_decision(t,r,1,'approved');RAISE EXCEPTION 'cross tenant vote allowed';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE convay_private.tenant_memberships SET revoked_at=now() WHERE tenant_id=t AND user_id=a;
+ BEGIN PERFORM convay_private.studio_plan_round_decision(t,r,1,'approved');RAISE EXCEPTION 'revoked vote allowed';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=NULL WHERE tenant_id=t AND user_id=a;
+ BEGIN UPDATE convay_private.studio_snapshots SET content_sha256=repeat('b',64) WHERE tenant_id=t AND root_id=r;RAISE EXCEPTION 'mutable snapshot';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ BEGIN INSERT INTO convay_private.studio_recipients VALUES(t,r,1,c,'to','{}');RAISE EXCEPTION 'post freeze recipient added';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ INSERT INTO convay_private.studio_comments(tenant_id,root_id,version_no,item_id,author_id,author_capacity,body) VALUES(t,r,1,item,a,'maker','Review') RETURNING comment_id INTO cm;
+ BEGIN INSERT INTO convay_private.studio_comments(tenant_id,root_id,version_no,item_id,author_id,author_capacity,body) VALUES(t,r,1,'foreign',a,'maker','Wrong');RAISE EXCEPTION 'invalid comment anchor accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ BEGIN INSERT INTO convay_private.studio_comments(tenant_id,root_id,version_no,item_id,parent_comment_id,author_id,author_capacity,body) VALUES(t,r2,1,item,cm,a,'maker','Wrong');RAISE EXCEPTION 'cross version/root reply accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ BEGIN UPDATE convay_private.studio_comments SET body='Edited' WHERE comment_id=cm;RAISE EXCEPTION 'mutable comment';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ BEGIN INSERT INTO convay_private.studio_publications(tenant_id,upload_id,root_id,version_no,document_id,document_version_id) VALUES(t,gen_random_uuid(),r,1,'premature-doc','premature-ver');RAISE EXCEPTION 'premature publication accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ FOREACH k IN ARRAY ARRAY['studio_snapshots','studio_recipients','studio_decisions','studio_comments','studio_publications','studio_notification_outbox'] LOOP
+  IF has_table_privilege('authenticated','convay_private.'||k,'SELECT') OR has_table_privilege('anon','convay_private.'||k,'INSERT') OR has_table_privilege('service_role','convay_private.'||k,'INSERT') THEN RAISE EXCEPTION 'direct table privileges on %',k;END IF;
+ END LOOP;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_plan_round_decision(uuid,text,int,text,text,text)','EXECUTE') THEN RAISE EXCEPTION 'planner exposed';END IF;n:=n+1;
+ RAISE NOTICE 'C07_C09_PRIVATE_FROZEN_ROUND_FOUNDATION_PASS % cases',n;
+END $$;
+ROLLBACK;
