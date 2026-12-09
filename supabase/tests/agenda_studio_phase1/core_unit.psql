@@ -1,0 +1,123 @@
+\set ON_ERROR_STOP on
+-- Real PostgreSQL 17, synthetic database only. Never run against hosted.
+BEGIN;
+CREATE SCHEMA convay_private;
+CREATE ROLE anon NOLOGIN;
+CREATE ROLE authenticated NOLOGIN;
+\ir ../../sql/agenda_studio_phase1_tree_validation.sql
+\ir ../../sql/agenda_studio_phase1_field_validation.sql
+\ir ../../sql/agenda_studio_phase1_hierarchy_plan.sql
+DO $$
+DECLARE
+ t jsonb:='[{"id":"r","parent":null,"level":1,"title":"Root","revision":"9007199254740993"},{"id":"a","parent":"r","order":1,"level":2,"title":"Alpha","revision":"2"},{"id":"b","parent":"r","order":2,"level":2,"title":"Beta","revision":"3"},{"id":"c","parent":"a","order":1,"level":3,"title":"Child","revision":"4"}]';
+ rev jsonb:='{"r":"9007199254740993","a":"2","b":"3","c":"4"}';
+ o jsonb; id text; child text; row jsonb; x record; passed int:=0;
+BEGIN
+ IF NOT convay_private.studio_tree_valid('r',t) THEN RAISE EXCEPTION 'Fixture invalid'; END IF;
+ o:=convay_private.studio_plan_hierarchy('r',t,jsonb_build_object('action','add','target_parent_id','r','target_order',2,'title','New','revisions',rev));
+ id:=o->'created_ids'->>0;
+ IF jsonb_array_length(o->'tree')<>5 OR jsonb_array_length(o->'created_ids')<>1 OR NOT(o->'changed_ids' ? 'b') OR id IS NULL THEN RAISE EXCEPTION 'add failed'; END IF;
+ SELECT e INTO row FROM jsonb_array_elements(o->'tree') e WHERE e->>'id'=id;
+ IF row->>'parent'<>'r' OR row->>'order'<>'2' OR row->>'level'<>'2' OR row->>'title'<>'New' THEN RAISE EXCEPTION 'add projection failed'; END IF;
+ passed:=passed+1;
+ o:=convay_private.studio_plan_hierarchy('r',t,jsonb_build_object('action','rename','source_id','a','title','Updated','revisions',rev));
+ IF o->'changed_ids'<>'["a"]'::jsonb OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o->'tree') e WHERE e->>'id'='a' AND e->>'title'='Updated') THEN RAISE EXCEPTION 'rename failed'; END IF;
+ passed:=passed+1;
+ o:=convay_private.studio_plan_hierarchy('r',t,jsonb_build_object('action','duplicate','source_id','a','revisions',rev));
+ id:=o->'copy_map'->>'a'; child:=o->'copy_map'->>'c';
+ IF jsonb_array_length(o->'created_ids')<>2 OR id IS NULL OR child IS NULL OR id=child OR id='a' OR child='c'
+ OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o->'tree') e WHERE e->>'id'=child AND e->>'parent'=id AND e->>'level'='3' AND e->>'title'='Child')
+ OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o->'tree') e WHERE e->>'id'=id AND e->>'order'='2') THEN RAISE EXCEPTION 'duplicate failed'; END IF;
+ passed:=passed+1;
+ o:=convay_private.studio_plan_hierarchy('r',t,jsonb_build_object('action','move','source_id','a','target_order',2,'revisions',rev));
+ IF o->'changed_ids'<>'["a","b"]'::jsonb OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o->'tree') e WHERE e->>'id'='a' AND e->>'order'='2') THEN RAISE EXCEPTION 'move failed'; END IF;
+ passed:=passed+1;
+ o:=convay_private.studio_plan_hierarchy('r',t,jsonb_build_object('action','reparent','source_id','b','target_parent_id','a','target_order',1,'revisions',rev));
+ IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o->'tree') e WHERE e->>'id'='b' AND e->>'parent'='a' AND e->>'level'='3' AND e->>'order'='1') OR NOT(o->'changed_ids' ? 'c') THEN RAISE EXCEPTION 'reparent failed'; END IF;
+ passed:=passed+1;
+ o:=convay_private.studio_plan_hierarchy('r',t,jsonb_build_object('action','promote','source_id','c','target_order',2,'revisions',rev));
+ IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o->'tree') e WHERE e->>'id'='c' AND e->>'parent'='r' AND e->>'level'='2' AND e->>'order'='2') THEN RAISE EXCEPTION 'promote failed'; END IF;
+ passed:=passed+1;
+ o:=convay_private.studio_plan_hierarchy('r',t,jsonb_build_object('action','remove','source_id','a','revisions',rev));
+ IF o->'deleted_ids'<>'["a","c"]'::jsonb OR jsonb_array_length(o->'tree')<>2 OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o->'tree') e WHERE e->>'id'='b' AND e->>'order'='1') THEN RAISE EXCEPTION 'remove failed'; END IF;
+ passed:=passed+1;
+ FOR x IN SELECT * FROM (VALUES
+ ('cycle','{"action":"reparent","source_id":"a","target_parent_id":"c"}'::jsonb,'23514'),
+ ('descendant-depth','{"action":"reparent","source_id":"a","target_parent_id":"b"}','23514'),
+ ('invalid-parent','{"action":"add","target_parent_id":"foreign","title":"X"}','23514'),
+ ('fourth-level','{"action":"add","target_parent_id":"c","title":"X"}','23514'),
+ ('root-delete','{"action":"remove","source_id":"r"}','23514'),
+ ('root-promote','{"action":"promote","source_id":"a"}','23514'),
+ ('invalid-order','{"action":"move","source_id":"a","target_order":4}','22023'),
+ ('cross-parent-move','{"action":"move","source_id":"a","target_parent_id":"b"}','22023'),
+ ('invalid-title','{"action":"rename","source_id":"a","title":"<script>"}','22023'),
+ ('unknown-action','{"action":"approve","source_id":"a"}','22023'),
+ ('injected-status','{"action":"rename","source_id":"a","title":"A","approval_status":"Approved"}','22023'),
+ ('stale-row','{"action":"move","source_id":"a","target_order":2,"revisions":{"r":"9007199254740993","a":"1","b":"3","c":"4"}}','40001'),
+ ('numeric-revision','{"action":"rename","source_id":"a","title":"A","revisions":{"r":"9007199254740993","a":2}}','40001'),
+ ('missing-touched','{"action":"move","source_id":"a","target_order":2,"revisions":{"r":"9007199254740993","a":"2"}}','40001'),
+ ('foreign-revision','{"action":"rename","source_id":"a","title":"A","revisions":{"r":"9007199254740993","a":"2","foreign":"1"}}','40001')
+ ) a(label,args,code) LOOP
+  BEGIN
+    PERFORM convay_private.studio_plan_hierarchy('r',t,jsonb_build_object('revisions',rev)||x.args);
+    RAISE EXCEPTION 'Expected denial: %',x.label;
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLSTATE<>x.code THEN RAISE EXCEPTION 'Unexpected SQLSTATE for %: % expected %',x.label,SQLSTATE,x.code; END IF;
+  END;
+  passed:=passed+1;
+ END LOOP;
+ RAISE NOTICE 'C03_HIERARCHY_PLANNER_PASS % cases',passed;
+END $$;
+DO $$
+DECLARE x record; o jsonb; n int:=0;
+BEGIN
+ o:=convay_private.studio_validate_field_patch('{"agenda_title":"  সিদ্ধান্ত  ","estimated_duration":"30","preferred_meeting_date":"2028-02-29","confidentiality":"Restricted","voting_required":"No"}',1,'Internal');
+ IF o->>'agenda_title'<>'সিদ্ধান্ত' OR o->>'estimated_duration'<>'30 min' OR o->>'preferred_meeting_date'<>'2028-02-29' OR o->>'confidentiality'<>'Strictly Confidential' THEN RAISE EXCEPTION 'Normalization failed'; END IF;
+ n:=n+1;
+ IF convay_private.studio_parse_revision('"9007199254740993"')<>9007199254740993 OR convay_private.studio_parse_revision('"9223372036854775807"')<>9223372036854775807 THEN RAISE EXCEPTION 'Revision precision lost'; END IF;
+ n:=n+1;
+ FOR x IN SELECT * FROM (VALUES
+ ('{"approval_status":"Approved"}'::jsonb,1),
+ ('{"created_by":"other"}',1),
+ ('{"agenda_studio":{"round_decisions":[]}}',1),
+ ('{"agenda_reference":"changed"}',1),
+ ('{"agenda_title":""}',1),
+ ('{"agenda_title":"<b>Bad</b>"}',1),
+ ('{"agenda_title":123}',1),
+ ('{"meeting_type":"Unknown"}',1),
+ ('{"agenda_category":"Unknown"}',1),
+ ('{"purpose":"approve"}',1),
+ ('{"priority":"Urgent"}',1),
+ ('{"estimated_duration":0}',2),
+ ('{"estimated_duration":"481 min"}',2),
+ ('{"estimated_duration":"2.5"}',2),
+ ('{"preferred_meeting_date":"2026-02-29"}',1),
+ ('{"preferred_meeting_date":"0000-01-01"}',1),
+ ('{"preferred_meeting_date":"2026-12-01T00:00:00Z"}',1),
+ ('{"confidentiality":"Public"}',2),
+ ('{"confidentiality":"Secret"}',1),
+ ('{"owner_user_id":"not-uuid"}',1),
+ ('{"voting_required":true}',1),
+ ('{"governance_body_id":"body"}',2)
+ ) q(patch,level) LOOP
+  BEGIN
+   PERFORM convay_private.studio_validate_field_patch(x.patch,x.level,'Internal');
+   RAISE EXCEPTION 'Expected rejection of patch';
+  EXCEPTION WHEN SQLSTATE '22023' THEN NULL; END;
+  n:=n+1;
+ END LOOP;
+ BEGIN PERFORM convay_private.studio_validate_field_patch(jsonb_build_object('description',repeat('x',100001)),2,'Internal'); RAISE EXCEPTION 'Long description accepted'; EXCEPTION WHEN SQLSTATE '22023' THEN NULL; END;
+ n:=n+1;
+ BEGIN PERFORM convay_private.studio_validate_field_patch(jsonb_build_object('agenda_title',repeat('অ',251)),1,'Internal'); RAISE EXCEPTION 'Long unicode title accepted'; EXCEPTION WHEN SQLSTATE '22023' THEN NULL; END;
+ n:=n+1;
+ IF convay_private.studio_validate_cover('{"subject":"  Hello  ","message":""}')<>'{"subject":"Hello","message":""}'::jsonb THEN RAISE EXCEPTION 'Cover normalization failed'; END IF;
+ n:=n+1;
+ BEGIN PERFORM convay_private.studio_validate_cover(jsonb_build_object('subject',repeat('x',181))); RAISE EXCEPTION 'Long subject accepted'; EXCEPTION WHEN SQLSTATE '22023' THEN NULL; END;
+ n:=n+1;
+ BEGIN PERFORM convay_private.studio_validate_cover('{"subject":"a","sender":"fake"}'); RAISE EXCEPTION 'Sender accepted'; EXCEPTION WHEN SQLSTATE '22023' THEN NULL; END;
+ n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_plan_hierarchy(text,jsonb,jsonb)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_validate_field_patch(jsonb,integer,text)','EXECUTE') THEN RAISE EXCEPTION 'Unexpected direct access'; END IF;
+ n:=n+1;
+ RAISE NOTICE 'C02_FIELD_VALIDATION_PASS % cases',n;
+END $$;
+ROLLBACK;
