@@ -1,13 +1,78 @@
 import type { AgendaSubmission } from "../../data/boardMeetingData";
+import { selectBindableApprovedAgendaVersion } from "../../components/agenda/studio/agendaLifecycleIntegration";
+import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
+
+/** For Studio-managed agendas with a bindable approved version snapshot,
+ * project root fields from the frozen approved snapshot rather than a reopened working draft. */
+export function resolveMeetingProjectedAgendaRoot(
+  root: AgendaSubmission,
+  rows: readonly AgendaSubmission[],
+): AgendaSubmission {
+  if (!isStudioManagedAgendaTree(root, rows)) return root;
+  const bindCheck = selectBindableApprovedAgendaVersion(root);
+  if (!bindCheck.eligible || !bindCheck.candidate) return root;
+  const snapRoot = bindCheck.candidate.approvedSnapshot.root as Partial<AgendaSubmission>;
+  return {
+    ...root,
+    agenda_title: snapRoot.agenda_title || root.agenda_title,
+    agenda_reference: snapRoot.agenda_reference ?? root.agenda_reference,
+    purpose: (snapRoot.purpose as AgendaSubmission["purpose"]) ?? root.purpose,
+    agenda_category: (snapRoot.agenda_category as AgendaSubmission["agenda_category"]) ?? root.agenda_category,
+    estimated_duration: snapRoot.estimated_duration ?? root.estimated_duration,
+    confidentiality: (snapRoot.confidentiality as AgendaSubmission["confidentiality"]) ?? root.confidentiality,
+    voting_required: (snapRoot.voting_required as AgendaSubmission["voting_required"]) ?? root.voting_required,
+    priority: (snapRoot.priority as AgendaSubmission["priority"]) ?? root.priority,
+    approval_status: "Approved",
+  };
+}
+
+function buildSnapshotProjectionRows(
+  root: AgendaSubmission,
+  rows: readonly AgendaSubmission[],
+): { projectedRoot: AgendaSubmission; projectedRows: readonly AgendaSubmission[] } {
+  if (!isStudioManagedAgendaTree(root, rows)) {
+    return { projectedRoot: root, projectedRows: rows };
+  }
+  const bindCheck = selectBindableApprovedAgendaVersion(root);
+  if (!bindCheck.eligible || !bindCheck.candidate) {
+    return { projectedRoot: root, projectedRows: rows };
+  }
+  const snap = bindCheck.candidate.approvedSnapshot;
+  const projectedRoot = resolveMeetingProjectedAgendaRoot(root, rows);
+  const projectedItems: AgendaSubmission[] = (snap.items ?? []).map((rawItem, idx) => {
+    const item = rawItem as Partial<AgendaSubmission> & { id?: string };
+    const itemId = String(item.id ?? `${projectedRoot.id}-item-${idx + 1}`);
+    return {
+      ...root,
+      id: itemId,
+      agenda_id: item.agenda_id || itemId,
+      parent_agenda_id: item.parent_agenda_id ?? projectedRoot.id,
+      agenda_title: item.agenda_title ?? "",
+      display_order: typeof item.display_order === "number" ? item.display_order : idx + 1,
+      estimated_duration: item.estimated_duration ?? "",
+      purpose: (item.purpose as AgendaSubmission["purpose"]) ?? root.purpose,
+      agenda_category: (item.agenda_category as AgendaSubmission["agenda_category"]) ?? root.agenda_category,
+      confidentiality: (item.confidentiality as AgendaSubmission["confidentiality"]) ?? root.confidentiality,
+      voting_required: (item.voting_required as AgendaSubmission["voting_required"]) ?? root.voting_required,
+      approval_status: "Approved",
+      archived_at: item.archived_at,
+    };
+  });
+  return {
+    projectedRoot,
+    projectedRows: [projectedRoot, ...projectedItems],
+  };
+}
 
 /** Read-only meeting projection. Keep active descendants, including those below
  * archived ancestors, consistent with recursive meeting eligibility and the
  * authoritative meeting document plan. Accept record and legacy agenda IDs. */
 export function meetingAgendaOutline(root: AgendaSubmission, rows: readonly AgendaSubmission[]) {
-  const seen = new Set<string>([root.id, root.agenda_id].filter(Boolean));
+  const { projectedRoot, projectedRows } = buildSnapshotProjectionRows(root, rows);
+  const seen = new Set<string>([projectedRoot.id, projectedRoot.agenda_id].filter(Boolean));
   const result: Array<{item: AgendaSubmission; outline: string; level: number}> = [];
   const visit = (parent: AgendaSubmission, prefix: string, level: number) => {
-    const children = rows.filter(row => row.parent_agenda_id &&
+    const children = projectedRows.filter(row => row.parent_agenda_id &&
       (row.parent_agenda_id === parent.id || row.parent_agenda_id === parent.agenda_id))
       .sort((a,b) => (a.display_order ?? 0) - (b.display_order ?? 0));
     let index = 0;
@@ -20,7 +85,7 @@ export function meetingAgendaOutline(root: AgendaSubmission, rows: readonly Agen
       visit(item, outline, level + 1);
     }
   };
-  visit(root, "1", 2);
+  visit(projectedRoot, "1", 2);
   return result;
 }
 
@@ -35,7 +100,8 @@ function durationMinutes(value: string | undefined): number {
 
 export function meetingAgendaDuration(root: AgendaSubmission, rows: readonly AgendaSubmission[]): number {
   if (root.archived_at) return 0;
-  return durationMinutes(root.estimated_duration) + meetingAgendaOutline(root, rows)
+  const projectedRoot = resolveMeetingProjectedAgendaRoot(root, rows);
+  return durationMinutes(projectedRoot.estimated_duration) + meetingAgendaOutline(root, rows)
     .reduce((sum, row) => sum + durationMinutes(row.item.estimated_duration), 0);
 }
 

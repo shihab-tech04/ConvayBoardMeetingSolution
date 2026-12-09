@@ -542,7 +542,12 @@ export function Register4ListPage({
         if (res.stage === "builder") {
           studioRef.current.openBuilder(res.itemId || res.rootId);
         } else {
-          studioRef.current.openReviewWorkspace(res.itemId || res.rootId);
+          studioRef.current.openReviewWorkspace(res.itemId || res.rootId, {
+            versionNo: res.versionNo ?? null,
+            roundNo: res.roundNo ?? null,
+            itemId: res.itemId ?? res.rootId,
+            isHistoricalOnly: Boolean(res.isHistoricalOnly),
+          });
         }
       });
     return () => {
@@ -2549,6 +2554,9 @@ export function Register4ListPage({
               studio.backendCapabilities.rpcAvailable &&
                 studio.backendCapabilities.c10LifecycleAvailable,
             )}
+            requestedVersionNumber={studio.reviewTargetContext?.versionNo ?? null}
+            requestedRoundNumber={studio.reviewTargetContext?.roundNo ?? null}
+            focusedItemId={studio.reviewTargetContext?.itemId ?? studio.selectedItemId ?? null}
             resolveUserName={resolveUserName}
             onBackToRegister={studio.returnToRegister}
             onEditDraft={() => studio.openBuilder(studio.activeRoot!.id)}

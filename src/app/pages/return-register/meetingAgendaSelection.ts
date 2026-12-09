@@ -4,16 +4,37 @@
 import type { AgendaSubmission } from "../../data/boardMeetingData";
 import type { SelectedAgendaEntry } from "../../components/forms/AgendaDocumentStep";
 import { selectBindableApprovedAgendaVersion } from "../../components/agenda/studio/agendaLifecycleIntegration";
+import { readAgendaStudioMetadata } from "../../components/agenda/studio/agendaStudioTypes";
 import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
 
 export function parseOptionalMeetingAgendas(raw: unknown): SelectedAgendaEntry[] | null {
   try {
     const entries: unknown = JSON.parse(String(raw ?? "[]"));
-    if (!Array.isArray(entries) || !entries.every(entry =>
-      entry && typeof entry === "object" &&
-      typeof entry.agenda_id === "string" && entry.agenda_id.trim().length > 0 &&
-      Number.isInteger(entry.display_order) && entry.display_order > 0
-    )) return null;
+    if (
+      !Array.isArray(entries) ||
+      !entries.every((entry) => {
+        if (!entry || typeof entry !== "object") return false;
+        const rec = entry as Record<string, unknown>;
+        if (typeof rec.agenda_id !== "string" || rec.agenda_id.trim().length === 0) return false;
+        if (!Number.isInteger(rec.display_order) || Number(rec.display_order) <= 0) return false;
+        if (
+          rec.approved_version_no !== undefined &&
+          (!Number.isInteger(rec.approved_version_no) || Number(rec.approved_version_no) <= 0)
+        ) {
+          return false;
+        }
+        if (
+          rec.approved_content_sha256 !== undefined &&
+          (typeof rec.approved_content_sha256 !== "string" ||
+            !/^[0-9a-f]{64}$/i.test(rec.approved_content_sha256))
+        ) {
+          return false;
+        }
+        return true;
+      })
+    ) {
+      return null;
+    }
     return entries as SelectedAgendaEntry[];
   } catch {
     return null;
@@ -55,21 +76,37 @@ export function hasUnapprovedActiveAgendaDescendant(
 
 /** Shared by picker, review, and save. The SQL meeting-link guard checks
  * every child and grandchild; a direct-child-only UI check is insufficient.
- * Approved legacy records without a readiness field remain permitted only
- * if all active descendants are approved. Explicit non-ready still blocks. */
+ * For Studio-managed agenda trees (C15), binding targets the immutable frozen
+ * approved version snapshot via selectBindableApprovedAgendaVersion, so an
+ * approved v1 snapshot remains bindable even while a v2 working draft is open. */
 export function isAgendaMeetingReady(
   agenda: AgendaSubmission,
   allAgendas: readonly AgendaSubmission[],
 ): boolean {
-  if (agenda.is_temporary) return false;
-  if (agenda.archived_at || agenda.parent_agenda_id != null || agenda.approval_status !== "Approved") return false;
+  if (!agenda || agenda.is_temporary) return false;
+  if (agenda.archived_at || agenda.approval_status === "Archived" || agenda.parent_agenda_id != null) {
+    return false;
+  }
+  if (isStudioManagedAgendaTree(agenda, allAgendas)) {
+    const bindCheck = selectBindableApprovedAgendaVersion(agenda);
+    if (!bindCheck.eligible || !bindCheck.candidate) return false;
+    // If the working draft is at the same version as approved_version, also honor
+    // any explicit non-ready flag or unapproved active live descendants.
+    const meta = readAgendaStudioMetadata(agenda);
+    if (
+      meta.business_version <= bindCheck.candidate.approvedVersionNo &&
+      agenda.approval_status === "Approved"
+    ) {
+      const readiness = (agenda as { meeting_readiness?: string }).meeting_readiness;
+      if (readiness && readiness !== "Meeting Ready") return false;
+      if (hasUnapprovedActiveAgendaDescendant(agenda, allAgendas)) return false;
+    }
+    return true;
+  }
+  if (agenda.approval_status !== "Approved") return false;
   const readiness = (agenda as { meeting_readiness?: string }).meeting_readiness;
   if (readiness && readiness !== "Meeting Ready") return false;
   if (hasUnapprovedActiveAgendaDescendant(agenda, allAgendas)) return false;
-  if (isStudioManagedAgendaTree(agenda, allAgendas)) {
-    const bindCheck = selectBindableApprovedAgendaVersion(agenda);
-    if (!bindCheck.eligible) return false;
-  }
   return true;
 }
 
@@ -90,13 +127,44 @@ export function validateOptionalMeetingAgendas(
       continue;
     }
     seen.add(id);
-    const agenda = allAgendas.find(a => (a.agenda_id ?? a.id) === id);
+    const agenda = allAgendas.find((a) => (a.agenda_id ?? a.id) === id);
     if (!agenda || agenda.archived_at || agenda.parent_agenda_id != null) {
-      errors.push("A selected agenda is missing, archived or not a parent agenda. Remove it to continue without an agenda.");
+      errors.push(
+        "A selected agenda is missing, archived or not a parent agenda. Remove it to continue without an agenda.",
+      );
     } else if (agenda.is_temporary) {
-      errors.push(`Agenda "${agenda.agenda_title || id}" is temporary and cannot be scheduled as a permanent agenda. Remove it to continue.`);
+      errors.push(
+        `Agenda "${agenda.agenda_title || id}" is temporary and cannot be scheduled as a permanent agenda. Remove it to continue.`,
+      );
     } else if (!isAgendaMeetingReady(agenda, allAgendas)) {
-      errors.push(`Agenda "${agenda.agenda_title || id}" must be Approved and Meeting Ready, or removed to continue without an agenda.`);
+      errors.push(
+        `Agenda "${agenda.agenda_title || id}" must be Approved and Meeting Ready, or removed to continue without an agenda.`,
+      );
+    } else if (isStudioManagedAgendaTree(agenda, allAgendas)) {
+      const bindCheck = selectBindableApprovedAgendaVersion(agenda);
+      if (!bindCheck.eligible || !bindCheck.candidate) {
+        errors.push(
+          `Agenda "${agenda.agenda_title || id}" has no verified approved version snapshot.`,
+        );
+      } else {
+        if (
+          entry.approved_version_no !== undefined &&
+          entry.approved_version_no !== bindCheck.candidate.approvedVersionNo
+        ) {
+          errors.push(
+            `Agenda "${bindCheck.candidate.title || agenda.agenda_title || id}" pinned version v${entry.approved_version_no} does not match bindable approved version v${bindCheck.candidate.approvedVersionNo}.`,
+          );
+        }
+        if (
+          entry.approved_content_sha256 !== undefined &&
+          entry.approved_content_sha256.toLowerCase() !==
+            bindCheck.candidate.approvedContentSha256.toLowerCase()
+        ) {
+          errors.push(
+            `Agenda "${bindCheck.candidate.title || agenda.agenda_title || id}" pinned content hash does not match bindable approved snapshot.`,
+          );
+        }
+      }
     }
   }
   return errors;

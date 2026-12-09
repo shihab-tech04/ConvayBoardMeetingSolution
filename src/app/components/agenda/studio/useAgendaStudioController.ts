@@ -91,10 +91,10 @@ import {
 } from "./agendaOperationCoordinator";
 import {
   fetchExactHistoricalVersionSnapshot,
-  promoteTemporaryAgendaToStudio,
-  resolveAgendaNotificationDeepLink,
   resolveAgendaNotificationDeepLinkWithServer,
+  resolveSnapshotContentSha256,
   validateHistoricalSnapshotIntegrity,
+  validateTemporaryAgendaForPromotion,
   type AgendaNotificationDeepLinkInput,
   type ResolvedAgendaNotificationTarget,
   type TemporaryAgendaWithProvenance,
@@ -311,6 +311,14 @@ export function useAgendaStudioController({
     error: string;
   } | null>(null);
   const [publicationStatus, setPublicationStatus] = useState<"published" | "queued" | "failed" | null>(null);
+  const [reviewTargetContext, setReviewTargetContext] = useState<{
+    versionNo: number | null;
+    roundNo: number | null;
+    itemId: string | null;
+    isHistoricalOnly: boolean;
+  } | null>(null);
+  const latestRegistryItemsRef = useRef<readonly AgendaSubmission[]>(registry.items);
+  latestRegistryItemsRef.current = registry.items;
   const actorEpochRef = useRef(0);
   const rootSwitchEpochRef = useRef(0);
   const previewTransitionInFlightRef = useRef(false);
@@ -2480,6 +2488,7 @@ export function useAgendaStudioController({
         ).size > 0;
       setActiveRootId(root.id);
       setSelectedItemId(target.id);
+      setReviewTargetContext(null);
       setSendSubject(nextSubject);
       setSendMessage(nextMessage);
       setSendCoverDirty(isCoverStillDirty);
@@ -2493,20 +2502,51 @@ export function useAgendaStudioController({
   );
 
   const openReviewWorkspace = useCallback(
-    (agendaOrChildId: string) => {
+    (
+      agendaOrChildId: string,
+      options?: {
+        versionNo?: number | null;
+        roundNo?: number | null;
+        itemId?: string | null;
+        isHistoricalOnly?: boolean;
+      },
+    ) => {
       const target = registry.items.find((a) => a.id === agendaOrChildId);
       if (!target) return;
       const path = agendaBuilderPath(target.id, registry.items);
       const root = path?.[0] ?? target;
+      const meta = readAgendaStudioMetadata(root);
       const scope = deriveActorScopeForAgenda(root, currentUser.id, currentUser.name, access);
       if (!scope.canViewCurrentVersion && scope.permittedSnapshotVersions.length === 0) {
         toast.error("You do not have permission to view this agenda.");
         return;
       }
+      if (
+        options?.versionNo != null &&
+        !scope.canViewSnapshotVersion(options.versionNo) &&
+        !(options.versionNo === meta.business_version && scope.canViewCurrentVersion)
+      ) {
+        toast.error("You do not have permission to view this agenda version.");
+        return;
+      }
       rootSwitchEpochRef.current += 1;
-      const meta = readAgendaStudioMetadata(root);
+      const focusItemId = options?.itemId ?? (target.id !== root.id ? target.id : root.id);
       setActiveRootId(root.id);
-      setSelectedItemId(root.id);
+      setSelectedItemId(focusItemId);
+      setReviewTargetContext(
+        options &&
+          (options.versionNo != null ||
+            options.roundNo != null ||
+            options.itemId != null ||
+            options.isHistoricalOnly)
+          ? {
+              versionNo: options.versionNo ?? null,
+              roundNo: options.roundNo ?? null,
+              itemId: focusItemId,
+              isHistoricalOnly: Boolean(options.isHistoricalOnly),
+            }
+          : null,
+      );
       setSendSubject(meta.subject || buildDefaultAgendaSubject(root.agenda_title || ""));
       setSendMessage(meta.message || "");
       setSendCoverDirty(false);
@@ -2522,6 +2562,7 @@ export function useAgendaStudioController({
       rootSwitchEpochRef.current += 1;
       pendingCreateDraftIdRef.current = null;
       setupCreateReqIdRef.current = null;
+      setReviewTargetContext(null);
       setSetupDirty(false);
       setSendCoverDirty(false);
       setStage("register");
@@ -6760,16 +6801,24 @@ export function useAgendaStudioController({
         }
 
         const freshTreeIds = new Set([freshRoot.id, ...freshKids.map((k) => k.id)]);
-        const expectedToIds = [...new Set(freshMeta.recipients_to.map((r) => r.user_id))].sort();
-        const expectedCcIds = [...new Set(freshMeta.recipients_cc.map((r) => r.user_id))].sort();
+        const expectedToIds = freshMeta.recipients_to.map((r) => r.user_id).sort();
+        const expectedCcIds = freshMeta.recipients_cc.map((r) => r.user_id).sort();
         const expectedItemIds = freshKids.map((k) => k.id).sort();
         const expectedLibraryLinkIds = freshLinks
           .filter((l) => freshTreeIds.has(l.agenda_id))
           .map((l) => l.id)
           .sort();
+        const expectedLibraryPins = freshLinks
+          .filter((l) => freshTreeIds.has(l.agenda_id))
+          .map((l) => `${l.agenda_id}:${l.document_id}:${l.document_version_id ?? ""}`)
+          .sort();
         const expectedStagedUploadIds = (freshMeta.staged_attachments ?? [])
           .filter((s) => freshTreeIds.has(s.agenda_id))
           .map((s) => s.upload_id)
+          .sort();
+        const expectedStagedPins = (freshMeta.staged_attachments ?? [])
+          .filter((s) => freshTreeIds.has(s.agenda_id))
+          .map((s) => `${s.agenda_id}:${s.upload_id}:${s.sha256}`)
           .sort();
         const capturedTenant = explicitTenantId ?? (freshRoot as { tenant_id?: string | null }).tenant_id ?? null;
 
@@ -6809,22 +6858,64 @@ export function useAgendaStudioController({
           if (!statusOk || !snap || !integrity.valid) {
             return { verified: false, value: false };
           }
-          const actualToIds = [...new Set(snap.recipients_to.map((r) => r.user_id))].sort();
-          const actualCcIds = [...new Set(snap.recipients_cc.map((r) => r.user_id))].sort();
+          const actualToIds = snap.recipients_to.map((r) => r.user_id).sort();
+          const actualCcIds = snap.recipients_cc.map((r) => r.user_id).sort();
           const actualItemIds = snap.items
             .map((it) => String((it as { id?: unknown }).id ?? ""))
             .filter(Boolean)
             .sort();
-          const subjectMatches =
-            (snap.subject ?? verifiedMeta.subject ?? "").trim() === effectiveSubject;
+          const itemsContentMatches =
+            actualItemIds.length === expectedItemIds.length &&
+            JSON.stringify(actualItemIds) === JSON.stringify(expectedItemIds) &&
+            freshKids.every((kid) => {
+              const snapKid = snap.items.find((it) => String(it.id ?? "") === kid.id);
+              if (!snapKid) return false;
+              const expectedParent = kid.parent_agenda_id || freshRoot.id;
+              const actualParent = String(snapKid.parent_agenda_id ?? freshRoot.id);
+              return (
+                actualParent === expectedParent &&
+                String(snapKid.agenda_title ?? "") === (kid.agenda_title ?? "") &&
+                Number(snapKid.display_order ?? snapKid.sort_order ?? 0) ===
+                  Number(kid.display_order ?? (kid as { sort_order?: number }).sort_order ?? 0)
+              );
+            });
+          const actualLibraryPins = snap.attachment_links
+            .filter((l) => (l as { origin?: unknown }).origin !== "staged")
+            .map((l) => {
+              const rec = l as Record<string, unknown>;
+              return `${String(rec.agenda_id ?? "")}:${String(rec.document_id ?? "")}:${String(rec.document_version_id ?? rec.version_id ?? "")}`;
+            })
+            .sort();
+          const actualStagedPins = snap.attachment_links
+            .filter((l) => (l as { origin?: unknown }).origin === "staged")
+            .map((l) => {
+              const rec = l as Record<string, unknown>;
+              return `${String(rec.agenda_id ?? "")}:${String(rec.upload_id ?? "")}:${String(rec.sha256 ?? "")}`;
+            })
+            .sort();
+          const attachmentsMatch =
+            JSON.stringify(actualLibraryPins) === JSON.stringify(expectedLibraryPins) &&
+            JSON.stringify(actualStagedPins) === JSON.stringify(expectedStagedPins);
+          const subjectMatches = (snap.subject ?? "").trim() === effectiveSubject;
+          const messageMatches =
+            snap.message === undefined
+              ? !effectiveMessage
+              : (snap.message ?? "").trim() === effectiveMessage;
           const templateMatches =
             snap.template_key === freshMeta.template_key &&
             snap.template_revision === freshMeta.template_revision;
+          const snapSha = resolveSnapshotContentSha256(snap);
+          const hasExplicitSnapSha =
+            "content_sha256" in snap &&
+            (snap as { content_sha256?: unknown }).content_sha256 !== undefined &&
+            (snap as { content_sha256?: unknown }).content_sha256 !== null;
+          const shaMatches = !hasExplicitSnapSha || (Boolean(snapSha) && snapSha === contentSha256);
           const setsMatch =
             JSON.stringify(actualToIds) === JSON.stringify(expectedToIds) &&
             JSON.stringify(actualCcIds) === JSON.stringify(expectedCcIds) &&
-            JSON.stringify(actualItemIds) === JSON.stringify(expectedItemIds);
-          if (!subjectMatches || !templateMatches || !setsMatch) {
+            itemsContentMatches &&
+            attachmentsMatch;
+          if (!subjectMatches || !messageMatches || !templateMatches || !shaMatches || !setsMatch) {
             return { verified: false, value: false };
           }
           return { verified: true, value: true };
@@ -7183,16 +7274,24 @@ export function useAgendaStudioController({
         }
 
         const freshTreeIds = new Set([freshRoot.id, ...freshKids.map((k) => k.id)]);
-        const expectedToIds = [...new Set(freshMeta.recipients_to.map((r) => r.user_id))].sort();
-        const expectedCcIds = [...new Set(freshMeta.recipients_cc.map((r) => r.user_id))].sort();
+        const expectedToIds = freshMeta.recipients_to.map((r) => r.user_id).sort();
+        const expectedCcIds = freshMeta.recipients_cc.map((r) => r.user_id).sort();
         const expectedItemIds = freshKids.map((k) => k.id).sort();
         const expectedLibraryLinkIds = freshLinks
           .filter((l) => freshTreeIds.has(l.agenda_id))
           .map((l) => l.id)
           .sort();
+        const expectedLibraryPins = freshLinks
+          .filter((l) => freshTreeIds.has(l.agenda_id))
+          .map((l) => `${l.agenda_id}:${l.document_id}:${l.document_version_id ?? ""}`)
+          .sort();
         const expectedStagedUploadIds = (freshMeta.staged_attachments ?? [])
           .filter((s) => freshTreeIds.has(s.agenda_id))
           .map((s) => s.upload_id)
+          .sort();
+        const expectedStagedPins = (freshMeta.staged_attachments ?? [])
+          .filter((s) => freshTreeIds.has(s.agenda_id))
+          .map((s) => `${s.agenda_id}:${s.upload_id}:${s.sha256}`)
           .sort();
         const capturedTenant = explicitTenantId ?? (freshRoot as { tenant_id?: string | null }).tenant_id ?? null;
 
@@ -7225,20 +7324,98 @@ export function useAgendaStudioController({
             freshRoot.id,
             { expectedTenantId: capturedTenant },
           );
-          const expectedStatuses =
-            mode === "sole"
-              ? ["Approved", "Pending Approval"]
-              : ["Partially Approved", "Approved", "Pending Approval"];
-          if (!snap || !integrity.valid || !expectedStatuses.includes(verifiedRoot.approval_status || "")) {
+          if (!snap || !integrity.valid) {
             return { verified: false, value: { ok: false, selfApprovalPending: false } };
           }
-          const myVote = verifiedMeta.round_decisions.find(
-            (d) => d.round_version === verifiedMeta.round_version && d.user_id === currentUser.id,
-          );
-          const selfApprovalPending =
-            Boolean(ackEnvelope.data?.self_approval_pending) ||
-            (myVote !== undefined && myVote.decision !== "approved");
-          return { verified: true, value: { ok: true, selfApprovalPending } };
+          const actualToIds = snap.recipients_to.map((r) => r.user_id).sort();
+          const actualCcIds = snap.recipients_cc.map((r) => r.user_id).sort();
+          const actualItemIds = snap.items
+            .map((it) => String((it as { id?: unknown }).id ?? ""))
+            .filter(Boolean)
+            .sort();
+          const itemsContentMatches =
+            actualItemIds.length === expectedItemIds.length &&
+            JSON.stringify(actualItemIds) === JSON.stringify(expectedItemIds) &&
+            freshKids.every((kid) => {
+              const snapKid = snap.items.find((it) => String(it.id ?? "") === kid.id);
+              if (!snapKid) return false;
+              const expectedParent = kid.parent_agenda_id || freshRoot.id;
+              const actualParent = String(snapKid.parent_agenda_id ?? freshRoot.id);
+              return (
+                actualParent === expectedParent &&
+                String(snapKid.agenda_title ?? "") === (kid.agenda_title ?? "") &&
+                Number(snapKid.display_order ?? snapKid.sort_order ?? 0) ===
+                  Number(kid.display_order ?? (kid as { sort_order?: number }).sort_order ?? 0)
+              );
+            });
+          const actualLibraryPins = snap.attachment_links
+            .filter((l) => (l as { origin?: unknown }).origin !== "staged")
+            .map((l) => {
+              const rec = l as Record<string, unknown>;
+              return `${String(rec.agenda_id ?? "")}:${String(rec.document_id ?? "")}:${String(rec.document_version_id ?? rec.version_id ?? "")}`;
+            })
+            .sort();
+          const actualStagedPins = snap.attachment_links
+            .filter((l) => (l as { origin?: unknown }).origin === "staged")
+            .map((l) => {
+              const rec = l as Record<string, unknown>;
+              return `${String(rec.agenda_id ?? "")}:${String(rec.upload_id ?? "")}:${String(rec.sha256 ?? "")}`;
+            })
+            .sort();
+          const attachmentsMatch =
+            JSON.stringify(actualLibraryPins) === JSON.stringify(expectedLibraryPins) &&
+            JSON.stringify(actualStagedPins) === JSON.stringify(expectedStagedPins);
+          const subjectMatches = (snap.subject ?? "").trim() === effectiveSubject;
+          const messageMatches =
+            snap.message === undefined
+              ? !effectiveMessage
+              : (snap.message ?? "").trim() === effectiveMessage;
+          const templateMatches =
+            snap.template_key === freshMeta.template_key &&
+            snap.template_revision === freshMeta.template_revision;
+          const snapSha = resolveSnapshotContentSha256(snap);
+          const hasExplicitSnapSha =
+            "content_sha256" in snap &&
+            (snap as { content_sha256?: unknown }).content_sha256 !== undefined &&
+            (snap as { content_sha256?: unknown }).content_sha256 !== null;
+          const shaMatches = !hasExplicitSnapSha || (Boolean(snapSha) && snapSha === contentSha256);
+          const setsMatch =
+            JSON.stringify(actualToIds) === JSON.stringify(expectedToIds) &&
+            JSON.stringify(actualCcIds) === JSON.stringify(expectedCcIds) &&
+            itemsContentMatches &&
+            attachmentsMatch;
+          if (!subjectMatches || !messageMatches || !templateMatches || !shaMatches || !setsMatch) {
+            return { verified: false, value: { ok: false, selfApprovalPending: false } };
+          }
+          const myVote =
+            verifiedMeta.round_decisions.find(
+              (d) => d.round_version === verifiedMeta.round_version && d.user_id === currentUser.id,
+            ) ??
+            snap.decisions.find((d) => d.user_id === currentUser.id);
+          const selfApprovalPending = Boolean(ackEnvelope.data?.self_approval_pending);
+          if (selfApprovalPending) {
+            if (verifiedRoot.approval_status !== "Pending Approval") {
+              return { verified: false, value: { ok: false, selfApprovalPending: false } };
+            }
+            return { verified: true, value: { ok: true, selfApprovalPending: true } };
+          }
+          if (!myVote || myVote.decision !== "approved") {
+            return { verified: false, value: { ok: false, selfApprovalPending: false } };
+          }
+          if (mode === "sole") {
+            if (
+              verifiedRoot.approval_status !== "Approved" ||
+              verifiedMeta.approved_version !== freshMeta.business_version
+            ) {
+              return { verified: false, value: { ok: false, selfApprovalPending: false } };
+            }
+          } else if (
+            verifiedRoot.approval_status !== "Partially Approved" &&
+            verifiedRoot.approval_status !== "Approved"
+          ) {
+            return { verified: false, value: { ok: false, selfApprovalPending: false } };
+          }
+          return { verified: true, value: { ok: true, selfApprovalPending: false } };
         };
 
         const coordinated = await invokeCoordinatedRpc<{
@@ -8564,15 +8741,12 @@ export function useAgendaStudioController({
         childItems: targetChildren,
         docLinks: linkReg.items,
       };
-      if (backendCapabilities.rpcAvailable && backendCapabilities.c14NotificationsAvailable) {
-        return resolveAgendaNotificationDeepLinkWithServer({
-          rpcClient: studioRpcClient,
-          capabilities: backendCapabilities,
-          link,
-          context,
-        });
-      }
-      return resolveAgendaNotificationDeepLink(link, context);
+      return resolveAgendaNotificationDeepLinkWithServer({
+        rpcClient: studioRpcClient,
+        capabilities: backendCapabilities,
+        link,
+        context,
+      });
     },
     [
       access,
@@ -8591,6 +8765,12 @@ export function useAgendaStudioController({
       if (saving || writeInFlight.current) {
         return { ok: false as const, error: msgCopy.saveConflictOrStale };
       }
+      if (!backendCapabilities.rpcAvailable || !backendCapabilities.c16TempPromoteAvailable) {
+        const msg = "Temporary live agenda promotion (C16) is not enabled on this backend environment.";
+        setActionError(msg);
+        toast.error(msg);
+        return { ok: false as const, error: msg };
+      }
       const expectedRevision = getDecimalRevision(tempAgenda.id);
       if (!expectedRevision) {
         const msg = msgCopy.serverReadbackUnavailable;
@@ -8598,31 +8778,198 @@ export function useAgendaStudioController({
         toast.error(msg);
         return { ok: false as const, error: msg };
       }
+      const hasPendingOp = Boolean(
+        operationCoordinatorRef.current.getPendingForRoot(
+          activeTenantId,
+          currentUser.id,
+          tempAgenda.id,
+          1,
+        ),
+      );
+      const sourceMeetingId = (tempAgenda.source_meeting_id ?? tempAgenda.meeting_id ?? "").trim();
+      if (!hasPendingOp) {
+        const check = validateTemporaryAgendaForPromotion(
+          tempAgenda,
+          registry.items as TemporaryAgendaWithProvenance[],
+        );
+        if (!check.valid) {
+          setActionError(check.reason);
+          toast.error(check.reason);
+          return { ok: false as const, error: check.reason };
+        }
+      } else if (!sourceMeetingId) {
+        const msg = "Temporary agenda item lacks authoritative source meeting provenance and cannot be promoted.";
+        setActionError(msg);
+        toast.error(msg);
+        return { ok: false as const, error: msg };
+      }
+
       writeInFlight.current = true;
       setSaving(true);
       setActionError(null);
       const startActorEpoch = actorEpochRef.current;
       try {
-        const res = await promoteTemporaryAgendaToStudio({
-          rpcClient: studioRpcClient,
-          capabilities: backendCapabilities,
-          tempAgenda,
-          allAgendas: registry.items as TemporaryAgendaWithProvenance[],
-          expectedRevision,
-          tenantId: explicitTenantId,
-        });
-        if (!res.ok) {
-          if (actorEpochRef.current === startActorEpoch) {
-            setActionError(res.error);
-            toast.error(res.error);
+        const verifyPromoteAck = async (
+          ackEnvelope: AgendaStudioRpcSuccess<{
+            promoted_agenda_id?: string;
+            source_temp_agenda_id?: string;
+            temp_agenda_id?: string;
+            source_meeting_id?: string | null;
+            approval_status?: string;
+            source_revision?: string | number;
+          }>,
+        ): Promise<{
+          verified: boolean;
+          value:
+            | {
+                ok: true;
+                promotedAgendaId: string;
+                sourceTempAgendaId: string;
+                sourceMeetingId: string;
+                revision: string;
+              }
+            | { ok: false; error: string };
+        }> => {
+          const promotedId =
+            typeof ackEnvelope.data?.promoted_agenda_id === "string"
+              ? ackEnvelope.data.promoted_agenda_id.trim()
+              : "";
+          const returnedSourceTempId =
+            typeof ackEnvelope.data?.source_temp_agenda_id === "string" &&
+            ackEnvelope.data.source_temp_agenda_id.trim()
+              ? ackEnvelope.data.source_temp_agenda_id.trim()
+              : typeof ackEnvelope.data?.temp_agenda_id === "string" &&
+                  ackEnvelope.data.temp_agenda_id.trim()
+                ? ackEnvelope.data.temp_agenda_id.trim()
+                : "";
+          const returnedSourceMeetingId =
+            typeof ackEnvelope.data?.source_meeting_id === "string"
+              ? ackEnvelope.data.source_meeting_id.trim()
+              : "";
+          if (
+            !promotedId ||
+            promotedId === tempAgenda.id ||
+            returnedSourceTempId !== tempAgenda.id ||
+            returnedSourceMeetingId !== sourceMeetingId ||
+            (ackEnvelope.data?.approval_status !== "Draft" &&
+              ackEnvelope.data?.approval_status !== "Incomplete")
+          ) {
+            return {
+              verified: false,
+              value: { ok: false as const, error: "Server promotion acknowledgement failed status or provenance validation." },
+            };
           }
-          return { ok: false as const, error: res.error };
+          const nextRev = toRevisionDecimalString(ackEnvelope.data?.source_revision ?? ackEnvelope.revision);
+          const revOk =
+            nextRev !== null &&
+            (compareRevisionDecimalStrings(nextRev, expectedRevision) > 0 ||
+              ((ackEnvelope.status === "no_op" || ackEnvelope.status === "unchanged") &&
+                compareRevisionDecimalStrings(nextRev, expectedRevision) === 0));
+          if (!revOk) {
+            return {
+              verified: false,
+              value: { ok: false as const, error: "Server promotion acknowledgement failed to advance source revision." },
+            };
+          }
+          await registry.refresh?.();
+          const latestItems = latestRegistryItemsRef.current as TemporaryAgendaWithProvenance[];
+          const sourceAfter = latestItems.find((a) => a.id === tempAgenda.id);
+          if (sourceAfter && sourceAfter.promoted_agenda_id && sourceAfter.promoted_agenda_id !== promotedId) {
+            return {
+              verified: false,
+              value: { ok: false as const, error: "Source temporary agenda readback did not match promoted agenda ID." },
+            };
+          }
+          if (
+            sourceAfter &&
+            (sourceAfter.source_meeting_id ?? sourceAfter.meeting_id ?? "").trim() !== sourceMeetingId
+          ) {
+            return {
+              verified: false,
+              value: { ok: false as const, error: "Source temporary agenda meeting provenance was altered during promotion." },
+            };
+          }
+          const promotedAfter = latestItems.find((a) => a.id === promotedId);
+          if (
+            promotedAfter &&
+            (promotedAfter.is_temporary ||
+              (promotedAfter.approval_status !== "Draft" && promotedAfter.approval_status !== "Incomplete"))
+          ) {
+            return {
+              verified: false,
+              value: { ok: false as const, error: "Promoted agenda readback failed Draft status invariant." },
+            };
+          }
+          authoritativeDecimalRevisionsRef.current.set(tempAgenda.id, nextRev!);
+          return {
+            verified: true,
+            value: {
+              ok: true as const,
+              promotedAgendaId: promotedId,
+              sourceTempAgendaId: returnedSourceTempId,
+              sourceMeetingId: returnedSourceMeetingId,
+              revision: nextRev!,
+            },
+          };
+        };
+
+        const coordinated = await invokeCoordinatedRpc<{
+          promoted_agenda_id?: string;
+          source_temp_agenda_id?: string;
+          temp_agenda_id?: string;
+          source_meeting_id?: string | null;
+          approval_status?: string;
+          source_revision?: string | number;
+        }>({
+          operation: "temp_agenda_promote",
+          rootId: tempAgenda.id,
+          versionNo: 1,
+          targetId: sourceMeetingId,
+          expectedRevision,
+          logicalInput: {
+            temp_agenda_id: tempAgenda.id,
+            source_meeting_id: sourceMeetingId,
+          },
+          buildArgs: () => ({
+            temp_agenda_id: tempAgenda.id,
+            source_meeting_id: sourceMeetingId,
+          }),
+          verifyCapturedAck: async (ack) => (await verifyPromoteAck(ack)).verified,
+        });
+
+        if (!coordinated.envelope.ok) {
+          const errMsg = coordinated.envelope.message || "Failed to promote temporary live agenda item.";
+          if (actorEpochRef.current === startActorEpoch) {
+            setActionError(errMsg);
+            toast.error(errMsg);
+          }
+          return { ok: false as const, error: errMsg };
         }
-        await registry.refresh?.();
+
+        const verified = await runWithCoordinatedAck(coordinated, () =>
+          verifyPromoteAck(
+            coordinated.envelope as AgendaStudioRpcSuccess<{
+              promoted_agenda_id?: string;
+              source_temp_agenda_id?: string;
+              temp_agenda_id?: string;
+              source_meeting_id?: string | null;
+              approval_status?: string;
+              source_revision?: string | number;
+            }>,
+          ),
+        );
+
+        if (!verified.ok) {
+          if (actorEpochRef.current === startActorEpoch) {
+            setActionError(verified.error);
+            toast.error(verified.error);
+          }
+          return verified;
+        }
         if (actorEpochRef.current === startActorEpoch) {
           toast.success(msgCopy.c16PromotedSuccess);
         }
-        return res;
+        return verified;
       } catch (error) {
         const msg = error instanceof Error ? error.message : "Failed to promote temporary agenda item.";
         if (actorEpochRef.current === startActorEpoch) {
@@ -8636,15 +8983,17 @@ export function useAgendaStudioController({
       }
     },
     [
+      activeTenantId,
       backendCapabilities,
-      explicitTenantId,
+      currentUser.id,
       getDecimalRevision,
+      invokeCoordinatedRpc,
       msgCopy.c16PromotedSuccess,
       msgCopy.saveConflictOrStale,
       msgCopy.serverReadbackUnavailable,
       registry,
+      runWithCoordinatedAck,
       saving,
-      studioRpcClient,
     ],
   );
 
@@ -8755,6 +9104,7 @@ export function useAgendaStudioController({
     partialSelfApprovalRecovery,
     publicationStatus,
     setPublicationStatus,
+    reviewTargetContext,
     canUseStudioC07SelfApprove,
     confirmSaveAndContinueNavigation,
     confirmDiscardAndContinueNavigation,

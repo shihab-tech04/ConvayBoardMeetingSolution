@@ -2735,6 +2735,8 @@ export interface MeetingAgendaLink extends EntityRecord {
   display_order: number;
   added_at: string;
   added_by: string;
+  approved_version_no?: number;
+  approved_content_sha256?: string;
 }
 
 const SEED_MEETING_AGENDA_LINKS: MeetingAgendaLink[] = [

@@ -10,6 +10,8 @@ import { normalizeMeetingIdentity, validateMeetingIdentity } from "./meetingIden
 import { normalizeMeetingSchedule, validateMeetingSchedule } from "./meetingSchedule";
 import { meetingAccessBlockers, meetingUpdateAccessBlockers, meetingWizardAccess } from "./meetingAccess";
 import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "./meetingAgendaSelection";
+import { selectBindableApprovedAgendaVersion } from "../../components/agenda/studio/agendaLifecycleIntegration";
+import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
 import { resolveMeetingDraftTarget } from "./meetingDraftTarget";
 import { readMeetingDraftSnapshot, restoreMeetingDraftRow, assertResumedDraftRevision, assertDraftRelationshipReadback } from "./meetingDraftResume";
 import { matchesFrozenTemplateReadback } from "./meetingTemplateReadback";
@@ -1497,6 +1499,8 @@ export function OnlineReturnRegisterPage() {
           meeting_id: mid, agenda_id: e.agenda_id,
           display_order: e.display_order, added_at: now,
           added_by: draftOrg || "Current User",
+          ...(e.approved_version_no !== undefined ? { approved_version_no: e.approved_version_no } : {}),
+          ...(e.approved_content_sha256 !== undefined ? { approved_content_sha256: e.approved_content_sha256 } : {}),
         } as never });
       });
 
@@ -1826,6 +1830,17 @@ export function OnlineReturnRegisterPage() {
         seenAgendaIds.add(entry.agenda_id);
         const linkId = `${newId}-MAL${String(idx + 1).padStart(2, "0")}`;
         deterministicChildIds.agendaLinkIds.push(linkId);
+        const rootAg = agendaRegistry.items.find(a => (a.agenda_id ?? a.id) === entry.agenda_id);
+        const studioBind =
+          rootAg && isStudioManagedAgendaTree(rootAg, agendaRegistry.items)
+            ? selectBindableApprovedAgendaVersion(rootAg)
+            : null;
+        const pinnedVersionNo =
+          entry.approved_version_no ??
+          (studioBind?.eligible && studioBind.candidate ? studioBind.candidate.approvedVersionNo : undefined);
+        const pinnedSha256 =
+          entry.approved_content_sha256 ??
+          (studioBind?.eligible && studioBind.candidate ? studioBind.candidate.approvedContentSha256 : undefined);
         batch.push({ entity_key: "bms.meetingAgendaLinks", action: "create", payload: {
           id: linkId,
           meeting_id: newId,
@@ -1833,6 +1848,8 @@ export function OnlineReturnRegisterPage() {
           display_order: entry.display_order,
           added_at: now,
           added_by: organizerName || "Current User",
+          ...(pinnedVersionNo !== undefined ? { approved_version_no: pinnedVersionNo } : {}),
+          ...(pinnedSha256 !== undefined ? { approved_content_sha256: pinnedSha256 } : {}),
         } as never });
       });
 

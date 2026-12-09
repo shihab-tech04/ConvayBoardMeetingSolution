@@ -348,7 +348,7 @@ function makeFrozenSnapshot(
     root: { ...root } as unknown as Record<string, unknown>,
     items: children.map((c) => ({ ...c } as unknown as Record<string, unknown>)),
     attachment_links: [],
-    content_sha256: "hash123valid",
+    content_sha256: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
     ...overrides,
   };
 }
@@ -489,7 +489,7 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
           meeting_id: "MTG-1",
           agenda_root_id: validBindableRoot.id,
           bound_version_no: 1,
-          bound_content_sha256: "hash123valid",
+          bound_content_sha256: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
           // absent meeting_revision
         },
       })),
@@ -515,7 +515,7 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
           meeting_id: "MTG-1",
           agenda_root_id: validBindableRoot.id,
           bound_version_no: 1,
-          bound_content_sha256: "hash123valid",
+          bound_content_sha256: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
           meeting_revision: "12",
         },
       })),
@@ -611,7 +611,14 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
               round_decisions: [
                 { user_id: "USR-CHK-1", name: "Tariq Approver", decision: "pending", round_version: 1 },
               ],
-              snapshots: [makeFrozenSnapshot(serverRoot, [serverChild], 1, "Pending Approval")],
+              snapshots: [
+                makeFrozenSnapshot(serverRoot, [serverChild], 1, "Pending Approval", {
+                  content_sha256: String(
+                    (req.args as { content_sha256?: string })?.content_sha256 ??
+                      "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+                  ),
+                }),
+              ],
             }),
           };
           return {

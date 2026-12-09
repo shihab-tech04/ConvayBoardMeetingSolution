@@ -276,6 +276,7 @@ function makeFrozenSnapshot(
   children: AgendaSubmission[],
   versionNo = 1,
   status = "Approved",
+  contentSha256 = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
 ): AgendaVersionSnapshot {
   return {
     version_number: versionNo,
@@ -300,7 +301,8 @@ function makeFrozenSnapshot(
     root: { ...root } as unknown as Record<string, unknown>,
     items: children.map((c) => ({ ...c } as unknown as Record<string, unknown>)),
     attachment_links: [],
-  };
+    content_sha256: contentSha256,
+  } as AgendaVersionSnapshot;
 }
 
 function makeFullPhase2And3Caps(
@@ -1087,7 +1089,7 @@ describe("Rev11 Batch 2B: Capability gating, coordinated C07/C08/C09/C10 flows, 
               { user_id: "USR-CHK-1", name: "Tariq Approver", decision: "pending", round_version: 1 },
               { user_id: "USR-CHK-2", name: "Nadia Director", decision: "pending", round_version: 1 },
             ],
-            snapshots: [makeFrozenSnapshot(serverRoot, [serverChild], 1, "Pending Approval")],
+            snapshots: [makeFrozenSnapshot(serverRoot, [serverChild], 1, "Pending Approval", initialSha)],
           });
           serverRoot = {
             ...serverRoot,
@@ -1157,7 +1159,7 @@ describe("Rev11 Batch 2B: Capability gating, coordinated C07/C08/C09/C10 flows, 
                 ? { ...d, decision, note: args.note, decided_at: "2026-06-02T12:00:00Z" }
                 : d,
             ),
-            snapshots: [makeFrozenSnapshot(serverRoot, [serverChild], 1, nextStatus)],
+            snapshots: [makeFrozenSnapshot(serverRoot, [serverChild], 1, nextStatus, initialSha)],
           });
           serverRoot = {
             ...serverRoot,
@@ -1641,7 +1643,7 @@ describe("Rev11 Batch 3: C11/C12 History Integrity, C14 Deep-Links, C15 Meeting 
           meeting_id: "MTG-500",
           agenda_root_id: "AGD-100",
           bound_version_no: 1,
-          bound_content_sha256: "abc123sha",
+          bound_content_sha256: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
           meeting_revision: "8",
         },
       })),
@@ -1688,6 +1690,8 @@ describe("Rev11 Batch 3: C11/C12 History Integrity, C14 Deep-Links, C15 Meeting 
           promoted_agenda_id: "AGD-FORMAL-99",
           source_temp_agenda_id: "TEMP-LIVE-1",
           source_meeting_id: "MTG-900",
+          approval_status: "Draft",
+          source_revision: "2",
         },
       })),
     };

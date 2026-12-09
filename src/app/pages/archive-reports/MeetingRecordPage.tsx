@@ -16,6 +16,9 @@ import { SavedMeetingTemplatePanel } from "../meetings/templateEngine/SavedMeeti
 import { buildPhaseLinkedOptions } from "../meetings/templateEngine/phaseAnswerFields";
 import { hasSavedTemplateMetadata, mayViewSavedTemplate, type SavedMeetingTemplateRecord } from "../meetings/templateEngine/savedMeetingTemplate";
 import { useBmsUserRegistry } from "../../data/bmsUsers";
+import { selectBindableApprovedAgendaVersion } from "../../components/agenda/studio/agendaLifecycleIntegration";
+import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
+import { resolveMeetingProjectedAgendaRoot } from "../return-register/meetingAgendaProjection";
 import {
   ArrowLeft, Users, Calendar, FileText, Mic, Video,
   MessageSquare, Vote, CheckSquare, BookOpen, Clock,
@@ -435,15 +438,29 @@ export function MeetingRecordPage() {
     <>
       {meetingAgendas.length === 0 ? (
         <EmptyState icon={BookOpen} message="No agendas linked to this meeting." />
-      ) : meetingAgendas.map(a => {
-        const docIds = agendaDocLinks.items.filter(l => l.agenda_id === a.id).map(l => l.document_id);
-        const docs = documentReg.items.filter(d => docIds.includes(d.id));
+      ) : meetingAgendas.map(rawAgenda => {
+        const isStudio = isStudioManagedAgendaTree(rawAgenda, agendaReg.items);
+        const studioBind = isStudio ? selectBindableApprovedAgendaVersion(rawAgenda) : null;
+        const a = resolveMeetingProjectedAgendaRoot(rawAgenda, agendaReg.items);
+        const linkRow = agendaLinks.items.find(
+          l => l.meeting_id === mid && (l.agenda_id === rawAgenda.id || l.agenda_id === rawAgenda.agenda_id),
+        );
+        const pinnedVer =
+          linkRow?.approved_version_no ??
+          (studioBind?.eligible && studioBind.candidate ? studioBind.candidate.approvedVersionNo : undefined);
+        const docIds: string[] =
+          studioBind?.eligible && studioBind.candidate
+            ? (studioBind.candidate.approvedSnapshot.attachment_links ?? [])
+                .filter(l => (l as { origin?: string }).origin !== "staged" && typeof l.document_id === "string" && Boolean(l.document_id))
+                .map(l => String(l.document_id))
+            : agendaDocLinks.items.filter(l => l.agenda_id === a.id).map(l => l.document_id);
+        const docs = documentReg.items.filter(d => docIds.includes(d.id) || (d.doc_id && docIds.includes(d.doc_id)));
         return (
           <SectionCard key={a.id} title={a.agenda_title}>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem", marginBottom: "0.75rem" }}>
               <div>
                 <KV label="Agenda ID"    value={a.agenda_id} />
-                <KV label="Status"       value={a.approval_status} />
+                <KV label="Status"       value={pinnedVer !== undefined ? `${a.approval_status} (v${pinnedVer})` : a.approval_status} />
                 <KV label="Category"     value={a.agenda_category} />
                 <KV label="Purpose"      value={a.purpose} />
               </div>

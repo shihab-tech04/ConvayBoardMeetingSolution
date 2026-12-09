@@ -15,13 +15,20 @@ import {
 } from "lucide-react";
 import type { AgendaSubmission, AgendaDocumentLink, BoardDocument } from "../../data/boardMeetingData";
 import type { EntryFormValue } from "./EntryForm";
-import { meetingAgendaOutline, meetingAgendaDuration, meetingAgendaRelatedIds } from "../../pages/return-register/meetingAgendaProjection";
+import {
+  meetingAgendaOutline,
+  meetingAgendaDuration,
+  meetingAgendaRelatedIds,
+  resolveMeetingProjectedAgendaRoot,
+} from "../../pages/return-register/meetingAgendaProjection";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 export interface SelectedAgendaEntry {
   agenda_id: string;
   display_order: number;
+  approved_version_no?: number;
+  approved_content_sha256?: string;
 }
 
 export interface AdditionalDocEntry {
@@ -79,20 +86,16 @@ function isEligibleParent(
 function agendaReadinessLabel(agenda: AgendaSubmission, allAgendas: AgendaSubmission[]): {
   label: string; color: string; schedulingBlocked: boolean;
 } {
-  const aid = agenda.agenda_id ?? agenda.id;
   const status = agenda.approval_status ?? "Draft";
-  if (status !== "Approved") {
-    return { label: status, color: "amber", schedulingBlocked: true };
-  }
-  // Mirror SQL's recursive requirement for children AND grandchildren.
-  if (hasUnapprovedActiveAgendaDescendant(agenda, allAgendas)) {
-    return { label: "Partially Approved", color: "amber", schedulingBlocked: true };
-  }
   // Match the same policy used by Meeting Review and save validation.
   if (isStudioManagedAgendaTree(agenda, allAgendas)) {
     const bindCheck = selectBindableApprovedAgendaVersion(agenda);
-    if (!bindCheck.eligible) {
-      return { label: "Approved — Snapshot unverified", color: "amber", schedulingBlocked: true };
+    if (!bindCheck.eligible || !bindCheck.candidate) {
+      return {
+        label: status !== "Approved" ? status : "Approved — Snapshot unverified",
+        color: "amber",
+        schedulingBlocked: true,
+      };
     }
     if (!isAgendaMeetingReady(agenda, allAgendas)) {
       const mr = (agenda as { meeting_readiness?: string }).meeting_readiness;
@@ -107,6 +110,13 @@ function agendaReadinessLabel(agenda: AgendaSubmission, allAgendas: AgendaSubmis
       color: "emerald",
       schedulingBlocked: false,
     };
+  }
+  if (status !== "Approved") {
+    return { label: status, color: "amber", schedulingBlocked: true };
+  }
+  // Mirror SQL's recursive requirement for children AND grandchildren.
+  if (hasUnapprovedActiveAgendaDescendant(agenda, allAgendas)) {
+    return { label: "Partially Approved", color: "amber", schedulingBlocked: true };
   }
   const mr = (agenda as { meeting_readiness?: string }).meeting_readiness;
   if (!isAgendaMeetingReady(agenda, allAgendas)) {
@@ -169,6 +179,7 @@ interface AgendaCardProps {
 }
 function AgendaCard({ agenda, allAgendas, checked, onToggle, disabled }: AgendaCardProps) {
   const aid = agenda.agenda_id ?? agenda.id;
+  const projected = resolveMeetingProjectedAgendaRoot(agenda, allAgendas);
   const children = meetingAgendaOutline(agenda, allAgendas);
   const totalMin = meetingAgendaDuration(agenda, allAgendas);
   const { label: statusLabel, color, schedulingBlocked } = agendaReadinessLabel(agenda, allAgendas);
@@ -186,7 +197,7 @@ function AgendaCard({ agenda, allAgendas, checked, onToggle, disabled }: AgendaC
       />
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="text-xs font-semibold text-[var(--foreground)] truncate">{agenda.agenda_title}</span>
+          <span className="text-xs font-semibold text-[var(--foreground)] truncate">{projected.agenda_title}</span>
           <span className={`text-[10px] px-2 py-0.5 rounded-full shrink-0 font-medium
             ${color === "emerald"
               ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400"
@@ -202,8 +213,8 @@ function AgendaCard({ agenda, allAgendas, checked, onToggle, disabled }: AgendaC
         <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-0.5 text-[10px] text-[var(--muted-foreground)]">
           {children.length > 0 && <span>{children.length} child{children.length !== 1 ? "ren" : ""}</span>}
           {totalMin > 0 && <span><Clock size={9} className="inline mr-0.5" />{formatMinutes(totalMin)}</span>}
-          {agenda.purpose && <span>{agenda.purpose}</span>}
-          {agenda.confidentiality && <span>{agenda.confidentiality}</span>}
+          {projected.purpose && <span>{projected.purpose}</span>}
+          {projected.confidentiality && <span>{projected.confidentiality}</span>}
         </div>
       </div>
     </label>
@@ -225,6 +236,7 @@ interface SelectedRowProps {
 function SelectedRow({ entry, agenda, allAgendas, onMoveUp, onMoveDown, onRemove, onPreview, isFirst, isLast, canEdit }: SelectedRowProps) {
   if (!agenda) return null;
   const aid = agenda.agenda_id ?? agenda.id;
+  const projected = resolveMeetingProjectedAgendaRoot(agenda, allAgendas);
   const children = meetingAgendaOutline(agenda, allAgendas);
   const totalMin = meetingAgendaDuration(agenda, allAgendas);
 
@@ -234,9 +246,13 @@ function SelectedRow({ entry, agenda, allAgendas, onMoveUp, onMoveDown, onRemove
         {entry.display_order}
       </span>
       <div className="flex-1 min-w-0">
-        <div className="text-xs font-semibold text-[var(--foreground)] truncate">{agenda.agenda_title}</div>
+        <div className="text-xs font-semibold text-[var(--foreground)] truncate">{projected.agenda_title}</div>
         <div className="text-[10px] text-[var(--muted-foreground)] mt-0.5">
-          {[children.length > 0 && `${children.length} children`, totalMin > 0 && formatMinutes(totalMin)].filter(Boolean).join(" · ")}
+          {[
+            entry.approved_version_no !== undefined && `Pinned v${entry.approved_version_no}`,
+            children.length > 0 && `${children.length} children`,
+            totalMin > 0 && formatMinutes(totalMin),
+          ].filter(Boolean).join(" · ")}
         </div>
       </div>
       <div className="flex items-center gap-0.5 shrink-0">
@@ -343,15 +359,39 @@ export function AgendaDocumentStep({
 
   // ── Agenda documents (auto-derived) ──────────────────────────────────────
   const relevantAgendaIds = useMemo(() => {
-    return meetingAgendaRelatedIds(selectedEntries.map(e => e.agenda_id), allAgendas);
+    const nonStudioIds = selectedEntries
+      .map(e => e.agenda_id)
+      .filter(id => {
+        const root = allAgendas.find(a => (a.agenda_id ?? a.id) === id);
+        return !root || !isStudioManagedAgendaTree(root, allAgendas);
+      });
+    return meetingAgendaRelatedIds(nonStudioIds, allAgendas);
+  }, [selectedEntries, allAgendas]);
+
+  const studioSnapshotDocIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const entry of selectedEntries) {
+      const root = allAgendas.find(a => (a.agenda_id ?? a.id) === entry.agenda_id);
+      if (!root || !isStudioManagedAgendaTree(root, allAgendas)) continue;
+      const bindCheck = selectBindableApprovedAgendaVersion(root);
+      if (!bindCheck.eligible || !bindCheck.candidate) continue;
+      for (const link of bindCheck.candidate.approvedSnapshot.attachment_links ?? []) {
+        const docId = typeof link.document_id === "string" ? link.document_id.trim() : "";
+        if ((link as { origin?: string }).origin !== "staged" && docId) {
+          ids.add(docId);
+        }
+      }
+    }
+    return ids;
   }, [selectedEntries, allAgendas]);
 
   const agendaDocs = useMemo(() => {
-    // Documents linked via AgendaDocumentLink registry
-    const linkedDocIds = new Set(
-      agendaDocLinks.filter(l => relevantAgendaIds.has(l.agenda_id)).map(l => l.document_id),
-    );
-    // Also pick up documents with related_agenda set to a selected agenda
+    // Documents linked via AgendaDocumentLink registry (for non-Studio agendas) + Studio frozen snapshot links
+    const linkedDocIds = new Set([
+      ...agendaDocLinks.filter(l => relevantAgendaIds.has(l.agenda_id)).map(l => l.document_id),
+      ...studioSnapshotDocIds,
+    ]);
+    // Also pick up documents with related_agenda set to a selected non-Studio agenda
     const docsByRelated = allDocuments.filter(d => d.related_agenda && relevantAgendaIds.has(d.related_agenda));
     const byLink = allDocuments.filter(d => linkedDocIds.has(d.id) || linkedDocIds.has(d.doc_id));
     // Merge, dedup by id
@@ -362,7 +402,7 @@ export function AgendaDocumentStep({
       seen.add(key);
       return true;
     });
-  }, [agendaDocLinks, allDocuments, relevantAgendaIds]);
+  }, [agendaDocLinks, allDocuments, relevantAgendaIds, studioSnapshotDocIds]);
 
   // ── Additional document picker ────────────────────────────────────────────
   const additionalDocIds = useMemo(
@@ -388,10 +428,21 @@ export function AgendaDocumentStep({
     if (!canManage || pendingIds.size === 0) return;
     const nextOrder = selectedEntries.length;
     const toAdd = eligibleAgendas.filter(a => pendingIds.has(a.agenda_id ?? a.id) && isAgendaMeetingReady(a, allAgendas));
-    const added = toAdd.map((a, i) => ({
-      agenda_id: a.agenda_id ?? a.id,
-      display_order: nextOrder + i + 1,
-    }));
+    const added: SelectedAgendaEntry[] = toAdd.map((a, i) => {
+      const studioBind = isStudioManagedAgendaTree(a, allAgendas)
+        ? selectBindableApprovedAgendaVersion(a)
+        : null;
+      return {
+        agenda_id: a.agenda_id ?? a.id,
+        display_order: nextOrder + i + 1,
+        ...(studioBind?.eligible && studioBind.candidate
+          ? {
+              approved_version_no: studioBind.candidate.approvedVersionNo,
+              approved_content_sha256: studioBind.candidate.approvedContentSha256,
+            }
+          : {}),
+      };
+    });
     updateEntries([...selectedEntries, ...added]);
     setPendingIds(new Set());
   }
@@ -434,9 +485,12 @@ export function AgendaDocumentStep({
   }
 
   // ── Preview panel ─────────────────────────────────────────────────────────
-  const previewAgenda = previewId ? allAgendas.find(a => (a.agenda_id ?? a.id) === previewId) : null;
-  const previewChildren = previewAgenda
-    ? meetingAgendaOutline(previewAgenda, allAgendas)
+  const previewAgendaRaw = previewId ? allAgendas.find(a => (a.agenda_id ?? a.id) === previewId) : null;
+  const previewAgenda = previewAgendaRaw
+    ? resolveMeetingProjectedAgendaRoot(previewAgendaRaw, allAgendas)
+    : null;
+  const previewChildren = previewAgendaRaw
+    ? meetingAgendaOutline(previewAgendaRaw, allAgendas)
     : [];
 
   // ── Purpose options ───────────────────────────────────────────────────────

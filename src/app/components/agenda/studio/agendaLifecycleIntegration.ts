@@ -34,25 +34,81 @@ export interface HistoricalSnapshotIntegrityResult {
   error?: string;
 }
 
-const ISO_DATE_PREFIX_REGEX = /^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+const ISO_TIMESTAMP_PARTS_REGEX =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|([+-])(\d{2}):?(\d{2}))?)?$/i;
 
-function isValidIsoTimestamp(value: unknown): boolean {
+const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/i;
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+  switch (month) {
+    case 1:
+    case 3:
+    case 5:
+    case 7:
+    case 8:
+    case 10:
+    case 12:
+      return 31;
+    case 4:
+    case 6:
+    case 9:
+    case 11:
+      return 30;
+    case 2:
+      return isLeapYear(year) ? 29 : 28;
+    default:
+      return 0;
+  }
+}
+
+export function isValidIsoTimestamp(value: unknown): boolean {
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
-  if (!trimmed || !ISO_DATE_PREFIX_REGEX.test(trimmed)) return false;
+  if (!trimmed) return false;
+  const match = ISO_TIMESTAMP_PARTS_REGEX.exec(trimmed);
+  if (!match) return false;
+  const year = Number.parseInt(match[1], 10);
+  const month = Number.parseInt(match[2], 10);
+  const day = Number.parseInt(match[3], 10);
+  if (year < 1970 || year > 9999) return false;
+  if (month < 1 || month > 12) return false;
+  const maxDay = daysInMonth(year, month);
+  if (day < 1 || day > maxDay) return false;
+  if (match[4] !== undefined) {
+    const hour = Number.parseInt(match[4], 10);
+    const minute = Number.parseInt(match[5], 10);
+    const second = match[6] !== undefined ? Number.parseInt(match[6], 10) : 0;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+      return false;
+    }
+  }
+  if (match[7] && match[7].toUpperCase() !== "Z") {
+    const tzHour = Number.parseInt(match[9], 10);
+    const tzMin = Number.parseInt(match[10], 10);
+    if (tzHour < 0 || tzHour > 23 || tzMin < 0 || tzMin > 59) {
+      return false;
+    }
+  }
   return Number.isFinite(Date.parse(trimmed));
 }
 
-function resolveSnapshotHashToken(snapshot: AgendaVersionSnapshot): string {
+export function isValidSha256Hex(value: unknown): value is string {
+  return typeof value === "string" && SHA256_HEX_REGEX.test(value.trim());
+}
+
+export function resolveSnapshotContentSha256(
+  snapshot: AgendaVersionSnapshot | null | undefined,
+): string {
+  if (!snapshot || typeof snapshot !== "object") return "";
   const ext = snapshot as AgendaVersionSnapshot & {
     content_sha256?: unknown;
-    artifact_sha256?: unknown;
   };
-  if (typeof ext.content_sha256 === "string" && ext.content_sha256.trim()) {
+  if (typeof ext.content_sha256 === "string" && isValidSha256Hex(ext.content_sha256)) {
     return ext.content_sha256.trim();
-  }
-  if (typeof ext.artifact_sha256 === "string" && ext.artifact_sha256.trim()) {
-    return ext.artifact_sha256.trim();
   }
   return "";
 }
@@ -147,9 +203,13 @@ export function validateHistoricalSnapshotIntegrity(
     content_sha256?: unknown;
     artifact_sha256?: unknown;
   };
-  const snapTenant = typeof snapExt.tenant_id === "string" ? snapExt.tenant_id.trim() : null;
+  const snapTenant =
+    typeof snapExt.tenant_id === "string" && snapExt.tenant_id.trim()
+      ? snapExt.tenant_id.trim()
+      : null;
   const rootTenant =
-    typeof (snapshot.root as { tenant_id?: unknown }).tenant_id === "string"
+    typeof (snapshot.root as { tenant_id?: unknown }).tenant_id === "string" &&
+    String((snapshot.root as { tenant_id?: unknown }).tenant_id).trim()
       ? String((snapshot.root as { tenant_id?: unknown }).tenant_id).trim()
       : null;
   if (snapTenant && rootTenant && snapTenant !== rootTenant) {
@@ -158,9 +218,19 @@ export function validateHistoricalSnapshotIntegrity(
       error: `Historical snapshot v${expectedVersionNo} has conflicting tenant identifiers.`,
     };
   }
+  const effectiveSnapTenant = snapTenant ?? rootTenant;
   const expectedTenant = options?.expectedTenantId?.trim() || null;
   if (expectedTenant) {
-    if ((snapTenant && snapTenant !== expectedTenant) || (rootTenant && rootTenant !== expectedTenant)) {
+    if (!effectiveSnapTenant) {
+      return {
+        valid: false,
+        error: `Historical snapshot v${expectedVersionNo} is missing tenant attribution while tenant "${expectedTenant}" is required.`,
+      };
+    }
+    if (
+      (snapTenant && snapTenant !== expectedTenant) ||
+      (rootTenant && rootTenant !== expectedTenant)
+    ) {
       return {
         valid: false,
         error: `Historical snapshot v${expectedVersionNo} belongs to a different tenant.`,
@@ -175,8 +245,42 @@ export function validateHistoricalSnapshotIntegrity(
     };
   }
 
+  // Validate recipients and decisions
+  const toIds = new Set<string>();
+  for (const r of snapshot.recipients_to) {
+    if (!r || typeof r !== "object" || typeof r.user_id !== "string" || !r.user_id.trim()) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} contains a malformed To recipient.`,
+      };
+    }
+    if (toIds.has(r.user_id)) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} contains duplicate To recipient (${r.user_id}).`,
+      };
+    }
+    toIds.add(r.user_id);
+  }
+  const ccIds = new Set<string>();
+  for (const r of snapshot.recipients_cc) {
+    if (!r || typeof r !== "object" || typeof r.user_id !== "string" || !r.user_id.trim()) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} contains a malformed CC recipient.`,
+      };
+    }
+    if (toIds.has(r.user_id) || ccIds.has(r.user_id)) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} contains duplicate or overlapping CC recipient (${r.user_id}).`,
+      };
+    }
+    ccIds.add(r.user_id);
+  }
+
   const seenItemIds = new Set<string>([snapshot.root.id]);
-  const itemRecords: Array<{ id: string; parentId: string | null }> = [];
+  const itemRecords: Array<{ id: string; parentId: string }> = [];
   for (const rawItem of snapshot.items) {
     if (!rawItem || typeof rawItem !== "object") {
       return {
@@ -192,27 +296,47 @@ export function validateHistoricalSnapshotIntegrity(
         error: `Historical snapshot for v${expectedVersionNo} contains a duplicate or missing item identifier.`,
       };
     }
-    const itemTenant = typeof itemRec.tenant_id === "string" ? itemRec.tenant_id.trim() : null;
-    if (expectedTenant && itemTenant && itemTenant !== expectedTenant) {
+    if (
+      itemRec.approval_status === "Archived" ||
+      (typeof itemRec.archived_at === "string" && itemRec.archived_at.trim())
+    ) {
+      return {
+        valid: false,
+        error: `Historical snapshot item (${itemId}) cannot be archived inside an active frozen version snapshot.`,
+      };
+    }
+    const itemTenant =
+      typeof itemRec.tenant_id === "string" && itemRec.tenant_id.trim()
+        ? itemRec.tenant_id.trim()
+        : null;
+    const requiredItemTenant = expectedTenant ?? effectiveSnapTenant;
+    if (requiredItemTenant && itemTenant && itemTenant !== requiredItemTenant) {
       return {
         valid: false,
         error: `Historical snapshot item (${itemId}) belongs to a different tenant.`,
       };
     }
-    seenItemIds.add(itemId);
     const parentId =
       typeof itemRec.parent_agenda_id === "string" && itemRec.parent_agenda_id.trim()
         ? itemRec.parent_agenda_id.trim()
-        : null;
+        : "";
+    if (!parentId) {
+      return {
+        valid: false,
+        error: `Historical snapshot item (${itemId}) is missing parent_agenda_id.`,
+      };
+    }
+    seenItemIds.add(itemId);
     itemRecords.push({ id: itemId, parentId });
   }
 
-  // Verify hierarchy inside snapshot is acyclic and references known nodes
+  // Verify hierarchy inside snapshot is acyclic, connects to snapshot.root.id, and respects max depth <= 3
   const parentMap = new Map(itemRecords.map((it) => [it.id, it.parentId]));
   for (const item of itemRecords) {
     const visited = new Set<string>([item.id]);
-    let cursor = item.parentId;
-    while (cursor && cursor !== snapshot.root.id) {
+    let cursor: string = item.parentId;
+    let hops = 1;
+    while (cursor !== snapshot.root.id) {
       if (visited.has(cursor) || !parentMap.has(cursor)) {
         return {
           valid: false,
@@ -220,10 +344,18 @@ export function validateHistoricalSnapshotIntegrity(
         };
       }
       visited.add(cursor);
-      cursor = parentMap.get(cursor) ?? null;
+      cursor = parentMap.get(cursor)!;
+      hops += 1;
+      if (hops > 2) {
+        return {
+          valid: false,
+          error: `Historical snapshot item (${item.id}) exceeds maximum 3-level agenda hierarchy depth.`,
+        };
+      }
     }
   }
 
+  const seenAttachmentKeys = new Set<string>();
   for (const rawLink of snapshot.attachment_links) {
     if (!rawLink || typeof rawLink !== "object") {
       return {
@@ -242,42 +374,75 @@ export function validateHistoricalSnapshotIntegrity(
     if (linkRec.origin === "staged") {
       const uploadId = typeof linkRec.upload_id === "string" ? linkRec.upload_id.trim() : "";
       const sha = typeof linkRec.sha256 === "string" ? linkRec.sha256.trim() : "";
-      if (!uploadId || !sha) {
+      if (!uploadId || !isValidSha256Hex(sha)) {
         return {
           valid: false,
-          error: `Historical snapshot staged attachment pin is missing upload_id or sha256.`,
+          error: `Historical snapshot staged attachment pin is missing upload_id or valid 64-character hex sha256.`,
         };
       }
+      const key = `staged:${agendaId}:${uploadId}`;
+      if (seenAttachmentKeys.has(key)) {
+        return {
+          valid: false,
+          error: `Historical snapshot contains duplicate staged attachment pin (${uploadId}).`,
+        };
+      }
+      seenAttachmentKeys.add(key);
     } else {
       const docId = typeof linkRec.document_id === "string" ? linkRec.document_id.trim() : "";
-      if (!docId) {
+      const verId =
+        typeof linkRec.document_version_id === "string" && linkRec.document_version_id.trim()
+          ? linkRec.document_version_id.trim()
+          : typeof linkRec.version_id === "string" && linkRec.version_id.trim()
+            ? linkRec.version_id.trim()
+            : "";
+      if (!docId || !verId) {
         return {
           valid: false,
-          error: `Historical snapshot library attachment pin is missing document_id.`,
+          error: `Historical snapshot library attachment pin must include both document_id and document_version_id.`,
         };
       }
-      if (
-        "document_version_id" in linkRec &&
-        linkRec.document_version_id !== undefined &&
-        linkRec.document_version_id !== null &&
-        (typeof linkRec.document_version_id !== "string" || !linkRec.document_version_id.trim())
-      ) {
+      const key = `library:${agendaId}:${docId}:${verId}`;
+      if (seenAttachmentKeys.has(key)) {
         return {
           valid: false,
-          error: `Historical snapshot library attachment pin has an invalid document_version_id.`,
+          error: `Historical snapshot contains duplicate library attachment pin (${docId}@${verId}).`,
         };
       }
+      seenAttachmentKeys.add(key);
     }
   }
 
-  const hasExplicitHashField =
-    "content_sha256" in snapExt || "artifact_sha256" in snapExt;
-  const resolvedHash = resolveSnapshotHashToken(snapshot);
-  if ((hasExplicitHashField || options?.requireHash) && resolvedHash.length < 6) {
+  const hasContentShaField =
+    "content_sha256" in snapExt &&
+    snapExt.content_sha256 !== undefined &&
+    snapExt.content_sha256 !== null;
+  if (hasContentShaField && !isValidSha256Hex(snapExt.content_sha256)) {
     return {
       valid: false,
-      error: `Historical snapshot for v${expectedVersionNo} has a missing or invalid content/artifact hash.`,
+      error: `Historical snapshot for v${expectedVersionNo} has a malformed content_sha256 (64-character hex SHA-256 required).`,
     };
+  }
+
+  const hasArtifactShaField =
+    "artifact_sha256" in snapExt &&
+    snapExt.artifact_sha256 !== undefined &&
+    snapExt.artifact_sha256 !== null;
+  if (hasArtifactShaField && !isValidSha256Hex(snapExt.artifact_sha256)) {
+    return {
+      valid: false,
+      error: `Historical snapshot for v${expectedVersionNo} has a malformed artifact_sha256 (64-character hex SHA-256 required).`,
+    };
+  }
+
+  if (options?.requireHash) {
+    const resolvedContentHash = resolveSnapshotContentSha256(snapshot);
+    if (!resolvedContentHash) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} has a missing or invalid 64-character hex content_sha256.`,
+      };
+    }
   }
 
   return { valid: true };
@@ -310,10 +475,11 @@ export async function fetchExactHistoricalVersionSnapshot(params: {
     };
   }
   const normalizedTenant = tenantId?.trim() || null;
-  const res = await rpcClient.invoke<{ snapshot?: AgendaVersionSnapshot }>(
+  const reqId = createStudioRequestId();
+  const res = await rpcClient.invoke<{ snapshot?: AgendaVersionSnapshot; read_only?: boolean }>(
     "version_read_exact",
     {
-      request_id: createStudioRequestId(),
+      request_id: reqId,
       root_id: rootId,
       version_no: versionNo,
       ...(normalizedTenant ? { tenant_id: normalizedTenant } : {}),
@@ -330,9 +496,11 @@ export async function fetchExactHistoricalVersionSnapshot(params: {
     };
   }
   if (
-    (res.root_id && res.root_id !== rootId) ||
+    res.request_id !== reqId ||
+    (res.root_id !== null && res.root_id !== undefined && res.root_id !== rootId) ||
     (res.version_no !== null && res.version_no !== undefined && res.version_no !== versionNo) ||
-    (normalizedTenant && res.tenant_id && res.tenant_id !== normalizedTenant)
+    (normalizedTenant && res.tenant_id !== null && res.tenant_id !== undefined && res.tenant_id !== normalizedTenant) ||
+    res.data?.read_only === false
   ) {
     return {
       ok: false,
@@ -392,22 +560,45 @@ export interface ResolvedAgendaNotificationTarget {
 
 function getExpectedRoundForSnapshot(
   snap: AgendaVersionSnapshot,
-  studioMeta: AgendaStudioMetadata,
-): number {
-  const snapWithRound = snap as AgendaVersionSnapshot & { round_version?: unknown };
-  if (typeof snapWithRound.round_version === "number" && Number.isInteger(snapWithRound.round_version) && snapWithRound.round_version >= 1) {
-    return snapWithRound.round_version;
+): { valid: true; roundNo: number | null } | { valid: false; error: string } {
+  const snapWithRound = snap as AgendaVersionSnapshot & {
+    round_version?: unknown;
+    round_no?: unknown;
+  };
+  const explicitSnapRound =
+    typeof snapWithRound.round_version === "number" &&
+    Number.isInteger(snapWithRound.round_version) &&
+    snapWithRound.round_version >= 1
+      ? snapWithRound.round_version
+      : typeof snapWithRound.round_no === "number" &&
+          Number.isInteger(snapWithRound.round_no) &&
+          snapWithRound.round_no >= 1
+        ? snapWithRound.round_no
+        : null;
+
+  const decisionRounds = new Set<number>();
+  for (const d of snap.decisions) {
+    if (typeof d.round_version === "number" && Number.isInteger(d.round_version) && d.round_version >= 1) {
+      decisionRounds.add(d.round_version);
+    }
   }
-  const decisionRound = snap.decisions.find(
-    (d) => Number.isInteger(d.round_version) && d.round_version >= 1,
-  )?.round_version;
-  if (decisionRound) {
-    return decisionRound;
+  if (decisionRounds.size > 1) {
+    return {
+      valid: false,
+      error: `Frozen snapshot for v${snap.version_number} contains conflicting decision round numbers.`,
+    };
   }
-  if (snap.version_number === studioMeta.business_version && Number.isInteger(studioMeta.round_version) && studioMeta.round_version >= 1) {
-    return studioMeta.round_version;
+  const decisionRound = decisionRounds.size === 1 ? [...decisionRounds][0] : null;
+  if (explicitSnapRound !== null && decisionRound !== null && explicitSnapRound !== decisionRound) {
+    return {
+      valid: false,
+      error: `Frozen snapshot for v${snap.version_number} round metadata (r${explicitSnapRound}) conflicts with decision round (r${decisionRound}).`,
+    };
   }
-  return snap.version_number;
+  return {
+    valid: true,
+    roundNo: explicitSnapRound ?? decisionRound,
+  };
 }
 
 /**
@@ -475,6 +666,7 @@ export function resolveAgendaNotificationDeepLink(
     liveDocLinks: docLinks,
     studioMeta,
     scope,
+    requestedVersionNumber: link.versionNo,
   });
 
   if (!projection.authorized || projection.snapshotIntegrityError) {
@@ -488,7 +680,7 @@ export function resolveAgendaNotificationDeepLink(
   const targetVersionExists =
     link.versionNo === projection.displayedVersionNumber || Boolean(snapForVersion);
 
-  if (!targetVersionExists) {
+  if (!targetVersionExists || projection.displayedVersionNumber !== link.versionNo) {
     return {
       allowed: false,
       error: `Version v${link.versionNo} is not accessible for your account on this agenda.`,
@@ -496,7 +688,7 @@ export function resolveAgendaNotificationDeepLink(
   }
 
   // Exact round validation — never silently substitute current studioMeta.round_version for a historical/mismatched round
-  let resolvedRoundNo: number;
+  let resolvedRoundNo: number | null;
   if (snapForVersion) {
     const snapIntegrity = validateHistoricalSnapshotIntegrity(snapForVersion, link.versionNo, root.id, {
       expectedTenantId: activeTenantId ?? rootTenant,
@@ -507,14 +699,22 @@ export function resolveAgendaNotificationDeepLink(
         error: snapIntegrity.error ?? `Snapshot for v${link.versionNo} failed integrity verification.`,
       };
     }
-    const snapRound = getExpectedRoundForSnapshot(snapForVersion, studioMeta);
-    if (link.roundNo !== undefined && link.roundNo !== null && link.roundNo !== snapRound) {
+    const roundEval = getExpectedRoundForSnapshot(snapForVersion);
+    if (!roundEval.valid) {
       return {
         allowed: false,
-        error: `Notification round (r${link.roundNo}) does not match frozen v${link.versionNo} round (r${snapRound}).`,
+        error: roundEval.error,
       };
     }
-    resolvedRoundNo = snapRound;
+    if (link.roundNo !== undefined && link.roundNo !== null) {
+      if (roundEval.roundNo === null || link.roundNo !== roundEval.roundNo) {
+        return {
+          allowed: false,
+          error: `Notification round (r${link.roundNo}) does not match frozen v${link.versionNo} round (${roundEval.roundNo ? `r${roundEval.roundNo}` : "unverified"}).`,
+        };
+      }
+    }
+    resolvedRoundNo = roundEval.roundNo ?? snapForVersion.version_number;
   } else {
     // Current working version with no frozen snapshot yet (maker unsent draft)
     const activeRound =
@@ -547,9 +747,15 @@ export function resolveAgendaNotificationDeepLink(
     }
   }
 
+  const isCurrentEditableDraft =
+    !snapForVersion &&
+    isUnsentDraft &&
+    link.versionNo === studioMeta.business_version &&
+    scope.canEditDraft;
+
   return {
     allowed: true,
-    stage: isUnsentDraft && scope.canEditDraft ? "builder" : "review",
+    stage: isCurrentEditableDraft ? "builder" : "review",
     rootId: root.id,
     versionNo: link.versionNo,
     roundNo: resolvedRoundNo,
@@ -581,6 +787,7 @@ export async function resolveAgendaNotificationDeepLinkWithServer(params: {
     };
   }
   const normalizedTenant = link.tenantId?.trim() || context.activeTenantId?.trim() || undefined;
+  const reqId = createStudioRequestId();
   const res = await rpcClient.invoke<{
     allowed?: boolean;
     root_id?: string;
@@ -592,7 +799,7 @@ export async function resolveAgendaNotificationDeepLinkWithServer(params: {
   }>(
     "notifications_resolve",
     {
-      request_id: createStudioRequestId(),
+      request_id: reqId,
       root_id: link.rootId,
       version_no: link.versionNo,
       ...(normalizedTenant ? { tenant_id: normalizedTenant } : {}),
@@ -613,6 +820,7 @@ export async function resolveAgendaNotificationDeepLinkWithServer(params: {
     };
   }
   if (
+    res.request_id !== reqId ||
     res.data?.allowed !== true ||
     res.data?.root_id !== link.rootId ||
     res.data?.version_no !== link.versionNo ||
@@ -629,8 +837,8 @@ export async function resolveAgendaNotificationDeepLinkWithServer(params: {
   return {
     ...localCheck,
     roundNo: res.data.round_no ?? localCheck.roundNo,
-    stage: res.data.stage ?? localCheck.stage,
-    isHistoricalOnly: res.data.is_historical_only ?? localCheck.isHistoricalOnly,
+    stage: res.data.stage === "builder" && localCheck.stage === "builder" ? "builder" : "review",
+    isHistoricalOnly: Boolean(res.data.is_historical_only || localCheck.isHistoricalOnly),
   };
 }
 
@@ -655,7 +863,8 @@ const DISALLOWED_BIND_ROOT_STATUSES = new Set([
 
 /**
  * Selects ONLY an immutable, approved agenda version snapshot eligible for meeting binding.
- * Never selects working drafts, rejected/revision-requested snapshots or roots, or archived agendas.
+ * Never selects working drafts, rejected/revision-requested snapshots or roots, or archived agendas,
+ * and NEVER substitutes mutable working draft `template_confirmed_sha256` when the frozen snapshot hash is absent.
  */
 export function selectBindableApprovedAgendaVersion(
   root: AgendaSubmission | null | undefined,
@@ -681,6 +890,7 @@ export function selectBindableApprovedAgendaVersion(
   const rootTenant = (root as { tenant_id?: string | null }).tenant_id ?? null;
   const integrity = validateHistoricalSnapshotIntegrity(approvedSnap, meta.approved_version, root.id, {
     expectedTenantId: rootTenant,
+    requireHash: true,
   });
   if (!integrity.valid || !approvedSnap) {
     return {
@@ -706,16 +916,11 @@ export function selectBindableApprovedAgendaVersion(
     };
   }
 
-  const snapHash = resolveSnapshotHashToken(approvedSnap);
-  const sha =
-    snapHash ||
-    (meta.business_version === meta.approved_version || meta.approved_version >= 1
-      ? (meta.template_confirmed_sha256?.trim() ?? "")
-      : "");
+  const sha = resolveSnapshotContentSha256(approvedSnap);
   if (!sha) {
     return {
       eligible: false,
-      reason: `Approved snapshot v${meta.approved_version} lacks an immutable content hash.`,
+      reason: `Approved snapshot v${meta.approved_version} lacks an immutable 64-character hex content_sha256 hash.`,
     };
   }
 
@@ -835,7 +1040,7 @@ export async function bindApprovedAgendaVersionToMeeting(params: {
 
   const returnedHash =
     typeof res.data?.bound_content_sha256 === "string" ? res.data.bound_content_sha256.trim() : "";
-  if (!returnedHash || returnedHash !== selection.candidate.approvedContentSha256) {
+  if (!isValidSha256Hex(returnedHash) || returnedHash !== selection.candidate.approvedContentSha256) {
     return {
       ok: false,
       error: "Server meeting binding ACK returned a missing or mismatched bound_content_sha256.",
@@ -968,8 +1173,10 @@ export async function promoteTemporaryAgendaToStudio(params: {
   const res = await rpcClient.invoke<{
     promoted_agenda_id?: string;
     source_temp_agenda_id?: string;
+    temp_agenda_id?: string;
     source_meeting_id?: string | null;
     approval_status?: string;
+    source_revision?: string | number;
   }>(
     "temp_agenda_promote",
     {
@@ -991,14 +1198,22 @@ export async function promoteTemporaryAgendaToStudio(params: {
   }
   const promotedId =
     typeof res.data?.promoted_agenda_id === "string" ? res.data.promoted_agenda_id.trim() : "";
+  const returnedSourceTempId =
+    typeof res.data?.source_temp_agenda_id === "string" && res.data.source_temp_agenda_id.trim()
+      ? res.data.source_temp_agenda_id.trim()
+      : typeof res.data?.temp_agenda_id === "string" && res.data.temp_agenda_id.trim()
+        ? res.data.temp_agenda_id.trim()
+        : "";
   const returnedSourceMeetingId =
     typeof res.data?.source_meeting_id === "string" ? res.data.source_meeting_id.trim() : "";
   if (
     res.request_id !== effectiveRequestId ||
     !promotedId ||
     promotedId === tempAgenda.id ||
-    res.data?.source_temp_agenda_id !== tempAgenda.id ||
-    returnedSourceMeetingId !== check.sourceMeetingId
+    returnedSourceTempId !== tempAgenda.id ||
+    returnedSourceMeetingId !== check.sourceMeetingId ||
+    (res.root_id !== null && res.root_id !== undefined && res.root_id !== tempAgenda.id) ||
+    (normalizedTenant && res.tenant_id !== null && res.tenant_id !== undefined && res.tenant_id !== normalizedTenant)
   ) {
     return {
       ok: false,
@@ -1006,15 +1221,27 @@ export async function promoteTemporaryAgendaToStudio(params: {
     };
   }
 
-  if (res.data?.approval_status && res.data.approval_status === "Approved") {
+  if (res.data?.approval_status === "Approved") {
     return {
       ok: false,
       error: "Promoted temporary agenda must enter formal Studio workflow without bypassing permanent approval.",
     };
   }
 
-  const nextRev = toRevisionDecimalString(res.revision);
-  if (!nextRev || compareRevisionDecimalStrings(nextRev, normalizedExpectedRev) <= 0) {
+  if (res.data?.approval_status !== "Draft" && res.data?.approval_status !== "Incomplete") {
+    return {
+      ok: false,
+      error: "Server promotion response omitted or returned a non-Draft approval_status for the promoted Studio agenda.",
+    };
+  }
+
+  const nextRev = toRevisionDecimalString(res.data?.source_revision ?? res.revision);
+  const revAdvancedOrCorrelatedNoop =
+    nextRev !== null &&
+    (compareRevisionDecimalStrings(nextRev, normalizedExpectedRev) > 0 ||
+      ((res.status === "no_op" || res.status === "unchanged") &&
+        compareRevisionDecimalStrings(nextRev, normalizedExpectedRev) === 0));
+  if (!revAdvancedOrCorrelatedNoop) {
     return {
       ok: false,
       error: "Server promotion response omitted or failed to advance authoritative revision.",
@@ -1024,8 +1251,9 @@ export async function promoteTemporaryAgendaToStudio(params: {
   return {
     ok: true,
     promotedAgendaId: promotedId,
-    sourceTempAgendaId: res.data.source_temp_agenda_id,
+    sourceTempAgendaId: returnedSourceTempId,
     sourceMeetingId: returnedSourceMeetingId,
-    revision: nextRev,
+    revision: nextRev!,
   };
 }
+
