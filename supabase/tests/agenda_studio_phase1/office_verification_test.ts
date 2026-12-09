@@ -7,10 +7,10 @@ type Kind=keyof typeof mime;
 function check(ok: unknown, message: string) { if (!ok) throw new Error(message); }
 function crc(bytes: Uint8Array){let c=0xffffffff;for(const b of bytes){c^=b;for(let j=0;j<8;j++)c=c&1?(c>>>1)^0xedb88320:c>>>1;}return(c^0xffffffff)>>>0;}
 function join(parts: Uint8Array[]){let off=0;const out=new Uint8Array(parts.reduce((n,x)=>n+x.length,0));for(const p of parts){out.set(p,off);off+=p.length;}return out;}
-function zip(parts: [string,string][], deflate=false,flags=0){
+function zip(parts: [string,string][], deflate=false,flags=0,trailing=false){
  const locals:Uint8Array[]=[],centrals:Uint8Array[]=[];let offset=0;
  for(const [name,raw] of parts){
-  const n=enc.encode(name),b=enc.encode(raw),c=deflate?new Uint8Array(deflateRawSync(b)):b;
+  const n=enc.encode(name),b=enc.encode(raw),compressed=deflate?new Uint8Array(deflateRawSync(b)):b,c=trailing?join([compressed,new Uint8Array([0x33,0x44])]):compressed;
   const lh=new Uint8Array(30),l=new DataView(lh.buffer);l.setUint32(0,0x04034b50,true);l.setUint16(4,20,true);l.setUint16(6,flags,true);l.setUint16(8,deflate?8:0,true);
   l.setUint32(14,crc(b),true);l.setUint32(18,c.length,true);l.setUint32(22,b.length,true);l.setUint16(26,n.length,true);
   const ch=new Uint8Array(46),v=new DataView(ch.buffer);v.setUint32(0,0x02014b50,true);v.setUint16(4,20,true);v.setUint16(6,20,true);v.setUint16(8,flags,true);v.setUint16(10,deflate?8:0,true);v.setUint32(16,crc(b),true);v.setUint32(20,c.length,true);v.setUint32(24,b.length,true);v.setUint16(28,n.length,true);v.setUint32(42,offset,true);
@@ -60,3 +60,5 @@ Deno.test("reject oversized expansion before inflate and non-ZIP signatures",asy
  const b=zip(parts("docx"),true);const v=new DataView(b.buffer),cd=v.getUint32(b.length-22+16,true);v.setUint32(cd+24,0x10000000,true);await reject(b);
  await reject(enc.encode("%PDF-1.7"));await reject(enc.encode("PK\x03\x04"));
 });
+
+Deno.test("reject trailing bytes after a valid deflate stream",async()=>{await reject(zip(parts("docx"),true,0,true));});

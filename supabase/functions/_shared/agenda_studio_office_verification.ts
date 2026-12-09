@@ -5,7 +5,6 @@
  * Bounded, fail-closed package inspection; no execution, external relationship
  * fetch, XML DTD/entity expansion, extraction to disk or document publication.
  */
-import { inflateRawSync } from "node:zlib";
 import { SaxesParser } from "npm:saxes@6.0.0";
 
 const MAX_FILE = 15 * 1024 * 1024;
@@ -53,7 +52,30 @@ function validName(name: string): boolean {
 const blockedPath = /(?:^|\/)(?:vba[^/]*|activex|embeddings|encryptedpackage|encryptioninfo|customui)(?:\/|$)|\.(?:exe|dll|com|bat|cmd|ps1|vbs|js|jse|mjs|cjs|scr|jar|msi|bin|docm|xlsm|pptm|xlam|dotm|potm|xltm)$/i;
 const blockedType = /macroenabled|vbaproject|vbadata|activex|oleobject|embeddedpackage|encryptedpackage|encryptioninfo|x-msdownload|javascript/i;
 
-function zipEntries(bytes: Uint8Array): Map<string, Uint8Array> {
+async function inflateBounded(bytes: Uint8Array, size: number): Promise<Uint8Array> {
+  // Native compression streams reject an incomplete stream and additional bytes
+  // after its end; never use Node's unsupported Deno zlib info option.
+  const reader = new Response(bytes).body!.pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+  const output = new Uint8Array(size);
+  let offset = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (offset + value.length > size) {
+        await reader.cancel();
+        deny("Expanded ZIP part exceeds declared size");
+      }
+      output.set(value, offset);
+      offset += value.length;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (offset !== size) deny("Expanded ZIP part size mismatch");
+  return output;
+}
+async function zipEntries(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
   if (!(bytes instanceof Uint8Array) || bytes.length < 22 || bytes.length > MAX_FILE) deny("Archive size outside limits");
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const u16 = (p: number) => { if (p < 0 || p + 2 > bytes.length) deny("Truncated ZIP"); return v.getUint16(p, true); };
@@ -115,13 +137,7 @@ function zipEntries(bytes: Uint8Array): Map<string, Uint8Array> {
     let output: Uint8Array;
     if (method === 0) output = part(start, compressed);
     else {
-      // Bound decompression independently of archive metadata. Also reject a
-      // trailing second stream or hidden bytes after the compressed stream.
-      const inf = inflateRawSync(part(start, compressed), { info: true, maxOutputLength: Math.max(size, 1) }) as unknown as {
-        buffer: Uint8Array; engine: { bytesWritten: number };
-      };
-      if (!inf.engine || inf.engine.bytesWritten !== compressed) deny("Incomplete compressed stream consumption");
-      output = inf.buffer;
+      output = await inflateBounded(part(start, compressed), size);
     }
     if (output.length !== size || crc32(output) !== crc) deny("ZIP CRC or uncompressed size mismatch");
     if (name.endsWith("/")) { if (size !== 0) deny("Directory contains bytes"); }
@@ -183,7 +199,7 @@ export async function verifyAgendaOfficePackage(bytes: Uint8Array, fileName: str
   if (!Object.hasOwn(FORMATS, mime)) deny("Unsupported Office MIME");
   const fmt = FORMATS[mime as Format];
   if (typeof fileName !== "string" || !fileName.toLowerCase().endsWith("." + fmt.ext) || /[\x00-\x1f\x7f\\/]/.test(fileName)) deny("File name/MIME mismatch");
-  const files = zipEntries(bytes);
+  const files = await zipEntries(bytes);
   const manifest = files.get("[Content_Types].xml"), rootRels = files.get("_rels/.rels"), main = files.get(fmt.main);
   if (!manifest || !rootRels || !main) deny("Missing required Office package part");
   const defaults = new Map<string, string>(), overrides = new Map<string, string>();
