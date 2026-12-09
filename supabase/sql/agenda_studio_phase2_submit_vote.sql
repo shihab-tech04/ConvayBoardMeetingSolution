@@ -143,8 +143,8 @@ BEGIN
    ((p_to='Rejected' AND p_action='reject') OR (p_to='Revision Requested' AND p_action='request_revision')))) THEN
   RAISE EXCEPTION 'Review transition not supported by exact frozen decisions' USING ERRCODE='23514';
  END IF;
- PERFORM 1 FROM public.convay_entity_records e WHERE e.entity_key='bms.agenda' AND e.tenant_id=p_tenant AND e.payload->>'studio_root_id'=p_root ORDER BY e.record_id COLLATE "C" FOR UPDATE;
- SELECT count(*) INTO n FROM public.convay_entity_records e WHERE e.entity_key='bms.agenda' AND e.tenant_id=p_tenant AND e.payload->>'studio_root_id'=p_root;
+ PERFORM 1 FROM public.convay_entity_records locked_row WHERE locked_row.entity_key='bms.agenda' AND locked_row.tenant_id=p_tenant AND locked_row.payload->>'studio_root_id'=p_root ORDER BY locked_row.record_id COLLATE "C" FOR UPDATE;
+ SELECT count(*) INTO n FROM public.convay_entity_records counted_row WHERE counted_row.entity_key='bms.agenda' AND counted_row.tenant_id=p_tenant AND counted_row.payload->>'studio_root_id'=p_root;
  IF n<>1+jsonb_array_length(sn.content->'items') THEN RAISE EXCEPTION 'Frozen tree size mismatch' USING ERRCODE='23514'; END IF;
  SELECT display_name INTO actor_name FROM public.user_profiles WHERE user_id=a AND account_status='active';
  IF actor_name IS NULL THEN RAISE EXCEPTION 'Current actor unavailable' USING ERRCODE='42501'; END IF;
