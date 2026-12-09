@@ -8,12 +8,18 @@ permissions:
 jobs:
   isolated:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           ref: '492fe08fb8b539ff9114f3006cef5b5e311008bc'
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
       - uses: supabase/setup-cli@v2
         with:
           version: 2.122.1
@@ -57,6 +63,16 @@ jobs:
             supabase status -o env > "$RUNNER_TEMP/convay-local.env"
             chmod 600 "$RUNNER_TEMP/convay-local.env"
           )
+      - name: Fetch exact staged attendance dependency for isolated acceptance only
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin a564edc240614aaeb1348d982a9aa3032e4edf72
+          test "$(git rev-parse FETCH_HEAD)" = "a564edc240614aaeb1348d982a9aa3032e4edf72"
+          mkdir -p "$RUNNER_TEMP/convay-candidates"
+          git show FETCH_HEAD:supabase/tests/live_attendance_scoped/activation_candidate.sql > "$RUNNER_TEMP/convay-candidates/scoped-attendance.sql"
+      - name: Install exact existing frontend lockfile for genuine client acceptance
+        run: pnpm install --frozen-lockfile
       - name: Prove exact scoped installation and original composed Auth REST Storage acceptance
         shell: bash
         run: |
@@ -1561,7 +1577,10 @@ jobs:
               mark='sql((ROOT/"supabase/sql/'+script+'.sql").read_text())'
               assert scoped_rest.count(mark)==1
               scoped_rest=scoped_rest.replace(mark,"scoped_verify_installed()")
+          scoped_runner_argv=sys.argv[:]
+          sys.argv=[str(p),scoped_runner_argv[1],scoped_runner_argv[5]]
           exec(compile(scoped_rest,str(p),"exec"),globals())
+          sys.argv=scoped_runner_argv
           # Frozen candidate source may reapply readiness and minutes review in its
           # canonical fixture. Exact function fingerprints and ACLs must still match.
           scoped_verify_installed()
@@ -1593,7 +1612,7 @@ jobs:
           (scoped_artifact/"function-fingerprints.json").write_text(json.dumps(scoped_new_meta,indent=2)+"\n")
           (scoped_artifact/"EVIDENCE.txt").write_text("Exact existing roster functions and shared trigger/RLS baseline. Additive schema only; no install-time record changes. Exact empty rollback, full original composed Auth REST and Storage acceptance, populated rollback refusal and forward preservation. No production data, credentials or provider activation. Not native database backup.\n")
           PY
-          python3 "$RUNNER_TEMP/batch-replay.py" "$RUNNER_TEMP/convay-local.env" "$RUNNER_TEMP/batch-install.sql" "$RUNNER_TEMP/batch-rollback.sql" "$RUNNER_TEMP/batch-recovery"
+          python3 "$RUNNER_TEMP/batch-replay.py" "$RUNNER_TEMP/convay-local.env" "$RUNNER_TEMP/batch-install.sql" "$RUNNER_TEMP/batch-rollback.sql" "$RUNNER_TEMP/batch-recovery" "$RUNNER_TEMP/convay-candidates/scoped-attendance.sql"
           cd "$RUNNER_TEMP/batch-recovery"
           sha256sum install.sql rollback-empty.sql forward-preserve.sql function-fingerprints.json EVIDENCE.txt > SHA256SUMS
           sha256sum -c SHA256SUMS
