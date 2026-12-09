@@ -65,9 +65,9 @@ REVOKE ALL ON FUNCTION convay_private.studio_list_frozen_versions(uuid,text,int)
 -- deep-link consumption is a release condition; this worker stays private.
 ALTER TABLE convay_private.studio_notification_outbox ADD COLUMN suppressed_at timestamptz;
 ALTER TABLE convay_private.studio_notification_outbox ADD CONSTRAINT studio_outbox_suppression CHECK(suppressed_at IS NULL OR (state='retry' AND inbox_id IS NULL));
-CREATE FUNCTION convay_private.studio_deliver_comment_notification(p_event uuid,p_recipient uuid)
+CREATE FUNCTION convay_private.studio_deliver_round_notification(p_event uuid,p_recipient uuid)
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
-DECLARE q convay_private.studio_notification_outbox; e convay_private.studio_events; deterministic uuid; dest jsonb;
+DECLARE q convay_private.studio_notification_outbox; e convay_private.studio_events; deterministic uuid; dest jsonb; event_title text; event_message text; anchor text;
 BEGIN
  SELECT * INTO q FROM convay_private.studio_notification_outbox WHERE event_id=p_event AND recipient_id=p_recipient AND channel='in_app' FOR UPDATE;
  IF NOT FOUND THEN RAISE EXCEPTION 'Notification queue entry unavailable' USING ERRCODE='22023'; END IF;
@@ -75,7 +75,7 @@ BEGIN
  IF q.suppressed_at IS NOT NULL THEN RETURN jsonb_build_object('state','suppressed','inbox_id',NULL); END IF;
  IF q.next_attempt_at>statement_timestamp() THEN RETURN jsonb_build_object('state','retry','inbox_id',NULL); END IF;
  SELECT * INTO STRICT e FROM convay_private.studio_events WHERE event_id=p_event;
- IF e.action<>'comment_post' OR e.actor_id=p_recipient THEN RAISE EXCEPTION 'Unsupported notification event' USING ERRCODE='23514'; END IF;
+ IF e.action NOT IN ('comment_post','send_submit','review_decision') OR (e.actor_id=p_recipient AND e.action<>'send_submit') THEN RAISE EXCEPTION 'Unsupported notification event' USING ERRCODE='23514'; END IF;
  -- Lock the membership that authorizes the recipient until this transaction
  -- commits. No client-provided recipient or destination is trusted.
  PERFORM 1 FROM convay_private.tenant_memberships m WHERE m.tenant_id=e.tenant_id AND m.user_id=p_recipient FOR SHARE;
@@ -83,14 +83,25 @@ BEGIN
   UPDATE convay_private.studio_notification_outbox SET state='retry',suppressed_at=statement_timestamp() WHERE event_id=p_event AND recipient_id=p_recipient AND channel='in_app';
   RETURN jsonb_build_object('state','suppressed','inbox_id',NULL);
  END IF;
- IF NULLIF(e.data->>'item_id','') IS NULL OR NULLIF(e.data->>'comment_id','') IS NULL THEN RAISE EXCEPTION 'Event has no exact comment anchor' USING ERRCODE='23514'; END IF;
- -- Verify real frozen comment identity and actor against the event.
- IF NOT EXISTS(SELECT 1 FROM convay_private.studio_comments c WHERE c.tenant_id=e.tenant_id AND c.root_id=e.root_id AND c.version_no=e.version_no AND c.item_id=e.data->>'item_id' AND c.comment_id::text=e.data->>'comment_id' AND c.author_id=e.actor_id) THEN RAISE EXCEPTION 'Event anchor unavailable' USING ERRCODE='23514'; END IF;
+ IF e.action='comment_post' THEN
+  IF NULLIF(e.data->>'item_id','') IS NULL OR NULLIF(e.data->>'comment_id','') IS NULL THEN RAISE EXCEPTION 'Event has no exact comment anchor' USING ERRCODE='23514'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM convay_private.studio_comments c WHERE c.tenant_id=e.tenant_id AND c.root_id=e.root_id AND c.version_no=e.version_no AND c.item_id=e.data->>'item_id' AND c.comment_id::text=e.data->>'comment_id' AND c.author_id=e.actor_id) THEN RAISE EXCEPTION 'Event anchor unavailable' USING ERRCODE='23514'; END IF;
+  anchor:=e.data->>'item_id'; event_title:='Agenda comment'; event_message:='A new comment is available in your assigned agenda version.';
+ ELSIF e.action='send_submit' THEN
+  IF e.data->>'status_to' IS DISTINCT FROM 'Pending Approval' OR NOT EXISTS(SELECT 1 FROM convay_private.studio_versions v JOIN convay_private.studio_snapshots sn USING(tenant_id,root_id,version_no) WHERE v.tenant_id=e.tenant_id AND v.root_id=e.root_id AND v.version_no=e.version_no AND v.created_by=e.actor_id AND sn.content_sha256=e.data->>'content_sha256')
+   OR NOT EXISTS(SELECT 1 FROM convay_private.studio_recipients r WHERE r.tenant_id=e.tenant_id AND r.root_id=e.root_id AND r.version_no=e.version_no AND r.user_id=p_recipient) THEN RAISE EXCEPTION 'Submission event anchor unavailable' USING ERRCODE='23514'; END IF;
+  anchor:=e.root_id; event_title:='Agenda submitted'; event_message:='An agenda version has been submitted for your review or information.';
+ ELSE
+  IF COALESCE(e.data->>'status_to','') NOT IN ('Partially Approved','Approved','Rejected','Revision Requested') OR NOT EXISTS(SELECT 1 FROM convay_private.studio_decisions d WHERE d.tenant_id=e.tenant_id AND d.root_id=e.root_id AND d.version_no=e.version_no AND d.user_id=e.actor_id AND d.decision=e.data->>'decision') THEN RAISE EXCEPTION 'Decision event anchor unavailable' USING ERRCODE='23514'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM convay_private.studio_versions v WHERE v.tenant_id=e.tenant_id AND v.root_id=e.root_id AND v.version_no=e.version_no AND v.created_by=p_recipient)
+   AND NOT (e.data->>'status_to' IN ('Approved','Rejected','Revision Requested') AND EXISTS(SELECT 1 FROM convay_private.studio_recipients r WHERE r.tenant_id=e.tenant_id AND r.root_id=e.root_id AND r.version_no=e.version_no AND r.user_id=p_recipient)) THEN RAISE EXCEPTION 'Decision recipient unavailable' USING ERRCODE='23514'; END IF;
+  anchor:=e.root_id; event_title:='Agenda decision'; event_message:='A review decision is available in your assigned agenda version.';
+ END IF;
  deterministic:=md5('convay-agenda-studio-in-app:'||p_event::text||':'||p_recipient::text)::uuid;
- dest:=jsonb_build_object('main','agenda-documents','sub','agenda-management','agenda_id',e.root_id,'version_no',e.version_no,'item_id',e.data->>'item_id');
+ dest:=jsonb_build_object('main','agenda-documents','sub','agenda-management','agenda_id',e.root_id,'version_no',e.version_no,'item_id',anchor);
  BEGIN
   INSERT INTO public.convay_user_notifications(id,recipient_user_id,type,priority,title,message,module,destination)
-  VALUES(deterministic,p_recipient,'status','medium','Agenda comment','A new comment is available in your assigned agenda version.','Board Meeting',dest)
+  VALUES(deterministic,p_recipient,'status','medium',event_title,event_message,'Board Meeting',dest)
   ON CONFLICT(id) DO NOTHING;
   IF NOT EXISTS(SELECT 1 FROM public.convay_user_notifications n WHERE n.id=deterministic AND n.recipient_user_id=p_recipient AND n.destination=dest) THEN RAISE EXCEPTION 'Inbox identity conflict' USING ERRCODE='23514'; END IF;
   UPDATE convay_private.studio_notification_outbox SET state='sent',inbox_id=deterministic,attempt=attempt+1 WHERE event_id=p_event AND recipient_id=p_recipient AND channel='in_app';
@@ -100,5 +111,13 @@ BEGIN
   WHERE event_id=p_event AND recipient_id=p_recipient AND channel='in_app';
   RETURN jsonb_build_object('state','retry','inbox_id',NULL);
  END;
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_deliver_round_notification(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+-- Preserve the prior private entry point and its authorization behavior.
+CREATE FUNCTION convay_private.studio_deliver_comment_notification(p_event uuid,p_recipient uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM convay_private.studio_events WHERE event_id=p_event AND action='comment_post') THEN RAISE EXCEPTION 'Unsupported notification event' USING ERRCODE='23514'; END IF;
+ RETURN convay_private.studio_deliver_round_notification(p_event,p_recipient);
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_deliver_comment_notification(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
