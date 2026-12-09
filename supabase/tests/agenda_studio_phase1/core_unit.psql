@@ -300,6 +300,7 @@ CREATE TABLE public.convay_document_content(id text PRIMARY KEY,document_id text
 CREATE FUNCTION convay_private.document_scope_authorized(p_doc text,p_action text) RETURNS boolean LANGUAGE sql AS $$ SELECT p_action='view' AND EXISTS(SELECT 1 FROM public.convay_entity_records e JOIN convay_private.tenant_memberships m ON m.tenant_id=e.tenant_id WHERE e.entity_key='bms.documents' AND e.record_id=p_doc AND m.user_id=auth.uid() AND m.revoked_at IS NULL) $$;
 \ir ../../sql/agenda_studio_phase1_attachments.sql
 \ir ../../sql/agenda_studio_phase1_library.sql
+\ir ../../sql/agenda_studio_phase1_transfer_tickets.sql
 \ir ../../sql/agenda_studio_phase1_template.sql
 \ir ../../sql/agenda_studio_phase1_dispatch.sql
 DO $$
@@ -380,6 +381,8 @@ BEGIN
  IF has_function_privilege('authenticated','convay_private.studio_dispatch_phase1(uuid,text,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'private dispatcher exposed'; END IF;n:=n+1;
  RAISE NOTICE 'C01_C06_PRIVATE_INTEGRATION_PASS % cases',n;
 END $$;
+
+\ir transfer_tickets.psql
 
 \if :{?persist_fixture}
 COMMIT;

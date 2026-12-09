@@ -27,7 +27,7 @@ anon = ns["anon"]
 # Reuse exactly the tested unit-suite order, but no synthetic schema or trigger.
 unit = candidate / "supabase/tests/agenda_studio_phase1/core_unit.psql"
 paths = re.findall(r"(?m)^\\ir (\.\./\.\./sql/agenda_studio_phase1_[a-z_]+\.sql)$", unit.read_text())
-assert len(paths) == 13 and len(set(paths)) == len(paths)
+assert len(paths) == 14 and len(set(paths)) == len(paths)
 install = "\n".join((unit.parent / path).read_text() for path in paths)
 assert sql("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='convay_private' and p.proname like 'studio_%';",tuples=True) == "0"
 assert sql("select to_regprocedure('public.convay_agenda_studio(text,jsonb)') is null;",tuples=True) == "t"
@@ -125,7 +125,7 @@ assert invoke(mt,tenant,"setup_create",create)==out
 lookup={"request_id":create["request_id"],"args":{"lookup_request_id":create["request_id"],"expected_operation":"setup_create"}}
 assert invoke(mt,tenant,"result",lookup)==out
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.agenda';",tuples=True)==n_before
-for table in ["studio_versions","studio_events","studio_uploads","studio_attachment_link"]:
+for table in ["studio_versions","studio_events","studio_uploads","studio_attachment_link","studio_transfer_tickets"]:
     assert sql("select count(*) from convay_private."+table+";",tuples=True)=="0"
 assert sql("select count(*) from convay_private.studio_requests;",tuples=True)=="1"
 # Neither pre-root result lookup nor capability should leak after membership revocation.

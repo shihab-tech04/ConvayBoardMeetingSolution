@@ -1,0 +1,49 @@
+-- Uses only the disposable PG17 fixture from core_unit.psql.
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111';
+ b uuid:='22222222-2222-4222-8222-222222222222'; other uuid:='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+ d jsonb; u jsonb; ticket jsonb; second jsonb; claim jsonb; root text; pin uuid; uid uuid; token text; h text;
+ content bytea:=convert_to('%PDF-1.7 test','UTF8'); bytes bigint; digest text; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ d:=convay_private.studio_create_draft(t,'Transfer authorization',jsonb_build_array(b),'[]');
+ root:=d->'root'->>'id';bytes:=octet_length(content);digest:=encode(sha256(content),'hex');
+ u:=convay_private.studio_reserve_attachment(t,root,1,d->'revisions'->root,root,'transfer.pdf','application/pdf',bytes,digest);
+ uid:=(u->>'upload_id')::uuid;
+ ticket:=convay_private.studio_issue_transfer_ticket(t,root,1,root,'upload',uid,NULL);
+ token:=ticket->>'token';h:=encode(sha256(convert_to(token,'UTF8')),'hex');
+ IF ticket->>'method'<>'PUT' OR token !~ '^[0-9a-f]{64}$' OR NOT EXISTS(SELECT 1 FROM convay_private.studio_transfer_tickets x WHERE x.ticket_hash=h AND x.expires_at-x.issued_at=interval '5 minutes') THEN RAISE EXCEPTION 'Invalid opaque upload ticket'; END IF;n:=n+1;
+ IF EXISTS(SELECT 1 FROM convay_private.studio_transfer_tickets x WHERE to_jsonb(x)::text LIKE '%'||token||'%') THEN RAISE EXCEPTION 'Raw token persisted'; END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_claim_transfer_ticket(token,'GET');RAISE EXCEPTION 'Wrong transfer method accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_claim_transfer_ticket(repeat('0',64),'PUT');RAISE EXCEPTION 'Unknown token accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_issue_transfer_ticket(other,root,1,root,'upload',uid,NULL);RAISE EXCEPTION 'Other tenant accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
+ claim:=convay_private.studio_claim_transfer_ticket(token,'PUT');
+ IF claim->>'storage_path'<>u->>'storage_path' OR claim->>'sha256'<>digest OR claim->>'actor_id'<>a::text THEN RAISE EXCEPTION 'Ticket returned wrong scope'; END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_claim_transfer_ticket(token,'PUT');RAISE EXCEPTION 'Upload ticket reused'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
+ second:=convay_private.studio_issue_transfer_ticket(t,root,1,root,'upload',uid,NULL);
+ IF second->>'token'=token THEN RAISE EXCEPTION 'Reissued token reused'; END IF;n:=n+1;
+ UPDATE convay_private.studio_transfer_tickets x SET issued_at=clock_timestamp()-interval '6 minutes',expires_at=clock_timestamp()-interval '1 minute'
+  WHERE x.ticket_hash=encode(sha256(convert_to(second->>'token','UTF8')),'hex');
+ BEGIN PERFORM convay_private.studio_claim_transfer_ticket(second->>'token','PUT');RAISE EXCEPTION 'Expired ticket accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
+ second:=convay_private.studio_issue_transfer_ticket(t,root,1,root,'upload',uid,NULL);
+ UPDATE convay_private.tenant_memberships SET revoked_at=clock_timestamp() WHERE tenant_id=t AND user_id=a;
+ BEGIN PERFORM convay_private.studio_claim_transfer_ticket(second->>'token','PUT');RAISE EXCEPTION 'Revoked maker ticket accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=NULL WHERE tenant_id=t AND user_id=a;
+ INSERT INTO storage.objects VALUES('agenda-staging',u->>'storage_path','ticket-v1',jsonb_build_object('size',bytes,'mimetype','application/pdf'));
+ BEGIN PERFORM convay_private.studio_claim_transfer_ticket(second->>'token','PUT');RAISE EXCEPTION 'Overwrite accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
+ d:=convay_private.studio_complete_stored_attachment(t,root,1,u->'revision',root,uid,'ticket-v1',content);
+ d:=convay_private.studio_link_staged_attachment(t,root,1,d->'revision',root,uid);pin:=(d->>'link_id')::uuid;
+ ticket:=convay_private.studio_issue_transfer_ticket(t,root,1,root,'download',NULL,pin);
+ claim:=convay_private.studio_claim_transfer_ticket(ticket->>'token','GET');
+ IF claim->>'storage_version'<>'ticket-v1' OR claim->>'storage_path'<>u->>'storage_path' OR claim->>'link_id'<>pin::text THEN RAISE EXCEPTION 'Exact read pin failed'; END IF;n:=n+1;
+ IF convay_private.studio_claim_transfer_ticket(ticket->>'token','GET') IS DISTINCT FROM claim THEN RAISE EXCEPTION 'Bounded preview reuse failed'; END IF;n:=n+1;
+ UPDATE storage.objects SET version='ticket-v2' WHERE name=u->>'storage_path';
+ BEGIN PERFORM convay_private.studio_claim_transfer_ticket(ticket->>'token','GET');RAISE EXCEPTION 'Changed provider version accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
+ UPDATE storage.objects SET version='ticket-v1' WHERE name=u->>'storage_path';
+ d:=convay_private.studio_read_draft(t,root,1);
+ PERFORM convay_private.studio_unlink_attachment(t,root,1,d->'revisions'->root,root,pin);
+ BEGIN PERFORM convay_private.studio_claim_transfer_ticket(ticket->>'token','GET');RAISE EXCEPTION 'Unlinked ticket accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
+ IF NOT EXISTS(SELECT 1 FROM storage.objects x WHERE x.name=u->>'storage_path') THEN RAISE EXCEPTION 'Unlink deleted provider object'; END IF;n:=n+1;
+ IF has_table_privilege('authenticated','convay_private.studio_transfer_tickets','SELECT,INSERT,UPDATE,DELETE') OR has_function_privilege('authenticated','convay_private.studio_claim_transfer_ticket(text,text)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_issue_transfer_ticket(uuid,text,int,text,text,uuid,uuid)','EXECUTE') THEN RAISE EXCEPTION 'Private ticket access exposed'; END IF;n:=n+1;
+ RAISE NOTICE 'C05_SHORT_LIVED_TRANSFER_TICKETS_PASS % cases',n;
+END $$;
