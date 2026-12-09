@@ -5,7 +5,7 @@ RETURNS convay_private.studio_versions LANGUAGE plpgsql SECURITY INVOKER SET sea
 DECLARE actor uuid:=convay_private.studio_require_maker(p_tenant); r public.convay_entity_records; v convay_private.studio_versions;
 BEGIN
  IF p_root IS NULL OR p_root='' OR p_version IS NULL OR p_version<1 THEN RAISE EXCEPTION 'Invalid draft identity' USING ERRCODE='22023'; END IF;
- SELECT * INTO r FROM public.convay_entity_records WHERE entity_key='bms.agendas' AND record_id=p_root AND tenant_id=p_tenant FOR UPDATE;
+ SELECT * INTO r FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND record_id=p_root AND tenant_id=p_tenant FOR UPDATE;
  IF NOT FOUND OR r.created_by IS DISTINCT FROM actor THEN RAISE EXCEPTION 'Draft not available' USING ERRCODE='42501'; END IF;
  SELECT * INTO v FROM convay_private.studio_versions WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version FOR UPDATE;
  IF NOT FOUND OR v.created_by IS DISTINCT FROM actor THEN RAISE EXCEPTION 'Draft not available' USING ERRCODE='42501'; END IF;
