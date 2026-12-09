@@ -25,7 +25,7 @@ BEGIN
  IF NOT FOUND THEN RETURN NULL; END IF;
  h:=encode(sha256(convert_to(p_request::text,'UTF8')),'hex');
  IF prior.input_hash<>h OR (p_operation<>'setup_create' AND (prior.root_id IS DISTINCT FROM p_root OR prior.version_no IS DISTINCT FROM p_version)) THEN RAISE EXCEPTION 'Request identity already used for a different operation payload' USING ERRCODE='40001'; END IF;
- PERFORM convay_private.studio_lock_draft(p_tenant,prior.root_id,prior.version_no,NULL);
+ IF prior.root_id IS NOT NULL THEN PERFORM convay_private.studio_lock_draft(p_tenant,prior.root_id,prior.version_no,NULL); END IF;
  RETURN prior.result;
 END $$;
 CREATE OR REPLACE FUNCTION convay_private.studio_store_receipt(p_tenant uuid,p_operation text,p_request_id uuid,p_request jsonb,p_root text,p_version int,p_revision bigint,p_data jsonb)
@@ -34,7 +34,7 @@ DECLARE actor uuid:=convay_private.studio_require_maker(p_tenant); v convay_priv
 BEGIN
  IF p_request_id IS NULL OR jsonb_typeof(p_request) IS DISTINCT FROM 'object' OR jsonb_typeof(p_data) IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'Invalid receipt' USING ERRCODE='22023'; END IF;
  v:=convay_private.studio_lock_draft(p_tenant,p_root,p_version,to_jsonb(p_revision::text));
- o:=jsonb_build_object('ok',true,'request_id',p_request_id,'operation',p_operation,'root_id',p_root,'version_no',p_version,'revision',p_revision::text,'status',v.state,'server_time',statement_timestamp(),'data',p_data);
+ o:=jsonb_build_object('ok',true,'outcome','committed','tenant_id',p_tenant,'actor_id',actor,'request_id',p_request_id,'operation',p_operation,'root_id',p_root,'version_no',p_version,'revision',p_revision::text,'status',v.state,'server_time',statement_timestamp(),'data',p_data);
  INSERT INTO convay_private.studio_requests(tenant_id,actor_id,operation,request_id,root_id,version_no,input_hash,result)
  VALUES(p_tenant,actor,p_operation,p_request_id,p_root,p_version,encode(sha256(convert_to(p_request::text,'UTF8')),'hex'),o);
  INSERT INTO convay_private.studio_events(tenant_id,root_id,version_no,actor_id,action,data)
