@@ -399,8 +399,8 @@ describe("Convay Agenda Maker Phase 1 Gemini Master — Rev04 Continuous Closure
 
     // Advance revision cleanly above MAX_SAFE_INTEGER -> succeeds losslessly!
     forceStaleEqualRevision = false;
-    serverRootRev = "9007199254740994";
-    serverChildRev = "9007199254740994";
+    serverRootRev = "9007199254740993";
+    serverChildRev = "9007199254740993";
     revDecimalMap.set("AGD-R1", serverRootRev);
     revDecimalMap.set("AGD-C1", serverChildRev);
     await act(async () => {
@@ -657,15 +657,19 @@ describe("Convay Agenda Maker Phase 1 Gemini Master — Rev04 Continuous Closure
           if (subAction === "duplicate") {
             const ops = (req.args?.operations as Array<{ payload: AgendaSubmission }>) ?? [];
             const newNodes = ops.map((o) => o.payload).filter(Boolean);
-            items = [...items, ...newNodes];
+            items.push(...newNodes);
             rootRev += 1n;
             return { ok: true, request_id: req.request_id, revision: rootRev.toString(), data: { mutated: true } };
           }
           if (subAction === "remove") {
             const targetId = String(req.args?.item_id ?? "");
             const rmIds = new Set(targetId ? [targetId] : ((req.args?.remove_ids as string[]) ?? []));
-            items = items.filter((it) => !rmIds.has(it.id));
-            links = links.filter((l) => !rmIds.has(l.agenda_id));
+            const filtered = items.filter((it) => !rmIds.has(it.id));
+            items.length = 0;
+            items.push(...filtered);
+            const filteredLinks = links.filter((l) => !rmIds.has(l.agenda_id));
+            links.length = 0;
+            links.push(...filteredLinks);
             rootRev += 1n;
             return { ok: true, request_id: req.request_id, revision: rootRev.toString(), data: { mutated: true } };
           }

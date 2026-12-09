@@ -381,6 +381,18 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
             data: { root: createdServerRoot, items: [createdServerRoot], links: [] },
           };
         }
+        if (op === "draft_read") {
+          return {
+            ok: true,
+            request_id: req.request_id,
+            revision: String(currentRootRev),
+            data: {
+              root: currentRoot,
+              items: [child],
+              links: [],
+            },
+          };
+        }
         return { ok: false, code: "UNAVAILABLE", message: "none", retryable: false };
       }),
     };
@@ -614,13 +626,25 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
           });
           return { ok: true, request_id: req.request_id, revision: "3", data: { link_id: "STL-R3", upload_id: "UPL-REC-1" } };
         }
-        if (op === "attachment_read") {
+        if (op === "draft_read") {
           return {
             ok: true,
             request_id: req.request_id,
+            revision: "3",
             data: {
-              download_url: "https://storage.convay.test/dl/UPL-REC-1?sig=1",
-              expires_at: "2020-01-01T00:00:00Z", // Expired URL!
+              root: {
+                ...root,
+                agenda_studio: {
+                  ...readAgendaStudioMetadata(root),
+                  staged_attachments: stagedList,
+                },
+              },
+              items: [child],
+              item_revisions: {
+                [root.id]: "3",
+                [child.id]: "3",
+              },
+              links: [],
             },
           };
         }
@@ -693,6 +717,28 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
           data: {
             download_url: "https://storage.convay.test/dl/UPL-REC-1?sig=1",
             expires_at: "2020-01-01T00:00:00Z",
+          },
+        };
+      }
+      if (op === "draft_read") {
+        return {
+          ok: true,
+          request_id: req.request_id,
+          revision: "3",
+          data: {
+            root: {
+              ...root,
+              agenda_studio: {
+                ...readAgendaStudioMetadata(root),
+                staged_attachments: stagedList,
+              },
+            },
+            items: [child],
+            item_revisions: {
+              [root.id]: "3",
+              [child.id]: "3",
+            },
+            links: [],
           },
         };
       }
