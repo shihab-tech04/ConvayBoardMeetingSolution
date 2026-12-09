@@ -39,8 +39,8 @@ BEGIN
  SELECT COALESCE(jsonb_agg(payload||jsonb_build_object('tenant_id',tenant_id,'created_by',created_by) ORDER BY (payload->>'agenda_level')::int,payload->>'parent_agenda_id',(payload->>'display_order')::int,record_id),'[]') INTO items
  FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=p_tenant AND payload->>'studio_root_id'=p_root AND record_id<>p_root;
  SELECT jsonb_object_agg(x->>'id',x->'revision') INTO revs FROM jsonb_array_elements(tree) x;
- SELECT COALESCE(jsonb_agg(jsonb_build_object('id',link_id,'agenda_id',item_id,'document_id',document_id,'document_version_id',document_version_id,'display_order',display_order,'origin','library','tenant_id',tenant_id) ORDER BY item_id,display_order,link_id),'[]') INTO lib FROM convay_private.studio_attachment_link WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND origin='library';
- SELECT COALESCE(jsonb_agg(jsonb_build_object('id',link_id,'agenda_id',item_id,'upload_id',upload_id,'file_name',file_name,'mime_type',mime_type,'bytes',bytes,'sha256',sha256,'display_order',display_order,'origin','staged','tenant_id',tenant_id) ORDER BY item_id,display_order,link_id),'[]') INTO staged FROM convay_private.studio_attachment_link WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND origin='staged';
+ SELECT COALESCE(jsonb_agg(jsonb_build_object('id',link_id,'agenda_id',item_id,'document_id',document_id,'document_version_id',document_version_id,'display_order',display_order,'origin','library','tenant_id',tenant_id,'linked_at',linked_at,'linked_by',linked_by) ORDER BY item_id,display_order,link_id),'[]') INTO lib FROM convay_private.studio_attachment_link WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND origin='library';
+ SELECT COALESCE(jsonb_agg(jsonb_build_object('id',link_id,'agenda_id',item_id,'upload_id',upload_id,'file_name',file_name,'mime_type',mime_type,'bytes',bytes,'sha256',sha256,'display_order',display_order,'origin','staged','tenant_id',tenant_id,'linked_at',linked_at,'linked_by',linked_by) ORDER BY item_id,display_order,link_id),'[]') INTO staged FROM convay_private.studio_attachment_link WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND origin='staged';
  root:=jsonb_set(root,'{agenda_studio,staged_attachments}',staged,true);
  RETURN jsonb_build_object('root',root,'items',items,'revisions',revs,'links',lib,'staged_attachments',staged,'tenant_id',p_tenant,'actor_id',auth.uid(),'version_no',p_version);
 END $$;
@@ -159,15 +159,19 @@ BEGIN
 END $$;
 CREATE OR REPLACE FUNCTION convay_private.studio_apply_hierarchy(p_tenant uuid,p_root text,p_version int,p_expected jsonb,p_args jsonb) RETURNS jsonb
 LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
-DECLARE tree jsonb; plan jsonb; root jsonb; q jsonb; row_data jsonb; id text; source text; rev bigint; oldrev bigint; actor uuid:=convay_private.studio_require_maker(p_tenant); v_name text; created jsonb; deleted jsonb;
+DECLARE tree jsonb; plan jsonb; root jsonb; q jsonb; row_data jsonb; id text; source text; rev bigint; oldrev bigint; actor uuid:=convay_private.studio_require_maker(p_tenant); v_name text; created jsonb; deleted jsonb; pin record;
 BEGIN
  tree:=convay_private.studio_lock_tree(p_tenant,p_root,p_version,p_expected);
  plan:=convay_private.studio_plan_hierarchy(p_root,tree,p_args);
  SELECT payload INTO root FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=p_tenant AND record_id=p_root;
  SELECT display_name INTO v_name FROM public.user_profiles WHERE user_id=actor;
  created:=plan->'created_ids';deleted:=plan->'deleted_ids';
- -- Library duplication requires live document/version authorization; do not silently copy unchecked pins.
- IF p_args->>'action'='duplicate' AND EXISTS(SELECT 1 FROM convay_private.studio_attachment_link l WHERE l.tenant_id=p_tenant AND l.root_id=p_root AND l.version_no=p_version AND l.origin='library' AND (plan->'copy_map') ? l.item_id) THEN RAISE EXCEPTION 'Library duplication authority not certified' USING ERRCODE='23503'; END IF;
+ -- Revalidate every copied pin against the currently authorized exact provider object.
+ IF p_args->>'action'='duplicate' THEN
+  FOR pin IN SELECT l.item_id,l.link_id FROM convay_private.studio_attachment_link l WHERE l.tenant_id=p_tenant AND l.root_id=p_root AND l.version_no=p_version AND (plan->'copy_map') ? l.item_id ORDER BY l.link_id LOOP
+   PERFORM convay_private.studio_attachment_object(p_tenant,p_root,p_version,pin.item_id,pin.link_id);
+  END LOOP;
+ END IF;
  FOR q IN SELECT value FROM jsonb_array_elements(plan->'tree') WHERE created ? (value->>'id') ORDER BY (value->>'level')::int,value->>'id' LOOP
   id:=q->>'id';
   SELECT key INTO source FROM jsonb_each_text(plan->'copy_map') WHERE value=id;
@@ -180,9 +184,9 @@ BEGIN
   row_data:=row_data||jsonb_build_object('id',id,'agenda_id',id,'agenda_reference',root->>'agenda_reference','agenda_title',q->>'title','parent_agenda_id',q->>'parent','agenda_level',q->'level','display_order',q->'order','approval_status','Draft','meeting_id','','meeting_title','','committee','','meeting_type','','submitted_by',v_name,'submitting_division','','submission_date','','created_at',statement_timestamp(),'studio_root_id',p_root,'studio_version_no',p_version);
   INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by) VALUES('bms.agenda',id,row_data,p_tenant,actor);
   IF source IS NOT NULL THEN
-   INSERT INTO convay_private.studio_attachment_link(tenant_id,root_id,version_no,item_id,origin,upload_id,display_order,sha256,file_name,mime_type,bytes)
-   SELECT p_tenant,p_root,p_version,id,'staged',upload_id,display_order,sha256,file_name,mime_type,bytes FROM convay_private.studio_attachment_link
-   WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND item_id=source AND origin='staged';
+   INSERT INTO convay_private.studio_attachment_link(tenant_id,root_id,version_no,item_id,origin,upload_id,document_id,document_version_id,library_storage_path,library_storage_version,display_order,sha256,file_name,mime_type,bytes)
+   SELECT p_tenant,p_root,p_version,id,origin,upload_id,document_id,document_version_id,library_storage_path,library_storage_version,display_order,sha256,file_name,mime_type,bytes FROM convay_private.studio_attachment_link
+   WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND item_id=source;
   END IF;
  END LOOP;
  FOR q IN SELECT value FROM jsonb_array_elements(plan->'tree') WHERE (plan->'changed_ids') ? (value->>'id') AND value->>'id'<>p_root ORDER BY (value->>'level')::int,value->>'id' LOOP
