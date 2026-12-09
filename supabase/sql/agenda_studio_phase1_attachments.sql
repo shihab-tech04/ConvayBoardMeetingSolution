@@ -55,7 +55,7 @@ BEGIN
  PERFORM convay_private.studio_validate_upload_metadata(p_name,p_mime,p_bytes,p_sha);
  -- A reservation is not proof of transfer or permission to publish. Bucket/origin
  -- and <=5 minute provider authorization are a separate trusted transport gate.
- IF NOT EXISTS(SELECT 1 FROM storage.buckets WHERE id='agenda-staging' AND NOT public AND file_size_limit<=15728640) THEN RAISE EXCEPTION 'Private staging bucket not certified' USING ERRCODE='23503'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM storage.buckets b WHERE b.id='agenda-staging' AND NOT b.public AND b.file_size_limit BETWEEN p_bytes AND 15728640) THEN RAISE EXCEPTION 'Private staging bucket not certified' USING ERRCODE='23503'; END IF;
  path:=p_tenant::text||'/'||encode(convert_to(p_root,'UTF8'),'hex')||'/'||id::text||'/original';
  INSERT INTO convay_private.studio_uploads(tenant_id,root_id,version_no,upload_id,creator_id,reserved_item_id,storage_path,file_name,mime_type,bytes,sha256)
  VALUES(p_tenant,p_root,p_version,id,actor,p_item,path,p_name,p_mime,p_bytes,p_sha);
