@@ -286,7 +286,7 @@ export function createEntityRegistry<T extends { id: string }>(
     const getRevision = useCallback((id: string) => store<T>(storageKey).versions.get(id), []);
     const getRevisionDecimal = useCallback((id: string) => store<T>(storageKey).decimalVersions.get(id), []);
     return {
-      items: state.items, add, update, remove, getById, getRevision, getRevisionDecimal, refresh,
+      items: state.items, add, update, remove, getById, getRevision, refresh, getRevisionDecimal,
       loading: !state.loaded && !NO_LEGACY_RECORDS.has(storageKey),
       error: state.error,
     };
