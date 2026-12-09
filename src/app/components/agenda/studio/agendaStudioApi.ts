@@ -314,6 +314,8 @@ export interface AgendaStudioBackendCapabilities {
   templateHashConfirmationAvailable: boolean;
   /** Phase 2 C07 submit/send authoritative RPC availability */
   c07SubmitAvailable: boolean;
+  /** Phase 2 C07 dual-role explicit self-approval RPC availability */
+  c07SelfApproveAvailable?: boolean;
   /** Phase 2 C08 review decision / self-approve authoritative RPC availability */
   c08DecideAvailable: boolean;
   /** Phase 2 C09 scoped comments/replies authoritative RPC availability */
@@ -351,6 +353,7 @@ export const DEFAULT_FAIL_CLOSED_CAPABILITIES: AgendaStudioBackendCapabilities =
   privateUploadStagingAvailable: false,
   templateHashConfirmationAvailable: false,
   c07SubmitAvailable: false,
+  c07SelfApproveAvailable: false,
   c08DecideAvailable: false,
   c09CommentsAvailable: false,
   c10VersionCreateAvailable: false,
@@ -1947,17 +1950,31 @@ export function createAgendaStudioRpcClient(
             REQUIRED_C01_C02_OPERATIONS.every((op) => opSet.has(op));
           const hasC04 = contractValid && opSet.has("recipients_search");
 
-          // Rev11 Batch 2B/3: Phase 2/3 capabilities fail closed UNLESS full C01/C02 + result +
-          // explicit server-confirmed phase feature flag AND exact required RPC operations are advertised.
-          const phase2Confirmed = contractValid && hasC01C02 && res.data.phase2_workflow_enabled === true;
-          const phase3Confirmed = contractValid && hasC01C02 && res.data.phase3_lifecycle_enabled === true;
+          // Rev12 Batch 2B/3: Phase 2/3 capabilities fail closed UNLESS full C01-C06 prerequisites,
+          // explicit server-confirmed phase feature flags AND exact required operation sets are declared.
+          const phase2Confirmed =
+            contractValid &&
+            hasC01C02 &&
+            hasC04 &&
+            hasC06 &&
+            res.data.phase2_workflow_enabled === true;
+          const phase3Confirmed =
+            phase2Confirmed &&
+            res.data.phase3_lifecycle_enabled === true;
 
           const hasC07 = phase2Confirmed && opSet.has("send_submit");
-          const hasC08 = phase2Confirmed && opSet.has("review_decision");
-          const hasC09 = phase2Confirmed && opSet.has("comment_post");
-          const hasC10Create = (phase2Confirmed || phase3Confirmed) && opSet.has("version_create");
+          const hasC08 = phase2Confirmed && hasC07 && opSet.has("review_decision");
+          const hasC07SelfApprove = hasC07 && hasC08 && opSet.has("self_approve");
+          const hasC09 =
+            phase2Confirmed &&
+            hasC07 &&
+            opSet.has("comment_post") &&
+            opSet.has("comment_reply") &&
+            opSet.has("comments_read");
+          const hasC10Create = phase2Confirmed && hasC07 && opSet.has("version_create");
           const hasC10Lifecycle =
             phase3Confirmed &&
+            hasC10Create &&
             opSet.has("version_reopen") &&
             opSet.has("version_archive") &&
             opSet.has("version_restore");
@@ -1979,6 +1996,7 @@ export function createAgendaStudioRpcClient(
             privateUploadStagingAvailable: hasAllC05Ops,
             templateHashConfirmationAvailable: hasC06,
             c07SubmitAvailable: hasC07,
+            c07SelfApproveAvailable: hasC07SelfApprove,
             c08DecideAvailable: hasC08,
             c09CommentsAvailable: hasC09,
             c10VersionCreateAvailable: hasC10Create,

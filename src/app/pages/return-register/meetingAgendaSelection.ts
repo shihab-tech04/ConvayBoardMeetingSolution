@@ -3,6 +3,8 @@
  */
 import type { AgendaSubmission } from "../../data/boardMeetingData";
 import type { SelectedAgendaEntry } from "../../components/forms/AgendaDocumentStep";
+import { selectBindableApprovedAgendaVersion } from "../../components/agenda/studio/agendaLifecycleIntegration";
+import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
 
 export function parseOptionalMeetingAgendas(raw: unknown): SelectedAgendaEntry[] | null {
   try {
@@ -63,7 +65,12 @@ export function isAgendaMeetingReady(
   if (agenda.archived_at || agenda.parent_agenda_id != null || agenda.approval_status !== "Approved") return false;
   const readiness = (agenda as { meeting_readiness?: string }).meeting_readiness;
   if (readiness && readiness !== "Meeting Ready") return false;
-  return !hasUnapprovedActiveAgendaDescendant(agenda, allAgendas);
+  if (hasUnapprovedActiveAgendaDescendant(agenda, allAgendas)) return false;
+  if (isStudioManagedAgendaTree(agenda, allAgendas)) {
+    const bindCheck = selectBindableApprovedAgendaVersion(agenda);
+    if (!bindCheck.eligible) return false;
+  }
+  return true;
 }
 
 /** Empty selection is valid; a stale, draft, archived or non-ready selection isn't. */

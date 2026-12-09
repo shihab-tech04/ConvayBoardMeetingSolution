@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Archive,
   ArrowLeft,
   CheckCircle2,
   Edit2,
@@ -11,6 +12,7 @@ import {
   MessageSquare,
   RefreshCw,
   RotateCcw,
+  RotateCw,
   Send,
   X,
   XCircle,
@@ -36,7 +38,7 @@ import {
   resolveAuthorizedAgendaProjection,
   summarizeApprovalProgress,
 } from "./agendaPermissionsAndApproval";
-import type { AgendaStudioMetadata } from "./agendaStudioTypes";
+import type { AgendaStudioMetadata, AgendaVersionSnapshot } from "./agendaStudioTypes";
 import { AgendaTimelineView, AgendaVersionsView } from "./AgendaVersionsAndTimeline";
 
 export interface AgendaReviewWorkspaceProps {
@@ -75,6 +77,16 @@ export interface AgendaReviewWorkspaceProps {
     parentCommentId?: string | null;
   }) => Promise<boolean>;
   onPreviewDocument: (docId: string, versionId?: string) => void;
+  onReopenAgenda?: () => Promise<boolean> | void;
+  onArchiveAgenda?: () => Promise<boolean> | void;
+  onRestoreAgenda?: () => Promise<boolean> | void;
+  canLifecycleManage?: boolean;
+  onFetchExactHistoricalSnapshot?: (
+    versionNumber: number,
+  ) => Promise<
+    | { ok: true; snapshot: AgendaVersionSnapshot; readOnly: true }
+    | { ok: false; error: string }
+  >;
   onCloseModal?: () => void;
 }
 
@@ -110,6 +122,11 @@ export function AgendaReviewWorkspace({
   onReject,
   onPostComment,
   onPreviewDocument,
+  onReopenAgenda,
+  onArchiveAgenda,
+  onRestoreAgenda,
+  canLifecycleManage = false,
+  onFetchExactHistoricalSnapshot,
   onCloseModal,
 }: AgendaReviewWorkspaceProps) {
   const copy = AGENDA_STUDIO_COPY[locale].review;
@@ -264,6 +281,32 @@ export function AgendaReviewWorkspace({
     progress.validSet &&
     (scope.canApproveRound || scope.canRequestRevisionRound || scope.canRejectRound);
   const hasRecovery = Boolean(partialRecovery && partialRecovery.rootId === root.id);
+  const isActiveRound = ["Pending Approval", "Partially Approved"].includes(projection.displayedStatus);
+  const isArchivedRoot = Boolean(displayRoot.archived_at || projection.displayedStatus === "Archived");
+  const isBoundToMeeting = Boolean(displayRoot.meeting_id && displayRoot.meeting_id.trim().length > 0);
+  const canTriggerLifecycleActor = scope.isMaker || (!access.error && hasAccess("agd_approve", access));
+  const showReopenBtn =
+    Boolean(onReopenAgenda) &&
+    canLifecycleManage &&
+    !projection.isHistoricalOnly &&
+    canTriggerLifecycleActor &&
+    !isActiveRound &&
+    !isArchivedRoot &&
+    ["Approved", "Rejected"].includes(projection.displayedStatus);
+  const showArchiveBtn =
+    Boolean(onArchiveAgenda) &&
+    canLifecycleManage &&
+    !projection.isHistoricalOnly &&
+    canTriggerLifecycleActor &&
+    !isActiveRound &&
+    !isArchivedRoot &&
+    !isBoundToMeeting;
+  const showRestoreBtn =
+    Boolean(onRestoreAgenda) &&
+    canLifecycleManage &&
+    !projection.isHistoricalOnly &&
+    canTriggerLifecycleActor &&
+    isArchivedRoot;
 
   if (!projection.authorized) {
     return (
@@ -352,6 +395,39 @@ export function AgendaReviewWorkspace({
               disabled={busy}
             >
               {copy.createNewVersion} (v{studioMeta.business_version + 1})
+            </Button>
+          )}
+          {showReopenBtn && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={RotateCw}
+              onClick={() => void onReopenAgenda?.()}
+              disabled={busy}
+            >
+              {copy.reopenAgenda}
+            </Button>
+          )}
+          {showArchiveBtn && (
+            <Button
+              variant="ghost"
+              size="sm"
+              leadingIcon={Archive}
+              onClick={() => void onArchiveAgenda?.()}
+              disabled={busy}
+            >
+              {copy.archiveAgenda}
+            </Button>
+          )}
+          {showRestoreBtn && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={RotateCcw}
+              onClick={() => void onRestoreAgenda?.()}
+              disabled={busy}
+            >
+              {copy.restoreAgenda}
             </Button>
           )}
           {onCloseModal && (
@@ -1201,6 +1277,7 @@ export function AgendaReviewWorkspace({
           studioMeta={displayMeta}
           locale={locale}
           canViewSnapshotVersion={scope.canViewSnapshotVersion}
+          onFetchExactHistoricalSnapshot={onFetchExactHistoricalSnapshot}
           resolveUserName={resolveUserName}
         />
       )}

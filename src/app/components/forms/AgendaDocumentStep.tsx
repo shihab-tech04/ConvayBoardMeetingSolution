@@ -1,4 +1,6 @@
 import { hasUnapprovedActiveAgendaDescendant, isAgendaMeetingReady } from "../../pages/return-register/meetingAgendaSelection";
+import { selectBindableApprovedAgendaVersion } from "../agenda/studio/agendaLifecycleIntegration";
+import { isStudioManagedAgendaTree } from "../agenda/studio/agendaValidationAndReadiness";
 /**
  * AgendaDocumentStep — Step 2 custom renderer.
  *
@@ -87,9 +89,32 @@ function agendaReadinessLabel(agenda: AgendaSubmission, allAgendas: AgendaSubmis
     return { label: "Partially Approved", color: "amber", schedulingBlocked: true };
   }
   // Match the same policy used by Meeting Review and save validation.
+  if (isStudioManagedAgendaTree(agenda, allAgendas)) {
+    const bindCheck = selectBindableApprovedAgendaVersion(agenda);
+    if (!bindCheck.eligible) {
+      return { label: "Approved — Snapshot unverified", color: "amber", schedulingBlocked: true };
+    }
+    if (!isAgendaMeetingReady(agenda, allAgendas)) {
+      const mr = (agenda as { meeting_readiness?: string }).meeting_readiness;
+      return {
+        label: `Approved — ${mr && mr !== "Meeting Ready" ? mr : "Child approval required"}`,
+        color: "amber",
+        schedulingBlocked: true,
+      };
+    }
+    return {
+      label: `Approved v${bindCheck.candidate.approvedVersionNo} ✓ Meeting Ready`,
+      color: "emerald",
+      schedulingBlocked: false,
+    };
+  }
   const mr = (agenda as { meeting_readiness?: string }).meeting_readiness;
   if (!isAgendaMeetingReady(agenda, allAgendas)) {
-    return { label: `Approved — ${mr || "Child approval required"}`, color: "amber", schedulingBlocked: true };
+    return {
+      label: `Approved — ${mr && mr !== "Meeting Ready" ? mr : "Child approval required"}`,
+      color: "amber",
+      schedulingBlocked: true,
+    };
   }
   return { label: "Approved ✓ Meeting Ready", color: "emerald", schedulingBlocked: false };
 }

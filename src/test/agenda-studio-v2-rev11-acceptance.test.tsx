@@ -193,7 +193,7 @@ function makeStudioRoot(
   const meta = createDefaultStudioMetadata({
     business_version: 1,
     round_version: 1,
-    template_key: "corporate_executive",
+    template_key: "classic_board",
     template_revision: 1,
     template_confirmed: true,
     template_confirmed_sha256: "abc123sha",
@@ -282,7 +282,7 @@ function makeFrozenSnapshot(
     frozen_at: "2026-06-02T10:00:00Z",
     frozen_by: "Farhan Maker",
     approval_status: status,
-    template_key: "corporate_executive",
+    template_key: "classic_board",
     template_revision: 1,
     recipients_to: [
       { user_id: "USR-CHK-1", name: "Tariq Approver", email: "tariq@convay.test" },
@@ -987,9 +987,11 @@ describe("Rev11 Batch 2B: Capability gating, coordinated C07/C08/C09/C10 flows, 
               operations: [
                 "setup_create",
                 "setup_update",
+                "recipients_search",
                 "draft_read",
                 "draft_save_batch",
                 "item_mutate",
+                "template_confirm",
                 "result",
                 "send_submit",
                 "self_approve",
@@ -1631,9 +1633,9 @@ describe("Rev11 Batch 3: C11/C12 History Integrity, C14 Deep-Links, C15 Meeting 
       probeCapabilities: vi.fn(),
       lookupOperationResult: vi.fn(),
       resetCapabilityCache: vi.fn(),
-      invoke: vi.fn().mockResolvedValue({
+      invoke: vi.fn(async (_op, req) => ({
         ok: true,
-        request_id: createStudioRequestId(),
+        request_id: req.request_id,
         revision: "8",
         data: {
           meeting_id: "MTG-500",
@@ -1642,7 +1644,7 @@ describe("Rev11 Batch 3: C11/C12 History Integrity, C14 Deep-Links, C15 Meeting 
           bound_content_sha256: "abc123sha",
           meeting_revision: "8",
         },
-      }),
+      })),
     };
     const bindRes = await bindApprovedAgendaVersionToMeeting({
       rpcClient,
@@ -1678,16 +1680,16 @@ describe("Rev11 Batch 3: C11/C12 History Integrity, C14 Deep-Links, C15 Meeting 
       probeCapabilities: vi.fn(),
       lookupOperationResult: vi.fn(),
       resetCapabilityCache: vi.fn(),
-      invoke: vi.fn().mockResolvedValue({
+      invoke: vi.fn(async (_op, req) => ({
         ok: true,
-        request_id: createStudioRequestId(),
+        request_id: req.request_id,
         revision: "2",
         data: {
           promoted_agenda_id: "AGD-FORMAL-99",
           source_temp_agenda_id: "TEMP-LIVE-1",
           source_meeting_id: "MTG-900",
         },
-      }),
+      })),
     };
     const promoRes = await promoteTemporaryAgendaToStudio({
       rpcClient,
