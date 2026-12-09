@@ -198,4 +198,60 @@ BEGIN
  IF has_function_privilege('authenticated','convay_private.studio_deliver_round_notification(uuid,uuid)','EXECUTE') OR has_function_privilege('service_role','convay_private.studio_deliver_round_notification(uuid,uuid)','EXECUTE') THEN RAISE EXCEPTION 'Private notification worker exposed';END IF;n:=n+1;
  RAISE NOTICE 'C14_SUBMIT_DECISION_INBOX_PRIVATE_PASS % cases',n;
 END $$;
+-- Actual private mutation paths, beyond the earlier pure decision planner.
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222';
+ c uuid:='33333333-3333-4333-8333-333333333333'; d jsonb; o jsonb; q jsonb; p jsonb; r text; i text; h text; ah text; path text;
+ bytes bytea:=convert_to('%PDF-1.4 isolated terminal artifact','UTF8'); scenario text; expected text; rev jsonb; voters jsonb; req uuid; n int:=0;
+BEGIN
+ INSERT INTO public.convay_permissions VALUES('agd_review','Active') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_role_permissions VALUES(2,'agd_review');
+ FOREACH scenario IN ARRAY ARRAY['rejected','revision_requested','self_only','self_partial'] LOOP
+  PERFORM set_config('test.actor',a::text,true);
+  voters:=CASE WHEN scenario='self_only' THEN jsonb_build_array(a) ELSE jsonb_build_array(a,b) END;
+  d:=convay_private.studio_create_draft(t,'Terminal fixture '||scenario,voters,'[]');r:=d->'root'->>'id';
+  d:=convay_private.studio_apply_hierarchy(t,r,1,d->'revisions'->r,jsonb_build_object('action','add','target_parent_id',r,'target_order',1,'title','Review item','revisions',d->'revisions'));
+  i:=d->'created_ids'->>0;
+  d:=convay_private.studio_save_batch(t,r,1,d->'revisions'->r,jsonb_build_array(
+   jsonb_build_object('item_id',r,'expected_revision',d->'revisions'->r,'field_patch',jsonb_build_object('governance_body_id','body-1','meeting_type','Regular','submitting_division','Board office','owner_user_id',a,'presenter_user_id',b)),
+   jsonb_build_object('item_id',i,'expected_revision',d->'revisions'->i,'field_patch',jsonb_build_object('description','<p>Terminal round</p>','estimated_duration','15'))),'{"subject":"Terminal","message":"Review"}');
+  h:=convay_private.studio_content_hash(d->'root',d->'items',d->'root'->'agenda_studio',d->'links',d->'staged_attachments');
+  d:=convay_private.studio_confirm_template(t,r,1,d->'revisions'->r,'classic_board',1,h);rev:=d->'revisions'->r;
+  ah:=encode(sha256(bytes),'hex');path:=t::text||'/'||encode(convert_to(r,'UTF8'),'hex')||'/1/'||ah||'/print.pdf';
+  INSERT INTO storage.objects VALUES('agenda-artifacts',path,'v1',jsonb_build_object('size',octet_length(bytes),'mimetype','application/pdf'));
+  q:=jsonb_build_object('to_user_ids',voters,'cc_user_ids','[]'::jsonb,'subject','Terminal','message','Review','template_key','classic_board','template_revision',1,'content_sha256',h,'self_approve',scenario IN ('self_only','self_partial'));
+  p:=jsonb_build_object('locale','en','renderer_revision','isolated-fixture-only','organization','{}'::jsonb,'assets','{}'::jsonb,'content_sha256',h,'artifact_sha256',ah);
+  req:=gen_random_uuid();
+  IF scenario='self_only' THEN
+   UPDATE convay_private.tenant_memberships SET membership_role='member' WHERE tenant_id=t AND user_id=a;
+   BEGIN PERFORM convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes);RAISE EXCEPTION 'Non-admin self approval accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+   IF EXISTS(SELECT 1 FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r) THEN RAISE EXCEPTION 'Denied self vote leaked snapshot';END IF;n:=n+1;
+   UPDATE convay_private.tenant_memberships SET membership_role='tenant_admin' WHERE tenant_id=t AND user_id=a;
+  END IF;
+  o:=convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes);
+  expected:=CASE scenario WHEN 'self_only' THEN 'Approved' WHEN 'self_partial' THEN 'Partially Approved' ELSE 'Pending Approval' END;
+  IF o->>'status'<>expected THEN RAISE EXCEPTION 'Incorrect submission state for %: %',scenario,o;END IF;n:=n+1;
+  IF scenario IN ('rejected','revision_requested') THEN
+   PERFORM set_config('test.actor',c::text,true);
+   BEGIN PERFORM convay_private.studio_review_decision(t,r,1,gen_random_uuid(),o->'revision',jsonb_build_object('decision',scenario,'reason','Denied actor'));RAISE EXCEPTION 'Cross tenant vote accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+   PERFORM set_config('test.actor',b::text,true);
+   BEGIN PERFORM convay_private.studio_review_decision(t,r,1,gen_random_uuid(),o->'revision',jsonb_build_object('decision',scenario,'reason','  '));RAISE EXCEPTION 'Blank reason accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+   d:=convay_private.studio_review_decision(t,r,1,gen_random_uuid(),o->'revision',jsonb_build_object('decision',scenario,'reason','Required change'));
+   expected:=CASE scenario WHEN 'rejected' THEN 'Rejected' ELSE 'Revision Requested' END;
+   IF d->>'status'<>expected OR (SELECT count(*) FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r AND decision='closed_unvoted')<>1 OR EXISTS(SELECT 1 FROM convay_private.studio_publications WHERE tenant_id=t AND root_id=r) THEN RAISE EXCEPTION 'Incorrect terminal round %',d;END IF;n:=n+1;
+   PERFORM set_config('test.actor',a::text,true);
+   BEGIN PERFORM convay_private.studio_review_decision(t,r,1,gen_random_uuid(),d->'revision','{"decision":"approved"}');RAISE EXCEPTION 'Closed round accepted vote';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+  ELSE
+   IF (SELECT count(*) FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r AND user_id=a AND decision='approved')<>1 THEN RAISE EXCEPTION 'Self vote not exactly once';END IF;n:=n+1;
+   IF convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Self vote replay changed';END IF;n:=n+1;
+   IF scenario='self_partial' THEN
+    PERFORM set_config('test.actor',b::text,true);
+    d:=convay_private.studio_review_decision(t,r,1,gen_random_uuid(),o->'revision','{"decision":"approved"}');
+    IF d->>'status'<>'Approved' THEN RAISE EXCEPTION 'Self-partial round failed final approval';END IF;n:=n+1;
+   END IF;
+  END IF;
+  IF EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.tenant_id=t AND e.payload->>'studio_root_id'=r AND e.payload->>'approval_status'<>CASE scenario WHEN 'rejected' THEN 'Rejected' WHEN 'revision_requested' THEN 'Revision Requested' ELSE 'Approved' END) THEN RAISE EXCEPTION 'Terminal registry diverged';END IF;n:=n+1;
+ END LOOP;
+ RAISE NOTICE 'C07_C08_REJECT_RETURN_SELF_APPROVAL_PRIVATE_PASS % cases',n;
+END $$;
 ROLLBACK;
