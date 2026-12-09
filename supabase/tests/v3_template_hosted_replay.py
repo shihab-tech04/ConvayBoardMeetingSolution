@@ -364,18 +364,47 @@ def verify_lifecycle(migrations,sql):
     return True
 
 
+def pending_live_scope_sql(root):
+    frozen = root / "supabase/sql/convay_lifecycle_transactions.sql"
+    assert batch_source_hash(frozen) == "0d99c8096cf92775ca5470c6a8ead602163d8ba2"
+    marker = "create or replace function public.convay_commit_live_attendance("
+    source = frozen.read_text()
+    candidate = (root / "supabase/sql/convay_widget_live_scope_replacement_candidate.sql").read_text()
+    assert source.count(marker) == 1 and candidate.count(marker) == 1
+    assert candidate.split(marker, 1)[1].split("DO $postflight$", 1)[0].rstrip() == source.split(marker, 1)[1].rsplit("COMMIT;", 1)[0].rstrip()
+    return candidate
+
+
+def assert_pending_live_scope_refuses_active(migrations, sql, root):
+    if not verify_lifecycle(migrations, sql):
+        return
+    try:
+        sql(pending_live_scope_sql(root))
+    except RuntimeError as exc:
+        assert "Active meeting sessions; lifecycle replacement must not proceed" in str(exc), str(exc)
+    else:
+        raise AssertionError("Pending live scope replacement accepted an active meeting")
+    assert verify_lifecycle(migrations, sql)
+    print("PENDING_LIVE_SCOPE_ACTIVE_INSTALL_REFUSED_PRIOR_FUNCTIONS_PRESERVED", flush=True)
+
+
 def apply_pending_live_scope_fixture(migrations,sql,root):
-    # Existing hosted additive lifecycle leaves the four live functions intact.
-    # Run the remaining frozen scope hardening only in the isolated lane,
-    # after proving legacy physical/virtual/hybrid closure with actual prior SQL.
     assert verify_lifecycle(migrations,sql)
-    file=root/"supabase/sql/convay_lifecycle_transactions.sql"
-    assert batch_source_hash(file)=="0d99c8096cf92775ca5470c6a8ead602163d8ba2"
-    source=file.read_text()
-    marker="create or replace function public.convay_commit_live_attendance("
-    assert source.count(marker)==1 and source.rstrip().endswith("COMMIT;")
-    sql("BEGIN;\n"+source[source.index(marker):])
-    print("ISOLATED_ONLY_PENDING_LIVE_SCOPE_REPLACEMENT_APPLIED",flush=True)
+    candidate = pending_live_scope_sql(root)
+    # Save exact prior definitions, with existing grants and trigger identity unchanged.
+    old = [sql("select pg_get_functiondef('" + sig + "'::regprocedure);", tuples=True).rstrip() + ";" for sig in LIFECYCLE_PRIOR_LIVE]
+    sql(candidate)
+    upgraded = {sig: metadata(sql, sig) for sig in LIFECYCLE_PRIOR_LIVE}
+    for sig, baseline in LIFECYCLE_PRIOR_LIVE.items():
+        assert upgraded[sig][0] != baseline[0] and upgraded[sig][1:] == baseline[1:], (sig, upgraded[sig])
+    for sig, baseline in LIFECYCLE_EXPECTED.items():
+        assert metadata(sql, sig) == baseline
+    # Disposable-only exact replacement rollback, then reapply the candidate.
+    sql("BEGIN;\n" + "\n".join(old) + "\nCOMMIT;")
+    assert verify_lifecycle(migrations, sql)
+    sql(candidate)
+    assert {sig: metadata(sql, sig) for sig in LIFECYCLE_PRIOR_LIVE} == upgraded
+    print("PENDING_ONLY_LIVE_SCOPE_INSTALL_EXACT_ROLLBACK_REAPPLY_PASS", flush=True)
 
 
 def metadata(sql, signature):

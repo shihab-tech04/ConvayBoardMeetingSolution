@@ -42,6 +42,7 @@ fixture_insert([
   "approval_status":"In Progress","mode":"Physical","organizer_user_id":root["id"]}),
  ("bms.liveSessions",session,{"id":session,"meeting_id":physical,"session_status":"active"}),
  ("bms.attendance",attendance,{"id":attendance,"meeting_id":physical,"check_out_time":"","signed":"No"})],"NULL")
+hosted_template["assert_pending_live_scope_refuses_active"](migrations,sql,ROOT)
 req=rid()
 end_intent={"seal_attendance":True,"note":"Meeting closed"}
 closed=lifecycle("adjourn",physical,req,1,end_intent)
