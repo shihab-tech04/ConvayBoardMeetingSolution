@@ -77,6 +77,18 @@ export const AGENDA_STUDIO_COPY: Record<
       editRecipients: string;
       privateUploadUnavailableTitle: string;
       privateUploadUnavailableBody: string;
+      purposeRequired: string;
+      selectedItemTitleAria: string;
+      resizeOutline: string;
+      resizePreview: string;
+      zoomOutAria: string;
+      zoomInAria: string;
+      zoomFitLabel: string;
+      uploadingPct: string;
+      filePrivacyNotice: string;
+      selectFileAction: string;
+      removeItemConfirmMessage: string;
+      unlinkDocConfirmMessage: string;
     };
     templates: {
       heading: string;
@@ -84,6 +96,10 @@ export const AGENDA_STUDIO_COPY: Record<
       backToBuilder: string;
       continueToPreview: string;
       continueToSend: string;
+      items: Record<
+        "classic_board" | "modern_corporate" | "formal_governance" | "compact_agenda",
+        { title: string; summary: string }
+      >;
     };
     finalPreview: {
       heading: string;
@@ -99,11 +115,24 @@ export const AGENDA_STUDIO_COPY: Record<
       ccLabel: string;
       subjectLabel: string;
       messageLabel: string;
+      messagePlaceholder: string;
       unanimousNotice: string;
+      approvalRecordingNotice: string;
+      soleSelfApproveNotice: string;
+      partialSelfApproveNotice: string;
       saveDraft: string;
       sendForApproval: string;
       sendAndApproveOwn: string;
       sendAndApprovePart: string;
+      editRecipientsSetup: string;
+      noApproversSelected: string;
+      none: string;
+      youSuffix: string;
+      ineligibleApproversPrefix: string;
+      ineligibleApproversSuffix: string;
+      selfApprovalPartialFailure: string;
+      retryRecordingApproval: string;
+      versionSnapshotPreview: string;
     };
     dirtyClose: {
       title: string;
@@ -144,7 +173,10 @@ export const AGENDA_STUDIO_COPY: Record<
       libraryDuplicatePin: string;
       libraryAttached: string;
       libraryUnlinked: string;
+      libraryAmbiguousUnlink: string;
       stagedUnlinked: string;
+      savePendingUnknownReconcile: string;
+      signedUrlPolicyBlocked: string;
       unsavedChangesTitle: string;
       unsavedSetupMessage: string;
       unsavedBuilderMessage: string;
@@ -228,6 +260,18 @@ export const AGENDA_STUDIO_COPY: Record<
       privateUploadUnavailableTitle: "Private agenda upload staging unavailable",
       privateUploadUnavailableBody:
         "Fresh agenda attachments stay private until final approval and require backend staging service (C05), which is not deployed on this environment yet. You can still link an authorized Document Library version.",
+      purposeRequired: "Purpose is required.",
+      selectedItemTitleAria: "Selected item title",
+      resizeOutline: "Resize outline panel",
+      resizePreview: "Resize preview panel",
+      zoomOutAria: "Zoom out preview",
+      zoomInAria: "Zoom in preview",
+      zoomFitLabel: "Fit",
+      uploadingPct: "Uploading to private draft storage…",
+      filePrivacyNotice: "Files remain private to the maker until this agenda reaches final approval.",
+      selectFileAction: "Select File to Upload",
+      removeItemConfirmMessage: "Remove this agenda item and any child items under it?",
+      unlinkDocConfirmMessage: "Remove this document link from the agenda item?",
     },
     templates: {
       heading: "Select Document Format",
@@ -235,6 +279,24 @@ export const AGENDA_STUDIO_COPY: Record<
       backToBuilder: "Back",
       continueToPreview: "Continue",
       continueToSend: "Continue",
+      items: {
+        classic_board: {
+          title: "Classic board agenda",
+          summary: "Formal top header, governance summary table, and numbered sections.",
+        },
+        modern_corporate: {
+          title: "Modern corporate",
+          summary: "Clean typography, calm borderless sections, and spacious breathing room.",
+        },
+        formal_governance: {
+          title: "Formal governance",
+          summary: "Full executive dossier cover block, accountability table, and structured decisions.",
+        },
+        compact_agenda: {
+          title: "Compact agenda",
+          summary: "Space-efficient multi-item layout keeping full content and attachments.",
+        },
+      },
     },
     finalPreview: {
       heading: "Final Preview",
@@ -250,11 +312,24 @@ export const AGENDA_STUDIO_COPY: Record<
       ccLabel: "CC (View & Comment Only)",
       subjectLabel: "Subject",
       messageLabel: "Cover Message",
+      messagePlaceholder: "Optional context or summary note for approvers and CC recipients…",
       unanimousNotice: "Sending freezes this version snapshot, all item content, hierarchy, attachment versions, template format, and recipient list.",
+      approvalRecordingNotice: "Submission records this version and recipient assignments in Convay SQL; outbound email notification delivery requires backend notification webhook configuration.",
+      soleSelfApproveNotice: "You are the sole selected To approver with dual Maker + Checker permissions. Choosing Save draft keeps it as Draft without approving; choosing Send & Approve Own Agenda explicitly records submission and your sole approval.",
+      partialSelfApproveNotice: "You are one of {count} To approvers. Choosing Send & Approve My Part records your approval immediately while remaining approvers stay Pending until unanimous approval.",
       saveDraft: "Save draft",
       sendForApproval: "Send for approval",
       sendAndApproveOwn: "Send & Approve Own Agenda",
       sendAndApprovePart: "Send & Approve My Part",
+      editRecipientsSetup: "Edit Recipients & Setup",
+      noApproversSelected: "No approvers selected — edit recipients before sending.",
+      none: "None",
+      youSuffix: " (You)",
+      ineligibleApproversPrefix: "Ineligible approver(s) selected (",
+      ineligibleApproversSuffix: "). Update recipients in Setup before sending.",
+      selfApprovalPartialFailure: "Version v{version} submission succeeded, but your self-approval did not complete: ",
+      retryRecordingApproval: "Retry Recording My Approval",
+      versionSnapshotPreview: "Exact Version v{version} Snapshot Preview",
     },
     dirtyClose: {
       title: "Unsaved Changes",
@@ -295,7 +370,10 @@ export const AGENDA_STUDIO_COPY: Record<
       libraryDuplicatePin: "This exact document version is already pinned to this agenda item.",
       libraryAttached: "Document version pinned.",
       libraryUnlinked: "Document unlinked.",
+      libraryAmbiguousUnlink: "Multiple pinned versions of this document exist on this item. Select the exact version pin to unlink.",
       stagedUnlinked: "Private draft attachment removed.",
+      savePendingUnknownReconcile: "Previous save outcome is uncertain. Verify server state before submitting a new edit.",
+      signedUrlPolicyBlocked: "Signed storage URL failed origin, redirect, or expiry policy check. Upload/download aborted safely.",
       unsavedChangesTitle: "Unsaved Changes",
       unsavedSetupMessage: "You have unsaved changes to this agenda's setup. Save or discard them before leaving.",
       unsavedBuilderMessage: "You have unsaved draft changes. Save your draft or discard unsaved changes before leaving.",
@@ -378,6 +456,18 @@ export const AGENDA_STUDIO_COPY: Record<
       privateUploadUnavailableTitle: "ব্যক্তিগত এজেন্ডা আপলোড স্টেজিং উপলব্ধ নয়",
       privateUploadUnavailableBody:
         "নতুন এজেন্ডা সংযুক্তি চূড়ান্ত অনুমোদনের আগে ব্যক্তিগত থাকে এবং ব্যাকএন্ড স্টেজিং সার্ভিস (C05) প্রয়োজন, যা এখনো এই পরিবেশে চালু নয়। আপনি অনুমোদিত ডকুমেন্ট লাইব্রেরি সংস্করণ যুক্ত করতে পারবেন।",
+      purposeRequired: "উদ্দেশ্য নির্বাচন করা আবশ্যক।",
+      selectedItemTitleAria: "নির্বাচিত আইটেমের শিরোনাম",
+      resizeOutline: "কাঠামো প্যানেলের প্রস্থ পরিবর্তন করুন",
+      resizePreview: "প্রিভিউ প্যানেলের প্রস্থ পরিবর্তন করুন",
+      zoomOutAria: "প্রিভিউ ছোট করুন",
+      zoomInAria: "প্রিভিউ বড় করুন",
+      zoomFitLabel: "ফিট",
+      uploadingPct: "ব্যক্তিগত খসড়া স্টোরেজে আপলোড হচ্ছে…",
+      filePrivacyNotice: "চূড়ান্ত অনুমোদন না হওয়া পর্যন্ত ফাইলগুলো কেবল প্রস্তুতকারকের জন্য ব্যক্তিগত থাকবে।",
+      selectFileAction: "আপলোডের জন্য ফাইল নির্বাচন করুন",
+      removeItemConfirmMessage: "এই এজেন্ডা আইটেম এবং এর অধীনস্থ উপ-আইটেমগুলো সরিয়ে ফেলতে চান?",
+      unlinkDocConfirmMessage: "এজেন্ডা আইটেম থেকে এই নথির সংযোগ বিচ্ছিন্ন করতে চান?",
     },
     templates: {
       heading: "ডকুমেন্ট ফরম্যাট নির্বাচন করুন",
@@ -385,6 +475,24 @@ export const AGENDA_STUDIO_COPY: Record<
       backToBuilder: "ফিরুন",
       continueToPreview: "এগিয়ে যান",
       continueToSend: "এগিয়ে যান",
+      items: {
+        classic_board: {
+          title: "ক্লাসিক বোর্ড এজেন্ডা",
+          summary: "প্রচলিত শীর্ষ শিরোনাম, গভর্ন্যান্স সারসংক্ষেপ ছক এবং ক্রমিক অনুচ্ছেদ।",
+        },
+        modern_corporate: {
+          title: "মডার্ন কর্পোরেট",
+          summary: "পরিচ্ছন্ন টাইপোগ্রাফি, সীমানাবিহীন অনুচ্ছেদ এবং সুবিন্যস্ত পরিসর।",
+        },
+        formal_governance: {
+          title: "ফরমাল গভর্ন্যান্স",
+          summary: "পূর্ণাঙ্গ নির্বাহী কভার ব্লক, দায়বদ্ধতা সারণি এবং সুসংগঠিত সিদ্ধান্ত।",
+        },
+        compact_agenda: {
+          title: "কম্প্যাক্ট এজেন্ডা",
+          summary: "সকল বিষয়বস্তু ও সংযুক্তি অক্ষুণ্ণ রেখে স্থান-সাশ্রয়ী বিন্যাস।",
+        },
+      },
     },
     finalPreview: {
       heading: "চূড়ান্ত প্রিভিউ",
@@ -400,11 +508,24 @@ export const AGENDA_STUDIO_COPY: Record<
       ccLabel: "সিসি (শুধু দেখা ও মন্তব্য)",
       subjectLabel: "বিষয়",
       messageLabel: "বার্তা",
+      messagePlaceholder: "অনুমোদনকারী ও সিসি প্রাপকদের জন্য ঐচ্ছিক নোট লিখুন…",
       unanimousNotice: "প্রেরণ করলে এই সংস্করণের বিষয়বস্তু, ক্রম, সংযুক্তি সংস্করণ, টেমপ্লেট এবং প্রাপক তালিকা স্থায়ীভাবে ফ্রিজ হবে।",
+      approvalRecordingNotice: "প্রেরণের মাধ্যমে এই সংস্করণ ও প্রাপক তালিকা কনভে SQL-এ সংরক্ষিত হয়; ইমেইল বিজ্ঞপ্তি পাঠাতে ব্যাকএন্ড ওয়েবহুক কনফিগারেশন প্রয়োজন।",
+      soleSelfApproveNotice: "আপনি একমাত্র To অনুমোদনকারী (প্রস্তুতকারক + অনুমোদনকারী)। খসড়া সংরক্ষণ করলে অবস্থা খসড়া থাকবে; পাঠান ও নিজ এজেন্ডা অনুমোদন করুন বেছে নিলে প্রেরণ ও অনুমোদন সংরক্ষিত হবে।",
+      partialSelfApproveNotice: "আপনি {count} জন To অনুমোদনকারীর একজন। পাঠান ও আমার অংশ অনুমোদন করুন বেছে নিলে আপনার অংশ অনুমোদিত হবে এবং বাকিরা বাকি থাকবেন।",
       saveDraft: "খসড়া সংরক্ষণ",
       sendForApproval: "অনুমোদনের জন্য পাঠান",
       sendAndApproveOwn: "পাঠান ও নিজ এজেন্ডা অনুমোদন করুন",
       sendAndApprovePart: "পাঠান ও আমার অংশ অনুমোদন করুন",
+      editRecipientsSetup: "প্রাপক ও সেটআপ সম্পাদনা",
+      noApproversSelected: "কোনো অনুমোদনকারী নির্বাচিত হয়নি — পাঠানোর আগে প্রাপক নির্বাচন করুন।",
+      none: "নেই",
+      youSuffix: " (আপনি)",
+      ineligibleApproversPrefix: "অনুপযুক্ত অনুমোদনকারী নির্বাচিত হয়েছে (",
+      ineligibleApproversSuffix: ")। পাঠানোর আগে সেটআপে প্রাপক হালনাগাদ করুন।",
+      selfApprovalPartialFailure: "সংস্করণ v{version} প্রেরণ সফল হয়েছে, কিন্তু আপনার স্ব-অনুমোদন সম্পন্ন হয়নি: ",
+      retryRecordingApproval: "পুনরায় অনুমোদন সংরক্ষণ করুন",
+      versionSnapshotPreview: "সংস্করণ v{version}-এর হুবহু প্রিভিউ",
     },
     dirtyClose: {
       title: "অসংরক্ষিত পরিবর্তন",
@@ -445,7 +566,10 @@ export const AGENDA_STUDIO_COPY: Record<
       libraryDuplicatePin: "এই একই ডকুমেন্ট সংস্করণ ইতিমধ্যে এই আইটেমে পিন করা আছে।",
       libraryAttached: "ডকুমেন্ট সংস্করণ সংযুক্ত হয়েছে।",
       libraryUnlinked: "ডকুমেন্ট সংযোগ বিচ্ছিন্ন হয়েছে।",
+      libraryAmbiguousUnlink: "এই আইটেমে একই নথির একাধিক পিন করা সংস্করণ রয়েছে। নির্দিষ্ট সংস্করণ বেছে সংযোগ বিচ্ছিন্ন করুন।",
       stagedUnlinked: "ব্যক্তিগত খসড়া সংযুক্তি সরানো হয়েছে।",
+      savePendingUnknownReconcile: "আগের সংরক্ষণের ফলাফল অনিশ্চিত। নতুন পরিবর্তনের আগে সার্ভারের অবস্থা যাচাই করুন।",
+      signedUrlPolicyBlocked: "স্বাক্ষরিত স্টোরেজ URL-এর উৎস, রিডাইরেক্ট বা মেয়াদ যাচাইকরণ ব্যর্থ হয়েছে। প্রক্রিয়া নিরাপদে বাতিল হয়েছে।",
       unsavedChangesTitle: "অসংরক্ষিত পরিবর্তন",
       unsavedSetupMessage: "এই এজেন্ডার সেটআপে অসংরক্ষিত পরিবর্তন আছে। বের হওয়ার আগে সংরক্ষণ বা বাতিল করুন।",
       unsavedBuilderMessage: "খসড়ায় অসংরক্ষিত পরিবর্তন আছে। বের হওয়ার আগে সংরক্ষণ বা বাতিল করুন।",

@@ -243,9 +243,40 @@ export function validateBuilderStage(params: {
     userScope,
   } = params;
 
-  const nonArchivedChildren = activeChildren.filter(
-    (c) => c.id !== root.id && c.approval_status !== "Archived",
-  );
+  const issues: ItemValidationIssue[] = [];
+  const blockingReasons: string[] = [];
+
+  if (root.approval_status === "Archived" || Boolean(root.archived_at)) {
+    const reason = "Archived agendas cannot be edited or prepared for submission.";
+    issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason });
+    blockingReasons.push(reason);
+  }
+
+  const seenItemIds = new Set<string>([root.id]);
+  const duplicateIds = new Set<string>();
+  const nonArchivedChildren: AgendaSubmission[] = [];
+  for (const c of activeChildren) {
+    if (c.id === root.id) {
+      if (c !== root) duplicateIds.add(c.id);
+      continue;
+    }
+    if (c.approval_status === "Archived" || Boolean(c.archived_at)) {
+      continue;
+    }
+    if (seenItemIds.has(c.id)) {
+      duplicateIds.add(c.id);
+      continue;
+    }
+    seenItemIds.add(c.id);
+    nonArchivedChildren.push(c);
+  }
+
+  for (const dupId of duplicateIds) {
+    const reason = `Duplicate agenda item identifier (${dupId}) detected in hierarchy.`;
+    issues.push({ itemId: dupId, serial: "DUP", title: dupId, reason });
+    blockingReasons.push(reason);
+  }
+
   const activeTree = [root, ...nonArchivedChildren];
   const activeById = new Map(activeTree.map((item) => [item.id, item]));
   const outlineNodes = buildStudioOutlineNodes(root.id, "0", activeTree);
@@ -254,9 +285,6 @@ export function validateBuilderStage(params: {
   const dirtyItemIds = composerManager
     ? composerManager.getDirtyWriteItems(root.id, businessVersion, activeTree, userScope)
     : [];
-
-  const issues: ItemValidationIssue[] = [];
-  const blockingReasons: string[] = [];
 
   if (dirtyItemIds.length > 0) {
     const labels = dirtyItemIds
@@ -527,8 +555,14 @@ export function validateBuilderStage(params: {
     }
     seenItemDocVer.add(dupKey);
 
-    if (!doc || doc.approval_status === "Archived") {
-      const reason = `Linked document "${doc?.doc_name ?? link.document_id}" on "${itemTitle}" is archived or missing.`;
+    const docArchived = Boolean(doc && (doc.approval_status === "Archived" || (doc as { archived_at?: string | null }).archived_at));
+    const docTenantId = (doc as { tenant_id?: string | null } | undefined)?.tenant_id;
+    const crossTenantDoc = Boolean(doc && userScope?.tenantId && docTenantId && docTenantId !== userScope.tenantId);
+
+    if (!doc || docArchived || crossTenantDoc) {
+      const reason = crossTenantDoc
+        ? `Linked document "${doc?.doc_name ?? link.document_id}" on "${itemTitle}" belongs to a different tenant.`
+        : `Linked document "${doc?.doc_name ?? link.document_id}" on "${itemTitle}" is archived or missing.`;
       issues.push({
         itemId: link.agenda_id,
         serial: itemSerial,
@@ -541,7 +575,9 @@ export function validateBuilderStage(params: {
 
     if (link.document_version_id) {
       const pinned = resolvePinnedAgendaPreview(doc, link.document_version_id, versions);
-      if (!pinned) {
+      const pinnedRec = pinned as ({ archived_at?: string | null; approval_status?: string } | undefined);
+      const pinnedArchived = Boolean(pinnedRec && (pinnedRec.archived_at || pinnedRec.approval_status === "Archived"));
+      if (!pinned || pinnedArchived) {
         const reason = `Linked document "${doc.doc_name ?? doc.id}" on "${itemTitle}" is missing a valid pinned version (${link.document_version_id}).`;
         issues.push({
           itemId: link.agenda_id,
@@ -675,7 +711,7 @@ export function validateFinalSendReadiness(params: {
   }
 
   const activeChildren = collectAgendaRegisterDescendants(root.id, allAgendas).filter(
-    (d) => d.approval_status !== "Archived",
+    (d) => d.approval_status !== "Archived" && !d.archived_at,
   );
   const builderRes = validateBuilderStage({
     root,

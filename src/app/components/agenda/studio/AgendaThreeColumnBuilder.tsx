@@ -69,7 +69,7 @@ export interface AgendaThreeColumnBuilderProps {
   onSaveDescription: (itemId: string, html: string) => Promise<boolean>;
   onUploadDocument: (itemId: string) => void;
   onToggleDocumentLink: (itemId: string, docId: string) => void;
-  onUnlinkDocument: (itemId: string, docId: string) => void;
+  onUnlinkDocument: (itemId: string, docId: string, linkId?: string, versionId?: string) => void;
   onPreviewDocument: (itemId: string, docId: string, versionId?: string) => void;
   onUnlinkStagedAttachment?: (itemId: string, linkId: string, uploadId: string) => void;
   onPreviewStagedAttachment?: (uploadId: string, fileName: string) => void;
@@ -599,7 +599,7 @@ export function AgendaThreeColumnBuilder({
             role="separator"
             tabIndex={0}
             aria-orientation="vertical"
-            aria-label="Resize outline panel"
+            aria-label={copy.resizeOutline}
             aria-valuenow={leftPct}
             aria-valuemin={15}
             aria-valuemax={32}
@@ -666,7 +666,7 @@ export function AgendaThreeColumnBuilder({
             role="separator"
             tabIndex={0}
             aria-orientation="vertical"
-            aria-label="Resize preview panel"
+            aria-label={copy.resizePreview}
             aria-valuenow={rightPct}
             aria-valuemin={24}
             aria-valuemax={48}
@@ -708,7 +708,7 @@ export function AgendaThreeColumnBuilder({
               <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                 <button
                   type="button"
-                  aria-label="Zoom out"
+                  aria-label={copy.zoomOutAria}
                   onClick={() => setZoom((z) => Math.max(0.75, +(z - 0.1).toFixed(2)))}
                   style={topIconBtnStyle}
                 >
@@ -719,7 +719,7 @@ export function AgendaThreeColumnBuilder({
                 </span>
                 <button
                   type="button"
-                  aria-label="Zoom in"
+                  aria-label={copy.zoomInAria}
                   onClick={() => setZoom((z) => Math.min(1.25, +(z + 0.1).toFixed(2)))}
                   style={topIconBtnStyle}
                 >
@@ -730,7 +730,7 @@ export function AgendaThreeColumnBuilder({
                   onClick={() => setZoom(1)}
                   style={{ border: "none", backgroundColor: "transparent", color: "var(--color-primary)", fontSize: "0.72rem", cursor: "pointer", fontWeight: 600 }}
                 >
-                  Fit
+                  {copy.zoomFitLabel}
                 </button>
                 {!isMobile && (
                   <button

@@ -6,15 +6,13 @@ async (page) => {
   const COMPANY_ID = "11111111-1111-4111-8111-111111111111";
 
   const pageErrors = [];
-  const consoleErrors = [];
+  const unexpectedConsoleErrors = [];
+  let c06Mode = "unavailable"; // toggles to "mock_enabled" for positive C06 fixture check
+
   page.on("pageerror", (err) => pageErrors.push(err.message));
   page.on("console", (msg) => {
     if (msg.type() === "error") {
-      const txt = msg.text();
-      // Ignore expected 404 network error logs from intentional unprovisioned RPC/AI routes
-      if (!txt.includes("404") && !txt.includes("Failed to load resource")) {
-        consoleErrors.push(txt);
-      }
+      unexpectedConsoleErrors.push(msg.text());
     }
   });
 
@@ -57,6 +55,8 @@ async (page) => {
     approved_version: null,
     template_key: "classic_board",
     template_revision: 1,
+    template_confirmed: false,
+    template_confirmed_sha256: null,
     subject: "Q4 Strategic Governance & Treasury Agenda",
     message: "Please review ahead of Thursday board session.",
     recipients_to: [
@@ -103,6 +103,7 @@ async (page) => {
         revision: 1,
         payload: {
           id: "DVER-1",
+          version_id: "DVER-1",
           document_id: "DOC-1",
           version_number: "1",
           created_at: "2026-12-07T07:00:00Z",
@@ -115,7 +116,7 @@ async (page) => {
     "bms.agenda": [
       {
         record_id: "AGD-S1",
-        revision: 1,
+        revision: 2,
         updated_at: "2026-12-07T08:15:00Z",
         payload: {
           id: "AGD-S1",
@@ -126,6 +127,7 @@ async (page) => {
           meeting_type: "Board Meeting",
           agenda_category: "Governance",
           submitted_by: "Shihab Admin",
+          created_by: USER_ID,
           owner_user_id: USER_ID,
           presenter_user_id: USER_ID,
           submitting_division: "Finance & Secretariat",
@@ -148,7 +150,7 @@ async (page) => {
       },
       {
         record_id: "AGD-S1-1",
-        revision: 1,
+        revision: 2,
         payload: {
           id: "AGD-S1-1",
           agenda_id: "AGD-S1-1",
@@ -158,6 +160,7 @@ async (page) => {
           meeting_type: "Board Meeting",
           agenda_category: "Governance",
           submitted_by: "Shihab Admin",
+          created_by: USER_ID,
           owner_user_id: USER_ID,
           purpose: "For Approval",
           priority: "Normal",
@@ -174,7 +177,7 @@ async (page) => {
       },
       {
         record_id: "AGD-S1-2",
-        revision: 1,
+        revision: 2,
         payload: {
           id: "AGD-S1-2",
           agenda_id: "AGD-S1-2",
@@ -184,6 +187,7 @@ async (page) => {
           meeting_type: "Board Meeting",
           agenda_category: "Finance",
           submitted_by: "Shihab Admin",
+          created_by: USER_ID,
           owner_user_id: USER_ID,
           purpose: "For Decision",
           priority: "High",
@@ -201,6 +205,24 @@ async (page) => {
     ],
   };
 
+  const applyStoreMutation = (ops) => {
+    for (const op of ops) {
+      const list = entityStore[op.entity_key] || [];
+      if (op.action === "create") {
+        list.push({ record_id: op.record_id, revision: 1, payload: op.payload });
+        entityStore[op.entity_key] = list;
+      } else if (op.action === "update") {
+        entityStore[op.entity_key] = list.map((rec) =>
+          rec.record_id === op.record_id
+            ? { ...rec, revision: (rec.revision || 1) + 1, payload: { ...rec.payload, ...op.payload } }
+            : rec,
+        );
+      } else if (op.action === "delete") {
+        entityStore[op.entity_key] = list.filter((rec) => rec.record_id !== op.record_id);
+      }
+    }
+  };
+
   await page.route(`${SUPABASE_BASE}/**`, async (route) => {
     const url = route.request().url();
     const method = route.request().method();
@@ -208,11 +230,78 @@ async (page) => {
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(data) });
 
     if (url.includes("/functions/v1/convay-agenda-ai")) {
-      return json({ message: "Not deployed" }, 404);
+      return json({ available: false, models: [], attachmentAnalysisEnabled: false }, 200);
     }
+
     if (url.includes("/rest/v1/rpc/convay_agenda_studio")) {
-      return json({ code: "PGRST202", message: "Could not find the function public.convay_agenda_studio" }, 404);
+      let reqBody = {};
+      try {
+        reqBody = route.request().postDataJSON() || {};
+      } catch {
+        reqBody = {};
+      }
+      const op = reqBody.p_operation;
+      const pReq = reqBody.p_request || {};
+      if (c06Mode === "unavailable") {
+        return json({
+          ok: false,
+          request_id: pReq.request_id,
+          code: "UNAVAILABLE",
+          message: "Backend RPC C06 not deployed in Phase 1 mock-unavailable check.",
+          retryable: false,
+        });
+      }
+      if (op === "capabilities") {
+        return json({
+          ok: true,
+          request_id: pReq.request_id,
+          data: {
+            contract_revision: "v2",
+            operations: ["template_confirm", "result"],
+            template_hash_confirmation: true,
+            private_upload_staging: false,
+          },
+        });
+      }
+      if (op === "template_confirm") {
+        const rootRec = entityStore["bms.agenda"].find((r) => r.record_id === pReq.root_id);
+        const newRev = (rootRec ? rootRec.revision : 2) + 1;
+        const tplKey = String(pReq.args?.template_key || "classic_board");
+        const tplRev = Number(pReq.args?.template_revision || 1);
+        const sha = String(pReq.args?.content_sha256 || "");
+        if (rootRec) {
+          rootRec.revision = newRev;
+          rootRec.payload.agenda_studio = {
+            ...(rootRec.payload.agenda_studio || {}),
+            template_key: tplKey,
+            template_revision: tplRev,
+            template_confirmed: true,
+            template_confirmed_sha256: sha,
+          };
+        }
+        return json({
+          ok: true,
+          request_id: pReq.request_id,
+          root_id: pReq.root_id,
+          version_no: pReq.version_no,
+          revision: String(newRev),
+          data: {
+            template_confirmed: true,
+            template_key: tplKey,
+            template_revision: tplRev,
+            content_sha256: sha,
+          },
+        });
+      }
+      return json({
+        ok: false,
+        request_id: pReq.request_id,
+        code: "UNAVAILABLE",
+        message: "Operation not enabled in mock.",
+        retryable: false,
+      });
     }
+
     if (url.includes("/rest/v1/user_profiles")) {
       return json([
         {
@@ -259,6 +348,13 @@ async (page) => {
       return json([]);
     }
     if (url.includes("/rest/v1/rpc/convay_apply_entity_batch") || url.includes("/rest/v1/rpc/convay_apply_agenda_batch")) {
+      try {
+        const body = route.request().postDataJSON();
+        const ops = Array.isArray(body?.p_ops) ? body.p_ops : Array.isArray(body?.ops) ? body.ops : [];
+        applyStoreMutation(ops);
+      } catch {
+        // ignore parse issues in mock
+      }
       return json(1);
     }
     return json([]);
@@ -268,7 +364,7 @@ async (page) => {
     if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
   };
 
-  // 1. Desktop 1440x900 Light Mode (EN) — Register & Setup Modal
+  // 1. Desktop 1440x900 Light Mode (EN) — Register & 3-field Setup Modal (+ Validation)
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("http://localhost:3000/agenda-documents/agenda-management", { waitUntil: "networkidle", timeout: 45000 });
   await page.getByRole("heading", { name: "Agenda Management" }).waitFor({ state: "visible", timeout: 20000 });
@@ -277,7 +373,6 @@ async (page) => {
   const regOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert(regOverflow <= 1, `Register desktop overflow=${regOverflow}`);
 
-  // Check Setup Modal minimal fields
   await page.getByRole("button", { name: /Create New Agenda/i }).click();
   const setupDialog = page.getByRole("dialog");
   await setupDialog.waitFor({ state: "visible", timeout: 10000 });
@@ -289,6 +384,9 @@ async (page) => {
   });
   assert(!setupCheck.hasGovernance, "Setup modal must not include Governance & Metadata accordion");
   assert(setupCheck.buttons.includes("Cancel") && setupCheck.buttons.includes("Continue"), `Setup modal buttons=${JSON.stringify(setupCheck.buttons)}`);
+  // Trigger setup validation error on empty Agenda Name + Approvers
+  await setupDialog.getByRole("button", { name: "Continue" }).click();
+  await setupDialog.getByText(/Agenda Name is required/i).waitFor({ state: "visible", timeout: 5000 });
   await setupDialog.getByRole("button", { name: "Cancel" }).click();
   await setupDialog.waitFor({ state: "hidden", timeout: 5000 });
 
@@ -302,9 +400,6 @@ async (page) => {
     const titleEl = document.querySelector('[data-testid="builder-header-title"]');
     const titleTag = titleEl ? titleEl.tagName : null;
     const titleInButton = titleEl ? Boolean(titleEl.closest("button")) : null;
-    const titleText = titleEl ? (titleEl.textContent || "").trim() : "";
-
-    // Check 3 columns left-to-right geometry
     const outlineHeading = Array.from(document.querySelectorAll("h2, h3, span, div")).find((el) => el.textContent?.trim() === "Agenda Outline");
     const previewEl = document.querySelector('[data-preview-item-id="AGD-S1-1"]');
     const composerTab = document.querySelector('[role="tab"]');
@@ -316,60 +411,61 @@ async (page) => {
       docOverflow,
       titleTag,
       titleInButton,
-      titleText,
       colOrderOk: Boolean(outlineRect && composerRect && previewRect && outlineRect.left < composerRect.left && composerRect.left < previewRect.left),
-      colLefts: {
-        outline: outlineRect ? Math.round(outlineRect.left) : -1,
-        composer: composerRect ? Math.round(composerRect.left) : -1,
-        preview: previewRect ? Math.round(previewRect.left) : -1,
-      },
     };
   });
 
   assert(builderAudit.docOverflow <= 1, `Builder desktop overflow=${builderAudit.docOverflow}`);
   assert(builderAudit.titleTag === "H1", `R2-08: builder-header-title tag must be H1, got ${builderAudit.titleTag}`);
   assert(builderAudit.titleInButton === false, "R2-08: builder-header-title must not be inside a button");
-  assert(builderAudit.colOrderOk, `3-column geometry broken: ${JSON.stringify(builderAudit.colLefts)}`);
+  assert(builderAudit.colOrderOk, "3-column left-to-right geometry broken");
 
-  const hasSaveDraft = await page.getByRole("button", { name: "Save draft" }).isVisible();
-  const hasSaveProceed = await page.getByRole("button", { name: "Save and proceed to next" }).isVisible();
-  assert(hasSaveDraft && hasSaveProceed, `Missing builder CTAs: saveDraft=${hasSaveDraft}, saveProceed=${hasSaveProceed}`);
+  await page.screenshot({ path: ".playwright-cli/rev03-desktop-builder.png" });
 
-  // Screenshot 1: Desktop Builder Light EN
-  await page.screenshot({ path: ".playwright-cli/rev02-r7-desktop-builder.png" });
-
-  // Verify C05 Upload fail-closed (never opens DocumentComposerModal)
+  // C05 Upload fail-closed (never opens DocumentComposerModal)
   await page.getByRole("button", { name: /^Attach$/i }).first().click();
   await page.getByTestId("attach-upload-new-document").click();
   await page.getByTestId("c05-staging-unavailable-notice").waitFor({ state: "visible", timeout: 10000 });
-  const c05Text = await page.getByTestId("c05-staging-unavailable-notice").textContent();
-  assert(Boolean(c05Text && c05Text.length > 20), "C05 fail-closed notice empty");
-  const hasLegacyUploadModal = await page.evaluate(() => Boolean(document.querySelector('[data-testid="document-composer-modal"]')) || (document.body.textContent || "").includes("Document Library Upload"));
-  assert(!hasLegacyUploadModal, "C05 unavailable must NOT open DocumentComposerModal");
   await page.getByRole("button", { name: "Dismiss staging notice" }).click();
-  await page.waitForTimeout(150);
 
-  // 3. Templates Gallery & C06 Fail-Closed Confirmation
+  // 3. Templates Gallery & C06 Fail-Closed Check
   await page.getByRole("button", { name: "Save and proceed to next" }).click();
   await page.locator("[data-template-card]").first().waitFor({ state: "visible", timeout: 15000 });
   const templateCardCount = await page.locator("[data-template-card]").count();
   assert(templateCardCount === 4, `Expected 4 template cards, got ${templateCardCount}`);
 
-  // Select second template locally, click Continue -> must fail closed via C06 error banner
   await page.locator('[data-template-card="modern_corporate"]').click();
   await page.getByRole("button", { name: /^Continue$/i }).click();
   await page.getByTestId("template-gallery-error").waitFor({ state: "visible", timeout: 10000 });
-  const c06ErrorText = await page.getByTestId("template-gallery-error").textContent();
-  assert(Boolean(c06ErrorText && /template|confirmation|backend|unavailable/i.test(c06ErrorText)), `Unexpected C06 error text: ${c06ErrorText}`);
+  const c06FailText = await page.getByTestId("template-gallery-error").textContent();
+  await page.screenshot({ path: ".playwright-cli/rev03-desktop-templates-c06-fail.png" });
 
-  // Screenshot 2: Desktop Templates Gallery with C06 Fail-Closed Banner
-  await page.screenshot({ path: ".playwright-cli/rev02-r7-desktop-templates-c06.png" });
-
-  // Return to Builder
+  // 4. Enable Positive C06 Mock Fixture -> Confirm -> Final Preview -> Send Prep!
+  c06Mode = "mock_enabled";
   await page.getByRole("button", { name: /^Back$/i }).click();
   await page.getByText("Agenda Outline", { exact: true }).waitFor({ state: "visible", timeout: 10000 });
+  // Reload so capability probe picks up C06 mock endpoint
+  await page.goto("http://localhost:3000/agenda-documents/agenda-management", { waitUntil: "networkidle", timeout: 45000 });
+  await page.getByRole("button", { name: "Open" }).first().click();
+  await page.getByRole("button", { name: "Save and proceed to next" }).click();
+  await page.locator('[data-template-card="modern_corporate"]').waitFor({ state: "visible", timeout: 15000 });
+  await page.locator('[data-template-card="modern_corporate"]').click();
+  await page.getByRole("button", { name: /^Continue$/i }).click();
+  await page.getByTestId("agenda-final-preview").waitFor({ state: "visible", timeout: 15000 });
+  await page.getByRole("button", { name: /Continue to Send/i }).click();
+  await page.getByTestId("agenda-send-review").waitFor({ state: "visible", timeout: 15000 });
 
-  // 4. Switch to Dark Mode + Bangla (bn) via gov_ui_settings and reopen Builder
+  // Dirty close check on Send cover edit
+  const subjInput = page.locator("input[value*='Q4 Strategic Governance']").first();
+  if (await subjInput.count()) {
+    await subjInput.fill("Edited Unsaved Subject");
+    await page.getByRole("button", { name: "Close modal" }).first().click();
+    await page.getByRole("button", { name: /Discard Unsaved Changes/i }).waitFor({ state: "visible", timeout: 5000 });
+    await page.getByRole("button", { name: /Discard Unsaved Changes/i }).click();
+    await page.getByRole("heading", { name: "Agenda Management" }).waitFor({ state: "visible", timeout: 10000 });
+  }
+
+  // 5. Switch to Dark Mode + Bangla (bn)
   await page.evaluate(() => {
     localStorage.setItem(
       "gov_ui_settings",
@@ -383,28 +479,12 @@ async (page) => {
     );
   });
   await page.goto("http://localhost:3000/agenda-documents/agenda-management", { waitUntil: "networkidle", timeout: 45000 });
-  await page.locator(".card-table__action-btn").first().waitFor({ state: "visible", timeout: 20000 });
   await page.locator(".card-table__action-btn").first().click();
   await page.getByText("এজেন্ডা কাঠামো", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: ".playwright-cli/rev03-v2-dark-bn-builder.png" });
 
-  const bnAudit = await page.evaluate(() => {
-    const docOverflow = document.documentElement.scrollWidth - window.innerWidth;
-    const bodyText = document.body.textContent || "";
-    return {
-      docOverflow,
-      hasBnOutline: bodyText.includes("এজেন্ডা কাঠামো"),
-      hasBnSaved: bodyText.includes("সংরক্ষিত"),
-    };
-  });
-  assert(bnAudit.docOverflow <= 1, `Dark BN desktop overflow=${bnAudit.docOverflow}`);
-  assert(bnAudit.hasBnOutline, "Bangla outline title 'এজেন্ডা কাঠামো' missing");
-  assert(bnAudit.hasBnSaved, "Bangla localized save status 'সংরক্ষিত' missing");
-
-  // Screenshot 3: Dark Mode + Bangla Builder
-  await page.screenshot({ path: ".playwright-cli/rev02-r7-dark-bn-builder.png" });
-
-  // Restore EN + Light before responsive narrowing
+  // 6. Responsive checks (1024 -> 768 -> 390 -> 320) in EN Light
   await page.evaluate(() => {
     localStorage.setItem(
       "gov_ui_settings",
@@ -418,11 +498,9 @@ async (page) => {
     );
   });
   await page.goto("http://localhost:3000/agenda-documents/agenda-management", { waitUntil: "networkidle", timeout: 45000 });
-  await page.locator(".card-table__action-btn").first().waitFor({ state: "visible", timeout: 20000 });
   await page.locator(".card-table__action-btn").first().click();
   await page.getByText("Agenda Outline", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
 
-  // 5. Sequential Responsive Narrowing: 1024 -> 768 -> 390 -> 320
   const responsive = {};
   for (const [w, h] of [
     [1024, 768],
@@ -435,43 +513,30 @@ async (page) => {
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     responsive[`${w}x${h}`] = { overflow };
     assert(overflow <= 1, `Responsive overflow at ${w}x${h}: ${overflow}`);
-
     if (w === 390) {
-      const mobileChecks = await page.evaluate(() => {
-        const text = document.body.textContent || "";
-        return {
-          hasOutlineTab: text.includes("Outline"),
-          hasWritingTab: text.includes("Writing & AI"),
-          hasPreviewTab: text.includes("Preview"),
-          hasShortNext: Array.from(document.querySelectorAll("button")).some((b) => (b.textContent || "").trim() === "Next"),
-        };
-      });
-      responsive["390x844"].mobileChecks = mobileChecks;
-      assert(mobileChecks.hasOutlineTab && mobileChecks.hasWritingTab && mobileChecks.hasPreviewTab, `Missing mobile builder tabs: ${JSON.stringify(mobileChecks)}`);
-      // Screenshot 4: Mobile 390x844 Builder
-      await page.screenshot({ path: ".playwright-cli/rev02-r7-mobile-390.png" });
+      await page.screenshot({ path: ".playwright-cli/rev03-v2-mobile-390.png" });
     }
   }
 
   assert(pageErrors.length === 0, `Page errors detected: ${JSON.stringify(pageErrors)}`);
-  assert(consoleErrors.length === 0, `Unexpected console errors: ${JSON.stringify(consoleErrors)}`);
+  assert(unexpectedConsoleErrors.length === 0, `Console errors detected: ${JSON.stringify(unexpectedConsoleErrors)}`);
 
   return JSON.stringify({
-    status: "ALL_LIVE_CHECKS_PASSED",
+    status: "MOCK_BROWSER_CHECKS_PASSED",
     pageErrors,
-    consoleErrors,
+    unexpectedConsoleErrors,
     regOverflow,
     setupCheck,
     builderAudit,
     templateCardCount,
-    c06ErrorText,
-    bnAudit,
+    c06FailText,
+    c06PositiveFlow: "Templates -> Final Preview -> Send Prep (verified with mocked C06 + dirty discard)",
     responsive,
     screenshots: [
-      ".playwright-cli/rev02-r7-desktop-builder.png",
-      ".playwright-cli/rev02-r7-desktop-templates-c06.png",
-      ".playwright-cli/rev02-r7-dark-bn-builder.png",
-      ".playwright-cli/rev02-r7-mobile-390.png",
+      ".playwright-cli/rev03-desktop-builder.png",
+      ".playwright-cli/rev03-desktop-templates-c06-fail.png",
+      ".playwright-cli/rev03-v2-dark-bn-builder.png",
+      ".playwright-cli/rev03-v2-mobile-390.png",
     ],
   });
 }

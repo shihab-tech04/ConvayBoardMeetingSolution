@@ -31,10 +31,148 @@ export interface PendingAiSuggestionBinding {
   status: "ready" | "applied" | "inserted" | "discarded";
 }
 
+const BLOCK_BOUNDARY_TAGS = new Set([
+  "p",
+  "div",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "ul",
+  "ol",
+  "li",
+  "blockquote",
+  "table",
+  "thead",
+  "tbody",
+  "tfoot",
+  "tr",
+  "th",
+  "td",
+  "pre",
+  "hr",
+]);
+
+const VOID_TAGS = new Set(["br", "hr", "img", "input", "meta", "link", "col", "area", "base", "embed", "param", "source", "track", "wbr"]);
+
+function canonicalizeTagToken(rawTag: string): { tagName: string; isClosing: boolean; rendered: string } {
+  const trimmed = rawTag.trim();
+  const isClosing = /^<\s*\//.test(trimmed);
+  if (isClosing) {
+    const match = /^<\s*\/\s*([a-zA-Z0-9:-]+)/.exec(trimmed);
+    const name = (match?.[1] ?? "").toLowerCase();
+    return { tagName: name, isClosing: true, rendered: `</${name}>` };
+  }
+  const match = /^<\s*([a-zA-Z0-9:-]+)([\s\S]*?)(\/?)\s*>$/.exec(trimmed);
+  const name = (match?.[1] ?? "").toLowerCase();
+  const attrBody = (match?.[2] ?? "").trim();
+  if (!attrBody) {
+    return { tagName: name, isClosing: false, rendered: `<${name}>` };
+  }
+  const attrs: Array<[string, string]> = [];
+  const attrRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let attrMatch: RegExpExecArray | null;
+  while ((attrMatch = attrRe.exec(attrBody)) !== null) {
+    const attrName = attrMatch[1].toLowerCase();
+    const attrVal = attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? "";
+    const hasExplicitVal = attrMatch[2] !== undefined || attrMatch[3] !== undefined || attrMatch[4] !== undefined;
+    attrs.push([attrName, hasExplicitVal ? attrVal : ""]);
+  }
+  attrs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const serializedAttrs = attrs
+    .map(([k, v]) => (v !== "" ? `${k}="${v.replace(/"/g, "&quot;")}"` : k))
+    .join(" ");
+  const selfClosing = VOID_TAGS.has(name) ? "" : "";
+  return {
+    tagName: name,
+    isClosing: false,
+    rendered: serializedAttrs ? `<${name} ${serializedAttrs}${selfClosing}>` : `<${name}>`,
+  };
+}
+
+export function canonicalizeStructuredHtml(rawHtml: string): string {
+  const input = (rawHtml ?? "").replace(/\r\n?/g, "\n").trim();
+  if (!input) return "";
+
+  const tokens: Array<{ type: "tag" | "text"; raw: string; tagName?: string; isClosing?: boolean }> = [];
+  const tagOrTextRe = /(<[^>]+>|[^<]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = tagOrTextRe.exec(input)) !== null) {
+    const part = m[1];
+    if (part.startsWith("<") && part.endsWith(">")) {
+      const parsed = canonicalizeTagToken(part);
+      tokens.push({ type: "tag", raw: parsed.rendered, tagName: parsed.tagName, isClosing: parsed.isClosing });
+    } else {
+      tokens.push({ type: "text", raw: part });
+    }
+  }
+
+  let preDepth = 0;
+  let codeDepth = 0;
+  const out: string[] = [];
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok.type === "tag") {
+      if (tok.tagName === "pre") {
+        preDepth = tok.isClosing ? Math.max(0, preDepth - 1) : preDepth + 1;
+      } else if (tok.tagName === "code") {
+        codeDepth = tok.isClosing ? Math.max(0, codeDepth - 1) : codeDepth + 1;
+      }
+      out.push(tok.raw);
+      continue;
+    }
+
+    // Preserve pre/code whitespace verbatim (newlines + spaces + NBSP).
+    if (preDepth > 0 || codeDepth > 0) {
+      out.push(tok.raw.replace(/\u00a0/g, "&nbsp;"));
+      continue;
+    }
+
+    // Outside pre/code: decode NBSP explicitly to &nbsp; sentinel so it never collapses to space.
+    const normalizedNbsp = tok.raw.replace(/\u00a0/g, "&nbsp;");
+
+    // Check if this text node is formatting whitespace purely between block boundaries or at document edges.
+    const prevTok = i > 0 ? tokens[i - 1] : null;
+    const nextTok = i + 1 < tokens.length ? tokens[i + 1] : null;
+    const touchesBlockPrev = !prevTok || (prevTok.type === "tag" && BLOCK_BOUNDARY_TAGS.has(prevTok.tagName ?? ""));
+    const touchesBlockNext = !nextTok || (nextTok.type === "tag" && BLOCK_BOUNDARY_TAGS.has(nextTok.tagName ?? ""));
+
+    if (/^[ \t\n\f]+$/.test(normalizedNbsp)) {
+      if (touchesBlockPrev || touchesBlockNext) {
+        // Pure indentation / formatting whitespace adjacent to a block tag boundary
+        continue;
+      }
+      // Meaningful single space separating adjacent inline elements (e.g. <span>a</span> <span>b</span>)
+      out.push(" ");
+      continue;
+    }
+
+    // Preserve NBSP verbatim; collapse only ordinary ASCII whitespace runs [ \t\n\f]+ to a single space.
+    let collapsed = normalizedNbsp.replace(/[ \t\n\f]+/g, " ");
+    if (touchesBlockPrev) collapsed = collapsed.replace(/^ +/, "");
+    if (touchesBlockNext) collapsed = collapsed.replace(/ +$/, "");
+    out.push(collapsed);
+  }
+
+  const joined = out.join("").trim();
+  if (!joined || joined === "<p></p>" || joined === "<p><br></p>") return "";
+  return joined;
+}
+
 export function normalizeComparableHtml(html: string): string {
-  const clean = (html ?? "").trim();
-  if (clean === "<p></p>" || clean === "<p><br></p>") return "";
-  return clean;
+  return canonicalizeStructuredHtml(html);
+}
+
+/**
+ * Compares meaningful sanitized HTML structure deterministically so tag-nesting, pre/code
+ * indentation, NBSP, inline element separating spaces, and attribute values are NEVER masked,
+ * while tolerating block indentation whitespace and attribute ordering normalized by SQL/TipTap.
+ */
+export function areCanonicalHtmlEquivalent(expectedHtml: string, actualHtml: string): boolean {
+  return canonicalizeStructuredHtml(expectedHtml) === canonicalizeStructuredHtml(actualHtml);
 }
 
 export function computeContentDigest(html: string): string {
@@ -85,6 +223,8 @@ export class ScopedComposerStateManager {
   private protectedSnapshots = new Map<string, ProtectedWriteSnapshot>();
   private pendingMetaPatches = new Map<string, Record<string, unknown>>();
   private undoStacks = new Map<string, string[]>();
+  private writeGenerations = new Map<string, number>();
+  private metaGenerations = new Map<string, number>();
   private activeScopeKey = "";
 
   setSessionScope(userId?: string, tenantId?: string): void {
@@ -100,10 +240,19 @@ export class ScopedComposerStateManager {
     this.protectedSnapshots.clear();
     this.pendingMetaPatches.clear();
     this.undoStacks.clear();
+    this.writeGenerations.clear();
+    this.metaGenerations.clear();
   }
 
   clearAgendaDrafts(agendaId: string): void {
-    for (const map of [this.drafts, this.protectedSnapshots, this.pendingMetaPatches, this.undoStacks]) {
+    for (const map of [
+      this.drafts,
+      this.protectedSnapshots,
+      this.pendingMetaPatches,
+      this.undoStacks,
+      this.writeGenerations,
+      this.metaGenerations,
+    ]) {
       for (const key of Array.from(map.keys())) {
         if (key.includes(`${agendaId}::`)) {
           map.delete(key);
@@ -125,6 +274,30 @@ export class ScopedComposerStateManager {
     return `${prefix}${agendaId}::v${versionNumber}::${itemId}`;
   }
 
+  private bumpGeneration(map: Map<string, number>, scopedItemKey: string): number {
+    const next = (map.get(scopedItemKey) ?? 0) + 1;
+    map.set(scopedItemKey, next);
+    return next;
+  }
+
+  getWriteGeneration(
+    agendaId: string,
+    versionNumber: number,
+    itemId: string,
+    scope?: { userId?: string; tenantId?: string },
+  ): number {
+    return this.writeGenerations.get(this.itemScopedKey(agendaId, versionNumber, itemId, scope)) ?? 0;
+  }
+
+  getMetaGeneration(
+    agendaId: string,
+    versionNumber: number,
+    itemId: string,
+    scope?: { userId?: string; tenantId?: string },
+  ): number {
+    return this.metaGenerations.get(this.itemScopedKey(agendaId, versionNumber, itemId, scope)) ?? 0;
+  }
+
   getDraft(params: ComposerDraftKeyParams, fallback = ""): string {
     const key = composerDraftKey(params);
     return this.drafts.has(key) ? this.drafts.get(key)! : fallback;
@@ -132,6 +305,33 @@ export class ScopedComposerStateManager {
 
   setDraft(params: ComposerDraftKeyParams, value: string): void {
     this.drafts.set(composerDraftKey(params), value);
+    if (params.mode === "write") {
+      this.bumpGeneration(
+        this.writeGenerations,
+        this.itemScopedKey(params.agendaId, params.versionNumber, params.itemId, {
+          userId: params.userId,
+          tenantId: params.tenantId,
+        }),
+      );
+    }
+  }
+
+  clearWriteDraftForItem(
+    agendaId: string,
+    versionNumber: number,
+    itemId: string,
+    scope?: { userId?: string; tenantId?: string },
+  ): void {
+    const key = composerDraftKey({
+      agendaId,
+      versionNumber,
+      itemId,
+      mode: "write",
+      userId: scope?.userId,
+      tenantId: scope?.tenantId,
+    });
+    this.drafts.delete(key);
+    this.protectedSnapshots.delete(this.itemScopedKey(agendaId, versionNumber, itemId, scope));
   }
 
   // ── Protected Dirty Buffer for AI Instruction Mode (B03) ───────────────────
@@ -187,6 +387,7 @@ export class ScopedComposerStateManager {
     scope?: { userId?: string; tenantId?: string },
   ): void {
     const key = this.itemScopedKey(agendaId, versionNumber, itemId, scope);
+    this.bumpGeneration(this.metaGenerations, key);
     if (!patch || Object.keys(patch).length === 0) {
       this.pendingMetaPatches.delete(key);
       return;
@@ -201,6 +402,15 @@ export class ScopedComposerStateManager {
     scope?: { userId?: string; tenantId?: string },
   ): Record<string, unknown> | undefined {
     return this.pendingMetaPatches.get(this.itemScopedKey(agendaId, versionNumber, itemId, scope));
+  }
+
+  clearPendingMetaPatchForItem(
+    agendaId: string,
+    versionNumber: number,
+    itemId: string,
+    scope?: { userId?: string; tenantId?: string },
+  ): void {
+    this.pendingMetaPatches.delete(this.itemScopedKey(agendaId, versionNumber, itemId, scope));
   }
 
   getAllPendingMetaPatches(
@@ -228,7 +438,9 @@ export class ScopedComposerStateManager {
     scope?: { userId?: string; tenantId?: string },
   ): void {
     for (const itemId of itemIds) {
-      this.pendingMetaPatches.delete(this.itemScopedKey(agendaId, versionNumber, itemId, scope));
+      const key = this.itemScopedKey(agendaId, versionNumber, itemId, scope);
+      this.bumpGeneration(this.metaGenerations, key);
+      this.pendingMetaPatches.delete(key);
     }
   }
 
@@ -276,6 +488,7 @@ export class ScopedComposerStateManager {
     scope?: { userId?: string; tenantId?: string },
   ): void {
     for (const itemId of itemIds) {
+      this.bumpGeneration(this.writeGenerations, this.itemScopedKey(agendaId, versionNumber, itemId, scope));
       const key = composerDraftKey({
         agendaId,
         versionNumber,

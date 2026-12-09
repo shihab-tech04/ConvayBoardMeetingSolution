@@ -910,7 +910,9 @@ export function Register4ListPage({
     const verDisplay = studioMeta.approved_version
       ? `v${studioMeta.business_version} (Approved v${studioMeta.approved_version})`
       : `v${studioMeta.business_version}`;
-    const makerId = (parent as { created_by?: string }).created_by || parent.owner_user_id || "";
+    const makerId = studioManaged
+      ? ((parent as { created_by?: string }).created_by ?? "")
+      : ((parent as { created_by?: string }).created_by || parent.owner_user_id || "");
     return {
       id: rawParent.id,
       agenda_title:   parent.agenda_title ?? "",
@@ -2096,7 +2098,7 @@ export function Register4ListPage({
               studio.setUploaderOpen(true);
             }}
             onToggleDocumentLink={studio.handleToggleDocLink}
-            onUnlinkDocument={(itemId, docId) => studio.requestUnlinkDoc(itemId, docId)}
+            onUnlinkDocument={(itemId, docId, linkId, versionId) => studio.requestUnlinkDoc(itemId, docId, linkId, versionId)}
             onPreviewDocument={(_itemId, docId, versionId) => studio.handlePreviewDoc(docId, versionId)}
             onUnlinkStagedAttachment={(itemId, linkId, uploadId) =>
               void studio.handleUnlinkStagedAttachment(itemId, linkId, uploadId)
@@ -2481,7 +2483,9 @@ export function Register4ListPage({
                   }}
                 >
                   {studio.docBusy
-                    ? (studio.uploadProgressPct !== null ? `Uploading ${studio.uploadProgressPct}%…` : "Uploading…")
+                    ? (studio.uploadProgressPct !== null
+                      ? `${copy.builder.uploadingPct} (${studio.uploadProgressPct}%)`
+                      : copy.builder.uploadingPct)
                     : locale === "bn"
                       ? "নতুন ডকুমেন্ট আপলোড"
                       : "Upload new document"}
@@ -2513,10 +2517,10 @@ export function Register4ListPage({
             ) : (
               <>
                 <p style={{ margin: 0, fontSize: "0.82rem", color: "var(--color-text-secondary)", lineHeight: 1.5 }}>
-                  Files uploaded here remain strictly private to this draft and are never published into the shared Document Library. Max 15 MiB (PDF, DOCX, XLSX, PPTX, TXT, CSV, PNG, JPEG).
+                  {copy.builder.filePrivacyNotice}
                 </p>
                 <label htmlFor="agenda-c05-file-input" style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--color-text-primary)" }}>
-                  Select file
+                  {copy.builder.selectFileAction}
                 </label>
                 <input
                   id="agenda-c05-file-input"
@@ -2592,9 +2596,9 @@ export function Register4ListPage({
       {studio.removeConfirmItemId && (
         <SConfirmModal
           layer={isFullPageStudio ? "top" : "default"}
-          title="Remove Agenda Item?"
-          message="This agenda item and its document links will be removed. The documents remain in the library."
-          confirmLabel="Remove"
+          title={locale === "bn" ? "এজেন্ডা আইটেম সরাবেন?" : "Remove Agenda Item?"}
+          message={copy.builder.removeItemConfirmMessage}
+          confirmLabel={locale === "bn" ? "সরান" : "Remove"}
           danger
           onConfirm={() => { void studio.executeRemoveConfirmedItem(); }}
           onClose={() => studio.setRemoveConfirmItemId(null)}
@@ -2605,9 +2609,9 @@ export function Register4ListPage({
       {studio.unlinkConfirmTarget && (
         <SConfirmModal
           layer={isFullPageStudio ? "top" : "default"}
-          title="Unlink Supporting Document?"
-          message={`Unlink "${studio.unlinkConfirmTarget.docName}" from this agenda item? The document will remain available in the document library.`}
-          confirmLabel="Unlink"
+          title={locale === "bn" ? "সংযুক্ত ডকুমেন্ট বিচ্ছিন্ন করবেন?" : "Unlink Supporting Document?"}
+          message={copy.builder.unlinkDocConfirmMessage}
+          confirmLabel={locale === "bn" ? "বিচ্ছিন্ন করুন" : "Unlink"}
           danger
           onConfirm={() => { void studio.executeUnlinkConfirmed(); }}
           onClose={() => studio.setUnlinkConfirmTarget(null)}

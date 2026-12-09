@@ -71,7 +71,7 @@ export interface AgendaItemContextPanelProps {
   onSaveItemFields: (itemId: string, patch: Record<string, unknown>) => Promise<boolean>;
   onUploadDocument: (itemId: string) => void;
   onToggleDocumentLink: (itemId: string, docId: string) => void;
-  onUnlinkDocument: (itemId: string, docId: string) => void;
+  onUnlinkDocument: (itemId: string, docId: string, linkId?: string, versionId?: string) => void;
   onPreviewDocument: (itemId: string, docId: string, versionId?: string) => void;
   onUnlinkStagedAttachment?: (itemId: string, linkId: string, uploadId: string) => void;
   onPreviewStagedAttachment?: (uploadId: string, fileName: string) => void;
@@ -399,7 +399,7 @@ export function AgendaItemContextPanel({
     if (durErr) errs.duration_mins = durErr;
     const dateErr = validatePreferredAgendaDate(metaDraft.preferred_meeting_date);
     if (dateErr) errs.preferred_meeting_date = dateErr;
-    if (!metaDraft.purpose) errs.purpose = "Purpose is required.";
+    if (!metaDraft.purpose) errs.purpose = copy.purposeRequired;
     if (Object.keys(errs).length > 0) {
       setFieldErrors(errs);
       return;
@@ -503,7 +503,7 @@ export function AgendaItemContextPanel({
         </span>
         <input
           data-field-key="title"
-          aria-label="Selected item title"
+          aria-label={copy.selectedItemTitleAria}
           aria-invalid={Boolean(fieldErrors.title)}
           value={titleInput}
           readOnly={!editable}
@@ -761,7 +761,7 @@ export function AgendaItemContextPanel({
                   <button
                     type="button"
                     aria-label="Unlink document"
-                    onClick={() => onUnlinkDocument(selectedItem.id, link.document_id)}
+                    onClick={() => onUnlinkDocument(selectedItem.id, link.document_id, link.id, link.document_version_id)}
                     style={{ border: "none", backgroundColor: "transparent", cursor: "pointer", padding: 2, display: "flex", color: "var(--color-text-secondary)" }}
                   >
                     <X size={11} />

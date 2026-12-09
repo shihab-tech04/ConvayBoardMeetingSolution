@@ -424,11 +424,20 @@ export function deriveActorScopeForAgenda(
   const isArchived = status === "Archived" || Boolean(agenda.archived_at);
 
   // Strict user_id identity matching — never match by display name (submitted_by)
-  // and never treat owner_user_id or presenter_user_id as maker when created_by is recorded.
+  // and for Studio-managed records NEVER substitute owner_user_id or presenter_user_id when created_by is missing.
+  const hasStudioRecord = Boolean(
+    studioOverride ||
+      ((agenda as { agenda_studio?: unknown }).agenda_studio &&
+        typeof (agenda as { agenda_studio?: unknown }).agenda_studio === "object"),
+  );
   const createdById = (agenda as { created_by?: string }).created_by;
   const isMaker =
     Boolean(currentUserId) &&
-    (createdById ? createdById === currentUserId : agenda.owner_user_id === currentUserId);
+    (hasStudioRecord
+      ? Boolean(createdById && createdById === currentUserId)
+      : createdById
+        ? createdById === currentUserId
+        : agenda.owner_user_id === currentUserId);
 
   const presenterId = (agenda as unknown as Record<string, string>).presenter_user_id;
   const isPresenter = Boolean(currentUserId && presenterId && presenterId === currentUserId);
@@ -467,11 +476,6 @@ export function deriveActorScopeForAgenda(
   // Studio-managed agendas scope current version visibility strictly:
   // - Unsent Studio working drafts (no frozen snapshot for current business_version) are visible ONLY to Maker (never To/CC or blanket super_admin).
   // - Submitted Studio versions are visible strictly to Maker, current-version To/CC, or Super Admin.
-  const hasStudioRecord = Boolean(
-    studioOverride ||
-      ((agenda as { agenda_studio?: unknown }).agenda_studio &&
-        typeof (agenda as { agenda_studio?: unknown }).agenda_studio === "object"),
-  );
   const hasStudioConfig =
     studio.recipients_to.length > 0 ||
     studio.recipients_cc.length > 0 ||

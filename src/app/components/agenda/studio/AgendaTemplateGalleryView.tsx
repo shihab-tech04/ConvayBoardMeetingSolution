@@ -251,7 +251,7 @@ export function AgendaTemplateGalleryView({
               <div style={{ padding: "14px 16px" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 4 }}>
                   <span style={{ fontSize: "0.95rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
-                    {tpl.title}
+                    {copy.items[tpl.key]?.title ?? tpl.title}
                   </span>
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                     {selected && (
@@ -277,7 +277,7 @@ export function AgendaTemplateGalleryView({
                   </div>
                 </div>
                 <p style={{ margin: 0, fontSize: "0.79rem", color: "var(--color-text-secondary)", lineHeight: 1.5 }}>
-                  {tpl.summary}
+                  {copy.items[tpl.key]?.summary ?? tpl.summary}
                 </p>
               </div>
             </button>

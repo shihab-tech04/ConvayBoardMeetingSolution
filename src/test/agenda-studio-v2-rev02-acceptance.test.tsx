@@ -546,9 +546,11 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
   });
 
   it("R2-03: C05 private upload rejects non-HTTPS upload_url, leaves zero pin on failure, completes full reserve->PUT->complete->link->readback, supports attachment_read & attachment_unlink, and keeps Library untouched", async () => {
-    expect(validateSignedTransferUrl("https://storage.convay.test/obj?sig=1")).toBe(true);
-    expect(validateSignedTransferUrl("http://storage.convay.test/obj?sig=1")).toBe(false);
-    expect(validateSignedTransferUrl("")).toBe(false);
+    expect(validateSignedTransferUrl("https://storage.convay.test/obj?sig=1", ["https://storage.convay.test"])).toBe(true);
+    expect(validateSignedTransferUrl("https://storage.convay.test/obj?sig=1")).toBe(false);
+    expect(validateSignedTransferUrl("https://evil.convay.test/obj?sig=1", ["https://storage.convay.test"])).toBe(false);
+    expect(validateSignedTransferUrl("http://storage.convay.test/obj?sig=1", ["https://storage.convay.test"])).toBe(false);
+    expect(validateSignedTransferUrl("", ["https://storage.convay.test"])).toBe(false);
 
     const { root, child } = makeDraftTree();
     const stagedList: AgendaStagedAttachmentLink[] = [];
@@ -573,8 +575,10 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
       };
     });
 
+    let lastReservedSha = "b".repeat(64);
     const invokeMock = vi.fn().mockImplementation(async (op: string, req: { request_id: string; args?: Record<string, unknown> }) => {
       if (op === "attachment_reserve") {
+        lastReservedSha = String(req.args?.sha256 ?? lastReservedSha);
         return {
           ok: true,
           request_id: req.request_id,
@@ -584,10 +588,12 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
             upload_url: returnInsecureUrl
               ? "http://insecure.convay.test/upload"
               : "https://storage.convay.test/private/UPL-9?sig=abc",
+            expires_at: new Date(Date.now() + 300_000).toISOString(),
           },
         };
       }
       if (op === "attachment_complete") {
+        lastReservedSha = String(req.args?.sha256 ?? lastReservedSha);
         return { ok: true, request_id: req.request_id, revision: "2", data: { upload_id: "UPL-9", linked: false } };
       }
       if (op === "attachment_link") {
@@ -599,7 +605,7 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
           file_name: "confidential-pack.pdf",
           mime_type: "application/pdf",
           bytes: 12,
-          sha256: "b".repeat(64),
+          sha256: lastReservedSha,
           display_order: 1,
         });
         return { ok: true, request_id: req.request_id, revision: "3", data: { link_id: "STL-9", upload_id: "UPL-9" } };
@@ -608,7 +614,10 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
         return {
           ok: true,
           request_id: req.request_id,
-          data: { download_url: "https://storage.convay.test/download/UPL-9?sig=xyz" },
+          data: {
+            download_url: "https://storage.convay.test/download/UPL-9?sig=xyz",
+            expires_at: new Date(Date.now() + 300_000).toISOString(),
+          },
         };
       }
       if (op === "attachment_unlink") {
@@ -627,6 +636,7 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
         authoritativeWriteReadAvailable: false,
         scopedRecipientsAvailable: false,
         privateUploadStagingAvailable: true,
+        trustedStorageOrigins: ["https://storage.convay.test"],
         templateHashConfirmationAvailable: false,
         c07SubmitAvailable: false,
         c08DecideAvailable: false,
@@ -739,6 +749,9 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
       }
       if (entity === "bms.docversions") {
         return { records: sampleVersions.map((v) => ({ record_id: v.id, payload: v, revision: 1 })) };
+      }
+      if (entity === "bms.agenda_doc_links") {
+        return { records: links.map((l) => ({ record_id: l.id, payload: l, revision: 1 })) };
       }
       return { records: [] };
     });

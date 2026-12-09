@@ -680,6 +680,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
       {
         ...rootAgenda,
         approval_status: "Draft",
+        created_by: "USR-DUAL",
         owner_user_id: "USR-DUAL",
         presenter_user_id: "USR-MKR",
         agenda_studio: createDefaultStudioMetadata({
@@ -703,8 +704,31 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
         records: currentItems.map((p) => ({ record_id: p.id, payload: p, revision: revMap.get(p.id) ?? 2 })),
       };
     });
-    const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockResolvedValue(undefined as never);
-    const applyAgendaBatchSpy = vi.spyOn(convayAuth, "applyAgendaBatch").mockResolvedValue(undefined as never);
+    const applyBatchSpy = vi.spyOn(convayAuth, "applyBatch").mockImplementation(async (ops) => {
+      for (const op of ops) {
+        if (op.action === "create") {
+          currentItems = [...currentItems, op.payload as AgendaSubmission];
+          revMap.set(op.record_id, 1);
+        } else if (op.action === "update") {
+          currentItems = currentItems.map((it) =>
+            it.id === op.record_id ? ({ ...it, ...(op.payload as Record<string, unknown>) } as AgendaSubmission) : it,
+          );
+          revMap.set(op.record_id, (revMap.get(op.record_id) ?? 2) + 1);
+        }
+      }
+      return undefined as never;
+    });
+    const applyAgendaBatchSpy = vi.spyOn(convayAuth, "applyAgendaBatch").mockImplementation(async (ops) => {
+      for (const op of ops) {
+        if (op.action === "update") {
+          currentItems = currentItems.map((it) =>
+            it.id === op.record_id ? ({ ...it, ...(op.payload as Record<string, unknown>) } as AgendaSubmission) : it,
+          );
+          revMap.set(op.record_id, (revMap.get(op.record_id) ?? 2) + 1);
+        }
+      }
+      return undefined as never;
+    });
 
     const rpcDouble = {
       invoke: vi.fn().mockImplementation(async (op: string, req: { request_id: string; args?: Record<string, unknown> }) => {
@@ -780,7 +804,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
     );
     rerenderHook = rerender;
 
-    await waitFor(() => expect(result.current.backendCapabilities.c07SubmitAvailable).toBe(true));
+    await waitFor(() => expect(result.current.backendCapabilities.templateHashConfirmationAvailable).toBe(true));
 
     act(() => {
       result.current.openBuilder("AGD-R1");
@@ -853,24 +877,121 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
     expect(result.current.sendSubject).toBe("Custom Cover Subject Q4");
     expect(result.current.sendMessage).toBe("Please review Annex A carefully before Friday.");
 
-    // Simulate two-step self-approval: Step 1 submission succeeds, Step 2 approval fails once, then Retry succeeds
-    applyAgendaBatchSpy
-      .mockResolvedValueOnce(undefined as never) // Step 1 ok
-      .mockRejectedValueOnce(new Error("Transient Step 2 failure")); // Step 2 fails
+    // Rev03 R2-06: Phase 1 unconditionally blocks Studio submission/self-approval even if client capabilities are spoofed
+    applyAgendaBatchSpy.mockClear();
+    await act(async () => {
+      await result.current.handleSendAndSelfApprove("sole");
+    });
+    expect(result.current.actionError).toContain("C07");
+    expect(applyAgendaBatchSpy).not.toHaveBeenCalled();
+  });
+
+  it("R4-06: Non-Studio legacy temporary tree preserves two-step self-approval partial-failure recovery without weakening Studio Phase 1 locks", async () => {
+    const legacyRoot: AgendaSubmission = {
+      ...rootAgenda,
+      id: "AGD-TMP-1",
+      agenda_id: "AGD-TMP-1",
+      is_temporary: true,
+      approval_status: "Draft",
+      created_by: "USR-DUAL",
+      owner_user_id: "USR-DUAL",
+      presenter_user_id: "USR-MKR",
+      purpose: "For Approval",
+      proposed_decision: "Approve emergency temporary allocation",
+      description: "<p>Legacy temporary narrative ready for approval.</p>",
+      agenda_studio: createDefaultStudioMetadata({
+        business_version: 1,
+        round_version: 1,
+        template_confirmed: true,
+        recipients_to: [{ user_id: "USR-DUAL", name: "Kamrul Dual Admin", email: "kamrul@convay.test", kind: "to" }],
+      }),
+    } as AgendaSubmission;
+
+    const legacyChild: AgendaSubmission = {
+      ...childL2,
+      id: "AGD-TMP-C1",
+      agenda_id: "AGD-TMP-C1",
+      parent_agenda_id: "AGD-TMP-1",
+      is_temporary: true,
+      presenter_user_id: "USR-MKR",
+      purpose: "For Approval",
+      proposed_decision: "Approve temporary tranche",
+      description: "<p>Temporary item body.</p>",
+    } as AgendaSubmission;
+
+    let stepCallCount = 0;
+    let itemsRef: AgendaSubmission[] = [legacyRoot, legacyChild];
+    const revMap = new Map<string, number>([
+      ["AGD-TMP-1", 2],
+      ["AGD-TMP-C1", 2],
+    ]);
+    vi.spyOn(convayAuth, "registry").mockImplementation(async (entity) => {
+      if (entity === "bms.agenda_doc_links") return { records: [] };
+      return {
+        records: itemsRef.map((p) => ({ record_id: p.id, payload: p, revision: revMap.get(p.id) ?? 2 })),
+      };
+    });
+
+    vi.spyOn(convayAuth, "applyAgendaBatch").mockImplementation(async (ops) => {
+      stepCallCount += 1;
+      if (stepCallCount === 2) {
+        throw new Error("Simulated Step 2 timeout during self-approval");
+      }
+      for (const op of ops) {
+        if (op.action === "update") {
+          itemsRef = itemsRef.map((it) =>
+            it.id === op.record_id ? ({ ...it, ...(op.payload as Record<string, unknown>) } as AgendaSubmission) : it,
+          );
+          revMap.set(op.record_id, (revMap.get(op.record_id) ?? 2) + 1);
+        }
+      }
+      return undefined as never;
+    });
+
+    let rerenderHook: () => void = () => {};
+    const refreshMock = vi.fn().mockImplementation(async () => {
+      rerenderHook();
+    });
+
+    const { result, rerender } = renderHook(() =>
+      useAgendaStudioController({
+        registry: {
+          items: itemsRef,
+          loading: false,
+          refresh: refreshMock,
+          add: vi.fn(),
+          update: vi.fn(),
+          remove: vi.fn(),
+          getRevision: (id: string) => revMap.get(id) ?? 2,
+        } as never,
+        linkReg: { items: [], refresh: vi.fn(), add: vi.fn(), update: vi.fn(), remove: vi.fn() } as never,
+        docReg: { items: docs, refresh: vi.fn() } as never,
+        versionReg: { items: versions, refresh: vi.fn() } as never,
+        activeUsers: users,
+        governanceBodyOptions: ["Finance Committee"],
+        access: dualAccess,
+        currentUser: { id: "USR-DUAL", name: "Kamrul Dual Admin", designation: "Admin" },
+        requireAgendaRevision: (id: string) => revMap.get(id) ?? 2,
+        hasPermission: () => true,
+      }),
+    );
+    rerenderHook = rerender;
+
+    act(() => {
+      result.current.openBuilder("AGD-TMP-1");
+    });
 
     await act(async () => {
       await result.current.handleSendAndSelfApprove("sole");
     });
+    expect(result.current.partialSelfApprovalRecovery?.rootId).toBe("AGD-TMP-1");
+    expect(itemsRef[0].approval_status).toBe("Pending Approval");
+    expect(result.current.stage).toBe("review");
 
-    expect(result.current.partialSelfApprovalRecovery).toEqual(
-      expect.objectContaining({ rootId: "AGD-R1", mode: "sole" }),
-    );
-
-    // Retry Step 2 now succeeds without re-running Step 1
-    applyAgendaBatchSpy.mockResolvedValueOnce(undefined as never);
     await act(async () => {
       await result.current.retryPartialSelfApproval();
     });
     expect(result.current.partialSelfApprovalRecovery).toBeNull();
+    expect(itemsRef[0].approval_status).toBe("Approved");
   });
 });

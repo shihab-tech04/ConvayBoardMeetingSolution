@@ -196,7 +196,8 @@ export function AgendaSendReviewView({
           <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
             <AlertTriangle size={15} aria-hidden="true" />
             <span>
-              Version v{studioMeta.business_version} submission succeeded, but your self-approval did not complete: {partialRecovery.error}
+              {copy.selfApprovalPartialFailure.replace("{version}", String(studioMeta.business_version))}
+              {partialRecovery.error}
             </span>
           </span>
           {onRetrySelfApproval && (
@@ -207,7 +208,7 @@ export function AgendaSendReviewView({
               disabled={busy}
               onClick={onRetrySelfApproval}
             >
-              Retry Recording My Approval
+              {copy.retryRecordingApproval}
             </Button>
           )}
         </div>
@@ -231,7 +232,9 @@ export function AgendaSendReviewView({
         >
           <AlertTriangle size={15} aria-hidden="true" />
           <span>
-            Ineligible approver(s) selected ({compromisedApprovers.map((c) => c.name).join(", ")}). Update recipients in Setup before sending.
+            {copy.ineligibleApproversPrefix}
+            {compromisedApprovers.map((c) => c.name).join(", ")}
+            {copy.ineligibleApproversSuffix}
           </span>
         </div>
       )}
@@ -285,7 +288,7 @@ export function AgendaSendReviewView({
               cursor: "pointer",
             }}
           >
-            Edit Recipients &amp; Setup
+            {copy.editRecipientsSetup}
           </button>
         </div>
 
@@ -297,7 +300,7 @@ export function AgendaSendReviewView({
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
               {!hasTo ? (
                 <span style={{ fontSize: "0.82rem", color: "var(--color-error)", fontWeight: 500 }}>
-                  No approvers selected — edit recipients before sending.
+                  {copy.noApproversSelected}
                 </span>
               ) : (
                 studioMeta.recipients_to.map((r) => (
@@ -314,7 +317,7 @@ export function AgendaSendReviewView({
                     }}
                   >
                     {r.name}
-                    {r.user_id === currentUserId ? " (You)" : ""}
+                    {r.user_id === currentUserId ? copy.youSuffix : ""}
                   </span>
                 ))
               )}
@@ -327,7 +330,7 @@ export function AgendaSendReviewView({
             </span>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
               {studioMeta.recipients_cc.length === 0 ? (
-                <span style={{ fontSize: "0.79rem", color: "var(--color-text-muted)" }}>None</span>
+                <span style={{ fontSize: "0.79rem", color: "var(--color-text-muted)" }}>{copy.none}</span>
               ) : (
                 studioMeta.recipients_cc.map((r) => (
                   <span
@@ -362,7 +365,7 @@ export function AgendaSendReviewView({
             value={studioMeta.message}
             onChange={onChangeMessage}
             rows={3}
-            placeholder="Optional context or summary note for approvers and CC recipients…"
+            placeholder={copy.messagePlaceholder}
             disabled={busy}
           />
 
@@ -383,16 +386,16 @@ export function AgendaSendReviewView({
             <div>
               <div>{copy.unanimousNotice}</div>
               <div style={{ marginTop: 4, fontSize: "0.75rem", color: "var(--color-text-muted)" }}>
-                Submission records this version and recipient assignments in Convay SQL; outbound email notification delivery requires backend notification webhook configuration.
+                {copy.approvalRecordingNotice}
               </div>
               {selfApprovalMode === "sole" && (
                 <div style={{ marginTop: 4, color: "var(--color-text-primary)", fontWeight: 500 }}>
-                  You are the sole selected To approver with dual Maker + Checker permissions. Choosing <strong>Save Draft</strong> keeps it as Draft without approving; choosing <strong>{copy.sendAndApproveOwn}</strong> explicitly records submission and your sole approval.
+                  {copy.soleSelfApproveNotice}
                 </div>
               )}
               {selfApprovalMode === "partial" && (
                 <div style={{ marginTop: 4, color: "var(--color-text-primary)", fontWeight: 500 }}>
-                  You are one of {studioMeta.recipients_to.length} To approvers. Choosing <strong>{copy.sendAndApprovePart}</strong> records your approval immediately while remaining approvers stay Pending until unanimous approval.
+                  {copy.partialSelfApproveNotice.replace("{count}", String(studioMeta.recipients_to.length))}
                 </div>
               )}
             </div>
@@ -402,7 +405,7 @@ export function AgendaSendReviewView({
 
       {/* Live Document Preview of Frozen Snapshot Payload */}
       <div style={{ marginBottom: 10, fontSize: "0.78rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em", color: "var(--color-text-secondary)" }}>
-        Exact Version v{studioMeta.business_version} Snapshot Preview
+        {copy.versionSnapshotPreview.replace("{version}", String(studioMeta.business_version))}
       </div>
       <AgendaDocumentRenderer
         root={root}
@@ -412,6 +415,7 @@ export function AgendaSendReviewView({
         versions={versions}
         templateKey={studioMeta.template_key}
         studioMeta={studioMeta}
+        stagedAttachments={studioMeta.staged_attachments}
         locale={locale}
         resolveUserName={resolveUserName}
       />

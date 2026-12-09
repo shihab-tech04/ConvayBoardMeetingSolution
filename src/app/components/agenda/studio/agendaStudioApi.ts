@@ -73,6 +73,15 @@ const MUTATION_OPERATIONS = new Set<AgendaStudioRpcOperation>([
   "version_create",
 ]);
 
+const REQUIRED_C01_C02_OPERATIONS = [
+  "setup_create",
+  "setup_update",
+  "draft_read",
+  "draft_save_batch",
+  "item_mutate",
+  "result",
+] as const;
+
 const REQUIRED_C05_STAGING_OPERATIONS = [
   "attachment_reserve",
   "attachment_complete",
@@ -117,14 +126,37 @@ export function isValidRevisionDecimalString(value: unknown): value is string {
   return typeof value === "string" && DECIMAL_REVISION_REGEX.test(value.trim());
 }
 
-export function toRevisionDecimalString(value: string | number | null | undefined): string | null {
+export function toRevisionDecimalString(value: string | number | bigint | null | undefined): string | null {
   if (value === null || value === undefined) return null;
+  if (typeof value === "bigint") {
+    return value > 0n ? value.toString() : null;
+  }
   if (typeof value === "number") {
     if (!Number.isSafeInteger(value) || value < 1) return null;
     return String(value);
   }
+  if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return DECIMAL_REVISION_REGEX.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Losslessly compares two positive decimal revision strings without ever coercing to JS Number.
+ * Handles arbitrary-precision bigint strings safely.
+ */
+export function compareRevisionDecimalStrings(
+  a: string | number | bigint | null | undefined,
+  b: string | number | bigint | null | undefined,
+): number {
+  const normA = toRevisionDecimalString(a);
+  const normB = toRevisionDecimalString(b);
+  if (normA === normB) return 0;
+  if (!normA) return -1;
+  if (!normB) return 1;
+  if (normA.length !== normB.length) {
+    return normA.length < normB.length ? -1 : 1;
+  }
+  return normA < normB ? -1 : 1;
 }
 
 /**
@@ -203,6 +235,10 @@ export interface AgendaStudioBackendCapabilities {
   c08DecideAvailable: boolean;
   /** Exact declared operation list from server */
   studioRpcOperations: string[];
+  /** Owner-confirmed HTTPS origins allowed for C05 signed PUT/GET transfers */
+  trustedStorageOrigins?: string[];
+  /** Whether C05 signed transfer URLs require explicit valid expires_at timestamps (fail closed by default) */
+  signedUrlRequiresExpiry?: boolean;
   transientError?: boolean;
   reason?: string;
 }
@@ -218,6 +254,8 @@ export const DEFAULT_FAIL_CLOSED_CAPABILITIES: AgendaStudioBackendCapabilities =
   c07SubmitAvailable: false,
   c08DecideAvailable: false,
   studioRpcOperations: [],
+  trustedStorageOrigins: [],
+  signedUrlRequiresExpiry: true,
   transientError: false,
   reason: "Agenda Studio backend capabilities (C01-C06) are awaiting verification.",
 };
@@ -389,16 +427,65 @@ export function validateAgendaStagedUploadFile(file: {
 }
 
 /**
- * R2-03: Strict HTTPS validation for scoped expiring upload/download URLs.
+ * R4-04: Strict HTTPS + owner-confirmed trusted origin validation for C05 signed transfer URLs.
+ * Fails closed when trustedOrigins is missing/empty, credentials/hash exist, or origin mismatches.
  */
-export function validateSignedTransferUrl(url?: string | null): boolean {
+export function normalizeTrustedStorageOrigins(origins?: readonly string[] | null): string[] {
+  if (!Array.isArray(origins)) return [];
+  const normalized = new Set<string>();
+  for (const raw of origins) {
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol === "https:" && parsed.hostname && !parsed.username && !parsed.password) {
+        normalized.add(parsed.origin.toLowerCase());
+      }
+    } catch {
+      // Ignore malformed origin entry
+    }
+  }
+  return Array.from(normalized);
+}
+
+export function validateSignedTransferUrl(
+  url?: string | null,
+  trustedOrigins?: readonly string[] | null,
+): boolean {
   if (!url || typeof url !== "string") return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  let parsed: URL;
   try {
-    const parsed = new URL(url.trim());
-    return parsed.protocol === "https:" && Boolean(parsed.hostname);
+    parsed = new URL(trimmed);
   } catch {
     return false;
   }
+  if (parsed.protocol !== "https:" || !parsed.hostname) return false;
+  if (parsed.username || parsed.password || parsed.hash) return false;
+
+  const allowedOrigins = normalizeTrustedStorageOrigins(trustedOrigins);
+  if (allowedOrigins.length === 0) return false;
+  return allowedOrigins.includes(parsed.origin.toLowerCase());
+}
+
+/**
+ * R4-04: Validates signed URL expiry timestamp (`expires_at`).
+ * Fails closed when omitted (`undefined`/`null`), empty, malformed, or expired (`<= nowMs`).
+ */
+export function validateSignedTransferUrlExpiry(
+  expiresAt?: string | null,
+  nowMs = Date.now(),
+  requireExpiry = true,
+): boolean {
+  if (expiresAt === undefined || expiresAt === null) {
+    return !requireExpiry;
+  }
+  if (typeof expiresAt !== "string") return false;
+  const trimmed = expiresAt.trim();
+  if (!trimmed) return false;
+  const parsedMs = Date.parse(trimmed);
+  if (!Number.isFinite(parsedMs)) return false;
+  return parsedMs > nowMs;
 }
 
 export async function readFileBytes(file: Blob): Promise<Uint8Array> {
@@ -423,16 +510,35 @@ export interface SignedByteUploadParams {
   uploadUrl: string;
   bytes: Uint8Array;
   mimeType: string;
+  expiresAt?: string | null;
+  trustedOrigins?: readonly string[] | null;
+  requireExpiry?: boolean;
   signal?: AbortSignal;
   onProgress?: (percent: number) => void;
 }
 
 export async function uploadBytesToSignedUrl(params: SignedByteUploadParams): Promise<void> {
-  const { uploadUrl, bytes, mimeType, signal, onProgress } = params;
-  if (!validateSignedTransferUrl(uploadUrl)) {
+  const {
+    uploadUrl,
+    bytes,
+    mimeType,
+    expiresAt,
+    trustedOrigins,
+    requireExpiry = true,
+    signal,
+    onProgress,
+  } = params;
+  if (!validateSignedTransferUrl(uploadUrl, trustedOrigins)) {
     throw new AgendaStudioApiError({
       code: "VALIDATION",
-      message: "Backend returned an invalid or non-HTTPS upload URL. Upload aborted safely.",
+      message: "Backend returned an untrusted, non-HTTPS, or malformed upload URL. Upload aborted safely.",
+    });
+  }
+  if (!validateSignedTransferUrlExpiry(expiresAt, Date.now(), requireExpiry)) {
+    throw new AgendaStudioApiError({
+      code: "FORBIDDEN",
+      message: "Signed upload URL is missing expiry, expired, or malformed. Please retry to reserve a fresh upload target.",
+      retryable: true,
     });
   }
   if (signal?.aborted) {
@@ -453,6 +559,7 @@ export async function uploadBytesToSignedUrl(params: SignedByteUploadParams): Pr
       headers: {
         "Content-Type": mimeType || "application/octet-stream",
       },
+      redirect: "error",
       body: bodyBlob,
       signal,
     });
@@ -464,19 +571,35 @@ export async function uploadBytesToSignedUrl(params: SignedByteUploadParams): Pr
         ? "Upload cancelled before completion."
         : error instanceof Error
           ? error.message
-          : "Network error transferring private attachment bytes.",
+          : "Network error transferring private attachment bytes (redirects are blocked).",
       retryable: true,
     });
   }
 
-  if (!res.ok) {
-    const expired = res.status === 401 || res.status === 403 || res.status === 410;
+  if (res.redirected) {
     throw new AgendaStudioApiError({
-      code: expired ? "FORBIDDEN" : res.status >= 500 ? "UNKNOWN_COMMIT" : "VALIDATION",
-      message: expired
-        ? "Upload URL expired or was rejected by storage policy. Please retry."
-        : `Private attachment upload failed with HTTP ${res.status}.`,
-      retryable: expired || res.status >= 500,
+      code: "FORBIDDEN",
+      message: "Signed upload request attempted an unauthorized redirect. Upload aborted safely.",
+      retryable: false,
+    });
+  }
+
+  if (!res.ok) {
+    const authRejected = res.status === 401 || res.status === 403 || res.status === 410;
+    const message =
+      res.status === 401
+        ? "Storage session rejected upload credentials. Refresh your session and retry."
+        : res.status === 403 || res.status === 410
+          ? "Upload URL expired or was rejected by storage policy. Please retry."
+          : res.status === 409
+            ? "Upload target conflicted with an existing staged object. Reconciling before retry."
+            : res.status >= 500
+              ? `Storage service returned temporary error HTTP ${res.status}.`
+              : `Private attachment upload failed with HTTP ${res.status}.`;
+    throw new AgendaStudioApiError({
+      code: authRejected ? "FORBIDDEN" : res.status === 409 ? "CONFLICT" : res.status >= 500 ? "UNKNOWN_COMMIT" : "VALIDATION",
+      message,
+      retryable: authRejected || res.status >= 500,
     });
   }
   onProgress?.(100);
@@ -666,6 +789,7 @@ export interface AgendaStudioRpcTransport {
     originalRequestId: string,
     rootId?: string | null,
     signal?: AbortSignal,
+    expectedOperation?: AgendaStudioRpcOperation,
   ): Promise<AgendaStudioRpcEnvelope<TData>>;
   probeCapabilities(
     scopeKey: string,
@@ -801,6 +925,20 @@ export function createAgendaStudioRpcClient(
         typeof errObj.code === "string" ? errObj.code : undefined,
         res.status,
       );
+      const fallbackMessage =
+        res.status === 401
+          ? "Authentication required (401): please sign in again before invoking Agenda Studio RPC."
+          : res.status === 403
+            ? "Access denied (403): you do not have permission for this Agenda Studio operation."
+            : res.status === 404
+              ? "Agenda Studio backend RPC (convay_agenda_studio) or requested record was not found (404)."
+              : res.status === 409
+                ? "Version or revision conflict (409): this draft was modified elsewhere."
+                : res.status === 429
+                  ? "Too many requests (429): Agenda Studio rate limit or quota exceeded."
+                  : res.status >= 500
+                    ? `Server error (${res.status}) calling Agenda Studio RPC; commit status is uncertain.`
+                    : `Agenda Studio RPC failed (${res.status}).`;
       return {
         ok: false,
         request_id:
@@ -811,9 +949,7 @@ export function createAgendaStudioRpcClient(
         message:
           typeof errObj.message === "string" && errObj.message.trim()
             ? errObj.message
-            : res.status === 404
-              ? "Agenda Studio backend RPC (convay_agenda_studio) is not deployed on this environment."
-              : `Agenda Studio RPC failed (${res.status}).`,
+            : fallbackMessage,
         field: typeof errObj.field === "string" ? errObj.field : undefined,
         item_id: typeof errObj.item_id === "string" ? errObj.item_id : undefined,
         retryable:
@@ -851,13 +987,64 @@ export function createAgendaStudioRpcClient(
       };
     }
 
-    // body.ok === true: strictly verify echoed request_id, data object, and decimal-string revision!
+    // body.ok === true: strictly verify echoed request_id, operation, root_id, version_no, data object, and decimal-string revision!
     if (typeof body.request_id !== "string" || body.request_id !== request.request_id) {
       return {
         ok: false,
         request_id: request.request_id,
         code: "UNKNOWN_COMMIT",
         message: "Server response request_id did not match the submitted request UUID.",
+        retryable: true,
+      };
+    }
+    const expectedOpFromArgs =
+      operation === "result" && typeof (request.args as { expected_operation?: unknown } | undefined)?.expected_operation === "string"
+        ? String((request.args as { expected_operation?: unknown }).expected_operation)
+        : null;
+    const bodyOp = typeof body.operation === "string" ? body.operation : null;
+    const dataOp = isPlainObject(body.data) && typeof body.data.operation === "string" ? body.data.operation : null;
+    if (bodyOp && bodyOp !== operation && !(operation === "result" && expectedOpFromArgs && bodyOp === expectedOpFromArgs)) {
+      return {
+        ok: false,
+        request_id: request.request_id,
+        code: "UNKNOWN_COMMIT",
+        message: "Server response operation did not match the requested Agenda Studio operation.",
+        retryable: true,
+      };
+    }
+    if (operation === "result" && expectedOpFromArgs && dataOp && dataOp !== expectedOpFromArgs) {
+      return {
+        ok: false,
+        request_id: request.request_id,
+        code: "UNKNOWN_COMMIT",
+        message: "Operation lookup returned a mismatched operation type.",
+        retryable: true,
+      };
+    }
+    if (
+      request.root_id &&
+      typeof body.root_id === "string" &&
+      body.root_id !== request.root_id
+    ) {
+      return {
+        ok: false,
+        request_id: request.request_id,
+        code: "UNKNOWN_COMMIT",
+        message: "Server response root_id did not match the requested root agenda.",
+        retryable: true,
+      };
+    }
+    if (
+      request.version_no !== undefined &&
+      request.version_no !== null &&
+      typeof body.version_no === "number" &&
+      body.version_no !== request.version_no
+    ) {
+      return {
+        ok: false,
+        request_id: request.request_id,
+        code: "UNKNOWN_COMMIT",
+        message: "Server response version_no did not match the requested version.",
         retryable: true,
       };
     }
@@ -907,13 +1094,14 @@ export function createAgendaStudioRpcClient(
   }
 
   /**
-   * R2-02: Looks up the committed outcome of an ambiguous/timed-out mutation
-   * using the EXACT SAME original RFC 4122 request UUID.
+   * R2-02 / R4-02: Looks up the committed outcome of an ambiguous/timed-out mutation
+   * using the EXACT SAME original RFC 4122 request UUID and validates operation matching when provided.
    */
   async function lookupOperationResult<TData = Record<string, unknown>>(
     originalRequestId: string,
     rootId?: string | null,
     signal?: AbortSignal,
+    expectedOperation?: AgendaStudioRpcOperation,
   ): Promise<AgendaStudioRpcEnvelope<TData>> {
     return invoke<TData>(
       "result",
@@ -921,7 +1109,10 @@ export function createAgendaStudioRpcClient(
         request_id: originalRequestId,
         root_id: rootId ?? null,
         expected_revision: null,
-        args: { lookup_request_id: originalRequestId },
+        args: {
+          lookup_request_id: originalRequestId,
+          ...(expectedOperation ? { expected_operation: expectedOperation } : {}),
+        },
       },
       signal,
     );
@@ -967,6 +1158,9 @@ export function createAgendaStudioRpcClient(
           operations?: string[];
           private_upload_staging?: boolean;
           template_hash_confirmation?: boolean;
+          trusted_storage_origins?: string[];
+          storage_origins?: string[];
+          signed_url_requires_expiry?: boolean;
         }>(
           "capabilities",
           {
@@ -1002,20 +1196,29 @@ export function createAgendaStudioRpcClient(
             ? res.data.operations.filter((o): o is string => typeof o === "string")
             : [];
           const opSet = new Set(ops);
+          const trustedStorageOrigins = normalizeTrustedStorageOrigins(
+            res.data.trusted_storage_origins ?? res.data.storage_origins,
+          );
+          const signedUrlRequiresExpiry = res.data.signed_url_requires_expiry !== false;
 
           // R2-02: Require valid contract_revision AND exact required operation sets
           const hasAllC05Ops =
             contractValid &&
+            res.data.private_upload_staging !== false &&
             REQUIRED_C05_STAGING_OPERATIONS.every((op) => opSet.has(op));
-          const hasC06 = contractValid && opSet.has("template_confirm");
+          const hasC06 =
+            contractValid &&
+            res.data.template_hash_confirmation !== false &&
+            opSet.has("template_confirm");
           const hasC01C02 =
             contractValid &&
-            opSet.has("setup_create") &&
-            opSet.has("draft_read") &&
-            opSet.has("draft_save_batch");
+            REQUIRED_C01_C02_OPERATIONS.every((op) => opSet.has(op));
           const hasC04 = contractValid && opSet.has("recipients_search");
-          const hasC07 = contractValid && opSet.has("send_submit");
-          const hasC08 = contractValid && opSet.has("review_decision");
+
+          // R2-06: Phase 2 C07/C08 submit & decision operations are permanently gated false in Phase 1
+          // regardless of advertised RPC operation names.
+          const hasC07 = false;
+          const hasC08 = false;
 
           result = {
             probed: true,
@@ -1028,6 +1231,8 @@ export function createAgendaStudioRpcClient(
             c07SubmitAvailable: hasC07,
             c08DecideAvailable: hasC08,
             studioRpcOperations: ops,
+            trustedStorageOrigins,
+            signedUrlRequiresExpiry,
             transientError: false,
             reason: !contractValid
               ? "Agenda Studio backend returned an unsupported or missing contract_revision."

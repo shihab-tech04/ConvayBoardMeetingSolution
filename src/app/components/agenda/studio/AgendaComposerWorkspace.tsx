@@ -85,7 +85,7 @@ export interface AgendaComposerWorkspaceProps {
   onSaveDescription: (itemId: string, sanitizedHtml: string) => Promise<boolean>;
   onUploadDocument: (itemId: string) => void;
   onToggleDocumentLink: (itemId: string, docId: string) => void;
-  onUnlinkDocument: (itemId: string, docId: string) => void;
+  onUnlinkDocument: (itemId: string, docId: string, linkId?: string, versionId?: string) => void;
   onPreviewDocument: (itemId: string, docId: string, versionId?: string) => void;
   onUnlinkStagedAttachment?: (itemId: string, linkId: string, uploadId: string) => void;
   onPreviewStagedAttachment?: (uploadId: string, fileName: string) => void;

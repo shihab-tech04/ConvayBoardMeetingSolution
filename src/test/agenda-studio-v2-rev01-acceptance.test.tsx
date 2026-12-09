@@ -443,6 +443,7 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master Rev01 Acceptance", ()
             upload_id: "STG-1",
             upload_url: "https://storage.convay.test/private-upload/STG-1?sig=ok",
             storage_path: "private/T-1/AGD-R1/STG-1",
+            expires_at: new Date(Date.now() + 300_000).toISOString(),
           },
         };
       }
@@ -472,6 +473,7 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master Rev01 Acceptance", ()
         authoritativeWriteReadAvailable: false,
         scopedRecipientsAvailable: false,
         privateUploadStagingAvailable: true,
+        trustedStorageOrigins: ["https://storage.convay.test"],
         templateHashConfirmationAvailable: true,
         c07SubmitAvailable: false,
         c08DecideAvailable: false,
