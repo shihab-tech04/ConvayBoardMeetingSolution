@@ -1,5 +1,6 @@
 # Continue the disposable Auth/REST harness; no hosted mutations.
-sql((ROOT/"supabase/sql/convay_lifecycle_transactions.sql").read_text())
+if not hosted_template["verify_lifecycle"](migrations,sql):
+    sql((ROOT/"supabase/sql/convay_lifecycle_transactions.sql").read_text())
 sql("NOTIFY pgrst,'reload schema';")
 for attempt in range(30):
     if "/rpc/convay_commit_lifecycle_action" in call("/rest/v1/",rt).get("paths",{}): break
@@ -166,6 +167,9 @@ finally:
     sql("delete from convay_private.minutes_distribution_adapters where provider_key='isolated-minutes';")
 print("SQL09_MINUTES_PROVIDER_SERVICE_CONTRACT_FIXTURE_PASS",flush=True)
 
+if hosted_lifecycle_present:
+    print("HOSTED_ADDITIVE_ORIGINAL_LEGACY_LIFECYCLE_AND_WORKER_PASS",flush=True)
+    hosted_template["apply_pending_live_scope_fixture"](migrations,sql,ROOT)
 # Trusted worker cannot cross the existing company/legacy boundary, even when
 # the local gate is enabled. Company insertion/activation remains prohibited.
 scope_mid="sql09-tenant-online-"+rid()
