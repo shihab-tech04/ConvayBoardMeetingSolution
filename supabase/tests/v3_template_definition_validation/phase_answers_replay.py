@@ -10,7 +10,8 @@ ctx = runpy.run_path(str(Path(__file__).with_name("auth_replay.py")), run_name="
 sql, rpc, call, rid = (ctx[k] for k in ("sql", "rpc", "call", "rid"))
 ROOT, rt, lt, root, file_tenant, other_tenant = (ctx[k] for k in ("ROOT","rt","lt","root","file_tenant","other_tenant"))
 fixture_insert, file_manage, lifecycle = (ctx[k] for k in ("fixture_insert","file_manage","lifecycle"))
-sql((ROOT/"supabase/sql/convay_custom_lifecycle_answers_candidate.sql").read_text())
+if not ctx["hosted_template"]["verify_phase"](ctx["migrations"],sql):
+    sql((ROOT/"supabase/sql/convay_custom_lifecycle_answers_candidate.sql").read_text())
 sql("NOTIFY pgrst,'reload schema';")
 for attempt in range(30):
     if "/rpc/convay_meeting_phase_answers" in call("/rest/v1/",rt).get("paths",{}):
