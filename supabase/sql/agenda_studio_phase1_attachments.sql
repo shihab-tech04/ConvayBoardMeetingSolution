@@ -91,7 +91,7 @@ DECLARE tree jsonb; u convay_private.studio_uploads; actor uuid:=convay_private.
 BEGIN
  tree:=convay_private.studio_lock_tree(p_tenant,p_root,p_version,p_expected);
  PERFORM convay_private.studio_require_item(tree,p_item);
- SELECT * INTO u FROM convay_private.studio_uploads WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND upload_id=p_upload AND creator_id=actor AND reserved_item_id=p_item AND state='verified' FOR SHARE;
+ SELECT * INTO u FROM convay_private.studio_uploads WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND upload_id=p_upload AND creator_id=actor AND state='verified' FOR SHARE;
  IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM storage.objects o JOIN storage.buckets b ON b.id=o.bucket_id WHERE o.bucket_id='agenda-staging' AND o.name=u.storage_path AND o.version=u.storage_version AND NOT b.public AND o.metadata->>'size'=u.bytes::text AND o.metadata->>'mimetype'=u.mime_type FOR SHARE OF o,b) THEN RAISE EXCEPTION 'Verified upload unavailable' USING ERRCODE='42501'; END IF;
  SELECT COALESCE(max(display_order),0)+1 INTO seq FROM convay_private.studio_attachment_link WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND item_id=p_item;
  INSERT INTO convay_private.studio_attachment_link(tenant_id,root_id,version_no,item_id,origin,upload_id,display_order,sha256,file_name,mime_type,bytes) VALUES(p_tenant,p_root,p_version,p_item,'staged',p_upload,seq,u.sha256,u.file_name,u.mime_type,u.bytes) RETURNING link_id INTO link;

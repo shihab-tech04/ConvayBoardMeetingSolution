@@ -168,3 +168,81 @@ print("STUDIO_REAL_GENERIC_MARKER_FORGERY_DENIED_PASS",flush=True)
 assert sql("select to_regprocedure('public.convay_agenda_studio(text,jsonb)') is not null and not (select phase1_enabled from convay_private.studio_runtime_contract);",tuples=True)=="t"
 sql("DROP FUNCTION public.convay_studio_phase1_local_test(uuid,text,jsonb); NOTIFY pgrst,'reload schema';")
 print("STUDIO_LEGACY_REGISTRY_AND_NO_PUBLIC_ACTIVATION_PASS",flush=True)
+
+
+# Proposed narrowly scoped activation on the exact source replay, disposable only.
+# The original disabled and fail-closed cases above are intentionally retained.
+activation=(candidate/"supabase/sql/agenda_studio_phase1_tenant_activation.sql").read_text()
+old_guard=sql("select pg_get_functiondef('convay_private.deny_unactivated_tenant_claim()'::regprocedure);",tuples=True)
+before_activation=sql(inventory,tuples=True)
+sql("BEGIN;\n"+activation+"\nROLLBACK;")
+assert sql(inventory,tuples=True)==before_activation
+sql("BEGIN;\n"+activation+"\nCOMMIT;")
+after_activation=sql(inventory,tuples=True)
+# Exactly two preexisting candidate/source definitions change; original trigger and
+# all legacy policies remain present. New restrictive policy is Studio-only.
+allowed_replaced={"deny_unactivated_tenant_claim","studio_authenticated_entry"}
+missing=[json.loads(x) for x in set(before_activation.splitlines())-set(after_activation.splitlines())]
+assert all(x[0]=="function" and x[2] in allowed_replaced for x in missing), missing
+assert {x[2] for x in missing}==allowed_replaced
+assert sql("select count(*) from convay_private.studio_tenant_activation;",tuples=True)=="0"
+sql(f"update convay_private.tenant_memberships set membership_state='active',revoked_at=null,revision=revision+1 where tenant_id='{tenant}' and user_id='{maker['id']}';")
+assert public_studio(mt,"capabilities",req)["data"]["enabled"] is False
+# Global candidate toggle alone must not activate any company.
+sql("update convay_private.studio_runtime_contract set phase1_enabled=true where singleton;")
+assert public_studio(mt,"capabilities",req)["data"]["enabled"] is False
+public_studio(mt,"setup_create",envelope({"title":"Disabled company","to_user_ids":[checker["id"]],"cc_user_ids":[]}),(409,))
+# Only local test fixture company is explicitly opted in. This is not a hosted write.
+sql(f"insert into convay_private.studio_tenant_activation(tenant_id,enabled) values('{tenant}',true);")
+assert public_studio(mt,"capabilities",req)["data"]["enabled"] is True
+assert public_studio(ot,"capabilities",req)["data"]["enabled"] is False
+new_create=envelope({"title":"Authorized Studio draft","to_user_ids":[checker["id"]],"cc_user_ids":[]})
+created=public_studio(mt,"setup_create",new_create)
+assert created["ok"] is True and created["committed"] is True and created["status"]=="Draft", created
+rootid=created["root_id"]
+assert created["version_no"]==1 and created["data"]["root"]["tenant_id"]==tenant
+assert public_studio(mt,"setup_create",new_create)==created
+create_lookup={"request_id":new_create["request_id"],"args":{"lookup_request_id":new_create["request_id"],"expected_operation":"setup_create"}}
+assert public_studio(mt,"result",create_lookup)["status"]=="committed"
+def scoped(args,rev=None):
+    return {"request_id":rid(),"root_id":rootid,"version_no":1,"expected_revision":rev,"tenant_id":tenant,"args":args}
+read=public_studio(mt,"draft_read",scoped({}))
+assert read["data"]["root"]["id"]==rootid and read["revision"]==created["revision"]
+# No generic raw draft read, even for maker, checker or same-tenant legacy grants.
+for token in (mt,ct,ot,rt):
+    assert call("/rest/v1/convay_entity_records?entity_key=eq.bms.agenda&record_id=eq."+rootid,token)==[]
+for token in (ct,ot,rt,anon):
+    public_studio(token,"draft_read",scoped({}),(401,403))
+add=scoped({"action":"add","target_parent_id":rootid,"target_order":1,"title":"Authorized child","revisions":read["data"]["revisions"]},read["revision"])
+added=public_studio(mt,"item_mutate",add)
+assert added["ok"] is True and len(added["data"]["items"])==1,added
+itemid=added["data"]["items"][0]["id"]
+assert added["data"]["items"][0]["parent_agenda_id"]==rootid
+save=scoped({"items":[{"item_id":itemid,"expected_revision":added["data"]["revisions"][itemid],"field_patch":{"description":"<p>Verified local content</p>","estimated_duration":"25"}}],"cover":{"subject":"Verified local cover","message":"Review"}},added["revision"])
+saved=public_studio(mt,"draft_save_batch",save)
+assert saved["ok"] is True and saved["data"]["items"][0]["estimated_duration"]=="25 min", saved
+assert public_studio(mt,"draft_save_batch",save)==saved
+assert public_studio(mt,"draft_read",scoped({}))["data"]==saved["data"]
+stale=scoped({"title":"Stale title","to_user_ids":[checker["id"]],"cc_user_ids":[]},created["revision"])
+conflict=public_studio(mt,"setup_update",stale)
+assert conflict["ok"] is False and conflict["code"]=="CONFLICT" and conflict["committed"] is False
+# A forged marker has no private write intent; tenant reassignment remains forbidden.
+forged2="studio-forged-"+rid()
+payload={"id":forged2,"agenda_id":forged2,"agenda_title":"Forbidden","agenda_reference":forged2,"agenda_level":1,"display_order":1,"approval_status":"Draft","studio_root_id":forged2,"studio_version_no":1}
+rpc("convay_apply_entity_batch",mt,{"p_ops":[{"entity_key":"bms.agenda","action":"create","record_id":forged2,"payload":payload}]},(400,403,409))
+assert sql("select count(*) from public.convay_entity_records where record_id='"+forged2+"';",tuples=True)=="0"
+assert sql("select count(*) from convay_private.studio_registry_write_authority;",tuples=True)=="0"
+# No unrelated company-wide activation or mutation. Existing ownership guard
+# rejects all other tenant-owned rows, even in this opt-in company.
+try:
+    sql(f"insert into public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by) values ('bms.govbodies','studio-unrelated-tenant-fixture','{{}}','{tenant}','{maker['id']}');")
+except RuntimeError as error:
+    assert "Tenant ownership is not yet activated" in str(error), str(error)
+else:
+    raise AssertionError("Unrelated tenant ownership activated")
+sql(f"update convay_private.studio_tenant_activation set enabled=false where tenant_id='{tenant}';")
+assert public_studio(mt,"capabilities",req)["data"]["enabled"] is False
+public_studio(mt,"draft_read",scoped({}),(409,))
+assert public_studio(mt,"result",create_lookup)["status"]=="committed"
+sql("update convay_private.studio_runtime_contract set phase1_enabled=false where singleton;")
+print("STUDIO_SCOPED_TENANT_ACTIVATION_REAL_AUTH_CRUD_AND_LEGACY_GUARDS_PASS",flush=True)

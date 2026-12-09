@@ -253,6 +253,31 @@ def batch_apply_or_verify(migrations,sql,root,script):
         sql((root/"supabase/sql"/(script+".sql")).read_text())
 
 
+PHASE_MIGRATION = "20261209115555_convay_widget_sql10_additive_phase_answers.sql"
+PHASE_GIT_BLOB = "89f6393aecd86a414326872090a034f9dc8c68da"
+PHASE_EXPECTED = {
+    "convay_private.meeting_phase_field_visible(jsonb,jsonb)": ["190673ae36c8f4c8d3a4f7f211aa5d87", "{postgres=X/postgres}", "postgres"],
+    "convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)": ["0e1abaef51f2f38d5ac1116a817841b6", HOSTED_ACL, "postgres"],
+    "public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)": ["cf951690f10d8ada7807810bc298ab0e", HOSTED_ACL, "postgres"],
+}
+
+
+def verify_phase(migrations,sql):
+    matched=[file for file in migrations if file.name==PHASE_MIGRATION]
+    if not matched:
+        return False
+    assert len(matched)==1
+    assert batch_source_hash(matched[0])==PHASE_GIT_BLOB
+    for sig,expected in PHASE_EXPECTED.items():
+        assert metadata(sql,sig)==expected,(sig,metadata(sql,sig))
+    for tab in ("convay_private.meeting_phase_answers","convay_private.meeting_phase_answer_receipts"):
+        assert sql("select relrowsecurity from pg_class where oid='"+tab+"'::regclass;",tuples=True)=="t"
+        for role in ("anon","authenticated","service_role"):
+            assert sql("select not has_table_privilege('"+role+"','"+tab+"','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER');",tuples=True)=="t"
+    print("HOSTED_SQL10_PHASE_EXACT_SOURCE_REPLAY_RLS_ACL_PASS",flush=True)
+    return True
+
+
 def metadata(sql, signature):
     return json.loads(sql(
         "select jsonb_build_array(md5(pg_get_functiondef(p.oid)),p.proacl::text,"
@@ -262,6 +287,9 @@ def metadata(sql, signature):
 
 
 def prepare(file, sql):
+    if file.name == PHASE_MIGRATION:
+        assert batch_source_hash(file)==PHASE_GIT_BLOB
+        return
     if file.name == BATCH_MIGRATION:
         assert batch_source_hash(file)==BATCH_GIT_BLOB, "Hosted premeeting batch source changed"
         return

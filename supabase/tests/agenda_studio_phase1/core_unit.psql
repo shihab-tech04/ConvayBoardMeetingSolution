@@ -396,6 +396,13 @@ BEGIN
  o:=convay_private.studio_link_staged_attachment(t,r,1,o->'revision',i,u);
  pin:=(o->>'link_id')::uuid;
  IF convay_private.studio_attachment_object(t,r,1,i,pin)->>'storage_version'<>'v1' THEN RAISE EXCEPTION 'staged object mismatch'; END IF;n:=n+1;
+ -- Same verified upload may be pinned to another active item of the SAME draft.
+ -- The original upload reservation/verification remains bound to its initial item.
+ d:=convay_private.studio_link_staged_attachment(t,r,1,o->'revision',r,u);
+ IF convay_private.studio_attachment_object(t,r,1,r,(d->>'link_id')::uuid)->>'storage_version'<>'v1' OR jsonb_array_length(d->'staged_attachments')<>2 THEN RAISE EXCEPTION 'Same-draft cross-item pin rejected';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_link_staged_attachment(t,r,1,d->'revision',r,u);RAISE EXCEPTION 'Duplicate same-item staged pin allowed';EXCEPTION WHEN unique_violation THEN NULL;END;n:=n+1;
+ d:=convay_private.studio_unlink_attachment(t,r,1,d->'revision',r,(d->>'link_id')::uuid);
+ IF jsonb_array_length(d->'staged_attachments')<>1 OR NOT EXISTS(SELECT 1 FROM storage.objects WHERE name=path) THEN RAISE EXCEPTION 'Unlink of second pin removed original file';END IF;n:=n+1;
  UPDATE storage.objects SET version='v2' WHERE name=path;
  BEGIN PERFORM convay_private.studio_attachment_object(t,r,1,i,pin); RAISE EXCEPTION 'changed object accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
  UPDATE storage.objects SET version='v1' WHERE name=path;
