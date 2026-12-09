@@ -120,4 +120,91 @@ BEGIN
  n:=n+1;
  RAISE NOTICE 'C02_FIELD_VALIDATION_PASS % cases',n;
 END $$;
+
+-- Synthetic role/registry fixtures, not a production schema or activation.
+CREATE SCHEMA auth;
+CREATE TABLE auth.users(id uuid PRIMARY KEY);
+CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$SELECT nullif(current_setting('test.actor',true),'')::uuid$$;
+CREATE TABLE convay_private.tenants(id uuid PRIMARY KEY,lifecycle_state text);
+CREATE TABLE convay_private.tenant_memberships(tenant_id uuid,user_id uuid,membership_state text,revoked_at timestamptz,revision int,membership_role text);
+CREATE TABLE public.user_profiles(user_id uuid PRIMARY KEY,account_status text,display_name text);
+CREATE TABLE public.convay_user_roles(user_id uuid,role_id int);
+CREATE TABLE public.convay_roles(id int PRIMARY KEY,name text,status text);
+CREATE TABLE public.convay_permissions(id text PRIMARY KEY,status text);
+CREATE TABLE public.convay_role_permissions(role_id int,permission_id text);
+CREATE TABLE public.convay_entity_records(entity_key text,record_id text,payload jsonb,tenant_id uuid,PRIMARY KEY(entity_key,record_id));
+\ir ../../sql/agenda_studio_phase1_private_model.sql
+\ir ../../sql/agenda_studio_phase1_rich_text.sql
+\ir ../../sql/agenda_studio_phase1_recipient_scope.sql
+DO $$
+DECLARE a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
+ t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; other uuid:='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'; up uuid:='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+ h text:=repeat('a',64); x text; o jsonb; n int:=0; path text;
+BEGIN
+ INSERT INTO auth.users VALUES(a),(b),(c);
+ INSERT INTO convay_private.tenants VALUES(t,'active'),(other,'active');
+ INSERT INTO convay_private.tenant_memberships VALUES(t,a,'active',NULL,1,'member'),(t,b,'active',NULL,1,'member'),(other,c,'active',NULL,1,'member');
+ INSERT INTO public.user_profiles VALUES(a,'active','Maker'),(b,'active','Checker'),(c,'active','Other tenant');
+ INSERT INTO public.convay_roles VALUES(1,'Maker','Active'),(2,'Checker','Active');
+ INSERT INTO public.convay_permissions VALUES('agd_view','Active'),('agd_submit','Active'),('agd_approve','Active');
+ INSERT INTO public.convay_user_roles VALUES(a,1),(b,2),(c,2);
+ INSERT INTO public.convay_role_permissions VALUES(1,'agd_view'),(1,'agd_submit'),(2,'agd_view'),(2,'agd_approve');
+ PERFORM set_config('test.actor',a::text,true);
+ IF convay_private.studio_require_maker(t)<>a THEN RAISE EXCEPTION 'maker denied'; END IF;
+ n:=n+1;
+ o:=convay_private.studio_search_recipients(t,NULL,'Internal','to','',NULL);
+ IF jsonb_array_length(o->'recipients')<>1 OR o->'recipients'->0->>'user_id'<>b::text THEN RAISE EXCEPTION 'recipient scope failed %',o; END IF;
+ n:=n+1;
+ o:=convay_private.studio_validate_recipient_ids(t,NULL,'Internal',jsonb_build_array(b),'[]');
+ IF o->'recipients_to'->0->>'user_id'<>b::text OR o->>'provisional'<>'true' THEN RAISE EXCEPTION 'recipient validation failed'; END IF;
+ n:=n+1;
+ BEGIN PERFORM convay_private.studio_validate_recipient_ids(t,NULL,'Internal',jsonb_build_array(c),'[]'); RAISE EXCEPTION 'foreign allowed'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;
+ n:=n+1;
+ BEGIN PERFORM convay_private.studio_validate_recipient_ids(t,NULL,'Internal',jsonb_build_array(b),jsonb_build_array(b)); RAISE EXCEPTION 'overlap allowed'; EXCEPTION WHEN SQLSTATE '22023' THEN NULL; END;
+ n:=n+1;
+ BEGIN PERFORM convay_private.studio_search_recipients(t,NULL,'Strictly Confidential','to','',NULL); RAISE EXCEPTION 'unmapped classification allowed'; EXCEPTION WHEN SQLSTATE '23503' THEN NULL; END;
+ n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=now() WHERE tenant_id=t AND user_id=b;
+ IF jsonb_array_length(convay_private.studio_search_recipients(t,NULL,'Internal','to','',NULL)->'recipients')<>0 THEN RAISE EXCEPTION 'revoked allowed'; END IF;
+ n:=n+1;
+ INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,state,created_by) VALUES(t,'r',1,'Draft',a),(other,'r',1,'Draft',c);
+ path:=t::text||'/72/'||up::text||'/original';
+ INSERT INTO convay_private.studio_uploads(tenant_id,root_id,version_no,upload_id,creator_id,storage_path,file_name,mime_type,bytes,sha256) VALUES(t,'r',1,up,a,path,'test.pdf','application/pdf',12,h);
+ BEGIN INSERT INTO convay_private.studio_attachment_link(tenant_id,root_id,version_no,item_id,origin,upload_id,display_order,sha256,file_name,mime_type,bytes) VALUES(t,'r',1,'r','staged',up,1,h,'test.pdf','application/pdf',12); RAISE EXCEPTION 'unverified pin allowed'; EXCEPTION WHEN check_violation THEN NULL; END;
+ n:=n+1;
+ UPDATE convay_private.studio_uploads SET state='verified',verified_at=now() WHERE tenant_id=t AND upload_id=up;
+ BEGIN UPDATE convay_private.studio_uploads SET sha256=repeat('b',64) WHERE tenant_id=t AND upload_id=up; RAISE EXCEPTION 'checksum mutation allowed'; EXCEPTION WHEN check_violation THEN NULL; END;
+ n:=n+1;
+ INSERT INTO convay_private.studio_attachment_link(tenant_id,root_id,version_no,item_id,origin,upload_id,display_order,sha256,file_name,mime_type,bytes) VALUES(t,'r',1,'r','staged',up,1,h,'test.pdf','application/pdf',12);
+ n:=n+1;
+ BEGIN INSERT INTO convay_private.studio_attachment_link(tenant_id,root_id,version_no,item_id,origin,upload_id,display_order,sha256,file_name,mime_type,bytes) VALUES(t,'r',1,'r','staged',up,2,h,'test.pdf','application/pdf',12); RAISE EXCEPTION 'duplicate pin allowed'; EXCEPTION WHEN unique_violation THEN NULL; END;
+ n:=n+1;
+ BEGIN INSERT INTO convay_private.studio_attachment_link(tenant_id,root_id,version_no,item_id,origin,upload_id,display_order,sha256,file_name,mime_type,bytes) VALUES(other,'r',1,'r','staged',up,1,h,'test.pdf','application/pdf',12); RAISE EXCEPTION 'foreign pin allowed'; EXCEPTION WHEN check_violation OR foreign_key_violation THEN NULL; END;
+ n:=n+1;
+ BEGIN UPDATE convay_private.studio_attachment_link SET bytes=13 WHERE tenant_id=t AND root_id='r'; RAISE EXCEPTION 'pin metadata mutation allowed'; EXCEPTION WHEN check_violation THEN NULL; END;
+ n:=n+1;
+ UPDATE convay_private.studio_versions SET state='Approved' WHERE tenant_id=t AND root_id='r';
+ BEGIN DELETE FROM convay_private.studio_attachment_link WHERE tenant_id=t AND root_id='r'; RAISE EXCEPTION 'frozen pin deletion allowed'; EXCEPTION WHEN check_violation THEN NULL; END;
+ n:=n+1;
+ UPDATE convay_private.studio_versions SET state='Draft' WHERE tenant_id=t AND root_id='r';
+ DELETE FROM convay_private.studio_attachment_link WHERE tenant_id=t AND root_id='r';
+ IF NOT EXISTS(SELECT 1 FROM convay_private.studio_uploads WHERE tenant_id=t AND upload_id=up AND state='verified') THEN RAISE EXCEPTION 'unlink deleted file'; END IF;
+ n:=n+1;
+ BEGIN DELETE FROM convay_private.studio_uploads WHERE tenant_id=t AND upload_id=up; RAISE EXCEPTION 'unapproved deletion allowed'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;
+ n:=n+1;
+ IF has_table_privilege('authenticated','convay_private.studio_uploads','SELECT') OR has_function_privilege('authenticated','convay_private.studio_search_recipients(uuid,text,text,text,text,uuid)','EXECUTE') THEN RAISE EXCEPTION 'unsafe public access'; END IF;
+ n:=n+1;
+ IF convay_private.studio_sanitize_rich_text('<p>বাংলা <strong>text</strong><br></p>')<>'<p>বাংলা <strong>text</strong><br></p>' THEN RAISE EXCEPTION 'rich text changed'; END IF;
+ n:=n+1;
+ IF convay_private.studio_sanitize_rich_text('<ol start="2"><li><p>Item</p></li></ol>')<>'<ol start="2"><li><p>Item</p></li></ol>' THEN RAISE EXCEPTION 'ordered list failed'; END IF;
+ n:=n+1;
+ IF convay_private.studio_sanitize_rich_text('<a href="https://example.com">Link</a>') NOT LIKE '%rel="noopener noreferrer nofollow"%' THEN RAISE EXCEPTION 'link failed'; END IF;
+ n:=n+1;
+ FOREACH x IN ARRAY ARRAY['<script>x</script>','<svg></svg>','<p onclick="alert(1)">X</p>','<a href="javascript:alert(1)">X</a>','<a href="jav&#97;script:alert(1)">X</a>','<p><b>x</p></b>','<p style="color:red">X</p>','<a href="https://a" href="https://b">X</a>'] LOOP
+ BEGIN PERFORM convay_private.studio_sanitize_rich_text(x); RAISE EXCEPTION 'unsafe HTML passed: %',x; EXCEPTION WHEN SQLSTATE '22023' THEN NULL; END;
+ n:=n+1;
+ END LOOP;
+ RAISE NOTICE 'C04_C05_SECURITY_MODEL_PASS % cases',n;
+END $$;
+
 ROLLBACK;
