@@ -82,6 +82,9 @@ jobs:
           cp candidate/supabase/tests/agenda_studio_phase1/storage_transport_real_test.ts "$work/supabase/tests/agenda_studio_phase1/"
           cd "$work"
           deno test --no-config --no-lock --node-modules-dir=none --allow-net=127.0.0.1:54321,localhost:54321 --allow-read="$RUNNER_TEMP/convay-local.env" supabase/tests/agenda_studio_phase1/storage_transport_real_test.ts -- "$RUNNER_TEMP/convay-local.env"
+          cp "$GITHUB_WORKSPACE/candidate/supabase/functions/_shared/"agenda_studio_{office_verification,verification_bridge}.ts "$work/supabase/functions/_shared/"
+          cp "$GITHUB_WORKSPACE/candidate/supabase/tests/agenda_studio_phase1/"{office-deno.lock,storage_verification_bridge_real_test.ts} "$work/supabase/tests/agenda_studio_phase1/"
+          deno test --frozen --lock=supabase/tests/agenda_studio_phase1/office-deno.lock --node-modules-dir=none --allow-net=127.0.0.1:54321,localhost:54321 --allow-read="$RUNNER_TEMP/convay-local.env" --allow-run=docker supabase/tests/agenda_studio_phase1/storage_verification_bridge_real_test.ts -- "$RUNNER_TEMP/convay-local.env"
       - name: Stop disposable services
         if: always()
         run: |
