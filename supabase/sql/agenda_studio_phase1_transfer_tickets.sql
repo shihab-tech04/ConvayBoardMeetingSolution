@@ -118,11 +118,10 @@ BEGIN
     AND x.version_no=t.version_no AND x.upload_id=l.upload_id AND x.state='verified' AND x.storage_path=t.storage_path AND x.storage_version=t.storage_version FOR SHARE) THEN
     RAISE EXCEPTION 'Transfer unavailable' USING ERRCODE='42501'; END IF;
   ELSE
-   -- Document-specific ACL is checked at issuance; never mint a new URL from a
-   -- ticket. Existing signed URLs are bounded by expiry. Recheck active doc grant
-   -- and exact current document/version state on redemption as defense in depth.
+   -- Recheck exact current document ACL for the persisted ticket actor, not
+   -- merely their generic doc_view permission. No legacy or foreign grant.
    IF t.bucket<>'convay-documents' OR (l.library_storage_path,l.library_storage_version) IS DISTINCT FROM (t.storage_path,t.storage_version)
-    OR NOT convay_private.studio_user_has_grant(t.tenant_id,t.actor_id,'doc_view')
+    OR NOT convay_private.studio_library_actor_allowed(t.tenant_id,t.actor_id,l.document_id)
     OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records a JOIN public.convay_entity_records b
       ON b.entity_key='bms.docversions' AND b.tenant_id=a.tenant_id AND b.record_id=l.document_version_id
       AND b.payload->>'document_id'=a.record_id AND b.payload->>'version_id'=b.record_id

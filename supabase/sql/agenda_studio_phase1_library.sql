@@ -1,11 +1,47 @@
 -- C05 existing Document Library eligibility and immutable version/object pin.
 -- Never create or publish Library records in Phase 1.
+-- Revalidate the current exact Library document ACL for the ticket actor.
+-- Preserve the existing owner / unshared nonsensitive / current user or role
+-- grant policy, but never use a grant from another tenant or infer name identity.
+-- Unscoped legacy shares are not evidence of tenant access.
+CREATE OR REPLACE FUNCTION convay_private.studio_library_actor_allowed(p_tenant uuid,p_actor uuid,p_doc text) RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $
+DECLARE owner_id uuid; confidentiality text; grant_row jsonb; expiry timestamptz;
+BEGIN
+ IF NOT convay_private.studio_user_has_grant(p_tenant,p_actor,'doc_view') THEN RETURN false; END IF;
+ SELECT d.created_by,lower(COALESCE(d.payload->>'confidentiality','')) INTO owner_id,confidentiality
+ FROM public.convay_entity_records d WHERE d.entity_key='bms.documents' AND d.tenant_id=p_tenant
+ AND d.record_id=p_doc AND d.payload->>'doc_id'=p_doc;
+ IF NOT FOUND THEN RETURN false; END IF;
+ IF owner_id=p_actor THEN RETURN true; END IF;
+ IF confidentiality !~ '(confidential|restricted|private|secret|sensitive)' AND NOT EXISTS(
+  SELECT 1 FROM public.convay_entity_records a WHERE a.entity_key IN ('bms.doc.access','bms.doc.access_grants')
+   AND a.payload->>'document_id'=p_doc) THEN RETURN true; END IF;
+ FOR grant_row IN SELECT a.payload FROM public.convay_entity_records a
+  WHERE a.entity_key IN ('bms.doc.access','bms.doc.access_grants') AND a.tenant_id=p_tenant
+   AND a.payload->>'document_id'=p_doc AND a.payload->>'permission' IN ('view','comment','edit','admin')
+   AND ((a.payload->>'subject_type'='user' AND a.payload->>'subject_id'=p_actor::text)
+    OR (a.payload->>'subject_type'='role' AND EXISTS(SELECT 1 FROM public.convay_user_roles ur
+      JOIN public.convay_roles r ON r.id=ur.role_id WHERE ur.user_id=p_actor AND r.status='Active' AND r.id::text=a.payload->>'subject_id')))
+ LOOP
+  IF grant_row->>'expires_at' IS NULL THEN RETURN true; END IF;
+  IF grant_row->>'expires_at' !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ]' THEN CONTINUE; END IF;
+  BEGIN
+   expiry:=(grant_row->>'expires_at')::timestamptz;
+   IF expiry>statement_timestamp() THEN RETURN true; END IF;
+  EXCEPTION WHEN datetime_field_overflow OR invalid_datetime_format THEN CONTINUE;
+  END;
+ END LOOP;
+ RETURN false;
+END $;
+REVOKE ALL ON FUNCTION convay_private.studio_library_actor_allowed(uuid,uuid,text) FROM PUBLIC,anon,authenticated;
+
 CREATE OR REPLACE FUNCTION convay_private.studio_library_resolve(p_tenant uuid,p_document text,p_version text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 DECLARE actor uuid:=convay_private.studio_require_maker(p_tenant); d jsonb; v jsonb; c public.convay_document_content; o storage.objects;
 BEGIN
  IF p_document IS NULL OR p_version IS NULL OR p_version='latest' OR p_document !~ '^[A-Za-z0-9_-]{1,160}$' OR p_version !~ '^[A-Za-z0-9_-]{1,160}$' THEN RAISE EXCEPTION 'Exact document and version required' USING ERRCODE='22023'; END IF;
- IF NOT convay_private.studio_user_has_grant(p_tenant,actor,'doc_view') OR NOT COALESCE(convay_private.document_scope_authorized(p_document,'view'),false) THEN RAISE EXCEPTION 'Document access unavailable' USING ERRCODE='42501'; END IF;
+ IF NOT convay_private.studio_library_actor_allowed(p_tenant,actor,p_document) OR NOT COALESCE(convay_private.document_scope_authorized(p_document,'view'),false) THEN RAISE EXCEPTION 'Document access unavailable' USING ERRCODE='42501'; END IF;
  SELECT a.payload,b.payload INTO d,v FROM public.convay_entity_records a
  JOIN public.convay_entity_records b ON b.entity_key='bms.docversions' AND b.tenant_id=a.tenant_id AND b.record_id=p_version AND b.payload->>'document_id'=a.record_id AND b.payload->>'version_id'=b.record_id
  WHERE a.entity_key='bms.documents' AND a.tenant_id=p_tenant AND a.record_id=p_document AND a.payload->>'doc_id'=a.record_id

@@ -375,6 +375,23 @@ BEGIN
  IF jsonb_array_length(convay_private.studio_list_library(t,'',NULL)->'items')<>1 THEN RAISE EXCEPTION 'library catalogue failed'; END IF;n:=n+1;
  o:=convay_private.studio_link_library_stored(t,r,1,d->'revisions'->r,i,'doc-1','ver-1','library-v1',bytes);
  IF convay_private.studio_attachment_object(t,r,1,i,(o->>'link_id')::uuid)->>'storage_version'<>'library-v1' THEN RAISE EXCEPTION 'library pin mismatch'; END IF;n:=n+1;
+ -- Exercise current scoped ACL at redemption, without changing the legacy helper.
+ UPDATE public.convay_entity_records SET created_by=b,payload=payload||'{"confidentiality":"Confidential"}'::jsonb WHERE entity_key='bms.documents' AND record_id='doc-1';
+ IF convay_private.studio_library_actor_allowed(t,a,'doc-1') THEN RAISE EXCEPTION 'restricted doc allowed without grant'; END IF;n:=n+1;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by)
+ VALUES ('bms.doc.access_grants','foreign-library-grant',jsonb_build_object('document_id','doc-1','subject_type','user','subject_id',a,'permission','view'),'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',b);
+ IF convay_private.studio_library_actor_allowed(t,a,'doc-1') THEN RAISE EXCEPTION 'foreign grant accepted'; END IF;n:=n+1;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by)
+ VALUES ('bms.doc.access_grants','local-library-grant',jsonb_build_object('document_id','doc-1','subject_type','user','subject_id',a,'permission','view'),t,b);
+ q:=convay_private.studio_issue_transfer_ticket(t,r,1,i,'download',NULL,(o->>'link_id')::uuid);
+ IF convay_private.studio_claim_transfer_ticket(q->>'token','GET')->>'storage_version'<>'library-v1' THEN RAISE EXCEPTION 'valid Library scoped ticket denied'; END IF;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=payload||'{"expires_at":"2020-01-01T00:00:00Z"}'::jsonb WHERE entity_key='bms.doc.access_grants' AND record_id='local-library-grant';
+ BEGIN PERFORM convay_private.studio_claim_transfer_ticket(q->>'token','GET'); RAISE EXCEPTION 'expired document ACL ticket accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=payload-'expires_at' WHERE entity_key='bms.doc.access_grants' AND record_id='local-library-grant';
+ DELETE FROM public.convay_entity_records WHERE entity_key='bms.doc.access_grants' AND record_id='local-library-grant';
+ BEGIN PERFORM convay_private.studio_claim_transfer_ticket(q->>'token','GET'); RAISE EXCEPTION 'revoked document ACL ticket accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
+ DELETE FROM public.convay_entity_records WHERE entity_key='bms.doc.access_grants' AND record_id='foreign-library-grant';
+ UPDATE public.convay_entity_records SET created_by=a,payload=payload-'confidentiality' WHERE entity_key='bms.documents' AND record_id='doc-1';
  d:=convay_private.studio_read_draft(t,r,1);
  o:=convay_private.studio_apply_hierarchy(t,r,1,d->'revisions'->r,jsonb_build_object('action','duplicate','source_id',i,'revisions',d->'revisions'));
  k:=o->'copy_map'->>i;
