@@ -29,9 +29,12 @@ import type { BmsUser } from "../../../data/bmsUsers";
 import { sanitizeAgendaHtml } from "../../../utils/sanitizeAgendaHtml";
 import { Button } from "../../buttons/Button";
 import {
+  AGENDA_AI_MAX_OUTPUT_TOKENS,
   AgendaAiTransportError,
+  countUnicodeCodePoints,
   createSessionScopedAiTransport,
   plainTextToSafeParagraphHtml,
+  validateAgendaAiRequestLimits,
   type AgendaAiAction,
   type AgendaAiCapabilityStatus,
   type AgendaAiContextScope,
@@ -40,6 +43,7 @@ import {
 import {
   appendHtmlParagraphs,
   computeContentDigest,
+  hasSuggestionBaselineDrift,
   isSuggestionContextCurrent,
   normalizeComparableHtml,
   ScopedComposerStateManager,
@@ -460,6 +464,12 @@ export function AgendaComposerWorkspace({
   const [aiCapLoaded, setAiCapLoaded] = useState(false);
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [contextScope, setContextScope] = useState<AgendaAiContextScope>("current_item");
+  const [consentedScopeKey, setConsentedScopeKey] = useState<string | null>(null);
+  const [pendingConsentPrompt, setPendingConsentPrompt] = useState<{
+    action: AgendaAiAction;
+    messageText: string;
+    opts?: { restoreProtectedOnDone?: boolean };
+  } | null>(null);
   const [threadsByKey, setThreadsByKey] = useState<Record<string, ChatTurn[]>>({});
   const [streaming, setStreaming] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -467,11 +477,46 @@ export function AgendaComposerWorkspace({
 
   const threadKey = `${tenantId ?? "default"}::${userId ?? "anon"}::${agendaId}::v${businessVersion}::${selectedItem.id}`;
   const messages = threadsByKey[threadKey] ?? [];
+  const currentExpectedRevision =
+    composerManager.getBaselineRevision(agendaId, businessVersion, selectedItem.id, composerScope) ??
+    selectedItem.updated_at ??
+    null;
 
-  // Clear AI threads on session/user change
+  const contextDisclosureRequired =
+    contextScope === "full_agenda" || contextScope === "attachments_authorized";
+  const currentConsentKey = `${threadKey}::${contextScope}`;
+  const contextDisclosureConfirmed =
+    !contextDisclosureRequired || consentedScopeKey === currentConsentKey;
+
+  const contextPreviewSummary = useMemo(() => {
+    if (contextScope === "full_agenda") {
+      const chars = countUnicodeCodePoints(allOutlineText);
+      return locale === "bn"
+        ? `সম্পূর্ণ এজেন্ডা রূপরেখা (${chars} অক্ষর) AI সেবায় পাঠানোর আগে নিশ্চিত করুন।`
+        : `Expanded context preview: Full agenda outline (${chars.toLocaleString()} chars) will be shared with the AI backend upon confirmation.`;
+    }
+    if (contextScope === "attachments_authorized") {
+      return locale === "bn"
+        ? `অনুমোদিত সংযুক্তি (${linkedDocIds.length}টি) AI সেবায় পাঠানোর আগে নিশ্চিত করুন।`
+        : `Expanded context preview: ${linkedDocIds.length} authorized attachment reference(s) for this item will be shared with the AI backend upon confirmation.`;
+    }
+    return "";
+  }, [allOutlineText, contextScope, linkedDocIds.length, locale]);
+
+  // Clear AI threads, consent, and abort any active generation on session/user/tenant change
   useEffect(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    activeRequestIdRef.current = null;
+    setStreaming(false);
     setThreadsByKey({});
+    setConsentedScopeKey(null);
+    setPendingConsentPrompt(null);
   }, [userId, tenantId]);
+
+  useEffect(() => {
+    setPendingConsentPrompt(null);
+  }, [contextScope, threadKey]);
 
   useEffect(() => {
     let active = true;
@@ -489,10 +534,36 @@ export function AgendaComposerWorkspace({
     };
   }, [scopedTransport]);
 
+  const handleStopStreaming = () => {
+    const activeId = activeRequestIdRef.current;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    activeRequestIdRef.current = null;
+    setStreaming(false);
+    if (activeId) {
+      setThreadsByKey((prev) => ({
+        ...prev,
+        [threadKey]: (prev[threadKey] ?? []).map((t) =>
+          t.id === `${activeId}-a`
+            ? {
+                ...t,
+                streaming: false,
+                suggestion: undefined,
+                error: locale === "bn" ? "AI উত্তর তৈরি বাতিল করা হয়েছে।" : "AI generation stopped. Partial output was not applied.",
+              }
+            : t,
+        ),
+      }));
+    }
+    if (instructionModeRef.current) {
+      exitAiInstructionModeAndRestore();
+    }
+  };
+
   const sendAiPrompt = async (
     action: AgendaAiAction,
     messageText: string,
-    opts?: { restoreProtectedOnDone?: boolean },
+    opts?: { restoreProtectedOnDone?: boolean; consentConfirmedOverride?: boolean },
   ) => {
     const cleanMsg = messageText.trim();
     if (!cleanMsg || streaming) return;
@@ -504,12 +575,21 @@ export function AgendaComposerWorkspace({
       return;
     }
 
+    if (contextDisclosureRequired && !contextDisclosureConfirmed && !opts?.consentConfirmedOverride) {
+      setPendingConsentPrompt({ action, messageText: cleanMsg, opts });
+      toast.info(
+        locale === "bn"
+          ? "বিস্তৃত প্রেক্ষাপট শেয়ার করার আগে উপরের নিশ্চিতকরণ বোতামে ক্লিক করুন।"
+          : "Confirm expanded context sharing above before sending this AI request.",
+      );
+      return;
+    }
+
     const [provRaw, modelRaw] = (selectedModel || "").split(":");
     const chosenModel =
       aiCap.models.find((m) => m.provider === provRaw && m.model === modelRaw) ?? aiCap.models[0];
 
     const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    activeRequestIdRef.current = requestId;
 
     // Baseline is ALWAYS the protected manual dirty HTML (never persisted fallback that discards edits!)
     const protectedSnap = composerManager.getProtectedWriteSnapshot(
@@ -524,6 +604,64 @@ export function AgendaComposerWorkspace({
     const targetKey = threadKey;
     const targetItemId = selectedItem.id;
     const targetVersion = businessVersion;
+    const targetExpectedRevision = currentExpectedRevision;
+
+    const requestPayloadObj = {
+      requestId,
+      agendaId,
+      versionNumber: targetVersion,
+      itemId: targetItemId,
+      action,
+      message: cleanMsg,
+      contextScope,
+      provider: chosenModel.provider,
+      model: chosenModel.model,
+      expectedRevision: targetExpectedRevision,
+      contentFingerprint: baselineDigest,
+      maxOutputTokens: Math.min(aiCap.maxOutputTokens ?? AGENDA_AI_MAX_OUTPUT_TOKENS, AGENDA_AI_MAX_OUTPUT_TOKENS),
+      contextDisclosureConfirmed: !contextDisclosureRequired || contextDisclosureConfirmed || Boolean(opts?.consentConfirmedOverride),
+      itemContext: {
+        title: selectedItem.agenda_title ?? "",
+        serial: selectedSerial,
+        purpose: selectedItem.purpose,
+        priority: selectedItem.priority,
+        confidentiality: selectedItem.confidentiality,
+        proposedDecision: selectedItem.proposed_decision,
+        financialImpact: selectedItem.financial_impact,
+        currentDescription: baselineHtmlSnapshot,
+        fullAgendaOutlineText: contextScope === "full_agenda" ? allOutlineText : undefined,
+        authorizedAttachmentIds:
+          contextScope === "attachments_authorized" && aiCap.attachmentAnalysisEnabled
+            ? linkedDocIds
+            : undefined,
+      },
+    };
+
+    const preflightErr = validateAgendaAiRequestLimits(requestPayloadObj, aiCap);
+    if (preflightErr) {
+      toast.error(preflightErr);
+      setThreadsByKey((prev) => ({
+        ...prev,
+        [targetKey]: [
+          ...(prev[targetKey] ?? []),
+          { id: `${requestId}-u`, role: "user", text: cleanMsg },
+          {
+            id: `${requestId}-a`,
+            role: "assistant",
+            text: "",
+            streaming: false,
+            error: preflightErr,
+            requestPayload: { action, message: cleanMsg, contextScope },
+          },
+        ],
+      }));
+      if (opts?.restoreProtectedOnDone || instructionModeRef.current) {
+        exitAiInstructionModeAndRestore();
+      }
+      return;
+    }
+
+    activeRequestIdRef.current = requestId;
 
     const userTurn: ChatTurn = {
       id: `${requestId}-u`,
@@ -549,46 +687,18 @@ export function AgendaComposerWorkspace({
     setStreaming(true);
 
     try {
-      const response = await scopedTransport.generate(
-        {
-          requestId,
-          agendaId,
-          versionNumber: targetVersion,
-          itemId: targetItemId,
-          action,
-          message: cleanMsg,
-          contextScope,
-          provider: chosenModel.provider,
-          model: chosenModel.model,
-          itemContext: {
-            title: selectedItem.agenda_title ?? "",
-            serial: selectedSerial,
-            purpose: selectedItem.purpose,
-            priority: selectedItem.priority,
-            confidentiality: selectedItem.confidentiality,
-            proposedDecision: selectedItem.proposed_decision,
-            financialImpact: selectedItem.financial_impact,
-            currentDescription: baselineHtmlSnapshot,
-            fullAgendaOutlineText: contextScope === "full_agenda" ? allOutlineText : undefined,
-            authorizedAttachmentIds:
-              contextScope === "attachments_authorized" && aiCap.attachmentAnalysisEnabled
-                ? linkedDocIds
-                : undefined,
-          },
+      const response = await scopedTransport.generate(requestPayloadObj, {
+        signal: controller.signal,
+        onChunk: (chunk) => {
+          if (!chunk.deltaText || activeRequestIdRef.current !== requestId) return;
+          setThreadsByKey((prev) => ({
+            ...prev,
+            [targetKey]: (prev[targetKey] ?? []).map((t) =>
+              t.id === assistantTurnId ? { ...t, text: t.text + chunk.deltaText } : t,
+            ),
+          }));
         },
-        {
-          signal: controller.signal,
-          onChunk: (chunk) => {
-            if (!chunk.deltaText || activeRequestIdRef.current !== requestId) return;
-            setThreadsByKey((prev) => ({
-              ...prev,
-              [targetKey]: (prev[targetKey] ?? []).map((t) =>
-                t.id === assistantTurnId ? { ...t, text: t.text + chunk.deltaText } : t,
-              ),
-            }));
-          },
-        },
-      );
+      });
 
       // Ignore stale/out-of-context responses after item switch or cancel
       if (
@@ -618,6 +728,7 @@ export function AgendaComposerWorkspace({
         itemId: targetItemId,
         userId,
         tenantId,
+        expectedRevision: targetExpectedRevision,
         baselineDigest,
         capturedSelection: capturedSel,
         action,
@@ -652,7 +763,7 @@ export function AgendaComposerWorkspace({
         setThreadsByKey((prev) => ({
           ...prev,
           [targetKey]: (prev[targetKey] ?? []).map((t) =>
-            t.id === assistantTurnId ? { ...t, streaming: false, error: errMsg } : t,
+            t.id === assistantTurnId ? { ...t, streaming: false, suggestion: undefined, error: errMsg } : t,
           ),
         }));
         // Always restore protected dirty manual description on abort/error
@@ -668,7 +779,11 @@ export function AgendaComposerWorkspace({
     }
   };
 
-  const handleApplySuggestion = async (turn: ChatTurn, behavior: "replace" | "insert") => {
+  const handleApplySuggestion = async (
+    turn: ChatTurn,
+    behavior: "replace" | "insert",
+    opts?: { allowDrifted?: boolean },
+  ) => {
     const sug = turn.suggestion;
     if (!sug || !editable) return;
     if (
@@ -678,14 +793,18 @@ export function AgendaComposerWorkspace({
         itemId: selectedItem.id,
         userId,
         tenantId,
+        expectedRevision: currentExpectedRevision,
       })
     ) {
-      toast.error("Context changed — return to the original item & version before applying this suggestion.");
+      toast.error("Context or revision changed — regenerate or return to the original item & version before applying.");
       return;
     }
 
-    // If still in instruction mode, exit and restore first so we operate on the manual buffer
     const currentManual = effectiveManualHtml;
+    if (hasSuggestionBaselineDrift(sug, currentManual) && !opts?.allowDrifted) {
+      toast.error("Description changed since generation. Re-review & unlock apply or regenerate first.");
+      return;
+    }
     if (instructionMode) {
       exitAiInstructionModeAndRestore();
     }
@@ -805,6 +924,7 @@ export function AgendaComposerWorkspace({
         businessVersion={businessVersion}
         selectedItemId={selectedItem.id}
         composerScope={composerScope}
+        currentExpectedRevision={currentExpectedRevision}
         editable={editable}
         locale={locale}
         writeHtml={effectiveManualHtml}
@@ -812,6 +932,20 @@ export function AgendaComposerWorkspace({
         aiCapLoaded={aiCapLoaded}
         selectedModel={selectedModel}
         contextScope={contextScope}
+        contextDisclosureRequired={contextDisclosureRequired}
+        contextDisclosureConfirmed={contextDisclosureConfirmed}
+        contextPreviewSummary={contextPreviewSummary}
+        onConfirmContextDisclosure={() => {
+          setConsentedScopeKey(currentConsentKey);
+          const pending = pendingConsentPrompt;
+          setPendingConsentPrompt(null);
+          if (pending) {
+            void sendAiPrompt(pending.action, pending.messageText, {
+              ...pending.opts,
+              consentConfirmedOverride: true,
+            });
+          }
+        }}
         streaming={streaming}
         messages={messages}
         onChangeContextScope={setContextScope}
@@ -819,7 +953,7 @@ export function AgendaComposerWorkspace({
         onRunQuickAction={(action, template) => {
           void sendAiPrompt(action, template);
         }}
-        onApplySuggestion={(turn, behavior) => void handleApplySuggestion(turn, behavior)}
+        onApplySuggestion={(turn, behavior, opts) => void handleApplySuggestion(turn, behavior, opts)}
         onDiscardSuggestion={handleDiscardSuggestion}
         onRetryRequest={(action, msg) => void sendAiPrompt(action, msg, { restoreProtectedOnDone: true })}
       />
@@ -1028,7 +1162,7 @@ export function AgendaComposerWorkspace({
                   variant="secondary"
                   size="sm"
                   leadingIcon={StopIcon}
-                  onClick={() => abortControllerRef.current?.abort()}
+                  onClick={handleStopStreaming}
                 >
                   {locale === "bn" ? "থামুন" : "Stop"}
                 </Button>

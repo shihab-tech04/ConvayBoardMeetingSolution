@@ -696,7 +696,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
     const revMap = new Map<string, number>([
       ["AGD-R1", 2],
       ["AGD-C1", 2],
-      ["AGD-C2", 2],
+      ["AGD-C1-SUB", 2],
     ]);
     vi.spyOn(convayAuth, "registry").mockImplementation(async (entity) => {
       if (entity === "bms.agenda_doc_links") return { records: [] };
@@ -730,8 +730,73 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
       return undefined as never;
     });
 
+    const duplicatedBatches: Array<Array<{ record_id: string; action: string; payload: Record<string, unknown> }>> = [];
     const rpcDouble = {
       invoke: vi.fn().mockImplementation(async (op: string, req: { request_id: string; args?: Record<string, unknown> }) => {
+        if (op === "draft_read") {
+          return {
+            ok: true,
+            request_id: req.request_id,
+            operation: op,
+            root_id: "AGD-R1",
+            version_no: 1,
+            revision: String(revMap.get("AGD-R1") ?? 2),
+            data: {
+              root: currentItems[0],
+              items: currentItems,
+              links: [],
+              item_revisions: Object.fromEntries(Array.from(revMap.entries()).map(([k, v]) => [k, String(v)])),
+            },
+          };
+        }
+        if (op === "draft_save_batch") {
+          const ops = (req.args?.operations as Array<{ record_id: string; action?: string; payload?: Record<string, unknown> }>) ?? [];
+          for (const u of ops) {
+            currentItems = currentItems.map((it) =>
+              it.id === u.record_id ? ({ ...it, ...(u.payload ?? {}) } as AgendaSubmission) : it,
+            );
+            revMap.set(u.record_id, (revMap.get(u.record_id) ?? 2) + 1);
+          }
+          return {
+            ok: true,
+            request_id: req.request_id,
+            operation: op,
+            root_id: "AGD-R1",
+            version_no: 1,
+            revision: String(revMap.get("AGD-R1") ?? 2),
+            status: "committed",
+            data: { revision: String(revMap.get("AGD-R1") ?? 2) },
+          };
+        }
+        if (op === "item_mutate" && req.args?.sub_action === "duplicate") {
+          const ops = (req.args.operations as Array<{ record_id?: string; action: string; payload: Record<string, unknown> }>) ?? [];
+          duplicatedBatches.push(ops as Array<{ record_id: string; action: string; payload: Record<string, unknown> }>);
+          let firstCreatedId = "";
+          for (const u of ops) {
+            const recId = u.record_id || String(u.payload?.id ?? "");
+            if (u.action === "create" || u.action === "insert") {
+              if (!firstCreatedId) firstCreatedId = recId;
+              currentItems = [...currentItems, u.payload as unknown as AgendaSubmission];
+              if (recId) revMap.set(recId, 1);
+            } else if (u.action === "update") {
+              currentItems = currentItems.map((it) =>
+                it.id === recId ? ({ ...it, ...(u.payload ?? {}) } as AgendaSubmission) : it,
+              );
+              if (recId) revMap.set(recId, (revMap.get(recId) ?? 2) + 1);
+            }
+          }
+          revMap.set("AGD-R1", (revMap.get("AGD-R1") ?? 2) + 1);
+          return {
+            ok: true,
+            request_id: req.request_id,
+            operation: op,
+            root_id: "AGD-R1",
+            version_no: 1,
+            revision: String(revMap.get("AGD-R1") ?? 2),
+            status: "committed",
+            data: { item_id: firstCreatedId, revision: String(revMap.get("AGD-R1") ?? 2) },
+          };
+        }
         if (op === "template_confirm") {
           const sha = String(req.args?.content_sha256 ?? "");
           const tplKey = String(req.args?.template_key ?? "classic_board");
@@ -755,7 +820,11 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
           return {
             ok: true,
             request_id: req.request_id,
+            operation: op,
+            root_id: "AGD-R1",
+            version_no: 1,
             revision: String(newRev),
+            status: "committed",
             data: {
               template_confirmed: true,
               content_sha256: sha,
@@ -771,13 +840,23 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
         probed: true,
         rpcAvailable: true,
         contractRevision: "2026-06-01",
-        authoritativeWriteReadAvailable: false,
+        authoritativeWriteReadAvailable: true,
         scopedRecipientsAvailable: false,
         privateUploadStagingAvailable: false,
         templateHashConfirmationAvailable: true,
         c07SubmitAvailable: true,
         c08DecideAvailable: true,
-        studioRpcOperations: ["template_confirm", "send_submit", "review_decision"],
+        studioRpcOperations: [
+          "setup_create",
+          "setup_update",
+          "draft_read",
+          "draft_save_batch",
+          "item_mutate",
+          "template_confirm",
+          "send_submit",
+          "review_decision",
+          "result",
+        ],
       }),
       lookupOperationResult: vi.fn(),
       resetCapabilityCache: vi.fn(),
@@ -827,12 +906,13 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
     });
     expect(result.current.stage).toBe("builder");
 
-    // Atomic L2 + L3 duplication issues ONE applyBatch call containing both created items
+    // Atomic L2 + L3 duplication issues ONE Studio item_mutate call containing both created items (ZERO generic applyBatch fallback!)
     await act(async () => {
       await result.current.handleDuplicateItem("AGD-C1");
     });
-    expect(applyBatchSpy).toHaveBeenCalledTimes(1);
-    const createdBatch = applyBatchSpy.mock.calls[0][0];
+    expect(applyBatchSpy).not.toHaveBeenCalled();
+    expect(duplicatedBatches).toHaveLength(1);
+    const createdBatch = duplicatedBatches[0];
     expect(createdBatch).toHaveLength(2);
     expect(createdBatch[0].payload.agenda_title).toBe("CapEx Tranche A (Copy)");
     expect(createdBatch[1].payload.parent_agenda_id).toBe(createdBatch[0].payload.id);

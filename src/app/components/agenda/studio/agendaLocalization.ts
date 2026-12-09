@@ -160,6 +160,7 @@ export const AGENDA_STUDIO_COPY: Record<
       saveConflictOrStale: string;
       saveUnknownCommit: string;
       serverReadbackUnavailable: string;
+      studioWriteUnavailable: string;
       templateConfirmUnavailableC06: string;
       templateConfirmDrift: string;
       phase1SubmitGuardedC07: string;
@@ -357,6 +358,7 @@ export const AGENDA_STUDIO_COPY: Record<
       saveConflictOrStale: "Server readback did not confirm your latest edits (stale revision or conflict). Your local edits were preserved; refresh and retry.",
       saveUnknownCommit: "Save outcome is uncertain due to a transport or envelope error. Your local edits were preserved; verify before retrying.",
       serverReadbackUnavailable: "Could not verify the latest saved agenda from the server. Retry after refreshing.",
+      studioWriteUnavailable: "Agenda Studio authoritative save contract (C01/C02) is unavailable or denied. Studio-managed drafts cannot fall back to legacy writes.",
       templateConfirmUnavailableC06: "Server template confirmation (C06) is not available on this backend yet. Template selection stays local and cannot be confirmed until backend contract C06 is deployed.",
       templateConfirmDrift: "Agenda content changed after template confirmation. Re-confirm the template in the Template Gallery before continuing.",
       phase1SubmitGuardedC07: "Agenda Studio submission (C07) is gated behind Phase 2 backend deployment. Drafts remain safely in Draft status until C07 is active.",
@@ -553,6 +555,7 @@ export const AGENDA_STUDIO_COPY: Record<
       saveConflictOrStale: "সার্ভার রিডব্যাক আপনার সর্বশেষ পরিবর্তন নিশ্চিত করেনি (পুরনো রিভিশন বা দ্বন্দ্ব)। আপনার স্থানীয় লেখা সুরক্ষিত আছে; রিফ্রেশ করে আবার চেষ্টা করুন।",
       saveUnknownCommit: "নেটওয়ার্ক বা রেসপন্স ত্রুটির কারণে সংরক্ষণ নিশ্চিত হয়নি। আপনার স্থানীয় পরিবর্তন সুরক্ষিত আছে।",
       serverReadbackUnavailable: "সার্ভার থেকে সর্বশেষ সংরক্ষিত এজেন্ডা যাচাই করা যায়নি। রিফ্রেশ করে আবার চেষ্টা করুন।",
+      studioWriteUnavailable: "এজেন্ডা স্টুডিওর অনুমোদিত সংরক্ষণ চুক্তি (C01/C02) উপলব্ধ নয় বা অনুমোদিত নয়। স্টুডিও খসড়া লিগ্যাসি রাইটে স্থানান্তর করা যাবে না।",
       templateConfirmUnavailableC06: "সার্ভার টেমপ্লেট নিশ্চিতকরণ (C06) এই ব্যাকএন্ডে এখনো চালু হয়নি। C06 চালু না হওয়া পর্যন্ত টেমপ্লেট নিশ্চিত করা যাবে না।",
       templateConfirmDrift: "টেমপ্লেট নিশ্চিতকরণের পর এজেন্ডার বিষয়বস্তু পরিবর্তিত হয়েছে। এগিয়ে যাওয়ার আগে পুনরায় টেমপ্লেট নিশ্চিত করুন।",
       phase1SubmitGuardedC07: "এজেন্ডা স্টুডিও প্রেরণ (C07) ফেজ-২ ব্যাকএন্ড স্থাপনের জন্য সংরক্ষিত। C07 চালু না হওয়া পর্যন্ত খসড়া নিরাপদে সংরক্ষিত থাকবে।",

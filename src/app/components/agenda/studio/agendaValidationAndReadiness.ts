@@ -91,20 +91,36 @@ export function hasVisibleRichTextDescription(html?: string | null): boolean {
 /**
  * Determines whether an agenda item belongs to a Convay Agenda Studio hierarchy
  * (versus temporary post-meeting items or pre-Studio legacy register entries).
+ * Rev11 Batch 1B: Fails closed (returns `true`) when a non-temporary child item has an
+ * unresolved/missing ancestor or cycle in partial readbacks so missing metadata NEVER
+ * silently grants generic legacy write authority to Studio items.
  */
 export function isStudioManagedAgendaTree(
   item: AgendaSubmission | null | undefined,
   allItems: readonly AgendaSubmission[],
 ): boolean {
   if (!item || item.is_temporary) return false;
+  const selfStudio = (item as AgendaExtendedSubmission)?.agenda_studio;
+  if (selfStudio && typeof selfStudio === "object") return true;
+
   let root: AgendaSubmission = item;
   if (item.parent_agenda_id) {
     const visited = new Set<string>([item.id]);
     let cur: AgendaSubmission | undefined = item;
     while (cur?.parent_agenda_id) {
-      if (visited.has(cur.parent_agenda_id)) break;
+      if (visited.has(cur.parent_agenda_id)) {
+        // Cycle in partial/corrupted tree — fail closed as Studio-managed
+        return true;
+      }
       const parent = allItems.find((a) => a.id === cur!.parent_agenda_id);
-      if (!parent) break;
+      if (!parent) {
+        // Unresolved ancestor on partial readback — fail closed so missing root metadata
+        // never downgrades a Studio child into generic legacy mutation authority.
+        return true;
+      }
+      if (parent.is_temporary) return false;
+      const parentStudio = (parent as AgendaExtendedSubmission)?.agenda_studio;
+      if (parentStudio && typeof parentStudio === "object") return true;
       visited.add(parent.id);
       root = parent;
       cur = parent;

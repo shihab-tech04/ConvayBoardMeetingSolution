@@ -565,8 +565,59 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master Rev01 Acceptance", ()
         };
       });
 
+    let draftSaveCalls = 0;
+    let draftReadCalls = 0;
     const rpcDouble: AgendaStudioRpcTransport = {
       invoke: vi.fn().mockImplementation(async (op: string, req: { request_id: string; args?: Record<string, unknown> }) => {
+        if (op === "draft_save_batch") {
+          draftSaveCalls += 1;
+          const ops = (req.args?.operations as Array<{ record_id?: string; action?: string; payload?: Record<string, unknown> }>) ?? [];
+          itemsRef = itemsRef.map((item) => {
+            const found = ops.find((o) => o.action === "update" && o.record_id === item.id);
+            if (found?.record_id) {
+              revMap.set(found.record_id, (revMap.get(found.record_id) ?? 3) + 1);
+            }
+            return found?.payload ? ({ ...item, ...found.payload } as AgendaSubmission) : item;
+          });
+          return {
+            ok: true,
+            request_id: req.request_id,
+            operation: op,
+            root_id: "AGD-R1",
+            version_no: 1,
+            revision: String(revMap.get("AGD-R1") ?? 3),
+            status: "committed",
+            data: { revision: String(revMap.get("AGD-R1") ?? 3) },
+          };
+        }
+        if (op === "draft_read") {
+          draftReadCalls += 1;
+          if (failNextAgendaList) {
+            failNextAgendaList = false;
+            return {
+              ok: false,
+              request_id: req.request_id,
+              code: "UNAVAILABLE",
+              message: "Authoritative readback offline",
+              retryable: true,
+              classification: "read_error",
+            };
+          }
+          return {
+            ok: true,
+            request_id: req.request_id,
+            operation: op,
+            root_id: "AGD-R1",
+            version_no: 1,
+            revision: String(revMap.get("AGD-R1") ?? 3),
+            data: {
+              root: itemsRef[0],
+              items: itemsRef,
+              links: [],
+              item_revisions: Object.fromEntries(Array.from(revMap.entries()).map(([k, v]) => [k, String(v)])),
+            },
+          };
+        }
         if (op === "template_confirm") {
           const sha = String(req.args?.content_sha256 ?? "");
           const tplKey = String(req.args?.template_key ?? "classic_board");
@@ -589,7 +640,11 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master Rev01 Acceptance", ()
           return {
             ok: true,
             request_id: req.request_id,
+            operation: op,
+            root_id: "AGD-R1",
+            version_no: 1,
             revision: String(revMap.get("AGD-R1")),
+            status: "committed",
             data: { template_confirmed: true, content_sha256: sha, template_key: tplKey, template_revision: tplRev },
           };
         }
@@ -599,13 +654,21 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master Rev01 Acceptance", ()
         probed: true,
         rpcAvailable: true,
         contractRevision: "2026-06-01",
-        authoritativeWriteReadAvailable: false,
+        authoritativeWriteReadAvailable: true,
         scopedRecipientsAvailable: false,
         privateUploadStagingAvailable: false,
         templateHashConfirmationAvailable: true,
         c07SubmitAvailable: false,
         c08DecideAvailable: false,
-        studioRpcOperations: ["template_confirm"],
+        studioRpcOperations: [
+          "setup_create",
+          "setup_update",
+          "draft_read",
+          "draft_save_batch",
+          "item_mutate",
+          "template_confirm",
+          "result",
+        ],
       }),
       lookupOperationResult: vi.fn(),
       resetCapabilityCache: vi.fn(),
@@ -660,21 +723,22 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master Rev01 Acceptance", ()
       result.current.handleMetaDirtyChange("AGD-R1", { background_summary: "Updated executive background" });
     });
 
-    // Header "Save draft" flushes both in one batch without readiness validation and stays in Builder
+    // Header "Save draft" flushes both in one authoritative Studio batch without readiness validation and stays in Builder
     await act(async () => {
       const ok = await result.current.handleHeaderSaveDraft();
       expect(ok).toBe(true);
     });
-    expect(applyAgendaBatchSpy).toHaveBeenCalledTimes(1);
+    expect(draftSaveCalls).toBe(1);
+    expect(applyAgendaBatchSpy).not.toHaveBeenCalled();
     expect(result.current.stage).toBe("builder");
     expect(result.current.saveStatusText).toBe("Saved");
 
-    // 1st goToTemplates fails closed because authoritative convayAuth.registry("bms.agenda","list") rejects!
+    // 1st goToTemplates fails closed because authoritative draft_read rejects!
     failNextAgendaList = true;
     await act(async () => {
       await result.current.goToTemplates();
     });
-    expect(registryListSpy).toHaveBeenCalled();
+    expect(draftReadCalls).toBeGreaterThan(0);
     expect(result.current.stage).toBe("builder");
     expect(result.current.actionError).toContain("Authoritative readback offline");
 

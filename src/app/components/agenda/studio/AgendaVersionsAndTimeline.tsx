@@ -9,6 +9,7 @@ import type {
 import { formatAgendaHistoryTimestamp } from "../../../pages/register-stock/agendaHistoryPresentation";
 import { StatusBadge } from "../../badges/StatusBadge";
 import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
+import { validateHistoricalSnapshotIntegrity } from "./agendaLifecycleIntegration";
 import { buildFrozenAgendaSnapshot, diffAgendaSnapshots } from "./agendaVersionDiff";
 import {
   createDefaultStudioMetadata,
@@ -272,38 +273,62 @@ export function AgendaVersionsView({
       )}
 
       {/* Selected Snapshot Read-Only Document */}
-      {activeSnap && (
-        <div>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              marginBottom: 8,
-              fontSize: "0.76rem",
-              color: "var(--color-text-secondary)",
-            }}
-          >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600 }}>
-              <Lock size={12} aria-hidden="true" />
-              {activeEntry?.id.startsWith("draft-")
-                ? `Working Draft v${activeSnap.version_number}`
-                : `Immutable Snapshot v${activeSnap.version_number} · Frozen ${formatAgendaHistoryTimestamp(activeSnap.frozen_at)} by ${activeSnap.frozen_by}`}
-            </span>
+      {activeSnap && (() => {
+        const isWorkingChoice = Boolean(activeEntry?.id.startsWith("draft-"));
+        const integrity = isWorkingChoice
+          ? { valid: true as const }
+          : validateHistoricalSnapshotIntegrity(activeSnap, activeSnap.version_number, root.id);
+        if (!integrity.valid) {
+          return (
+            <div
+              role="alert"
+              data-testid="historical-snapshot-corrupt-banner"
+              style={{
+                padding: "16px 18px",
+                borderRadius: 10,
+                border: "1px dashed var(--color-error)",
+                backgroundColor: "var(--color-error-alpha-8)",
+                color: "var(--color-error)",
+                fontSize: "0.84rem",
+              }}
+            >
+              {integrity.error}
+            </div>
+          );
+        }
+        return (
+          <div>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: 8,
+                fontSize: "0.76rem",
+                color: "var(--color-text-secondary)",
+              }}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600 }}>
+                <Lock size={12} aria-hidden="true" />
+                {isWorkingChoice
+                  ? `Working Draft v${activeSnap.version_number}`
+                  : `Immutable Snapshot v${activeSnap.version_number} · Frozen ${formatAgendaHistoryTimestamp(activeSnap.frozen_at)} by ${activeSnap.frozen_by}`}
+              </span>
+            </div>
+            <AgendaDocumentRenderer
+              root={hydrateSnapshotSubmission(activeSnap.root)}
+              items={activeSnap.items.map(hydrateSnapshotSubmission)}
+              docLinks={activeSnap.attachment_links as unknown as AgendaDocumentLink[]}
+              documents={documents}
+              versions={versions}
+              templateKey={activeSnap.template_key}
+              studioMeta={activeMeta}
+              locale={locale}
+              resolveUserName={resolveUserName}
+            />
           </div>
-          <AgendaDocumentRenderer
-            root={hydrateSnapshotSubmission(activeSnap.root)}
-            items={activeSnap.items.map(hydrateSnapshotSubmission)}
-            docLinks={activeSnap.attachment_links as unknown as AgendaDocumentLink[]}
-            documents={documents}
-            versions={versions}
-            templateKey={activeSnap.template_key}
-            studioMeta={activeMeta}
-            locale={locale}
-            resolveUserName={resolveUserName}
-          />
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

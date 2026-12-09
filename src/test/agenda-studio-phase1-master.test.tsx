@@ -342,11 +342,58 @@ describe("Convay Agenda Studio Phase 1 Master Acceptance (P1-01 to P1-30)", () =
         return undefined as never;
       });
 
-    const invokeTemplateFail = vi.fn().mockResolvedValue({
-      ok: false,
-      code: "CONFLICT",
-      message: "Write failed",
-      retryable: true,
+    let draftSaveCalls = 0;
+    const invokeTemplateFail = vi.fn().mockImplementation(async (op: string, req: { request_id: string; args?: Record<string, unknown> }) => {
+      if (op === "draft_save_batch") {
+        draftSaveCalls += 1;
+        const ops = (req.args?.operations as Array<{ record_id?: string; payload?: Record<string, unknown> }>) ?? [];
+        for (const u of ops) {
+          const target = itemsRef.find((x) => x.id === u.record_id);
+          if (target && u.payload && typeof (u.payload as { description?: string }).description === "string") {
+            target.description = (u.payload as { description: string }).description;
+          }
+          if (u.record_id) revMap.set(u.record_id, (revMap.get(u.record_id) ?? 2) + 1);
+        }
+        return {
+          ok: true,
+          request_id: req.request_id,
+          operation: op,
+          root_id: "AGD-R1",
+          version_no: 1,
+          revision: String(revMap.get("AGD-R1") ?? 2),
+          status: "committed",
+          data: { revision: String(revMap.get("AGD-R1") ?? 2) },
+        };
+      }
+      if (op === "draft_read") {
+        return {
+          ok: true,
+          request_id: req.request_id,
+          operation: op,
+          root_id: "AGD-R1",
+          version_no: 1,
+          revision: String(revMap.get("AGD-R1") ?? 2),
+          data: {
+            root: itemsRef[0],
+            items: itemsRef,
+            links: [],
+            item_revisions: Object.fromEntries(Array.from(revMap.entries()).map(([k, v]) => [k, String(v)])),
+          },
+        };
+      }
+      return {
+        ok: false,
+        request_id: req.request_id,
+        operation: op,
+        root_id: "AGD-R1",
+        version_no: 1,
+        status: "rejected",
+        code: "CONFLICT",
+        message: "Write failed",
+        classification: "authoritative_definitive_noncommit",
+        authoritative_noncommit: true,
+        retryable: false,
+      };
     });
     const rpcDouble = {
       invoke: invokeTemplateFail,
@@ -354,13 +401,21 @@ describe("Convay Agenda Studio Phase 1 Master Acceptance (P1-01 to P1-30)", () =
         probed: true,
         rpcAvailable: true,
         contractRevision: "2026-06-01",
-        authoritativeWriteReadAvailable: false,
+        authoritativeWriteReadAvailable: true,
         scopedRecipientsAvailable: false,
         privateUploadStagingAvailable: false,
         templateHashConfirmationAvailable: true,
         c07SubmitAvailable: false,
         c08DecideAvailable: false,
-        studioRpcOperations: ["template_confirm"],
+        studioRpcOperations: [
+          "setup_create",
+          "setup_update",
+          "draft_read",
+          "draft_save_batch",
+          "item_mutate",
+          "template_confirm",
+          "result",
+        ],
       }),
       lookupOperationResult: vi.fn(),
       resetCapabilityCache: vi.fn(),
@@ -390,6 +445,8 @@ describe("Convay Agenda Studio Phase 1 Master Acceptance (P1-01 to P1-30)", () =
       }),
     );
 
+    await waitFor(() => expect(result.current.backendCapabilities.authoritativeWriteReadAvailable).toBe(true));
+
     act(() => {
       result.current.openBuilder("AGD-R1");
     });
@@ -412,11 +469,12 @@ describe("Convay Agenda Studio Phase 1 Master Acceptance (P1-01 to P1-30)", () =
       result.current.setPendingNavigationConfirm(null);
     });
 
-    // V2.0 B06: "Save and proceed to next" flushes dirty drafts automatically (no discard-to-proceed shortcut) and advances to templates
+    // V2.0 B06: "Save and proceed to next" flushes dirty drafts automatically via Studio RPC (zero generic fallback) and advances to templates
     await act(async () => {
       await result.current.goToTemplates();
     });
-    expect(applyAgendaBatchSpy).toHaveBeenCalledTimes(1);
+    expect(draftSaveCalls).toBe(1);
+    expect(applyAgendaBatchSpy).not.toHaveBeenCalled();
     expect(result.current.stage).toBe("templates");
 
     // Now attempt goToFinalPreviewFromTemplates when C06 template_confirm fails -> stays on templates!

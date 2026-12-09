@@ -450,12 +450,67 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
     });
 
     const rpcDouble: AgendaStudioRpcTransport = {
-      invoke: vi.fn().mockImplementation(async (op: string, req: { request_id: string }) => {
+      invoke: vi.fn().mockImplementation(async (op: string, req: { request_id: string; args?: Record<string, unknown> }) => {
         if (op === "recipients_search") {
           return {
             ok: true,
             request_id: req.request_id,
             data: { users: [users[1]] },
+          };
+        }
+        if (op === "draft_save_batch") {
+          const ops = (req.args?.operations as Array<{ record_id: string; payload: Record<string, unknown> }>) ?? [];
+          if (!returnStaleReadback) {
+            serverItems = serverItems.map((item) => {
+              const found = ops.find((o) => o.record_id === item.id);
+              if (!found?.payload) return item;
+              serverRevs.set(item.id, (serverRevs.get(item.id) ?? 3) + 1);
+              const normalizedDesc =
+                typeof found.payload.description === "string"
+                  ? found.payload.description.replace(/\s+/g, " ")
+                  : item.description;
+              return { ...item, ...found.payload, description: normalizedDesc } as AgendaSubmission;
+            });
+          }
+          return {
+            ok: true,
+            request_id: req.request_id,
+            operation: op,
+            root_id: "AGD-R1",
+            version_no: 1,
+            revision: String(serverRevs.get("AGD-R1") ?? 3),
+            status: "committed",
+            data: { revision: String(serverRevs.get("AGD-R1") ?? 3) },
+          };
+        }
+        if (op === "draft_read") {
+          if (!returnStaleReadback) {
+            // Once server stops serving stale readback, reflect the committed normalized text + bumped revision
+            const childRec = serverItems.find((i) => i.id === "AGD-C1");
+            if (childRec && childRec.description !== "<p>Dirty server normalized text</p>") {
+              serverItems = serverItems.map((item) =>
+                item.id === "AGD-C1"
+                  ? ({ ...item, description: "<p>Dirty server normalized text</p>" } as AgendaSubmission)
+                  : item,
+              );
+              serverRevs.set("AGD-C1", (serverRevs.get("AGD-C1") ?? 3) + 1);
+            }
+          }
+          return {
+            ok: true,
+            request_id: req.request_id,
+            operation: op,
+            root_id: "AGD-R1",
+            version_no: 1,
+            revision: String(serverRevs.get("AGD-R1") ?? 3),
+            data: {
+              root: serverItems[0],
+              items: serverItems,
+              links: [],
+              item_revisions: Object.fromEntries(
+                Array.from(serverRevs.entries()).map(([k, v]) => [k, String(v)]),
+              ),
+            },
           };
         }
         return { ok: false, code: "UNAVAILABLE", message: "Unsupported", retryable: false };
@@ -464,13 +519,21 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
         probed: true,
         rpcAvailable: true,
         contractRevision: "2026-06-01",
-        authoritativeWriteReadAvailable: false,
+        authoritativeWriteReadAvailable: true,
         scopedRecipientsAvailable: true,
         privateUploadStagingAvailable: false,
         templateHashConfirmationAvailable: false,
         c07SubmitAvailable: false,
         c08DecideAvailable: false,
-        studioRpcOperations: ["recipients_search"],
+        studioRpcOperations: [
+          "setup_create",
+          "setup_update",
+          "draft_read",
+          "draft_save_batch",
+          "item_mutate",
+          "recipients_search",
+          "result",
+        ],
       }),
       lookupOperationResult: vi.fn(),
       resetCapabilityCache: vi.fn(),
@@ -691,7 +754,22 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
           "attachment_list_library",
         ],
       }),
-      lookupOperationResult: vi.fn(),
+      lookupOperationResult: vi.fn().mockImplementation(async (opReqId: string) => ({
+        ok: true,
+        request_id: opReqId,
+        operation: "attachment_reserve",
+        root_id: "AGD-R1",
+        version_no: 1,
+        revision: String(rootRevision),
+        status: "committed",
+        data: {
+          upload_id: "UPL-9",
+          upload_url: returnInsecureUrl
+            ? "http://insecure.convay.test/upload"
+            : "https://storage.convay.test/private/UPL-9?sig=abc",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+        },
+      })),
       resetCapabilityCache: vi.fn(),
     };
 
