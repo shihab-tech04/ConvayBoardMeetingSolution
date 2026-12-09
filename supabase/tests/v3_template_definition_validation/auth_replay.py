@@ -131,6 +131,7 @@ for index, file in enumerate(migrations):
     print("Applying local source migration", file.name, flush=True)
     sql(source)
 print("SOURCE_MIGRATION_REPLAY_PASS", len(migrations), flush=True)
+hosted_runtime_present = hosted_template["verify_runtime"](migrations, sql)
 
 
 
@@ -172,6 +173,11 @@ print("SQL03_DEFINITION_PROJECTION_AND_DEPENDENCY_PASS",flush=True)
 # Runtime: real provisioning-only tenant, exact immutable published snapshot.
 # Reproduce a partial additive deployment: the nullable column exists but its
 # format constraint was never installed. IF NOT EXISTS must not skip the guard.
+if hosted_runtime_present:
+    # The exact hosted constraint was verified above. Reproduce the original
+    # partial-install regression only in this disposable local database.
+    assert sql("select count(*) from convay_private.company_meeting_draft_staging;",tuples=True)=="0"
+    sql("ALTER TABLE convay_private.company_meeting_draft_staging DROP CONSTRAINT company_meeting_draft_staging_wizard_step_id_format_ck;")
 sql("ALTER TABLE convay_private.company_meeting_draft_staging ADD COLUMN IF NOT EXISTS wizard_step_id text;")
 runtime_validation_sql=(ROOT/"supabase/sql/convay_template_runtime_validation.sql").read_text()
 sql(runtime_validation_sql)

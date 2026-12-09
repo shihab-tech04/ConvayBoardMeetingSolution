@@ -128,6 +128,7 @@ for index, file in enumerate(migrations):
     print("Applying local source migration", file.name, flush=True)
     sql(source)
 print("SOURCE_MIGRATION_REPLAY_PASS", len(migrations), flush=True)
+hosted_runtime_present = hosted_template["verify_runtime"](migrations, sql)
 
 # SQL-01 uses the existing checked-in migration stack and actual GoTrue sessions.
 # No external connections, seeded success receipts, disabled guards or real data.
