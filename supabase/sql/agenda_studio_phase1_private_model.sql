@@ -16,12 +16,12 @@ CREATE TABLE convay_private.studio_versions (
 CREATE UNIQUE INDEX studio_one_active_version ON convay_private.studio_versions(tenant_id,root_id)
  WHERE archived_at IS NULL AND state IN ('Draft','Pending Approval','Partially Approved');
 CREATE TABLE convay_private.studio_requests (
- tenant_id uuid NOT NULL,
+ tenant_id uuid NOT NULL REFERENCES convay_private.tenants(id) ON DELETE RESTRICT,
  actor_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE RESTRICT,
  operation text NOT NULL CHECK (operation IN ('setup_create','setup_update','draft_save_batch','item_mutate','attachment_reserve','attachment_complete','attachment_link','attachment_unlink','template_confirm')),
  request_id uuid NOT NULL,
- root_id text NOT NULL,
- version_no integer NOT NULL,
+ root_id text,
+ version_no integer,
  input_hash text NOT NULL CHECK (input_hash ~ '^[0-9a-f]{64}$'),
  result jsonb NOT NULL CHECK (jsonb_typeof(result) = 'object'),
  committed_at timestamptz NOT NULL DEFAULT statement_timestamp(),
@@ -29,14 +29,16 @@ CREATE TABLE convay_private.studio_requests (
  FOREIGN KEY (tenant_id,root_id,version_no) REFERENCES convay_private.studio_versions(tenant_id,root_id,version_no) ON DELETE RESTRICT,
  CHECK ((result->>'request_id' = request_id::text) IS TRUE),
  CHECK ((result->>'operation' = operation) IS TRUE),
- CHECK ((result->>'root_id' = root_id) IS TRUE),
- CHECK ((jsonb_typeof(result->'version_no') = 'number' AND result->>'version_no' = version_no::text) IS TRUE),
+ CHECK (result ? 'root_id' AND result->>'root_id' IS NOT DISTINCT FROM root_id),
+ CHECK (result ? 'version_no' AND result->>'version_no' IS NOT DISTINCT FROM version_no::text),
+ CHECK ((root_id IS NULL)=(version_no IS NULL)),
+ CHECK (root_id IS NOT NULL OR (operation='setup_create' AND result->'ok'='false'::jsonb)),
  CHECK ((jsonb_typeof(result->'ok') = 'boolean') IS TRUE),
  CHECK ((CASE WHEN result->'ok' = 'true'::jsonb THEN
-   jsonb_typeof(result->'revision')='string' AND
+   root_id IS NOT NULL AND jsonb_typeof(result->'version_no')='number' AND jsonb_typeof(result->'revision')='string' AND
    CASE WHEN result->>'revision' ~ '^[1-9][0-9]{0,18}$' THEN (result->>'revision')::numeric <= 9223372036854775807::numeric ELSE false END
    AND jsonb_typeof(result->'data')='object'
- ELSE jsonb_typeof(result->'code')='string' AND jsonb_typeof(result->'retryable')='boolean' END) IS TRUE)
+ ELSE jsonb_typeof(result->'code')='string' AND jsonb_typeof(result->'retryable')='boolean' AND result->>'outcome'='definitive_noncommit' END) IS TRUE)
 );
 ALTER TABLE convay_private.studio_versions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE convay_private.studio_requests ENABLE ROW LEVEL SECURITY;
@@ -135,3 +137,10 @@ BEGIN
 END $$;
 CREATE TRIGGER studio_attachment_pin_guard BEFORE INSERT OR UPDATE OR DELETE ON convay_private.studio_attachment_link FOR EACH ROW EXECUTE FUNCTION convay_private.studio_guard_attachment_pin();
 REVOKE ALL ON FUNCTION convay_private.studio_guard_attachment_pin() FROM PUBLIC,anon,authenticated;
+
+CREATE OR REPLACE FUNCTION convay_private.studio_immutable_receipt_event() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+BEGIN RAISE EXCEPTION 'Committed Studio outcome and event are immutable' USING ERRCODE='42501'; END $$;
+CREATE TRIGGER studio_requests_immutable BEFORE UPDATE OR DELETE ON convay_private.studio_requests FOR EACH ROW EXECUTE FUNCTION convay_private.studio_immutable_receipt_event();
+CREATE TRIGGER studio_events_immutable BEFORE UPDATE OR DELETE ON convay_private.studio_events FOR EACH ROW EXECUTE FUNCTION convay_private.studio_immutable_receipt_event();
+REVOKE ALL ON FUNCTION convay_private.studio_immutable_receipt_event() FROM PUBLIC,anon,authenticated;
