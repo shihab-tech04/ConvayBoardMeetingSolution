@@ -358,6 +358,13 @@ BEGIN
  IF jsonb_array_length(convay_private.studio_list_library(t,'',NULL)->'items')<>1 THEN RAISE EXCEPTION 'library catalogue failed'; END IF;n:=n+1;
  o:=convay_private.studio_link_library_stored(t,r,1,d->'revisions'->r,i,'doc-1','ver-1','library-v1',bytes);
  IF convay_private.studio_attachment_object(t,r,1,i,(o->>'link_id')::uuid)->>'storage_version'<>'library-v1' THEN RAISE EXCEPTION 'library pin mismatch'; END IF;n:=n+1;
+ d:=convay_private.studio_read_draft(t,r,1);
+ o:=convay_private.studio_apply_hierarchy(t,r,1,d->'revisions'->r,jsonb_build_object('action','duplicate','source_id',i,'revisions',d->'revisions'));
+ k:=o->'copy_map'->>i;
+ IF k IS NULL OR (SELECT count(*) FROM convay_private.studio_attachment_link l WHERE l.root_id=r AND l.item_id=k)<>2 THEN RAISE EXCEPTION 'duplicate did not preserve exact pins'; END IF;n:=n+1;
+ o:=convay_private.studio_apply_hierarchy(t,r,1,o->'revisions'->r,jsonb_build_object('action','remove','source_id',k,'revisions',o->'revisions'));
+ IF EXISTS(SELECT 1 FROM convay_private.studio_attachment_link l WHERE l.root_id=r AND l.item_id=k) OR NOT EXISTS(SELECT 1 FROM storage.objects WHERE name=path) THEN RAISE EXCEPTION 'subtree removal changed provider bytes'; END IF;n:=n+1;
+ IF convay_private.studio_membership_date('2026-02-30') IS NOT NULL OR convay_private.studio_membership_date('2026-2-01') IS NOT NULL OR convay_private.studio_membership_date('2028-02-29') IS DISTINCT FROM DATE '2028-02-29' THEN RAISE EXCEPTION 'membership date validation failed'; END IF;n:=n+1;
  FOREACH k IN ARRAY ARRAY['classic_board','modern_corporate','formal_governance','compact_agenda'] LOOP
  d:=convay_private.studio_read_draft(t,r,1);
  hash:=convay_private.studio_content_hash(d->'root',d->'items',d->'root'->'agenda_studio'||jsonb_build_object('template_key',k,'template_revision',1),d->'links',d->'staged_attachments');
