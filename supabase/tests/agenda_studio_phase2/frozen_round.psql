@@ -2,6 +2,7 @@
 -- Disposable fixture from the Phase 1 unit suite. No production claims.
 BEGIN;
 \ir ../../sql/agenda_studio_phase2_frozen_round.sql
+\ir ../../sql/agenda_studio_phase2_comments_history.sql
 DO $$
 DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111';
  b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
@@ -55,4 +56,43 @@ BEGIN
  IF has_function_privilege('authenticated','convay_private.studio_plan_round_decision(uuid,text,int,text,text,text)','EXECUTE') THEN RAISE EXCEPTION 'planner exposed';END IF;n:=n+1;
  RAISE NOTICE 'C07_C09_PRIVATE_FROZEN_ROUND_FOUNDATION_PASS % cases',n;
 END $$;
+DO $
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111';
+ b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
+ r text:='phase2-round-fixture'; r2 text:='phase2-round-fixture-two'; i text:='phase2-item'; req uuid:=gen_random_uuid(); o jsonb; reply jsonb; cm uuid; n int:=0; votes bigint;
+BEGIN
+ INSERT INTO public.convay_role_permissions VALUES(2,'gov_body_view') ON CONFLICT DO NOTHING;
+ PERFORM set_config('test.actor',b::text,true);
+ o:=convay_private.studio_read_frozen_version(t,r,1);
+ IF o->>'status'<>'Partially Approved' OR o->>'capacity'<>'to' OR o ? 'artifact_path' THEN RAISE EXCEPTION 'Frozen projection incorrect %',o; END IF;n:=n+1;
+ SELECT count(*) INTO votes FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r;
+ o:=convay_private.studio_post_comment(t,r,1,req,'"1"',i,NULL,'  Already decided, still commenting  ');
+ cm:=(o->'data'->>'comment_id')::uuid;
+ IF o->>'revision'<>'2' OR o->'data'->>'body'<>'Already decided, still commenting' OR o->>'committed'<>'true' THEN RAISE EXCEPTION 'Comment not committed %',o;END IF;n:=n+1;
+ IF convay_private.studio_post_comment(t,r,1,req,'"1"',i,NULL,'  Already decided, still commenting  ') IS DISTINCT FROM o THEN RAISE EXCEPTION 'Lost ACK duplicated';END IF;n:=n+1;
+ IF convay_private.studio_lookup_comment_receipt(t,r,1,req)->>'status'<>'committed' THEN RAISE EXCEPTION 'Receipt recovery failed';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_post_comment(t,r,1,req,'"1"',i,NULL,'Changed');RAISE EXCEPTION 'Changed retry accepted';EXCEPTION WHEN SQLSTATE '40001' THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_post_comment(t,r,1,gen_random_uuid(),'"1"',i,NULL,'Stale');RAISE EXCEPTION 'Stale revision accepted';EXCEPTION WHEN SQLSTATE '40001' THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_post_comment(t,r2,1,gen_random_uuid(),'"1"',i,cm,'Foreign reply');RAISE EXCEPTION 'Cross round reply accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_post_comment(t,r,1,gen_random_uuid(),'"2"','missing',NULL,'Wrong anchor');RAISE EXCEPTION 'Wrong anchor accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ IF (SELECT count(*) FROM convay_private.studio_notification_outbox q JOIN convay_private.studio_events e USING(event_id) WHERE e.root_id=r AND e.action='comment_post' AND q.recipient_id=a)<>1 THEN RAISE EXCEPTION 'Notification enqueue failed';END IF;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ IF convay_private.studio_lookup_comment_receipt(t,r,1,req)->>'code'<>'UNKNOWN_COMMIT' THEN RAISE EXCEPTION 'Other actor receipt exposed';END IF;n:=n+1;
+ reply:=convay_private.studio_post_comment(t,r,1,gen_random_uuid(),'"2"',i,cm,'Maker reply');
+ IF reply->'data'->>'parent_comment_id'<>cm::text OR reply->>'revision'<>'3' OR (SELECT count(*) FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r)<>votes THEN RAISE EXCEPTION 'Reply or vote isolation failed';END IF;n:=n+1;
+ IF convay_private.studio_read_comment_thread(t,r,1,i,NULL)->>'count'<>'3' THEN RAISE EXCEPTION 'Thread count incorrect';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_read_comment_thread(t,r2,1,i,cm);RAISE EXCEPTION 'Foreign cursor accepted';EXCEPTION WHEN SQLSTATE '22023' THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_versions SET state='Rejected' WHERE tenant_id=t AND root_id=r AND version_no=1;
+ IF convay_private.studio_read_frozen_version(t,r,1)->>'comments_writable'<>'false' THEN RAISE EXCEPTION 'Historical round editable';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_post_comment(t,r,1,gen_random_uuid(),'"3"',i,NULL,'Closed');RAISE EXCEPTION 'Closed comment accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ IF convay_private.studio_lookup_comment_receipt(t,r,1,req)->>'status'<>'committed' THEN RAISE EXCEPTION 'Historical recovery failed';END IF;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=now() WHERE tenant_id=t AND user_id=b;
+ BEGIN PERFORM convay_private.studio_read_frozen_version(t,r,1);RAISE EXCEPTION 'Revoked view accepted';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_lookup_comment_receipt(t,r,1,req);RAISE EXCEPTION 'Revoked receipt accepted';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM convay_private.studio_read_comment_thread(t,r,1,i,NULL);RAISE EXCEPTION 'Cross tenant thread exposed';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_post_comment(uuid,text,int,uuid,jsonb,text,uuid,text)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_read_frozen_version(uuid,text,int)','EXECUTE') THEN RAISE EXCEPTION 'Private API exposed';END IF;n:=n+1;
+ RAISE NOTICE 'C09_C11_C14_PRIVATE_COMMENT_HISTORY_PASS % cases',n;
+END $;
 ROLLBACK;
