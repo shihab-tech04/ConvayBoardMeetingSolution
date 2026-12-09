@@ -31,3 +31,4 @@ jobs:
           done
           docker exec "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -f /repo/supabase/tests/agenda_studio_phase1/core_unit.psql
           echo 'AGENDA_STUDIO_PHASE1_SQL_UNIT_PASS'
+          bash supabase/tests/agenda_studio_phase1/concurrency.sh "$name"
