@@ -56,7 +56,7 @@ BEGIN
        (attrs ? 'start' AND attrs->>'start' !~ '^[1-9][0-9]{0,8}$') THEN
       RAISE EXCEPTION 'Invalid ordered-list attributes' USING ERRCODE='22023';
     END IF;
-    out_html:=out_html||CASE WHEN attrs ? 'start' THEN '<ol start="'||attrs->>'start'||'">' ELSE '<ol>' END;
+    out_html:=out_html||CASE WHEN attrs ? 'start' THEN '<ol start="'||(attrs->>'start')||'">' ELSE '<ol>' END;
   ELSE
     IF attrs<>'{}'::jsonb THEN RAISE EXCEPTION 'Unexpected rich text attributes' USING ERRCODE='22023'; END IF;
     out_html:=out_html||'<'||tag||'>';
