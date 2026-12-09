@@ -21,5 +21,5 @@ jobs:
           deno-version: v2.2.12
       - name: Verify server-only Office package parser
         run: |
-          deno check --frozen --lock=supabase/tests/agenda_studio_phase1/office-deno.lock supabase/functions/_shared/agenda_studio_office_verification.ts
-          deno test --frozen --lock=supabase/tests/agenda_studio_phase1/office-deno.lock supabase/tests/agenda_studio_phase1/office_verification_test.ts
+          deno check --node-modules-dir=auto --frozen --lock=supabase/tests/agenda_studio_phase1/office-deno.lock supabase/functions/_shared/agenda_studio_office_verification.ts
+          deno test --node-modules-dir=auto --frozen --lock=supabase/tests/agenda_studio_phase1/office-deno.lock supabase/tests/agenda_studio_phase1/office_verification_test.ts

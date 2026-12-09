@@ -22,7 +22,7 @@ BEGIN
  BEGIN PERFORM convay_private.studio_claim_transfer_ticket(token,'PUT');RAISE EXCEPTION 'Upload ticket reused'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
  second:=convay_private.studio_issue_transfer_ticket(t,root,1,root,'upload',uid,NULL);
  IF second->>'token'=token THEN RAISE EXCEPTION 'Reissued token reused'; END IF;n:=n+1;
- UPDATE convay_private.studio_transfer_tickets x SET issued_at=clock_timestamp()-interval '6 minutes',expires_at=clock_timestamp()-interval '1 minute'
+ UPDATE convay_private.studio_transfer_tickets x SET issued_at=statement_timestamp()-interval '6 minutes',expires_at=statement_timestamp()-interval '1 minute'
   WHERE x.ticket_hash=encode(sha256(convert_to(second->>'token','UTF8')),'hex');
  BEGIN PERFORM convay_private.studio_claim_transfer_ticket(second->>'token','PUT');RAISE EXCEPTION 'Expired ticket accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
  second:=convay_private.studio_issue_transfer_ticket(t,root,1,root,'upload',uid,NULL);
