@@ -6,7 +6,8 @@ DECLARE v text;
 BEGIN
  IF jsonb_typeof(p_value) IS DISTINCT FROM 'string' THEN RAISE EXCEPTION 'Expected revision must be a decimal string' USING ERRCODE='22023'; END IF;
  v:=p_value#>>'{}';
- IF v !~ '^[1-9][0-9]{0,18} RAISE EXCEPTION 'Invalid expected revision' USING ERRCODE='22023'; END IF;
+ IF v !~ '^[1-9][0-9]{0,18}$' THEN RAISE EXCEPTION 'Invalid expected revision' USING ERRCODE='22023'; END IF;
+ IF v::numeric>9223372036854775807::numeric THEN RAISE EXCEPTION 'Invalid expected revision' USING ERRCODE='22023'; END IF;
  RETURN v::bigint;
 END $$;
 CREATE OR REPLACE FUNCTION convay_private.studio_confidentiality_rank(p_value text)
