@@ -399,6 +399,10 @@ describe("Convay Agenda Maker Phase 1 Gemini Master — Rev04 Continuous Closure
 
     // Advance revision cleanly above MAX_SAFE_INTEGER -> succeeds losslessly!
     forceStaleEqualRevision = false;
+    serverRootRev = "9007199254740994";
+    serverChildRev = "9007199254740994";
+    revDecimalMap.set("AGD-R1", serverRootRev);
+    revDecimalMap.set("AGD-C1", serverChildRev);
     await act(async () => {
       saved = await result.current.handleHeaderSaveDraft();
     });
@@ -694,6 +698,7 @@ describe("Convay Agenda Maker Phase 1 Gemini Master — Rev04 Continuous Closure
         access: dualAccess,
         currentUser: { id: "USR-MKR", name: "Farhan Maker", designation: "Company Secretary" },
         requireAgendaRevision: () => Number(rootRev),
+        requireAgendaRevisionDecimal: () => String(rootRev),
         hasPermission: () => true,
         studioRpcClientOverride: rpcDouble,
       }),

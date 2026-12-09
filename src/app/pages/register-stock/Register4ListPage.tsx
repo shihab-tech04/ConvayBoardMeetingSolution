@@ -48,6 +48,7 @@ import {
 import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
 import type { AgendaAiTransport } from "../../components/agenda/studio/agendaAiAdapter";
 import {
+  toRevisionDecimalString,
   validateAgendaStagedUploadFile,
   type AgendaStudioRpcTransport,
 } from "../../components/agenda/studio/agendaStudioApi";
@@ -395,6 +396,19 @@ export function Register4ListPage({
     return revision!;
   }
 
+  // R5-02: Lossless decimal-string revision lookup for Studio C01-C06 big-integer revisions (> MAX_SAFE_INTEGER).
+  function requireAgendaRevisionDecimal(id: string): string {
+    const row = registry.items.find((a) => a.id === id) as
+      | (AgendaSubmission & { revision?: string | number | bigint })
+      | undefined;
+    const rawRev = registry.getRevisionDecimal?.(id) ?? row?.revision ?? registry.getRevision?.(id);
+    const dec = toRevisionDecimalString(rawRev);
+    if (!dec) {
+      throw new Error("Agenda records have changed. Refresh before saving.");
+    }
+    return dec;
+  }
+
   const governanceBodies = useMemo<AgendaGovernanceBodyOption[]>(
     () =>
       govReg.items
@@ -425,6 +439,7 @@ export function Register4ListPage({
     currentUser,
     locale,
     requireAgendaRevision,
+    requireAgendaRevisionDecimal,
     hasPermission,
     aiTransportOverride,
     studioRpcClientOverride,

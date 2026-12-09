@@ -315,7 +315,15 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
     // Same-UUID result lookup reuses exact original request_id
     const lookupSpy = vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValueOnce(
       new Response(
-        JSON.stringify({ ok: true, request_id: sentId, revision: "4", data: { committed: true } }),
+        JSON.stringify({
+          ok: true,
+          request_id: sentId,
+          operation: "result",
+          root_id: "AGD-R1",
+          version_no: 1,
+          revision: "4",
+          data: { committed: true, operation: "template_confirm" },
+        }),
         { status: 200 },
       ),
     );
@@ -557,6 +565,7 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
     const docAddSpy = vi.fn();
 
     let returnInsecureUrl = true;
+    let rootRevision = 3;
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
     vi.spyOn(convayAuth, "registry").mockImplementation(async (entity) => {
       if (entity === "bms.agenda_doc_links") return { records: [] };
@@ -569,7 +578,7 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
       };
       return {
         records: [
-          { record_id: root.id, payload: rootWithStaged, revision: 3 },
+          { record_id: root.id, payload: rootWithStaged, revision: rootRevision },
           { record_id: child.id, payload: child, revision: 2 },
         ],
       };
@@ -582,7 +591,10 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
         return {
           ok: true,
           request_id: req.request_id,
-          revision: "2",
+          operation: "attachment_reserve",
+          root_id: "AGD-R1",
+          version_no: 1,
+          revision: String(rootRevision),
           data: {
             upload_id: "UPL-9",
             upload_url: returnInsecureUrl
@@ -594,7 +606,15 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
       }
       if (op === "attachment_complete") {
         lastReservedSha = String(req.args?.sha256 ?? lastReservedSha);
-        return { ok: true, request_id: req.request_id, revision: "2", data: { upload_id: "UPL-9", linked: false } };
+        return {
+          ok: true,
+          request_id: req.request_id,
+          operation: "attachment_complete",
+          root_id: "AGD-R1",
+          version_no: 1,
+          revision: String(rootRevision),
+          data: { upload_id: "UPL-9", linked: false },
+        };
       }
       if (op === "attachment_link") {
         stagedList.push({
@@ -608,12 +628,25 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
           sha256: lastReservedSha,
           display_order: 1,
         });
-        return { ok: true, request_id: req.request_id, revision: "3", data: { link_id: "STL-9", upload_id: "UPL-9" } };
+        rootRevision += 1;
+        return {
+          ok: true,
+          request_id: req.request_id,
+          operation: "attachment_link",
+          root_id: "AGD-R1",
+          version_no: 1,
+          revision: String(rootRevision),
+          data: { link_id: "STL-9", upload_id: "UPL-9" },
+        };
       }
       if (op === "attachment_read") {
         return {
           ok: true,
           request_id: req.request_id,
+          operation: "attachment_read",
+          root_id: "AGD-R1",
+          version_no: 1,
+          revision: String(rootRevision),
           data: {
             download_url: "https://storage.convay.test/download/UPL-9?sig=xyz",
             expires_at: new Date(Date.now() + 300_000).toISOString(),
@@ -622,7 +655,16 @@ describe("Convay Agenda Maker V2.0 Phase 1 Frontend Master — Rev02 Hardening",
       }
       if (op === "attachment_unlink") {
         stagedList.length = 0;
-        return { ok: true, request_id: req.request_id, revision: "4", data: { unlinked: true } };
+        rootRevision += 1;
+        return {
+          ok: true,
+          request_id: req.request_id,
+          operation: "attachment_unlink",
+          root_id: "AGD-R1",
+          version_no: 1,
+          revision: String(rootRevision),
+          data: { unlinked: true },
+        };
       }
       return { ok: false, code: "UNAVAILABLE", message: "Unsupported", retryable: false };
     });

@@ -790,6 +790,7 @@ export interface AgendaStudioRpcTransport {
     rootId?: string | null,
     signal?: AbortSignal,
     expectedOperation?: AgendaStudioRpcOperation,
+    expectedVersionNo?: number | null,
   ): Promise<AgendaStudioRpcEnvelope<TData>>;
   probeCapabilities(
     scopeKey: string,
@@ -836,6 +837,8 @@ export interface TemplateConfirmArgs {
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return Boolean(v && typeof v === "object" && !Array.isArray(v));
 }
+
+const KNOWN_SQLSTATE_CODES = new Set(["42501", "22023", "40001", "23503", "23514"]);
 
 export function createAgendaStudioRpcClient(
   rpcPath = "/rest/v1/rpc/convay_agenda_studio",
@@ -886,6 +889,20 @@ export function createAgendaStudioRpcClient(
       };
     }
 
+    // R5-02: Pre-dispatch abort maps to NETWORK; once authenticatedRequest is invoked (post-dispatch),
+    // any abort or network failure on a mutation or result lookup has an ambiguous commit outcome (UNKNOWN_COMMIT).
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        request_id: request.request_id,
+        code: "NETWORK",
+        message: "Request was aborted prior to dispatch.",
+        retryable: true,
+      };
+    }
+
+    const isMutationOrResult = MUTATION_OPERATIONS.has(operation) || operation === "result";
+
     let res: Response;
     try {
       res = await convayAuth.authenticatedRequest(rpcPath, {
@@ -902,9 +919,11 @@ export function createAgendaStudioRpcClient(
       return {
         ok: false,
         request_id: request.request_id,
-        code: aborted ? "NETWORK" : MUTATION_OPERATIONS.has(operation) ? "UNKNOWN_COMMIT" : "NETWORK",
+        code: isMutationOrResult ? "UNKNOWN_COMMIT" : "NETWORK",
         message: aborted
-          ? "Request was aborted."
+          ? isMutationOrResult
+            ? "Request was aborted after dispatch; commit outcome is unknown."
+            : "Request was aborted."
           : error instanceof Error
             ? error.message
             : "Network error calling Agenda Studio RPC.",
@@ -959,7 +978,7 @@ export function createAgendaStudioRpcClient(
       };
     }
 
-    // R2-02: Strict response envelope validation — NEVER treat arbitrary 2xx JSON/null as success!
+    // R2-02 / R5-02: Strict response envelope validation — NEVER treat arbitrary 2xx JSON/null as success!
     if (!isPlainObject(body) || typeof body.ok !== "boolean") {
       return {
         ok: false,
@@ -970,9 +989,58 @@ export function createAgendaStudioRpcClient(
       };
     }
 
+    const expectedOpFromArgs =
+      operation === "result" &&
+      typeof (request.args as { expected_operation?: unknown } | undefined)?.expected_operation === "string"
+        ? String((request.args as { expected_operation?: unknown }).expected_operation)
+        : null;
+    const expectedVerFromArgs =
+      operation === "result" &&
+      typeof (request.args as { expected_version_no?: unknown } | undefined)?.expected_version_no === "number"
+        ? Number((request.args as { expected_version_no?: unknown }).expected_version_no)
+        : null;
+    const requiredVer = request.version_no ?? expectedVerFromArgs;
+
     if (body.ok === false) {
-      const rawCode = typeof body.code === "string" ? body.code : undefined;
-      const mappedCode = mapSqlStateToStudioErrorCode(rawCode, 400);
+      const rawCode = typeof body.code === "string" ? body.code.trim() : "";
+      const isRecognizedErrorCode =
+        KNOWN_ERROR_CODES.has(rawCode as AgendaStudioErrorCode) || KNOWN_SQLSTATE_CODES.has(rawCode);
+      const hasCorrelatedRequestId =
+        typeof body.request_id === "string" && body.request_id === request.request_id;
+      const bodyOp = typeof body.operation === "string" ? body.operation : null;
+      const opMismatched =
+        bodyOp !== null &&
+        bodyOp !== operation &&
+        !(operation === "result" && expectedOpFromArgs && bodyOp === expectedOpFromArgs);
+      const rootMismatched =
+        Boolean(request.root_id) &&
+        typeof body.root_id === "string" &&
+        body.root_id !== request.root_id;
+      const versionMismatched =
+        requiredVer !== undefined &&
+        requiredVer !== null &&
+        typeof body.version_no === "number" &&
+        body.version_no !== requiredVer;
+
+      if (
+        isMutationOrResult &&
+        (!hasCorrelatedRequestId || !isRecognizedErrorCode || opMismatched || rootMismatched || versionMismatched)
+      ) {
+        return {
+          ok: false,
+          request_id: typeof body.request_id === "string" ? body.request_id : request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message:
+            typeof body.message === "string" && body.message.trim()
+              ? body.message
+              : "Server returned an uncorrelated or unrecognized failure envelope; commit outcome is unknown.",
+          field: typeof body.field === "string" ? body.field : undefined,
+          item_id: typeof body.item_id === "string" ? body.item_id : undefined,
+          retryable: true,
+        };
+      }
+
+      const mappedCode = mapSqlStateToStudioErrorCode(rawCode || undefined, 400);
       return {
         ok: false,
         request_id: typeof body.request_id === "string" ? body.request_id : request.request_id,
@@ -997,57 +1065,6 @@ export function createAgendaStudioRpcClient(
         retryable: true,
       };
     }
-    const expectedOpFromArgs =
-      operation === "result" && typeof (request.args as { expected_operation?: unknown } | undefined)?.expected_operation === "string"
-        ? String((request.args as { expected_operation?: unknown }).expected_operation)
-        : null;
-    const bodyOp = typeof body.operation === "string" ? body.operation : null;
-    const dataOp = isPlainObject(body.data) && typeof body.data.operation === "string" ? body.data.operation : null;
-    if (bodyOp && bodyOp !== operation && !(operation === "result" && expectedOpFromArgs && bodyOp === expectedOpFromArgs)) {
-      return {
-        ok: false,
-        request_id: request.request_id,
-        code: "UNKNOWN_COMMIT",
-        message: "Server response operation did not match the requested Agenda Studio operation.",
-        retryable: true,
-      };
-    }
-    if (operation === "result" && expectedOpFromArgs && dataOp && dataOp !== expectedOpFromArgs) {
-      return {
-        ok: false,
-        request_id: request.request_id,
-        code: "UNKNOWN_COMMIT",
-        message: "Operation lookup returned a mismatched operation type.",
-        retryable: true,
-      };
-    }
-    if (
-      request.root_id &&
-      typeof body.root_id === "string" &&
-      body.root_id !== request.root_id
-    ) {
-      return {
-        ok: false,
-        request_id: request.request_id,
-        code: "UNKNOWN_COMMIT",
-        message: "Server response root_id did not match the requested root agenda.",
-        retryable: true,
-      };
-    }
-    if (
-      request.version_no !== undefined &&
-      request.version_no !== null &&
-      typeof body.version_no === "number" &&
-      body.version_no !== request.version_no
-    ) {
-      return {
-        ok: false,
-        request_id: request.request_id,
-        code: "UNKNOWN_COMMIT",
-        message: "Server response version_no did not match the requested version.",
-        retryable: true,
-      };
-    }
     if (!isPlainObject(body.data)) {
       return {
         ok: false,
@@ -1057,28 +1074,180 @@ export function createAgendaStudioRpcClient(
         retryable: true,
       };
     }
+
+    const bodyOp = typeof body.operation === "string" ? body.operation.trim() : null;
+    const dataOp = typeof body.data.operation === "string" ? body.data.operation.trim() : null;
     const returnedRevision = body.revision;
-    if (
-      returnedRevision !== undefined &&
-      returnedRevision !== null &&
-      !isValidRevisionDecimalString(returnedRevision)
-    ) {
-      return {
-        ok: false,
-        request_id: request.request_id,
-        code: "UNKNOWN_COMMIT",
-        message: "Server returned a non-decimal revision token.",
-        retryable: true,
-      };
-    }
-    if (MUTATION_OPERATIONS.has(operation) && !isValidRevisionDecimalString(returnedRevision)) {
-      return {
-        ok: false,
-        request_id: request.request_id,
-        code: "UNKNOWN_COMMIT",
-        message: "Mutation response did not include an authoritative decimal-string revision.",
-        retryable: true,
-      };
+
+    if (MUTATION_OPERATIONS.has(operation)) {
+      // R5-02 Probe 2 fix: Mutation success envelopes MUST explicitly include matching operation, root_id, version_no, and decimal-string revision.
+      if (!bodyOp || bodyOp !== operation) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message: "Mutation response omitted or mismatched operation.",
+          retryable: true,
+        };
+      }
+      if (
+        typeof body.root_id !== "string" ||
+        !body.root_id.trim() ||
+        (request.root_id && body.root_id !== request.root_id)
+      ) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message: "Mutation response omitted or mismatched root_id.",
+          retryable: true,
+        };
+      }
+      if (
+        typeof body.version_no !== "number" ||
+        !Number.isInteger(body.version_no) ||
+        body.version_no < 1 ||
+        (request.version_no !== undefined && request.version_no !== null && body.version_no !== request.version_no)
+      ) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message: "Mutation response omitted or mismatched version_no.",
+          retryable: true,
+        };
+      }
+      if (!isValidRevisionDecimalString(returnedRevision)) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message: "Mutation response did not include an authoritative decimal-string revision.",
+          retryable: true,
+        };
+      }
+    } else if (operation === "result") {
+      // R5-02 Probe 3 fix: Operation result lookup MUST explicitly include target mutation operation, root_id, version_no, and decimal-string revision.
+      const statusNorm = typeof body.status === "string" ? body.status.trim().toLowerCase() : "";
+      if (
+        statusNorm === "unknown" ||
+        statusNorm === "pending" ||
+        statusNorm === "in_flight" ||
+        statusNorm === "not_found"
+      ) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message: `Operation lookup returned unresolved status (${body.status}).`,
+          retryable: true,
+        };
+      }
+      if (bodyOp && bodyOp !== "result" && dataOp && bodyOp !== dataOp) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message: "Operation lookup returned conflicting operation fields.",
+          retryable: true,
+        };
+      }
+      const effectiveTargetOp = (bodyOp && bodyOp !== "result" ? bodyOp : null) ?? dataOp;
+      if (
+        !effectiveTargetOp ||
+        !MUTATION_OPERATIONS.has(effectiveTargetOp as AgendaStudioRpcOperation) ||
+        (expectedOpFromArgs && effectiveTargetOp !== expectedOpFromArgs)
+      ) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message: "Operation lookup omitted or mismatched target mutation operation.",
+          retryable: true,
+        };
+      }
+      if (
+        typeof body.root_id !== "string" ||
+        !body.root_id.trim() ||
+        (request.root_id && body.root_id !== request.root_id)
+      ) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message: "Operation lookup omitted or mismatched root_id.",
+          retryable: true,
+        };
+      }
+      if (
+        typeof body.version_no !== "number" ||
+        !Number.isInteger(body.version_no) ||
+        body.version_no < 1 ||
+        (requiredVer !== undefined && requiredVer !== null && body.version_no !== requiredVer)
+      ) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message: "Operation lookup omitted or mismatched version_no.",
+          retryable: true,
+        };
+      }
+      if (!isValidRevisionDecimalString(returnedRevision)) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message: "Operation lookup omitted a valid decimal-string revision.",
+          retryable: true,
+        };
+      }
+    } else {
+      if (bodyOp && bodyOp !== operation) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message: "Server response operation did not match the requested Agenda Studio operation.",
+          retryable: true,
+        };
+      }
+      if (request.root_id && typeof body.root_id === "string" && body.root_id !== request.root_id) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message: "Server response root_id did not match the requested root agenda.",
+          retryable: true,
+        };
+      }
+      if (
+        request.version_no !== undefined &&
+        request.version_no !== null &&
+        typeof body.version_no === "number" &&
+        body.version_no !== request.version_no
+      ) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message: "Server response version_no did not match the requested version.",
+          retryable: true,
+        };
+      }
+      if (
+        returnedRevision !== undefined &&
+        returnedRevision !== null &&
+        !isValidRevisionDecimalString(returnedRevision)
+      ) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "UNKNOWN_COMMIT",
+          message: "Server returned a non-decimal revision token.",
+          retryable: true,
+        };
+      }
     }
 
     return {
@@ -1094,24 +1263,29 @@ export function createAgendaStudioRpcClient(
   }
 
   /**
-   * R2-02 / R4-02: Looks up the committed outcome of an ambiguous/timed-out mutation
-   * using the EXACT SAME original RFC 4122 request UUID and validates operation matching when provided.
+   * R2-02 / R4-02 / R5-02: Looks up the committed outcome of an ambiguous/timed-out mutation
+   * using the EXACT SAME original RFC 4122 request UUID and validates operation, root_id, version_no, and revision.
    */
   async function lookupOperationResult<TData = Record<string, unknown>>(
     originalRequestId: string,
     rootId?: string | null,
     signal?: AbortSignal,
     expectedOperation?: AgendaStudioRpcOperation,
+    expectedVersionNo?: number | null,
   ): Promise<AgendaStudioRpcEnvelope<TData>> {
     return invoke<TData>(
       "result",
       {
         request_id: originalRequestId,
         root_id: rootId ?? null,
+        version_no: expectedVersionNo ?? null,
         expected_revision: null,
         args: {
           lookup_request_id: originalRequestId,
           ...(expectedOperation ? { expected_operation: expectedOperation } : {}),
+          ...(expectedVersionNo !== undefined && expectedVersionNo !== null
+            ? { expected_version_no: expectedVersionNo }
+            : {}),
         },
       },
       signal,

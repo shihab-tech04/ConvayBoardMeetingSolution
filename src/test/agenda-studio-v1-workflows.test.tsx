@@ -655,7 +655,7 @@ describe("Convay Agenda Studio V1.0 — End-to-End Component Workflows", () => {
       ],
     });
 
-    const submittedRoot: AgendaSubmission = { ...sampleRoot, approval_status: "Partially Approved" };
+    const submittedRoot: AgendaSubmission = { ...sampleRoot, approval_status: "Partially Approved", agenda_studio: studioMeta };
 
     // 1. Undecided To approver (USR-CHECKER-2) gets decision buttons + mandatory reason checks
     const { rerender } = render(

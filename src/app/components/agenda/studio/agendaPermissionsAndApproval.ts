@@ -419,7 +419,9 @@ export function deriveActorScopeForAgenda(
   access: AccessSnapshot,
   studioOverride?: AgendaStudioMetadata,
 ): ActorAgendaScope {
-  const studio = studioOverride ?? readAgendaStudioMetadata(agenda);
+  // R5-04: Never grant actor scope or visibility from unverified local studioOverride metadata;
+  // always derive authorization strictly from the persisted metadata on `agenda`.
+  const studio = readAgendaStudioMetadata(agenda);
   const status = agenda.approval_status ?? "Draft";
   const isArchived = status === "Archived" || Boolean(agenda.archived_at);
 
@@ -618,7 +620,9 @@ export function resolveAuthorizedAgendaProjection(params: {
   requestedVersionNumber?: number | null;
 }): AuthorizedAgendaProjection {
   const { root, liveChildItems, liveDocLinks, requestedVersionNumber } = params;
-  const studioMeta = params.studioMeta ?? readAgendaStudioMetadata(root);
+  // R5-04: Always read persisted metadata from `root` for authorization & snapshot projection;
+  // never grant access from unverified local `params.studioMeta`.
+  const studioMeta = readAgendaStudioMetadata(root, params.studioMeta);
   const scope =
     params.scope ??
     deriveActorScopeForAgenda(
@@ -635,7 +639,6 @@ export function resolveAuthorizedAgendaProjection(params: {
         permissions: [],
         user_assignments: [],
       },
-      studioMeta,
     );
 
   const permittedSnapshots = [...studioMeta.snapshots]
