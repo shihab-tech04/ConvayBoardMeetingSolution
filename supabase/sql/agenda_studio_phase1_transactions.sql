@@ -49,7 +49,7 @@ BEGIN
  SELECT * INTO prior FROM convay_private.studio_requests WHERE tenant_id=p_tenant AND actor_id=actor AND operation=p_operation AND request_id=p_request_id
  AND (p_root IS NULL OR root_id=p_root) AND (p_version IS NULL OR version_no=p_version);
  IF NOT FOUND THEN RETURN jsonb_build_object('ok',false,'request_id',p_request_id,'code','UNKNOWN_COMMIT','message','No authorized matching committed receipt','retryable',true); END IF;
- PERFORM convay_private.studio_lock_draft(p_tenant,prior.root_id,prior.version_no,NULL);
+ IF prior.root_id IS NOT NULL THEN PERFORM convay_private.studio_lock_draft(p_tenant,prior.root_id,prior.version_no,NULL); END IF;
  RETURN prior.result;
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_lock_draft(uuid,text,int,jsonb),convay_private.studio_request_replay(uuid,text,uuid,jsonb,text,int),convay_private.studio_store_receipt(uuid,text,uuid,jsonb,text,int,bigint,jsonb),convay_private.studio_lookup_receipt(uuid,text,uuid,text,int) FROM PUBLIC,anon,authenticated;
