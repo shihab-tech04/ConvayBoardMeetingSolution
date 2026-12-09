@@ -116,7 +116,7 @@ assert cap["private_upload_staging"] is False and cap["trusted_storage_origins"]
 for token in (ct,rt,anon):
     public_studio(token,"capabilities",req,(401,403))
 public_studio(mt,"capabilities",{**req,"tenant_id":foreign},(401,403))
-public_studio(mt,"setup_create",envelope({"title":"Disabled","to_user_ids":[checker["id"]],"cc_user_ids":[]}),(400,))
+assert public_studio(mt,"setup_create",envelope({"title":"Disabled","to_user_ids":[checker["id"]],"cc_user_ids":[]}),(409,))["code"]=="23503"
 assert sql("select phase1_enabled from convay_private.studio_runtime_contract;",tuples=True)=="f"
 assert sql("select has_function_privilege('authenticated','public.convay_agenda_studio(text,jsonb)','EXECUTE') and not has_function_privilege('anon','public.convay_agenda_studio(text,jsonb)','EXECUTE') and not has_function_privilege('service_role','public.convay_agenda_studio(text,jsonb)','EXECUTE');",tuples=True)=="t"
 print("STUDIO_REAL_PUBLIC_A09_DISABLED_AND_AUTHORIZED_SCOPE_PASS",flush=True)
@@ -155,6 +155,16 @@ print("STUDIO_ACTUAL_TENANT_GUARD_AND_RECEIPT_REVOCATION_PASS",flush=True)
 body="studio-local-legacy-"+rid()
 assert rpc("convay_apply_entity_batch",rt,{"p_ops":[{"entity_key":"bms.govbodies","action":"create","record_id":body,"payload":{"id":body,"body_id":body,"body_name":"Legacy isolated board","status":"Active"}}]})==1
 assert len(call("/rest/v1/convay_entity_records?entity_key=eq.bms.govbodies&record_id=eq."+body,rt))==1
+# Direct generic marker forgery must not be able to create a Studio draft in
+# the legacy namespace. The existing tenant trigger is still present and
+# no synthetic tenant ownership is activated by this test.
+forged="studio-forged-"+rid()
+forged_payload={"id":forged,"agenda_id":forged,"agenda_title":"Forbidden fixture","agenda_reference":forged,"agenda_level":1,"display_order":1,"approval_status":"Draft","studio_root_id":forged,"studio_version_no":1}
+error=rpc("convay_apply_entity_batch",rt,{"p_ops":[{"entity_key":"bms.agenda","action":"create","record_id":forged,"payload":forged_payload}]},(400,403,409))
+assert isinstance(error,dict) and error.get("code"), "Generic registry did not deny marker forgery"
+assert sql("select count(*) from public.convay_entity_records where record_id='"+forged+"';",tuples=True)=="0"
+assert sql("select count(*) from convay_private.studio_registry_write_authority;",tuples=True)=="0"
+print("STUDIO_REAL_GENERIC_MARKER_FORGERY_DENIED_PASS",flush=True)
 assert sql("select to_regprocedure('public.convay_agenda_studio(text,jsonb)') is not null and not (select phase1_enabled from convay_private.studio_runtime_contract);",tuples=True)=="t"
 sql("DROP FUNCTION public.convay_studio_phase1_local_test(uuid,text,jsonb); NOTIFY pgrst,'reload schema';")
 print("STUDIO_LEGACY_REGISTRY_AND_NO_PUBLIC_ACTIVATION_PASS",flush=True)
