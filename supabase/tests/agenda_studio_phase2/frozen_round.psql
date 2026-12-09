@@ -94,5 +94,5 @@ BEGIN
  BEGIN PERFORM convay_private.studio_read_comment_thread(t,r,1,i,NULL);RAISE EXCEPTION 'Cross tenant thread exposed';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
  IF has_function_privilege('authenticated','convay_private.studio_post_comment(uuid,text,int,uuid,jsonb,text,uuid,text)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_read_frozen_version(uuid,text,int)','EXECUTE') THEN RAISE EXCEPTION 'Private API exposed';END IF;n:=n+1;
  RAISE NOTICE 'C09_C11_C14_PRIVATE_COMMENT_HISTORY_PASS % cases',n;
-END $;
+END $$;
 ROLLBACK;
