@@ -1,11 +1,13 @@
 """Real local GoTrue/Auth + PostgREST test, never a hosted database.
 The only bootstrap substitution is the first migration's existing identity binding,
-using the new disposable Auth root. All other checked-in migrations run unchanged.
+using the new disposable Auth root. The deployed template migration also uses
+an explicitly verified disposable-only ACL parity fixture. Source SQL remains unchanged.
 This is a source replay, not a native backup of production data or a release.
 """
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import json
+import runpy
 import io
 import zipfile
 import re
@@ -116,6 +118,7 @@ CREATE EVENT TRIGGER ensure_rls ON ddl_command_end
  WHEN TAG IN ('CREATE TABLE','CREATE TABLE AS','SELECT INTO')
  EXECUTE FUNCTION public.rls_auto_enable();
 """)
+hosted_template = runpy.run_path(str(ROOT / "supabase/tests/v3_template_hosted_replay.py"))
 migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))
 assert migrations and migrations[0].name == "20261103170409_bootstrap_single_super_admin_profile.sql"
 for index, file in enumerate(migrations):
@@ -124,6 +127,7 @@ for index, file in enumerate(migrations):
         pattern = r"where id = '[0-9a-f-]{36}'::uuid\s+and lower\(email\) = '[^']+'"
         source, n = re.subn(pattern, "where id = '" + root["id"] + "'::uuid\n    and lower(email) = '" + root["email"] + "'", source)
         assert n == 1, "Bootstrap binding changed; do not weaken original identity verification"
+    hosted_template["prepare"](file, sql)
     print("Applying local source migration", file.name, flush=True)
     sql(source)
 print("SOURCE_MIGRATION_REPLAY_PASS", len(migrations), flush=True)
@@ -136,7 +140,7 @@ definition_validation_sql=(ROOT/"supabase/sql/convay_template_definition_validat
 sql(definition_validation_sql)
 # Candidate scripts are intended to be rerunnable on the isolated database.
 sql(definition_validation_sql)
-sql((ROOT/"supabase/sql/convay_template_version_metadata.sql").read_text())
+hosted_template["apply_or_verify"](migrations, sql, ROOT)
 sql("NOTIFY pgrst,'reload schema';")
 rt=login(root)
 def create(definition,expected=(200,)):
