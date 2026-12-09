@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '45eacabc8a64a588e0a80d7a022a53a2df106bca'
+          ref: '94bea47578cdd621e3f19397477fa779dd275e18'
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -25,7 +25,7 @@ jobs:
           version: 2.122.1
       - name: Start disposable local schema without hosted access
         run: |
-          test "$(git rev-parse HEAD)" = '45eacabc8a64a588e0a80d7a022a53a2df106bca'
+          test "$(git rev-parse HEAD)" = '94bea47578cdd621e3f19397477fa779dd275e18'
           test "$(git hash-object supabase/sql/convay_lifecycle_transactions.sql)" = '0d99c8096cf92775ca5470c6a8ead602163d8ba2'
           test ! -e supabase/.temp/project-ref
           mkdir -p "$RUNNER_TEMP/convay-sql03-auth"
@@ -77,31 +77,28 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/convay-phase-browser" --no-audit --no-fund playwright@1.56.1
           "$RUNNER_TEMP/convay-phase-browser/node_modules/.bin/playwright" install chromium
-      - name: Prove exact final lifecycle rollback, active session denial and original browser acceptance
+      - name: Prove remaining lifecycle rollback, active session denial and phase preservation
         shell: bash
         env:
           NODE_PATH: ${{ runner.temp }}/convay-phase-browser/node_modules
         run: |
           set -euo pipefail
           test "$(git hash-object supabase/sql/convay_lifecycle_transactions.sql)" = '0d99c8096cf92775ca5470c6a8ead602163d8ba2'
-          test "$(git hash-object supabase/sql/convay_custom_lifecycle_answers_candidate.sql)" = '6d702a5aadb8f2d92661d77b8fe648c6c002e598'
           cat > "$RUNNER_TEMP/final-install.sql" <<'INSTALL'
           BEGIN;
           SET LOCAL lock_timeout='5s';
           SET LOCAL statement_timeout='60s';
           LOCK TABLE convay_private.tenants IN SHARE ROW EXCLUSIVE MODE;
-          LOCK TABLE public.convay_entity_records,convay_private.live_attendance_commands,convay_private.live_quorum_snapshots,convay_private.live_attendance_release_gate,convay_private.meeting_submission_receipts IN SHARE ROW EXCLUSIVE MODE;
+          LOCK TABLE public.convay_entity_records,convay_private.live_attendance_commands,convay_private.live_quorum_snapshots,convay_private.live_attendance_release_gate,convay_private.meeting_submission_receipts,convay_private.meeting_phase_answers,convay_private.meeting_phase_answer_receipts IN SHARE ROW EXCLUSIVE MODE;
           DO $preflight$
           BEGIN
-           IF EXISTS(SELECT 1 FROM public.convay_entity_records WHERE (entity_key='bms.liveSessions' AND lower(coalesce(payload->>'session_status','')) IN ('active','paused','in progress','started','running')) OR (entity_key='bms.meetings' AND lower(coalesce(payload->>'approval_status',''))='in progress')) THEN RAISE EXCEPTION 'Active meeting sessions; lifecycle replacement must not proceed' USING ERRCODE='55000'; END IF;
+           IF EXISTS(SELECT 1 FROM public.convay_entity_records WHERE (entity_key='bms.liveSessions' AND lower(coalesce(payload->>'session_status','')) IN ('active','paused','in progress','started','running')) OR (entity_key='bms.meetings' AND lower(coalesce(payload->>'approval_status','')) IN ('in progress','live','ongoing'))) THEN RAISE EXCEPTION 'Active meeting sessions; lifecycle replacement must not proceed' USING ERRCODE='55000'; END IF;
            IF EXISTS(SELECT 1 FROM convay_private.tenants) OR EXISTS(SELECT 1 FROM public.convay_entity_records WHERE tenant_id IS NOT NULL) THEN RAISE EXCEPTION 'Existing company scope requires separate recovery reconciliation' USING ERRCODE='55000'; END IF;
            IF (SELECT md5(string_agg(tgname||':'||pg_get_triggerdef(oid)||':'||tgenabled::text,E'\n' ORDER BY tgname)) FROM pg_trigger WHERE tgrelid='public.convay_entity_records'::regclass AND NOT tgisinternal) IS DISTINCT FROM 'a58bb5899cad705395fbd213177c831e' OR (SELECT md5(string_agg(policyname||':'||permissive||':'||roles::text||':'||cmd||':'||coalesce(qual,'')||':'||coalesce(with_check,''),E'\n' ORDER BY policyname)) FROM pg_policies WHERE schemaname='public' AND tablename='convay_entity_records') IS DISTINCT FROM 'ba05d35db5e0a24c248f7eb22759c720' THEN RAISE EXCEPTION 'Existing trigger or RLS baseline changed' USING ERRCODE='55000'; END IF;
            IF to_regclass('convay_private.lifecycle_commands') IS NOT NULL
            OR to_regclass('convay_private.minutes_distribution_jobs') IS NOT NULL
            OR to_regclass('convay_private.minutes_distribution_adapters') IS NOT NULL
            OR to_regclass('convay_private.minutes_distribution_events') IS NOT NULL
-           OR to_regclass('convay_private.meeting_phase_answers') IS NOT NULL
-           OR to_regclass('convay_private.meeting_phase_answer_receipts') IS NOT NULL
            OR to_regprocedure('convay_private.audit_minutes_distribution()') IS NOT NULL
            OR to_regprocedure('convay_private.minutes_distribution_recipients(public.convay_entity_records,jsonb,text)') IS NOT NULL
            OR to_regprocedure('convay_private.commit_lifecycle_action(text,uuid,text,uuid,bigint,jsonb)') IS NOT NULL
@@ -109,19 +106,21 @@ jobs:
            OR to_regprocedure('convay_private.read_minutes_distribution(uuid,text,text)') IS NOT NULL
            OR to_regprocedure('public.convay_read_minutes_distribution(uuid,text,text)') IS NOT NULL
            OR to_regprocedure('public.convay_minutes_delivery_worker(text,text,jsonb)') IS NOT NULL
-           OR to_regprocedure('convay_private.require_legacy_live_scope(text)') IS NOT NULL
-           OR to_regprocedure('convay_private.meeting_phase_field_visible(jsonb,jsonb)') IS NOT NULL
-           OR to_regprocedure('convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)') IS NOT NULL
-           OR to_regprocedure('public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)') IS NOT NULL THEN RAISE EXCEPTION 'Partial lifecycle installation; refuse overwrite' USING ERRCODE='55000'; END IF;
-           IF md5(pg_get_functiondef('public.convay_commit_live_attendance(uuid,text,text,text,bigint,text,boolean,text)'::regprocedure)) IS DISTINCT FROM 'd4203f17bf20ac10775acce6fe5a5e0e' OR (SELECT proacl::text FROM pg_proc WHERE oid='public.convay_commit_live_attendance(uuid,text,text,text,bigint,text,boolean,text)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres,service_role=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='public.convay_commit_live_attendance(uuid,text,text,text,bigint,text,boolean,text)'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Prior live function or grant changed' USING ERRCODE='55000'; END IF;
-           IF md5(pg_get_functiondef('public.convay_read_live_attendance(uuid,text,text)'::regprocedure)) IS DISTINCT FROM 'db3dc24f2617257e35cbe4656bde8227' OR (SELECT proacl::text FROM pg_proc WHERE oid='public.convay_read_live_attendance(uuid,text,text)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres,service_role=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='public.convay_read_live_attendance(uuid,text,text)'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Prior live function or grant changed' USING ERRCODE='55000'; END IF;
-           IF md5(pg_get_functiondef('convay_private.enforce_authoritative_live_meeting_writes()'::regprocedure)) IS DISTINCT FROM '3e2d3e6ac07657759d31ac0599142271' OR (SELECT proacl::text FROM pg_proc WHERE oid='convay_private.enforce_authoritative_live_meeting_writes()'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='convay_private.enforce_authoritative_live_meeting_writes()'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Prior live function or grant changed' USING ERRCODE='55000'; END IF;
-           IF md5(pg_get_functiondef('convay_private.invalidate_live_quorum_on_scope_change()'::regprocedure)) IS DISTINCT FROM 'c911ad4d5c633d67b324c50ca5e006fe' OR (SELECT proacl::text FROM pg_proc WHERE oid='convay_private.invalidate_live_quorum_on_scope_change()'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='convay_private.invalidate_live_quorum_on_scope_change()'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Prior live function or grant changed' USING ERRCODE='55000'; END IF;
+           OR to_regprocedure('convay_private.require_legacy_live_scope(text)') IS NOT NULL THEN RAISE EXCEPTION 'Partial lifecycle installation; refuse overwrite' USING ERRCODE='55000'; END IF;
+           IF md5(pg_get_functiondef('public.convay_commit_live_attendance(uuid,text,text,text,bigint,text,boolean,text)'::regprocedure)) IS DISTINCT FROM 'd4203f17bf20ac10775acce6fe5a5e0e' OR (SELECT proacl::text FROM pg_proc WHERE oid='public.convay_commit_live_attendance(uuid,text,text,text,bigint,text,boolean,text)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres,service_role=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='public.convay_commit_live_attendance(uuid,text,text,text,bigint,text,boolean,text)'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Prior live or phase function changed: public.convay_commit_live_attendance(uuid,text,text,text,bigint,text,boolean,text)' USING ERRCODE='55000'; END IF;
+           IF md5(pg_get_functiondef('public.convay_read_live_attendance(uuid,text,text)'::regprocedure)) IS DISTINCT FROM 'db3dc24f2617257e35cbe4656bde8227' OR (SELECT proacl::text FROM pg_proc WHERE oid='public.convay_read_live_attendance(uuid,text,text)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres,service_role=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='public.convay_read_live_attendance(uuid,text,text)'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Prior live or phase function changed: public.convay_read_live_attendance(uuid,text,text)' USING ERRCODE='55000'; END IF;
+           IF md5(pg_get_functiondef('convay_private.enforce_authoritative_live_meeting_writes()'::regprocedure)) IS DISTINCT FROM '3e2d3e6ac07657759d31ac0599142271' OR (SELECT proacl::text FROM pg_proc WHERE oid='convay_private.enforce_authoritative_live_meeting_writes()'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='convay_private.enforce_authoritative_live_meeting_writes()'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Prior live or phase function changed: convay_private.enforce_authoritative_live_meeting_writes()' USING ERRCODE='55000'; END IF;
+           IF md5(pg_get_functiondef('convay_private.invalidate_live_quorum_on_scope_change()'::regprocedure)) IS DISTINCT FROM 'c911ad4d5c633d67b324c50ca5e006fe' OR (SELECT proacl::text FROM pg_proc WHERE oid='convay_private.invalidate_live_quorum_on_scope_change()'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='convay_private.invalidate_live_quorum_on_scope_change()'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Prior live or phase function changed: convay_private.invalidate_live_quorum_on_scope_change()' USING ERRCODE='55000'; END IF;
+           IF md5(pg_get_functiondef('convay_private.meeting_phase_field_visible(jsonb,jsonb)'::regprocedure)) IS DISTINCT FROM '190673ae36c8f4c8d3a4f7f211aa5d87' OR (SELECT proacl::text FROM pg_proc WHERE oid='convay_private.meeting_phase_field_visible(jsonb,jsonb)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='convay_private.meeting_phase_field_visible(jsonb,jsonb)'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Prior live or phase function changed: convay_private.meeting_phase_field_visible(jsonb,jsonb)' USING ERRCODE='55000'; END IF;
+           IF md5(pg_get_functiondef('convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)'::regprocedure)) IS DISTINCT FROM '0e1abaef51f2f38d5ac1116a817841b6' OR (SELECT proacl::text FROM pg_proc WHERE oid='convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres,authenticated=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Prior live or phase function changed: convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)' USING ERRCODE='55000'; END IF;
+           IF md5(pg_get_functiondef('public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)'::regprocedure)) IS DISTINCT FROM 'cf951690f10d8ada7807810bc298ab0e' OR (SELECT proacl::text FROM pg_proc WHERE oid='public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres,authenticated=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Prior live or phase function changed: public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)' USING ERRCODE='55000'; END IF;
            PERFORM set_config('convay.final_scope_digest_0',(SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM public.convay_entity_records row_data),true);
            PERFORM set_config('convay.final_scope_digest_1',(SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.live_attendance_commands row_data),true);
            PERFORM set_config('convay.final_scope_digest_2',(SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.live_quorum_snapshots row_data),true);
            PERFORM set_config('convay.final_scope_digest_3',(SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.live_attendance_release_gate row_data),true);
            PERFORM set_config('convay.final_scope_digest_4',(SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.meeting_submission_receipts row_data),true);
+           PERFORM set_config('convay.final_scope_digest_5',(SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.meeting_phase_answers row_data),true);
+           PERFORM set_config('convay.final_scope_digest_6',(SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.meeting_phase_answer_receipts row_data),true);
           END $preflight$;
           SET LOCAL lock_timeout='5s';
           CREATE TABLE convay_private.lifecycle_commands (
@@ -1252,277 +1251,27 @@ jobs:
             return new;
           end;
           $body$;
-          SET LOCAL lock_timeout='5s';
-          SET LOCAL statement_timeout='60s';
-          SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('convay-custom-lifecycle-answers-candidate'));
-          
-          CREATE TABLE convay_private.meeting_phase_answers (
-           tenant_id uuid NOT NULL,
-           meeting_record_id text NOT NULL,
-           meeting_created_at timestamptz NOT NULL,
-           template_id uuid NOT NULL,
-           template_revision integer NOT NULL CHECK(template_revision>0),
-           step_id text NOT NULL,
-           revision bigint NOT NULL CHECK(revision>0),
-           answers jsonb NOT NULL CHECK(jsonb_typeof(answers)='object'),
-           updated_by uuid NOT NULL,
-           updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-           PRIMARY KEY(tenant_id,meeting_record_id,meeting_created_at,step_id),
-           FOREIGN KEY(template_id,template_revision) REFERENCES convay_private.meeting_template_versions(template_id,revision)
-          );
-          CREATE TABLE convay_private.meeting_phase_answer_receipts (
-           actor_id uuid NOT NULL,
-           request_id uuid NOT NULL,
-           tenant_id uuid NOT NULL,
-           meeting_record_id text NOT NULL,
-           meeting_created_at timestamptz NOT NULL,
-           intent jsonb NOT NULL,
-           receipt jsonb NOT NULL,
-           recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-           PRIMARY KEY(actor_id,request_id)
-          );
-          ALTER TABLE convay_private.meeting_phase_answers ENABLE ROW LEVEL SECURITY;
-          ALTER TABLE convay_private.meeting_phase_answer_receipts ENABLE ROW LEVEL SECURITY;
-          REVOKE ALL ON convay_private.meeting_phase_answers,convay_private.meeting_phase_answer_receipts FROM PUBLIC,anon,authenticated,service_role;
-          
-          -- Match the existing authoritative SQL runtime condition semantics.
-          CREATE FUNCTION convay_private.meeting_phase_field_visible(p_condition jsonb,p_values jsonb)
-          RETURNS boolean LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER SET search_path='' AS $visible$
-          DECLARE other jsonb;
-          BEGIN
-           IF p_condition IS NULL OR p_condition='null'::jsonb THEN RETURN true; END IF;
-           other:=p_values->(p_condition->>'fieldKey');
-           CASE p_condition->>'operator'
-           WHEN 'equals' THEN RETURN coalesce(other=p_condition->'value',false);
-           WHEN 'in' THEN
-             IF jsonb_typeof(other)='array' THEN
-               RETURN EXISTS(SELECT 1 FROM jsonb_array_elements(other) a WHERE (p_condition->'value') ? (a.value#>>'{}'));
-             END IF;
-             RETURN coalesce((p_condition->'value') ? coalesce(other#>>'{}',''),false);
-           WHEN 'truthy' THEN
-             RETURN CASE jsonb_typeof(other)
-              WHEN 'array' THEN jsonb_array_length(other)>0
-              WHEN 'boolean' THEN other='true'::jsonb
-              WHEN 'number' THEN other<>'0'::jsonb
-              WHEN 'string' THEN btrim(other#>>'{}')<>'' AND other#>>'{}'<>'false'
-              ELSE false END;
-           ELSE RAISE EXCEPTION 'Invalid saved field condition' USING ERRCODE='22023';
-           END CASE;
-          END $visible$;
-          REVOKE ALL ON FUNCTION convay_private.meeting_phase_field_visible(jsonb,jsonb) FROM PUBLIC,anon,authenticated,service_role;
-          
-          -- Initial restricted slice: MT-41 custom during/post steps with static,
-          -- certified typed fields. Native operational actions and linked fields must
-          -- continue using their dedicated authorized contracts.
-          CREATE FUNCTION convay_private.meeting_phase_answer_command(
-           p_action text,p_tenant_id uuid,p_record_id text,p_template_id uuid,p_template_revision integer,
-           p_step_id text,p_request_id uuid,p_expected_meeting_revision bigint,p_expected_phase_revision bigint,p_answers jsonb
-          ) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $phase$
-          DECLARE a uuid; m public.convay_entity_records%ROWTYPE;
-           definition jsonb; steps jsonb; saved_step jsonb; target jsonb; fields jsonb; f jsonb; dependency jsonb;
-           s jsonb; v_key text; v_value jsonb; base_answers jsonb; all_answers jsonb; projected jsonb:='{}';
-           validation_values jsonb:='{}'; role_ok boolean; writable boolean; missing boolean; phase text;
-           phase_rev bigint; step_rev bigint:=0; expected_intent jsonb; result jsonb;
-           old_answer convay_private.meeting_phase_answers%ROWTYPE; receipt_row convay_private.meeting_phase_answer_receipts%ROWTYPE;
-          BEGIN
-           IF coalesce(p_action,'') NOT IN ('read','commit') OR p_tenant_id IS NULL OR p_template_id IS NULL
-            OR coalesce(p_template_revision,0)<1 OR coalesce(p_step_id,'') !~ '^[a-z][a-z0-9_-]{1,63}$'
-           THEN RAISE EXCEPTION 'Invalid phase answer scope' USING ERRCODE='22023'; END IF;
-           a:=convay_private.premeeting_actor(p_tenant_id,'mtg_view');
-           IF NOT convay_private.registry_authorized('bms.meetings','read') THEN
-            RAISE EXCEPTION 'Meeting read permission required' USING ERRCODE='42501'; END IF;
-           IF p_action='commit' THEN
-            IF p_request_id IS NULL OR coalesce(p_expected_meeting_revision,0)<1 OR coalesce(p_expected_phase_revision,-1)<0
-             OR jsonb_typeof(p_answers) IS DISTINCT FROM 'object' OR octet_length(p_answers::text)>65536
-            THEN RAISE EXCEPTION 'Invalid phase answer command' USING ERRCODE='22023'; END IF;
-            PERFORM convay_private.premeeting_actor(p_tenant_id,'mtg_update');
-            IF NOT convay_private.registry_authorized('bms.meetings','update') THEN
-             RAISE EXCEPTION 'Meeting update permission required' USING ERRCODE='42501'; END IF;
-            PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(a::text||':phase-answers:'||p_request_id::text,0));
-           ELSIF p_request_id IS NOT NULL OR p_expected_meeting_revision IS NOT NULL OR p_expected_phase_revision IS NOT NULL OR p_answers IS NOT NULL THEN
-            RAISE EXCEPTION 'Read must not contain mutation parameters' USING ERRCODE='22023';
-           END IF;
-           m:=convay_private.premeeting_root(p_tenant_id,p_record_id,'mtg_view');
-           IF NOT coalesce(convay_private.is_meeting_leader(a,m.payload,m.created_by),false) THEN
-            RAISE EXCEPTION 'Assigned meeting leadership required' USING ERRCODE='42501'; END IF;
-           IF m.payload->>'template_id' IS DISTINCT FROM p_template_id::text
-            OR m.payload->>'template_revision' IS DISTINCT FROM p_template_revision::text
-           THEN RAISE EXCEPTION 'Pinned template identity changed' USING ERRCODE='40001'; END IF;
-           SELECT v.definition INTO definition
-           FROM convay_private.meeting_template_versions v JOIN convay_private.meeting_template_catalog c ON c.id=v.template_id
-           WHERE v.template_id=p_template_id AND v.revision=p_template_revision AND v.state='published'
-            AND (c.tenant_id=p_tenant_id OR c.tenant_id IS NULL)
-            AND c.template_key=m.payload->>'template_key' AND v.version_title=m.payload->>'template_title';
-           IF NOT FOUND THEN RAISE EXCEPTION 'Published template version unavailable' USING ERRCODE='42501'; END IF;
-           PERFORM convay_private.validate_meeting_template_definition(definition);
-           steps:=definition->'approvals'->'v3_layout'->'steps';
-           IF jsonb_typeof(steps) IS DISTINCT FROM 'array' THEN
-            RAISE EXCEPTION 'V3 saved template required' USING ERRCODE='23514'; END IF;
-           SELECT value INTO target FROM jsonb_array_elements(steps) WHERE value->>'id'=p_step_id;
-           phase:=target->>'phase';
-           IF target IS NULL OR target->>'catalogId' IS DISTINCT FROM 'MT-41'
-            OR target->>'handler' IS DISTINCT FROM 'custom_sections_step'
-            OR target->>'componentId' IS DISTINCT FROM 'standard_sections'
-            OR target->>'capabilityStatus' IS DISTINCT FROM 'supported'
-            OR coalesce(phase,'') NOT IN ('during_meeting','post_meeting')
-           THEN RAISE EXCEPTION 'Unsupported custom lifecycle step' USING ERRCODE='23514'; END IF;
-           -- Bind write/read scope to actual saved meeting identities and immutable
-           -- definition, not a user-supplied title, phase or field definition.
-           SELECT value INTO saved_step FROM jsonb_array_elements((m.payload->>'template_snapshot_json')::jsonb->'steps')
-            WHERE value->>'id'=p_step_id;
-           IF saved_step IS NULL OR saved_step->>'phase' IS DISTINCT FROM phase
-            OR saved_step->>'catalogId' IS DISTINCT FROM target->>'catalogId'
-            OR saved_step->>'handler' IS DISTINCT FROM target->>'handler'
-           THEN RAISE EXCEPTION 'Saved template step differs' USING ERRCODE='23514'; END IF;
-           SELECT coalesce(jsonb_agg(j.value ORDER BY i.n,j.n),'[]'::jsonb) INTO fields
-           FROM jsonb_array_elements(target->'sections') WITH ORDINALITY i(value,n)
-           CROSS JOIN LATERAL jsonb_array_elements(i.value->'fields') WITH ORDINALITY j(value,n);
-           IF jsonb_array_length(fields)=0 OR EXISTS(SELECT 1 FROM jsonb_array_elements(fields) x
-            WHERE coalesce(x.value->>'optionsSource','static')<>'static'
-              OR coalesce(x.value->>'uiType','') NOT IN ('text','textarea','number','date','datetime','time','email','phone','select','searchable-select','radio','multiselect','checkbox','toggle')
-              OR coalesce(x.value->'validation'->>'pattern','')<>'')
-           THEN RAISE EXCEPTION 'Custom step requires additional field certification' USING ERRCODE='23514'; END IF;
-           IF EXISTS(SELECT 1 FROM jsonb_array_elements(fields) x
-             WHERE NOT EXISTS(SELECT 1 FROM jsonb_array_elements(saved_step->'sections') z
-              CROSS JOIN LATERAL jsonb_array_elements(z.value->'fields') y
-              WHERE y.value->>'key'=x.value->>'key' AND y.value->>'id'=x.value->>'id'
-                AND y.value->>'uiType'=x.value->>'uiType'
-                AND y.value->'required' IS NOT DISTINCT FROM x.value->'required'
-                AND y.value->'condition' IS NOT DISTINCT FROM x.value->'condition'
-                AND y.value->'validation' IS NOT DISTINCT FROM x.value->'validation'
-                AND y.value->'options' IS NOT DISTINCT FROM x.value->'options'
-                AND coalesce(y.value->>'optionsSource','static')=coalesce(x.value->>'optionsSource','static')))
-           OR (SELECT count(*) FROM jsonb_array_elements(saved_step->'sections') z CROSS JOIN LATERAL jsonb_array_elements(z.value->'fields') y)<>jsonb_array_length(fields)
-           THEN RAISE EXCEPTION 'Saved template fields differ' USING ERRCODE='23514'; END IF;
-           role_ok:=jsonb_typeof(target->'allowedRoles')='array' AND (
-            (target->'allowedRoles' ? 'Chairperson' AND m.payload->>'chairperson_user_id'=a::text)
-            OR (target->'allowedRoles' ? 'Company Secretary' AND m.payload->>'secretary_user_id'=a::text)
-            OR (target->'allowedRoles' ? 'Organizer' AND m.payload->>'organizer_user_id'=a::text)
-            OR (target->'allowedRoles' ? 'Administrator' AND m.created_by=a));
-           IF NOT coalesce(role_ok,false) THEN RAISE EXCEPTION 'Configured step role denied' USING ERRCODE='42501'; END IF;
-           writable:=coalesce(convay_private.has_permission('mtg_update'),false)
-             AND convay_private.registry_authorized('bms.meetings','update')
-             AND CASE phase WHEN 'during_meeting' THEN m.payload->>'approval_status'='In Progress'
-                  ELSE m.payload->>'approval_status' IN ('Awaiting Minutes','Completed','Minutes Approved') END;
-           base_answers:=(m.payload->>'custom_fields_json')::jsonb;
-           IF jsonb_typeof(base_answers) IS DISTINCT FROM 'object' OR octet_length(base_answers::text)>65536
-           THEN RAISE EXCEPTION 'Saved meeting values unavailable' USING ERRCODE='23514'; END IF;
-           IF EXISTS(SELECT 1 FROM convay_private.meeting_phase_answers x WHERE x.tenant_id=p_tenant_id
-             AND x.meeting_record_id=p_record_id AND x.meeting_created_at=m.created_at
-             AND (x.template_id<>p_template_id OR x.template_revision<>p_template_revision))
-           THEN RAISE EXCEPTION 'Stored phase template version differs' USING ERRCODE='23514'; END IF;
-           SELECT coalesce(sum(x.revision),0)::bigint INTO phase_rev FROM convay_private.meeting_phase_answers x
-           WHERE x.tenant_id=p_tenant_id AND x.meeting_record_id=p_record_id AND x.meeting_created_at=m.created_at;
-           all_answers:=base_answers;
-           FOR old_answer IN SELECT * FROM convay_private.meeting_phase_answers x WHERE x.tenant_id=p_tenant_id
-              AND x.meeting_record_id=p_record_id AND x.meeting_created_at=m.created_at ORDER BY x.step_id LOOP
-             SELECT value INTO s FROM jsonb_array_elements(steps) WHERE value->>'id'=old_answer.step_id;
-             IF s IS NULL THEN RAISE EXCEPTION 'Stored step no longer matches pinned version' USING ERRCODE='23514'; END IF;
-             FOR f IN SELECT y.value FROM jsonb_array_elements(s->'sections') z CROSS JOIN LATERAL jsonb_array_elements(z.value->'fields') y LOOP
-               all_answers:=all_answers-(f->>'key');
-             END LOOP;
-             all_answers:=all_answers||old_answer.answers;
-             IF old_answer.step_id=p_step_id THEN step_rev:=old_answer.revision; END IF;
-           END LOOP;
-           IF p_action='commit' THEN
-             expected_intent:=jsonb_build_object('tenant_id',p_tenant_id,'record_id',p_record_id,'created_at',m.created_at,
-                'template_id',p_template_id,'template_revision',p_template_revision,'step_id',p_step_id,
-                'meeting_revision',p_expected_meeting_revision,'phase_revision',p_expected_phase_revision,'answers',p_answers);
-             SELECT * INTO receipt_row FROM convay_private.meeting_phase_answer_receipts r WHERE r.actor_id=a AND r.request_id=p_request_id;
-             IF FOUND THEN
-               IF receipt_row.intent IS DISTINCT FROM expected_intent THEN
-                 RAISE EXCEPTION 'Phase request intent differs' USING ERRCODE='22023'; END IF;
-               RETURN receipt_row.receipt||'{"replayed":true}'::jsonb;
-             END IF;
-             IF NOT coalesce(writable,false) THEN RAISE EXCEPTION 'Meeting phase is not writable' USING ERRCODE='42501'; END IF;
-             IF m.revision<>p_expected_meeting_revision OR phase_rev<>p_expected_phase_revision THEN
-               RAISE EXCEPTION 'Stale meeting or phase revision' USING ERRCODE='40001'; END IF;
-             IF EXISTS(SELECT 1 FROM jsonb_object_keys(p_answers) k(key) WHERE NOT EXISTS(
-               SELECT 1 FROM jsonb_array_elements(fields) x WHERE x.value->>'key'=k.key))
-             THEN RAISE EXCEPTION 'Unknown or foreign step field' USING ERRCODE='22023'; END IF;
-             FOR f IN SELECT value FROM jsonb_array_elements(fields) LOOP
-               all_answers:=all_answers-(f->>'key');
-             END LOOP;
-             all_answers:=all_answers||p_answers;
-           END IF;
-           FOR f IN SELECT value FROM jsonb_array_elements(fields) LOOP
-             v_key:=f->>'key'; v_value:=all_answers->v_key;
-             IF NOT convay_private.meeting_phase_field_visible(f->'condition',all_answers) THEN
-               IF p_action='commit' AND p_answers ? v_key THEN
-                 RAISE EXCEPTION 'Hidden field cannot be written' USING ERRCODE='23514'; END IF;
-               CONTINUE;
-             END IF;
-             IF p_action='commit' THEN
-               missing:=v_value IS NULL OR v_value='null'::jsonb OR v_value='[]'::jsonb
-                  OR (jsonb_typeof(v_value)='string' AND btrim(v_value#>>'{}')='');
-               IF coalesce((f->>'required')::boolean,false) AND missing THEN
-                 RAISE EXCEPTION 'Required phase field missing: %',v_key USING ERRCODE='23514'; END IF;
-               IF v_value IS NOT NULL THEN validation_values:=validation_values||jsonb_build_object(f->>'id',v_value); END IF;
-               IF f ? 'condition' AND f->'condition'<>'null'::jsonb THEN
-                 SELECT y.value INTO dependency FROM jsonb_array_elements(steps) x
-                  CROSS JOIN LATERAL jsonb_array_elements(x.value->'sections') z
-                  CROSS JOIN LATERAL jsonb_array_elements(z.value->'fields') y
-                  WHERE y.value->>'key'=f->'condition'->>'fieldKey';
-                 IF dependency IS NULL THEN RAISE EXCEPTION 'Unknown field dependency' USING ERRCODE='23514'; END IF;
-                 IF all_answers ? (dependency->>'key') THEN
-                   validation_values:=validation_values||jsonb_build_object(dependency->>'id',all_answers->(dependency->>'key'));
-                 END IF;
-               END IF;
-             END IF;
-             IF v_value IS NOT NULL THEN projected:=projected||jsonb_build_object(v_key,v_value); END IF;
-           END LOOP;
-           IF p_action='commit' THEN
-             -- Validate with the existing certified SQL type/choice/condition validator.
-             -- Requiredness is phase-scoped above: future phases are not completed here.
-             PERFORM convay_private.validate_meeting_template_values(definition,validation_values,true,p_tenant_id);
-             step_rev:=step_rev+1; phase_rev:=phase_rev+1;
-             INSERT INTO convay_private.meeting_phase_answers(tenant_id,meeting_record_id,meeting_created_at,template_id,template_revision,step_id,revision,answers,updated_by)
-             VALUES(p_tenant_id,p_record_id,m.created_at,p_template_id,p_template_revision,p_step_id,step_rev,projected,a)
-             ON CONFLICT(tenant_id,meeting_record_id,meeting_created_at,step_id) DO UPDATE
-                SET revision=excluded.revision,answers=excluded.answers,updated_by=excluded.updated_by,updated_at=clock_timestamp();
-           END IF;
-           result:=jsonb_build_object('state',CASE p_action WHEN 'commit' THEN 'committed' ELSE 'read' END,
-              'tenant_id',p_tenant_id,'record_id',p_record_id,'meeting_id',m.payload->>'meeting_id',
-              'template_id',p_template_id,'template_revision',p_template_revision,'step_id',p_step_id,'phase',phase,
-              'meeting_revision',m.revision,'phase_revision',phase_rev,'step_revision',step_rev,
-              'answers',projected,'can_write',coalesce(writable,false),'actor_id',a);
-           IF p_action='commit' THEN
-             result:=result||jsonb_build_object('request_id',p_request_id);
-             INSERT INTO convay_private.meeting_phase_answer_receipts(actor_id,request_id,tenant_id,meeting_record_id,meeting_created_at,intent,receipt)
-             VALUES(a,p_request_id,p_tenant_id,p_record_id,m.created_at,expected_intent,result);
-             RETURN result||'{"replayed":false}'::jsonb;
-           END IF;
-           RETURN result;
-          END $phase$;
-          CREATE FUNCTION public.convay_meeting_phase_answers(
-           p_action text,p_tenant_id uuid,p_record_id text,p_template_id uuid,p_template_revision integer,
-           p_step_id text,p_request_id uuid,p_expected_meeting_revision bigint,p_expected_phase_revision bigint,p_answers jsonb
-          ) RETURNS jsonb LANGUAGE sql SECURITY INVOKER SET search_path='' AS $api$
-           SELECT convay_private.meeting_phase_answer_command(p_action,p_tenant_id,p_record_id,p_template_id,p_template_revision,
-            p_step_id,p_request_id,p_expected_meeting_revision,p_expected_phase_revision,p_answers)
-          $api$;
-          REVOKE ALL ON FUNCTION convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb),
-           public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb) FROM PUBLIC,anon,authenticated,service_role;
-          GRANT EXECUTE ON FUNCTION convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb),
-           public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb) TO authenticated;
           DO $verify$
           DECLARE f regprocedure; t regclass; v_role text;
           BEGIN
-           IF (SELECT md5(string_agg(tgname||':'||pg_get_triggerdef(oid)||':'||tgenabled::text,E'\n' ORDER BY tgname)) FROM pg_trigger WHERE tgrelid='public.convay_entity_records'::regclass AND NOT tgisinternal) IS DISTINCT FROM 'a58bb5899cad705395fbd213177c831e' OR (SELECT md5(string_agg(policyname||':'||permissive||':'||roles::text||':'||cmd||':'||coalesce(qual,'')||':'||coalesce(with_check,''),E'\n' ORDER BY policyname)) FROM pg_policies WHERE schemaname='public' AND tablename='convay_entity_records') IS DISTINCT FROM 'ba05d35db5e0a24c248f7eb22759c720' OR (SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM public.convay_entity_records row_data) IS DISTINCT FROM current_setting('convay.final_scope_digest_0',true) OR (SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.live_attendance_commands row_data) IS DISTINCT FROM current_setting('convay.final_scope_digest_1',true) OR (SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.live_quorum_snapshots row_data) IS DISTINCT FROM current_setting('convay.final_scope_digest_2',true) OR (SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.live_attendance_release_gate row_data) IS DISTINCT FROM current_setting('convay.final_scope_digest_3',true) OR (SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.meeting_submission_receipts row_data) IS DISTINCT FROM current_setting('convay.final_scope_digest_4',true) THEN RAISE EXCEPTION 'Existing data, trigger definitions or RLS policies changed' USING ERRCODE='55000'; END IF;
+           IF (SELECT md5(string_agg(tgname||':'||pg_get_triggerdef(oid)||':'||tgenabled::text,E'\n' ORDER BY tgname)) FROM pg_trigger WHERE tgrelid='public.convay_entity_records'::regclass AND NOT tgisinternal) IS DISTINCT FROM 'a58bb5899cad705395fbd213177c831e' OR (SELECT md5(string_agg(policyname||':'||permissive||':'||roles::text||':'||cmd||':'||coalesce(qual,'')||':'||coalesce(with_check,''),E'\n' ORDER BY policyname)) FROM pg_policies WHERE schemaname='public' AND tablename='convay_entity_records') IS DISTINCT FROM 'ba05d35db5e0a24c248f7eb22759c720' OR (SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM public.convay_entity_records row_data) IS DISTINCT FROM current_setting('convay.final_scope_digest_0',true) OR (SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.live_attendance_commands row_data) IS DISTINCT FROM current_setting('convay.final_scope_digest_1',true) OR (SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.live_quorum_snapshots row_data) IS DISTINCT FROM current_setting('convay.final_scope_digest_2',true) OR (SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.live_attendance_release_gate row_data) IS DISTINCT FROM current_setting('convay.final_scope_digest_3',true) OR (SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.meeting_submission_receipts row_data) IS DISTINCT FROM current_setting('convay.final_scope_digest_4',true) OR (SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.meeting_phase_answers row_data) IS DISTINCT FROM current_setting('convay.final_scope_digest_5',true) OR (SELECT md5(coalesce(string_agg(to_jsonb(row_data)::text,E'\n' ORDER BY to_jsonb(row_data)::text),'')) FROM convay_private.meeting_phase_answer_receipts row_data) IS DISTINCT FROM current_setting('convay.final_scope_digest_6',true) THEN RAISE EXCEPTION 'Existing data, trigger definitions or RLS policies changed' USING ERRCODE='55000'; END IF;
+           IF md5(pg_get_functiondef('convay_private.meeting_phase_field_visible(jsonb,jsonb)'::regprocedure)) IS DISTINCT FROM '190673ae36c8f4c8d3a4f7f211aa5d87' OR (SELECT proacl::text FROM pg_proc WHERE oid='convay_private.meeting_phase_field_visible(jsonb,jsonb)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='convay_private.meeting_phase_field_visible(jsonb,jsonb)'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Prior live or phase function changed: convay_private.meeting_phase_field_visible(jsonb,jsonb)' USING ERRCODE='55000'; END IF;
+           IF md5(pg_get_functiondef('convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)'::regprocedure)) IS DISTINCT FROM '0e1abaef51f2f38d5ac1116a817841b6' OR (SELECT proacl::text FROM pg_proc WHERE oid='convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres,authenticated=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Prior live or phase function changed: convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)' USING ERRCODE='55000'; END IF;
+           IF md5(pg_get_functiondef('public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)'::regprocedure)) IS DISTINCT FROM 'cf951690f10d8ada7807810bc298ab0e' OR (SELECT proacl::text FROM pg_proc WHERE oid='public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres,authenticated=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Prior live or phase function changed: public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)' USING ERRCODE='55000'; END IF;
            IF (SELECT proacl::text FROM pg_proc WHERE oid='public.convay_commit_live_attendance(uuid,text,text,text,bigint,text,boolean,text)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres,service_role=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='public.convay_commit_live_attendance(uuid,text,text,text,bigint,text,boolean,text)'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Existing live function ACL changed'; END IF;
            IF (SELECT proacl::text FROM pg_proc WHERE oid='public.convay_read_live_attendance(uuid,text,text)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres,service_role=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='public.convay_read_live_attendance(uuid,text,text)'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Existing live function ACL changed'; END IF;
            IF (SELECT proacl::text FROM pg_proc WHERE oid='convay_private.enforce_authoritative_live_meeting_writes()'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='convay_private.enforce_authoritative_live_meeting_writes()'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Existing live function ACL changed'; END IF;
            IF (SELECT proacl::text FROM pg_proc WHERE oid='convay_private.invalidate_live_quorum_on_scope_change()'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres}' OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='convay_private.invalidate_live_quorum_on_scope_change()'::regprocedure) IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'Existing live function ACL changed'; END IF;
-           FOREACH t IN ARRAY ARRAY['convay_private.lifecycle_commands'::regclass,'convay_private.minutes_distribution_jobs'::regclass,'convay_private.minutes_distribution_adapters'::regclass,'convay_private.minutes_distribution_events'::regclass,'convay_private.meeting_phase_answers'::regclass,'convay_private.meeting_phase_answer_receipts'::regclass] LOOP
+           FOREACH t IN ARRAY ARRAY['convay_private.lifecycle_commands'::regclass,'convay_private.minutes_distribution_jobs'::regclass,'convay_private.minutes_distribution_adapters'::regclass,'convay_private.minutes_distribution_events'::regclass] LOOP
            IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=t) THEN RAISE EXCEPTION 'New private table RLS disabled'; END IF;
            FOREACH v_role IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
            IF has_table_privilege(v_role,t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN RAISE EXCEPTION 'Private table grants mismatch'; END IF;
            END LOOP;
            END LOOP;
-           FOREACH f IN ARRAY ARRAY['convay_private.audit_minutes_distribution()'::regprocedure,'convay_private.minutes_distribution_recipients(public.convay_entity_records,jsonb,text)'::regprocedure,'convay_private.require_legacy_live_scope(text)'::regprocedure,'convay_private.meeting_phase_field_visible(jsonb,jsonb)'::regprocedure] LOOP
+           FOREACH f IN ARRAY ARRAY['convay_private.audit_minutes_distribution()'::regprocedure,'convay_private.minutes_distribution_recipients(public.convay_entity_records,jsonb,text)'::regprocedure,'convay_private.require_legacy_live_scope(text)'::regprocedure] LOOP
            IF has_function_privilege('anon',f,'EXECUTE') OR has_function_privilege('authenticated',f,'EXECUTE') OR has_function_privilege('service_role',f,'EXECUTE') THEN RAISE EXCEPTION 'Private helper grant mismatch'; END IF;
            END LOOP;
-           FOREACH f IN ARRAY ARRAY['convay_private.commit_lifecycle_action(text,uuid,text,uuid,bigint,jsonb)'::regprocedure,'public.convay_commit_lifecycle_action(text,uuid,text,uuid,bigint,jsonb)'::regprocedure,'convay_private.read_minutes_distribution(uuid,text,text)'::regprocedure,'public.convay_read_minutes_distribution(uuid,text,text)'::regprocedure,'convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)'::regprocedure,'public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)'::regprocedure] LOOP
+           FOREACH f IN ARRAY ARRAY['convay_private.commit_lifecycle_action(text,uuid,text,uuid,bigint,jsonb)'::regprocedure,'public.convay_commit_lifecycle_action(text,uuid,text,uuid,bigint,jsonb)'::regprocedure,'convay_private.read_minutes_distribution(uuid,text,text)'::regprocedure,'public.convay_read_minutes_distribution(uuid,text,text)'::regprocedure] LOOP
            IF has_function_privilege('anon',f,'EXECUTE') OR has_function_privilege('service_role',f,'EXECUTE') OR NOT has_function_privilege('authenticated',f,'EXECUTE') THEN RAISE EXCEPTION 'Authenticated RPC grant mismatch'; END IF;
            END LOOP;
            f:='public.convay_minutes_delivery_worker(text,text,jsonb)'::regprocedure;
@@ -1542,21 +1291,23 @@ jobs:
           __file__=str(p)
           exec(compile(final_source[:final_source.index(final_marker)],str(p),"exec"),globals())
           assert hosted_template["verify_batch"](migrations,sql)
+          assert hosted_template["verify_phase"](migrations,sql)
           final_old=[["public.convay_commit_live_attendance(uuid,text,text,text,bigint,text,boolean,text)","d4203f17bf20ac10775acce6fe5a5e0e","{postgres=X/postgres,service_role=X/postgres}"],["public.convay_read_live_attendance(uuid,text,text)","db3dc24f2617257e35cbe4656bde8227","{postgres=X/postgres,service_role=X/postgres}"],["convay_private.enforce_authoritative_live_meeting_writes()","3e2d3e6ac07657759d31ac0599142271","{postgres=X/postgres}"],["convay_private.invalidate_live_quorum_on_scope_change()","c911ad4d5c633d67b324c50ca5e006fe","{postgres=X/postgres}"]]
-          final_news=["convay_private.audit_minutes_distribution()","convay_private.minutes_distribution_recipients(public.convay_entity_records,jsonb,text)","convay_private.commit_lifecycle_action(text,uuid,text,uuid,bigint,jsonb)","public.convay_commit_lifecycle_action(text,uuid,text,uuid,bigint,jsonb)","convay_private.read_minutes_distribution(uuid,text,text)","public.convay_read_minutes_distribution(uuid,text,text)","public.convay_minutes_delivery_worker(text,text,jsonb)","convay_private.require_legacy_live_scope(text)","convay_private.meeting_phase_field_visible(jsonb,jsonb)","convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)","public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)"]
-          final_tables=["convay_private.lifecycle_commands","convay_private.minutes_distribution_jobs","convay_private.minutes_distribution_adapters","convay_private.minutes_distribution_events","convay_private.meeting_phase_answers","convay_private.meeting_phase_answer_receipts"]
-          final_preserve=["public.convay_entity_records","convay_private.live_attendance_commands","convay_private.live_quorum_snapshots","convay_private.live_attendance_release_gate","convay_private.meeting_submission_receipts"]
+          final_phase=[["convay_private.meeting_phase_field_visible(jsonb,jsonb)","190673ae36c8f4c8d3a4f7f211aa5d87","{postgres=X/postgres}"],["convay_private.meeting_phase_answer_command(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)","0e1abaef51f2f38d5ac1116a817841b6","{postgres=X/postgres,authenticated=X/postgres}"],["public.convay_meeting_phase_answers(text,uuid,text,uuid,integer,text,uuid,bigint,bigint,jsonb)","cf951690f10d8ada7807810bc298ab0e","{postgres=X/postgres,authenticated=X/postgres}"]]
+          final_news=["convay_private.audit_minutes_distribution()","convay_private.minutes_distribution_recipients(public.convay_entity_records,jsonb,text)","convay_private.commit_lifecycle_action(text,uuid,text,uuid,bigint,jsonb)","public.convay_commit_lifecycle_action(text,uuid,text,uuid,bigint,jsonb)","convay_private.read_minutes_distribution(uuid,text,text)","public.convay_read_minutes_distribution(uuid,text,text)","public.convay_minutes_delivery_worker(text,text,jsonb)","convay_private.require_legacy_live_scope(text)"]
+          final_tables=["convay_private.lifecycle_commands","convay_private.minutes_distribution_jobs","convay_private.minutes_distribution_adapters","convay_private.minutes_distribution_events"]
+          final_preserve=["public.convay_entity_records","convay_private.live_attendance_commands","convay_private.live_quorum_snapshots","convay_private.live_attendance_release_gate","convay_private.meeting_submission_receipts","convay_private.meeting_phase_answers","convay_private.meeting_phase_answer_receipts"]
           final_install=Path(sys.argv[2]).read_text()
           final_artifact=Path(sys.argv[3]);final_artifact.mkdir(parents=True,exist_ok=True)
           final_args=sys.argv[:]
           def final_meta(sig):
               return json.loads(sql("select jsonb_build_array(md5(pg_get_functiondef(p.oid)),p.proacl::text,pg_get_userbyid(p.proowner)) from pg_proc p where p.oid='"+sig+"'::regprocedure;",tuples=True))
-          for sig,h,acl in final_old:
+          for sig,h,acl in final_old+final_phase:
               assert final_meta(sig)==[h,acl,"postgres"],(sig,final_meta(sig))
-          final_lock="SET LOCAL lock_timeout='5s';\nSET LOCAL statement_timeout='60s';\nLOCK TABLE convay_private.tenants IN SHARE ROW EXCLUSIVE MODE;\nLOCK TABLE public.convay_entity_records,convay_private.live_attendance_commands,convay_private.live_quorum_snapshots,convay_private.live_attendance_release_gate,convay_private.meeting_submission_receipts IN SHARE ROW EXCLUSIVE MODE;\n"
-          final_active="IF EXISTS(SELECT 1 FROM public.convay_entity_records WHERE (entity_key='bms.liveSessions' AND lower(coalesce(payload->>'session_status','')) IN ('active','paused','in progress','started','running')) OR (entity_key='bms.meetings' AND lower(coalesce(payload->>'approval_status',''))='in progress')) THEN RAISE EXCEPTION 'Active meeting sessions; lifecycle replacement must not proceed' USING ERRCODE='55000'; END IF;"
+          final_lock="SET LOCAL lock_timeout='5s';\nSET LOCAL statement_timeout='60s';\nLOCK TABLE convay_private.tenants IN SHARE ROW EXCLUSIVE MODE;\nLOCK TABLE public.convay_entity_records,convay_private.live_attendance_commands,convay_private.live_quorum_snapshots,convay_private.live_attendance_release_gate,convay_private.meeting_submission_receipts,convay_private.meeting_phase_answers,convay_private.meeting_phase_answer_receipts IN SHARE ROW EXCLUSIVE MODE;\n"
+          final_active="IF EXISTS(SELECT 1 FROM public.convay_entity_records WHERE (entity_key='bms.liveSessions' AND lower(coalesce(payload->>'session_status','')) IN ('active','paused','in progress','started','running')) OR (entity_key='bms.meetings' AND lower(coalesce(payload->>'approval_status','')) IN ('in progress','live','ongoing'))) THEN RAISE EXCEPTION 'Active meeting sessions; lifecycle replacement must not proceed' USING ERRCODE='55000'; END IF;"
           final_rollback="BEGIN;\n"+final_lock+"LOCK TABLE "+",".join(final_tables)+" IN ACCESS EXCLUSIVE MODE;\n"
-          final_rollback+="DO $$ BEGIN IF "+" OR ".join("EXISTS(SELECT 1 FROM "+t+")" for t in final_tables)+" THEN RAISE EXCEPTION 'Committed lifecycle or phase evidence exists; destructive rollback refused' USING ERRCODE='55000'; END IF; "+final_active+" END $$;\n"
+          final_rollback+="DO $$ BEGIN IF "+" OR ".join("EXISTS(SELECT 1 FROM "+t+")" for t in final_tables)+" THEN RAISE EXCEPTION 'Committed lifecycle history exists; destructive rollback refused' USING ERRCODE='55000'; END IF; "+final_active+" END $$;\n"
           for sig,_,_ in final_old:
               final_rollback+=sql("select pg_get_functiondef('"+sig+"'::regprocedure);",tuples=True).rstrip()+";\n"
           final_rollback+="DROP TRIGGER convay_minutes_distribution_audit ON convay_private.minutes_distribution_jobs;\n"
@@ -1579,15 +1330,14 @@ jobs:
           assert final_digests(final_preserve)==final_before_data
           sql(final_install)
           assert {sig:final_meta(sig) for sig in final_installed}==final_installed
-          print("FINAL_LIFECYCLE_EXACT_PRIOR_DDL_ACL_DATA_ROLLBACK_REINSTALL_PASS",flush=True)
+          print("FINAL_LIFECYCLE_REMAINING_EXACT_ROLLBACK_REINSTALL_PHASE_PRESERVATION_PASS",flush=True)
           def final_verify(all_existing=True):
               for sig in (list(final_installed) if all_existing else final_news):
                   assert final_meta(sig)==final_installed[sig],(sig,final_meta(sig))
+              for sig,h,acl in final_phase:
+                  assert final_meta(sig)==[h,acl,"postgres"]
               for tab in final_tables:
                   assert sql("select relrowsecurity from pg_class where oid='"+tab+"'::regclass;",tuples=True)=="t"
-          # Preserve all original Auth/REST and frontend cases. Only avoid reinstalling
-          # the already-verified one-time lifecycle DDL. Before staged attendance changes
-          # the four legacy functions again, assert the full exact installed state.
           final_rest=final_source[final_source.index(final_marker):]
           final_life_mark='exec(compile((ROOT/"supabase/tests/v3_template_definition_validation/lifecycle_replay.py").read_text(),"lifecycle_replay.py","exec"),globals())'
           assert final_rest.count(final_life_mark)==1
@@ -1600,32 +1350,25 @@ jobs:
           final_rest=final_rest.replace("sql(scoped_dependency.read_text())","final_verify()\nsql(scoped_dependency.read_text())")
           sys.argv=[str(p),final_args[1],final_args[4]]
           exec(compile(final_rest,str(p),"exec"),globals())
-          # Use the full existing phase-answer lane against the genuine Auth/REST and
-          # actual browser. Its context is the just-completed original harness.
           final_context=globals().copy()
           final_phase_path=ROOT/"supabase/tests/v3_template_definition_validation/phase_answers_replay.py"
           final_phase_source=final_phase_path.read_text()
           final_ctx_mark='ctx = runpy.run_path(str(Path(__file__).with_name("auth_replay.py")), run_name="__main__")'
-          final_phase_install='sql((ROOT/"supabase/sql/convay_custom_lifecycle_answers_candidate.sql").read_text())'
-          assert final_phase_source.count(final_ctx_mark)==1 and final_phase_source.count(final_phase_install)==1
-          final_phase_source=final_phase_source.replace(final_ctx_mark,"ctx = final_context").replace(final_phase_install,"final_verify(False)")
+          assert final_phase_source.count(final_ctx_mark)==1
+          final_phase_source=final_phase_source.replace(final_ctx_mark,"ctx = final_context")
           __file__=str(final_phase_path)
           exec(compile(final_phase_source,str(final_phase_path),"exec"),globals())
-          # The staged attendance fixture deliberately replaces the four legacy live
-          # functions. Do not undo that fixture or claim it is deployed in production.
-          # New lifecycle and phase-answer function fingerprints remain exact.
           final_verify(False)
           final_populated=final_digests(final_preserve+final_tables)
           final_schema=[sql(q,tuples=True) for q in (final_inventory,final_triggers,final_policies)]
           assert any(sql("select count(*) from "+t+";",tuples=True)!="0" for t in final_tables)
           try:
               sql(final_rollback)
-              raise AssertionError("Committed lifecycle/phase history was removed")
+              raise AssertionError("Committed lifecycle history was removed")
           except RuntimeError as e:
-              assert "Committed lifecycle or phase evidence exists" in str(e)
+              assert "Committed lifecycle history exists" in str(e)
           assert final_digests(final_preserve+final_tables)==final_populated
           assert [sql(q,tuples=True) for q in (final_inventory,final_triggers,final_policies)]==final_schema
-          # Prove the production active-session guard refuses before the schema changes.
           assert sql("select count(*) from public.convay_entity_records where entity_key='bms.liveSessions' and lower(coalesce(payload->>'session_status','')) in ('active','paused','in progress','started','running');",tuples=True)!="0"
           try:
               sql(final_install)
@@ -1634,11 +1377,11 @@ jobs:
               assert "Active meeting sessions" in str(e)
           assert final_digests(final_preserve+final_tables)==final_populated
           assert [sql(q,tuples=True) for q in (final_inventory,final_triggers,final_policies)]==final_schema
-          print("FINAL_LIFECYCLE_PHASE_ORIGINAL_AUTH_REST_BROWSER_ACTIVE_INSTALL_DENIAL_HISTORY_ROLLBACK_REFUSAL_PASS",flush=True)
+          print("FINAL_LIFECYCLE_REMAINING_AUTH_REST_BROWSER_ACTIVE_DENIAL_PHASE_HISTORY_PRESERVED_PASS",flush=True)
           (final_artifact/"install.sql").write_text(final_install)
           (final_artifact/"rollback-empty.sql").write_text(final_rollback)
           (final_artifact/"function-fingerprints.json").write_text(json.dumps(final_installed,indent=2)+"\n")
-          (final_artifact/"EVIDENCE.txt").write_text("Exact prior live function definitions and grants, empty rollback, full original Auth/REST and actual phase browser acceptance, populated rollback refusal and active session install refusal. Existing live schema changes require safe production window and recovery. Not native database backup; no staged attendance activation in production.\n")
+          (final_artifact/"EVIDENCE.txt").write_text("Remaining lifecycle only after verified phase migration. Exact prior live function definitions and grants; original Auth REST and browser acceptance; preserved independently installed phase records and receipts; populated rollback refused; active session install refused. No production credentials or native DB backup.\n")
           PY
           python3 "$RUNNER_TEMP/final-replay.py" "$RUNNER_TEMP/convay-local.env" "$RUNNER_TEMP/final-install.sql" "$RUNNER_TEMP/final-recovery" "$RUNNER_TEMP/convay-candidates/scoped-attendance.sql"
           cd "$RUNNER_TEMP/final-recovery"
