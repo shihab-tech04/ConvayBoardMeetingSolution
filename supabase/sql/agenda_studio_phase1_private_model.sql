@@ -56,6 +56,8 @@ CREATE TABLE convay_private.studio_uploads (
  tenant_id uuid NOT NULL, root_id text NOT NULL, version_no integer NOT NULL,
  upload_id uuid NOT NULL DEFAULT pg_catalog.gen_random_uuid(),
  creator_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE RESTRICT,
+ reserved_item_id text NOT NULL CHECK(length(reserved_item_id) BETWEEN 1 AND 180),
+ storage_version text,
  storage_path text NOT NULL UNIQUE,
  file_name text NOT NULL CHECK (length(file_name) BETWEEN 1 AND 255),
  mime_type text NOT NULL CHECK (mime_type IN ('application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.openxmlformats-officedocument.presentationml.presentation','text/plain','text/csv','application/csv','image/png','image/jpeg')),
@@ -68,13 +70,16 @@ CREATE TABLE convay_private.studio_uploads (
  UNIQUE(tenant_id,root_id,version_no,upload_id),
  FOREIGN KEY(tenant_id,root_id,version_no) REFERENCES convay_private.studio_versions(tenant_id,root_id,version_no) ON DELETE RESTRICT,
  CHECK (storage_path=tenant_id::text||'/'||encode(convert_to(root_id,'UTF8'),'hex')||'/'||upload_id::text||'/original'),
- CHECK ((state='verified')=(verified_at IS NOT NULL))
+ CHECK ((state='verified')=(verified_at IS NOT NULL)),
+ CHECK ((state='verified')=(NULLIF(storage_version,'') IS NOT NULL))
 );
 CREATE TABLE convay_private.studio_attachment_link (
  link_id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
  tenant_id uuid NOT NULL,root_id text NOT NULL,version_no int NOT NULL,item_id text NOT NULL CHECK(length(item_id) BETWEEN 1 AND 180),
  origin text NOT NULL CHECK(origin IN ('staged','library')),
  upload_id uuid,document_id text,document_version_id text,
+ library_storage_path text,library_storage_version text,
+ linked_at timestamptz NOT NULL DEFAULT statement_timestamp(),linked_by uuid NOT NULL DEFAULT auth.uid(),
  display_order int NOT NULL CHECK(display_order>=0),
  sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
  file_name text NOT NULL CHECK (length(file_name) BETWEEN 1 AND 255),
@@ -82,8 +87,8 @@ CREATE TABLE convay_private.studio_attachment_link (
  bytes bigint NOT NULL CHECK(bytes BETWEEN 1 AND 15728640),
  FOREIGN KEY(tenant_id,root_id,version_no) REFERENCES convay_private.studio_versions(tenant_id,root_id,version_no) ON DELETE RESTRICT,
  FOREIGN KEY(tenant_id,root_id,version_no,upload_id) REFERENCES convay_private.studio_uploads(tenant_id,root_id,version_no,upload_id) ON DELETE RESTRICT,
- CHECK ((origin='staged' AND upload_id IS NOT NULL AND document_id IS NULL AND document_version_id IS NULL) OR
-        (origin='library' AND upload_id IS NULL AND document_id IS NOT NULL AND length(document_id) BETWEEN 1 AND 180 AND document_version_id IS NOT NULL AND length(document_version_id) BETWEEN 1 AND 180))
+ CHECK ((origin='staged' AND upload_id IS NOT NULL AND document_id IS NULL AND document_version_id IS NULL AND library_storage_path IS NULL AND library_storage_version IS NULL) OR
+        (origin='library' AND upload_id IS NULL AND document_id IS NOT NULL AND length(document_id) BETWEEN 1 AND 180 AND document_version_id IS NOT NULL AND length(document_version_id) BETWEEN 1 AND 180 AND NULLIF(library_storage_path,'') IS NOT NULL AND NULLIF(library_storage_version,'') IS NOT NULL))
 );
 CREATE UNIQUE INDEX studio_unique_staged_pin ON convay_private.studio_attachment_link(tenant_id,root_id,version_no,item_id,upload_id) WHERE origin='staged';
 CREATE UNIQUE INDEX studio_unique_library_pin ON convay_private.studio_attachment_link(tenant_id,root_id,version_no,item_id,document_id,document_version_id) WHERE origin='library';
@@ -97,8 +102,8 @@ CREATE FUNCTION convay_private.studio_guard_upload_identity() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 BEGIN
  IF TG_OP='DELETE' THEN RAISE EXCEPTION 'Staged file deletion requires separate retention authority' USING ERRCODE='42501'; END IF;
- IF (NEW.tenant_id,NEW.root_id,NEW.version_no,NEW.upload_id,NEW.creator_id,NEW.storage_path,NEW.file_name,NEW.mime_type,NEW.bytes,NEW.sha256,NEW.created_at)
- IS DISTINCT FROM (OLD.tenant_id,OLD.root_id,OLD.version_no,OLD.upload_id,OLD.creator_id,OLD.storage_path,OLD.file_name,OLD.mime_type,OLD.bytes,OLD.sha256,OLD.created_at) OR
+ IF (NEW.tenant_id,NEW.root_id,NEW.version_no,NEW.upload_id,NEW.creator_id,NEW.reserved_item_id,NEW.storage_path,NEW.file_name,NEW.mime_type,NEW.bytes,NEW.sha256,NEW.created_at)
+ IS DISTINCT FROM (OLD.tenant_id,OLD.root_id,OLD.version_no,OLD.upload_id,OLD.creator_id,OLD.reserved_item_id,OLD.storage_path,OLD.file_name,OLD.mime_type,OLD.bytes,OLD.sha256,OLD.created_at) OR
     OLD.state IN ('verified','abandoned') OR NEW.state NOT IN ('verified','abandoned') THEN
   RAISE EXCEPTION 'Staged upload identity or terminal state is immutable' USING ERRCODE='23514';
  END IF;
@@ -116,8 +121,8 @@ BEGIN
  SELECT state,archived_at INTO v_state,v_archived FROM convay_private.studio_versions WHERE tenant_id=v_tenant AND root_id=v_root AND version_no=v_version;
  IF NOT FOUND OR v_state<>'Draft' OR v_archived IS NOT NULL THEN RAISE EXCEPTION 'Attachment pin is not editable' USING ERRCODE='23514'; END IF;
  IF TG_OP='DELETE' THEN RETURN OLD; END IF;
- IF TG_OP='UPDATE' AND (NEW.link_id,NEW.tenant_id,NEW.root_id,NEW.version_no,NEW.item_id,NEW.origin,NEW.upload_id,NEW.document_id,NEW.document_version_id,NEW.sha256,NEW.file_name,NEW.mime_type,NEW.bytes)
- IS DISTINCT FROM (OLD.link_id,OLD.tenant_id,OLD.root_id,OLD.version_no,OLD.item_id,OLD.origin,OLD.upload_id,OLD.document_id,OLD.document_version_id,OLD.sha256,OLD.file_name,OLD.mime_type,OLD.bytes) THEN
+ IF TG_OP='UPDATE' AND (NEW.link_id,NEW.tenant_id,NEW.root_id,NEW.version_no,NEW.item_id,NEW.origin,NEW.upload_id,NEW.document_id,NEW.document_version_id,NEW.library_storage_path,NEW.library_storage_version,NEW.linked_at,NEW.linked_by,NEW.sha256,NEW.file_name,NEW.mime_type,NEW.bytes)
+ IS DISTINCT FROM (OLD.link_id,OLD.tenant_id,OLD.root_id,OLD.version_no,OLD.item_id,OLD.origin,OLD.upload_id,OLD.document_id,OLD.document_version_id,OLD.library_storage_path,OLD.library_storage_version,OLD.linked_at,OLD.linked_by,OLD.sha256,OLD.file_name,OLD.mime_type,OLD.bytes) THEN
  RAISE EXCEPTION 'Attachment pin identity is immutable' USING ERRCODE='23514'; END IF;
  IF NEW.origin='staged' THEN
   SELECT * INTO u FROM convay_private.studio_uploads WHERE tenant_id=v_tenant AND root_id=v_root AND version_no=v_version AND upload_id=NEW.upload_id;
