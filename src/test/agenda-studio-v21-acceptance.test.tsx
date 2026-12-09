@@ -271,7 +271,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
 
     render(
       <AgendaReviewWorkspace
-        root={rootAgenda}
+        root={{ ...rootAgenda, agenda_studio: studio }}
         childItems={[]}
         allAgendas={[rootAgenda]}
         studioMeta={studio}
@@ -737,23 +737,32 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
           const tplKey = String(req.args?.template_key ?? "classic_board");
           const tplRev = Number(req.args?.template_revision ?? 1);
           const rootRec = currentItems[0] as AgendaSubmission & { agenda_studio?: Record<string, unknown> };
+          revMap.set("AGD-R1", (revMap.get("AGD-R1") ?? 2) + 1);
+          const newRev = revMap.get("AGD-R1")!;
           currentItems[0] = {
             ...rootRec,
+            revision: newRev,
             agenda_studio: {
               ...(rootRec.agenda_studio ?? {}),
               template_key: tplKey,
               template_revision: tplRev,
               template_confirmed: true,
               template_confirmed_sha256: sha,
+              template_confirmed_revision: String(newRev),
             },
           } as AgendaSubmission;
           currentItems = [...currentItems];
-          revMap.set("AGD-R1", (revMap.get("AGD-R1") ?? 2) + 1);
           return {
             ok: true,
             request_id: req.request_id,
-            revision: String(revMap.get("AGD-R1")),
-            data: { template_confirmed: true, content_sha256: sha, template_key: tplKey, template_revision: tplRev },
+            revision: String(newRev),
+            data: {
+              template_confirmed: true,
+              content_sha256: sha,
+              template_key: tplKey,
+              template_revision: tplRev,
+              template_confirmed_revision: String(newRev),
+            },
           };
         }
         return { ok: false, code: "UNAVAILABLE", message: "Unsupported", retryable: false };
@@ -789,6 +798,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
           update: vi.fn(),
           remove: vi.fn(),
           getRevision: (id: string) => revMap.get(id) ?? 2,
+          getRevisionDecimal: (id: string) => String(revMap.get(id) ?? 2),
         } as never,
         linkReg: { items: [], refresh: vi.fn(), add: vi.fn(), update: vi.fn(), remove: vi.fn() } as never,
         docReg: { items: docs, refresh: vi.fn() } as never,
