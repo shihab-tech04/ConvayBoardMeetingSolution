@@ -6,8 +6,9 @@
  * recheck the immutable provider version and security scan before complete/link.
  */
 export type StudioStorageClaim = {
-  tenant_id: string; root_id: string; kind: "upload"|"download";
+  tenant_id: string; root_id: string; kind: "upload"|"download"|"verify";
   upload_id?: string|null; link_id?: string|null;
+  actor_id?: string; version_no?: number; item_id?: string; document_id?: string|null; document_version_id?: string|null; file_name?: string;
   bucket: "agenda-staging"|"convay-documents"; storage_path: string;
   storage_version?: string|null; bytes: number; mime_type: string;
   sha256: string; expires_at: string;
@@ -26,7 +27,7 @@ export class StudioStorageFailure extends Error {
 function fail(code:StudioStorageFailure["code"]):never{throw new StudioStorageFailure(code)}
 const hex=(b:Uint8Array)=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
 async function digest(bytes:Uint8Array){return hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new Uint8Array(bytes))))}
-function validate(c:StudioStorageClaim,kind:"upload"|"download"){
+function validate(c:StudioStorageClaim,kind:"upload"|"download"|"verify"){
  if(!c||c.kind!==kind||typeof c.tenant_id!=="string"||!UUID.test(c.tenant_id)||
     typeof c.root_id!=="string"||c.root_id.length<1||c.root_id.length>180||c.root_id!==c.root_id.trim()||
     !Number.isSafeInteger(c.bytes)||c.bytes<1||c.bytes>MAX||!MIMES.has(c.mime_type)||
@@ -39,9 +40,15 @@ function validate(c:StudioStorageClaim,kind:"upload"|"download"){
    if(p[0]!==c.tenant_id||p[1]!==hex(new TextEncoder().encode(c.root_id))||!UUID.test(p[2])||p[3]!=="original")fail("FORBIDDEN");
    if(kind==="upload"&&(p[2]!==c.upload_id||c.link_id!=null||c.storage_version!=null))fail("FORBIDDEN");
  }else if(c.bucket==="convay-documents"){
-   if(kind!=="download"||!p.slice(0,2).every(s=>/^[A-Za-z0-9_-]{1,160}$/.test(s))||p[2]!=="original"||!UUID.test(p[3]))fail("FORBIDDEN");
+   if(kind==="upload"||!p.slice(0,2).every(s=>/^[A-Za-z0-9_-]{1,160}$/.test(s))||p[2]!=="original"||!UUID.test(p[3]))fail("FORBIDDEN");
  }else fail("FORBIDDEN");
  if(kind==="download"&&(!c.link_id||!UUID.test(c.link_id)||typeof c.storage_version!=="string"||!c.storage_version||c.upload_id!=null))fail("FORBIDDEN");
+ if(kind==="verify"){
+  if(!c.actor_id||!UUID.test(c.actor_id)||!Number.isSafeInteger(c.version_no)||c.version_no!<1||typeof c.item_id!=="string"||!c.item_id||
+    !c.file_name||typeof c.storage_version!=="string"||!c.storage_version||c.link_id!=null)fail("FORBIDDEN");
+  if(c.bucket==="agenda-staging"&&(p[2]!==c.upload_id||c.document_id!=null||c.document_version_id!=null))fail("FORBIDDEN");
+  if(c.bucket==="convay-documents"&&(c.upload_id!=null||p[0]!==c.document_id||p[1]!==c.document_version_id))fail("FORBIDDEN");
+ }
  return p.map(encodeURIComponent).join("/");
 }
 async function readBounded(response:Response,expected:number){
@@ -67,7 +74,8 @@ export function createStudioStorageTransport(config:{origin:string;serviceKey:st
  const origin=url.origin;
  const headers=()=>new Headers({apikey:config.serviceKey,Authorization:"Bearer "+config.serviceKey});
  async function read(c:StudioStorageClaim){
-  const p=validate(c,"download");
+  if(c.kind!=="download"&&c.kind!=="verify")fail("FORBIDDEN");
+  const p=validate(c,c.kind);
   const h=headers();
   let response:Response;
   try{response=await fetch(origin+"/storage/v1/object/authenticated/"+c.bucket+"/"+p,{headers:h,redirect:"error",cache:"no-store",signal:AbortSignal.timeout(30000)})}
@@ -77,7 +85,7 @@ export function createStudioStorageTransport(config:{origin:string;serviceKey:st
   let data:Uint8Array;
   try{data=await readBounded(response,c.bytes)}catch(e){if(e instanceof StudioStorageFailure)throw e;fail("DEPENDENCY_UNAVAILABLE")}
   if(await digest(data)!==c.sha256)fail("INVALID_STATE");
-  validate(c,"download");
+  validate(c,c.kind);
   return data;
  }
  return {
@@ -106,6 +114,18 @@ export function createStudioStorageTransport(config:{origin:string;serviceKey:st
    if(await checkPin()!==true)fail("FORBIDDEN");
    validate(c,"download");
    return bytes;
+  },
+  // Resolver is a trusted SQL callback, never an object supplied by a browser.
+  // Both reads must describe the same actor, draft, object version and digest.
+  async readForVerification(resolve:()=>Promise<StudioStorageClaim>){
+   if(typeof resolve!=="function")fail("FORBIDDEN");
+   const c=await resolve();validate(c,"verify");
+   const identity=(x:StudioStorageClaim)=>JSON.stringify([x.tenant_id,x.actor_id,x.root_id,x.version_no,x.item_id,x.upload_id??null,x.document_id??null,x.document_version_id??null,x.bucket,x.storage_path,x.storage_version,x.file_name,x.bytes,x.mime_type,x.sha256]);
+   const expected=identity(c),bytes=await read(c);
+   const fresh=await resolve();validate(fresh,"verify");
+   if(identity(fresh)!==expected)fail("INVALID_STATE");
+   validate(c,"verify");
+   return {claim:c,bytes};
   }
  };
 }

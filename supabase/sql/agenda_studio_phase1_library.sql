@@ -108,3 +108,35 @@ BEGIN
  END IF;
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_library_resolve(uuid,text,text),convay_private.studio_list_library(uuid,text,text),convay_private.studio_link_library_stored(uuid,text,int,jsonb,text,text,text,text,bytea,jsonb),convay_private.studio_attachment_object(uuid,text,int,text,uuid) FROM PUBLIC,anon,authenticated;
+
+-- Private C05 provider resolution before byte verification. The final mutation
+-- independently re-locks and checks the root, version, item, object and hash.
+-- A storage version from a browser is not an authorized object identity.
+CREATE FUNCTION convay_private.studio_resolve_verification_object(
+ p_tenant uuid,p_root text,p_version int,p_expected jsonb,p_item text,
+ p_upload uuid,p_document text,p_document_version text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+DECLARE tree jsonb; actor uuid:=convay_private.studio_require_maker(p_tenant); u convay_private.studio_uploads; o jsonb; v text;
+BEGIN
+ PERFORM convay_private.studio_parse_revision(p_expected);
+ tree:=convay_private.studio_lock_tree(p_tenant,p_root,p_version,p_expected);
+ PERFORM convay_private.studio_require_item(tree,p_item);
+ IF p_upload IS NOT NULL AND p_document IS NULL AND p_document_version IS NULL THEN
+  SELECT * INTO u FROM convay_private.studio_uploads WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version
+   AND upload_id=p_upload AND reserved_item_id=p_item AND creator_id=actor AND state='reserved' FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Reserved upload unavailable' USING ERRCODE='42501'; END IF;
+  SELECT x.version INTO v FROM storage.objects x JOIN storage.buckets b ON b.id=x.bucket_id AND NOT b.public
+   WHERE x.bucket_id='agenda-staging' AND x.name=u.storage_path AND NULLIF(x.version,'') IS NOT NULL
+   AND x.metadata->>'size'=u.bytes::text AND x.metadata->>'mimetype'=u.mime_type FOR SHARE OF x,b;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Exact stored object unavailable' USING ERRCODE='23514'; END IF;
+  o:=jsonb_build_object('bucket','agenda-staging','storage_path',u.storage_path,'storage_version',v,'file_name',u.file_name,
+    'bytes',u.bytes,'mime_type',u.mime_type,'sha256',u.sha256);
+ ELSIF p_upload IS NULL AND p_document IS NOT NULL AND p_document_version IS NOT NULL THEN
+  o:=convay_private.studio_library_resolve(p_tenant,p_document,p_document_version)||jsonb_build_object('bucket','convay-documents');
+ ELSE RAISE EXCEPTION 'Exactly one upload or Library version required' USING ERRCODE='22023';
+ END IF;
+ RETURN o||jsonb_build_object('kind','verify','tenant_id',p_tenant,'actor_id',actor,'root_id',p_root,'version_no',p_version,
+  'item_id',p_item,'upload_id',p_upload,'document_id',p_document,'document_version_id',p_document_version,
+  'expires_at',clock_timestamp()+interval '5 minutes');
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_resolve_verification_object(uuid,text,int,jsonb,text,uuid,text,text) FROM PUBLIC,anon,authenticated;

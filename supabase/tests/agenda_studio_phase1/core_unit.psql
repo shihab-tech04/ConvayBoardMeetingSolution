@@ -357,6 +357,10 @@ BEGIN
  o:=convay_private.studio_reserve_attachment(t,r,1,d->'revisions'->r,i,'test.pdf','application/pdf',sz,h);
  u:=(o->>'upload_id')::uuid;path:=o->>'storage_path';n:=n+1;
  INSERT INTO storage.objects VALUES('agenda-staging',path,'v1',jsonb_build_object('size',sz,'mimetype','application/pdf'));
+ q:=convay_private.studio_resolve_verification_object(t,r,1,o->'revision',i,u,NULL,NULL);
+ IF q->>'storage_version'<>'v1' OR q->>'storage_path'<>path OR q->>'sha256'<>h OR q->>'actor_id'<>a::text THEN RAISE EXCEPTION 'Stored reservation resolution mismatch';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_resolve_verification_object(t,r,1,o->'revision',r,u,NULL,NULL);RAISE EXCEPTION 'Wrong item resolved';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_resolve_verification_object(t,r,1,to_jsonb('1'::text),i,u,NULL,NULL);RAISE EXCEPTION 'Stale revision resolved';EXCEPTION WHEN SQLSTATE '40001' THEN NULL;END;n:=n+1;
  BEGIN PERFORM convay_private.studio_complete_stored_attachment(t,r,1,o->'revision',r,u,'v1',bytes); RAISE EXCEPTION 'wrong reserved item accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
  BEGIN PERFORM convay_private.studio_complete_stored_attachment(t,r,1,o->'revision',i,u,'v1',convert_to('bad','UTF8')); RAISE EXCEPTION 'wrong stored bytes accepted'; EXCEPTION WHEN SQLSTATE '23514' THEN NULL; END;n:=n+1;
  o:=convay_private.studio_complete_stored_attachment(t,r,1,o->'revision',i,u,'v1',bytes);n:=n+1;
@@ -372,6 +376,10 @@ BEGIN
  INSERT INTO public.convay_document_content VALUES('file:doc-1:ver-1','doc-1','ver-1','original_file',lp,'application/pdf','library.pdf',sz);
  INSERT INTO storage.objects VALUES('convay-documents',lp,'library-v1',jsonb_build_object('size',sz,'mimetype','application/pdf'));
  d:=convay_private.studio_read_draft(t,r,1);
+ q:=convay_private.studio_resolve_verification_object(t,r,1,d->'revisions'->r,i,NULL,'doc-1','ver-1');
+ IF q->>'storage_version'<>'library-v1' OR q->>'document_id'<>'doc-1' OR q->>'document_version_id'<>'ver-1' THEN RAISE EXCEPTION 'Library verification resolution mismatch';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_resolve_verification_object(t,r,1,d->'revisions'->r,i,NULL,'doc-1','latest');RAISE EXCEPTION 'Latest library resolution accepted';EXCEPTION WHEN SQLSTATE '22023' THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_resolve_verification_object(uuid,text,int,jsonb,text,uuid,text,text)','EXECUTE') THEN RAISE EXCEPTION 'Verification resolver exposed';END IF;n:=n+1;
  IF jsonb_array_length(convay_private.studio_list_library(t,'',NULL)->'items')<>1 THEN RAISE EXCEPTION 'library catalogue failed'; END IF;n:=n+1;
  o:=convay_private.studio_link_library_stored(t,r,1,d->'revisions'->r,i,'doc-1','ver-1','library-v1',bytes);
  IF convay_private.studio_attachment_object(t,r,1,i,(o->>'link_id')::uuid)->>'storage_version'<>'library-v1' THEN RAISE EXCEPTION 'library pin mismatch'; END IF;n:=n+1;
