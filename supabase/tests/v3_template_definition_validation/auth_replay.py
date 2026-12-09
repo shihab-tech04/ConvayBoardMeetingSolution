@@ -135,6 +135,7 @@ hosted_runtime_present = hosted_template["verify_runtime"](migrations, sql)
 hosted_batch_present = hosted_template["verify_batch"](migrations, sql)
 hosted_phase_present = hosted_template["verify_phase"](migrations, sql)
 hosted_lifecycle_present = hosted_template["verify_lifecycle"](migrations, sql)
+pending_live_scope_upgraded = hosted_template["verify_pending_live_scope_installation"](migrations, sql, ROOT) if hosted_lifecycle_present else None
 
 
 

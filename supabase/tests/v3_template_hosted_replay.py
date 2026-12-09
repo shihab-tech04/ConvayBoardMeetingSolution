@@ -388,23 +388,51 @@ def assert_pending_live_scope_refuses_active(migrations, sql, root):
     print("PENDING_LIVE_SCOPE_ACTIVE_INSTALL_REFUSED_PRIOR_FUNCTIONS_PRESERVED", flush=True)
 
 
-def apply_pending_live_scope_fixture(migrations,sql,root):
-    assert verify_lifecycle(migrations,sql)
+def verify_pending_live_scope_installation(migrations, sql, root):
+    # Run the exact guarded candidate before the disposable company fixtures
+    # exist. Restore the original four definitions for all legacy journeys.
+    assert verify_lifecycle(migrations, sql)
     candidate = pending_live_scope_sql(root)
-    # Save exact prior definitions, with existing grants and trigger identity unchanged.
     old = [sql("select pg_get_functiondef('" + sig + "'::regprocedure);", tuples=True).rstrip() + ";" for sig in LIFECYCLE_PRIOR_LIVE]
+    rollback = "BEGIN;\n" + "\n".join(old) + "\nCOMMIT;"
     sql(candidate)
     upgraded = {sig: metadata(sql, sig) for sig in LIFECYCLE_PRIOR_LIVE}
     for sig, baseline in LIFECYCLE_PRIOR_LIVE.items():
         assert upgraded[sig][0] != baseline[0] and upgraded[sig][1:] == baseline[1:], (sig, upgraded[sig])
     for sig, baseline in LIFECYCLE_EXPECTED.items():
         assert metadata(sql, sig) == baseline
-    # Disposable-only exact replacement rollback, then reapply the candidate.
-    sql("BEGIN;\n" + "\n".join(old) + "\nCOMMIT;")
+    sql(rollback)
     assert verify_lifecycle(migrations, sql)
     sql(candidate)
     assert {sig: metadata(sql, sig) for sig in LIFECYCLE_PRIOR_LIVE} == upgraded
+    sql(rollback)
+    assert verify_lifecycle(migrations, sql)
     print("PENDING_ONLY_LIVE_SCOPE_INSTALL_EXACT_ROLLBACK_REAPPLY_PASS", flush=True)
+    return upgraded
+
+
+def apply_pending_live_scope_fixture(migrations, sql, root, upgraded):
+    # A populated company scope must reject the exact production candidate.
+    # Only after proving refusal, install the exact previously verified function
+    # bodies in the disposable fixture database to test tenant/collision denial.
+    # This is not a production installation or a relaxation of its guard.
+    assert upgraded and verify_lifecycle(migrations, sql)
+    candidate = pending_live_scope_sql(root)
+    try:
+        sql(candidate)
+    except RuntimeError as exc:
+        assert "Existing company scope requires separate recovery reconciliation" in str(exc), str(exc)
+    else:
+        raise AssertionError("Pending live scope replacement accepted populated company scope")
+    assert verify_lifecycle(migrations, sql)
+    print("PENDING_LIVE_SCOPE_COMPANY_INSTALL_REFUSED_PRIOR_FUNCTIONS_PRESERVED", flush=True)
+    marker = "create or replace function public.convay_commit_live_attendance("
+    functions = marker + candidate.split(marker, 1)[1].split("DO $postflight$", 1)[0]
+    sql("BEGIN;\n" + functions + "\nCOMMIT;")
+    assert {sig: metadata(sql, sig) for sig in LIFECYCLE_PRIOR_LIVE} == upgraded
+    for sig, baseline in LIFECYCLE_EXPECTED.items():
+        assert metadata(sql, sig) == baseline
+    print("ISOLATED_LIVE_SCOPE_BEHAVIOR_EXACT_VERIFIED_BODIES_INSTALLED", flush=True)
 
 
 def metadata(sql, signature):

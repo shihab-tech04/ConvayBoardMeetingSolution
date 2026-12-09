@@ -170,7 +170,7 @@ print("SQL09_MINUTES_PROVIDER_SERVICE_CONTRACT_FIXTURE_PASS",flush=True)
 
 if hosted_lifecycle_present:
     print("HOSTED_ADDITIVE_ORIGINAL_LEGACY_LIFECYCLE_AND_WORKER_PASS",flush=True)
-    hosted_template["apply_pending_live_scope_fixture"](migrations,sql,ROOT)
+    hosted_template["apply_pending_live_scope_fixture"](migrations,sql,ROOT,pending_live_scope_upgraded)
 # Trusted worker cannot cross the existing company/legacy boundary, even when
 # the local gate is enabled. Company insertion/activation remains prohibited.
 scope_mid="sql09-tenant-online-"+rid()
