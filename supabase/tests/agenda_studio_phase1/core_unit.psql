@@ -412,6 +412,41 @@ BEGIN
  IF o->'root'->'agenda_studio'->>'template_confirmed'<>'false' OR NOT EXISTS(SELECT 1 FROM storage.objects WHERE name=path) THEN RAISE EXCEPTION 'unlink changed provider object or missed invalidation'; END IF;n:=n+1;
  IF (SELECT count(*) FROM public.convay_entity_records WHERE entity_key='bms.documents')<>1 THEN RAISE EXCEPTION 'staged upload created library record'; END IF;n:=n+1;
  IF has_function_privilege('authenticated','convay_private.studio_dispatch_phase1(uuid,text,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'private dispatcher exposed'; END IF;n:=n+1;
+ -- Verify trusted dispatch and immutable receipts separately from direct helper tests.
+ d:=convay_private.studio_read_draft(t,r,1);
+ rq:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'expected_revision',d->'revisions'->r,'args',jsonb_build_object('item_id',i,'file_name','dispatch.pdf','mime_type','application/pdf','bytes',sz,'sha256',h));
+ q:=convay_private.studio_dispatch_phase1(t,'attachment_reserve',rq);
+ IF q->>'code'<>'DEPENDENCY_UNAVAILABLE' OR q->>'outcome'<>'definitive_noncommit' THEN RAISE EXCEPTION 'normal dispatcher enabled transfer'; END IF;n:=n+1;
+ IF convay_private.studio_dispatch_phase1_transfer(t,'attachment_reserve',rq,NULL,NULL) IS DISTINCT FROM q THEN RAISE EXCEPTION 'failed request became committed'; END IF;n:=n+1;
+ rq:=jsonb_set(rq,'{request_id}',to_jsonb(gen_random_uuid()));
+ q:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_reserve',rq,NULL,NULL);
+ IF q->>'ok'<>'true' OR q->'data' ? 'storage_path' OR q->'data' ? 'token' THEN RAISE EXCEPTION 'private reserve receipt invalid %',q; END IF;n:=n+1;
+ IF convay_private.studio_dispatch_phase1_transfer(t,'attachment_reserve',rq,NULL,NULL) IS DISTINCT FROM q THEN RAISE EXCEPTION 'reserve not idempotent'; END IF;n:=n+1;
+ u:=(q->'data'->>'upload_id')::uuid;
+ INSERT INTO storage.objects SELECT 'agenda-staging',storage_path,'dispatch-v1',jsonb_build_object('size',sz,'mimetype','application/pdf') FROM convay_private.studio_uploads WHERE upload_id=u;
+ rq:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'expected_revision',q->'revision','args',jsonb_build_object('item_id',i,'upload_id',u));
+ q:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_complete',rq,'dispatch-v1',convert_to('bad','UTF8'));
+ IF q->>'code'<>'INVALID_STATE' OR (SELECT state FROM convay_private.studio_uploads WHERE upload_id=u)<>'reserved' THEN RAISE EXCEPTION 'invalid bytes accepted'; END IF;n:=n+1;
+ rq:=jsonb_set(rq,'{request_id}',to_jsonb(gen_random_uuid()));
+ q:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_complete',rq,'dispatch-v1',bytes);
+ IF q->>'ok'<>'true' OR q->'data'->>'state'<>'verified' THEN RAISE EXCEPTION 'private complete failed %',q; END IF;n:=n+1;
+ IF convay_private.studio_dispatch_phase1_transfer(t,'attachment_complete',rq,'dispatch-v1',bytes) IS DISTINCT FROM q THEN RAISE EXCEPTION 'complete receipt not idempotent'; END IF;n:=n+1;
+ rq:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'expected_revision',q->'revision','args',jsonb_build_object('item_id',i,'upload_id',u,'origin','staged'));
+ q:=convay_private.studio_dispatch_phase1(t,'attachment_link',rq);
+ IF q->>'ok'<>'true' THEN RAISE EXCEPTION 'staged dispatch link failed %',q; END IF;n:=n+1;
+ rq:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'args',jsonb_build_object('item_id',i,'link_id',q->'data'->>'link_id'));
+ BEGIN PERFORM convay_private.studio_dispatch_phase1(t,'attachment_read',rq);RAISE EXCEPTION 'normal dispatcher returned object';EXCEPTION WHEN SQLSTATE '23503' THEN NULL;END;n:=n+1;
+ q:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_read',rq,NULL,NULL);
+ IF q->'data'->>'storage_version'<>'dispatch-v1' THEN RAISE EXCEPTION 'private read pin mismatch'; END IF;n:=n+1;
+ -- Use a new item for the Library link, to avoid duplicating the original exact pin.
+ d:=convay_private.studio_read_draft(t,r,1);
+ o:=convay_private.studio_apply_hierarchy(t,r,1,d->'revisions'->r,jsonb_build_object('action','add','title','Transfer dispatch','target_parent_id',r,'revisions',d->'revisions'));
+ k:=o->'created_ids'->>0;
+ rq:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'expected_revision',o->'revisions'->r,'args',jsonb_build_object('item_id',k,'origin','library','document_id','doc-1','document_version_id','ver-1'));
+ q:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_link',rq,'library-v1',bytes);
+ IF q->>'ok'<>'true' OR convay_private.studio_attachment_object(t,r,1,k,(q->'data'->>'link_id')::uuid)->>'storage_version'<>'library-v1' THEN RAISE EXCEPTION 'private Library dispatch failed %',q; END IF;n:=n+1;
+ IF convay_private.studio_dispatch_phase1_transfer(t,'attachment_link',rq,'library-v1',bytes) IS DISTINCT FROM q THEN RAISE EXCEPTION 'Library receipt not idempotent'; END IF;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_dispatch_phase1_transfer(uuid,text,jsonb,text,bytea)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_dispatch_phase1_internal(uuid,text,jsonb,boolean,text,bytea)','EXECUTE') THEN RAISE EXCEPTION 'private transfer dispatcher exposed'; END IF;n:=n+1;
  RAISE NOTICE 'C01_C06_PRIVATE_INTEGRATION_PASS % cases',n;
 END $$;
 

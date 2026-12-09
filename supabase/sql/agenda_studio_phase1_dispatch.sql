@@ -1,6 +1,6 @@
 -- Private candidate dispatcher. The trusted caller must resolve an active tenant from
 -- authenticated server context; no public RPC, capability or transfer URL is enabled.
-CREATE OR REPLACE FUNCTION convay_private.studio_dispatch_phase1(p_tenant uuid,p_operation text,p_request jsonb)
+CREATE OR REPLACE FUNCTION convay_private.studio_dispatch_phase1_internal(p_tenant uuid,p_operation text,p_request jsonb,p_trusted_transfer boolean,p_storage_version text,p_stored_bytes bytea)
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 DECLARE actor uuid; req uuid; root text; ver int; exp jsonb; a jsonb; d jsonb; prior jsonb; v convay_private.studio_versions; op text:=p_operation; keys text[]; err text; code text; msg text; mutation boolean; original_op text;
 BEGIN
@@ -35,6 +35,13 @@ BEGIN
  ELSE NULL END;
  IF keys IS NULL THEN RAISE EXCEPTION 'Operation outside Phase 1' USING ERRCODE='22023'; END IF;
  IF EXISTS(SELECT 1 FROM jsonb_object_keys(a) k WHERE NOT(k=ANY(keys))) THEN RAISE EXCEPTION 'Unknown operation argument' USING ERRCODE='22023'; END IF;
+ -- Evidence is an internal argument, never accepted inside the wire envelope.
+ IF p_trusted_transfer IS NOT TRUE AND (p_storage_version IS NOT NULL OR p_stored_bytes IS NOT NULL) THEN
+  RAISE EXCEPTION 'Unexpected private transfer evidence' USING ERRCODE='42501';
+ END IF;
+ IF (p_storage_version IS NOT NULL OR p_stored_bytes IS NOT NULL) AND NOT (op='attachment_complete' OR (op='attachment_link' AND a->>'origin'='library')) THEN
+  RAISE EXCEPTION 'Unexpected private transfer evidence' USING ERRCODE='22023';
+ END IF;
  IF op='result' THEN
   original_op:=a->>'expected_operation';
   IF original_op IS NULL OR original_op NOT IN ('setup_create','setup_update','draft_save_batch','item_mutate','attachment_reserve','attachment_complete','attachment_link','attachment_unlink','template_confirm')
@@ -59,6 +66,9 @@ BEGIN
    WHEN 'draft_read' THEN d:=convay_private.studio_read_draft(p_tenant,root,ver);
    WHEN 'recipients_search' THEN d:=convay_private.studio_search_recipients(p_tenant,a->>'body_id',a->>'confidentiality',a->>'kind',a->>'query',NULLIF(a->>'cursor','')::uuid);
    WHEN 'attachment_list_library' THEN d:=convay_private.studio_list_library(p_tenant,a->>'query',a->>'cursor');
+   WHEN 'attachment_read' THEN
+    IF p_trusted_transfer IS NOT TRUE THEN RAISE EXCEPTION 'Certified private transfer not enabled' USING ERRCODE='23503'; END IF;
+    d:=convay_private.studio_attachment_object(p_tenant,root,ver,a->>'item_id',(a->>'link_id')::uuid);
    ELSE RAISE EXCEPTION 'Certified private transfer not enabled' USING ERRCODE='23503';
   END CASE;
   RETURN jsonb_build_object('ok',true,'tenant_id',p_tenant,'actor_id',actor,'request_id',req,'operation',op,'root_id',root,'version_no',ver,'revision',v.revision::text,'status',v.state,'server_time',statement_timestamp(),'data',d);
@@ -78,9 +88,20 @@ BEGIN
    WHEN 'draft_save_batch' THEN d:=convay_private.studio_save_batch(p_tenant,root,ver,exp,a->'items',a->'cover');
    WHEN 'item_mutate' THEN d:=convay_private.studio_apply_hierarchy(p_tenant,root,ver,exp,a);
    WHEN 'attachment_unlink' THEN d:=convay_private.studio_unlink_attachment(p_tenant,root,ver,exp,a->>'item_id',(a->>'link_id')::uuid);
+   WHEN 'attachment_reserve' THEN
+    IF p_trusted_transfer IS NOT TRUE THEN RAISE EXCEPTION 'Certified private transfer not enabled' USING ERRCODE='23503'; END IF;
+    IF jsonb_typeof(a->'bytes') IS DISTINCT FROM 'number' OR a->>'bytes' !~ '^[1-9][0-9]{0,7}$' THEN RAISE EXCEPTION 'Invalid attachment size' USING ERRCODE='22023'; END IF;
+    -- Store only the reservation identity, not the provider path or bearer token.
+    d:=convay_private.studio_reserve_attachment(p_tenant,root,ver,exp,a->>'item_id',a->>'file_name',a->>'mime_type',(a->>'bytes')::bigint,a->>'sha256')-'storage_path';
+   WHEN 'attachment_complete' THEN
+    IF p_trusted_transfer IS NOT TRUE OR p_storage_version IS NULL OR p_stored_bytes IS NULL THEN RAISE EXCEPTION 'Certified private transfer not enabled' USING ERRCODE='23503'; END IF;
+    d:=convay_private.studio_complete_stored_attachment(p_tenant,root,ver,exp,a->>'item_id',(a->>'upload_id')::uuid,p_storage_version,p_stored_bytes);
    WHEN 'attachment_link' THEN
-    IF a->>'origin' IS DISTINCT FROM 'staged' OR a ? 'document_id' OR a ? 'document_version_id' THEN RAISE EXCEPTION 'Certified Library byte transport required' USING ERRCODE='23503'; END IF;
-    d:=convay_private.studio_link_staged_attachment(p_tenant,root,ver,exp,a->>'item_id',(a->>'upload_id')::uuid);
+    IF a->>'origin'='staged' AND NOT (a ? 'document_id' OR a ? 'document_version_id') THEN
+     d:=convay_private.studio_link_staged_attachment(p_tenant,root,ver,exp,a->>'item_id',(a->>'upload_id')::uuid);
+    ELSIF a->>'origin'='library' AND NOT a ? 'upload_id' AND p_trusted_transfer IS TRUE AND p_storage_version IS NOT NULL AND p_stored_bytes IS NOT NULL THEN
+     d:=convay_private.studio_link_library_stored(p_tenant,root,ver,exp,a->>'item_id',a->>'document_id',a->>'document_version_id',p_storage_version,p_stored_bytes);
+    ELSE RAISE EXCEPTION 'Certified Library byte transport required' USING ERRCODE='23503'; END IF;
    WHEN 'template_confirm' THEN
     IF jsonb_typeof(a->'template_revision') IS DISTINCT FROM 'number' OR a->>'template_revision' IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'Invalid template revision' USING ERRCODE='22023'; END IF;
     d:=convay_private.studio_confirm_template(p_tenant,root,ver,exp,a->>'template_key',1,a->>'content_sha256');
@@ -99,4 +120,19 @@ BEGIN
   RETURN d;
  END;
 END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_dispatch_phase1_internal(uuid,text,jsonb,boolean,text,bytea) FROM PUBLIC,anon,authenticated;
+-- Preserve the existing private dispatcher, without transfer authority.
+CREATE OR REPLACE FUNCTION convay_private.studio_dispatch_phase1(p_tenant uuid,p_operation text,p_request jsonb)
+RETURNS jsonb LANGUAGE sql SECURITY INVOKER SET search_path='' AS $$
+ SELECT convay_private.studio_dispatch_phase1_internal(p_tenant,p_operation,p_request,false,NULL,NULL)
+$$;
 REVOKE ALL ON FUNCTION convay_private.studio_dispatch_phase1(uuid,text,jsonb) FROM PUBLIC,anon,authenticated;
+-- Trusted server integration boundary only; no grants, public RPC or activation.
+-- A future approved gateway must authenticate the real actor, resolve tenant scope,
+-- obtain stored bytes and provider version independently, and separately issue tickets.
+-- OOXML remains denied by studio_verify_file_bytes until its trusted verifier is wired.
+CREATE OR REPLACE FUNCTION convay_private.studio_dispatch_phase1_transfer(p_tenant uuid,p_operation text,p_request jsonb,p_storage_version text,p_stored_bytes bytea)
+RETURNS jsonb LANGUAGE sql SECURITY INVOKER SET search_path='' AS $$
+ SELECT convay_private.studio_dispatch_phase1_internal(p_tenant,p_operation,p_request,true,p_storage_version,p_stored_bytes)
+$$;
+REVOKE ALL ON FUNCTION convay_private.studio_dispatch_phase1_transfer(uuid,text,jsonb,text,bytea) FROM PUBLIC,anon,authenticated;
