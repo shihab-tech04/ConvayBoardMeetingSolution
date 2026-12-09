@@ -873,11 +873,11 @@ jobs:
           from pathlib import Path
           import sys
           p=Path("supabase/tests/v3_template_definition_validation/auth_replay.py").resolve()
-          source=p.read_text()
+          harness_source=p.read_text()
           marker="definition_validation_sql=(ROOT/"
-          assert source.count(marker)==1
+          assert harness_source.count(marker)==1
           __file__=str(p)
-          exec(compile(source[:source.index(marker)],str(p),"exec"),globals())
+          exec(compile(harness_source[:harness_source.index(marker)],str(p),"exec"),globals())
           old=[["public.convay_company_draft_lifecycle(text,uuid,jsonb)","45f57491a5635ea1bb1bce66b441828a","{postgres=X/postgres,authenticated=X/postgres}"],["public.convay_company_meeting_drafts(text,uuid,jsonb)","0f0fb1f16dd3bb3bdb72c829976be316","{postgres=X/postgres,authenticated=X/postgres}"]]
           preserved=[["convay_private.meeting_window(text,text,text,text)","5e766abb2347bfd541ec926fc2ae289c","{postgres=X/postgres}"],["convay_private.resolve_staged_file_reference(uuid,text,text)","4aaa91653b9788743d2bb380bd1d30a6","{postgres=X/postgres}"],["convay_private.validate_staged_participant_roster(jsonb,uuid,boolean)","c49793047cd6a91c779f2fbf7cfdcf8d","{postgres=X/postgres}"],["convay_private.validate_staged_roster_context(jsonb,uuid,jsonb,boolean)","2d161c1e55af453e6c20782dda9b242f","{postgres=X/postgres}"],["public.convay_read_participant_availability(uuid,uuid[],text,text,text,text,text)","f0fd38ae267d82aa2b8e94d74904ed72","{postgres=X/postgres,authenticated=X/postgres}"],["public.convay_read_staged_file_reference(uuid,text,text)","69a8742ff1bb3b1d39b80a93ee68804c","{postgres=X/postgres,authenticated=X/postgres}"]]
           news=["convay_private.validate_meeting_template_linked_option(text,text,uuid)","convay_private.validate_staged_file_references(jsonb,uuid)","convay_private.validate_meeting_template_values(jsonb,jsonb,boolean,uuid)"]
@@ -913,16 +913,16 @@ jobs:
           print("RUNTIME_EMPTY_SCOPE_EXACT_ROLLBACK_AND_REINSTALL_PASS",flush=True)
           # Run the complete existing runtime/definition Auth and REST assertions,
           # without reinstalling source SQL already installed by the guarded slice.
-          a=source.index(marker)
-          first=source.index("# Runtime: real provisioning-only tenant",a)
-          definition_tests=source[a:first]
+          a=harness_source.index(marker)
+          first=harness_source.index("# Runtime: real provisioning-only tenant",a)
+          definition_tests=harness_source[a:first]
           # Definition/metadata already installed by exact source migration replay.
           # Preserve all subsequent definition tests, skip only the duplicate DDL.
           definition_tests=definition_tests[definition_tests.index("sql(\"NOTIFY pgrst,'reload schema';\")"):]
           exec(compile(definition_tests,str(p),"exec"),globals())
-          start=source.index('tenant=rpc("convay_tenant_admin",rt,{"p_action":"create"',first)
-          end=source.index("# SQL-01 is independent of template metadata",start)
-          exec(compile(source[start:end],str(p),"exec"),globals())
+          start=harness_source.index('tenant=rpc("convay_tenant_admin",rt,{"p_action":"create"',first)
+          end=harness_source.index("# SQL-01 is independent of template metadata",start)
+          exec(compile(harness_source[start:end],str(p),"exec"),globals())
           # All positive/negative runtime operations must have passed. Once tenants
           # or draft records exist, destructive rollback must refuse atomically.
           scoped_tables=("convay_private.tenants","convay_private.tenant_memberships","convay_private.company_meeting_draft_staging","convay_private.tenant_meeting_draft_receipts","convay_private.tenant_control_events","convay_private.registry_types","public.convay_entity_records")
