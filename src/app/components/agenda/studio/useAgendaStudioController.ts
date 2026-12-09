@@ -1147,6 +1147,7 @@ export function useAgendaStudioController({
             usedImmutablePayload: record.immutablePayload,
             completeVerification,
             failVerification,
+            clearOperation,
           };
         }
         if (isCorrelatedTerminalLookupRejection(lookup, record.requestId)) {
@@ -1158,6 +1159,7 @@ export function useAgendaStudioController({
             usedImmutablePayload: record.immutablePayload,
             completeVerification,
             failVerification,
+            clearOperation,
           };
         }
         if (
@@ -1173,6 +1175,7 @@ export function useAgendaStudioController({
             usedImmutablePayload: record.immutablePayload,
             completeVerification,
             failVerification,
+            clearOperation,
           };
         }
         if (record.lastAckEnvelope) {
@@ -1188,6 +1191,7 @@ export function useAgendaStudioController({
             usedImmutablePayload: record.immutablePayload,
             completeVerification,
             failVerification,
+            clearOperation,
           };
         }
         if (lookup && !lookup.ok) {
@@ -1199,6 +1203,7 @@ export function useAgendaStudioController({
             usedImmutablePayload: record.immutablePayload,
             completeVerification,
             failVerification,
+            clearOperation,
           };
         }
       }
@@ -1244,6 +1249,7 @@ export function useAgendaStudioController({
         usedImmutablePayload: record.immutablePayload,
         completeVerification,
         failVerification,
+        clearOperation,
       };
     },
     [
@@ -1733,7 +1739,11 @@ export function useAgendaStudioController({
         coordinatedRef?.completeVerification();
         return { ok: true, savedDescriptions, authoritativeTree: authTree };
       } catch (error) {
-        coordinatedRef?.failVerification();
+        if (error instanceof Error && error.message === msgCopy.saveUnknownCommit) {
+          coordinatedRef?.failVerification();
+        } else {
+          coordinatedRef?.clearOperation();
+        }
         if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
           setSaveStatusState("failed");
           const errMsg = error instanceof Error ? error.message : msgCopy.saveUnknownCommit;
@@ -2415,7 +2425,11 @@ export function useAgendaStudioController({
           coordinatedRef?.completeVerification();
         } catch (error) {
           console.error("goToFinalPreviewFromTemplates error:", error);
-          coordinatedRef?.failVerification();
+          if (error instanceof Error && error.message === msgCopy.saveUnknownCommit) {
+            coordinatedRef?.failVerification();
+          } else {
+            coordinatedRef?.clearOperation();
+          }
           if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
             const msg = error instanceof Error ? error.message : msgCopy.templateConfirmUnavailableC06;
             setActionError(msg);
@@ -2623,6 +2637,7 @@ export function useAgendaStudioController({
     setSetupErrors({});
     writeInFlight.current = true;
     setSaving(true);
+    let coordinatedRef: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
     try {
       const parentCount = registry.items.filter((a) => !a.parent_agenda_id && !a.is_temporary).length;
 
@@ -2691,7 +2706,9 @@ export function useAgendaStudioController({
             logicalInput: buildUpdatePayload("FIXED"),
             buildArgs: (nowIso) => ({ updates: buildUpdatePayload(nowIso) }),
           });
+          coordinatedRef = coordinated;
           if (!coordinated.envelope.ok) {
+            coordinated.clearOperation();
             throw new Error(
               coordinated.envelope.code === "UNKNOWN_COMMIT"
                 ? msgCopy.saveUnknownCommit
@@ -2884,6 +2901,7 @@ export function useAgendaStudioController({
           },
           buildArgs: (nowIso) => ({ agenda: buildCreatePayload(nowIso) }),
         });
+        coordinatedRef = coordinated;
         setupCreateReqIdRef.current = coordinated.requestId;
         if (!coordinated.envelope.ok && coordinated.envelope.code === "UNKNOWN_COMMIT") {
           const draftRead = await studioRpcClient.invoke<{ root?: AgendaSubmission }>("draft_read", {
@@ -2894,11 +2912,15 @@ export function useAgendaStudioController({
             args: {},
           });
           if (!draftRead.ok) {
+            coordinated.clearOperation();
             throw new Error(msgCopy.saveUnknownCommit);
           }
           coordinated.completeVerification();
         } else if (!coordinated.envelope.ok) {
+          coordinated.clearOperation();
           throw new Error(coordinated.envelope.message);
+        } else {
+          coordinated.completeVerification();
         }
       } else {
         const saved = await registry.add(buildCreatePayload(new Date().toISOString()) as never);
@@ -2982,6 +3004,7 @@ export function useAgendaStudioController({
       setStage(nextStage);
       return true;
     } catch (error) {
+      coordinatedRef?.clearOperation();
       if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
         toast.error(error instanceof Error ? error.message : "Failed to save agenda setup.");
       }
@@ -3720,6 +3743,7 @@ export function useAgendaStudioController({
 
     writeInFlight.current = true;
     setSaving(true);
+    let coordinatedRef: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
     try {
       const linked = linkReg.items.filter((l) => l.agenda_id === id || l.agenda_id === item.agenda_id);
       const revStr = requireDecimalRevision(id);
@@ -3748,7 +3772,9 @@ export function useAgendaStudioController({
             invalidate_template_confirmed: true,
           }),
         });
+        coordinatedRef = coordinated;
         if (!coordinated.envelope.ok) {
+          coordinated.clearOperation();
           throw new Error(
             coordinated.envelope.code === "UNKNOWN_COMMIT"
               ? msgCopy.saveUnknownCommit
@@ -3803,8 +3829,14 @@ export function useAgendaStudioController({
         return;
       }
       if (selectedItemId === id) setSelectedItemId(capturedRootId);
+      coordinatedRef?.completeVerification();
       toast.success("Agenda item removed.");
     } catch (error) {
+      if (error instanceof Error && error.message === msgCopy.saveUnknownCommit) {
+        coordinatedRef?.failVerification();
+      } else {
+        coordinatedRef?.clearOperation();
+      }
       if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
         toast.error(error instanceof Error ? error.message : "Failed to remove item.");
         await registry.refresh?.().catch(() => undefined);
@@ -4351,6 +4383,7 @@ export function useAgendaStudioController({
         }
 
         let rpcAckResult: unknown = completed;
+        currentRev = getDecimalRevision(capturedRootId) ?? currentRev;
         if (!linkedFromComplete && !rec.linked) {
           let linkedRes = await studioRpcClient.invoke<{
             link_id?: string;
@@ -4430,6 +4463,15 @@ export function useAgendaStudioController({
         toast.success(msgCopy.privateUploadSuccess);
         return { ok: true, uploadId: rec.uploadId };
       } catch (error) {
+        if (typeof rec !== "undefined" && rec) {
+          rec.reserved = false;
+          rec.reserveAttempted = false;
+          rec.completed = false;
+          rec.linked = false;
+          rec.uploadId = undefined;
+          rec.uploadUrl = undefined;
+          rec.putDone = false;
+        }
         if (abortCtrl.signal.aborted) {
           toast.info(msgCopy.privateUploadCancelled);
           return { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled };
