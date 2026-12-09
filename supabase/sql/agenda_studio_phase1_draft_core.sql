@@ -94,3 +94,112 @@ BEGIN
  RETURN convay_private.studio_read_draft(p_tenant,p_root,p_version);
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_clear_template(jsonb),convay_private.studio_lock_tree(uuid,text,int,jsonb),convay_private.studio_read_draft(uuid,text,int),convay_private.studio_next_root_id(),convay_private.studio_create_draft(uuid,text,jsonb,jsonb),convay_private.studio_update_root_revision(uuid,text,int,jsonb),convay_private.studio_setup_update(uuid,text,int,jsonb,text,jsonb,jsonb) FROM PUBLIC,anon,authenticated;
+
+
+CREATE OR REPLACE FUNCTION convay_private.studio_save_batch(p_tenant uuid,p_root text,p_version int,p_expected jsonb,p_items jsonb,p_cover jsonb DEFAULT NULL) RETURNS jsonb
+LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+DECLARE tree jsonb; root jsonb; actor uuid:=convay_private.studio_require_maker(p_tenant); nodes jsonb:='{}'; patches jsonb:='{}'; row_data jsonb; q jsonb; id text; oldrev bigint; rev bigint; patch jsonb; meta jsonb; body_id text; conf text; body_name text; u text; k text; new_recipients jsonb;
+BEGIN
+ tree:=convay_private.studio_lock_tree(p_tenant,p_root,p_version,p_expected);
+ IF jsonb_typeof(p_items) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'Expected item patches' USING ERRCODE='22023'; END IF;
+ FOR q IN SELECT value FROM jsonb_array_elements(p_items) LOOP
+  IF jsonb_typeof(q) IS DISTINCT FROM 'object' OR EXISTS(SELECT 1 FROM jsonb_object_keys(q) x WHERE x NOT IN('item_id','expected_revision','field_patch')) OR jsonb_typeof(q->'item_id') IS DISTINCT FROM 'string' THEN RAISE EXCEPTION 'Invalid item patch envelope' USING ERRCODE='22023'; END IF;
+  id:=q->>'item_id';
+  IF patches ? id THEN RAISE EXCEPTION 'Duplicate item patch' USING ERRCODE='22023'; END IF;
+  SELECT x INTO row_data FROM jsonb_array_elements(tree) x WHERE x->>'id'=id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Unknown scoped item' USING ERRCODE='42501'; END IF;
+  IF convay_private.studio_parse_revision(q->'expected_revision')<>(row_data->>'revision')::bigint THEN RAISE EXCEPTION 'Item revision conflict' USING ERRCODE='40001'; END IF;
+  patches:=patches||jsonb_build_object(id,q->'field_patch');
+ END LOOP;
+ SELECT payload INTO root FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=p_tenant AND record_id=p_root;
+ IF patches ? p_root THEN
+  patch:=convay_private.studio_validate_field_patch(patches->p_root,1,root->>'confidentiality');
+  IF patch ? 'description' THEN patch:=jsonb_set(patch,'{description}',to_jsonb(convay_private.studio_sanitize_rich_text(patch->>'description'))); END IF;
+  root:=root||patch;
+ END IF;
+ body_id:=NULLIF(root->>'governance_body_id','');conf:=root->>'confidentiality';
+ IF convay_private.studio_confidentiality_rank(conf) IS NULL THEN RAISE EXCEPTION 'Invalid root confidentiality' USING ERRCODE='23514'; END IF;
+ IF body_id IS NOT NULL THEN
+  SELECT e.payload->>'body_name' INTO body_name FROM public.convay_entity_records e WHERE e.entity_key='bms.govbodies' AND e.tenant_id=p_tenant AND e.record_id=body_id AND e.payload->>'status'='Active';
+  IF NOT FOUND OR NULLIF(body_name,'') IS NULL OR NOT convay_private.studio_recipient_eligible(p_tenant,actor,actor,body_id,conf,'cc') THEN RAISE EXCEPTION 'Body access not certified' USING ERRCODE='42501'; END IF;
+  root:=root||jsonb_build_object('committee',body_name);
+ ELSE root:=root||jsonb_build_object('committee',''); END IF;
+ FOREACH k IN ARRAY ARRAY['owner_user_id','presenter_user_id'] LOOP
+  u:=NULLIF(root->>k,'');
+  IF u IS NOT NULL AND NOT convay_private.studio_recipient_eligible(p_tenant,actor,u::uuid,body_id,conf,'cc') THEN RAISE EXCEPTION 'Owner or presenter not eligible' USING ERRCODE='42501'; END IF;
+ END LOOP;
+ IF NULLIF(root->>'owner_user_id','') IS NOT NULL AND root->>'owner_user_id'=root->>'presenter_user_id' THEN RAISE EXCEPTION 'Owner and presenter must be distinct' USING ERRCODE='22023'; END IF;
+ meta:=root->'agenda_studio';
+ new_recipients:=convay_private.studio_validate_recipient_ids(p_tenant,body_id,conf,
+ (SELECT COALESCE(jsonb_agg(x->'user_id'),'[]') FROM jsonb_array_elements(meta->'recipients_to') x),
+ (SELECT COALESCE(jsonb_agg(x->'user_id'),'[]') FROM jsonb_array_elements(meta->'recipients_cc') x));
+ meta:=meta||jsonb_build_object('recipients_to',new_recipients->'recipients_to','recipients_cc',new_recipients->'recipients_cc');
+ IF p_cover IS NOT NULL AND p_cover<>'null'::jsonb THEN meta:=meta||convay_private.studio_validate_cover(p_cover); END IF;
+ root:=root||jsonb_build_object('agenda_studio',convay_private.studio_clear_template(meta));
+ FOR q IN SELECT value FROM jsonb_array_elements(tree) WHERE value->>'id'<>p_root LOOP
+  id:=q->>'id'; SELECT payload INTO row_data FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=p_tenant AND record_id=id;
+  IF patches ? id THEN
+   patch:=convay_private.studio_validate_field_patch(patches->id,(q->>'level')::int,conf);
+   IF patch ? 'description' THEN patch:=jsonb_set(patch,'{description}',to_jsonb(convay_private.studio_sanitize_rich_text(patch->>'description'))); END IF;
+   row_data:=row_data||patch;
+  END IF;
+  IF convay_private.studio_confidentiality_rank(row_data->>'confidentiality') IS NULL OR convay_private.studio_confidentiality_rank(row_data->>'confidentiality')<convay_private.studio_confidentiality_rank(conf) THEN RAISE EXCEPTION 'Item confidentiality below root' USING ERRCODE='22023'; END IF;
+  u:=NULLIF(row_data->>'presenter_user_id','');
+  IF u IS NOT NULL AND NOT convay_private.studio_recipient_eligible(p_tenant,actor,u::uuid,body_id,row_data->>'confidentiality','cc') THEN RAISE EXCEPTION 'Item presenter not eligible' USING ERRCODE='42501'; END IF;
+  IF patches ? id THEN nodes:=nodes||jsonb_build_object(id,row_data); END IF;
+ END LOOP;
+ -- All proposed values have passed the whitelist and scope checks before any write.
+ FOR id,row_data IN SELECT key,value FROM jsonb_each(nodes) ORDER BY key COLLATE "C" LOOP
+  SELECT (x->>'revision')::bigint INTO oldrev FROM jsonb_array_elements(tree) x WHERE x->>'id'=id;
+  UPDATE public.convay_entity_records SET payload=row_data WHERE entity_key='bms.agenda' AND tenant_id=p_tenant AND record_id=id AND revision=oldrev RETURNING revision INTO rev;
+  IF NOT FOUND OR rev IS DISTINCT FROM oldrev+1 THEN RAISE EXCEPTION 'Item revision conflict' USING ERRCODE='40001'; END IF;
+ END LOOP;
+ PERFORM convay_private.studio_update_root_revision(p_tenant,p_root,p_version,root);
+ RETURN convay_private.studio_read_draft(p_tenant,p_root,p_version);
+END $$;
+CREATE OR REPLACE FUNCTION convay_private.studio_apply_hierarchy(p_tenant uuid,p_root text,p_version int,p_expected jsonb,p_args jsonb) RETURNS jsonb
+LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+DECLARE tree jsonb; plan jsonb; root jsonb; q jsonb; row_data jsonb; id text; source text; rev bigint; oldrev bigint; actor uuid:=convay_private.studio_require_maker(p_tenant); v_name text; created jsonb; deleted jsonb;
+BEGIN
+ tree:=convay_private.studio_lock_tree(p_tenant,p_root,p_version,p_expected);
+ plan:=convay_private.studio_plan_hierarchy(p_root,tree,p_args);
+ SELECT payload INTO root FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=p_tenant AND record_id=p_root;
+ SELECT display_name INTO v_name FROM public.user_profiles WHERE user_id=actor;
+ created:=plan->'created_ids';deleted:=plan->'deleted_ids';
+ -- Library duplication requires live document/version authorization; do not silently copy unchecked pins.
+ IF p_args->>'action'='duplicate' AND EXISTS(SELECT 1 FROM convay_private.studio_attachment_link l WHERE l.tenant_id=p_tenant AND l.root_id=p_root AND l.version_no=p_version AND l.origin='library' AND (plan->'copy_map') ? l.item_id) THEN RAISE EXCEPTION 'Library duplication authority not certified' USING ERRCODE='23503'; END IF;
+ FOR q IN SELECT value FROM jsonb_array_elements(plan->'tree') WHERE created ? (value->>'id') ORDER BY (value->>'level')::int,value->>'id' LOOP
+  id:=q->>'id';
+  SELECT key INTO source FROM jsonb_each_text(plan->'copy_map') WHERE value=id;
+  IF FOUND THEN
+   SELECT payload INTO row_data FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=p_tenant AND record_id=source;
+   SELECT COALESCE(jsonb_object_agg(key,value),'{}') INTO row_data FROM jsonb_each(row_data) WHERE key IN ('agenda_category','priority','confidentiality','purpose','proposed_decision','financial_impact','estimated_duration','voting_required','description','background_summary','preferred_meeting_date','presenter_user_id');
+  ELSE
+   row_data:=jsonb_build_object('agenda_category',root->>'agenda_category','priority','Normal','confidentiality',root->>'confidentiality','purpose','For Discussion','proposed_decision','','financial_impact','','estimated_duration','','voting_required','No','description','','background_summary','','preferred_meeting_date','','presenter_user_id','');
+  END IF;
+  row_data:=row_data||jsonb_build_object('id',id,'agenda_id',id,'agenda_reference',root->>'agenda_reference','agenda_title',q->>'title','parent_agenda_id',q->>'parent','agenda_level',q->'level','display_order',q->'order','approval_status','Draft','meeting_id','','meeting_title','','committee','','meeting_type','','submitted_by',v_name,'submitting_division','','submission_date','','created_at',statement_timestamp(),'studio_root_id',p_root,'studio_version_no',p_version);
+  INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by) VALUES('bms.agenda',id,row_data,p_tenant,actor);
+  IF source IS NOT NULL THEN
+   INSERT INTO convay_private.studio_attachment_link(tenant_id,root_id,version_no,item_id,origin,upload_id,display_order,sha256,file_name,mime_type,bytes)
+   SELECT p_tenant,p_root,p_version,id,'staged',upload_id,display_order,sha256,file_name,mime_type,bytes FROM convay_private.studio_attachment_link
+   WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND item_id=source AND origin='staged';
+  END IF;
+ END LOOP;
+ FOR q IN SELECT value FROM jsonb_array_elements(plan->'tree') WHERE (plan->'changed_ids') ? (value->>'id') AND value->>'id'<>p_root ORDER BY (value->>'level')::int,value->>'id' LOOP
+  id:=q->>'id'; oldrev:=(q->>'revision')::bigint;
+  UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('agenda_title',q->>'title','parent_agenda_id',q->>'parent','agenda_level',q->'level','display_order',q->'order')
+  WHERE entity_key='bms.agenda' AND tenant_id=p_tenant AND record_id=id AND revision=oldrev RETURNING revision INTO rev;
+  IF NOT FOUND OR rev IS DISTINCT FROM oldrev+1 THEN RAISE EXCEPTION 'Hierarchy revision conflict' USING ERRCODE='40001'; END IF;
+ END LOOP;
+ FOR q IN SELECT value FROM jsonb_array_elements(tree) WHERE deleted ? (value->>'id') ORDER BY (value->>'level')::int DESC,value->>'id' LOOP
+  id:=q->>'id';
+  DELETE FROM convay_private.studio_attachment_link WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND item_id=id;
+  DELETE FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=p_tenant AND record_id=id AND revision=(q->>'revision')::bigint;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Hierarchy deletion conflict' USING ERRCODE='40001'; END IF;
+ END LOOP;
+ SELECT value INTO q FROM jsonb_array_elements(plan->'tree') WHERE value->>'id'=p_root;
+ root:=root||jsonb_build_object('agenda_title',q->>'title','agenda_studio',convay_private.studio_clear_template(root->'agenda_studio'));
+ PERFORM convay_private.studio_update_root_revision(p_tenant,p_root,p_version,root);
+ RETURN convay_private.studio_read_draft(p_tenant,p_root,p_version)||jsonb_build_object('created_ids',created,'deleted_ids',deleted,'changed_ids',plan->'changed_ids','copy_map',plan->'copy_map');
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_save_batch(uuid,text,int,jsonb,jsonb,jsonb),convay_private.studio_apply_hierarchy(uuid,text,int,jsonb,jsonb) FROM PUBLIC,anon,authenticated;
