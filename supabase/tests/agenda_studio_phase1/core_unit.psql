@@ -169,10 +169,10 @@ BEGIN
  n:=n+1;
  INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,state,created_by) VALUES(t,'r',1,'Draft',a),(other,'r',1,'Draft',c);
  path:=t::text||'/72/'||up::text||'/original';
- INSERT INTO convay_private.studio_uploads(tenant_id,root_id,version_no,upload_id,creator_id,storage_path,file_name,mime_type,bytes,sha256) VALUES(t,'r',1,up,a,path,'test.pdf','application/pdf',12,h);
+ INSERT INTO convay_private.studio_uploads(tenant_id,root_id,version_no,upload_id,creator_id,reserved_item_id,storage_path,file_name,mime_type,bytes,sha256) VALUES(t,'r',1,up,a,'r',path,'test.pdf','application/pdf',12,h);
  BEGIN INSERT INTO convay_private.studio_attachment_link(tenant_id,root_id,version_no,item_id,origin,upload_id,display_order,sha256,file_name,mime_type,bytes) VALUES(t,'r',1,'r','staged',up,1,h,'test.pdf','application/pdf',12); RAISE EXCEPTION 'unverified pin allowed'; EXCEPTION WHEN check_violation THEN NULL; END;
  n:=n+1;
- UPDATE convay_private.studio_uploads SET state='verified',verified_at=now() WHERE tenant_id=t AND upload_id=up;
+ UPDATE convay_private.studio_uploads SET state='verified',verified_at=now(),storage_version='test-object-version' WHERE tenant_id=t AND upload_id=up;
  BEGIN UPDATE convay_private.studio_uploads SET sha256=repeat('b',64) WHERE tenant_id=t AND upload_id=up; RAISE EXCEPTION 'checksum mutation allowed'; EXCEPTION WHEN check_violation THEN NULL; END;
  n:=n+1;
  INSERT INTO convay_private.studio_attachment_link(tenant_id,root_id,version_no,item_id,origin,upload_id,display_order,sha256,file_name,mime_type,bytes) VALUES(t,'r',1,'r','staged',up,1,h,'test.pdf','application/pdf',12);
