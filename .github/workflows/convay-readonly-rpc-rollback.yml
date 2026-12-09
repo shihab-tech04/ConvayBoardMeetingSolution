@@ -88,7 +88,7 @@ jobs:
           DO $preflight$
           BEGIN
            IF pg_catalog.to_regprocedure('convay_private.meeting_window(text,text,text,text)') IS NOT NULL
-           OR pg_catalog.to_regprocedure('public.convay_read_participant_availability(uuid,uuid[],text,text,text,text)') IS NOT NULL
+           OR pg_catalog.to_regprocedure('public.convay_read_participant_availability(uuid,uuid[],text,text,text,text,text)') IS NOT NULL
            OR pg_catalog.to_regprocedure('convay_private.resolve_staged_file_reference(uuid,text,text)') IS NOT NULL
            OR pg_catalog.to_regprocedure('public.convay_read_staged_file_reference(uuid,text,text)') IS NOT NULL THEN
              RAISE EXCEPTION 'Candidate objects already exist; do not overwrite' USING ERRCODE='55000';
@@ -245,7 +245,7 @@ jobs:
           DECLARE f regprocedure;
           BEGIN
            FOREACH f IN ARRAY ARRAY[
-           'public.convay_read_participant_availability(uuid,uuid[],text,text,text,text)'::regprocedure,
+           'public.convay_read_participant_availability(uuid,uuid[],text,text,text,text,text)'::regprocedure,
            'public.convay_read_staged_file_reference(uuid,text,text)'::regprocedure] LOOP
              IF pg_catalog.has_function_privilege('anon',f,'EXECUTE') OR NOT pg_catalog.has_function_privilege('authenticated',f,'EXECUTE') THEN
                RAISE EXCEPTION 'RPC grant mismatch' USING ERRCODE='42501';
@@ -286,7 +286,7 @@ jobs:
           SET LOCAL statement_timeout='60s';
           SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('convay-sql03-template-runtime-validation'));
           DROP FUNCTION public.convay_read_staged_file_reference(uuid,text,text) RESTRICT;
-          DROP FUNCTION public.convay_read_participant_availability(uuid,uuid[],text,text,text,text) RESTRICT;
+          DROP FUNCTION public.convay_read_participant_availability(uuid,uuid[],text,text,text,text,text) RESTRICT;
           DROP FUNCTION convay_private.resolve_staged_file_reference(uuid,text,text) RESTRICT;
           DROP FUNCTION convay_private.meeting_window(text,text,text,text) RESTRICT;
           COMMIT;
