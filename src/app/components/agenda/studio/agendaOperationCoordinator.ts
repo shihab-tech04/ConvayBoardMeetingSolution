@@ -12,6 +12,8 @@ export type CoordinatedOperationStatus =
 export interface CoordinatedOperationRecord<TPayload = Record<string, unknown>> {
   scopeKey: string;
   rootVersionLockKey: string;
+  assignedRootId?: string | null;
+  assignedRootVersionLockKey?: string | null;
   operation: AgendaStudioRpcOperation;
   rootId: string | null;
   versionNo: number | null;
@@ -75,11 +77,10 @@ function freezeDeepClone<T>(value: T): T {
 }
 
 /**
- * R4-02 / R5-01: Scoped in-memory coordinator preserving deterministic RFC 4122 request_id,
- * expected_revision, and frozen immutable payload across UNKNOWN_COMMIT retries while
- * serializing in-flight / acknowledged-awaiting-verification / unknown-commit mutations
- * per (tenantId, userId, rootId, versionNo) and preventing duplicate in-flight dispatch
- * or in-flight record overwrite.
+ * R4-02 / R5-01 / Rev08 A1: Scoped in-memory coordinator preserving deterministic RFC 4122 request_id,
+ * expected_revision, and frozen immutable payload across UNKNOWN_COMMIT retries and ACK-resume verification
+ * while serializing in-flight / acknowledged-awaiting-verification / unknown-commit mutations per
+ * (tenantId, userId, rootId, versionNo) including setup_create server-assigned root transfer locking.
  * Strictly non-persistent (never caches signed URLs, tokens, or confidential payloads).
  */
 export class PendingOperationCoordinator {
@@ -101,7 +102,10 @@ export class PendingOperationCoordinator {
   ): CoordinatedOperationRecord | undefined {
     const lockKey = `${tenantId || "default"}::${userId || "anon"}::${rootId || "new"}::v${versionNo ?? 1}`;
     for (const entry of this.entries.values()) {
-      if (entry.rootVersionLockKey === lockKey && isUnresolvedOperationStatus(entry.status)) {
+      if (
+        (entry.rootVersionLockKey === lockKey || entry.assignedRootVersionLockKey === lockKey) &&
+        isUnresolvedOperationStatus(entry.status)
+      ) {
         return entry;
       }
     }
@@ -117,7 +121,11 @@ export class PendingOperationCoordinator {
       return exact;
     }
     for (const entry of this.entries.values()) {
-      if (entry.rootVersionLockKey === rootVersionLockKey && isUnresolvedOperationStatus(entry.status)) {
+      if (
+        (entry.rootVersionLockKey === rootVersionLockKey ||
+          entry.assignedRootVersionLockKey === rootVersionLockKey) &&
+        isUnresolvedOperationStatus(entry.status)
+      ) {
         return entry as CoordinatedOperationRecord<TPayload>;
       }
     }
@@ -144,6 +152,7 @@ export class PendingOperationCoordinator {
     | {
         blockedByUnknownCommit: false;
         reusedFromUnknown: boolean;
+        resumeVerificationFromAck: boolean;
         record: CoordinatedOperationRecord<TPayload>;
       } {
     const fingerprint = computeStableOperationFingerprint({
@@ -158,9 +167,11 @@ export class PendingOperationCoordinator {
     const existing = this.findUnresolvedForScopeOrRoot<TPayload>(params.scopeKey, rootVersionLockKey);
 
     if (existing) {
-      // R5-01: ONLY allow reuse when the exact same scopeKey & fingerprint is retrying from "unknown_commit".
-      // If an operation is currently "pending", "in_flight", or "acknowledged_awaiting_verification",
-      // NEVER dispatch the same input a second time and NEVER allow a different input to overwrite the record.
+      // Rev08 A1: Allow reuse ONLY for the exact same (scopeKey, fingerprint) when retrying from
+      // "unknown_commit", OR resume authoritative readback verification WITHOUT re-dispatching
+      // when retrying from "acknowledged_awaiting_verification" with a recorded ACK envelope.
+      // Never dispatch the same input a second time while in_flight/pending, and never allow
+      // a different input or operation to overwrite an unresolved record.
       if (
         existing.scopeKey === params.scopeKey &&
         existing.fingerprint === fingerprint &&
@@ -171,12 +182,28 @@ export class PendingOperationCoordinator {
         return {
           blockedByUnknownCommit: false,
           reusedFromUnknown: true,
+          resumeVerificationFromAck: false,
+          record: existing,
+        };
+      }
+      if (
+        existing.scopeKey === params.scopeKey &&
+        existing.fingerprint === fingerprint &&
+        existing.status === "acknowledged_awaiting_verification" &&
+        existing.lastAckEnvelope !== undefined
+      ) {
+        existing.status = "in_flight";
+        existing.updatedAtIso = new Date().toISOString();
+        return {
+          blockedByUnknownCommit: false,
+          reusedFromUnknown: false,
+          resumeVerificationFromAck: true,
           record: existing,
         };
       }
       return {
         blockedByUnknownCommit: true,
-        blockedByInFlight: existing.status !== "unknown_commit",
+        blockedByInFlight: existing.status === "pending" || existing.status === "in_flight",
         blockedReason: existing.status,
         existing,
       };
@@ -186,6 +213,8 @@ export class PendingOperationCoordinator {
     const record: CoordinatedOperationRecord<TPayload> = {
       scopeKey: params.scopeKey,
       rootVersionLockKey,
+      assignedRootId: null,
+      assignedRootVersionLockKey: null,
       operation: params.operation,
       rootId: params.rootId ?? null,
       versionNo: params.versionNo ?? null,
@@ -202,8 +231,34 @@ export class PendingOperationCoordinator {
     return {
       blockedByUnknownCommit: false,
       reusedFromUnknown: false,
+      resumeVerificationFromAck: false,
       record,
     };
+  }
+
+  bindAssignedRootId(scopeKey: string, expectedRequestId: string | undefined, assignedRootId: string): boolean {
+    const entry = this.entries.get(scopeKey);
+    if (!entry) return false;
+    if (expectedRequestId && entry.requestId !== expectedRequestId) return false;
+    const trimmed = assignedRootId.trim();
+    if (!trimmed) return false;
+    const parts = entry.rootVersionLockKey.split("::");
+    const tenantPart = parts[0] || "default";
+    const userPart = parts[1] || "anon";
+    const verPart = parts[3] || `v${entry.versionNo ?? 1}`;
+    entry.assignedRootId = trimmed;
+    entry.assignedRootVersionLockKey = `${tenantPart}::${userPart}::${trimmed}::${verPart}`;
+    entry.updatedAtIso = new Date().toISOString();
+    return true;
+  }
+
+  markInFlight(scopeKey: string, expectedRequestId?: string): boolean {
+    const entry = this.entries.get(scopeKey);
+    if (!entry) return false;
+    if (expectedRequestId && entry.requestId !== expectedRequestId) return false;
+    entry.status = "in_flight";
+    entry.updatedAtIso = new Date().toISOString();
+    return true;
   }
 
   markAcknowledgedAwaitingVerification(

@@ -397,14 +397,54 @@ describe("Convay Agenda Maker Phase 1 Gemini Master — Rev04 Continuous Closure
     expect(saved).toBe(false);
     expect(legacyRegistrySpy).not.toHaveBeenCalled();
 
-    // Advance revision cleanly above MAX_SAFE_INTEGER -> succeeds losslessly!
+    // Advance revision cleanly above MAX_SAFE_INTEGER in a fresh session (since Scenario 1's unverified stale ACK strictly stays locked under Rev08 A1) -> succeeds losslessly!
     forceStaleEqualRevision = false;
     serverRootRev = "9007199254740993";
     serverChildRev = "9007199254740993";
     revDecimalMap.set("AGD-R1", serverRootRev);
     revDecimalMap.set("AGD-C1", serverChildRev);
+    const { result: result2 } = renderHook(() =>
+      useAgendaStudioController({
+        registry: {
+          items: [serverRoot, serverChild],
+          loading: false,
+          refresh: vi.fn().mockResolvedValue(undefined),
+          add: vi.fn(),
+          update: vi.fn(),
+          remove: vi.fn(),
+          getRevision: () => 1,
+        } as never,
+        linkReg: { items: [], refresh: vi.fn(), add: vi.fn(), update: vi.fn(), remove: vi.fn() } as never,
+        docReg: { items: sampleDocs, refresh: vi.fn() } as never,
+        versionReg: { items: sampleVersions, refresh: vi.fn() } as never,
+        activeUsers: users,
+        governanceBodyOptions: ["Finance Committee"],
+        governanceBodies: [{ id: "GB-FIN", name: "Finance Committee" }],
+        access: dualAccess,
+        currentUser: { id: "USR-MKR", name: "Farhan Maker", designation: "Company Secretary", tenant_id: "T-1" } as never,
+        requireAgendaRevision: () => 1,
+        requireAgendaRevisionDecimal: (id: string) => revDecimalMap.get(id) ?? serverChildRev,
+        hasPermission: () => true,
+        studioRpcClientOverride: rpcDouble,
+      }),
+    );
+    await waitFor(() => expect(result2.current.backendCapabilities.authoritativeWriteReadAvailable).toBe(true));
+    act(() => result2.current.openBuilder("AGD-R1"));
+    act(() => {
+      result2.current.composerManager.setDraft(
+        {
+          agendaId: "AGD-R1",
+          versionNumber: 1,
+          itemId: "AGD-C1",
+          mode: "write",
+          userId: "USR-MKR",
+          tenantId: "T-1",
+        },
+        "<pre>  line 1\n  line 2</pre>",
+      );
+    });
     await act(async () => {
-      saved = await result.current.handleHeaderSaveDraft();
+      saved = await result2.current.handleHeaderSaveDraft();
     });
     expect(saved).toBe(true);
     expect(serverChildRev).toBe("9007199254740994");
@@ -416,7 +456,7 @@ describe("Convay Agenda Maker Phase 1 Gemini Master — Rev04 Continuous Closure
     forceStaleEqualRevision = true;
     returnCorrelatedNoOp = true;
     act(() => {
-      result.current.composerManager.setDraft(
+      result2.current.composerManager.setDraft(
         {
           agendaId: "AGD-R1",
           versionNumber: 1,
@@ -429,7 +469,7 @@ describe("Convay Agenda Maker Phase 1 Gemini Master — Rev04 Continuous Closure
       );
     });
     await act(async () => {
-      saved = await result.current.handleHeaderSaveDraft();
+      saved = await result2.current.handleHeaderSaveDraft();
     });
     expect(saved).toBe(true);
   });
@@ -649,7 +689,12 @@ describe("Convay Agenda Maker Phase 1 Gemini Master — Rev04 Continuous Closure
             ok: true,
             request_id: req.request_id,
             revision: rootRev.toString(),
-            data: { root: items[0], items, links },
+            data: {
+              root: items[0],
+              items,
+              links,
+              item_revisions: Object.fromEntries(items.map((it) => [it.id, rootRev.toString()])),
+            },
           };
         }
         if (op === "item_mutate") {
