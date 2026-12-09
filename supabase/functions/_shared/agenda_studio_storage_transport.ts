@@ -46,7 +46,7 @@ function validate(c:StudioStorageClaim,kind:"upload"|"download"){
 }
 async function readBounded(response:Response,expected:number){
  const length=response.headers.get("content-length");
- if(length!==null&&(!/^\d+$/.test(length)||Number(length)!==expected))fail("INVALID_STATE");
+ if(length!==null&&(!/^\d+$/.test(length)||Number(length)!==expected)){await response.body?.cancel();fail("INVALID_STATE")}
  if(!response.body)fail("INVALID_STATE");
  const out=new Uint8Array(expected);let offset=0;
  const reader=response.body!.getReader();
@@ -72,8 +72,8 @@ export function createStudioStorageTransport(config:{origin:string;serviceKey:st
   let response:Response;
   try{response=await fetch(origin+"/storage/v1/object/authenticated/"+c.bucket+"/"+p,{headers:h,redirect:"error",cache:"no-store",signal:AbortSignal.timeout(30000)})}
   catch{fail("DEPENDENCY_UNAVAILABLE")}
-  if(!response.ok)fail("DEPENDENCY_UNAVAILABLE");
-  if(response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!==c.mime_type)fail("INVALID_STATE");
+  if(!response.ok){await response.body?.cancel();fail("DEPENDENCY_UNAVAILABLE")}
+  if(response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!==c.mime_type){await response.body?.cancel();fail("INVALID_STATE")}
   let data:Uint8Array;
   try{data=await readBounded(response,c.bytes)}catch(e){if(e instanceof StudioStorageFailure)throw e;fail("DEPENDENCY_UNAVAILABLE")}
   if(await digest(data)!==c.sha256)fail("INVALID_STATE");
@@ -92,8 +92,9 @@ export function createStudioStorageTransport(config:{origin:string;serviceKey:st
    try{response=await fetch(origin+"/storage/v1/object/"+c.bucket+"/"+p,{method:"POST",headers:h,body:new Uint8Array(bytes),redirect:"error",signal:AbortSignal.timeout(30000)})}
    catch{fail("UNKNOWN_COMMIT")}
    // No delete, overwrite or success inference after a lost response.
-   if(!response.ok)fail("UNKNOWN_COMMIT");
+   const ok=response.ok;
    await response.body?.cancel();
+   if(!ok)fail("UNKNOWN_COMMIT");
    return {stored:true as const,storage_path:c.storage_path};
   },
   // Recheck current pin before and after transport. Callback must query trusted SQL

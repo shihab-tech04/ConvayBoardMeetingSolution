@@ -312,8 +312,24 @@ BEGIN
  INSERT INTO public.convay_role_permissions VALUES(1,'gov_body_view'),(1,'doc_view');
  INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by) VALUES
  ('bms.govbodies','body-1','{"body_id":"body-1","body_name":"Board","status":"Active"}',t,a),
- ('bms.memberships','mem-a',jsonb_build_object('member_user_id',a,'body_id','body-1','status','Active','start_date','2020-01-01'),t,a),
- ('bms.memberships','mem-b',jsonb_build_object('member_user_id',b,'body_id','body-1','status','Active','start_date','2020-01-01'),t,a);
+ ('bms.governance_memberships','mem-a',jsonb_build_object('user_id',a,'gov_body_id','body-1','status','active','start_date','2020-01-01'),t,a),
+ ('bms.governance_memberships','mem-b',jsonb_build_object('user_id',b,'gov_body_id','body-1','status','active','start_date','2020-01-01'),t,a);
+ IF NOT convay_private.studio_recipient_eligible(t,a,b,'body-1','Internal','to') THEN RAISE EXCEPTION 'canonical governance identity rejected'; END IF;n:=n+1;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by) VALUES
+ ('bms.memberships','legacy-mem-b',jsonb_build_object('member_user_id',b,'body_id','body-1','status','Active','start_date','2020-01-01'),t,a);
+ UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{status}','"inactive"') WHERE entity_key='bms.governance_memberships' AND record_id='mem-b';
+ IF convay_private.studio_recipient_eligible(t,a,b,'body-1','Internal','to') THEN RAISE EXCEPTION 'inactive canonical member or legacy fallback accepted'; END IF;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{status}','"active"') WHERE entity_key='bms.governance_memberships' AND record_id='mem-b';
+ INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by)
+ SELECT entity_key,'duplicate-mem-b',payload,tenant_id,created_by FROM public.convay_entity_records WHERE entity_key='bms.governance_memberships' AND record_id='mem-b';
+ IF convay_private.studio_recipient_eligible(t,a,b,'body-1','Internal','to') THEN RAISE EXCEPTION 'ambiguous canonical membership accepted'; END IF;n:=n+1;
+ DELETE FROM public.convay_entity_records WHERE entity_key='bms.governance_memberships' AND record_id='duplicate-mem-b';
+ UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{end_date}','"2020-01-02"') WHERE entity_key='bms.governance_memberships' AND record_id='mem-b';
+ IF convay_private.studio_recipient_eligible(t,a,b,'body-1','Internal','to') THEN RAISE EXCEPTION 'expired membership accepted'; END IF;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=payload-'end_date' WHERE entity_key='bms.governance_memberships' AND record_id='mem-b';
+ UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{start_date}','"2026-02-30"') WHERE entity_key='bms.governance_memberships' AND record_id='mem-b';
+ IF convay_private.studio_recipient_eligible(t,a,b,'body-1','Internal','to') THEN RAISE EXCEPTION 'invalid effective date accepted'; END IF;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{start_date}','"2020-01-01"') WHERE entity_key='bms.governance_memberships' AND record_id='mem-b';
  rq:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',NULL,'version_no',NULL,'expected_revision',NULL,'args',jsonb_build_object('title','Integrated draft','to_user_ids',jsonb_build_array(b),'cc_user_ids','[]'::jsonb));
  o:=convay_private.studio_dispatch_phase1(t,'setup_create',rq);
  IF o->>'ok'<>'true' OR o->>'outcome'<>'committed' THEN RAISE EXCEPTION 'dispatch create failed %',o; END IF;

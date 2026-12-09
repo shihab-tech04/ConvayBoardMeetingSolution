@@ -14,7 +14,8 @@ async function denied(f:()=>Promise<unknown>,code:string){
 Deno.test("real private local Storage: immutable write, provider bytes, denials and no publication",async()=>{
  const bucket="agenda-staging";
  const create=await fetch(origin+"/storage/v1/bucket",{method:"POST",headers:{...h(service),"Content-Type":"application/json"},body:JSON.stringify({id:bucket,name:bucket,public:false,file_size_limit:15728640})});
- assert(create.ok,"Private disposable staging bucket creation failed");
+ const created=create.ok;await create.body?.cancel();
+ assert(created,"Private disposable staging bucket creation failed");
  const info=await fetch(origin+"/storage/v1/bucket/"+bucket,{headers:h(service)});
  assert(info.ok&&(await info.json()).public===false,"Staging bucket not private");
  const id=crypto.randomUUID(),tenant=crypto.randomUUID(),root="AGD-LOCAL-TEST",p=tenant+"/"+hex(new TextEncoder().encode(root))+"/"+id+"/original";

@@ -1,6 +1,7 @@
 -- C04 internal eligibility. No public grant or implicit Super Admin bypass.
--- Existing governance memberships do not prove a stable user-ID mapping; body-scoped
--- queries require the approved stable member_user_id field. Names are never matched.
+-- Use the canonical bms.governance_memberships UUID identity contract from the
+-- authoritative template runtime and lifecycle source. Never infer legacy names.
+-- If its registry is not deployed/populated, body-scoped access fails closed.
 CREATE OR REPLACE FUNCTION convay_private.studio_user_has_grant(p_tenant uuid,p_user uuid,p_permission text)
 RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' AS $$
  SELECT EXISTS (
@@ -55,19 +56,18 @@ BEGIN
   SELECT payload INTO b FROM public.convay_entity_records
    WHERE entity_key='bms.govbodies' AND tenant_id=p_tenant AND record_id=p_body AND payload->>'status'='Active';
   IF NOT FOUND OR NOT convay_private.studio_user_has_grant(p_tenant,p_actor,'gov_body_view') OR
-     NOT EXISTS (
-      SELECT 1 FROM public.convay_entity_records m WHERE m.entity_key='bms.memberships' AND m.tenant_id=p_tenant
-       AND m.payload->>'member_user_id'=p_actor::text AND m.payload->>'status'='Active'
-       AND m.payload->>'body_id' IN (p_body,b->>'body_id')
+     (SELECT count(*) FROM public.convay_entity_records m WHERE m.entity_key='bms.governance_memberships' AND m.tenant_id=p_tenant
+       AND m.payload->>'user_id'=p_actor::text AND m.payload->>'status'='active'
+       AND m.payload->>'gov_body_id'=COALESCE(NULLIF(b->>'body_id',''),p_body)
        AND convay_private.studio_membership_date(m.payload->>'start_date')<=current_date
        AND (NULLIF(m.payload->>'end_date','') IS NULL OR convay_private.studio_membership_date(m.payload->>'end_date')>=current_date)
-    ) OR NOT EXISTS (
-      SELECT 1 FROM public.convay_entity_records m WHERE m.entity_key='bms.memberships' AND m.tenant_id=p_tenant
-       AND m.payload->>'member_user_id'=p_user::text AND m.payload->>'status'='Active'
-       AND m.payload->>'body_id' IN (p_body,b->>'body_id')
+     )<>1 OR (
+      SELECT count(*) FROM public.convay_entity_records m WHERE m.entity_key='bms.governance_memberships' AND m.tenant_id=p_tenant
+       AND m.payload->>'user_id'=p_user::text AND m.payload->>'status'='active'
+       AND m.payload->>'gov_body_id'=COALESCE(NULLIF(b->>'body_id',''),p_body)
        AND convay_private.studio_membership_date(m.payload->>'start_date')<=current_date
        AND (NULLIF(m.payload->>'end_date','') IS NULL OR convay_private.studio_membership_date(m.payload->>'end_date')>=current_date)
-    ) THEN RETURN false; END IF;
+     )<>1 THEN RETURN false; END IF;
  END IF;
  RETURN true;
 END $$;
