@@ -26,6 +26,17 @@ BEGIN
  END IF;
  RETURN v_actor;
 END $$;
+CREATE OR REPLACE FUNCTION convay_private.studio_membership_date(p_value text) RETURNS date
+LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER SET search_path='' AS $$
+DECLARE d date;
+BEGIN
+ IF p_value IS NULL OR p_value !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN RETURN NULL; END IF;
+ BEGIN d:=p_value::date; EXCEPTION WHEN datetime_field_overflow OR invalid_datetime_format THEN RETURN NULL; END;
+ IF to_char(d,'YYYY-MM-DD')<>p_value THEN RETURN NULL; END IF;
+ RETURN d;
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_membership_date(text) FROM PUBLIC,anon,authenticated;
+
 CREATE OR REPLACE FUNCTION convay_private.studio_recipient_eligible(
  p_tenant uuid,p_actor uuid,p_user uuid,p_body text,p_confidentiality text,p_kind text
 ) RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
@@ -48,16 +59,14 @@ BEGIN
       SELECT 1 FROM public.convay_entity_records m WHERE m.entity_key='bms.memberships' AND m.tenant_id=p_tenant
        AND m.payload->>'member_user_id'=p_actor::text AND m.payload->>'status'='Active'
        AND m.payload->>'body_id' IN (p_body,b->>'body_id')
-       AND NULLIF(m.payload->>'start_date','') IS NOT NULL
-       AND m.payload->>'start_date'<=current_date::text
-       AND (NULLIF(m.payload->>'end_date','') IS NULL OR m.payload->>'end_date'>=current_date::text)
+       AND convay_private.studio_membership_date(m.payload->>'start_date')<=current_date
+       AND (NULLIF(m.payload->>'end_date','') IS NULL OR convay_private.studio_membership_date(m.payload->>'end_date')>=current_date)
     ) OR NOT EXISTS (
       SELECT 1 FROM public.convay_entity_records m WHERE m.entity_key='bms.memberships' AND m.tenant_id=p_tenant
        AND m.payload->>'member_user_id'=p_user::text AND m.payload->>'status'='Active'
        AND m.payload->>'body_id' IN (p_body,b->>'body_id')
-       AND NULLIF(m.payload->>'start_date','') IS NOT NULL
-       AND m.payload->>'start_date'<=current_date::text
-       AND (NULLIF(m.payload->>'end_date','') IS NULL OR m.payload->>'end_date'>=current_date::text)
+       AND convay_private.studio_membership_date(m.payload->>'start_date')<=current_date
+       AND (NULLIF(m.payload->>'end_date','') IS NULL OR convay_private.studio_membership_date(m.payload->>'end_date')>=current_date)
     ) THEN RETURN false; END IF;
  END IF;
  RETURN true;
