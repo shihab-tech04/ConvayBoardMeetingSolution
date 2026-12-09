@@ -1,0 +1,36 @@
+name: Convay authorized native recovery connection gate
+on:
+  push:
+    branches: [infra/native-connectivity-preflight-20261203]
+    paths: ['.github/workflows/convay-native-authorized-recovery-preflight.yml']
+permissions: {}
+jobs:
+  native:
+    environment: convay-recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify existing restricted recovery credential handoff
+        shell: bash
+        env:
+          CONVAY_PGUSER: ${{ secrets.CONVAY_PGUSER }}
+          CONVAY_PGPASSWORD: ${{ secrets.CONVAY_PGPASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CONVAY_PGUSER" ] || [ -z "$CONVAY_PGPASSWORD" ]; then
+            echo "::error::Required native recovery credentials are unavailable in the existing restricted environment."
+            exit 1
+          fi
+          umask 077
+          curl --fail --silent --show-error --proto '=https' --max-time 30 https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt -o "$RUNNER_TEMP/supabase-root-ca.crt"
+          # Refuse unexpected account/project bindings. No password or identity printed.
+          case "$CONVAY_PGUSER" in *.cnrueblhgvdonplirlhv) ;; *) echo "::error::Unexpected pooler project binding"; exit 1;; esac
+          export PGUSER="$CONVAY_PGUSER" PGPASSWORD="$CONVAY_PGPASSWORD"
+          export PGHOST=aws-0-ap-south-1.pooler.supabase.com PGPORT=5432 PGDATABASE=postgres PGSSLMODE=verify-full PGSSLROOTCERT=/recovery-ca.crt PGCONNECT_TIMEOUT=15
+          unset CONVAY_PGUSER CONVAY_PGPASSWORD
+          docker pull postgres:17.11 >/dev/null
+          docker run --rm -e PGUSER -e PGPASSWORD -e PGHOST -e PGPORT -e PGDATABASE -e PGSSLMODE -e PGSSLROOTCERT -e PGCONNECT_TIMEOUT -v "$RUNNER_TEMP/supabase-root-ca.crt:/recovery-ca.crt:ro" postgres:17.11 psql -XAt -v ON_ERROR_STOP=1 -c "select 'NATIVE_TLS_AUTH_READONLY_OK' where current_database()='postgres' and current_setting('server_version_num')::int between 170000 and 179999 and exists(select 1 from pg_stat_ssl where pid=pg_backend_pid() and ssl);" > "$RUNNER_TEMP/native-gate.out" 2> "$RUNNER_TEMP/native-gate.err" || { echo "::error::Native TLS-auth connection failed; credentials not printed."; exit 1; }
+          grep -Fx 'NATIVE_TLS_AUTH_READONLY_OK' "$RUNNER_TEMP/native-gate.out"
+          rm -f "$RUNNER_TEMP/native-gate.out" "$RUNNER_TEMP/native-gate.err"
+          unset PGUSER PGPASSWORD
+          echo "Authorized native connection passed; no export, database write or credential artifact."
