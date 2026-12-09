@@ -123,7 +123,7 @@ assert out["ok"] is False and out["code"]=="FORBIDDEN" and out["outcome"]=="defi
 assert out["root_id"] is None and out["version_no"] is None
 assert invoke(mt,tenant,"setup_create",create)==out
 lookup={"request_id":create["request_id"],"args":{"lookup_request_id":create["request_id"],"expected_operation":"setup_create"}}
-assert invoke(mt,tenant,"result",lookup)==out
+assert invoke(mt,tenant,"result",lookup)=={**out,"status":"rejected","draft_status":out["status"]}
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.agenda';",tuples=True)==n_before
 for table in ["studio_versions","studio_events","studio_uploads","studio_attachment_link","studio_transfer_tickets"]:
     assert sql("select count(*) from convay_private."+table+";",tuples=True)=="0"

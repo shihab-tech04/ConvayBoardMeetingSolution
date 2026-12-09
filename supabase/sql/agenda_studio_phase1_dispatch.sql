@@ -5,9 +5,13 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 DECLARE actor uuid; req uuid; root text; ver int; exp jsonb; a jsonb; d jsonb; prior jsonb; v convay_private.studio_versions; op text:=p_operation; keys text[]; err text; code text; msg text; mutation boolean; original_op text;
 BEGIN
  actor:=convay_private.studio_require_maker(p_tenant);
- IF jsonb_typeof(p_request) IS DISTINCT FROM 'object' OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_request) k WHERE k NOT IN ('request_id','root_id','version_no','expected_revision','args'))
+ IF jsonb_typeof(p_request) IS DISTINCT FROM 'object' OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_request) k WHERE k NOT IN ('request_id','root_id','version_no','expected_revision','args','tenant_id'))
  OR jsonb_typeof(p_request->'request_id') IS DISTINCT FROM 'string' OR p_request->>'request_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
  OR jsonb_typeof(p_request->'args') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'Invalid request envelope' USING ERRCODE='22023'; END IF;
+ -- A tenant hint never grants authority; match only the already validated server scope.
+ IF p_request ? 'tenant_id' AND p_request->'tenant_id' <> 'null'::jsonb
+ AND (jsonb_typeof(p_request->'tenant_id') IS DISTINCT FROM 'string' OR p_request->>'tenant_id' IS DISTINCT FROM p_tenant::text)
+ THEN RAISE EXCEPTION 'Tenant context mismatch' USING ERRCODE='42501'; END IF;
  req:=(p_request->>'request_id')::uuid;a:=p_request->'args';root:=p_request->>'root_id';exp:=NULLIF(p_request->'expected_revision','null'::jsonb);
  IF root IS NOT NULL AND (jsonb_typeof(p_request->'root_id')<>'string' OR length(root) NOT BETWEEN 1 AND 180 OR root<>btrim(root)) THEN RAISE EXCEPTION 'Invalid root identity' USING ERRCODE='22023'; END IF;
  IF p_request->>'version_no' IS NOT NULL THEN
@@ -18,7 +22,7 @@ BEGIN
  mutation:=op IN ('setup_create','setup_update','draft_save_batch','item_mutate','attachment_reserve','attachment_complete','attachment_link','attachment_unlink','template_confirm');
  keys:=CASE op
  WHEN 'capabilities' THEN ARRAY[]::text[]
- WHEN 'result' THEN ARRAY['lookup_request_id','expected_operation']
+ WHEN 'result' THEN ARRAY['lookup_request_id','expected_operation','expected_version_no']
  WHEN 'setup_create' THEN ARRAY['title','to_user_ids','cc_user_ids']
  WHEN 'setup_update' THEN ARRAY['title','to_user_ids','cc_user_ids']
  WHEN 'draft_read' THEN ARRAY[]::text[]
@@ -27,7 +31,7 @@ BEGIN
  WHEN 'recipients_search' THEN ARRAY['query','body_id','confidentiality','kind','cursor']
  WHEN 'attachment_list_library' THEN ARRAY['query','cursor']
  WHEN 'attachment_reserve' THEN ARRAY['item_id','file_name','mime_type','bytes','sha256']
- WHEN 'attachment_complete' THEN ARRAY['item_id','upload_id']
+ WHEN 'attachment_complete' THEN ARRAY['item_id','upload_id','file_name','mime_type','bytes','sha256','storage_path']
  WHEN 'attachment_link' THEN ARRAY['item_id','origin','upload_id','document_id','document_version_id']
  WHEN 'attachment_unlink' THEN ARRAY['item_id','link_id']
  WHEN 'attachment_read' THEN ARRAY['item_id','link_id']
@@ -47,9 +51,11 @@ BEGIN
   IF original_op IS NULL OR original_op NOT IN ('setup_create','setup_update','draft_save_batch','item_mutate','attachment_reserve','attachment_complete','attachment_link','attachment_unlink','template_confirm')
   OR a->>'lookup_request_id' IS DISTINCT FROM req::text OR exp IS NOT NULL
   OR ((root IS NULL OR ver IS NULL) AND NOT(original_op='setup_create' AND root IS NULL AND ver IS NULL)) THEN RAISE EXCEPTION 'Exact original request scope required' USING ERRCODE='22023'; END IF;
+  IF a ? 'expected_version_no' AND (jsonb_typeof(a->'expected_version_no') IS DISTINCT FROM 'number' OR a->>'expected_version_no' IS DISTINCT FROM ver::text) THEN RAISE EXCEPTION 'Lookup version mismatch' USING ERRCODE='22023'; END IF;
   d:=convay_private.studio_lookup_receipt(p_tenant,original_op,req,root,ver);
-  IF d->>'code'='UNKNOWN_COMMIT' THEN RETURN d||jsonb_build_object('operation',original_op,'root_id',root,'version_no',ver,'tenant_id',p_tenant,'actor_id',actor,'outcome','unknown'); END IF;
-  RETURN d;
+  IF d->>'code'='UNKNOWN_COMMIT' THEN RETURN d||jsonb_build_object('operation',original_op,'root_id',root,'version_no',ver,'tenant_id',p_tenant,'actor_id',actor,'outcome','unknown','status','unknown'); END IF;
+  -- Preserve stored receipt and business state; expose explicit terminal lookup status only on the read adapter.
+  RETURN d||jsonb_build_object('status',CASE WHEN d->>'ok'='true' THEN 'committed' ELSE 'rejected' END,'draft_status',d->'status');
  END IF;
  IF op IN ('capabilities','setup_create') THEN
   IF root IS NOT NULL OR ver IS NOT NULL OR exp IS NOT NULL THEN RAISE EXCEPTION 'Unexpected create or capability scope' USING ERRCODE='22023'; END IF;
@@ -95,6 +101,15 @@ BEGIN
     d:=convay_private.studio_reserve_attachment(p_tenant,root,ver,exp,a->>'item_id',a->>'file_name',a->>'mime_type',(a->>'bytes')::bigint,a->>'sha256')-'storage_path';
    WHEN 'attachment_complete' THEN
     IF p_trusted_transfer IS NOT TRUE OR p_storage_version IS NULL OR p_stored_bytes IS NULL THEN RAISE EXCEPTION 'Certified private transfer not enabled' USING ERRCODE='23503'; END IF;
+    -- Optional wire metadata is a correlation check, never evidence of provider content.
+    IF (a ? 'file_name' OR a ? 'mime_type' OR a ? 'bytes' OR a ? 'sha256' OR a ? 'storage_path') AND NOT EXISTS(
+     SELECT 1 FROM convay_private.studio_uploads u WHERE u.tenant_id=p_tenant AND u.root_id=root AND u.version_no=ver AND u.upload_id=(a->>'upload_id')::uuid AND u.reserved_item_id=a->>'item_id' AND u.creator_id=actor
+     AND (NOT a ? 'file_name' OR a->>'file_name'=u.file_name)
+     AND (NOT a ? 'mime_type' OR a->>'mime_type'=u.mime_type)
+     AND (NOT a ? 'bytes' OR (jsonb_typeof(a->'bytes')='number' AND a->>'bytes'=u.bytes::text))
+     AND (NOT a ? 'sha256' OR a->>'sha256'=u.sha256)
+     AND (NOT a ? 'storage_path' OR a->>'storage_path' IN ('',u.storage_path))
+     ) THEN RAISE EXCEPTION 'Reservation metadata mismatch' USING ERRCODE='23514'; END IF;
     d:=convay_private.studio_complete_stored_attachment(p_tenant,root,ver,exp,a->>'item_id',(a->>'upload_id')::uuid,p_storage_version,p_stored_bytes);
    WHEN 'attachment_link' THEN
     IF a->>'origin'='staged' AND NOT (a ? 'document_id' OR a ? 'document_version_id') THEN
@@ -114,7 +129,7 @@ BEGIN
   IF op='setup_create' THEN root:=NULL;ver:=NULL;v:=NULL; END IF;
   code:=CASE err WHEN '40001' THEN 'CONFLICT' WHEN '23503' THEN 'DEPENDENCY_UNAVAILABLE' WHEN '42501' THEN 'FORBIDDEN' WHEN '23514' THEN 'INVALID_STATE' WHEN '23505' THEN 'CONFLICT' ELSE 'VALIDATION' END;
   msg:=CASE code WHEN 'CONFLICT' THEN 'Draft revision conflict' WHEN 'DEPENDENCY_UNAVAILABLE' THEN 'Required dependency unavailable' WHEN 'FORBIDDEN' THEN 'Operation not permitted' WHEN 'INVALID_STATE' THEN 'Operation is not valid for the current draft state' ELSE 'Invalid operation input' END;
-  d:=jsonb_build_object('ok',false,'request_id',req,'operation',op,'root_id',root,'version_no',ver,'revision',v.revision::text,'tenant_id',p_tenant,'actor_id',actor,'code',code,'message',msg,'retryable',code IN ('CONFLICT','DEPENDENCY_UNAVAILABLE'),'outcome','definitive_noncommit','server_time',statement_timestamp());
+  d:=jsonb_build_object('ok',false,'request_id',req,'operation',op,'root_id',root,'version_no',ver,'revision',v.revision::text,'tenant_id',p_tenant,'actor_id',actor,'code',code,'message',msg,'status','rejected','retryable',code IN ('CONFLICT','DEPENDENCY_UNAVAILABLE'),'outcome','definitive_noncommit','server_time',statement_timestamp());
   INSERT INTO convay_private.studio_requests(tenant_id,actor_id,operation,request_id,root_id,version_no,input_hash,result)
   VALUES(p_tenant,actor,op,req,root,ver,encode(sha256(convert_to(p_request::text,'UTF8')),'hex'),d);
   RETURN d;
