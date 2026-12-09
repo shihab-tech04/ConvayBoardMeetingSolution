@@ -1,10 +1,17 @@
 import { canonicalizeJsonValue, createStudioRequestId } from "./agendaStudioApi";
 import type { AgendaStudioRpcOperation } from "./agendaStudioApi";
 
-export type CoordinatedOperationStatus = "in_flight" | "unknown_commit";
+export type CoordinatedOperationStatus =
+  | "pending"
+  | "in_flight"
+  | "acknowledged_awaiting_verification"
+  | "unknown_commit"
+  | "verified"
+  | "definitive_rejection";
 
 export interface CoordinatedOperationRecord<TPayload = Record<string, unknown>> {
   scopeKey: string;
+  rootVersionLockKey: string;
   operation: AgendaStudioRpcOperation;
   rootId: string | null;
   versionNo: number | null;
@@ -14,7 +21,9 @@ export interface CoordinatedOperationRecord<TPayload = Record<string, unknown>> 
   immutablePayload: TPayload;
   fingerprint: string;
   status: CoordinatedOperationStatus;
+  lastAckEnvelope?: unknown;
   createdAtIso: string;
+  updatedAtIso?: string;
 }
 
 export function buildOperationScopeKey(params: {
@@ -27,6 +36,23 @@ export function buildOperationScopeKey(params: {
 }): string {
   const { tenantId, userId, rootId, versionNo, operation, targetId } = params;
   return `${tenantId || "default"}::${userId || "anon"}::${rootId || "new"}::v${versionNo ?? 1}::${operation}::${targetId || "root"}`;
+}
+
+export function extractRootVersionLockKey(scopeKey: string): string {
+  const parts = scopeKey.split("::");
+  if (parts.length >= 4) {
+    return `${parts[0]}::${parts[1]}::${parts[2]}::${parts[3]}`;
+  }
+  return scopeKey;
+}
+
+export function isUnresolvedOperationStatus(status: CoordinatedOperationStatus): boolean {
+  return (
+    status === "pending" ||
+    status === "in_flight" ||
+    status === "acknowledged_awaiting_verification" ||
+    status === "unknown_commit"
+  );
 }
 
 export function computeStableOperationFingerprint(value: unknown): string {
@@ -49,16 +75,53 @@ function freezeDeepClone<T>(value: T): T {
 }
 
 /**
- * R4-02: Scoped in-memory coordinator preserving deterministic RFC 4122 request_id,
+ * R4-02 / R5-01: Scoped in-memory coordinator preserving deterministic RFC 4122 request_id,
  * expected_revision, and frozen immutable payload across UNKNOWN_COMMIT retries while
- * cleanly separating retries of the same edit from genuinely new logical edits.
+ * serializing in-flight / acknowledged-awaiting-verification / unknown-commit mutations
+ * per (tenantId, userId, rootId, versionNo) and preventing duplicate in-flight dispatch
+ * or in-flight record overwrite.
  * Strictly non-persistent (never caches signed URLs, tokens, or confidential payloads).
  */
 export class PendingOperationCoordinator {
   private entries = new Map<string, CoordinatedOperationRecord>();
 
   getPending(scopeKey: string): CoordinatedOperationRecord | undefined {
-    return this.entries.get(scopeKey);
+    const exact = this.entries.get(scopeKey);
+    if (exact && isUnresolvedOperationStatus(exact.status)) {
+      return exact;
+    }
+    return undefined;
+  }
+
+  getPendingForRoot(
+    tenantId: string,
+    userId: string,
+    rootId?: string | null,
+    versionNo?: number | null,
+  ): CoordinatedOperationRecord | undefined {
+    const lockKey = `${tenantId || "default"}::${userId || "anon"}::${rootId || "new"}::v${versionNo ?? 1}`;
+    for (const entry of this.entries.values()) {
+      if (entry.rootVersionLockKey === lockKey && isUnresolvedOperationStatus(entry.status)) {
+        return entry;
+      }
+    }
+    return undefined;
+  }
+
+  private findUnresolvedForScopeOrRoot<TPayload>(
+    scopeKey: string,
+    rootVersionLockKey: string,
+  ): CoordinatedOperationRecord<TPayload> | undefined {
+    const exact = this.entries.get(scopeKey) as CoordinatedOperationRecord<TPayload> | undefined;
+    if (exact && isUnresolvedOperationStatus(exact.status)) {
+      return exact;
+    }
+    for (const entry of this.entries.values()) {
+      if (entry.rootVersionLockKey === rootVersionLockKey && isUnresolvedOperationStatus(entry.status)) {
+        return entry as CoordinatedOperationRecord<TPayload>;
+      }
+    }
+    return undefined;
   }
 
   prepareOperation<TPayload>(params: {
@@ -74,6 +137,8 @@ export class PendingOperationCoordinator {
   }):
     | {
         blockedByUnknownCommit: true;
+        blockedByInFlight: boolean;
+        blockedReason: CoordinatedOperationStatus;
         existing: CoordinatedOperationRecord<TPayload>;
       }
     | {
@@ -89,26 +154,38 @@ export class PendingOperationCoordinator {
       expectedRevision: params.expectedRevision,
       logicalInput: params.logicalInput,
     });
-    const existing = this.entries.get(params.scopeKey) as CoordinatedOperationRecord<TPayload> | undefined;
+    const rootVersionLockKey = extractRootVersionLockKey(params.scopeKey);
+    const existing = this.findUnresolvedForScopeOrRoot<TPayload>(params.scopeKey, rootVersionLockKey);
+
     if (existing) {
-      if (existing.fingerprint === fingerprint) {
+      // R5-01: ONLY allow reuse when the exact same scopeKey & fingerprint is retrying from "unknown_commit".
+      // If an operation is currently "pending", "in_flight", or "acknowledged_awaiting_verification",
+      // NEVER dispatch the same input a second time and NEVER allow a different input to overwrite the record.
+      if (
+        existing.scopeKey === params.scopeKey &&
+        existing.fingerprint === fingerprint &&
+        existing.status === "unknown_commit"
+      ) {
+        existing.status = "in_flight";
+        existing.updatedAtIso = new Date().toISOString();
         return {
           blockedByUnknownCommit: false,
-          reusedFromUnknown: existing.status === "unknown_commit",
+          reusedFromUnknown: true,
           record: existing,
         };
       }
-      if (existing.status === "unknown_commit") {
-        return {
-          blockedByUnknownCommit: true,
-          existing,
-        };
-      }
+      return {
+        blockedByUnknownCommit: true,
+        blockedByInFlight: existing.status !== "unknown_commit",
+        blockedReason: existing.status,
+        existing,
+      };
     }
 
     const nowIso = new Date().toISOString();
     const record: CoordinatedOperationRecord<TPayload> = {
       scopeKey: params.scopeKey,
+      rootVersionLockKey,
       operation: params.operation,
       rootId: params.rootId ?? null,
       versionNo: params.versionNo ?? null,
@@ -119,6 +196,7 @@ export class PendingOperationCoordinator {
       fingerprint,
       status: "in_flight",
       createdAtIso: nowIso,
+      updatedAtIso: nowIso,
     };
     this.entries.set(params.scopeKey, record as CoordinatedOperationRecord);
     return {
@@ -128,15 +206,62 @@ export class PendingOperationCoordinator {
     };
   }
 
-  markUnknownCommit(scopeKey: string): void {
+  markAcknowledgedAwaitingVerification(
+    scopeKey: string,
+    expectedRequestId?: string,
+    ackEnvelope?: unknown,
+  ): boolean {
     const entry = this.entries.get(scopeKey);
-    if (entry) {
-      entry.status = "unknown_commit";
+    if (!entry) return false;
+    if (expectedRequestId && entry.requestId !== expectedRequestId) return false;
+    entry.status = "acknowledged_awaiting_verification";
+    if (ackEnvelope !== undefined) {
+      entry.lastAckEnvelope = ackEnvelope;
     }
+    entry.updatedAtIso = new Date().toISOString();
+    return true;
   }
 
-  clearScopeKey(scopeKey: string): void {
+  markUnknownCommit(
+    scopeKey: string,
+    expectedRequestId?: string,
+    options?: { clearAck?: boolean },
+  ): boolean {
+    const entry = this.entries.get(scopeKey);
+    if (!entry) return false;
+    if (expectedRequestId && entry.requestId !== expectedRequestId) return false;
+    entry.status = "unknown_commit";
+    if (options?.clearAck) {
+      entry.lastAckEnvelope = undefined;
+    }
+    entry.updatedAtIso = new Date().toISOString();
+    return true;
+  }
+
+  markVerifiedAndClear(scopeKey: string, expectedRequestId?: string): boolean {
+    const entry = this.entries.get(scopeKey);
+    if (!entry) return false;
+    if (expectedRequestId && entry.requestId !== expectedRequestId) return false;
+    entry.status = "verified";
     this.entries.delete(scopeKey);
+    return true;
+  }
+
+  markDefinitiveRejectionAndClear(scopeKey: string, expectedRequestId?: string): boolean {
+    const entry = this.entries.get(scopeKey);
+    if (!entry) return false;
+    if (expectedRequestId && entry.requestId !== expectedRequestId) return false;
+    entry.status = "definitive_rejection";
+    this.entries.delete(scopeKey);
+    return true;
+  }
+
+  clearScopeKey(scopeKey: string, expectedRequestId?: string): boolean {
+    const entry = this.entries.get(scopeKey);
+    if (!entry) return false;
+    if (expectedRequestId && entry.requestId !== expectedRequestId) return false;
+    this.entries.delete(scopeKey);
+    return true;
   }
 
   clearAllForActor(tenantId: string, userId: string): void {

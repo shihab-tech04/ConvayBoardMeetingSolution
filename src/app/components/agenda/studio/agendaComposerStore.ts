@@ -65,7 +65,7 @@ function canonicalizeTagToken(rawTag: string): { tagName: string; isClosing: boo
     const name = (match?.[1] ?? "").toLowerCase();
     return { tagName: name, isClosing: true, rendered: `</${name}>` };
   }
-  const match = /^<\s*([a-zA-Z0-9:-]+)([\s\S]*?)(\/?)\s*>$/.exec(trimmed);
+  const match = /^<\s*([a-zA-Z0-9:-]+)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)\s*>$/.exec(trimmed);
   const name = (match?.[1] ?? "").toLowerCase();
   const attrBody = (match?.[2] ?? "").trim();
   if (!attrBody) {
@@ -97,7 +97,8 @@ export function canonicalizeStructuredHtml(rawHtml: string): string {
   if (!input) return "";
 
   const tokens: Array<{ type: "tag" | "text"; raw: string; tagName?: string; isClosing?: boolean }> = [];
-  const tagOrTextRe = /(<[^>]+>|[^<]+)/g;
+  // R5-04: Quote-aware HTML tag tokenizer so '>' inside double- or single-quoted attributes is never split prematurely.
+  const tagOrTextRe = /(<(?:[^>"']|"[^"]*"|'[^']*')+>|[^<]+)/g;
   let m: RegExpExecArray | null;
   while ((m = tagOrTextRe.exec(input)) !== null) {
     const part = m[1];
@@ -215,13 +216,15 @@ export function hasSuggestionBaselineDrift(
 
 /**
  * Pure store helper managing user/tenant-scoped per-item unsaved write buffers,
- * protected AI-instruction buffers/selections, unsaved metadata patches, and per-item undo history.
+ * protected AI-instruction buffers/selections, unsaved metadata patches, per-item baseline revisions,
+ * and per-item undo history.
  * Strictly in-memory (never persisted to localStorage).
  */
 export class ScopedComposerStateManager {
   private drafts = new Map<string, string>();
   private protectedSnapshots = new Map<string, ProtectedWriteSnapshot>();
   private pendingMetaPatches = new Map<string, Record<string, unknown>>();
+  private baselineRevisions = new Map<string, string>();
   private undoStacks = new Map<string, string[]>();
   private writeGenerations = new Map<string, number>();
   private metaGenerations = new Map<string, number>();
@@ -239,6 +242,7 @@ export class ScopedComposerStateManager {
     this.drafts.clear();
     this.protectedSnapshots.clear();
     this.pendingMetaPatches.clear();
+    this.baselineRevisions.clear();
     this.undoStacks.clear();
     this.writeGenerations.clear();
     this.metaGenerations.clear();
@@ -249,6 +253,7 @@ export class ScopedComposerStateManager {
       this.drafts,
       this.protectedSnapshots,
       this.pendingMetaPatches,
+      this.baselineRevisions,
       this.undoStacks,
       this.writeGenerations,
       this.metaGenerations,
@@ -280,6 +285,39 @@ export class ScopedComposerStateManager {
     return next;
   }
 
+  setBaselineRevision(
+    agendaId: string,
+    versionNumber: number,
+    itemId: string,
+    revision: string | null | undefined,
+    scope?: { userId?: string; tenantId?: string },
+    options?: { overwrite?: boolean },
+  ): void {
+    if (!revision) return;
+    const key = this.itemScopedKey(agendaId, versionNumber, itemId, scope);
+    if (options?.overwrite || !this.baselineRevisions.has(key)) {
+      this.baselineRevisions.set(key, revision);
+    }
+  }
+
+  getBaselineRevision(
+    agendaId: string,
+    versionNumber: number,
+    itemId: string,
+    scope?: { userId?: string; tenantId?: string },
+  ): string | undefined {
+    return this.baselineRevisions.get(this.itemScopedKey(agendaId, versionNumber, itemId, scope));
+  }
+
+  clearBaselineRevision(
+    agendaId: string,
+    versionNumber: number,
+    itemId: string,
+    scope?: { userId?: string; tenantId?: string },
+  ): void {
+    this.baselineRevisions.delete(this.itemScopedKey(agendaId, versionNumber, itemId, scope));
+  }
+
   getWriteGeneration(
     agendaId: string,
     versionNumber: number,
@@ -303,16 +341,20 @@ export class ScopedComposerStateManager {
     return this.drafts.has(key) ? this.drafts.get(key)! : fallback;
   }
 
-  setDraft(params: ComposerDraftKeyParams, value: string): void {
+  setDraft(params: ComposerDraftKeyParams, value: string, baselineRevision?: string | null): void {
     this.drafts.set(composerDraftKey(params), value);
     if (params.mode === "write") {
+      const scope = {
+        userId: params.userId,
+        tenantId: params.tenantId,
+      };
       this.bumpGeneration(
         this.writeGenerations,
-        this.itemScopedKey(params.agendaId, params.versionNumber, params.itemId, {
-          userId: params.userId,
-          tenantId: params.tenantId,
-        }),
+        this.itemScopedKey(params.agendaId, params.versionNumber, params.itemId, scope),
       );
+      if (baselineRevision) {
+        this.setBaselineRevision(params.agendaId, params.versionNumber, params.itemId, baselineRevision, scope);
+      }
     }
   }
 
@@ -331,7 +373,11 @@ export class ScopedComposerStateManager {
       tenantId: scope?.tenantId,
     });
     this.drafts.delete(key);
-    this.protectedSnapshots.delete(this.itemScopedKey(agendaId, versionNumber, itemId, scope));
+    const itemKey = this.itemScopedKey(agendaId, versionNumber, itemId, scope);
+    this.protectedSnapshots.delete(itemKey);
+    if (!this.pendingMetaPatches.has(itemKey)) {
+      this.baselineRevisions.delete(itemKey);
+    }
   }
 
   // ── Protected Dirty Buffer for AI Instruction Mode (B03) ───────────────────
@@ -385,6 +431,7 @@ export class ScopedComposerStateManager {
     itemId: string,
     patch: Record<string, unknown> | null,
     scope?: { userId?: string; tenantId?: string },
+    baselineRevision?: string | null,
   ): void {
     const key = this.itemScopedKey(agendaId, versionNumber, itemId, scope);
     this.bumpGeneration(this.metaGenerations, key);
@@ -393,6 +440,9 @@ export class ScopedComposerStateManager {
       return;
     }
     this.pendingMetaPatches.set(key, patch);
+    if (baselineRevision) {
+      this.setBaselineRevision(agendaId, versionNumber, itemId, baselineRevision, scope);
+    }
   }
 
   getPendingMetaPatch(
@@ -410,7 +460,19 @@ export class ScopedComposerStateManager {
     itemId: string,
     scope?: { userId?: string; tenantId?: string },
   ): void {
-    this.pendingMetaPatches.delete(this.itemScopedKey(agendaId, versionNumber, itemId, scope));
+    const itemKey = this.itemScopedKey(agendaId, versionNumber, itemId, scope);
+    this.pendingMetaPatches.delete(itemKey);
+    const writeKey = composerDraftKey({
+      agendaId,
+      versionNumber,
+      itemId,
+      mode: "write",
+      userId: scope?.userId,
+      tenantId: scope?.tenantId,
+    });
+    if (!this.drafts.has(writeKey)) {
+      this.baselineRevisions.delete(itemKey);
+    }
   }
 
   getAllPendingMetaPatches(
@@ -441,6 +503,17 @@ export class ScopedComposerStateManager {
       const key = this.itemScopedKey(agendaId, versionNumber, itemId, scope);
       this.bumpGeneration(this.metaGenerations, key);
       this.pendingMetaPatches.delete(key);
+      const writeKey = composerDraftKey({
+        agendaId,
+        versionNumber,
+        itemId,
+        mode: "write",
+        userId: scope?.userId,
+        tenantId: scope?.tenantId,
+      });
+      if (!this.drafts.has(writeKey)) {
+        this.baselineRevisions.delete(key);
+      }
     }
   }
 
@@ -488,7 +561,8 @@ export class ScopedComposerStateManager {
     scope?: { userId?: string; tenantId?: string },
   ): void {
     for (const itemId of itemIds) {
-      this.bumpGeneration(this.writeGenerations, this.itemScopedKey(agendaId, versionNumber, itemId, scope));
+      const itemKey = this.itemScopedKey(agendaId, versionNumber, itemId, scope);
+      this.bumpGeneration(this.writeGenerations, itemKey);
       const key = composerDraftKey({
         agendaId,
         versionNumber,
@@ -498,7 +572,10 @@ export class ScopedComposerStateManager {
         tenantId: scope?.tenantId,
       });
       this.drafts.delete(key);
-      this.protectedSnapshots.delete(this.itemScopedKey(agendaId, versionNumber, itemId, scope));
+      this.protectedSnapshots.delete(itemKey);
+      if (!this.pendingMetaPatches.has(itemKey)) {
+        this.baselineRevisions.delete(itemKey);
+      }
     }
   }
 

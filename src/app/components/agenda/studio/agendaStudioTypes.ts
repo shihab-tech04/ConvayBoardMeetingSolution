@@ -285,8 +285,11 @@ export function createDefaultStudioMetadata(seed?: Partial<AgendaStudioMetadata>
   };
 }
 
-export function readAgendaStudioMetadata(agenda?: AgendaSubmission | null): AgendaStudioMetadata {
-  const raw = (agenda as AgendaExtendedSubmission | null | undefined)?.agenda_studio;
+export function readAgendaStudioMetadata(
+  agenda?: AgendaSubmission | null,
+  fallback?: AgendaStudioMetadata | null,
+): AgendaStudioMetadata {
+  const raw = (agenda as AgendaExtendedSubmission | null | undefined)?.agenda_studio ?? fallback;
   if (!raw || typeof raw !== "object") {
     const inferredApproved = agenda?.approval_status === "Approved" ? 1 : null;
     return createDefaultStudioMetadata({ approved_version: inferredApproved });

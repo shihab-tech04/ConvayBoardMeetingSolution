@@ -290,6 +290,8 @@ export function useAgendaStudioController({
   const rootSwitchEpochRef = useRef(0);
   const previewTransitionInFlightRef = useRef(false);
   const operationCoordinatorRef = useRef(new PendingOperationCoordinator());
+  const authoritativeDecimalRevisionsRef = useRef<Map<string, string>>(new Map());
+  const lastObservedExternalRevisionsRef = useRef<Map<string, string>>(new Map());
 
   const explicitTenantId = useMemo(
     () =>
@@ -328,6 +330,8 @@ export function useAgendaStudioController({
     rootSwitchEpochRef.current += 1;
     composerManager.setSessionScope(currentUser.id, activeTenantId);
     operationCoordinatorRef.current.clearAll();
+    authoritativeDecimalRevisionsRef.current.clear();
+    lastObservedExternalRevisionsRef.current.clear();
     coverDraftsRef.current.clear();
     lastSubmittedMetaByRootRef.current.clear();
     pendingCreateDraftIdRef.current = null;
@@ -424,7 +428,7 @@ export function useAgendaStudioController({
     [activeStudioMeta, sendSubject, sendMessage, activeRoot],
   );
 
-  const getDecimalRevision = useCallback(
+  const readExternalDecimalRevision = useCallback(
     (id: string): string | null => {
       if (requireAgendaRevisionDecimal) {
         try {
@@ -441,6 +445,37 @@ export function useAgendaStudioController({
       }
     },
     [requireAgendaRevision, requireAgendaRevisionDecimal],
+  );
+
+  const recordAuthoritativeRevisions = useCallback(
+    (revs: Map<string, string>) => {
+      for (const [itemId, revDec] of revs.entries()) {
+        authoritativeDecimalRevisionsRef.current.set(itemId, revDec);
+        const extDec = readExternalDecimalRevision(itemId);
+        if (extDec) {
+          lastObservedExternalRevisionsRef.current.set(itemId, extDec);
+        }
+      }
+    },
+    [readExternalDecimalRevision],
+  );
+
+  const getDecimalRevision = useCallback(
+    (id: string): string | null => {
+      const extDec = readExternalDecimalRevision(id);
+      if (extDec === null) {
+        return null;
+      }
+      const authDec = authoritativeDecimalRevisionsRef.current.get(id);
+      if (authDec) {
+        const lastObservedExt = lastObservedExternalRevisionsRef.current.get(id);
+        if (!lastObservedExt || extDec === lastObservedExt) {
+          return authDec;
+        }
+      }
+      return extDec;
+    },
+    [readExternalDecimalRevision],
   );
 
   const requireDecimalRevision = useCallback(
@@ -547,8 +582,10 @@ export function useAgendaStudioController({
     return map;
   };
 
-  // Authoritative fresh readback helper (R4-01: uses scoped draft_read when C01/C02 RPC active;
-  // preserves lossless decimal-string revisions, rejects wrong tenant/root/version, duplicates, or malformed revisions)
+  // Authoritative fresh readback helper (R4-01 / R5-02: uses scoped draft_read when C01/C02 RPC active;
+  // preserves lossless decimal-string revisions, requires every item revision, rejects missing/mismatched
+  // tenant, duplicate record IDs, inconsistent record_id vs payload.id, invalid parent/path/order, and
+  // enforces root membership for links).
   const fetchAuthoritativeAgendaTree = useCallback(
     async (
       rootId: string,
@@ -586,6 +623,31 @@ export function useAgendaStudioController({
         const revisions = new Map<string, string>();
         const byId = new Map<string, AgendaSubmission>();
 
+        const resolveRowRevision = (
+          row: AgendaSubmission,
+          explicitRev?: string | number | bigint | null,
+        ) => {
+          const mapRev =
+            (res.data.revisions ? res.data.revisions[row.id] : undefined) ??
+            (res.data.item_revisions ? res.data.item_revisions[row.id] : undefined);
+          const candidateRev =
+            mapRev ??
+            explicitRev ??
+            (row as unknown as { revision?: string | number | bigint }).revision ??
+            (row.id === rootId ? res.revision : undefined);
+          if (candidateRev !== undefined && candidateRev !== null) {
+            const dec = toRevisionDecimalString(candidateRev);
+            if (!dec) {
+              throw new Error(msgCopy.saveConflictOrStale);
+            }
+            const existingRev = revisions.get(row.id);
+            if (existingRev && existingRev !== dec) {
+              throw new Error(msgCopy.saveConflictOrStale);
+            }
+            revisions.set(row.id, dec);
+          }
+        };
+
         const ingestRow = (
           row: AgendaSubmission | null | undefined,
           explicitRev?: string | number | bigint | null,
@@ -597,45 +659,66 @@ export function useAgendaStudioController({
             throw new Error(msgCopy.serverReadbackUnavailable);
           }
           byId.set(row.id, row);
-          const candidateRev =
-            (res.data.revisions ? res.data.revisions[row.id] : undefined) ??
-            (res.data.item_revisions ? res.data.item_revisions[row.id] : undefined) ??
-            explicitRev ??
-            (row as unknown as { revision?: string | number | bigint }).revision ??
-            (row.id === rootId ? res.revision : undefined);
-          if (candidateRev !== undefined && candidateRev !== null) {
-            const dec = toRevisionDecimalString(candidateRev);
-            if (!dec) {
-              throw new Error(msgCopy.saveConflictOrStale);
-            }
-            revisions.set(row.id, dec);
-          }
+          resolveRowRevision(row, explicitRev);
         };
 
-        if (res.data.root) {
+        if (res.data.root !== undefined) {
+          if (!res.data.root || typeof res.data.root.id !== "string" || !res.data.root.id.trim()) {
+            throw new Error(msgCopy.serverReadbackUnavailable);
+          }
           ingestRow(res.data.root, res.revision);
         }
+
         if (Array.isArray(res.data.items)) {
+          const seenInItems = new Set<string>();
           for (const row of res.data.items) {
-            if (!row || (res.data.root && row.id === res.data.root.id)) continue;
+            if (!row || typeof row.id !== "string" || !row.id.trim() || seenInItems.has(row.id)) {
+              throw new Error(msgCopy.serverReadbackUnavailable);
+            }
+            seenInItems.add(row.id);
+            if (res.data.root && row.id === res.data.root.id) {
+              resolveRowRevision(row);
+              continue;
+            }
             ingestRow(row);
           }
         }
+
         if (Array.isArray(res.data.records)) {
+          const seenInRecords = new Set<string>();
           for (const rec of res.data.records) {
-            if (!rec?.payload || byId.has(rec.payload.id)) continue;
-            ingestRow(rec.payload, rec.revision);
+            if (!rec || !rec.payload || typeof rec.payload.id !== "string" || !rec.payload.id.trim()) {
+              throw new Error(msgCopy.serverReadbackUnavailable);
+            }
+            if (rec.record_id !== undefined && rec.record_id !== null && rec.record_id !== rec.payload.id) {
+              throw new Error(msgCopy.serverReadbackUnavailable);
+            }
+            if (seenInRecords.has(rec.payload.id)) {
+              throw new Error(msgCopy.serverReadbackUnavailable);
+            }
+            seenInRecords.add(rec.payload.id);
+            if (byId.has(rec.payload.id)) {
+              resolveRowRevision(rec.payload, rec.revision);
+            } else {
+              ingestRow(rec.payload, rec.revision);
+            }
           }
         }
 
         const root = byId.get(rootId);
-        if (!root || root.id !== rootId) {
+        if (!root || root.id !== rootId || Boolean(root.parent_agenda_id)) {
           throw new Error(msgCopy.serverReadbackUnavailable);
         }
+
+        const hasTenantPropOnRoot = Object.prototype.hasOwnProperty.call(root, "tenant_id");
         const rootTenant = (root as { tenant_id?: string | null }).tenant_id;
+        if (hasTenantPropOnRoot && (!rootTenant || typeof rootTenant !== "string" || rootTenant !== activeTenantId)) {
+          throw new Error(msgCopy.serverReadbackUnavailable);
+        }
         if (rootTenant && rootTenant !== activeTenantId) {
           throw new Error(msgCopy.serverReadbackUnavailable);
         }
+
         if (
           options?.expectedVersionNo !== undefined &&
           options?.expectedVersionNo !== null &&
@@ -652,17 +735,54 @@ export function useAgendaStudioController({
         }
 
         const items = Array.from(byId.values());
+        const activeOrdersByParent = new Map<string, Set<number>>();
         for (const item of items) {
-          if (item.id === rootId || item.approval_status === "Archived" || item.archived_at) continue;
-          const path = agendaBuilderPath(item.id, items);
-          if (!path || path[0]?.id !== rootId) {
+          if (!revisions.has(item.id)) {
+            throw new Error(msgCopy.saveConflictOrStale);
+          }
+          const hasItemTenantProp = Object.prototype.hasOwnProperty.call(item, "tenant_id");
+          const itemTenant = (item as { tenant_id?: string | null }).tenant_id;
+          if (hasItemTenantProp && (!itemTenant || typeof itemTenant !== "string" || itemTenant !== activeTenantId)) {
             throw new Error(msgCopy.serverReadbackUnavailable);
+          }
+          if (rootTenant && itemTenant !== rootTenant) {
+            throw new Error(msgCopy.serverReadbackUnavailable);
+          }
+          if (itemTenant && itemTenant !== activeTenantId) {
+            throw new Error(msgCopy.serverReadbackUnavailable);
+          }
+
+          if (item.id === rootId) continue;
+          if (!item.parent_agenda_id || !byId.has(item.parent_agenda_id)) {
+            throw new Error(msgCopy.serverReadbackUnavailable);
+          }
+          if (item.approval_status === "Archived" || item.archived_at) continue;
+          const path = agendaBuilderPath(item.id, items);
+          if (!path || path[0]?.id !== rootId || path.length > 3) {
+            throw new Error(msgCopy.serverReadbackUnavailable);
+          }
+          if (item.agenda_level !== undefined && item.agenda_level !== path.length) {
+            throw new Error(msgCopy.serverReadbackUnavailable);
+          }
+          if (item.display_order !== undefined) {
+            if (!Number.isInteger(item.display_order) || item.display_order < 1) {
+              throw new Error(msgCopy.serverReadbackUnavailable);
+            }
+            const parentOrders = activeOrdersByParent.get(item.parent_agenda_id) ?? new Set<number>();
+            if (parentOrders.has(item.display_order)) {
+              throw new Error(msgCopy.serverReadbackUnavailable);
+            }
+            parentOrders.add(item.display_order);
+            activeOrdersByParent.set(item.parent_agenda_id, parentOrders);
           }
         }
 
         const rawLinks = res.data.links ?? res.data.doc_links;
         let parsedLinks: AgendaDocumentLink[] | undefined;
-        if (Array.isArray(rawLinks)) {
+        if (rawLinks !== undefined && rawLinks !== null) {
+          if (!Array.isArray(rawLinks)) {
+            throw new Error(msgCopy.serverReadbackUnavailable);
+          }
           const seenLinkIds = new Set<string>();
           for (const link of rawLinks) {
             if (
@@ -671,7 +791,10 @@ export function useAgendaStudioController({
               !link.id ||
               seenLinkIds.has(link.id) ||
               typeof link.agenda_id !== "string" ||
-              typeof link.document_id !== "string"
+              !link.agenda_id ||
+              !byId.has(link.agenda_id) ||
+              typeof link.document_id !== "string" ||
+              !link.document_id
             ) {
               throw new Error(msgCopy.serverReadbackUnavailable);
             }
@@ -680,6 +803,7 @@ export function useAgendaStudioController({
           parsedLinks = rawLinks;
         }
 
+        recordAuthoritativeRevisions(revisions);
         return { items, root, revisions, links: parsedLinks };
       }
 
@@ -691,15 +815,18 @@ export function useAgendaStudioController({
       const revisions = new Map<string, string>();
       const seenIds = new Set<string>();
       for (const rec of res.records) {
-        if (!rec?.payload) {
+        if (!rec?.payload || typeof rec.payload.id !== "string" || !rec.payload.id.trim()) {
           throw new Error(msgCopy.serverReadbackUnavailable);
         }
-        const recId = rec.record_id ?? rec.payload.id;
-        if (!recId || seenIds.has(recId)) {
+        if (rec.record_id !== undefined && rec.record_id !== null && rec.record_id !== rec.payload.id) {
+          throw new Error(msgCopy.serverReadbackUnavailable);
+        }
+        const recId = rec.payload.id;
+        if (seenIds.has(recId)) {
           throw new Error(msgCopy.serverReadbackUnavailable);
         }
         seenIds.add(recId);
-        const row = rec.payload.id === recId ? rec.payload : { ...rec.payload, id: recId };
+        const row = rec.payload;
         items.push(row);
         const rawRev =
           (rec as unknown as { revision?: string | number | bigint }).revision ??
@@ -716,7 +843,11 @@ export function useAgendaStudioController({
       if (!root) {
         throw new Error(msgCopy.serverReadbackUnavailable);
       }
+      const hasRootTenantProp = Object.prototype.hasOwnProperty.call(root, "tenant_id");
       const rootTenant = (root as { tenant_id?: string | null }).tenant_id;
+      if (hasRootTenantProp && (!rootTenant || typeof rootTenant !== "string" || rootTenant !== activeTenantId)) {
+        throw new Error(msgCopy.serverReadbackUnavailable);
+      }
       if (rootTenant && rootTenant !== activeTenantId) {
         throw new Error(msgCopy.serverReadbackUnavailable);
       }
@@ -727,6 +858,24 @@ export function useAgendaStudioController({
       ) {
         throw new Error(msgCopy.saveConflictOrStale);
       }
+      for (const item of items) {
+        if (item.id !== rootId && item.parent_agenda_id !== rootId) {
+          const p = agendaBuilderPath(item.id, items);
+          if (!p || p[0]?.id !== rootId) continue;
+        }
+        if (!revisions.has(item.id)) {
+          throw new Error(msgCopy.saveConflictOrStale);
+        }
+        const hasItemTenantProp = Object.prototype.hasOwnProperty.call(item, "tenant_id");
+        const itemTenant = (item as { tenant_id?: string | null }).tenant_id;
+        if (hasItemTenantProp && (!itemTenant || typeof itemTenant !== "string" || itemTenant !== activeTenantId)) {
+          throw new Error(msgCopy.serverReadbackUnavailable);
+        }
+        if (rootTenant && itemTenant !== rootTenant) {
+          throw new Error(msgCopy.serverReadbackUnavailable);
+        }
+      }
+      recordAuthoritativeRevisions(revisions);
       return { items, root, revisions };
     },
     [
@@ -735,6 +884,7 @@ export function useAgendaStudioController({
       backendCapabilities.transientError,
       msgCopy.saveConflictOrStale,
       msgCopy.serverReadbackUnavailable,
+      recordAuthoritativeRevisions,
       studioRpcClient,
     ],
   );
@@ -749,6 +899,8 @@ export function useAgendaStudioController({
       }
       if (backendCapabilities.authoritativeWriteReadAvailable && rootId) {
         const res = await studioRpcClient.invoke<{
+          root?: AgendaSubmission | null;
+          items?: AgendaSubmission[];
           links?: AgendaDocumentLink[];
           doc_links?: AgendaDocumentLink[];
         }>("draft_read", {
@@ -761,35 +913,60 @@ export function useAgendaStudioController({
           throw new Error(res.message || msgCopy.serverReadbackUnavailable);
         }
         const rpcLinks = res.data.links ?? res.data.doc_links;
-        if (Array.isArray(rpcLinks)) {
-          const seen = new Set<string>();
-          for (const link of rpcLinks) {
-            if (
-              !link ||
-              typeof link.id !== "string" ||
-              !link.id ||
-              seen.has(link.id) ||
-              typeof link.agenda_id !== "string" ||
-              typeof link.document_id !== "string"
-            ) {
-              throw new Error(msgCopy.serverReadbackUnavailable);
-            }
-            seen.add(link.id);
-          }
-          return rpcLinks;
+        if (!Array.isArray(rpcLinks)) {
+          throw new Error(msgCopy.serverReadbackUnavailable);
         }
+        const treeIds = new Set<string>([rootId]);
+        if (res.data.root?.id) treeIds.add(res.data.root.id);
+        if (Array.isArray(res.data.items)) {
+          for (const it of res.data.items) {
+            if (it?.id) treeIds.add(it.id);
+          }
+        }
+        const hasExplicitTree = Array.isArray(res.data.items) && res.data.items.length > 0;
+        const seen = new Set<string>();
+        for (const link of rpcLinks) {
+          if (
+            !link ||
+            typeof link.id !== "string" ||
+            !link.id ||
+            seen.has(link.id) ||
+            typeof link.agenda_id !== "string" ||
+            !link.agenda_id ||
+            (hasExplicitTree && !treeIds.has(link.agenda_id)) ||
+            typeof link.document_id !== "string" ||
+            !link.document_id
+          ) {
+            throw new Error(msgCopy.serverReadbackUnavailable);
+          }
+          seen.add(link.id);
+        }
+        return rpcLinks;
       }
 
       const res = await convayAuth.registry<AgendaDocumentLink>("bms.agenda_doc_links", "list");
       if (!res || !Array.isArray(res.records)) {
         throw new Error(msgCopy.serverReadbackUnavailable);
       }
-      const payloads = res.records.map((r) => r?.payload).filter((p): p is AgendaDocumentLink => Boolean(p));
-      if (
-        payloads.length !== res.records.length ||
-        !payloads.every((p) => typeof p.id === "string" && typeof p.agenda_id === "string" && typeof p.document_id === "string")
-      ) {
-        throw new Error(msgCopy.serverReadbackUnavailable);
+      const seen = new Set<string>();
+      const payloads: AgendaDocumentLink[] = [];
+      for (const r of res.records) {
+        const p = r?.payload;
+        if (
+          !p ||
+          typeof p.id !== "string" ||
+          !p.id ||
+          (r.record_id !== undefined && r.record_id !== null && r.record_id !== p.id) ||
+          seen.has(p.id) ||
+          typeof p.agenda_id !== "string" ||
+          !p.agenda_id ||
+          typeof p.document_id !== "string" ||
+          !p.document_id
+        ) {
+          throw new Error(msgCopy.serverReadbackUnavailable);
+        }
+        seen.add(p.id);
+        payloads.push(p);
       }
       return payloads;
     },
@@ -873,20 +1050,55 @@ export function useAgendaStudioController({
         forceRetryRequestId: params.forceRetryRequestId,
       });
 
+      const isCorrelatedTerminalLookupRejection = (
+        env: { ok: boolean; code?: string; request_id?: string } | undefined,
+        expectedReqId: string,
+      ): boolean =>
+        Boolean(
+          env &&
+            !env.ok &&
+            env.request_id === expectedReqId &&
+            (env.code === "VALIDATION" ||
+              env.code === "CONFLICT" ||
+              env.code === "INVALID_STATE" ||
+              env.code === "INVALID_SNAPSHOT"),
+        );
+
+      const isCorrelatedTerminalDirectRejection = (
+        env: { ok: boolean; code?: string; request_id?: string } | undefined,
+        expectedReqId: string,
+      ): boolean =>
+        Boolean(
+          env &&
+            !env.ok &&
+            env.request_id === expectedReqId &&
+            (env.code === "VALIDATION" ||
+              env.code === "FORBIDDEN" ||
+              env.code === "CONFLICT" ||
+              env.code === "INVALID_STATE" ||
+              env.code === "INVALID_SNAPSHOT" ||
+              env.code === "QUOTA_EXCEEDED"),
+        );
+
       if (prepared.blockedByUnknownCommit) {
+        if (prepared.blockedByInFlight) {
+          throw new Error(msgCopy.savePendingUnknownReconcile);
+        }
         const pending = prepared.existing;
         const reconcile = await studioRpcClient.lookupOperationResult<TData>(
           pending.requestId,
           pending.rootId,
           undefined,
           pending.operation,
+          pending.versionNo,
         );
         if (reconcile?.ok) {
-          coordinator.clearScopeKey(scopeKey);
+          // Do NOT clear pending until authoritative readback verifies the prior commit!
+          coordinator.markAcknowledgedAwaitingVerification(pending.scopeKey, pending.requestId, reconcile);
           throw new Error(msgCopy.saveConflictOrStale);
         }
-        if (reconcile?.code === "VALIDATION" || reconcile?.code === "FORBIDDEN" || reconcile?.code === "CONFLICT") {
-          coordinator.clearScopeKey(scopeKey);
+        if (isCorrelatedTerminalLookupRejection(reconcile, pending.requestId)) {
+          coordinator.markDefinitiveRejectionAndClear(pending.scopeKey, pending.requestId);
           prepared = coordinator.prepareOperation({
             scopeKey,
             operation: params.operation,
@@ -902,25 +1114,92 @@ export function useAgendaStudioController({
             throw new Error(msgCopy.savePendingUnknownReconcile);
           }
         } else {
+          coordinator.markUnknownCommit(pending.scopeKey, pending.requestId);
           throw new Error(msgCopy.savePendingUnknownReconcile);
         }
       }
 
       const { record, reusedFromUnknown } = prepared;
+      const completeVerification = () => {
+        coordinator.markVerifiedAndClear(scopeKey, record.requestId);
+      };
+      const failVerification = (options?: { clearAck?: boolean }) => {
+        coordinator.markUnknownCommit(scopeKey, record.requestId, options);
+      };
+      const clearOperation = () => {
+        coordinator.markDefinitiveRejectionAndClear(scopeKey, record.requestId);
+      };
+
       if (reusedFromUnknown) {
         const lookup = await studioRpcClient.lookupOperationResult<TData>(
           record.requestId,
           record.rootId,
           undefined,
           record.operation,
+          record.versionNo,
         );
         if (lookup?.ok) {
-          coordinator.clearScopeKey(scopeKey);
-          return { envelope: lookup, scopeKey, requestId: record.requestId, usedImmutablePayload: record.immutablePayload };
+          coordinator.markAcknowledgedAwaitingVerification(scopeKey, record.requestId, lookup);
+          return {
+            envelope: lookup,
+            scopeKey,
+            requestId: record.requestId,
+            usedImmutablePayload: record.immutablePayload,
+            completeVerification,
+            failVerification,
+          };
         }
-        if (lookup?.code === "CONFLICT" || lookup?.code === "VALIDATION" || lookup?.code === "FORBIDDEN") {
-          coordinator.clearScopeKey(scopeKey);
-          return { envelope: lookup, scopeKey, requestId: record.requestId, usedImmutablePayload: record.immutablePayload };
+        if (isCorrelatedTerminalLookupRejection(lookup, record.requestId)) {
+          coordinator.markDefinitiveRejectionAndClear(scopeKey, record.requestId);
+          return {
+            envelope: lookup!,
+            scopeKey,
+            requestId: record.requestId,
+            usedImmutablePayload: record.immutablePayload,
+            completeVerification,
+            failVerification,
+          };
+        }
+        if (
+          lookup &&
+          !lookup.ok &&
+          (lookup.code === "FORBIDDEN" || lookup.code === "NETWORK" || lookup.code === "UNAVAILABLE")
+        ) {
+          coordinator.markUnknownCommit(scopeKey, record.requestId);
+          return {
+            envelope: lookup,
+            scopeKey,
+            requestId: record.requestId,
+            usedImmutablePayload: record.immutablePayload,
+            completeVerification,
+            failVerification,
+          };
+        }
+        if (record.lastAckEnvelope) {
+          coordinator.markAcknowledgedAwaitingVerification(
+            scopeKey,
+            record.requestId,
+            record.lastAckEnvelope,
+          );
+          return {
+            envelope: record.lastAckEnvelope as Awaited<ReturnType<typeof studioRpcClient.invoke<TData>>>,
+            scopeKey,
+            requestId: record.requestId,
+            usedImmutablePayload: record.immutablePayload,
+            completeVerification,
+            failVerification,
+          };
+        }
+        if (lookup && !lookup.ok) {
+          coordinator.markUnknownCommit(scopeKey, record.requestId);
+          return {
+            envelope: lookup,
+            scopeKey,
+            requestId: record.requestId,
+            usedImmutablePayload: record.immutablePayload,
+            completeVerification,
+            failVerification,
+          };
         }
       }
 
@@ -933,28 +1212,29 @@ export function useAgendaStudioController({
       });
 
       if (!rpcRes.ok && rpcRes.code === "UNKNOWN_COMMIT") {
-        coordinator.markUnknownCommit(scopeKey);
+        coordinator.markUnknownCommit(scopeKey, record.requestId);
         const lookup = await studioRpcClient.lookupOperationResult<TData>(
           record.requestId,
           record.rootId,
           undefined,
           record.operation,
+          record.versionNo,
         );
         if (lookup?.ok) {
-          coordinator.clearScopeKey(scopeKey);
+          coordinator.markAcknowledgedAwaitingVerification(scopeKey, record.requestId, lookup);
           rpcRes = lookup;
-        } else if (
-          lookup?.code === "VALIDATION" ||
-          lookup?.code === "FORBIDDEN" ||
-          lookup?.code === "CONFLICT"
-        ) {
-          coordinator.clearScopeKey(scopeKey);
-          rpcRes = lookup;
+        } else if (isCorrelatedTerminalLookupRejection(lookup, record.requestId)) {
+          coordinator.markDefinitiveRejectionAndClear(scopeKey, record.requestId);
+          rpcRes = lookup!;
+        } else {
+          coordinator.markUnknownCommit(scopeKey, record.requestId);
         }
       } else if (rpcRes.ok) {
-        coordinator.clearScopeKey(scopeKey);
+        coordinator.markAcknowledgedAwaitingVerification(scopeKey, record.requestId, rpcRes);
+      } else if (isCorrelatedTerminalDirectRejection(rpcRes, record.requestId)) {
+        coordinator.markDefinitiveRejectionAndClear(scopeKey, record.requestId);
       } else {
-        coordinator.clearScopeKey(scopeKey);
+        coordinator.markUnknownCommit(scopeKey, record.requestId);
       }
 
       return {
@@ -962,6 +1242,8 @@ export function useAgendaStudioController({
         scopeKey,
         requestId: record.requestId,
         usedImmutablePayload: record.immutablePayload,
+        completeVerification,
+        failVerification,
       };
     },
     [
@@ -1160,6 +1442,7 @@ export function useAgendaStudioController({
       writeInFlight.current = true;
       setSaving(true);
       setSaveStatusState("saving");
+      let coordinatedRef: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
       try {
         const actorScope = deriveActorScopeForAgenda(
           capturedRoot,
@@ -1280,7 +1563,9 @@ export function useAgendaStudioController({
             },
             buildArgs: (nowIso) => ({ operations: buildBatchOps(nowIso, true) }),
           });
+          coordinatedRef = coordinated;
           if (!coordinated.envelope.ok) {
+            coordinated.failVerification();
             throw new Error(
               coordinated.envelope.code === "UNKNOWN_COMMIT"
                 ? msgCopy.saveUnknownCommit
@@ -1445,8 +1730,10 @@ export function useAgendaStudioController({
         if (options?.showSuccessToast) {
           toast.success(msgCopy.draftSaved);
         }
+        coordinatedRef?.completeVerification();
         return { ok: true, savedDescriptions, authoritativeTree: authTree };
       } catch (error) {
+        coordinatedRef?.failVerification();
         if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
           setSaveStatusState("failed");
           const errMsg = error instanceof Error ? error.message : msgCopy.saveUnknownCommit;
@@ -1997,6 +2284,7 @@ export function useAgendaStudioController({
 
         writeInFlight.current = true;
         setSaving(true);
+        let coordinatedRef: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
         try {
           const coordinated = await invokeCoordinatedRpc<{
             template_confirmed?: boolean;
@@ -2022,6 +2310,7 @@ export function useAgendaStudioController({
               content_sha256: contentSha256,
             }),
           });
+          coordinatedRef = coordinated;
           const rpcRes = coordinated.envelope;
           if (!rpcRes.ok) {
             throw new Error(rpcRes.message || msgCopy.templateConfirmUnavailableC06);
@@ -2123,7 +2412,10 @@ export function useAgendaStudioController({
           if (selectedTemplateKeyRef.current !== null && selectedTemplateKeyRef.current !== targetTpl.key) {
             throw new Error(msgCopy.templateConfirmDrift);
           }
+          coordinatedRef?.completeVerification();
         } catch (error) {
+          console.error("goToFinalPreviewFromTemplates error:", error);
+          coordinatedRef?.failVerification();
           if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
             const msg = error instanceof Error ? error.message : msgCopy.templateConfirmUnavailableC06;
             setActionError(msg);
@@ -2604,7 +2896,7 @@ export function useAgendaStudioController({
           if (!draftRead.ok) {
             throw new Error(msgCopy.saveUnknownCommit);
           }
-          operationCoordinatorRef.current.clearScopeKey(coordinated.scopeKey);
+          coordinated.completeVerification();
         } else if (!coordinated.envelope.ok) {
           throw new Error(coordinated.envelope.message);
         }
@@ -4009,8 +4301,9 @@ export function useAgendaStudioController({
 
         let linkedFromComplete = false;
         let expectedLinkId: string | undefined;
+        let completed: Awaited<ReturnType<typeof studioRpcClient.invoke>> | undefined;
         if (!rec.completed) {
-          let completed = await studioRpcClient.invoke<{
+          completed = await studioRpcClient.invoke<{
             upload_id?: string;
             staged_attachment_id?: string;
             linked?: boolean;
@@ -4047,8 +4340,8 @@ export function useAgendaStudioController({
             throw new Error(completed.message || "Failed to finalize staged upload.");
           }
           rec.completed = true;
-          linkedFromComplete = completed.data.linked === true;
-          expectedLinkId = completed.data.link_id;
+          linkedFromComplete = (completed.data as { linked?: boolean }).linked === true;
+          expectedLinkId = (completed.data as { link_id?: string }).link_id;
           const compRev = toRevisionDecimalString(completed.revision);
           if (compRev) currentRev = compRev;
         }
@@ -4057,6 +4350,7 @@ export function useAgendaStudioController({
           return { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled };
         }
 
+        let rpcAckResult: unknown = completed;
         if (!linkedFromComplete && !rec.linked) {
           let linkedRes = await studioRpcClient.invoke<{
             link_id?: string;
@@ -4087,6 +4381,7 @@ export function useAgendaStudioController({
             throw new Error(linkedRes.message || "Failed to link private staged upload to draft.");
           }
           expectedLinkId = linkedRes.data.link_id ?? expectedLinkId;
+          rpcAckResult = linkedRes;
         }
 
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
@@ -4101,7 +4396,11 @@ export function useAgendaStudioController({
           return { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled };
         }
 
-        assertRevisionAdvancedOrCorrelatedNoop(expectedRevision, readback.revisions.get(capturedRootId));
+        assertRevisionAdvancedOrCorrelatedNoop(
+          expectedRevision,
+          readback.revisions.get(capturedRootId),
+          rpcAckResult as { ok: true; status?: string | null; revision?: string | null },
+        );
         const freshMeta = readAgendaStudioMetadata(readback.root);
         const pinnedInDraft = (freshMeta.staged_attachments ?? []).some(
           (att) =>
