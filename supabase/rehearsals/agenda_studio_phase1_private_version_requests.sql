@@ -43,6 +43,63 @@ CREATE TABLE convay_private.studio_requests (
 ALTER TABLE convay_private.studio_versions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE convay_private.studio_requests ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON convay_private.studio_versions,convay_private.studio_requests FROM PUBLIC,anon,authenticated;
+-- Internal replay helper, deliberately not a public RPC. No bypass of maker or tenant checks.
+-- Only called by the eventual guarded dispatcher after deriving the active tenant and locking the root.
+CREATE FUNCTION convay_private.studio_lookup_request(
+ p_tenant uuid,p_root text,p_version integer,p_operation text,p_request uuid,p_input_hash text DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $
+DECLARE v_actor uuid := auth.uid(); v_request convay_private.studio_requests%ROWTYPE;
+BEGIN
+ IF v_actor IS NULL OR p_tenant IS NULL OR
+    NOT convay_private.tenant_member_active(p_tenant) OR
+    NOT convay_private.has_permission('agd_view') OR
+    NOT convay_private.has_permission('agd_submit') OR
+    NOT EXISTS (
+      SELECT 1 FROM public.convay_entity_records r
+      JOIN convay_private.studio_versions v ON v.tenant_id=r.tenant_id AND v.root_id=r.record_id
+      WHERE r.entity_key='bms.agenda' AND r.record_id=p_root AND r.tenant_id=p_tenant
+        AND r.created_by=v_actor AND v.created_by=v_actor AND v.version_no=p_version
+        AND v.state='Draft' AND v.archived_at IS NULL
+        AND COALESCE(r.payload->>'approval_status','Draft')='Draft'
+        AND NULLIF(btrim(r.payload->>'parent_agenda_id'),'') IS NULL
+        AND NULLIF(btrim(r.payload->>'archived_at'),'') IS NULL
+    ) THEN RAISE EXCEPTION 'Agenda Studio access denied' USING ERRCODE='42501';
+ END IF;
+ IF p_operation IS NULL OR p_operation NOT IN ('setup_create','setup_update','draft_save_batch','item_mutate','attachment_reserve','attachment_complete','attachment_link','attachment_unlink','template_confirm')
+ OR p_request IS NULL OR (p_input_hash IS NOT NULL AND p_input_hash !~ '^[0-9a-f]{64}
+-- Current authorization and root binding must be rechecked in the eventual transaction dispatcher.
+-- A stored outcome must not be returned solely because the UUID matches.
+DO $$
+BEGIN
+ IF EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname='convay_private' AND c.relname IN ('studio_versions','studio_requests') AND NOT c.relrowsecurity) THEN
+ RAISE EXCEPTION 'RLS missing'; END IF;
+ IF has_table_privilege('authenticated','convay_private.studio_versions','SELECT,INSERT,UPDATE,DELETE')
+ OR has_table_privilege('authenticated','convay_private.studio_requests','SELECT,INSERT,UPDATE,DELETE')
+ OR has_table_privilege('anon','convay_private.studio_versions','SELECT,INSERT,UPDATE,DELETE')
+ OR has_table_privilege('anon','convay_private.studio_requests','SELECT,INSERT,UPDATE,DELETE') THEN
+ RAISE EXCEPTION 'Unexpected direct app access'; END IF;
+END $$;
+-- Rehearsal intentionally rolls back; promotion to migration requires full integration evidence.
+ROLLBACK;
+) THEN
+   RAISE EXCEPTION 'Invalid operation identity' USING ERRCODE='22023';
+ END IF;
+ SELECT * INTO v_request FROM convay_private.studio_requests
+  WHERE tenant_id=p_tenant AND actor_id=v_actor AND operation=p_operation AND request_id=p_request;
+ IF NOT FOUND THEN
+   -- Absence is not evidence of noncommit (original request may be in flight).
+   RETURN NULL;
+ END IF;
+ IF v_request.root_id IS DISTINCT FROM p_root OR v_request.version_no IS DISTINCT FROM p_version OR
+    (p_input_hash IS NOT NULL AND v_request.input_hash IS DISTINCT FROM p_input_hash) THEN
+   RAISE EXCEPTION 'Request identity conflicts with existing outcome' USING ERRCODE='40001';
+ END IF;
+ RETURN v_request.result;
+END $;
+REVOKE ALL ON FUNCTION convay_private.studio_lookup_request(uuid,text,integer,text,uuid,text) FROM PUBLIC,anon,authenticated;
+-- Setup-create recovery without a known root and explicit delegation remain separate required paths.
+-- No app role may execute this helper until the full dispatcher and scope guards are reviewed.
 -- No app-role grants, policies, RPC, capability or phase-2 operation are enabled.
 -- Current authorization and root binding must be rechecked in the eventual transaction dispatcher.
 -- A stored outcome must not be returned solely because the UUID matches.
