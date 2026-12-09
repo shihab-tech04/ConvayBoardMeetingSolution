@@ -397,10 +397,22 @@ describe("Convay Agenda Maker Phase 1 Gemini Master — Rev04 Continuous Closure
     expect(saved).toBe(false);
     expect(legacyRegistrySpy).not.toHaveBeenCalled();
 
-    // Advance revision cleanly above MAX_SAFE_INTEGER in a fresh session (since Scenario 1's unverified stale ACK strictly stays locked under Rev08 A1) -> succeeds losslessly!
+    // Rev09 D same-session recovery (NO remount bypass!): once authoritative readback reflects
+    // the committed >MAX_SAFE_INTEGER revision + content, retrying in the SAME controller recovers cleanly!
+    serverRootRev = "9007199254740994";
+    serverChildRev = "9007199254740994";
+    serverChild = { ...serverChild, description: "<pre>  line 1\n  line 2</pre>" };
+    await act(async () => {
+      saved = await result.current.handleHeaderSaveDraft();
+    });
+    expect(saved).toBe(true);
+    expect(serverChildRev).toBe("9007199254740994");
+
+    // Also preserve independent positive check advancing above MAX_SAFE_INTEGER in a fresh session -> succeeds losslessly!
     forceStaleEqualRevision = false;
     serverRootRev = "9007199254740993";
     serverChildRev = "9007199254740993";
+    serverChild = { ...child1 };
     revDecimalMap.set("AGD-R1", serverRootRev);
     revDecimalMap.set("AGD-C1", serverChildRev);
     const { result: result2 } = renderHook(() =>
@@ -997,17 +1009,68 @@ describe("Convay Agenda Maker Phase 1 Gemini Master — Rev04 Continuous Closure
         probed: true,
         rpcAvailable: true,
         contractRevision: "v2",
-        authoritativeWriteReadAvailable: false,
+        authoritativeWriteReadAvailable: true,
         scopedRecipientsAvailable: false,
         privateUploadStagingAvailable: false,
         templateHashConfirmationAvailable: true,
         c07SubmitAvailable: true, // Spoofed Phase 2 flag MUST still be locked in Phase 1
         c08DecideAvailable: true,
-        studioRpcOperations: ["template_confirm", "send_submit", "review_decision", "result"],
+        studioRpcOperations: [
+          "setup_create",
+          "setup_update",
+          "draft_read",
+          "draft_save_batch",
+          "item_mutate",
+          "template_confirm",
+          "send_submit",
+          "review_decision",
+          "result",
+        ],
       }),
       lookupOperationResult: vi.fn(),
       resetCapabilityCache: vi.fn(),
       invoke: vi.fn().mockImplementation(async (op: string, req) => {
+        if (op === "draft_read") {
+          return {
+            ok: true,
+            request_id: req.request_id,
+            operation: op,
+            root_id: serverRoot.id,
+            version_no: 1,
+            revision: String(serverRev),
+            data: {
+              root: serverRoot,
+              items: [serverRoot, serverChild],
+              links: [],
+              item_revisions: {
+                [serverRoot.id]: String(serverRev),
+                [serverChild.id]: String(serverRev),
+              },
+            },
+          };
+        }
+        if (op === "draft_save_batch") {
+          const ops = (req.args?.operations as Array<{ record_id: string; payload: Record<string, unknown> }>) ?? [];
+          for (const u of ops) {
+            if (u.record_id === serverRoot.id) {
+              serverRoot = { ...serverRoot, ...u.payload } as AgendaSubmission;
+            }
+            if (u.record_id === serverChild.id) {
+              serverChild = { ...serverChild, ...u.payload } as AgendaSubmission;
+            }
+          }
+          serverRev += 1;
+          return {
+            ok: true,
+            request_id: req.request_id,
+            operation: op,
+            root_id: serverRoot.id,
+            version_no: 1,
+            revision: String(serverRev),
+            status: "committed",
+            data: { revision: String(serverRev) },
+          };
+        }
         if (op === "template_confirm") {
           const sha = String(req.args?.content_sha256 ?? "");
           const tplKey = String(req.args?.template_key ?? "classic_board");
@@ -1027,7 +1090,11 @@ describe("Convay Agenda Maker Phase 1 Gemini Master — Rev04 Continuous Closure
           return {
             ok: true,
             request_id: req.request_id,
+            operation: op,
+            root_id: serverRoot.id,
+            version_no: 1,
             revision: String(serverRev),
+            status: "committed",
             data: omitTemplateRevisionAck
               ? { template_confirmed: true, template_key: tplKey, content_sha256: sha }
               : {

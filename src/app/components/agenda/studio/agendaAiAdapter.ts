@@ -16,6 +16,20 @@ export type AgendaAiAction =
 
 export type AgendaAiContextScope = "current_item" | "full_agenda" | "attachments_authorized";
 
+export const AGENDA_AI_MAX_INSTRUCTION_CHARS = 8000;
+export const AGENDA_AI_MAX_CONTEXT_CHARS = 24000;
+export const AGENDA_AI_MAX_OUTPUT_TOKENS = 4096;
+export const AGENDA_AI_RATE_LIMIT_PER_MIN = 10;
+export const AGENDA_AI_TIMEOUT_MS = 60_000;
+
+export function countUnicodeCodePoints(value: string): number {
+  let count = 0;
+  for (const _cp of value) {
+    count += 1;
+  }
+  return count;
+}
+
 export interface AgendaAiModelOption {
   provider: AgendaAiProvider;
   model: string;
@@ -28,6 +42,15 @@ export interface AgendaAiCapabilityStatus {
   reason?: string;
   models: AgendaAiModelOption[];
   attachmentAnalysisEnabled: boolean;
+  /** Server-advertised allowed AI actions (when provided, UI & transport enforce strictly) */
+  allowedActions?: AgendaAiAction[];
+  /** Server-advertised allowed context scopes */
+  allowedContextScopes?: AgendaAiContextScope[];
+  maxInstructionChars?: number;
+  maxContextChars?: number;
+  maxOutputTokens?: number;
+  rateLimitPerMin?: number;
+  timeoutMs?: number;
 }
 
 export interface AgendaAiRequest {
@@ -40,6 +63,10 @@ export interface AgendaAiRequest {
   contextScope: AgendaAiContextScope;
   provider: AgendaAiProvider;
   model: string;
+  expectedRevision?: string | null;
+  contentFingerprint?: string;
+  maxOutputTokens?: number;
+  contextDisclosureConfirmed?: boolean;
   itemContext: {
     title: string;
     serial: string;
@@ -98,8 +125,162 @@ export interface AgendaAiTransport {
 }
 
 /**
- * Wraps an AgendaAiTransport with per-user capability caching so item navigation
- * inside the Builder does not re-poll capability discovery repeatedly.
+ * Estimates total transmitted context character budget across all itemContext fields.
+ */
+export function measureAgendaAiContextChars(itemContext: AgendaAiRequest["itemContext"]): number {
+  const parts: string[] = [
+    itemContext.title ?? "",
+    itemContext.serial ?? "",
+    itemContext.purpose ?? "",
+    itemContext.priority ?? "",
+    itemContext.confidentiality ?? "",
+    itemContext.proposedDecision ?? "",
+    itemContext.financialImpact ?? "",
+    itemContext.currentDescription ?? "",
+    itemContext.fullAgendaOutlineText ?? "",
+    ...(itemContext.authorizedAttachmentIds ?? []),
+  ];
+  return parts.reduce((acc, s) => acc + countUnicodeCodePoints(s), 0);
+}
+
+/**
+ * Rev11 Batch 2A: Pre-flight validation enforcing frozen §47/A10 limits and server-advertised policy.
+ */
+export function validateAgendaAiRequestLimits(
+  request: AgendaAiRequest,
+  capabilities?: AgendaAiCapabilityStatus | null,
+): string | null {
+  const maxInstr = Math.min(
+    AGENDA_AI_MAX_INSTRUCTION_CHARS,
+    capabilities?.maxInstructionChars && capabilities.maxInstructionChars > 0
+      ? capabilities.maxInstructionChars
+      : AGENDA_AI_MAX_INSTRUCTION_CHARS,
+  );
+  const maxCtx = Math.min(
+    AGENDA_AI_MAX_CONTEXT_CHARS,
+    capabilities?.maxContextChars && capabilities.maxContextChars > 0
+      ? capabilities.maxContextChars
+      : AGENDA_AI_MAX_CONTEXT_CHARS,
+  );
+  const maxTokens = Math.min(
+    AGENDA_AI_MAX_OUTPUT_TOKENS,
+    capabilities?.maxOutputTokens && capabilities.maxOutputTokens > 0
+      ? capabilities.maxOutputTokens
+      : AGENDA_AI_MAX_OUTPUT_TOKENS,
+  );
+
+  const trimmed = (request.message ?? "").trim();
+  if (!trimmed) {
+    return "Enter an AI instruction before sending.";
+  }
+  const instrLen = countUnicodeCodePoints(trimmed);
+  if (instrLen > maxInstr) {
+    return `AI instruction exceeds the ${maxInstr.toLocaleString()} character limit (${instrLen.toLocaleString()} characters).`;
+  }
+
+  const ctxLen = measureAgendaAiContextChars(request.itemContext);
+  if (ctxLen > maxCtx) {
+    return `Selected AI context exceeds the ${maxCtx.toLocaleString()} character limit (${ctxLen.toLocaleString()} characters). Reduce context scope or description size.`;
+  }
+
+  if (
+    request.maxOutputTokens !== undefined &&
+    (!Number.isInteger(request.maxOutputTokens) || request.maxOutputTokens < 1 || request.maxOutputTokens > maxTokens)
+  ) {
+    return `Requested output tokens must be between 1 and ${maxTokens}.`;
+  }
+
+  if (
+    capabilities?.allowedActions &&
+    capabilities.allowedActions.length > 0 &&
+    !capabilities.allowedActions.includes(request.action)
+  ) {
+    return `AI action "${request.action}" is not permitted by this workspace's server policy.`;
+  }
+
+  if (
+    capabilities?.allowedContextScopes &&
+    capabilities.allowedContextScopes.length > 0 &&
+    !capabilities.allowedContextScopes.includes(request.contextScope)
+  ) {
+    return `AI context scope "${request.contextScope}" is not permitted by this workspace's server policy.`;
+  }
+
+  if (
+    request.contextScope === "attachments_authorized" &&
+    capabilities &&
+    !capabilities.attachmentAnalysisEnabled
+  ) {
+    return "Authorized attachment analysis is not enabled by the server.";
+  }
+
+  if (
+    (request.contextScope === "full_agenda" || request.contextScope === "attachments_authorized") &&
+    request.contextDisclosureConfirmed === false
+  ) {
+    return "Confirm expanded context disclosure before sending this AI request.";
+  }
+
+  return null;
+}
+
+/**
+ * In-memory per-user AI concurrency & rate-limit tracker (1 active generation, 10/min rolling window).
+ * Never persisted to localStorage.
+ */
+export class AgendaAiRateLimiter {
+  private readonly timestampsByScope = new Map<string, number[]>();
+  private readonly activeByScope = new Map<string, string>();
+
+  acquire(
+    scopeKey: string,
+    requestId: string,
+    maxPerMin = AGENDA_AI_RATE_LIMIT_PER_MIN,
+    nowMs = Date.now(),
+  ): { ok: true } | { ok: false; reason: string } {
+    const active = this.activeByScope.get(scopeKey);
+    if (active && active !== requestId) {
+      return {
+        ok: false,
+        reason: "An AI generation is already in progress. Stop or wait for it to finish before starting another.",
+      };
+    }
+    const cutoff = nowMs - 60_000;
+    const prev = (this.timestampsByScope.get(scopeKey) ?? []).filter((ts) => ts > cutoff);
+    const limit = Math.max(1, Math.min(AGENDA_AI_RATE_LIMIT_PER_MIN, maxPerMin));
+    if (prev.length >= limit) {
+      this.timestampsByScope.set(scopeKey, prev);
+      return {
+        ok: false,
+        reason: `AI rate limit reached (${limit} requests per minute). Please wait a moment and try again.`,
+      };
+    }
+    prev.push(nowMs);
+    this.timestampsByScope.set(scopeKey, prev);
+    this.activeByScope.set(scopeKey, requestId);
+    return { ok: true };
+  }
+
+  release(scopeKey: string, requestId: string): void {
+    if (this.activeByScope.get(scopeKey) === requestId) {
+      this.activeByScope.delete(scopeKey);
+    }
+  }
+
+  clearScope(scopeKey?: string): void {
+    if (scopeKey) {
+      this.timestampsByScope.delete(scopeKey);
+      this.activeByScope.delete(scopeKey);
+    } else {
+      this.timestampsByScope.clear();
+      this.activeByScope.clear();
+    }
+  }
+}
+
+/**
+ * Wraps an AgendaAiTransport with per-user capability caching, strict limit enforcement,
+ * and per-user concurrency/rate limiting (1 active, 10/min) cleared cleanly on scope change.
  */
 export function createSessionScopedAiTransport(
   inner: AgendaAiTransport,
@@ -108,6 +289,7 @@ export function createSessionScopedAiTransport(
   let cachedScope = scopeKey;
   let cachedPromise: Promise<AgendaAiCapabilityStatus> | null = null;
   let cachedResult: AgendaAiCapabilityStatus | null = null;
+  const limiter = new AgendaAiRateLimiter();
 
   return {
     getCapabilities(signal?: AbortSignal): Promise<AgendaAiCapabilityStatus> {
@@ -115,6 +297,7 @@ export function createSessionScopedAiTransport(
         cachedScope = scopeKey;
         cachedPromise = null;
         cachedResult = null;
+        limiter.clearScope();
       }
       if (cachedResult) {
         return Promise.resolve(cachedResult);
@@ -133,7 +316,33 @@ export function createSessionScopedAiTransport(
       }
       return cachedPromise;
     },
-    generate: inner.generate.bind(inner),
+    async generate(request, options): Promise<AgendaAiResponse> {
+      const limitErr = validateAgendaAiRequestLimits(request, cachedResult);
+      if (limitErr) {
+        throw new AgendaAiTransportError("BAD_REQUEST", limitErr, false);
+      }
+      const gate = limiter.acquire(
+        cachedScope,
+        request.requestId,
+        cachedResult?.rateLimitPerMin ?? AGENDA_AI_RATE_LIMIT_PER_MIN,
+      );
+      if (!gate.ok) {
+        throw new AgendaAiTransportError("QUOTA_EXCEEDED", gate.reason, true);
+      }
+      const clampedRequest: AgendaAiRequest = {
+        ...request,
+        maxOutputTokens: Math.min(
+          request.maxOutputTokens ?? AGENDA_AI_MAX_OUTPUT_TOKENS,
+          cachedResult?.maxOutputTokens ?? AGENDA_AI_MAX_OUTPUT_TOKENS,
+          AGENDA_AI_MAX_OUTPUT_TOKENS,
+        ),
+      };
+      try {
+        return await inner.generate(clampedRequest, options);
+      } finally {
+        limiter.release(cachedScope, request.requestId);
+      }
+    },
   };
 }
 
@@ -141,11 +350,18 @@ export function createSessionScopedAiTransport(
  * Default runtime frontend adapter for Convay Agenda AI.
  * - Never stores API keys or hits Gemini/OpenAI browser endpoints directly.
  * - Reads advertised capabilities from the authenticated backend Edge Function if configured.
- * - Fails closed when backend capability is absent so manual rich-text writing remains 100% functional.
+ * - Fails closed on missing capability, truncated streams without [DONE], malformed SSE chunks,
+ *   mismatched requestId chunks, or 60s request deadline expiry.
  */
 export function createAuthenticatedAgendaAiTransport(
   endpointPath = "/functions/v1/convay-agenda-ai",
+  options?: { timeoutMs?: number },
 ): AgendaAiTransport {
+  const defaultTimeoutMs = Math.min(
+    AGENDA_AI_TIMEOUT_MS,
+    options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : AGENDA_AI_TIMEOUT_MS,
+  );
+
   return {
     async getCapabilities(signal?: AbortSignal): Promise<AgendaAiCapabilityStatus> {
       try {
@@ -178,12 +394,49 @@ export function createAuthenticatedAgendaAiTransport(
           };
         }
         const data = (await res.json()) as Partial<AgendaAiCapabilityStatus>;
-        const models = Array.isArray(data.models) ? data.models : [];
+        const models = Array.isArray(data.models)
+          ? data.models.filter(
+              (m): m is AgendaAiModelOption =>
+                Boolean(m) &&
+                (m.provider === "gemini" || m.provider === "openai") &&
+                typeof m.model === "string" &&
+                m.model.trim().length > 0 &&
+                typeof m.label === "string",
+            )
+          : [];
+        const allowedActions = Array.isArray(data.allowedActions)
+          ? data.allowedActions.filter((a): a is AgendaAiAction => typeof a === "string")
+          : undefined;
+        const allowedContextScopes = Array.isArray(data.allowedContextScopes)
+          ? data.allowedContextScopes.filter((s): s is AgendaAiContextScope => typeof s === "string")
+          : undefined;
         return {
           available: Boolean(data.available) && models.length > 0,
           reason: data.reason,
           models,
           attachmentAnalysisEnabled: Boolean(data.attachmentAnalysisEnabled),
+          ...(allowedActions && allowedActions.length > 0 ? { allowedActions } : {}),
+          ...(allowedContextScopes && allowedContextScopes.length > 0 ? { allowedContextScopes } : {}),
+          maxInstructionChars:
+            typeof data.maxInstructionChars === "number" && data.maxInstructionChars > 0
+              ? Math.min(data.maxInstructionChars, AGENDA_AI_MAX_INSTRUCTION_CHARS)
+              : AGENDA_AI_MAX_INSTRUCTION_CHARS,
+          maxContextChars:
+            typeof data.maxContextChars === "number" && data.maxContextChars > 0
+              ? Math.min(data.maxContextChars, AGENDA_AI_MAX_CONTEXT_CHARS)
+              : AGENDA_AI_MAX_CONTEXT_CHARS,
+          maxOutputTokens:
+            typeof data.maxOutputTokens === "number" && data.maxOutputTokens > 0
+              ? Math.min(data.maxOutputTokens, AGENDA_AI_MAX_OUTPUT_TOKENS)
+              : AGENDA_AI_MAX_OUTPUT_TOKENS,
+          rateLimitPerMin:
+            typeof data.rateLimitPerMin === "number" && data.rateLimitPerMin > 0
+              ? Math.min(data.rateLimitPerMin, AGENDA_AI_RATE_LIMIT_PER_MIN)
+              : AGENDA_AI_RATE_LIMIT_PER_MIN,
+          timeoutMs:
+            typeof data.timeoutMs === "number" && data.timeoutMs > 0
+              ? Math.min(data.timeoutMs, AGENDA_AI_TIMEOUT_MS)
+              : AGENDA_AI_TIMEOUT_MS,
         };
       } catch (error) {
         if (signal?.aborted) {
@@ -206,122 +459,237 @@ export function createAuthenticatedAgendaAiTransport(
       request: AgendaAiRequest,
       { signal, onChunk },
     ): Promise<AgendaAiResponse> {
+      const limitErr = validateAgendaAiRequestLimits(request);
+      if (limitErr) {
+        throw new AgendaAiTransportError("BAD_REQUEST", limitErr, false);
+      }
       if (signal?.aborted) {
         throw new AgendaAiTransportError("ABORTED", "Generation stopped.", true);
       }
-      let res: Response;
+
+      const deadlineController = new AbortController();
+      let timedOut = false;
+      const onExternalAbort = () => deadlineController.abort();
+      signal?.addEventListener("abort", onExternalAbort, { once: true });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        deadlineController.abort();
+      }, defaultTimeoutMs);
+
       try {
-        res = await convayAuth.authenticatedRequest(endpointPath, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(request),
-          signal,
-        });
-      } catch (err) {
-        if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
-          throw new AgendaAiTransportError("ABORTED", "AI response generation stopped.", true);
-        }
-        throw new AgendaAiTransportError(
-          "NETWORK",
-          err instanceof Error ? err.message : "Network error reaching AI backend.",
-          true,
-        );
-      }
-
-      if (res.status === 401 || res.status === 403) {
-        throw new AgendaAiTransportError("UNAUTHORIZED", "You do not have permission to use AI drafting here.", false);
-      }
-      if (res.status === 429) {
-        throw new AgendaAiTransportError("QUOTA_EXCEEDED", "AI usage quota exceeded. Please try again later.", true);
-      }
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
-        throw new AgendaAiTransportError(
-          res.status >= 500 ? "UNAVAILABLE" : "BAD_REQUEST",
-          body.message || body.error || "AI service could not complete this request.",
-          res.status >= 500,
-        );
-      }
-
-      const ct = res.headers.get("Content-Type") ?? "";
-      if (ct.includes("text/event-stream") && res.body) {
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        let assembled = "";
-        while (true) {
-          if (signal?.aborted) {
-            try {
-              await reader.cancel();
-            } catch {
-              // ignore reader cancel error
-            }
+        let res: Response;
+        try {
+          res = await convayAuth.authenticatedRequest(endpointPath, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ...request,
+              maxOutputTokens: Math.min(request.maxOutputTokens ?? AGENDA_AI_MAX_OUTPUT_TOKENS, AGENDA_AI_MAX_OUTPUT_TOKENS),
+            }),
+            signal: deadlineController.signal,
+          });
+        } catch (err) {
+          if (timedOut) {
+            throw new AgendaAiTransportError(
+              "UNAVAILABLE",
+              "AI request exceeded the 60-second deadline. Your draft is unchanged; please retry.",
+              true,
+            );
+          }
+          if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
             throw new AgendaAiTransportError("ABORTED", "AI response generation stopped.", true);
           }
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() ?? "";
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed.startsWith("data:")) continue;
-            const payload = trimmed.slice(5).trim();
-            if (payload === "[DONE]") continue;
-            try {
-              const parsed = JSON.parse(payload) as {
-                requestId?: string;
-                deltaText?: string;
-                text?: string;
-              };
-              if (parsed.requestId && parsed.requestId !== request.requestId) {
-                continue;
-              }
-              const chunkText = parsed.deltaText ?? parsed.text ?? "";
-              if (chunkText) {
-                assembled += chunkText;
-                onChunk?.({ deltaText: chunkText, done: false });
-              }
-            } catch {
-              // ignore malformed SSE keepalives
-            }
-          }
+          throw new AgendaAiTransportError(
+            "NETWORK",
+            err instanceof Error ? err.message : "Network error reaching AI backend.",
+            true,
+          );
         }
-        onChunk?.({ deltaText: "", done: true });
-        return {
-          requestId: request.requestId,
-          provider: request.provider,
-          model: request.model,
-          text: assembled,
-          html: plainTextToSafeParagraphHtml(assembled),
-        };
-      }
 
-      const json = (await res.json()) as Partial<AgendaAiResponse>;
-      if (json.requestId && json.requestId !== request.requestId) {
-        throw new AgendaAiTransportError(
-          "BAD_REQUEST",
-          "Stale or mismatched AI response discarded. Please retry.",
-          true,
-        );
+        if (res.status === 401 || res.status === 403) {
+          throw new AgendaAiTransportError("UNAUTHORIZED", "You do not have permission to use AI drafting here.", false);
+        }
+        if (res.status === 429) {
+          throw new AgendaAiTransportError("QUOTA_EXCEEDED", "AI usage quota exceeded. Please try again later.", true);
+        }
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+          throw new AgendaAiTransportError(
+            res.status >= 500 ? "UNAVAILABLE" : "BAD_REQUEST",
+            body.message || body.error || "AI service could not complete this request.",
+            res.status >= 500,
+          );
+        }
+
+        const ct = res.headers.get("Content-Type") ?? "";
+        if (ct.includes("text/event-stream") && res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          let assembled = "";
+          let sawDone = false;
+
+          const processSseLine = (rawLine: string) => {
+            const trimmed = rawLine.trim();
+            if (!trimmed || trimmed.startsWith(":") || trimmed.startsWith("event:") || trimmed.startsWith("id:") || trimmed.startsWith("retry:")) {
+              return;
+            }
+            if (!trimmed.startsWith("data:")) {
+              throw new AgendaAiTransportError(
+                "BAD_REQUEST",
+                "Malformed AI SSE frame received. Response discarded.",
+                true,
+              );
+            }
+            const payload = trimmed.slice(5).trim();
+            if (!payload) return;
+            if (payload === "[DONE]") {
+              sawDone = true;
+              return;
+            }
+            let parsed: {
+              requestId?: string;
+              deltaText?: string;
+              text?: string;
+              error?: string;
+              done?: boolean;
+            };
+            try {
+              parsed = JSON.parse(payload) as typeof parsed;
+            } catch {
+              throw new AgendaAiTransportError(
+                "BAD_REQUEST",
+                "Malformed JSON in AI SSE stream chunk. Partial response discarded.",
+                true,
+              );
+            }
+            if (!parsed || typeof parsed !== "object") {
+              throw new AgendaAiTransportError(
+                "BAD_REQUEST",
+                "Invalid AI SSE chunk payload. Partial response discarded.",
+                true,
+              );
+            }
+            if (typeof parsed.error === "string" && parsed.error.trim()) {
+              throw new AgendaAiTransportError("UNAVAILABLE", parsed.error.trim(), true);
+            }
+            if (parsed.requestId !== undefined && parsed.requestId !== request.requestId) {
+              throw new AgendaAiTransportError(
+                "BAD_REQUEST",
+                "Mismatched requestId in AI SSE chunk. Response discarded.",
+                true,
+              );
+            }
+            const chunkText = parsed.deltaText ?? parsed.text ?? "";
+            if (chunkText) {
+              assembled += chunkText;
+              onChunk?.({ deltaText: chunkText, done: false });
+            }
+          };
+
+          try {
+            while (true) {
+              if (deadlineController.signal.aborted) {
+                await reader.cancel().catch(() => undefined);
+                if (timedOut) {
+                  throw new AgendaAiTransportError(
+                    "UNAVAILABLE",
+                    "AI stream exceeded the 60-second deadline. Partial output discarded.",
+                    true,
+                  );
+                }
+                throw new AgendaAiTransportError("ABORTED", "AI response generation stopped.", true);
+              }
+              const { value, done } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split(/\r?\n/);
+              buffer = lines.pop() ?? "";
+              for (const line of lines) {
+                processSseLine(line);
+                if (sawDone) break;
+              }
+              if (sawDone) break;
+            }
+            if (!sawDone && buffer.trim()) {
+              processSseLine(buffer);
+            }
+          } catch (streamErr) {
+            await reader.cancel().catch(() => undefined);
+            if (streamErr instanceof AgendaAiTransportError) throw streamErr;
+            if (timedOut) {
+              throw new AgendaAiTransportError(
+                "UNAVAILABLE",
+                "AI stream exceeded the 60-second deadline. Partial output discarded.",
+                true,
+              );
+            }
+            if (signal?.aborted) {
+              throw new AgendaAiTransportError("ABORTED", "AI response generation stopped.", true);
+            }
+            throw new AgendaAiTransportError(
+              "NETWORK",
+              streamErr instanceof Error ? streamErr.message : "AI stream interrupted.",
+              true,
+            );
+          }
+
+          if (!sawDone) {
+            throw new AgendaAiTransportError(
+              "NETWORK",
+              "AI stream ended before completion marker ([DONE]). Truncated output was discarded.",
+              true,
+            );
+          }
+          if (!assembled.trim()) {
+            throw new AgendaAiTransportError(
+              "BAD_REQUEST",
+              "AI backend returned an empty response.",
+              true,
+            );
+          }
+          onChunk?.({ deltaText: "", done: true });
+          return {
+            requestId: request.requestId,
+            provider: request.provider,
+            model: request.model,
+            text: assembled,
+            html: plainTextToSafeParagraphHtml(assembled),
+          };
+        }
+
+        const json = (await res.json()) as Partial<AgendaAiResponse>;
+        if (!json || typeof json !== "object") {
+          throw new AgendaAiTransportError("BAD_REQUEST", "Invalid AI response envelope.", true);
+        }
+        if (json.requestId !== undefined && json.requestId !== request.requestId) {
+          throw new AgendaAiTransportError(
+            "BAD_REQUEST",
+            "Stale or mismatched AI response discarded. Please retry.",
+            true,
+          );
+        }
+        if (typeof json.text !== "string" || !json.text.trim()) {
+          throw new AgendaAiTransportError(
+            "BAD_REQUEST",
+            "Invalid or empty AI response payload returned from backend.",
+            true,
+          );
+        }
+        const text = json.text;
+        const html = typeof json.html === "string" ? json.html : plainTextToSafeParagraphHtml(text);
+        onChunk?.({ deltaText: text, done: true });
+        return {
+          requestId: json.requestId ?? request.requestId,
+          provider: json.provider ?? request.provider,
+          model: json.model ?? request.model,
+          text,
+          html,
+        };
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onExternalAbort);
       }
-      if (typeof json.text !== "string") {
-        throw new AgendaAiTransportError(
-          "BAD_REQUEST",
-          "Invalid AI response payload returned from backend.",
-          true,
-        );
-      }
-      const text = json.text;
-      const html = typeof json.html === "string" ? json.html : plainTextToSafeParagraphHtml(text);
-      if (text) onChunk?.({ deltaText: text, done: true });
-      return {
-        requestId: json.requestId ?? request.requestId,
-        provider: json.provider ?? request.provider,
-        model: json.model ?? request.model,
-        text,
-        html,
-      };
     },
   };
 }

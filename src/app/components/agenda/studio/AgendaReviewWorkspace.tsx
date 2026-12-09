@@ -59,6 +59,8 @@ export interface AgendaReviewWorkspaceProps {
     mode: "sole" | "partial";
     error: string;
   } | null;
+  publicationStatus?: "published" | "queued" | "failed" | null;
+  onRetryPublication?: () => void;
   resolveUserName: (userId: string) => string;
   onBackToRegister: () => void;
   onEditDraft: () => void;
@@ -78,6 +80,7 @@ export interface AgendaReviewWorkspaceProps {
 
 type ReviewTab = "agenda" | "comments" | "versions" | "timeline";
 type InlineDecisionMode = "none" | "approve" | "revision" | "reject";
+type ReviewDocZoom = "fit" | 75 | 100 | 125;
 
 export function AgendaReviewWorkspace({
   root,
@@ -95,6 +98,8 @@ export function AgendaReviewWorkspace({
   busy,
   errorMessage,
   partialRecovery,
+  publicationStatus,
+  onRetryPublication,
   resolveUserName,
   onBackToRegister,
   onEditDraft,
@@ -109,6 +114,7 @@ export function AgendaReviewWorkspace({
 }: AgendaReviewWorkspaceProps) {
   const copy = AGENDA_STUDIO_COPY[locale].review;
   const [activeTab, setActiveTab] = useState<ReviewTab>("agenda");
+  const [docZoom, setDocZoom] = useState<ReviewDocZoom>("fit");
   const [decisionMode, setDecisionMode] = useState<InlineDecisionMode>("none");
   const [noteInput, setNoteInput] = useState("");
   const [reasonInput, setReasonInput] = useState("");
@@ -377,6 +383,7 @@ export function AgendaReviewWorkspace({
       {hasRecovery && partialRecovery && (
         <div
           role="alert"
+          className="print:hidden"
           style={{
             display: "flex",
             alignItems: "center",
@@ -407,6 +414,39 @@ export function AgendaReviewWorkspace({
               onClick={onRetrySelfApproval}
             >
               Retry Recording My Approval
+            </Button>
+          )}
+        </div>
+      )}
+
+      {(publicationStatus === "queued" || publicationStatus === "failed") && (
+        <div
+          role="status"
+          data-testid="review-publication-status-banner"
+          className="print:hidden"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            flexWrap: "wrap",
+            padding: "9px 14px",
+            borderRadius: 8,
+            border: `1px solid ${publicationStatus === "failed" ? "var(--color-error)" : "var(--color-warning)"}`,
+            backgroundColor: publicationStatus === "failed" ? "var(--color-error-alpha-8)" : "var(--color-warning-alpha-8)",
+            color: publicationStatus === "failed" ? "var(--color-error)" : "var(--color-on-warning-container)",
+            fontSize: "0.81rem",
+            marginBottom: 12,
+          }}
+        >
+          <span>
+            {publicationStatus === "failed"
+              ? "Document library publication failed after approval. The approval decision is preserved; retry publication without re-voting."
+              : "Document library publication is queued in the background."}
+          </span>
+          {publicationStatus === "failed" && onRetryPublication && (
+            <Button variant="secondary" size="sm" leadingIcon={RefreshCw} disabled={busy} onClick={onRetryPublication}>
+              Retry Publication
             </Button>
           )}
         </div>
@@ -867,17 +907,119 @@ export function AgendaReviewWorkspace({
                 </div>
               )}
 
-              <AgendaDocumentRenderer
-                root={displayRoot}
-                items={displayItems}
-                docLinks={displayDocLinks}
-                documents={documents}
-                versions={versions}
-                templateKey={displayMeta.template_key}
-                studioMeta={displayMeta}
-                locale={locale}
-                resolveUserName={resolveUserName}
-              />
+              {/* Document-First Zoom/Fit & Section Comment Anchor Controls (excluded from print) */}
+              <div
+                data-testid="review-document-toolbar"
+                className="print:hidden"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  padding: "7px 12px",
+                  borderRadius: 8,
+                  backgroundColor: "var(--color-surface)",
+                  border: "1px solid var(--color-border)",
+                  fontSize: "0.75rem",
+                }}
+              >
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <span style={{ color: "var(--color-text-secondary)", fontWeight: 600, marginRight: 4 }}>
+                    {locale === "bn" ? "জুম:" : "Zoom:"}
+                  </span>
+                  {(["fit", 75, 100, 125] as const).map((z) => {
+                    const active = docZoom === z;
+                    return (
+                      <button
+                        key={String(z)}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setDocZoom(z)}
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: 5,
+                          border: `1px solid ${active ? "var(--color-primary)" : "var(--color-border)"}`,
+                          backgroundColor: active ? "var(--color-surface-selected)" : "var(--color-surface)",
+                          color: active ? "var(--color-primary)" : "var(--color-text-primary)",
+                          fontWeight: active ? 700 : 500,
+                          fontSize: "0.73rem",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {z === "fit" ? (locale === "bn" ? "ফিট" : "Fit") : `${z}%`}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {scope.canComment && !root.archived_at && !projection.isHistoricalOnly && outlineNodes.length > 0 && (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <select
+                      aria-label="Jump to section comment"
+                      value={commentItemId}
+                      onChange={(e) => setCommentItemId(e.target.value)}
+                      style={{
+                        border: "1px solid var(--color-border)",
+                        borderRadius: 5,
+                        padding: "2px 6px",
+                        fontSize: "0.73rem",
+                        backgroundColor: "var(--color-surface)",
+                        color: "var(--color-text-primary)",
+                      }}
+                    >
+                      <option value="">{locale === "bn" ? "সাধারণ মন্তব্য" : "General agenda"}</option>
+                      {outlineNodes.map((n) => (
+                        <option key={n.item.id} value={n.item.id}>
+                          {n.level === 1 ? "ROOT" : n.serial}: {n.item.agenda_title}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      data-testid="review-section-comment-btn"
+                      onClick={() => setActiveTab("comments")}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        padding: "3px 8px",
+                        borderRadius: 5,
+                        border: "1px solid var(--color-border)",
+                        backgroundColor: "var(--color-surface-secondary)",
+                        color: "var(--color-primary)",
+                        fontSize: "0.73rem",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <MessageSquare size={11} aria-hidden="true" />
+                      <span>{locale === "bn" ? "মন্তব্য করুন" : "Comment on section"}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div
+                data-testid="review-document-zoom-frame"
+                data-zoom={String(docZoom)}
+                style={{
+                  transform: docZoom === "fit" || docZoom === 100 ? undefined : `scale(${docZoom / 100})`,
+                  transformOrigin: "top center",
+                }}
+              >
+                <AgendaDocumentRenderer
+                  root={displayRoot}
+                  items={displayItems}
+                  docLinks={displayDocLinks}
+                  documents={documents}
+                  versions={versions}
+                  templateKey={displayMeta.template_key}
+                  studioMeta={displayMeta}
+                  locale={locale}
+                  resolveUserName={resolveUserName}
+                />
+              </div>
             </>
           )}
         </div>

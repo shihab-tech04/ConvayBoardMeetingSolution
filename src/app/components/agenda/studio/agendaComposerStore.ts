@@ -21,6 +21,7 @@ export interface PendingAiSuggestionBinding {
   itemId: string;
   userId?: string;
   tenantId?: string;
+  expectedRevision?: string | null;
   baselineDigest?: string;
   capturedSelection?: { from: number; to: number } | null;
   action: string;
@@ -195,14 +196,28 @@ export function composerDraftKey(params: ComposerDraftKeyParams): string {
 }
 
 export function isSuggestionContextCurrent(
-  suggestion: Pick<PendingAiSuggestionBinding, "agendaId" | "versionNumber" | "itemId" | "userId" | "tenantId">,
-  current: { agendaId: string; versionNumber: number; itemId: string; userId?: string; tenantId?: string },
+  suggestion: Pick<PendingAiSuggestionBinding, "agendaId" | "versionNumber" | "itemId" | "userId" | "tenantId" | "expectedRevision">,
+  current: {
+    agendaId: string;
+    versionNumber: number;
+    itemId: string;
+    userId?: string;
+    tenantId?: string;
+    expectedRevision?: string | null;
+  },
 ): boolean {
   if (suggestion.agendaId !== current.agendaId) return false;
   if (suggestion.versionNumber !== current.versionNumber) return false;
   if (suggestion.itemId !== current.itemId) return false;
   if (suggestion.userId && current.userId && suggestion.userId !== current.userId) return false;
   if (suggestion.tenantId && current.tenantId && suggestion.tenantId !== current.tenantId) return false;
+  if (
+    suggestion.expectedRevision &&
+    current.expectedRevision &&
+    suggestion.expectedRevision !== current.expectedRevision
+  ) {
+    return false;
+  }
   return true;
 }
 
