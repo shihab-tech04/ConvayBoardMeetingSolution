@@ -40,7 +40,7 @@ BEGIN
       'preferred_meeting_date','voting_required','proposed_decision','financial_impact','description','background_summary') THEN
    RAISE EXCEPTION 'Read-only or unknown agenda field' USING ERRCODE='22023';
   END IF;
-  IF p_level<>1 AND k IN ('governance_body_id','meeting_type','submitting_division','owner_user_id','preferred_meeting_date') THEN
+  IF p_level<>1 AND k IN ('governance_body_id','meeting_type','submitting_division','owner_user_id') THEN
    RAISE EXCEPTION 'Field belongs to root' USING ERRCODE='22023';
   END IF;
   IF jsonb_typeof(v)='null' AND k IN ('preferred_meeting_date','owner_user_id','presenter_user_id','governance_body_id','estimated_duration') THEN
