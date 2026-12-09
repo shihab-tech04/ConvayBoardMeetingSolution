@@ -18,22 +18,22 @@ jobs:
           work="$RUNNER_TEMP/convay-source-recovery"
           mkdir -p "$work/artifact"
           git clone --mirror --no-local https://github.com/shihab-tech04/ConvayBoardMeetingSolution.git "$work/source.git"
-          test "$(git -C "$work/source.git" rev-parse refs/heads/main)" = 'c80e35498bc4a928dbf2aadea8f8875e6a6cf1b0'
+          test "$(git -C "$work/source.git" rev-parse refs/heads/main)" = '1504b665c9fcd6c56f54869f3c6b36587c9988f0'
           git -C "$work/source.git" for-each-ref --format='%(objectname) %(refname)' | sort > "$work/artifact/refs.txt"
           git -C "$work/source.git" bundle create "$work/artifact/convay-main.bundle" --all
           git -C "$work/source.git" bundle verify "$work/artifact/convay-main.bundle"
           git clone --mirror "$work/artifact/convay-main.bundle" "$work/restore.git"
           git -C "$work/restore.git" fsck --full --strict --no-reflogs
-          test "$(git -C "$work/restore.git" rev-parse refs/heads/main)" = 'c80e35498bc4a928dbf2aadea8f8875e6a6cf1b0'
+          test "$(git -C "$work/restore.git" rev-parse refs/heads/main)" = '1504b665c9fcd6c56f54869f3c6b36587c9988f0'
           git -C "$work/restore.git" for-each-ref --format='%(objectname) %(refname)' | sort > "$work/restored-refs.txt"
           cmp "$work/artifact/refs.txt" "$work/restored-refs.txt"
           cd "$work/artifact"
-          printf '%s\n' 'Exact Main: c80e35498bc4a928dbf2aadea8f8875e6a6cf1b0' 'Full strict fsck and all restored refs match: PASS' > RESTORE.txt
+          printf '%s\n' 'Exact Main: 1504b665c9fcd6c56f54869f3c6b36587c9988f0' 'Full strict fsck and all restored refs match: PASS' > RESTORE.txt
           sha256sum convay-main.bundle refs.txt RESTORE.txt > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: convay-main-c80e35498bc4-recovery
+          name: convay-main-1504b665c9fc-recovery
           path: ${{ runner.temp }}/convay-source-recovery/artifact/
           compression-level: 0
           retention-days: 3
