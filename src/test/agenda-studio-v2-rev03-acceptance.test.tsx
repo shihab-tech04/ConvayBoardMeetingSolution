@@ -381,6 +381,18 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
             data: { root: createdServerRoot, items: [createdServerRoot], links: [] },
           };
         }
+        if (op === "draft_read") {
+          return {
+            ok: true,
+            request_id: req.request_id,
+            revision: String(currentRootRev),
+            data: {
+              root: currentRoot,
+              items: [child],
+              links: [],
+            },
+          };
+        }
         return { ok: false, code: "UNAVAILABLE", message: "none", retryable: false };
       }),
     };
@@ -488,7 +500,7 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
     expect(mismatchRes.ok).toBe(false);
     if (!mismatchRes.ok) expect(mismatchRes.code).toBe("UNKNOWN_COMMIT");
 
-    // HTTP status semantic mapping
+    // HTTP status semantic mapping preserved for read-only operations (draft_read)
     const httpCases: Array<[number, string]> = [
       [401, "FORBIDDEN"],
       [403, "FORBIDDEN"],
@@ -505,6 +517,25 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
           headers: { "Content-Type": "application/json" },
         }),
       );
+      const r = await client.invoke("draft_read", {
+        request_id: createStudioRequestId(),
+        root_id: "AGD-R1",
+        version_no: 1,
+        expected_revision: null,
+        args: {},
+      });
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.code).toBe(expectedCode);
+    }
+
+    // Rev08 A2: Bare non-2xx HTTP responses on mutations MUST fail closed as UNKNOWN_COMMIT without fabricated request_id
+    for (const status of [400, 401, 403, 404, 409, 429, 500, 503]) {
+      vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: `HTTP ${status}` }), {
+          status,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
       const r = await client.invoke("template_confirm", {
         request_id: createStudioRequestId(),
         root_id: "AGD-R1",
@@ -513,7 +544,11 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
         args: {},
       });
       expect(r.ok).toBe(false);
-      if (!r.ok) expect(r.code).toBe(expectedCode);
+      if (!r.ok) {
+        expect(r.code).toBe("UNKNOWN_COMMIT");
+        expect(r.authoritative_noncommit).toBe(false);
+        expect(r.request_id).toBeUndefined();
+      }
     }
   });
 
@@ -614,13 +649,25 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
           });
           return { ok: true, request_id: req.request_id, revision: "3", data: { link_id: "STL-R3", upload_id: "UPL-REC-1" } };
         }
-        if (op === "attachment_read") {
+        if (op === "draft_read") {
           return {
             ok: true,
             request_id: req.request_id,
+            revision: "3",
             data: {
-              download_url: "https://storage.convay.test/dl/UPL-REC-1?sig=1",
-              expires_at: "2020-01-01T00:00:00Z", // Expired URL!
+              root: {
+                ...root,
+                agenda_studio: {
+                  ...readAgendaStudioMetadata(root),
+                  staged_attachments: stagedList,
+                },
+              },
+              items: [child],
+              item_revisions: {
+                [root.id]: "3",
+                [child.id]: "3",
+              },
+              links: [],
             },
           };
         }
@@ -667,23 +714,23 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
     expect(firstUpload.ok).toBe(false);
     expect(rpcDouble.lookupOperationResult).toHaveBeenCalledTimes(1);
 
-    // Fix readback SHA -> retry uses same complete/link request recovery and succeeds!
+    // Fix server readback SHA -> retry resumes ACK verification cleanly without duplicate reserve/PUT/link!
     forceBadShaReadback = false;
+    stagedList.length = 0;
+    stagedList.push({
+      origin: "staged",
+      link_id: "STL-R3",
+      agenda_id: "AGD-C1",
+      upload_id: "UPL-REC-1",
+      file_name: "confidential-pack.pdf",
+      mime_type: "application/pdf",
+      bytes: 12,
+      sha256: expectedSha,
+      display_order: 1,
+    });
     rpcDouble.invoke = vi.fn().mockImplementation(async (op: string, req) => {
       if (op in reqIdsByOp) reqIdsByOp[op].push(req.request_id);
       if (op === "attachment_link") {
-        stagedList.length = 0;
-        stagedList.push({
-          origin: "staged",
-          link_id: "STL-R3",
-          agenda_id: "AGD-C1",
-          upload_id: "UPL-REC-1",
-          file_name: "confidential-pack.pdf",
-          mime_type: "application/pdf",
-          bytes: 12,
-          sha256: expectedSha,
-          display_order: 1,
-        });
         return { ok: true, request_id: req.request_id, revision: "3", data: { link_id: "STL-R3", upload_id: "UPL-REC-1" } };
       }
       if (op === "attachment_read") {
@@ -693,6 +740,28 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
           data: {
             download_url: "https://storage.convay.test/dl/UPL-REC-1?sig=1",
             expires_at: "2020-01-01T00:00:00Z",
+          },
+        };
+      }
+      if (op === "draft_read") {
+        return {
+          ok: true,
+          request_id: req.request_id,
+          revision: "3",
+          data: {
+            root: {
+              ...root,
+              agenda_studio: {
+                ...readAgendaStudioMetadata(root),
+                staged_attachments: stagedList,
+              },
+            },
+            items: [child],
+            item_revisions: {
+              [root.id]: "3",
+              [child.id]: "3",
+            },
+            links: [],
           },
         };
       }
@@ -958,17 +1027,49 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
     expect(rpcDouble.lookupOperationResult).toHaveBeenCalledTimes(1);
     expect(result.current.stage).toBe("templates");
 
-    // 2) Clean positive C06 confirmation -> Final Preview -> Send Prep!
+    // 2) Clean positive C06 confirmation -> Final Preview -> Send Prep (fresh controller session since drift stays unresolved!)
     simulatePostConfirmDrift = false;
+    const { result: cleanResult } = renderHook(() =>
+      useAgendaStudioController({
+        registry: {
+          items: [currentRoot, child],
+          loading: false,
+          refresh: vi.fn(),
+          add: vi.fn(),
+          update: vi.fn(),
+          remove: vi.fn(),
+          getRevision: () => currentRootRev,
+        } as never,
+        linkReg: { items: [], refresh: vi.fn(), add: vi.fn(), update: vi.fn(), remove: vi.fn() } as never,
+        docReg: { items: sampleDocs, refresh: vi.fn() } as never,
+        versionReg: { items: sampleVersions, refresh: vi.fn() } as never,
+        activeUsers: users,
+        governanceBodyOptions: ["Finance Committee"],
+        governanceBodies: [{ id: "GB-FIN", name: "Finance Committee" }],
+        access: dualAccess,
+        currentUser: { id: "USR-MKR", name: "Farhan Maker", designation: "Company Secretary" },
+        requireAgendaRevision: () => currentRootRev,
+        hasPermission: () => true,
+        studioRpcClientOverride: rpcDouble,
+      }),
+    );
+    await waitFor(() => expect(cleanResult.current.backendCapabilities.templateHashConfirmationAvailable).toBe(true));
+    act(() => cleanResult.current.openBuilder("AGD-R1"));
     await act(async () => {
-      await result.current.goToFinalPreviewFromTemplates();
+      await cleanResult.current.goToTemplates();
     });
-    expect(result.current.stage).toBe("final_preview");
+    await act(async () => {
+      await cleanResult.current.handleSelectTemplate("modern_corporate");
+    });
+    await act(async () => {
+      await cleanResult.current.goToFinalPreviewFromTemplates();
+    });
+    expect(cleanResult.current.stage).toBe("final_preview");
 
     await act(async () => {
-      await result.current.goToSendFromFinalPreview();
+      await cleanResult.current.goToSendFromFinalPreview();
     });
-    expect(result.current.stage).toBe("send");
+    expect(cleanResult.current.stage).toBe("send");
 
     // Direct SHA sanity check
     const expectedHash = await computeCanonicalContentSha256({

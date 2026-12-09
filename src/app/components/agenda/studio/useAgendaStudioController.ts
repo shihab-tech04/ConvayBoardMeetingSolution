@@ -70,6 +70,7 @@ import {
   createAgendaStudioRpcClient,
   createStudioRequestId,
   DEFAULT_FAIL_CLOSED_CAPABILITIES,
+  isAuthoritativeDefinitiveNoncommit,
   readFileBytes,
   toRevisionDecimalString,
   uploadBytesToSignedUrl,
@@ -77,6 +78,7 @@ import {
   validateSignedTransferUrl,
   validateSignedTransferUrlExpiry,
   type AgendaStudioBackendCapabilities,
+  type AgendaStudioRpcEnvelope,
   type AgendaStudioRpcOperation,
   type AgendaStudioRpcTransport,
 } from "./agendaStudioApi";
@@ -234,6 +236,11 @@ export function useAgendaStudioController({
         putDone: boolean;
         completed: boolean;
         linked: boolean;
+        completeExpectedRev?: string;
+        linkExpectedRev?: string;
+        linkedFromComplete?: boolean;
+        expectedLinkId?: string;
+        initialRootRev?: string;
       }
     >
   >(new Map());
@@ -589,7 +596,7 @@ export function useAgendaStudioController({
   const fetchAuthoritativeAgendaTree = useCallback(
     async (
       rootId: string,
-      options?: { expectedVersionNo?: number | null },
+      options?: { expectedVersionNo?: number | null; deferRevisionRecord?: boolean },
     ): Promise<{
       items: AgendaSubmission[];
       root: AgendaSubmission;
@@ -803,7 +810,9 @@ export function useAgendaStudioController({
           parsedLinks = rawLinks;
         }
 
-        recordAuthoritativeRevisions(revisions);
+        if (!options?.deferRevisionRecord) {
+          recordAuthoritativeRevisions(revisions);
+        }
         return { items, root, revisions, links: parsedLinks };
       }
 
@@ -875,7 +884,9 @@ export function useAgendaStudioController({
           throw new Error(msgCopy.serverReadbackUnavailable);
         }
       }
-      recordAuthoritativeRevisions(revisions);
+      if (!options?.deferRevisionRecord) {
+        recordAuthoritativeRevisions(revisions);
+      }
       return { items, root, revisions };
     },
     [
@@ -1027,6 +1038,8 @@ export function useAgendaStudioController({
       logicalInput: unknown;
       buildArgs: (nowIso: string) => Record<string, unknown>;
       forceRetryRequestId?: string;
+      lookupBeforeFirstDispatch?: boolean;
+      signal?: AbortSignal;
     }) => {
       const scopeKey = buildOperationScopeKey({
         tenantId: activeTenantId,
@@ -1050,54 +1063,37 @@ export function useAgendaStudioController({
         forceRetryRequestId: params.forceRetryRequestId,
       });
 
-      const isCorrelatedTerminalLookupRejection = (
-        env: { ok: boolean; code?: string; request_id?: string } | undefined,
-        expectedReqId: string,
-      ): boolean =>
-        Boolean(
-          env &&
-            !env.ok &&
-            env.request_id === expectedReqId &&
-            (env.code === "VALIDATION" ||
-              env.code === "CONFLICT" ||
-              env.code === "INVALID_STATE" ||
-              env.code === "INVALID_SNAPSHOT"),
-        );
-
-      const isCorrelatedTerminalDirectRejection = (
-        env: { ok: boolean; code?: string; request_id?: string } | undefined,
-        expectedReqId: string,
-      ): boolean =>
-        Boolean(
-          env &&
-            !env.ok &&
-            env.request_id === expectedReqId &&
-            (env.code === "VALIDATION" ||
-              env.code === "FORBIDDEN" ||
-              env.code === "CONFLICT" ||
-              env.code === "INVALID_STATE" ||
-              env.code === "INVALID_SNAPSHOT" ||
-              env.code === "QUOTA_EXCEEDED"),
-        );
-
       if (prepared.blockedByUnknownCommit) {
         if (prepared.blockedByInFlight) {
           throw new Error(msgCopy.savePendingUnknownReconcile);
         }
+        if (prepared.blockedReason === "acknowledged_awaiting_verification") {
+          // Prior operation on this root/version is acknowledged but unverified; block conflicting ops
+          // without clearing or redispatching the prior operation.
+          throw new Error(msgCopy.saveConflictOrStale);
+        }
         const pending = prepared.existing;
-        const reconcile = await studioRpcClient.lookupOperationResult<TData>(
-          pending.requestId,
-          pending.rootId,
-          undefined,
-          pending.operation,
-          pending.versionNo,
-        );
+        // Serialize result lookup under in_flight lock so concurrent clicks cannot overlap
+        coordinator.markInFlight(pending.scopeKey, pending.requestId);
+        let reconcile: AgendaStudioRpcEnvelope<TData> | undefined;
+        try {
+          reconcile = await studioRpcClient.lookupOperationResult<TData>(
+            pending.requestId,
+            pending.rootId,
+            params.signal,
+            pending.operation,
+            pending.versionNo,
+          );
+        } catch {
+          coordinator.markUnknownCommit(pending.scopeKey, pending.requestId);
+          throw new Error(msgCopy.savePendingUnknownReconcile);
+        }
         if (reconcile?.ok) {
           // Do NOT clear pending until authoritative readback verifies the prior commit!
           coordinator.markAcknowledgedAwaitingVerification(pending.scopeKey, pending.requestId, reconcile);
           throw new Error(msgCopy.saveConflictOrStale);
         }
-        if (isCorrelatedTerminalLookupRejection(reconcile, pending.requestId)) {
+        if (isAuthoritativeDefinitiveNoncommit(reconcile, pending.requestId, { isLookup: true })) {
           coordinator.markDefinitiveRejectionAndClear(pending.scopeKey, pending.requestId);
           prepared = coordinator.prepareOperation({
             scopeKey,
@@ -1119,140 +1115,221 @@ export function useAgendaStudioController({
         }
       }
 
-      const { record, reusedFromUnknown } = prepared;
+      const { record, reusedFromUnknown, resumeVerificationFromAck } = prepared;
+      let latestAckEnvelope: unknown = record.lastAckEnvelope;
       const completeVerification = () => {
         coordinator.markVerifiedAndClear(scopeKey, record.requestId);
       };
-      const failVerification = (options?: { clearAck?: boolean }) => {
-        coordinator.markUnknownCommit(scopeKey, record.requestId, options);
-      };
-      const clearOperation = () => {
-        coordinator.markDefinitiveRejectionAndClear(scopeKey, record.requestId);
-      };
-
-      if (reusedFromUnknown) {
-        const lookup = await studioRpcClient.lookupOperationResult<TData>(
-          record.requestId,
-          record.rootId,
-          undefined,
-          record.operation,
-          record.versionNo,
-        );
-        if (lookup?.ok) {
-          coordinator.markAcknowledgedAwaitingVerification(scopeKey, record.requestId, lookup);
-          return {
-            envelope: lookup,
-            scopeKey,
-            requestId: record.requestId,
-            usedImmutablePayload: record.immutablePayload,
-            completeVerification,
-            failVerification,
-          };
-        }
-        if (isCorrelatedTerminalLookupRejection(lookup, record.requestId)) {
-          coordinator.markDefinitiveRejectionAndClear(scopeKey, record.requestId);
-          return {
-            envelope: lookup!,
-            scopeKey,
-            requestId: record.requestId,
-            usedImmutablePayload: record.immutablePayload,
-            completeVerification,
-            failVerification,
-          };
-        }
-        if (
-          lookup &&
-          !lookup.ok &&
-          (lookup.code === "FORBIDDEN" || lookup.code === "NETWORK" || lookup.code === "UNAVAILABLE")
-        ) {
-          coordinator.markUnknownCommit(scopeKey, record.requestId);
-          return {
-            envelope: lookup,
-            scopeKey,
-            requestId: record.requestId,
-            usedImmutablePayload: record.immutablePayload,
-            completeVerification,
-            failVerification,
-          };
-        }
-        if (record.lastAckEnvelope) {
-          coordinator.markAcknowledgedAwaitingVerification(
-            scopeKey,
-            record.requestId,
-            record.lastAckEnvelope,
-          );
-          return {
-            envelope: record.lastAckEnvelope as Awaited<ReturnType<typeof studioRpcClient.invoke<TData>>>,
-            scopeKey,
-            requestId: record.requestId,
-            usedImmutablePayload: record.immutablePayload,
-            completeVerification,
-            failVerification,
-          };
-        }
-        if (lookup && !lookup.ok) {
-          coordinator.markUnknownCommit(scopeKey, record.requestId);
-          return {
-            envelope: lookup,
-            scopeKey,
-            requestId: record.requestId,
-            usedImmutablePayload: record.immutablePayload,
-            completeVerification,
-            failVerification,
-          };
-        }
-      }
-
-      let rpcRes = await studioRpcClient.invoke<TData>(params.operation, {
-        request_id: record.requestId,
-        root_id: record.rootId,
-        version_no: record.versionNo,
-        expected_revision: record.expectedRevision,
-        args: record.immutablePayload,
-      });
-
-      if (!rpcRes.ok && rpcRes.code === "UNKNOWN_COMMIT") {
-        coordinator.markUnknownCommit(scopeKey, record.requestId);
-        const lookup = await studioRpcClient.lookupOperationResult<TData>(
-          record.requestId,
-          record.rootId,
-          undefined,
-          record.operation,
-          record.versionNo,
-        );
-        if (lookup?.ok) {
-          coordinator.markAcknowledgedAwaitingVerification(scopeKey, record.requestId, lookup);
-          rpcRes = lookup;
-        } else if (isCorrelatedTerminalLookupRejection(lookup, record.requestId)) {
-          coordinator.markDefinitiveRejectionAndClear(scopeKey, record.requestId);
-          rpcRes = lookup!;
+      const preserveAwaitingVerification = (ackOverride?: unknown) => {
+        const ackToKeep = ackOverride ?? latestAckEnvelope;
+        if (ackToKeep !== undefined) {
+          latestAckEnvelope = ackToKeep;
+          coordinator.markAcknowledgedAwaitingVerification(scopeKey, record.requestId, ackToKeep);
         } else {
           coordinator.markUnknownCommit(scopeKey, record.requestId);
         }
-      } else if (rpcRes.ok) {
-        coordinator.markAcknowledgedAwaitingVerification(scopeKey, record.requestId, rpcRes);
-      } else if (isCorrelatedTerminalDirectRejection(rpcRes, record.requestId)) {
+      };
+      const failAsUnknownCommit = () => {
+        coordinator.markUnknownCommit(scopeKey, record.requestId);
+      };
+      const bindAssignedRootId = (assignedRootId: string) => {
+        coordinator.bindAssignedRootId(scopeKey, record.requestId, assignedRootId);
+      };
+      const releasePolicyBlockedSlot = () => {
+        coordinator.markDefinitiveRejectionAndClear(scopeKey, record.requestId);
+      };
+
+      const makeHandle = (
+        envelope: AgendaStudioRpcEnvelope<TData>,
+        resumedFromAck: boolean,
+      ) => ({
+        envelope,
+        scopeKey,
+        requestId: record.requestId,
+        capturedExpectedRevision: record.expectedRevision,
+        usedImmutablePayload: record.immutablePayload,
+        resumedFromAck,
+        completeVerification,
+        preserveAwaitingVerification,
+        failAsUnknownCommit,
+        bindAssignedRootId,
+        releasePolicyBlockedSlot,
+      });
+
+      // Rev08 A1: Resume readback verification directly from prior ACK WITHOUT re-dispatching the RPC!
+      // Record stays in "in_flight" while caller executes readback verification.
+      if (resumeVerificationFromAck && record.lastAckEnvelope) {
+        return makeHandle(
+          record.lastAckEnvelope as AgendaStudioRpcEnvelope<TData>,
+          true,
+        );
+      }
+
+      if (reusedFromUnknown || params.lookupBeforeFirstDispatch) {
+        let lookup: AgendaStudioRpcEnvelope<TData>;
+        try {
+          lookup = await studioRpcClient.lookupOperationResult<TData>(
+            record.requestId,
+            record.rootId,
+            params.signal,
+            record.operation,
+            record.versionNo,
+          );
+        } catch {
+          coordinator.markUnknownCommit(scopeKey, record.requestId);
+          return makeHandle(
+            {
+              ok: false,
+              code: "UNKNOWN_COMMIT",
+              message: msgCopy.saveUnknownCommit,
+              classification: "lookup_failure",
+              authoritative_noncommit: false,
+              retryable: true,
+            },
+            false,
+          );
+        }
+        if (lookup?.ok) {
+          latestAckEnvelope = lookup;
+          // Keep status "in_flight" while caller runs authoritative readback verification
+          record.lastAckEnvelope = lookup;
+          return makeHandle(lookup, true);
+        }
+        if (isAuthoritativeDefinitiveNoncommit(lookup, record.requestId, { isLookup: true })) {
+          coordinator.markDefinitiveRejectionAndClear(scopeKey, record.requestId);
+          return makeHandle(lookup, false);
+        }
+        if (record.lastAckEnvelope) {
+          latestAckEnvelope = record.lastAckEnvelope;
+          return makeHandle(
+            record.lastAckEnvelope as AgendaStudioRpcEnvelope<TData>,
+            true,
+          );
+        }
+        // Rev08 A1: Generic lookup failure (network/5xx/FORBIDDEN/UNAVAILABLE/uncorrelated) is NOT
+        // authorization to replay. Only replay the exact same immutable request when lookup reports
+        // an explicit idempotent UNKNOWN_COMMIT / not-yet-committed status (retryable && !lookup_failure).
+        const allowImmutableReplay =
+          Boolean(lookup) &&
+          !lookup.ok &&
+          lookup.code === "UNKNOWN_COMMIT" &&
+          lookup.classification !== "lookup_failure" &&
+          lookup.retryable === true;
+        if (!allowImmutableReplay) {
+          coordinator.markUnknownCommit(scopeKey, record.requestId);
+          return makeHandle(lookup, false);
+        }
+      }
+
+      let rpcRes: AgendaStudioRpcEnvelope<TData>;
+      try {
+        const rpcPayload = {
+          request_id: record.requestId,
+          root_id: record.rootId,
+          version_no: record.versionNo,
+          expected_revision: record.expectedRevision,
+          args: record.immutablePayload,
+        };
+        rpcRes =
+          params.signal !== undefined
+            ? await studioRpcClient.invoke<TData>(params.operation, rpcPayload, params.signal)
+            : await studioRpcClient.invoke<TData>(params.operation, rpcPayload);
+      } catch {
+        coordinator.markUnknownCommit(scopeKey, record.requestId);
+        return makeHandle(
+          {
+            ok: false,
+            code: "UNKNOWN_COMMIT",
+            message: msgCopy.saveUnknownCommit,
+            classification: "ambiguous_outcome",
+            authoritative_noncommit: false,
+            retryable: true,
+          },
+          false,
+        );
+      }
+
+      if (!rpcRes.ok && rpcRes.code === "UNKNOWN_COMMIT") {
+        // Keep status "in_flight" during immediate serialized lookup
+        let lookup: AgendaStudioRpcEnvelope<TData> | undefined;
+        try {
+          lookup = await studioRpcClient.lookupOperationResult<TData>(
+            record.requestId,
+            record.rootId,
+            params.signal,
+            record.operation,
+            record.versionNo,
+          );
+        } catch {
+          lookup = undefined;
+        }
+        if (lookup?.ok) {
+          latestAckEnvelope = lookup;
+          record.lastAckEnvelope = lookup;
+          return makeHandle(lookup, true);
+        }
+        if (isAuthoritativeDefinitiveNoncommit(lookup, record.requestId, { isLookup: true })) {
+          coordinator.markDefinitiveRejectionAndClear(scopeKey, record.requestId);
+          return makeHandle(lookup!, false);
+        }
+        coordinator.markUnknownCommit(scopeKey, record.requestId);
+        return makeHandle(rpcRes, false);
+      }
+
+      if (rpcRes.ok) {
+        latestAckEnvelope = rpcRes;
+        record.lastAckEnvelope = rpcRes;
+        // Keep status "in_flight" while caller executes authoritative readback verification;
+        // caller MUST finalize via runWithCoordinatedAck -> completeVerification() or preserveAwaitingVerification().
+        return makeHandle(rpcRes, false);
+      }
+
+      if (isAuthoritativeDefinitiveNoncommit(rpcRes, record.requestId, { isLookup: false })) {
         coordinator.markDefinitiveRejectionAndClear(scopeKey, record.requestId);
       } else {
         coordinator.markUnknownCommit(scopeKey, record.requestId);
       }
 
-      return {
-        envelope: rpcRes,
-        scopeKey,
-        requestId: record.requestId,
-        usedImmutablePayload: record.immutablePayload,
-        completeVerification,
-        failVerification,
-      };
+      return makeHandle(rpcRes, false);
     },
     [
       activeTenantId,
       currentUser.id,
       msgCopy.saveConflictOrStale,
       msgCopy.savePendingUnknownReconcile,
+      msgCopy.saveUnknownCommit,
       studioRpcClient,
     ],
+  );
+
+  // Rev08 A1: Shared verification finalizer — clears the coordinator lock ONLY after authoritative
+  // readback proves all operation invariants. On readback failure, mismatch, or mid-readback epoch switch,
+  // preserves acknowledged_awaiting_verification (NEVER clears unconditionally in catch/finally and
+  // NEVER invents a rejection, new UUID, or new revision).
+  const runWithCoordinatedAck = useCallback(
+    async <TResult>(
+      coordinated:
+        | {
+            completeVerification: () => void;
+            preserveAwaitingVerification: () => void;
+          }
+        | undefined,
+      verifyAndApply: () => Promise<{ verified: boolean; value: TResult }>,
+    ): Promise<TResult> => {
+      try {
+        const outcome = await verifyAndApply();
+        if (outcome.verified) {
+          coordinated?.completeVerification();
+        } else {
+          coordinated?.preserveAwaitingVerification();
+        }
+        return outcome.value;
+      } catch (error) {
+        coordinated?.preserveAwaitingVerification();
+        throw error;
+      }
+    },
+    [],
   );
 
   // R2-02 / C04: Scoped recipient search helper (fail closed if C04 RPC fails or returns invalid data;
@@ -1442,7 +1519,6 @@ export function useAgendaStudioController({
       writeInFlight.current = true;
       setSaving(true);
       setSaveStatusState("saving");
-      let coordinatedRef: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
       try {
         const actorScope = deriveActorScopeForAgenda(
           capturedRoot,
@@ -1544,6 +1620,7 @@ export function useAgendaStudioController({
 
         const rpcReturnedById = new Map<string, AgendaSubmission>();
         let rpcAckEnvelope: { ok: true; status?: string | null; revision?: string | null } | undefined;
+        let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
         if (backendCapabilities.authoritativeWriteReadAvailable) {
           const coordinated = await invokeCoordinatedRpc<{ items?: AgendaSubmission[] }>({
             operation: "draft_save_batch",
@@ -1563,15 +1640,14 @@ export function useAgendaStudioController({
             },
             buildArgs: (nowIso) => ({ operations: buildBatchOps(nowIso, true) }),
           });
-          coordinatedRef = coordinated;
           if (!coordinated.envelope.ok) {
-            coordinated.failVerification();
             throw new Error(
               coordinated.envelope.code === "UNKNOWN_COMMIT"
                 ? msgCopy.saveUnknownCommit
                 : coordinated.envelope.message,
             );
           }
+          coordinatedHandle = coordinated;
           rpcAckEnvelope = coordinated.envelope;
           for (const row of coordinated.envelope.data?.items ?? []) {
             if (row?.id) rpcReturnedById.set(row.id, row);
@@ -1587,153 +1663,166 @@ export function useAgendaStudioController({
           await convayAuth.applyAgendaBatch(ops);
         }
 
-        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return { ok: false, savedDescriptions: new Map() };
-        }
-
-        const authTree = await fetchAuthoritativeAgendaTree(capturedRootId, { expectedVersionNo: businessVer });
-        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return { ok: false, savedDescriptions: new Map() };
-        }
-
-        for (const itemId of targetItemIds) {
-          const serverRow = authTree.items.find((r) => r.id === itemId);
-          if (!serverRow) {
-            throw new Error(msgCopy.saveConflictOrStale);
-          }
-          const prevRev = priorRevisions.get(itemId)!;
-          assertRevisionAdvancedOrCorrelatedNoop(prevRev, authTree.revisions.get(itemId), rpcAckEnvelope);
-
-          if (expectedDescByItem.has(itemId)) {
-            const expectedHtml = expectedDescByItem.get(itemId)!;
-            const serverHtml = serverRow.description ?? "";
-            const rpcRow = rpcReturnedById.get(itemId);
-            const canonicalMatches = areCanonicalHtmlEquivalent(expectedHtml, serverHtml);
-            const correlatedNormalizedMatches =
-              Boolean(rpcRow) &&
-              areCanonicalHtmlEquivalent(expectedHtml, rpcRow?.description ?? "") &&
-              normalizeComparableHtml(serverHtml) === normalizeComparableHtml(rpcRow?.description ?? "");
-            if (!canonicalMatches && !correlatedNormalizedMatches) {
-              throw new Error(msgCopy.saveConflictOrStale);
-            }
-            savedDescriptions.set(itemId, serverHtml);
+        return await runWithCoordinatedAck<{
+          ok: boolean;
+          savedDescriptions: Map<string, string>;
+          authoritativeTree?: {
+            items: AgendaSubmission[];
+            root: AgendaSubmission;
+            revisions: Map<string, string>;
+            links?: AgendaDocumentLink[];
+          };
+        }>(coordinatedHandle, async () => {
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: false, value: { ok: false, savedDescriptions: new Map<string, string>() } };
           }
 
-          const expectedMeta = expectedMetaByItem.get(itemId);
-          if (expectedMeta) {
-            const serverRec = serverRow as unknown as Record<string, unknown>;
-            const allMetaMatched = Object.entries(expectedMeta).every(([k, v]) =>
-              areValuesDeeplyCanonicalEqual(v, serverRec[k], k),
-            );
-            if (!allMetaMatched) {
-              throw new Error(msgCopy.saveConflictOrStale);
-            }
-          }
-        }
-
-        const serverRootMeta = readAgendaStudioMetadata(authTree.root);
-        if (wasCoverDirty) {
-          if (
-            !areValuesDeeplyCanonicalEqual(expectedCoverSubject, serverRootMeta.subject) ||
-            serverRootMeta.message !== expectedCoverMessage
-          ) {
-            throw new Error(msgCopy.saveConflictOrStale);
-          }
-        }
-        if (shouldInvalidateTpl) {
-          assertRevisionAdvancedOrCorrelatedNoop(
-            priorRevisions.get(capturedRootId)!,
-            authTree.revisions.get(capturedRootId),
-            rpcAckEnvelope,
-          );
-          if (
-            serverRootMeta.template_confirmed ||
-            serverRootMeta.template_confirmed_sha256 !== null ||
-            serverRootMeta.template_confirmed_revision !== null
-          ) {
-            throw new Error(msgCopy.saveConflictOrStale);
-          }
-        }
-
-        await registry.refresh?.();
-        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return { ok: false, savedDescriptions: new Map() };
-        }
-
-        // Preserve any concurrent edits typed while save was in flight by checking captured generations
-        let hasNewerConcurrentEdit = false;
-        for (const [itemId, serverHtml] of savedDescriptions.entries()) {
-          const currentGen = composerManager.getWriteGeneration(capturedRootId, businessVer, itemId, composerScope);
-          if (currentGen === capturedWriteGen.get(itemId)) {
-            composerManager.setDraft(
-              {
-                agendaId: capturedRootId,
-                versionNumber: businessVer,
-                itemId,
-                mode: "write",
-                userId: composerScope.userId,
-                tenantId: composerScope.tenantId,
-              },
-              serverHtml,
-            );
-          } else {
-            hasNewerConcurrentEdit = true;
-          }
-        }
-        for (const itemId of targetList) {
-          const currentMetaGen = composerManager.getMetaGeneration(capturedRootId, businessVer, itemId, composerScope);
-          if (currentMetaGen === capturedMetaGen.get(itemId)) {
-            composerManager.clearPendingMetaPatchForItem(capturedRootId, businessVer, itemId, composerScope);
-          } else {
-            hasNewerConcurrentEdit = true;
-          }
-        }
-
-        const latestCachedCover = coverDraftsRef.current.get(coverKey);
-        const coverChangedInFlight =
-          wasCoverDirty &&
-          latestCachedCover !== undefined &&
-          (latestCachedCover.subject !== capturedCoverRawSubject ||
-            latestCachedCover.message !== capturedCoverRawMessage);
-        if (wasCoverDirty && !coverChangedInFlight) {
-          setSendCoverDirty(false);
-          setSendSubject(serverRootMeta.subject || expectedCoverSubject);
-          setSendMessage(serverRootMeta.message || "");
-          coverDraftsRef.current.set(coverKey, {
-            subject: serverRootMeta.subject || expectedCoverSubject,
-            message: serverRootMeta.message || "",
+          const authTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
+            expectedVersionNo: businessVer,
+            deferRevisionRecord: true,
           });
-        }
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: false, value: { ok: false, savedDescriptions: new Map<string, string>() } };
+          }
 
-        const remainingDirtyMeta = composerManager.getAllPendingMetaPatches(
-          capturedRootId,
-          businessVer,
-          authTree.items.map((i) => i.id),
-          composerScope,
-        );
-        const remainingDirtyDesc = composerManager.getDirtyWriteItems(
-          capturedRootId,
-          businessVer,
-          authTree.items,
-          composerScope,
-        );
-        const anyRemainingDirty =
-          hasNewerConcurrentEdit ||
-          coverChangedInFlight ||
-          remainingDirtyMeta.size > 0 ||
-          remainingDirtyDesc.length > 0;
+          for (const itemId of targetItemIds) {
+            const serverRow = authTree.items.find((r) => r.id === itemId);
+            if (!serverRow) {
+              throw new Error(msgCopy.saveConflictOrStale);
+            }
+            const prevRev = priorRevisions.get(itemId)!;
+            assertRevisionAdvancedOrCorrelatedNoop(prevRev, authTree.revisions.get(itemId), rpcAckEnvelope);
 
-        setDirtyComposer(remainingDirtyDesc.length > 0 || hasNewerConcurrentEdit);
-        setDirtyMetaTick((n) => n + 1);
-        setSaveStatusState(anyRemainingDirty ? "unsaved" : "saved");
-        setActionError(null);
-        if (options?.showSuccessToast) {
-          toast.success(msgCopy.draftSaved);
-        }
-        coordinatedRef?.completeVerification();
-        return { ok: true, savedDescriptions, authoritativeTree: authTree };
+            if (expectedDescByItem.has(itemId)) {
+              const expectedHtml = expectedDescByItem.get(itemId)!;
+              const serverHtml = serverRow.description ?? "";
+              const rpcRow = rpcReturnedById.get(itemId);
+              const canonicalMatches = areCanonicalHtmlEquivalent(expectedHtml, serverHtml);
+              const correlatedNormalizedMatches =
+                Boolean(rpcRow) &&
+                areCanonicalHtmlEquivalent(expectedHtml, rpcRow?.description ?? "") &&
+                normalizeComparableHtml(serverHtml) === normalizeComparableHtml(rpcRow?.description ?? "");
+              if (!canonicalMatches && !correlatedNormalizedMatches) {
+                throw new Error(msgCopy.saveConflictOrStale);
+              }
+              savedDescriptions.set(itemId, serverHtml);
+            }
+
+            const expectedMeta = expectedMetaByItem.get(itemId);
+            if (expectedMeta) {
+              const serverRec = serverRow as unknown as Record<string, unknown>;
+              const allMetaMatched = Object.entries(expectedMeta).every(([k, v]) =>
+                areValuesDeeplyCanonicalEqual(v, serverRec[k], k),
+              );
+              if (!allMetaMatched) {
+                throw new Error(msgCopy.saveConflictOrStale);
+              }
+            }
+          }
+
+          const serverRootMeta = readAgendaStudioMetadata(authTree.root);
+          if (wasCoverDirty) {
+            if (
+              !areValuesDeeplyCanonicalEqual(expectedCoverSubject, serverRootMeta.subject) ||
+              serverRootMeta.message !== expectedCoverMessage
+            ) {
+              throw new Error(msgCopy.saveConflictOrStale);
+            }
+          }
+          if (shouldInvalidateTpl) {
+            assertRevisionAdvancedOrCorrelatedNoop(
+              priorRevisions.get(capturedRootId)!,
+              authTree.revisions.get(capturedRootId),
+              rpcAckEnvelope,
+            );
+            if (
+              serverRootMeta.template_confirmed ||
+              serverRootMeta.template_confirmed_sha256 !== null ||
+              serverRootMeta.template_confirmed_revision !== null
+            ) {
+              throw new Error(msgCopy.saveConflictOrStale);
+            }
+          }
+
+          recordAuthoritativeRevisions(authTree.revisions);
+          await registry.refresh?.();
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: true, value: { ok: false, savedDescriptions: new Map<string, string>() } };
+          }
+
+          // Preserve any concurrent edits typed while save was in flight by checking captured generations
+          let hasNewerConcurrentEdit = false;
+          for (const [itemId, serverHtml] of savedDescriptions.entries()) {
+            const currentGen = composerManager.getWriteGeneration(capturedRootId, businessVer, itemId, composerScope);
+            if (currentGen === capturedWriteGen.get(itemId)) {
+              composerManager.setDraft(
+                {
+                  agendaId: capturedRootId,
+                  versionNumber: businessVer,
+                  itemId,
+                  mode: "write",
+                  userId: composerScope.userId,
+                  tenantId: composerScope.tenantId,
+                },
+                serverHtml,
+              );
+            } else {
+              hasNewerConcurrentEdit = true;
+            }
+          }
+          for (const itemId of targetList) {
+            const currentMetaGen = composerManager.getMetaGeneration(capturedRootId, businessVer, itemId, composerScope);
+            if (currentMetaGen === capturedMetaGen.get(itemId)) {
+              composerManager.clearPendingMetaPatchForItem(capturedRootId, businessVer, itemId, composerScope);
+            } else {
+              hasNewerConcurrentEdit = true;
+            }
+          }
+
+          const latestCachedCover = coverDraftsRef.current.get(coverKey);
+          const coverChangedInFlight =
+            wasCoverDirty &&
+            latestCachedCover !== undefined &&
+            (latestCachedCover.subject !== capturedCoverRawSubject ||
+              latestCachedCover.message !== capturedCoverRawMessage);
+          if (wasCoverDirty && !coverChangedInFlight) {
+            setSendCoverDirty(false);
+            setSendSubject(serverRootMeta.subject || expectedCoverSubject);
+            setSendMessage(serverRootMeta.message || "");
+            coverDraftsRef.current.set(coverKey, {
+              subject: serverRootMeta.subject || expectedCoverSubject,
+              message: serverRootMeta.message || "",
+            });
+          }
+
+          const remainingDirtyMeta = composerManager.getAllPendingMetaPatches(
+            capturedRootId,
+            businessVer,
+            authTree.items.map((i) => i.id),
+            composerScope,
+          );
+          const remainingDirtyDesc = composerManager.getDirtyWriteItems(
+            capturedRootId,
+            businessVer,
+            authTree.items,
+            composerScope,
+          );
+          const anyRemainingDirty =
+            hasNewerConcurrentEdit ||
+            coverChangedInFlight ||
+            remainingDirtyMeta.size > 0 ||
+            remainingDirtyDesc.length > 0;
+
+          setDirtyComposer(remainingDirtyDesc.length > 0 || hasNewerConcurrentEdit);
+          setDirtyMetaTick((n) => n + 1);
+          setSaveStatusState(anyRemainingDirty ? "unsaved" : "saved");
+          setActionError(null);
+          if (options?.showSuccessToast) {
+            toast.success(msgCopy.draftSaved);
+          }
+          return { verified: true, value: { ok: true, savedDescriptions, authoritativeTree: authTree } };
+        });
       } catch (error) {
-        coordinatedRef?.failVerification();
         if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
           setSaveStatusState("failed");
           const errMsg = error instanceof Error ? error.message : msgCopy.saveUnknownCommit;
@@ -1765,9 +1854,11 @@ export function useAgendaStudioController({
       msgCopy.saveConflictOrStale,
       msgCopy.saveUnknownCommit,
       persistedStudioMeta,
+      recordAuthoritativeRevisions,
       registry,
       requireDecimalRevision,
       requireLegacyNumericRevision,
+      runWithCoordinatedAck,
       saving,
       sendCoverDirty,
       sendMessage,
@@ -2149,6 +2240,27 @@ export function useAgendaStudioController({
       toast.error(builderRes.blockingReasons[0] ?? "Resolve builder issues before selecting a template.");
       return;
     }
+    const postDirtyDesc = composerManager.getDirtyWriteItems(
+      freshRoot.id,
+      freshMeta.business_version,
+      currentItems,
+      composerScope,
+    );
+    const postDirtyMeta = composerManager.getAllPendingMetaPatches(
+      freshRoot.id,
+      freshMeta.business_version,
+      currentItems.map((i) => i.id),
+      composerScope,
+    );
+    if (postDirtyDesc.length > 0 || postDirtyMeta.size > 0) {
+      setDirtyComposer(postDirtyDesc.length > 0);
+      setDirtyMetaTick((n) => n + 1);
+      setSaveStatusState("unsaved");
+      const msg = msgCopy.saveConflictOrStale;
+      setActionError(msg);
+      toast.error(msg);
+      return;
+    }
     setValidationFocus(null);
     setActionError(null);
     setStage("templates");
@@ -2284,7 +2396,6 @@ export function useAgendaStudioController({
 
         writeInFlight.current = true;
         setSaving(true);
-        let coordinatedRef: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
         try {
           const coordinated = await invokeCoordinatedRpc<{
             template_confirmed?: boolean;
@@ -2310,112 +2421,126 @@ export function useAgendaStudioController({
               content_sha256: contentSha256,
             }),
           });
-          coordinatedRef = coordinated;
           const rpcRes = coordinated.envelope;
           if (!rpcRes.ok) {
-            throw new Error(rpcRes.message || msgCopy.templateConfirmUnavailableC06);
-          }
-          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-            return;
-          }
-          if (selectedTemplateKeyRef.current !== null && selectedTemplateKeyRef.current !== targetTpl.key) {
-            throw new Error(msgCopy.templateConfirmDrift);
-          }
-          const ackSha = rpcRes.data.content_sha256 ?? rpcRes.data.template_confirmed_sha256;
-          const confirmedRev = toRevisionDecimalString(
-            rpcRes.data.template_confirmed_revision ?? rpcRes.data.confirmed_revision ?? rpcRes.revision,
-          );
-          if (
-            rpcRes.data.template_confirmed !== true ||
-            ackSha !== contentSha256 ||
-            rpcRes.data.template_key !== targetTpl.key ||
-            typeof rpcRes.data.template_revision !== "number" ||
-            rpcRes.data.template_revision !== targetTpl.revision ||
-            !confirmedRev
-          ) {
-            throw new Error(msgCopy.templateConfirmDrift);
+            throw new Error(
+              rpcRes.code === "UNKNOWN_COMMIT"
+                ? msgCopy.saveUnknownCommit
+                : rpcRes.message || msgCopy.templateConfirmUnavailableC06,
+            );
           }
 
-          const [postTree, postCatalog] = await Promise.all([
-            fetchAuthoritativeAgendaTree(freshRoot.id, { expectedVersionNo: freshMeta.business_version }),
-            fetchAuthoritativeLibraryCatalog(freshRoot.id),
-          ]);
-          const postLinks = await fetchAuthoritativeDocLinks(freshRoot.id, postTree.links);
-          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-            return;
-          }
+          const confirmedOk = await runWithCoordinatedAck(coordinated, async () => {
+            if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+              return { verified: false, value: false };
+            }
+            if (selectedTemplateKeyRef.current !== null && selectedTemplateKeyRef.current !== targetTpl.key) {
+              throw new Error(msgCopy.templateConfirmDrift);
+            }
+            const ackSha = rpcRes.data.content_sha256 ?? rpcRes.data.template_confirmed_sha256;
+            const confirmedRev = toRevisionDecimalString(
+              rpcRes.data.template_confirmed_revision ?? rpcRes.data.confirmed_revision ?? rpcRes.revision,
+            );
+            if (
+              rpcRes.data.template_confirmed !== true ||
+              ackSha !== contentSha256 ||
+              rpcRes.data.template_key !== targetTpl.key ||
+              typeof rpcRes.data.template_revision !== "number" ||
+              rpcRes.data.template_revision !== targetTpl.revision ||
+              !confirmedRev
+            ) {
+              throw new Error(msgCopy.templateConfirmDrift);
+            }
 
-          const postRootRevStr = postTree.revisions.get(freshRoot.id);
-          assertRevisionAdvancedOrCorrelatedNoop(currentServerRevStr, postRootRevStr, rpcRes);
-          if (postRootRevStr !== confirmedRev) {
-            throw new Error(msgCopy.templateConfirmDrift);
-          }
+            const [postTree, postCatalog] = await Promise.all([
+              fetchAuthoritativeAgendaTree(freshRoot.id, {
+                expectedVersionNo: freshMeta.business_version,
+                deferRevisionRecord: true,
+              }),
+              fetchAuthoritativeLibraryCatalog(freshRoot.id),
+            ]);
+            const postLinks = await fetchAuthoritativeDocLinks(freshRoot.id, postTree.links);
+            if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+              return { verified: false, value: false };
+            }
 
-          const postMeta = readAgendaStudioMetadata(postTree.root);
-          const postChildren = collectAgendaRegisterDescendants(postTree.root.id, postTree.items).filter(
-            (d) => d.approval_status !== "Archived" && !d.archived_at,
-          );
+            const postRootRevStr = postTree.revisions.get(freshRoot.id);
+            assertRevisionAdvancedOrCorrelatedNoop(
+              coordinated.capturedExpectedRevision ?? currentServerRevStr,
+              postRootRevStr,
+              rpcRes,
+            );
+            if (postRootRevStr !== confirmedRev) {
+              throw new Error(msgCopy.templateConfirmDrift);
+            }
 
-          const postDirtyDesc = composerManager.getDirtyWriteItems(
-            postTree.root.id,
-            postMeta.business_version,
-            postTree.items,
-            composerScope,
-          );
-          const postDirtyMeta = composerManager.getAllPendingMetaPatches(
-            postTree.root.id,
-            postMeta.business_version,
-            postTree.items.map((i) => i.id),
-            composerScope,
-          );
-          if (postDirtyDesc.length > 0 || postDirtyMeta.size > 0) {
-            throw new Error(msgCopy.templateConfirmDrift);
-          }
+            const postMeta = readAgendaStudioMetadata(postTree.root);
+            const postChildren = collectAgendaRegisterDescendants(postTree.root.id, postTree.items).filter(
+              (d) => d.approval_status !== "Archived" && !d.archived_at,
+            );
 
-          const postBuilderRes = validateBuilderStage({
-            root: postTree.root,
-            activeChildren: postChildren,
-            composerManager,
-            businessVersion: postMeta.business_version,
-            docLinks: postLinks,
-            documents: postCatalog.documents,
-            versions: postCatalog.versions,
-            userScope: composerScope,
-            governanceBodies,
+            const postDirtyDesc = composerManager.getDirtyWriteItems(
+              postTree.root.id,
+              postMeta.business_version,
+              postTree.items,
+              composerScope,
+            );
+            const postDirtyMeta = composerManager.getAllPendingMetaPatches(
+              postTree.root.id,
+              postMeta.business_version,
+              postTree.items.map((i) => i.id),
+              composerScope,
+            );
+            if (postDirtyDesc.length > 0 || postDirtyMeta.size > 0) {
+              throw new Error(msgCopy.templateConfirmDrift);
+            }
+
+            const postBuilderRes = validateBuilderStage({
+              root: postTree.root,
+              activeChildren: postChildren,
+              composerManager,
+              businessVersion: postMeta.business_version,
+              docLinks: postLinks,
+              documents: postCatalog.documents,
+              versions: postCatalog.versions,
+              userScope: composerScope,
+              governanceBodies,
+            });
+            if (!postBuilderRes.valid) {
+              throw new Error(postBuilderRes.blockingReasons[0] ?? msgCopy.templateConfirmDrift);
+            }
+
+            const postSha = await computeCanonicalContentSha256({
+              root: postTree.root,
+              items: postChildren,
+              studioMeta: postMeta,
+              docLinks: postLinks,
+            });
+            if (
+              postMeta.template_confirmed !== true ||
+              postMeta.template_confirmed_sha256 !== postSha ||
+              postSha !== contentSha256 ||
+              postMeta.template_key !== targetTpl.key ||
+              postMeta.template_revision !== targetTpl.revision ||
+              (postMeta.template_confirmed_revision != null &&
+                toRevisionDecimalString(postMeta.template_confirmed_revision) !== confirmedRev)
+            ) {
+              throw new Error(msgCopy.templateConfirmDrift);
+            }
+
+            recordAuthoritativeRevisions(postTree.revisions);
+            await registry.refresh?.();
+            if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+              return { verified: true, value: false };
+            }
+            if (selectedTemplateKeyRef.current !== null && selectedTemplateKeyRef.current !== targetTpl.key) {
+              return { verified: true, value: false };
+            }
+            return { verified: true, value: true };
           });
-          if (!postBuilderRes.valid) {
-            throw new Error(postBuilderRes.blockingReasons[0] ?? msgCopy.templateConfirmDrift);
-          }
-
-          const postSha = await computeCanonicalContentSha256({
-            root: postTree.root,
-            items: postChildren,
-            studioMeta: postMeta,
-            docLinks: postLinks,
-          });
-          if (
-            postMeta.template_confirmed !== true ||
-            postMeta.template_confirmed_sha256 !== postSha ||
-            postSha !== contentSha256 ||
-            postMeta.template_key !== targetTpl.key ||
-            postMeta.template_revision !== targetTpl.revision ||
-            (postMeta.template_confirmed_revision != null &&
-              toRevisionDecimalString(postMeta.template_confirmed_revision) !== confirmedRev)
-          ) {
-            throw new Error(msgCopy.templateConfirmDrift);
-          }
-
-          await registry.refresh?.();
-          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-            return;
-          }
-          if (selectedTemplateKeyRef.current !== null && selectedTemplateKeyRef.current !== targetTpl.key) {
-            throw new Error(msgCopy.templateConfirmDrift);
-          }
-          coordinatedRef?.completeVerification();
+          if (!confirmedOk) return;
         } catch (error) {
           console.error("goToFinalPreviewFromTemplates error:", error);
-          coordinatedRef?.failVerification();
           if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
             const msg = error instanceof Error ? error.message : msgCopy.templateConfirmUnavailableC06;
             setActionError(msg);
@@ -2451,7 +2576,9 @@ export function useAgendaStudioController({
     msgCopy.serverReadbackUnavailable,
     msgCopy.templateConfirmDrift,
     msgCopy.templateConfirmUnavailableC06,
+    recordAuthoritativeRevisions,
     registry,
+    runWithCoordinatedAck,
     saving,
     selectedTemplateKey,
   ]);
@@ -2496,7 +2623,29 @@ export function useAgendaStudioController({
         (d) => d.approval_status !== "Archived" && !d.archived_at,
       );
 
-      if (selectedTemplateKey && selectedTemplateKey !== freshMeta.template_key) {
+      if (
+        (selectedTemplateKey && selectedTemplateKey !== freshMeta.template_key) ||
+        (selectedTemplateKeyRef.current !== null && selectedTemplateKeyRef.current !== freshMeta.template_key)
+      ) {
+        const msg = msgCopy.templateConfirmDrift;
+        setActionError(msg);
+        toast.error(msg);
+        return;
+      }
+
+      const preSendDirtyDesc = composerManager.getDirtyWriteItems(
+        freshRoot.id,
+        freshMeta.business_version,
+        currentItems,
+        composerScope,
+      );
+      const preSendDirtyMeta = composerManager.getAllPendingMetaPatches(
+        freshRoot.id,
+        freshMeta.business_version,
+        currentItems.map((i) => i.id),
+        composerScope,
+      );
+      if (preSendDirtyDesc.length > 0 || preSendDirtyMeta.size > 0) {
         const msg = msgCopy.templateConfirmDrift;
         setActionError(msg);
         toast.error(msg);
@@ -2681,6 +2830,7 @@ export function useAgendaStudioController({
 
         const prevRevStr = requireDecimalRevision(capturedRootId);
         let rpcAckEnvelope: { ok: true; status?: string | null; revision?: string | null } | undefined;
+        let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
         if (backendCapabilities.authoritativeWriteReadAvailable) {
           const coordinated = await invokeCoordinatedRpc<{ root?: AgendaSubmission }>({
             operation: "setup_update",
@@ -2698,6 +2848,7 @@ export function useAgendaStudioController({
                 : coordinated.envelope.message,
             );
           }
+          coordinatedHandle = coordinated;
           rpcAckEnvelope = coordinated.envelope;
         } else {
           await convayAuth.applyAgendaBatch([
@@ -2711,70 +2862,78 @@ export function useAgendaStudioController({
           ]);
         }
 
-        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return false;
-        }
+        return await runWithCoordinatedAck(coordinatedHandle, async () => {
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: false, value: false };
+          }
 
-        const readback = await fetchAuthoritativeAgendaTree(capturedRootId, {
-          expectedVersionNo: prevMeta.business_version,
-        });
-        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return false;
-        }
+          const readback = await fetchAuthoritativeAgendaTree(capturedRootId, {
+            expectedVersionNo: prevMeta.business_version,
+            deferRevisionRecord: true,
+          });
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: false, value: false };
+          }
 
-        assertRevisionAdvancedOrCorrelatedNoop(prevRevStr, readback.revisions.get(capturedRootId), rpcAckEnvelope);
-        const readbackRec = readback.root as unknown as Record<string, unknown>;
-        const readbackMeta = readAgendaStudioMetadata(readback.root);
-        const expectedFields: Record<string, unknown> = {
-          agenda_title: trimmedTitle,
-          agenda_reference: expectedReference,
-          governance_body_id: setupValues.governance_body_id || "",
-          committee: setupValues.committee,
-          meeting_type: setupValues.meeting_type,
-          agenda_category: setupValues.agenda_category,
-          submitting_division: setupValues.submitting_division.trim(),
-          presenter_user_id: setupValues.presenter_user_id,
-          owner_user_id: setupValues.owner_user_id,
-          purpose: setupValues.purpose,
-          priority: setupValues.priority,
-          confidentiality: normalizedConf,
-          voting_required: setupValues.voting_required,
-          estimated_duration: expectedDuration,
-          preferred_meeting_date: setupValues.preferred_meeting_date,
-          proposed_decision: setupValues.proposed_decision.trim(),
-          financial_impact: setupValues.financial_impact.trim(),
-          background_summary: setupValues.summary.trim(),
-        };
-        for (const [k, v] of Object.entries(expectedFields)) {
-          if (!areValuesDeeplyCanonicalEqual(v, readbackRec[k], k)) {
+          assertRevisionAdvancedOrCorrelatedNoop(
+            coordinatedHandle?.capturedExpectedRevision ?? prevRevStr,
+            readback.revisions.get(capturedRootId),
+            rpcAckEnvelope,
+          );
+          const readbackRec = readback.root as unknown as Record<string, unknown>;
+          const readbackMeta = readAgendaStudioMetadata(readback.root);
+          const expectedFields: Record<string, unknown> = {
+            agenda_title: trimmedTitle,
+            agenda_reference: expectedReference,
+            governance_body_id: setupValues.governance_body_id || "",
+            committee: setupValues.committee,
+            meeting_type: setupValues.meeting_type,
+            agenda_category: setupValues.agenda_category,
+            submitting_division: setupValues.submitting_division.trim(),
+            presenter_user_id: setupValues.presenter_user_id,
+            owner_user_id: setupValues.owner_user_id,
+            purpose: setupValues.purpose,
+            priority: setupValues.priority,
+            confidentiality: normalizedConf,
+            voting_required: setupValues.voting_required,
+            estimated_duration: expectedDuration,
+            preferred_meeting_date: setupValues.preferred_meeting_date,
+            proposed_decision: setupValues.proposed_decision.trim(),
+            financial_impact: setupValues.financial_impact.trim(),
+            background_summary: setupValues.summary.trim(),
+          };
+          for (const [k, v] of Object.entries(expectedFields)) {
+            if (!areValuesDeeplyCanonicalEqual(v, readbackRec[k], k)) {
+              throw new Error(msgCopy.saveConflictOrStale);
+            }
+          }
+          const expectedToIds = setupTo.map((r) => `${r.user_id}:${r.kind}`).join(",");
+          const actualToIds = readbackMeta.recipients_to.map((r) => `${r.user_id}:${r.kind}`).join(",");
+          const expectedCcIds = setupCc.map((r) => `${r.user_id}:${r.kind}`).join(",");
+          const actualCcIds = readbackMeta.recipients_cc.map((r) => `${r.user_id}:${r.kind}`).join(",");
+          if (
+            expectedToIds !== actualToIds ||
+            expectedCcIds !== actualCcIds ||
+            readbackMeta.template_confirmed !== false ||
+            readbackMeta.template_confirmed_sha256 !== null ||
+            readbackMeta.template_confirmed_revision !== null
+          ) {
             throw new Error(msgCopy.saveConflictOrStale);
           }
-        }
-        const expectedToIds = setupTo.map((r) => `${r.user_id}:${r.kind}`).join(",");
-        const actualToIds = readbackMeta.recipients_to.map((r) => `${r.user_id}:${r.kind}`).join(",");
-        const expectedCcIds = setupCc.map((r) => `${r.user_id}:${r.kind}`).join(",");
-        const actualCcIds = readbackMeta.recipients_cc.map((r) => `${r.user_id}:${r.kind}`).join(",");
-        if (
-          expectedToIds !== actualToIds ||
-          expectedCcIds !== actualCcIds ||
-          readbackMeta.template_confirmed !== false ||
-          readbackMeta.template_confirmed_sha256 !== null ||
-          readbackMeta.template_confirmed_revision !== null
-        ) {
-          throw new Error(msgCopy.saveConflictOrStale);
-        }
 
-        await registry.refresh?.();
-        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return false;
-        }
-        invalidateTemplateConfirmationLocally(capturedRootId, updatedMeta.business_version);
-        setSetupDirty(false);
-        setSendSubject(updatedMeta.subject);
-        setSendMessage(updatedMeta.message);
-        toast.success(nextStage === "register" ? msgCopy.draftSaved : "Setup saved.");
-        setStage(nextStage);
-        return true;
+          recordAuthoritativeRevisions(readback.revisions);
+          await registry.refresh?.();
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: true, value: false };
+          }
+          invalidateTemplateConfirmationLocally(capturedRootId, updatedMeta.business_version);
+          setSetupDirty(false);
+          setSendSubject(updatedMeta.subject);
+          setSendMessage(updatedMeta.message);
+          toast.success(nextStage === "register" ? msgCopy.draftSaved : "Setup saved.");
+          setStage(nextStage);
+          return { verified: true, value: true };
+        });
       }
 
       // Guard against duplicate drafts on retry within the same open Create modal
@@ -2851,6 +3010,8 @@ export function useAgendaStudioController({
         };
       };
 
+      let verifiedRootId = id;
+      let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
       if (backendCapabilities.authoritativeWriteReadAvailable) {
         const coordinated = await invokeCoordinatedRpc<{ root?: AgendaSubmission }>({
           operation: "setup_create",
@@ -2885,20 +3046,21 @@ export function useAgendaStudioController({
           buildArgs: (nowIso) => ({ agenda: buildCreatePayload(nowIso) }),
         });
         setupCreateReqIdRef.current = coordinated.requestId;
-        if (!coordinated.envelope.ok && coordinated.envelope.code === "UNKNOWN_COMMIT") {
-          const draftRead = await studioRpcClient.invoke<{ root?: AgendaSubmission }>("draft_read", {
-            request_id: createStudioRequestId(),
-            root_id: id,
-            version_no: 1,
-            expected_revision: null,
-            args: {},
-          });
-          if (!draftRead.ok) {
-            throw new Error(msgCopy.saveUnknownCommit);
-          }
-          coordinated.completeVerification();
-        } else if (!coordinated.envelope.ok) {
-          throw new Error(coordinated.envelope.message);
+        if (!coordinated.envelope.ok) {
+          // Rev08 A1: Never clear UNKNOWN_COMMIT or invent rejection; invokeCoordinatedRpc already
+          // preserved unknown_commit or cleared authoritative definitive noncommit.
+          throw new Error(
+            coordinated.envelope.code === "UNKNOWN_COMMIT"
+              ? msgCopy.saveUnknownCommit
+              : coordinated.envelope.message,
+          );
+        }
+        coordinatedHandle = coordinated;
+        const serverAssignedRootId =
+          coordinated.envelope.root_id || coordinated.envelope.data?.root?.id;
+        if (serverAssignedRootId && typeof serverAssignedRootId === "string" && serverAssignedRootId.trim()) {
+          verifiedRootId = serverAssignedRootId.trim();
+          coordinated.bindAssignedRootId(verifiedRootId);
         }
       } else {
         const saved = await registry.add(buildCreatePayload(new Date().toISOString()) as never);
@@ -2907,80 +3069,87 @@ export function useAgendaStudioController({
         }
       }
 
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return false;
-      }
+      // Rev08 A1: Complete verification ONLY AFTER authoritative readback proves maker, status,
+      // fields, recipients, and lossless decimal revision >= 1 (eliminates premature completion).
+      return await runWithCoordinatedAck(coordinatedHandle, async () => {
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: false };
+        }
 
-      // Mandatory authoritative readback verifying created maker, status, fields, recipients, and lossless revision
-      const readback = await fetchAuthoritativeAgendaTree(id, { expectedVersionNo: 1 });
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return false;
-      }
+        const readback = await fetchAuthoritativeAgendaTree(verifiedRootId, {
+          expectedVersionNo: 1,
+          deferRevisionRecord: true,
+        });
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: false };
+        }
 
-      const readbackMeta = readAgendaStudioMetadata(readback.root);
-      const readbackMaker = (readback.root as { created_by?: string }).created_by;
-      const readbackRec = readback.root as unknown as Record<string, unknown>;
-      const expectedToIds = setupTo.map((r) => `${r.user_id}:${r.kind}`).join(",");
-      const actualToIds = readbackMeta.recipients_to.map((r) => `${r.user_id}:${r.kind}`).join(",");
-      const expectedCcIds = setupCc.map((r) => `${r.user_id}:${r.kind}`).join(",");
-      const actualCcIds = readbackMeta.recipients_cc.map((r) => `${r.user_id}:${r.kind}`).join(",");
-      const createdRev = readback.revisions.get(id);
-      const expectedCreatedFields: Record<string, unknown> = {
-        agenda_title: trimmedTitle,
-        agenda_reference: expectedReference,
-        governance_body_id: setupValues.governance_body_id || "",
-        committee: setupValues.committee,
-        meeting_type: setupValues.meeting_type,
-        agenda_category: setupValues.agenda_category,
-        submitting_division: setupValues.submitting_division.trim(),
-        submitted_by: currentUser.name,
-        owner_user_id: expectedOwnerId,
-        presenter_user_id: setupValues.presenter_user_id,
-        background_summary: setupValues.summary.trim(),
-        purpose: expectedPurpose,
-        confidentiality: normalizedConf,
-        priority: setupValues.priority,
-        voting_required: setupValues.voting_required,
-        estimated_duration: expectedDuration,
-        preferred_meeting_date: setupValues.preferred_meeting_date,
-        proposed_decision: setupValues.proposed_decision.trim(),
-        financial_impact: setupValues.financial_impact.trim(),
-      };
-      const allCreatedFieldsValid = Object.entries(expectedCreatedFields).every(([k, v]) =>
-        areValuesDeeplyCanonicalEqual(v, readbackRec[k], k),
-      );
+        const readbackMeta = readAgendaStudioMetadata(readback.root);
+        const readbackMaker = (readback.root as { created_by?: string }).created_by;
+        const readbackRec = readback.root as unknown as Record<string, unknown>;
+        const expectedToIds = setupTo.map((r) => `${r.user_id}:${r.kind}`).join(",");
+        const actualToIds = readbackMeta.recipients_to.map((r) => `${r.user_id}:${r.kind}`).join(",");
+        const expectedCcIds = setupCc.map((r) => `${r.user_id}:${r.kind}`).join(",");
+        const actualCcIds = readbackMeta.recipients_cc.map((r) => `${r.user_id}:${r.kind}`).join(",");
+        const createdRev = readback.revisions.get(verifiedRootId);
+        const expectedCreatedFields: Record<string, unknown> = {
+          agenda_title: trimmedTitle,
+          agenda_reference: expectedReference,
+          governance_body_id: setupValues.governance_body_id || "",
+          committee: setupValues.committee,
+          meeting_type: setupValues.meeting_type,
+          agenda_category: setupValues.agenda_category,
+          submitting_division: setupValues.submitting_division.trim(),
+          submitted_by: currentUser.name,
+          owner_user_id: expectedOwnerId,
+          presenter_user_id: setupValues.presenter_user_id,
+          background_summary: setupValues.summary.trim(),
+          purpose: expectedPurpose,
+          confidentiality: normalizedConf,
+          priority: setupValues.priority,
+          voting_required: setupValues.voting_required,
+          estimated_duration: expectedDuration,
+          preferred_meeting_date: setupValues.preferred_meeting_date,
+          proposed_decision: setupValues.proposed_decision.trim(),
+          financial_impact: setupValues.financial_impact.trim(),
+        };
+        const allCreatedFieldsValid = Object.entries(expectedCreatedFields).every(([k, v]) =>
+          areValuesDeeplyCanonicalEqual(v, readbackRec[k], k),
+        );
 
-      if (
-        readback.root.id !== id ||
-        readbackMaker !== currentUser.id ||
-        readback.root.approval_status !== "Draft" ||
-        readbackMeta.business_version !== 1 ||
-        !allCreatedFieldsValid ||
-        expectedToIds !== actualToIds ||
-        expectedCcIds !== actualCcIds ||
-        !createdRev ||
-        compareRevisionDecimalStrings(createdRev, "1") < 0
-      ) {
-        throw new Error(msgCopy.saveConflictOrStale);
-      }
+        if (
+          readback.root.id !== verifiedRootId ||
+          readbackMaker !== currentUser.id ||
+          readback.root.approval_status !== "Draft" ||
+          readbackMeta.business_version !== 1 ||
+          !allCreatedFieldsValid ||
+          expectedToIds !== actualToIds ||
+          expectedCcIds !== actualCcIds ||
+          !createdRev ||
+          compareRevisionDecimalStrings(createdRev, "1") < 0
+        ) {
+          throw new Error(msgCopy.saveConflictOrStale);
+        }
 
-      await registry.refresh?.();
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return false;
-      }
+        recordAuthoritativeRevisions(readback.revisions);
+        await registry.refresh?.();
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: true, value: false };
+        }
 
-      pendingCreateDraftIdRef.current = null;
-      setupCreateReqIdRef.current = null;
-      setSetupDirty(false);
-      setActiveRootId(id);
-      setSelectedItemId(id);
-      setSendSubject(defaultSubject);
-      setSendMessage("");
-      setSendCoverDirty(false);
-      setSaveStatusState("saved");
-      toast.success(nextStage === "register" ? msgCopy.draftSaved : "Agenda draft created.");
-      setStage(nextStage);
-      return true;
+        pendingCreateDraftIdRef.current = null;
+        setupCreateReqIdRef.current = null;
+        setSetupDirty(false);
+        setActiveRootId(verifiedRootId);
+        setSelectedItemId(verifiedRootId);
+        setSendSubject(defaultSubject);
+        setSendMessage("");
+        setSendCoverDirty(false);
+        setSaveStatusState("saved");
+        toast.success(nextStage === "register" ? msgCopy.draftSaved : "Agenda draft created.");
+        setStage(nextStage);
+        return { verified: true, value: true };
+      });
     } catch (error) {
       if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
         toast.error(error instanceof Error ? error.message : "Failed to save agenda setup.");
@@ -3079,6 +3248,7 @@ export function useAgendaStudioController({
       });
 
       let rpcAckEnvelope: { ok: true; status?: string | null; revision?: string | null } | undefined;
+      let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc<{ item?: AgendaSubmission }>>> | undefined;
       if (backendCapabilities.authoritativeWriteReadAvailable) {
         const coordinated = await invokeCoordinatedRpc<{ item?: AgendaSubmission }>({
           operation: "item_mutate",
@@ -3107,6 +3277,7 @@ export function useAgendaStudioController({
               : coordinated.envelope.message,
           );
         }
+        coordinatedHandle = coordinated;
         rpcAckEnvelope = coordinated.envelope;
       } else {
         const now = new Date().toISOString();
@@ -3118,44 +3289,59 @@ export function useAgendaStudioController({
         }
       }
 
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
+      await runWithCoordinatedAck(coordinatedHandle, async () => {
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: undefined };
+        }
 
-      const authTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
-        expectedVersionNo: capturedMeta.business_version,
+        const authTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
+          expectedVersionNo: capturedMeta.business_version,
+          deferRevisionRecord: true,
+        });
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: undefined };
+        }
+
+        assertRevisionAdvancedOrCorrelatedNoop(
+          coordinatedHandle?.capturedExpectedRevision ?? prevRootRevStr,
+          authTree.revisions.get(capturedRootId),
+          rpcAckEnvelope,
+        );
+        const createdRow = authTree.items.find((r) => r.id === newId);
+        const activeAtParent = authTree.items.filter(
+          (r) => r.parent_agenda_id === targetParentId && r.approval_status !== "Archived" && !r.archived_at,
+        );
+        const freshRootMeta = readAgendaStudioMetadata(authTree.root);
+        const tplClearedOk =
+          !capturedMeta.template_confirmed ||
+          (!freshRootMeta.template_confirmed &&
+            freshRootMeta.template_confirmed_sha256 === null &&
+            freshRootMeta.template_confirmed_revision === null);
+        if (
+          !createdRow ||
+          createdRow.parent_agenda_id !== targetParentId ||
+          (createdRow.agenda_level ?? expectedLevel) !== expectedLevel ||
+          (createdRow.display_order ?? nextOrder) !== nextOrder ||
+          (createdRow.agenda_title ?? "").trim() !== newTitle ||
+          createdRow.owner_user_id !== expectedOwnerId ||
+          ((createdRow as { created_by?: string }).created_by ?? currentUser.id) !== currentUser.id ||
+          createdRow.purpose !== "For Discussion" ||
+          !priorSiblingIds.every((sid) => activeAtParent.some((r) => r.id === sid)) ||
+          !tplClearedOk
+        ) {
+          throw new Error(msgCopy.saveConflictOrStale);
+        }
+
+        recordAuthoritativeRevisions(authTree.revisions);
+        invalidateTemplateConfirmationLocally(capturedRootId, capturedMeta.business_version);
+        await registry.refresh?.();
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: true, value: undefined };
+        }
+        setSelectedItemId(newId);
+        setSaveStatusState("saved");
+        return { verified: true, value: undefined };
       });
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
-
-      assertRevisionAdvancedOrCorrelatedNoop(prevRootRevStr, authTree.revisions.get(capturedRootId), rpcAckEnvelope);
-      const createdRow = authTree.items.find((r) => r.id === newId);
-      const activeAtParent = authTree.items.filter(
-        (r) => r.parent_agenda_id === targetParentId && r.approval_status !== "Archived" && !r.archived_at,
-      );
-      if (
-        !createdRow ||
-        createdRow.parent_agenda_id !== targetParentId ||
-        (createdRow.agenda_level ?? expectedLevel) !== expectedLevel ||
-        (createdRow.display_order ?? nextOrder) !== nextOrder ||
-        (createdRow.agenda_title ?? "").trim() !== newTitle ||
-        createdRow.owner_user_id !== expectedOwnerId ||
-        ((createdRow as { created_by?: string }).created_by ?? currentUser.id) !== currentUser.id ||
-        createdRow.purpose !== "For Discussion" ||
-        !priorSiblingIds.every((sid) => activeAtParent.some((r) => r.id === sid)) ||
-        (capturedMeta.template_confirmed && readAgendaStudioMetadata(authTree.root).template_confirmed)
-      ) {
-        throw new Error(msgCopy.saveConflictOrStale);
-      }
-
-      invalidateTemplateConfirmationLocally(capturedRootId, capturedMeta.business_version);
-      await registry.refresh?.();
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
-      setSelectedItemId(newId);
-      setSaveStatusState("saved");
     } catch (error) {
       if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
         toast.error(error instanceof Error ? error.message : "Could not add agenda item.");
@@ -3195,17 +3381,19 @@ export function useAgendaStudioController({
     writeInFlight.current = true;
     setSaving(true);
     try {
+      const capturedRootId = activeRoot?.id ?? null;
       const capturedMeta = persistedStudioMeta;
       const origParentId = existingRow?.parent_agenda_id ?? "";
       const origDisplayOrder = existingRow?.display_order;
       const prevItemRevStr = requireDecimalRevision(itemId);
-      const prevRootRevStr = activeRoot ? requireDecimalRevision(activeRoot.id) : prevItemRevStr;
+      const prevRootRevStr = capturedRootId ? requireDecimalRevision(capturedRootId) : prevItemRevStr;
 
       let rpcAckEnvelope: { ok: true; status?: string | null; revision?: string | null } | undefined;
-      if (backendCapabilities.authoritativeWriteReadAvailable && activeRoot) {
+      let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
+      if (backendCapabilities.authoritativeWriteReadAvailable && capturedRootId) {
         const coordinated = await invokeCoordinatedRpc({
           operation: "item_mutate",
-          rootId: activeRoot.id,
+          rootId: capturedRootId,
           versionNo: capturedMeta.business_version,
           targetId: itemId,
           expectedRevision: prevItemRevStr,
@@ -3224,6 +3412,7 @@ export function useAgendaStudioController({
               : coordinated.envelope.message,
           );
         }
+        coordinatedHandle = coordinated;
         rpcAckEnvelope = coordinated.envelope;
       } else {
         const now = new Date().toISOString();
@@ -3235,9 +3424,9 @@ export function useAgendaStudioController({
             expected_revision: requireLegacyNumericRevision(itemId),
             payload: { agenda_title: trimmedTitle, updated_at: now },
           },
-          ...(itemId !== activeRoot?.id ? invalidateTemplateConfirmationOps(now) : []),
+          ...(itemId !== capturedRootId ? invalidateTemplateConfirmationOps(now) : []),
         ];
-        if (itemId === activeRoot?.id && capturedMeta.template_confirmed) {
+        if (itemId === capturedRootId && capturedMeta.template_confirmed) {
           ops[0].payload = {
             ...ops[0].payload,
             agenda_studio: createDefaultStudioMetadata({
@@ -3251,36 +3440,52 @@ export function useAgendaStudioController({
         await convayAuth.applyAgendaBatch(ops);
       }
 
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
+      await runWithCoordinatedAck(coordinatedHandle, async () => {
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: undefined };
+        }
 
-      const authTree = await fetchAuthoritativeAgendaTree(targetRootId);
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
+        const authTree = await fetchAuthoritativeAgendaTree(targetRootId, {
+          expectedVersionNo: capturedRootId ? capturedMeta.business_version : undefined,
+          deferRevisionRecord: true,
+        });
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: undefined };
+        }
 
-      assertRevisionAdvancedOrCorrelatedNoop(prevItemRevStr, authTree.revisions.get(itemId), rpcAckEnvelope);
-      if (activeRoot && capturedMeta.template_confirmed) {
-        assertRevisionAdvancedOrCorrelatedNoop(prevRootRevStr, authTree.revisions.get(activeRoot.id), rpcAckEnvelope);
-        if (readAgendaStudioMetadata(authTree.root).template_confirmed) {
+        assertRevisionAdvancedOrCorrelatedNoop(
+          coordinatedHandle?.capturedExpectedRevision ?? prevItemRevStr,
+          authTree.revisions.get(itemId),
+          rpcAckEnvelope,
+        );
+        if (capturedRootId && capturedMeta.template_confirmed) {
+          assertRevisionAdvancedOrCorrelatedNoop(prevRootRevStr, authTree.revisions.get(capturedRootId), rpcAckEnvelope);
+          const freshRootMeta = readAgendaStudioMetadata(authTree.root);
+          if (
+            freshRootMeta.template_confirmed ||
+            freshRootMeta.template_confirmed_sha256 !== null ||
+            freshRootMeta.template_confirmed_revision !== null
+          ) {
+            throw new Error(msgCopy.saveConflictOrStale);
+          }
+        }
+        const renamedRow = authTree.items.find((r) => r.id === itemId);
+        if (
+          !renamedRow ||
+          (renamedRow.agenda_title ?? "").trim() !== trimmedTitle ||
+          (existingRow && (renamedRow.parent_agenda_id ?? "") !== origParentId) ||
+          (origDisplayOrder !== undefined && renamedRow.display_order !== origDisplayOrder)
+        ) {
           throw new Error(msgCopy.saveConflictOrStale);
         }
-      }
-      const renamedRow = authTree.items.find((r) => r.id === itemId);
-      if (
-        !renamedRow ||
-        (renamedRow.agenda_title ?? "").trim() !== trimmedTitle ||
-        (existingRow && (renamedRow.parent_agenda_id ?? "") !== origParentId) ||
-        (origDisplayOrder !== undefined && renamedRow.display_order !== origDisplayOrder)
-      ) {
-        throw new Error(msgCopy.saveConflictOrStale);
-      }
-      await registry.refresh?.();
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
-      setSaveStatusState("saved");
+        recordAuthoritativeRevisions(authTree.revisions);
+        await registry.refresh?.();
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: true, value: undefined };
+        }
+        setSaveStatusState("saved");
+        return { verified: true, value: undefined };
+      });
     } catch (error) {
       if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
         toast.error(error instanceof Error ? error.message : "Rename was not saved.");
@@ -3318,6 +3523,7 @@ export function useAgendaStudioController({
     try {
       const prevRootRevStr = requireDecimalRevision(capturedRootId);
       const sibs = agendaBuilderSiblings(item.parent_agenda_id, registry.items);
+      const priorSiblingIds = sibs.map((s) => s.id);
       const nextOrder = Math.max(0, ...sibs.map((s) => s.display_order ?? 0)) + 1;
       const existingIds = [...registry.items.map((a) => a.agenda_id), ...registry.items.map((a) => a.id)];
       const allocatedIds: string[] = [];
@@ -3386,6 +3592,7 @@ export function useAgendaStudioController({
       ];
 
       let rpcAckEnvelope: { ok: true; status?: string | null; revision?: string | null } | undefined;
+      let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
       if (backendCapabilities.authoritativeWriteReadAvailable) {
         const coordinated = await invokeCoordinatedRpc({
           operation: "item_mutate",
@@ -3413,6 +3620,7 @@ export function useAgendaStudioController({
               : coordinated.envelope.message,
           );
         }
+        coordinatedHandle = coordinated;
         rpcAckEnvelope = coordinated.envelope;
       } else {
         const now = new Date().toISOString();
@@ -3423,66 +3631,87 @@ export function useAgendaStudioController({
         }
       }
 
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
+      await runWithCoordinatedAck(coordinatedHandle, async () => {
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: undefined };
+        }
 
-      const authTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
-        expectedVersionNo: capturedMeta.business_version,
-      });
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
+        const authTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
+          expectedVersionNo: capturedMeta.business_version,
+          deferRevisionRecord: true,
+        });
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: undefined };
+        }
 
-      assertRevisionAdvancedOrCorrelatedNoop(prevRootRevStr, authTree.revisions.get(capturedRootId), rpcAckEnvelope);
-      const dupRoot = authTree.items.find((r) => r.id === dupRootId);
-      if (
-        !dupRoot ||
-        dupRoot.parent_agenda_id !== item.parent_agenda_id ||
-        dupRoot.display_order !== nextOrder ||
-        (dupRoot.agenda_title ?? "").trim() !== `${item.agenda_title} (Copy)`.trim() ||
-        !areCanonicalHtmlEquivalent(item.description ?? "", dupRoot.description ?? "") ||
-        dupRoot.purpose !== item.purpose ||
-        dupRoot.owner_user_id !== item.owner_user_id
-      ) {
-        throw new Error(msgCopy.saveConflictOrStale);
-      }
-
-      for (let idx = 0; idx < childSubtree.length; idx++) {
-        const srcDesc = childSubtree[idx];
-        const expectedDescId = idRemap.get(srcDesc.id)!;
-        const expectedParentId = idRemap.get(srcDesc.parent_agenda_id ?? item.id) ?? dupRootId;
-        const expectedOrder = srcDesc.display_order ?? idx + 1;
-        const srvDesc = authTree.items.find((r) => r.id === expectedDescId);
+        assertRevisionAdvancedOrCorrelatedNoop(
+          coordinatedHandle?.capturedExpectedRevision ?? prevRootRevStr,
+          authTree.revisions.get(capturedRootId),
+          rpcAckEnvelope,
+        );
+        const dupRoot = authTree.items.find((r) => r.id === dupRootId);
+        const origRow = authTree.items.find((r) => r.id === item.id && r.approval_status !== "Archived" && !r.archived_at);
+        const activeSibsAtParent = authTree.items.filter(
+          (r) => r.parent_agenda_id === item.parent_agenda_id && r.approval_status !== "Archived" && !r.archived_at,
+        );
         if (
-          !srvDesc ||
-          srvDesc.parent_agenda_id !== expectedParentId ||
-          (srvDesc.agenda_level ?? srcDesc.agenda_level) !== srcDesc.agenda_level ||
-          srvDesc.display_order !== expectedOrder ||
-          (srvDesc.agenda_title ?? "").trim() !== (srcDesc.agenda_title ?? "").trim() ||
-          !areCanonicalHtmlEquivalent(srcDesc.description ?? "", srvDesc.description ?? "") ||
-          srvDesc.purpose !== srcDesc.purpose ||
-          srvDesc.owner_user_id !== srcDesc.owner_user_id
+          !dupRoot ||
+          !origRow ||
+          !priorSiblingIds.every((sid) => activeSibsAtParent.some((r) => r.id === sid)) ||
+          dupRoot.parent_agenda_id !== item.parent_agenda_id ||
+          dupRoot.display_order !== nextOrder ||
+          (dupRoot.agenda_title ?? "").trim() !== `${item.agenda_title} (Copy)`.trim() ||
+          !areCanonicalHtmlEquivalent(item.description ?? "", dupRoot.description ?? "") ||
+          dupRoot.purpose !== item.purpose ||
+          dupRoot.owner_user_id !== item.owner_user_id
         ) {
           throw new Error(msgCopy.saveConflictOrStale);
         }
-      }
 
-      if (capturedMeta.template_confirmed && readAgendaStudioMetadata(authTree.root).template_confirmed) {
-        throw new Error(msgCopy.saveConflictOrStale);
-      }
+        for (let idx = 0; idx < childSubtree.length; idx++) {
+          const srcDesc = childSubtree[idx];
+          const expectedDescId = idRemap.get(srcDesc.id)!;
+          const expectedParentId = idRemap.get(srcDesc.parent_agenda_id ?? item.id) ?? dupRootId;
+          const expectedOrder = srcDesc.display_order ?? idx + 1;
+          const srvDesc = authTree.items.find((r) => r.id === expectedDescId);
+          if (
+            !srvDesc ||
+            srvDesc.parent_agenda_id !== expectedParentId ||
+            (srvDesc.agenda_level ?? srcDesc.agenda_level) !== srcDesc.agenda_level ||
+            srvDesc.display_order !== expectedOrder ||
+            (srvDesc.agenda_title ?? "").trim() !== (srcDesc.agenda_title ?? "").trim() ||
+            !areCanonicalHtmlEquivalent(srcDesc.description ?? "", srvDesc.description ?? "") ||
+            srvDesc.purpose !== srcDesc.purpose ||
+            srvDesc.owner_user_id !== srcDesc.owner_user_id
+          ) {
+            throw new Error(msgCopy.saveConflictOrStale);
+          }
+        }
 
-      await registry.refresh?.();
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
-      setSelectedItemId(dupRootId);
-      setSaveStatusState("saved");
-      toast.success(
-        childSubtree.length > 0
-          ? `Duplicated item with ${childSubtree.length} nested sub-item(s).`
-          : "Item duplicated.",
-      );
+        const freshRootMeta = readAgendaStudioMetadata(authTree.root);
+        if (
+          capturedMeta.template_confirmed &&
+          (freshRootMeta.template_confirmed ||
+            freshRootMeta.template_confirmed_sha256 !== null ||
+            freshRootMeta.template_confirmed_revision !== null)
+        ) {
+          throw new Error(msgCopy.saveConflictOrStale);
+        }
+
+        recordAuthoritativeRevisions(authTree.revisions);
+        await registry.refresh?.();
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: true, value: undefined };
+        }
+        setSelectedItemId(dupRootId);
+        setSaveStatusState("saved");
+        toast.success(
+          childSubtree.length > 0
+            ? `Duplicated item with ${childSubtree.length} nested sub-item(s).`
+            : "Item duplicated.",
+        );
+        return { verified: true, value: undefined };
+      });
     } catch (error) {
       if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
         toast.error(error instanceof Error ? error.message : "Could not duplicate item.");
@@ -3536,6 +3765,7 @@ export function useAgendaStudioController({
       const prevRootRevStr = capturedRootId ? requireDecimalRevision(capturedRootId) : null;
 
       let rpcAckEnvelope: { ok: true; status?: string | null; revision?: string | null } | undefined;
+      let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
       if (backendCapabilities.authoritativeWriteReadAvailable && capturedRootId) {
         const coordinated = await invokeCoordinatedRpc({
           operation: "item_mutate",
@@ -3557,6 +3787,7 @@ export function useAgendaStudioController({
               : coordinated.envelope.message,
           );
         }
+        coordinatedHandle = coordinated;
         rpcAckEnvelope = coordinated.envelope;
       } else {
         const now = new Date().toISOString();
@@ -3575,58 +3806,73 @@ export function useAgendaStudioController({
         await convayAuth.applyAgendaBatch([...moveOps, ...invalidateTemplateConfirmationOps(now)]);
       }
 
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
-
-      if (capturedRootId) {
-        const authTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
-          expectedVersionNo: capturedMeta.business_version,
-        });
+      await runWithCoordinatedAck(coordinatedHandle, async () => {
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return;
+          return { verified: false, value: undefined };
         }
 
-        if (prevRootRevStr) {
-          assertRevisionAdvancedOrCorrelatedNoop(prevRootRevStr, authTree.revisions.get(capturedRootId), rpcAckEnvelope);
-        }
-        for (const u of plan.updates) {
-          const serverRow = authTree.items.find((r) => r.id === u.id);
+        if (capturedRootId) {
+          const authTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
+            expectedVersionNo: capturedMeta.business_version,
+            deferRevisionRecord: true,
+          });
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: false, value: undefined };
+          }
+
+          if (prevRootRevStr) {
+            assertRevisionAdvancedOrCorrelatedNoop(
+              coordinatedHandle?.capturedExpectedRevision ?? prevRootRevStr,
+              authTree.revisions.get(capturedRootId),
+              rpcAckEnvelope,
+            );
+          }
+          for (const u of plan.updates) {
+            const serverRow = authTree.items.find((r) => r.id === u.id);
+            if (
+              !serverRow ||
+              serverRow.parent_agenda_id !== u.parent_agenda_id ||
+              serverRow.agenda_level !== u.agenda_level ||
+              serverRow.display_order !== u.display_order
+            ) {
+              throw new Error(msgCopy.saveConflictOrStale);
+            }
+            assertRevisionAdvancedOrCorrelatedNoop(priorRevs.get(u.id)!, authTree.revisions.get(u.id), rpcAckEnvelope);
+          }
+
+          const affectedParents = new Set(plan.updates.map((u) => u.parent_agenda_id));
+          for (const parentId of affectedParents) {
+            const children = authTree.items.filter(
+              (r) => r.parent_agenda_id === parentId && r.approval_status !== "Archived" && !r.archived_at,
+            );
+            const seenOrders = new Set<number>();
+            for (const child of children) {
+              const ord = child.display_order ?? 0;
+              if (seenOrders.has(ord)) {
+                throw new Error(msgCopy.saveConflictOrStale);
+              }
+              seenOrders.add(ord);
+            }
+          }
+          const freshRootMeta = readAgendaStudioMetadata(authTree.root);
           if (
-            !serverRow ||
-            serverRow.parent_agenda_id !== u.parent_agenda_id ||
-            serverRow.agenda_level !== u.agenda_level ||
-            serverRow.display_order !== u.display_order
+            capturedMeta.template_confirmed &&
+            (freshRootMeta.template_confirmed ||
+              freshRootMeta.template_confirmed_sha256 !== null ||
+              freshRootMeta.template_confirmed_revision !== null)
           ) {
             throw new Error(msgCopy.saveConflictOrStale);
           }
-          assertRevisionAdvancedOrCorrelatedNoop(priorRevs.get(u.id)!, authTree.revisions.get(u.id), rpcAckEnvelope);
+          recordAuthoritativeRevisions(authTree.revisions);
         }
 
-        const affectedParents = new Set(plan.updates.map((u) => u.parent_agenda_id));
-        for (const parentId of affectedParents) {
-          const children = authTree.items.filter(
-            (r) => r.parent_agenda_id === parentId && r.approval_status !== "Archived" && !r.archived_at,
-          );
-          const seenOrders = new Set<number>();
-          for (const child of children) {
-            const ord = child.display_order ?? 0;
-            if (seenOrders.has(ord)) {
-              throw new Error(msgCopy.saveConflictOrStale);
-            }
-            seenOrders.add(ord);
-          }
+        await registry.refresh?.();
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: true, value: undefined };
         }
-        if (capturedMeta.template_confirmed && readAgendaStudioMetadata(authTree.root).template_confirmed) {
-          throw new Error(msgCopy.saveConflictOrStale);
-        }
-      }
-
-      await registry.refresh?.();
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
-      setSaveStatusState("saved");
+        setSaveStatusState("saved");
+        return { verified: true, value: undefined };
+      });
     } catch (error) {
       if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
         toast.error(error instanceof Error ? error.message : "Hierarchy reorder was not saved.");
@@ -3722,6 +3968,14 @@ export function useAgendaStudioController({
     setSaving(true);
     try {
       const linked = linkReg.items.filter((l) => l.agenda_id === id || l.agenda_id === item.agenda_id);
+      const unaffectedLinkIds = linkReg.items
+        .filter(
+          (l) =>
+            l.agenda_id !== id &&
+            l.agenda_id !== item.agenda_id &&
+            expectedRemainingActiveIds.includes(l.agenda_id),
+        )
+        .map((l) => l.id);
       const revStr = requireDecimalRevision(id);
       const prevRootRevStr = requireDecimalRevision(capturedRootId);
       const linkRevs = linked.map((l) => ({
@@ -3733,6 +3987,7 @@ export function useAgendaStudioController({
       }
 
       let rpcAckEnvelope: { ok: true; status?: string | null; revision?: string | null } | undefined;
+      let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
       if (backendCapabilities.authoritativeWriteReadAvailable) {
         const coordinated = await invokeCoordinatedRpc({
           operation: "item_mutate",
@@ -3755,6 +4010,7 @@ export function useAgendaStudioController({
               : coordinated.envelope.message,
           );
         }
+        coordinatedHandle = coordinated;
         rpcAckEnvelope = coordinated.envelope;
       } else {
         await convayAuth.deleteAgendaChild(id, requireLegacyNumericRevision(id), linkRevs);
@@ -3764,46 +4020,62 @@ export function useAgendaStudioController({
         }
       }
 
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
+      // Rev08 A1/A3: Complete verification ONLY after authoritative readback proves item absent,
+      // remaining items & unaffected links preserved, staged attachments cleaned, and template confirmation cleared.
+      // NEVER clear the coordinator slot in catch/finally!
+      await runWithCoordinatedAck(coordinatedHandle, async () => {
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: undefined };
+        }
 
-      const authTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
-        expectedVersionNo: capturedMeta.business_version,
-      });
-      const freshLinks = await fetchAuthoritativeDocLinks(capturedRootId, authTree.links);
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
+        const authTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
+          expectedVersionNo: capturedMeta.business_version,
+          deferRevisionRecord: true,
+        });
+        const freshLinks = await fetchAuthoritativeDocLinks(capturedRootId, authTree.links);
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: undefined };
+        }
 
-      assertRevisionAdvancedOrCorrelatedNoop(prevRootRevStr, authTree.revisions.get(capturedRootId), rpcAckEnvelope);
-      const stillActive = authTree.items.find((r) => r.id === id && r.approval_status !== "Archived" && !r.archived_at);
-      if (stillActive) {
-        throw new Error(msgCopy.saveConflictOrStale);
-      }
-      for (const remId of expectedRemainingActiveIds) {
-        const present = authTree.items.find((r) => r.id === remId && r.approval_status !== "Archived" && !r.archived_at);
-        if (!present) {
+        assertRevisionAdvancedOrCorrelatedNoop(prevRootRevStr, authTree.revisions.get(capturedRootId), rpcAckEnvelope);
+        const stillActive = authTree.items.find((r) => r.id === id && r.approval_status !== "Archived" && !r.archived_at);
+        if (stillActive) {
           throw new Error(msgCopy.saveConflictOrStale);
         }
-      }
-      if (freshLinks.some((l) => l.agenda_id === id || l.agenda_id === item.agenda_id)) {
-        throw new Error(msgCopy.saveConflictOrStale);
-      }
-      const freshMeta = readAgendaStudioMetadata(authTree.root);
-      if ((freshMeta.staged_attachments ?? []).some((s) => s.agenda_id === id)) {
-        throw new Error(msgCopy.saveConflictOrStale);
-      }
-      if (capturedMeta.template_confirmed && freshMeta.template_confirmed) {
-        throw new Error(msgCopy.saveConflictOrStale);
-      }
+        for (const remId of expectedRemainingActiveIds) {
+          const present = authTree.items.find((r) => r.id === remId && r.approval_status !== "Archived" && !r.archived_at);
+          if (!present) {
+            throw new Error(msgCopy.saveConflictOrStale);
+          }
+        }
+        if (freshLinks.some((l) => l.agenda_id === id || l.agenda_id === item.agenda_id)) {
+          throw new Error(msgCopy.saveConflictOrStale);
+        }
+        if (!unaffectedLinkIds.every((lid) => freshLinks.some((l) => l.id === lid))) {
+          throw new Error(msgCopy.saveConflictOrStale);
+        }
+        const freshMeta = readAgendaStudioMetadata(authTree.root);
+        if ((freshMeta.staged_attachments ?? []).some((s) => s.agenda_id === id)) {
+          throw new Error(msgCopy.saveConflictOrStale);
+        }
+        if (
+          capturedMeta.template_confirmed &&
+          (freshMeta.template_confirmed ||
+            freshMeta.template_confirmed_sha256 !== null ||
+            freshMeta.template_confirmed_revision !== null)
+        ) {
+          throw new Error(msgCopy.saveConflictOrStale);
+        }
 
-      await Promise.all([registry.refresh?.(), linkReg.refresh?.()]);
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
-      if (selectedItemId === id) setSelectedItemId(capturedRootId);
-      toast.success("Agenda item removed.");
+        recordAuthoritativeRevisions(authTree.revisions);
+        await Promise.all([registry.refresh?.(), linkReg.refresh?.()]);
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: true, value: undefined };
+        }
+        if (selectedItemId === id) setSelectedItemId(capturedRootId);
+        toast.success("Agenda item removed.");
+        return { verified: true, value: undefined };
+      });
     } catch (error) {
       if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
         toast.error(error instanceof Error ? error.message : "Failed to remove item.");
@@ -3910,6 +4182,7 @@ export function useAgendaStudioController({
 
       const rpcReturnedById = new Map<string, AgendaSubmission>();
       let rpcAckEnvelope: { ok: true; status?: string | null; revision?: string | null } | undefined;
+      let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc<{ items?: AgendaSubmission[] }>>> | undefined;
       if (backendCapabilities.authoritativeWriteReadAvailable && capturedRootId) {
         const coordinated = await invokeCoordinatedRpc<{ items?: AgendaSubmission[] }>({
           operation: "draft_save_batch",
@@ -3927,6 +4200,7 @@ export function useAgendaStudioController({
               : coordinated.envelope.message,
           );
         }
+        coordinatedHandle = coordinated;
         rpcAckEnvelope = coordinated.envelope;
         for (const row of coordinated.envelope.data?.items ?? []) {
           if (row?.id) rpcReturnedById.set(row.id, row);
@@ -3943,107 +4217,113 @@ export function useAgendaStudioController({
         );
       }
 
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return false;
-      }
+      return await runWithCoordinatedAck(coordinatedHandle, async () => {
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: false };
+        }
 
-      const authTree = await fetchAuthoritativeAgendaTree(targetRootId);
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return false;
-      }
+        const authTree = await fetchAuthoritativeAgendaTree(targetRootId, {
+          expectedVersionNo: capturedRootId ? businessVer : undefined,
+          deferRevisionRecord: true,
+        });
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: false };
+        }
 
-      const serverRow = authTree.items.find((r) => r.id === itemId);
-      if (!serverRow) {
-        throw new Error(msgCopy.saveConflictOrStale);
-      }
-      assertRevisionAdvancedOrCorrelatedNoop(prevRevStr, authTree.revisions.get(itemId), rpcAckEnvelope);
-      if (shouldInvalidateTpl && capturedRootId) {
-        assertRevisionAdvancedOrCorrelatedNoop(
-          prevRootRevStr,
-          authTree.revisions.get(capturedRootId),
-          rpcAckEnvelope,
-        );
-      }
+        const serverRow = authTree.items.find((r) => r.id === itemId);
+        if (!serverRow) {
+          throw new Error(msgCopy.saveConflictOrStale);
+        }
+        assertRevisionAdvancedOrCorrelatedNoop(prevRevStr, authTree.revisions.get(itemId), rpcAckEnvelope);
+        if (shouldInvalidateTpl && capturedRootId) {
+          assertRevisionAdvancedOrCorrelatedNoop(
+            coordinatedHandle?.capturedExpectedRevision ?? prevRootRevStr,
+            authTree.revisions.get(capturedRootId),
+            rpcAckEnvelope,
+          );
+        }
 
-      const serverRec = serverRow as unknown as Record<string, unknown>;
-      for (const [k, v] of Object.entries(patch)) {
-        const sv = serverRec[k];
-        if (k === "description") {
-          const expectedHtml = String(v ?? "");
-          const serverHtml = String(sv ?? "");
-          const rpcRow = rpcReturnedById.get(itemId);
-          const canonicalMatches = areCanonicalHtmlEquivalent(expectedHtml, serverHtml);
-          const correlatedNormalizedMatches =
-            Boolean(rpcRow) &&
-            areCanonicalHtmlEquivalent(expectedHtml, rpcRow?.description ?? "") &&
-            normalizeComparableHtml(serverHtml) === normalizeComparableHtml(rpcRow?.description ?? "");
-          if (!canonicalMatches && !correlatedNormalizedMatches) {
+        const serverRec = serverRow as unknown as Record<string, unknown>;
+        for (const [k, v] of Object.entries(patch)) {
+          const sv = serverRec[k];
+          if (k === "description") {
+            const expectedHtml = String(v ?? "");
+            const serverHtml = String(sv ?? "");
+            const rpcRow = rpcReturnedById.get(itemId);
+            const canonicalMatches = areCanonicalHtmlEquivalent(expectedHtml, serverHtml);
+            const correlatedNormalizedMatches =
+              Boolean(rpcRow) &&
+              areCanonicalHtmlEquivalent(expectedHtml, rpcRow?.description ?? "") &&
+              normalizeComparableHtml(serverHtml) === normalizeComparableHtml(rpcRow?.description ?? "");
+            if (!canonicalMatches && !correlatedNormalizedMatches) {
+              throw new Error(msgCopy.saveConflictOrStale);
+            }
+          } else if (!areValuesDeeplyCanonicalEqual(v, sv, k)) {
             throw new Error(msgCopy.saveConflictOrStale);
           }
-        } else if (!areValuesDeeplyCanonicalEqual(v, sv, k)) {
-          throw new Error(msgCopy.saveConflictOrStale);
         }
-      }
-      if (shouldInvalidateTpl) {
-        const srvRootMeta = readAgendaStudioMetadata(authTree.root);
-        if (
-          srvRootMeta.template_confirmed ||
-          srvRootMeta.template_confirmed_sha256 !== null ||
-          srvRootMeta.template_confirmed_revision !== null
-        ) {
-          throw new Error(msgCopy.saveConflictOrStale);
+        if (shouldInvalidateTpl) {
+          const srvRootMeta = readAgendaStudioMetadata(authTree.root);
+          if (
+            srvRootMeta.template_confirmed ||
+            srvRootMeta.template_confirmed_sha256 !== null ||
+            srvRootMeta.template_confirmed_revision !== null
+          ) {
+            throw new Error(msgCopy.saveConflictOrStale);
+          }
         }
-      }
 
-      await registry.refresh?.();
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return false;
-      }
+        recordAuthoritativeRevisions(authTree.revisions);
+        await registry.refresh?.();
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: true, value: false };
+        }
 
-      let newerInFlight = false;
-      if (capturedRootId) {
-        if (Object.prototype.hasOwnProperty.call(patch, "description")) {
-          if (composerManager.getWriteGeneration(capturedRootId, businessVer, itemId, composerScope) === preSaveWriteGen) {
-            composerManager.setDraft(
-              {
-                agendaId: capturedRootId,
-                versionNumber: businessVer,
-                itemId,
-                mode: "write",
-                userId: composerScope.userId,
-                tenantId: composerScope.tenantId,
-              },
-              serverRow.description ?? "",
-            );
+        let newerInFlight = false;
+        if (capturedRootId) {
+          if (Object.prototype.hasOwnProperty.call(patch, "description")) {
+            if (composerManager.getWriteGeneration(capturedRootId, businessVer, itemId, composerScope) === preSaveWriteGen) {
+              composerManager.setDraft(
+                {
+                  agendaId: capturedRootId,
+                  versionNumber: businessVer,
+                  itemId,
+                  mode: "write",
+                  userId: composerScope.userId,
+                  tenantId: composerScope.tenantId,
+                },
+                serverRow.description ?? "",
+              );
+            } else {
+              newerInFlight = true;
+            }
+          }
+          if (composerManager.getMetaGeneration(capturedRootId, businessVer, itemId, composerScope) === preSaveMetaGen) {
+            composerManager.clearPendingMetaPatchForItem(capturedRootId, businessVer, itemId, composerScope);
           } else {
             newerInFlight = true;
           }
-        }
-        if (composerManager.getMetaGeneration(capturedRootId, businessVer, itemId, composerScope) === preSaveMetaGen) {
-          composerManager.clearPendingMetaPatchForItem(capturedRootId, businessVer, itemId, composerScope);
+          setDirtyMetaTick((n) => n + 1);
+          if (!isTemplateConfirmationPatch) {
+            invalidateTemplateConfirmationLocally(capturedRootId, businessVer);
+          }
+          const remainingDesc = composerManager.getDirtyWriteItems(capturedRootId, businessVer, authTree.items, composerScope);
+          const remainingMeta = composerManager.getAllPendingMetaPatches(
+            capturedRootId,
+            businessVer,
+            authTree.items.map((i) => i.id),
+            composerScope,
+          );
+          const stillDirty = newerInFlight || remainingDesc.length > 0 || remainingMeta.size > 0 || sendCoverDirty;
+          setDirtyComposer(remainingDesc.length > 0);
+          setSaveStatusState(stillDirty ? "unsaved" : "saved");
         } else {
-          newerInFlight = true;
+          setSaveStatusState("saved");
         }
-        setDirtyMetaTick((n) => n + 1);
-        if (!isTemplateConfirmationPatch) {
-          invalidateTemplateConfirmationLocally(capturedRootId, businessVer);
-        }
-        const remainingDesc = composerManager.getDirtyWriteItems(capturedRootId, businessVer, authTree.items, composerScope);
-        const remainingMeta = composerManager.getAllPendingMetaPatches(
-          capturedRootId,
-          businessVer,
-          authTree.items.map((i) => i.id),
-          composerScope,
-        );
-        const stillDirty = newerInFlight || remainingDesc.length > 0 || remainingMeta.size > 0 || sendCoverDirty;
-        setDirtyComposer(remainingDesc.length > 0);
-        setSaveStatusState(stillDirty ? "unsaved" : "saved");
-      } else {
-        setSaveStatusState("saved");
-      }
-      setActionError(null);
-      setValidationFocus((prev) => (prev && prev.itemId === itemId ? null : prev));
-      return true;
+        setActionError(null);
+        setValidationFocus((prev) => (prev && prev.itemId === itemId ? null : prev));
+        return { verified: true, value: true };
+      });
     } catch (error) {
       if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
         setSaveStatusState("failed");
@@ -4067,7 +4347,7 @@ export function useAgendaStudioController({
     return ok;
   };
 
-  // ── Attachments (R2-03 C05 Private Staged Upload + R2-04 Strict Library Pin) ──
+  // ── Attachments (R2-03 / Rev08 A4 C05 Coordinated Private Staged Upload + A3 Strict Library Pin) ──
 
   const cancelActiveUpload = useCallback(() => {
     if (uploadAbortRef.current) {
@@ -4155,6 +4435,11 @@ export function useAgendaStudioController({
           putDone: existingRec?.putDone ?? false,
           completed: existingRec?.completed ?? false,
           linked: existingRec?.linked ?? false,
+          completeExpectedRev: existingRec?.completeExpectedRev,
+          linkExpectedRev: existingRec?.linkExpectedRev,
+          linkedFromComplete: existingRec?.linkedFromComplete ?? false,
+          expectedLinkId: existingRec?.expectedLinkId,
+          initialRootRev: existingRec?.initialRootRev ?? expectedRevision,
         };
         stagedUploadRecoveryRef.current.set(scopeUploadKey, rec);
 
@@ -4172,104 +4457,76 @@ export function useAgendaStudioController({
           rec.expiresAt = undefined;
         }
 
-        let currentRev = expectedRevision;
+        let currentRev = rec.initialRootRev ?? expectedRevision;
+
+        // Phase 1 (Rev08 A4): Coordinated `attachment_reserve`
         if (!rec.reserved || !rec.uploadId || !rec.uploadUrl) {
-          let reserved:
-            | {
-                ok: true;
-                request_id: string;
-                revision?: string | null;
-                data: {
-                  upload_id?: string;
-                  staged_attachment_id?: string;
-                  attachment_id?: string;
-                  upload_url?: string;
-                  storage_path?: string;
-                  storage_object_path?: string;
-                  expires_at?: string;
-                };
-              }
-            | undefined;
-
-          if (options?.retryRequestId || rec.reserveAttempted) {
-            const preLookup = await studioRpcClient.lookupOperationResult<{
-              upload_id?: string;
-              staged_attachment_id?: string;
-              attachment_id?: string;
-              upload_url?: string;
-              storage_path?: string;
-              storage_object_path?: string;
-              expires_at?: string;
-            }>(rec.reserveReqId, capturedRootId, abortCtrl.signal, "attachment_reserve");
-            if (preLookup?.ok) reserved = preLookup;
-          }
-
-          if (!reserved) {
-            rec.reserveAttempted = true;
-            const invoked = await studioRpcClient.invoke<{
-              upload_id?: string;
-              staged_attachment_id?: string;
-              attachment_id?: string;
-              upload_url?: string;
-              storage_path?: string;
-              storage_object_path?: string;
-              expires_at?: string;
-            }>(
-              "attachment_reserve",
-              {
-                request_id: rec.reserveReqId,
-                root_id: capturedRootId,
-                version_no: capturedMeta.business_version,
-                expected_revision: currentRev,
-                args: {
-                  item_id: targetAgendaId,
-                  file_name: file.name,
-                  mime_type: mimeType,
-                  bytes: file.size,
-                  sha256: fileSha256,
-                },
-              },
-              abortCtrl.signal,
+          const shouldPreLookup = Boolean(options?.retryRequestId || rec.reserveAttempted);
+          rec.reserveAttempted = true;
+          const coordinatedReserve = await invokeCoordinatedRpc<{
+            upload_id?: string;
+            staged_attachment_id?: string;
+            attachment_id?: string;
+            upload_url?: string;
+            storage_path?: string;
+            storage_object_path?: string;
+            expires_at?: string;
+          }>({
+            operation: "attachment_reserve",
+            rootId: capturedRootId,
+            versionNo: capturedMeta.business_version,
+            targetId: `${targetAgendaId}::${fileSha256}::reserve`,
+            expectedRevision: currentRev,
+            forceRetryRequestId: rec.reserveReqId,
+            lookupBeforeFirstDispatch: shouldPreLookup,
+            signal: abortCtrl.signal,
+            logicalInput: {
+              phase: "reserve",
+              item_id: targetAgendaId,
+              file_name: file.name,
+              mime_type: mimeType,
+              bytes: file.size,
+              sha256: fileSha256,
+            },
+            buildArgs: () => ({
+              item_id: targetAgendaId,
+              file_name: file.name,
+              mime_type: mimeType,
+              bytes: file.size,
+              sha256: fileSha256,
+            }),
+          });
+          if (!coordinatedReserve.envelope.ok) {
+            throw new Error(
+              coordinatedReserve.envelope.code === "UNKNOWN_COMMIT"
+                ? msgCopy.saveUnknownCommit
+                : coordinatedReserve.envelope.message || "Failed to reserve private upload slot.",
             );
-            if (!invoked.ok && invoked.code === "UNKNOWN_COMMIT") {
-              const lookup = await studioRpcClient.lookupOperationResult<{
-                upload_id?: string;
-                staged_attachment_id?: string;
-                attachment_id?: string;
-                upload_url?: string;
-                storage_path?: string;
-                storage_object_path?: string;
-                expires_at?: string;
-              }>(rec.reserveReqId, capturedRootId, abortCtrl.signal, "attachment_reserve");
-              if (!lookup?.ok) {
-                throw new Error(lookup?.message || "Failed to reserve private upload slot.");
-              }
-              reserved = lookup;
-            } else if (!invoked.ok) {
-              throw new Error(invoked.message || "Failed to reserve private upload slot.");
-            } else {
-              reserved = invoked;
-            }
           }
 
           if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            coordinatedReserve.preserveAwaitingVerification();
             return { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled };
           }
 
+          const reserved = coordinatedReserve.envelope;
           const uid =
             reserved.data.upload_id ??
             reserved.data.staged_attachment_id ??
             reserved.data.attachment_id;
           if (!uid) {
+            coordinatedReserve.preserveAwaitingVerification();
             throw new Error("Private upload staging did not return an upload identifier.");
           }
           const uUrl = reserved.data.upload_url ?? "";
           if (!validateSignedTransferUrl(uUrl, trustedOrigins)) {
             stagedUploadRecoveryRef.current.delete(scopeUploadKey);
+            coordinatedReserve.releasePolicyBlockedSlot();
             throw new Error(msgCopy.signedUrlPolicyBlocked);
           }
           if (!validateSignedTransferUrlExpiry(reserved.data.expires_at, Date.now(), requireExpiry)) {
             stagedUploadRecoveryRef.current.delete(scopeUploadKey);
+            coordinatedReserve.releasePolicyBlockedSlot();
             throw new Error("Signed upload URL is expired or malformed. Please retry.");
           }
           rec.uploadId = uid;
@@ -4279,8 +4536,12 @@ export function useAgendaStudioController({
           rec.reserved = true;
           const resRev = toRevisionDecimalString(reserved.revision);
           if (resRev) currentRev = resRev;
+          // Phase 1 invariant satisfied (valid upload_id + policy-checked signed URL & expiry);
+          // release Phase 1 coordinator lock so direct PUT and Phase 2 can proceed.
+          coordinatedReserve.completeVerification();
         }
 
+        // Direct signed-URL PUT with origin, expiry, MIME, size, and redirect:"error" enforcement
         if (!rec.putDone) {
           await uploadBytesToSignedUrl({
             uploadUrl: rec.uploadUrl!,
@@ -4299,137 +4560,190 @@ export function useAgendaStudioController({
           return { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled };
         }
 
-        let linkedFromComplete = false;
-        let expectedLinkId: string | undefined;
-        let completed: Awaited<ReturnType<typeof studioRpcClient.invoke>> | undefined;
-        if (!rec.completed) {
-          completed = await studioRpcClient.invoke<{
+        // Phase 2 (Rev08 A4): Coordinated `attachment_complete`
+        let finalCoordinatedHandle:
+          | {
+              completeVerification: () => void;
+              preserveAwaitingVerification: () => void;
+              capturedExpectedRevision: string | null;
+            }
+          | undefined;
+        let rpcAckResult: { ok: true; status?: string | null; revision?: string | null } | undefined;
+
+        if (!rec.completed || rec.linkedFromComplete) {
+          const completeRev = rec.completeExpectedRev ?? currentRev;
+          rec.completeExpectedRev = completeRev;
+          const coordinatedComplete = await invokeCoordinatedRpc<{
             upload_id?: string;
             staged_attachment_id?: string;
             linked?: boolean;
             link_id?: string;
-          }>(
-            "attachment_complete",
-            {
-              request_id: rec.completeReqId,
-              root_id: capturedRootId,
-              version_no: capturedMeta.business_version,
-              expected_revision: currentRev,
-              args: {
-                upload_id: rec.uploadId,
-                item_id: targetAgendaId,
-                file_name: file.name,
-                mime_type: mimeType,
-                bytes: file.size,
-                sha256: fileSha256,
-                storage_path: rec.storagePath ?? "",
-              },
+          }>({
+            operation: "attachment_complete",
+            rootId: capturedRootId,
+            versionNo: capturedMeta.business_version,
+            targetId: `${targetAgendaId}::${rec.uploadId}::complete`,
+            expectedRevision: completeRev,
+            forceRetryRequestId: rec.completeReqId,
+            signal: abortCtrl.signal,
+            logicalInput: {
+              phase: "complete",
+              upload_id: rec.uploadId,
+              item_id: targetAgendaId,
+              file_name: file.name,
+              mime_type: mimeType,
+              bytes: file.size,
+              sha256: fileSha256,
+              storage_path: rec.storagePath ?? "",
             },
-            abortCtrl.signal,
-          );
-          if (!completed.ok && completed.code === "UNKNOWN_COMMIT") {
-            const lookup = await studioRpcClient.lookupOperationResult<{
-              upload_id?: string;
-              staged_attachment_id?: string;
-              linked?: boolean;
-              link_id?: string;
-            }>(rec.completeReqId, capturedRootId, abortCtrl.signal, "attachment_complete");
-            if (lookup?.ok) completed = lookup;
+            buildArgs: () => ({
+              upload_id: rec.uploadId,
+              item_id: targetAgendaId,
+              file_name: file.name,
+              mime_type: mimeType,
+              bytes: file.size,
+              sha256: fileSha256,
+              storage_path: rec.storagePath ?? "",
+            }),
+          });
+          if (!coordinatedComplete.envelope.ok) {
+            throw new Error(
+              coordinatedComplete.envelope.code === "UNKNOWN_COMMIT"
+                ? msgCopy.saveUnknownCommit
+                : coordinatedComplete.envelope.message || "Failed to finalize staged upload.",
+            );
           }
-          if (!completed.ok) {
-            throw new Error(completed.message || "Failed to finalize staged upload.");
+
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            coordinatedComplete.preserveAwaitingVerification();
+            return { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled };
           }
+
+          const completedEnv = coordinatedComplete.envelope;
           rec.completed = true;
-          linkedFromComplete = (completed.data as { linked?: boolean }).linked === true;
-          expectedLinkId = (completed.data as { link_id?: string }).link_id;
-          const compRev = toRevisionDecimalString(completed.revision);
+          rec.linkedFromComplete = (completedEnv.data as { linked?: boolean }).linked === true;
+          rec.expectedLinkId = (completedEnv.data as { link_id?: string }).link_id ?? rec.expectedLinkId;
+          const compRev = toRevisionDecimalString(completedEnv.revision);
           if (compRev) currentRev = compRev;
+          rpcAckResult = completedEnv;
+
+          if (rec.linkedFromComplete) {
+            // Complete already performed link: hold lock open through authoritative readback verification
+            finalCoordinatedHandle = coordinatedComplete;
+          } else {
+            // Phase 2 invariant satisfied; release Phase 2 lock so Phase 3 (`attachment_link`) can acquire lock
+            coordinatedComplete.completeVerification();
+          }
         }
 
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          finalCoordinatedHandle?.preserveAwaitingVerification();
           return { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled };
         }
 
-        let rpcAckResult: unknown = completed;
-        if (!linkedFromComplete && !rec.linked) {
-          let linkedRes = await studioRpcClient.invoke<{
+        // Phase 3 (Rev08 A4): Coordinated `attachment_link` (also resumes ACK verification without redispatch on retry!)
+        if (!rec.linkedFromComplete && !rec.linked) {
+          const linkRev = rec.linkExpectedRev ?? (getDecimalRevision(capturedRootId) ?? currentRev);
+          rec.linkExpectedRev = linkRev;
+          const coordinatedLink = await invokeCoordinatedRpc<{
             link_id?: string;
             upload_id?: string;
-          }>(
-            "attachment_link",
-            {
-              request_id: rec.linkReqId,
-              root_id: capturedRootId,
-              version_no: capturedMeta.business_version,
-              expected_revision: currentRev,
-              args: {
-                upload_id: rec.uploadId,
-                item_id: targetAgendaId,
-                invalidate_template_confirmed: true,
-              },
+          }>({
+            operation: "attachment_link",
+            rootId: capturedRootId,
+            versionNo: capturedMeta.business_version,
+            targetId: `${targetAgendaId}::${rec.uploadId}::link`,
+            expectedRevision: linkRev,
+            forceRetryRequestId: rec.linkReqId,
+            signal: abortCtrl.signal,
+            logicalInput: {
+              phase: "link",
+              upload_id: rec.uploadId,
+              item_id: targetAgendaId,
             },
-            abortCtrl.signal,
+            buildArgs: () => ({
+              upload_id: rec.uploadId,
+              item_id: targetAgendaId,
+              invalidate_template_confirmed: true,
+            }),
+          });
+          if (!coordinatedLink.envelope.ok) {
+            throw new Error(
+              coordinatedLink.envelope.code === "UNKNOWN_COMMIT"
+                ? msgCopy.saveUnknownCommit
+                : coordinatedLink.envelope.message || "Failed to link private staged upload to draft.",
+            );
+          }
+          rec.expectedLinkId = coordinatedLink.envelope.data.link_id ?? rec.expectedLinkId;
+          rpcAckResult = coordinatedLink.envelope;
+          finalCoordinatedHandle = coordinatedLink;
+        }
+
+        // Rev08 A4: Authoritative readback confirming exact upload_id, link_id, sha256, bytes,
+        // mime_type, target item, revision advance, and cleared template confirmation BEFORE completing lock!
+        return await runWithCoordinatedAck<{
+          ok: boolean;
+          uploadId?: string;
+          error?: string;
+          cancelled?: boolean;
+        }>(finalCoordinatedHandle, async () => {
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: false, value: { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled } };
+          }
+
+          const readback = await fetchAuthoritativeAgendaTree(capturedRootId, {
+            expectedVersionNo: capturedMeta.business_version,
+            deferRevisionRecord: true,
+          });
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: false, value: { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled } };
+          }
+
+          assertRevisionAdvancedOrCorrelatedNoop(
+            rec.initialRootRev ?? expectedRevision,
+            readback.revisions.get(capturedRootId),
+            rpcAckResult,
           );
-          if (!linkedRes.ok && linkedRes.code === "UNKNOWN_COMMIT") {
-            const lookup = await studioRpcClient.lookupOperationResult<{
-              link_id?: string;
-              upload_id?: string;
-            }>(rec.linkReqId, capturedRootId, abortCtrl.signal, "attachment_link");
-            if (lookup?.ok) linkedRes = lookup;
+          const freshMeta = readAgendaStudioMetadata(readback.root);
+          const pinnedInDraft = (freshMeta.staged_attachments ?? []).some(
+            (att) =>
+              att.agenda_id === targetAgendaId &&
+              att.origin === "staged" &&
+              att.upload_id === rec.uploadId &&
+              (!rec.expectedLinkId || att.link_id === rec.expectedLinkId) &&
+              att.sha256 === fileSha256 &&
+              att.bytes === file.size &&
+              att.mime_type === mimeType,
+          );
+          if (!pinnedInDraft) {
+            rec.linked = false;
+            throw new Error(msgCopy.privateUploadNoPinConfirmed);
           }
-          if (!linkedRes.ok) {
-            throw new Error(linkedRes.message || "Failed to link private staged upload to draft.");
+          if (
+            capturedMeta.template_confirmed &&
+            (freshMeta.template_confirmed ||
+              freshMeta.template_confirmed_sha256 !== null ||
+              freshMeta.template_confirmed_revision !== null)
+          ) {
+            throw new Error(msgCopy.saveConflictOrStale);
           }
-          expectedLinkId = linkedRes.data.link_id ?? expectedLinkId;
-          rpcAckResult = linkedRes;
-        }
 
-        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled };
-        }
+          recordAuthoritativeRevisions(readback.revisions);
+          await Promise.all([registry.refresh?.(), linkReg.refresh?.()]);
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: true, value: { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled } };
+          }
 
-        // Authoritative readback confirming exact upload_id, link_id, sha256, bytes, mime_type & target item
-        const readback = await fetchAuthoritativeAgendaTree(capturedRootId, {
-          expectedVersionNo: capturedMeta.business_version,
+          rec.linked = true;
+          stagedUploadRecoveryRef.current.delete(scopeUploadKey);
+          setUploadProgressPct(100);
+          toast.success(msgCopy.privateUploadSuccess);
+          return { verified: true, value: { ok: true, uploadId: rec.uploadId } };
         });
-        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled };
-        }
-
-        assertRevisionAdvancedOrCorrelatedNoop(
-          expectedRevision,
-          readback.revisions.get(capturedRootId),
-          rpcAckResult as { ok: true; status?: string | null; revision?: string | null },
-        );
-        const freshMeta = readAgendaStudioMetadata(readback.root);
-        const pinnedInDraft = (freshMeta.staged_attachments ?? []).some(
-          (att) =>
-            att.agenda_id === targetAgendaId &&
-            att.origin === "staged" &&
-            att.upload_id === rec.uploadId &&
-            (!expectedLinkId || att.link_id === expectedLinkId) &&
-            att.sha256 === fileSha256 &&
-            att.bytes === file.size &&
-            att.mime_type === mimeType,
-        );
-        await Promise.all([registry.refresh?.(), linkReg.refresh?.()]);
-        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled };
-        }
-        if (!pinnedInDraft) {
-          rec.linked = false;
-          throw new Error(msgCopy.privateUploadNoPinConfirmed);
-        }
-        if (capturedMeta.template_confirmed && freshMeta.template_confirmed) {
-          throw new Error(msgCopy.saveConflictOrStale);
-        }
-
-        rec.linked = true;
-        stagedUploadRecoveryRef.current.delete(scopeUploadKey);
-        setUploadProgressPct(100);
-        toast.success(msgCopy.privateUploadSuccess);
-        return { ok: true, uploadId: rec.uploadId };
       } catch (error) {
+        // Rev08 A4: NEVER wipe stagedUploadRecoveryRef state in catch!
+        // Preserving reserve/put/complete/link state ensures retries resume at the exact unfinished/unverified phase
+        // without duplicate reserve or duplicate signed PUT.
         if (abortCtrl.signal.aborted) {
           toast.info(msgCopy.privateUploadCancelled);
           return { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled };
@@ -4458,16 +4772,19 @@ export function useAgendaStudioController({
       currentUser.name,
       fetchAuthoritativeAgendaTree,
       getDecimalRevision,
+      invokeCoordinatedRpc,
       linkReg,
       msgCopy.privateUploadCancelled,
       msgCopy.privateUploadNoPinConfirmed,
       msgCopy.privateUploadSuccess,
       msgCopy.privateUploadUnavailable,
       msgCopy.saveConflictOrStale,
+      msgCopy.saveUnknownCommit,
       msgCopy.signedUrlPolicyBlocked,
       persistedStudioMeta,
+      recordAuthoritativeRevisions,
       registry,
-      studioRpcClient,
+      runWithCoordinatedAck,
     ],
   );
 
@@ -4521,39 +4838,53 @@ export function useAgendaStudioController({
           }),
         });
         if (!coordinated.envelope.ok) {
-          throw new Error(coordinated.envelope.message || "Could not remove private staged attachment.");
+          throw new Error(
+            coordinated.envelope.code === "UNKNOWN_COMMIT"
+              ? msgCopy.saveUnknownCommit
+              : coordinated.envelope.message || "Could not remove private staged attachment.",
+          );
         }
-        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return false;
-        }
-        const readback = await fetchAuthoritativeAgendaTree(capturedRootId, {
-          expectedVersionNo: capturedMeta.business_version,
+
+        return await runWithCoordinatedAck(coordinated, async () => {
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: false, value: false };
+          }
+          const readback = await fetchAuthoritativeAgendaTree(capturedRootId, {
+            expectedVersionNo: capturedMeta.business_version,
+            deferRevisionRecord: true,
+          });
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: false, value: false };
+          }
+          assertRevisionAdvancedOrCorrelatedNoop(
+            coordinated.capturedExpectedRevision ?? expectedRevision,
+            readback.revisions.get(capturedRootId),
+            coordinated.envelope.ok ? coordinated.envelope : undefined,
+          );
+          const freshMeta = readAgendaStudioMetadata(readback.root);
+          const remaining = freshMeta.staged_attachments ?? [];
+          const stillLinked = remaining.some(
+            (att) => att.link_id === linkId && att.upload_id === uploadId && att.agenda_id === itemId,
+          );
+          const siblingsPreserved = survivingSiblingStagedIds.every((sid) =>
+            remaining.some((att) => att.link_id === sid),
+          );
+          const tplClearedOk =
+            !capturedMeta.template_confirmed ||
+            (!freshMeta.template_confirmed &&
+              freshMeta.template_confirmed_sha256 === null &&
+              freshMeta.template_confirmed_revision === null);
+          if (stillLinked || !siblingsPreserved || !tplClearedOk) {
+            throw new Error(msgCopy.saveConflictOrStale);
+          }
+          recordAuthoritativeRevisions(readback.revisions);
+          await registry.refresh?.();
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: true, value: false };
+          }
+          toast.success(msgCopy.stagedUnlinked);
+          return { verified: true, value: true };
         });
-        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return false;
-        }
-        assertRevisionAdvancedOrCorrelatedNoop(
-          expectedRevision,
-          readback.revisions.get(capturedRootId),
-          coordinated.envelope,
-        );
-        const freshMeta = readAgendaStudioMetadata(readback.root);
-        const remaining = freshMeta.staged_attachments ?? [];
-        const stillLinked = remaining.some(
-          (att) => att.link_id === linkId && att.upload_id === uploadId && att.agenda_id === itemId,
-        );
-        const siblingsPreserved = survivingSiblingStagedIds.every((sid) =>
-          remaining.some((att) => att.link_id === sid),
-        );
-        if (stillLinked || !siblingsPreserved || (capturedMeta.template_confirmed && freshMeta.template_confirmed)) {
-          throw new Error(msgCopy.saveConflictOrStale);
-        }
-        await registry.refresh?.();
-        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return false;
-        }
-        toast.success(msgCopy.stagedUnlinked);
-        return true;
       } catch (error) {
         if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
           toast.error(error instanceof Error ? error.message : "Could not remove private staged attachment.");
@@ -4576,9 +4907,12 @@ export function useAgendaStudioController({
       invokeCoordinatedRpc,
       msgCopy.privateUploadUnavailable,
       msgCopy.saveConflictOrStale,
+      msgCopy.saveUnknownCommit,
       msgCopy.stagedUnlinked,
       persistedStudioMeta,
+      recordAuthoritativeRevisions,
       registry,
+      runWithCoordinatedAck,
     ],
   );
 
@@ -4651,6 +4985,7 @@ export function useAgendaStudioController({
     const capturedRoot = activeRoot;
     const capturedRootId = capturedRoot?.id ?? null;
     const capturedMeta = persistedStudioMeta;
+    const isStudioTree = Boolean(capturedRoot && isStudioManagedAgendaTree(capturedRoot, registry.items));
     const path = agendaBuilderPath(targetAgendaId, registry.items);
     if (!path || !agendaBuilderCanEdit(path) || (capturedRootId && path[0]?.id !== capturedRootId)) {
       if (reportError) toast.error("Reopen this agenda before modifying attachments.");
@@ -4670,6 +5005,20 @@ export function useAgendaStudioController({
       }
     }
 
+    // Rev08 A3: On Studio-managed trees, fail closed when C05 atomic RPC or authoritative root revision
+    // is unavailable — NEVER fall back to uncoordinated linkReg.add + independent template invalidation!
+    const prevRootRevStr = capturedRootId ? getDecimalRevision(capturedRootId) : null;
+    if (isStudioTree) {
+      if (!backendCapabilities.privateUploadStagingAvailable) {
+        if (reportError) toast.error(msgCopy.privateUploadUnavailable);
+        return false;
+      }
+      if (!capturedRootId || !prevRootRevStr) {
+        if (reportError) toast.error(msgCopy.saveConflictOrStale);
+        return false;
+      }
+    }
+
     docInFlight.current = true;
     setDocBusy(true);
     try {
@@ -4680,7 +5029,7 @@ export function useAgendaStudioController({
       const docsList = catalog.documents;
       const versList = catalog.versions;
 
-      // R2-04 / R4-04: Reject missing/archived/cross-tenant docs and require valid explicit or latest finalized version pin
+      // R2-04 / R4-04 / Rev08 A3: Reject missing/archived/cross-tenant docs and require valid explicit or latest finalized version pin
       const docRecord = docsList.find((d) => d.id === docId || d.doc_id === docId);
       if (
         !docRecord ||
@@ -4756,9 +5105,9 @@ export function useAgendaStudioController({
       const existing = preLinks.filter((l) => l.agenda_id === targetAgendaId);
       const existingSiblingIds = preLinks.map((l) => l.id);
       const lid = generateId("ADL", [...linkReg.items.map((l) => l.id), ...existingSiblingIds]);
-      const prevRootRevStr = capturedRootId ? getDecimalRevision(capturedRootId) : null;
 
       let rpcAckEnvelope: { ok: true; status?: string | null; revision?: string | null } | undefined;
+      let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc<{ link_id?: string }>>> | undefined;
       if (backendCapabilities.privateUploadStagingAvailable && capturedRootId && prevRootRevStr) {
         const coordinated = await invokeCoordinatedRpc<{ link_id?: string }>({
           operation: "attachment_link",
@@ -4786,10 +5135,16 @@ export function useAgendaStudioController({
           }),
         });
         if (!coordinated.envelope.ok) {
-          throw new Error(coordinated.envelope.message || "Document link was not saved in SQL.");
+          throw new Error(
+            coordinated.envelope.code === "UNKNOWN_COMMIT"
+              ? msgCopy.saveUnknownCommit
+              : coordinated.envelope.message || "Document link was not saved in SQL.",
+          );
         }
+        coordinatedHandle = coordinated;
         rpcAckEnvelope = coordinated.envelope;
       } else {
+        // Non-Studio legacy agenda path ONLY (Studio-managed trees already failed closed above)
         const saved = await linkReg.add({
           id: lid,
           agenda_id: targetAgendaId,
@@ -4807,43 +5162,71 @@ export function useAgendaStudioController({
         }
       }
 
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return false;
-      }
+      return await runWithCoordinatedAck(coordinatedHandle, async () => {
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: false };
+        }
 
-      const readbackLinks = await fetchAuthoritativeDocLinks(capturedRootId);
-      const pinPersisted = readbackLinks.some(
-        (l) =>
-          l.agenda_id === targetAgendaId &&
-          l.document_id === docId &&
-          (l.document_version_id ?? "") === resolvedVersionId,
-      );
-      const siblingsIntact = existingSiblingIds.every((sid) => readbackLinks.some((l) => l.id === sid));
-      if (!pinPersisted || !siblingsIntact) {
-        throw new Error(msgCopy.saveConflictOrStale);
-      }
+        if (prevRootRevStr && rpcAckEnvelope) {
+          assertRevisionAdvancedOrCorrelatedNoop(
+            coordinatedHandle?.capturedExpectedRevision ?? prevRootRevStr,
+            toRevisionDecimalString(rpcAckEnvelope.revision) ?? undefined,
+            rpcAckEnvelope,
+          );
+        }
 
-      if (capturedRootId && capturedMeta.template_confirmed && prevRootRevStr) {
-        const readbackTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
-          expectedVersionNo: capturedMeta.business_version,
-        });
-        assertRevisionAdvancedOrCorrelatedNoop(
-          prevRootRevStr,
-          readbackTree.revisions.get(capturedRootId),
-          rpcAckEnvelope,
+        const readbackLinks = await fetchAuthoritativeDocLinks(capturedRootId);
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: false };
+        }
+        const pinPersisted = readbackLinks.some(
+          (l) =>
+            l.agenda_id === targetAgendaId &&
+            l.document_id === docId &&
+            (l.document_version_id ?? "") === resolvedVersionId,
         );
-        if (readAgendaStudioMetadata(readbackTree.root).template_confirmed) {
+        const siblingsIntact = existingSiblingIds.every((sid) => readbackLinks.some((l) => l.id === sid));
+        if (!pinPersisted || !siblingsIntact) {
           throw new Error(msgCopy.saveConflictOrStale);
         }
-      }
 
-      invalidateTemplateConfirmationLocally(capturedRootId, capturedMeta.business_version);
-      await Promise.all([linkReg.refresh?.(), docReg.refresh?.(), versionReg.refresh?.(), registry.refresh?.()]);
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return false;
-      }
-      toast.success(msgCopy.libraryAttached);
-      return true;
+        if (
+          capturedRootId &&
+          prevRootRevStr &&
+          (backendCapabilities.authoritativeWriteReadAvailable || capturedMeta.template_confirmed)
+        ) {
+          const readbackTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
+            expectedVersionNo: capturedMeta.business_version,
+            deferRevisionRecord: true,
+          });
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: false, value: false };
+          }
+          assertRevisionAdvancedOrCorrelatedNoop(
+            coordinatedHandle?.capturedExpectedRevision ?? prevRootRevStr,
+            readbackTree.revisions.get(capturedRootId),
+            rpcAckEnvelope,
+          );
+          const freshRootMeta = readAgendaStudioMetadata(readbackTree.root);
+          if (
+            capturedMeta.template_confirmed &&
+            (freshRootMeta.template_confirmed ||
+              freshRootMeta.template_confirmed_sha256 !== null ||
+              freshRootMeta.template_confirmed_revision !== null)
+          ) {
+            throw new Error(msgCopy.saveConflictOrStale);
+          }
+          recordAuthoritativeRevisions(readbackTree.revisions);
+        }
+
+        invalidateTemplateConfirmationLocally(capturedRootId, capturedMeta.business_version);
+        await Promise.all([linkReg.refresh?.(), docReg.refresh?.(), versionReg.refresh?.(), registry.refresh?.()]);
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: true, value: false };
+        }
+        toast.success(msgCopy.libraryAttached);
+        return { verified: true, value: true };
+      });
     } catch (error) {
       if (reportError && actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
         toast.error(error instanceof Error ? error.message : "Failed to attach document.");
@@ -4863,33 +5246,73 @@ export function useAgendaStudioController({
     explicitVersionId?: string,
   ) => {
     if (docInFlight.current) return;
-    const matches = linkReg.items.filter(
-      (l) =>
-        l.agenda_id === targetAgendaId &&
-        l.document_id === docId &&
-        (!linkId || l.id === linkId) &&
-        (!explicitVersionId || l.document_version_id === explicitVersionId),
-    );
-    if (matches.length === 0) return;
-    if (!linkId && !explicitVersionId && matches.length > 1) {
-      toast.error(msgCopy.libraryAmbiguousUnlink);
-      return;
-    }
-    const link = matches[0];
     const startActorEpoch = actorEpochRef.current;
     const startRootEpoch = rootSwitchEpochRef.current;
     const capturedRoot = activeRoot;
     const capturedRootId = capturedRoot?.id ?? null;
     const capturedMeta = persistedStudioMeta;
-    const survivingSameDocVersionLinkIds = linkReg.items
-      .filter((l) => l.id !== link.id && l.document_id === docId)
-      .map((l) => l.id);
+    const isStudioTree = Boolean(capturedRoot && isStudioManagedAgendaTree(capturedRoot, registry.items));
+
+    if (capturedRoot) {
+      const actorScope = deriveActorScopeForAgenda(
+        capturedRoot,
+        currentUser.id,
+        currentUser.name,
+        access,
+        capturedMeta,
+      );
+      const path = agendaBuilderPath(targetAgendaId, registry.items);
+      if (!actorScope.canEditDraft || !path || path[0]?.id !== capturedRoot.id || !agendaBuilderCanEdit(path)) {
+        toast.error("Reopen this agenda before modifying attachments.");
+        return;
+      }
+    }
+
+    const prevRootRevStr = capturedRootId ? getDecimalRevision(capturedRootId) : null;
+    // Rev08 A3: On Studio-managed trees, fail closed when C05 atomic RPC or authoritative root revision
+    // is unavailable — NEVER fall back to uncoordinated linkReg.remove + independent template invalidation!
+    if (isStudioTree) {
+      if (!backendCapabilities.privateUploadStagingAvailable) {
+        toast.error(msgCopy.privateUploadUnavailable);
+        return;
+      }
+      if (!capturedRootId || !prevRootRevStr) {
+        toast.error(msgCopy.saveConflictOrStale);
+        return;
+      }
+    }
 
     docInFlight.current = true;
     setDocBusy(true);
     try {
-      const prevRootRevStr = capturedRootId ? getDecimalRevision(capturedRootId) : null;
+      // Rev08 A3: For Studio-managed trees, resolve target link & siblings strictly from fresh authoritative
+      // links (NEVER from stale cached linkReg.items!).
+      const sourceLinks = isStudioTree
+        ? await fetchAuthoritativeDocLinks(capturedRootId)
+        : linkReg.items;
+      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+        return;
+      }
+
+      const matches = sourceLinks.filter(
+        (l) =>
+          l.agenda_id === targetAgendaId &&
+          l.document_id === docId &&
+          (!linkId || l.id === linkId) &&
+          (!explicitVersionId || l.document_version_id === explicitVersionId),
+      );
+      if (matches.length === 0) return;
+      if (!linkId && !explicitVersionId && matches.length > 1) {
+        toast.error(msgCopy.libraryAmbiguousUnlink);
+        return;
+      }
+      const link = matches[0];
+      const survivingSiblingLinkIds = sourceLinks
+        .filter((l) => l.id !== link.id && (l.document_id === docId || l.agenda_id === targetAgendaId))
+        .map((l) => l.id);
+
       let rpcAckEnvelope: { ok: true; status?: string | null; revision?: string | null } | undefined;
+      let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
       if (backendCapabilities.privateUploadStagingAvailable && capturedRootId && prevRootRevStr) {
         const coordinated = await invokeCoordinatedRpc({
           operation: "attachment_unlink",
@@ -4914,10 +5337,16 @@ export function useAgendaStudioController({
           }),
         });
         if (!coordinated.envelope.ok) {
-          throw new Error(coordinated.envelope.message || "Could not unlink document.");
+          throw new Error(
+            coordinated.envelope.code === "UNKNOWN_COMMIT"
+              ? msgCopy.saveUnknownCommit
+              : coordinated.envelope.message || "Could not unlink document.",
+          );
         }
+        coordinatedHandle = coordinated;
         rpcAckEnvelope = coordinated.envelope;
       } else {
+        // Non-Studio legacy agenda path ONLY (Studio-managed trees already failed closed above)
         const ok = await linkReg.remove(link.id);
         if (ok !== true) throw new Error("Document was not unlinked in SQL.");
         const invOps = invalidateTemplateConfirmationOps(new Date().toISOString());
@@ -4926,39 +5355,68 @@ export function useAgendaStudioController({
         }
       }
 
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
+      await runWithCoordinatedAck(coordinatedHandle, async () => {
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: undefined };
+        }
 
-      const readbackLinks = await fetchAuthoritativeDocLinks(capturedRootId);
-      const removedStillPresent = readbackLinks.some((l) => l.id === link.id);
-      const siblingsPreserved = survivingSameDocVersionLinkIds.every((sid) =>
-        readbackLinks.some((l) => l.id === sid),
-      );
-      if (removedStillPresent || !siblingsPreserved) {
-        throw new Error(msgCopy.saveConflictOrStale);
-      }
+        if (prevRootRevStr && rpcAckEnvelope) {
+          assertRevisionAdvancedOrCorrelatedNoop(
+            coordinatedHandle?.capturedExpectedRevision ?? prevRootRevStr,
+            toRevisionDecimalString(rpcAckEnvelope.revision) ?? undefined,
+            rpcAckEnvelope,
+          );
+        }
 
-      if (capturedRootId && capturedMeta.template_confirmed && prevRootRevStr) {
-        const readbackTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
-          expectedVersionNo: capturedMeta.business_version,
-        });
-        assertRevisionAdvancedOrCorrelatedNoop(
-          prevRootRevStr,
-          readbackTree.revisions.get(capturedRootId),
-          rpcAckEnvelope,
+        const readbackLinks = await fetchAuthoritativeDocLinks(capturedRootId);
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: false, value: undefined };
+        }
+        const removedStillPresent = readbackLinks.some((l) => l.id === link.id);
+        const siblingsPreserved = survivingSiblingLinkIds.every((sid) =>
+          readbackLinks.some((l) => l.id === sid),
         );
-        if (readAgendaStudioMetadata(readbackTree.root).template_confirmed) {
+        if (removedStillPresent || !siblingsPreserved) {
           throw new Error(msgCopy.saveConflictOrStale);
         }
-      }
 
-      invalidateTemplateConfirmationLocally(capturedRootId, capturedMeta.business_version);
-      await Promise.all([linkReg.refresh?.(), registry.refresh?.()]);
-      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-        return;
-      }
-      toast.success(msgCopy.libraryUnlinked);
+        if (
+          capturedRootId &&
+          prevRootRevStr &&
+          (backendCapabilities.authoritativeWriteReadAvailable || capturedMeta.template_confirmed)
+        ) {
+          const readbackTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
+            expectedVersionNo: capturedMeta.business_version,
+            deferRevisionRecord: true,
+          });
+          if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+            return { verified: false, value: undefined };
+          }
+          assertRevisionAdvancedOrCorrelatedNoop(
+            coordinatedHandle?.capturedExpectedRevision ?? prevRootRevStr,
+            readbackTree.revisions.get(capturedRootId),
+            rpcAckEnvelope,
+          );
+          const freshRootMeta = readAgendaStudioMetadata(readbackTree.root);
+          if (
+            capturedMeta.template_confirmed &&
+            (freshRootMeta.template_confirmed ||
+              freshRootMeta.template_confirmed_sha256 !== null ||
+              freshRootMeta.template_confirmed_revision !== null)
+          ) {
+            throw new Error(msgCopy.saveConflictOrStale);
+          }
+          recordAuthoritativeRevisions(readbackTree.revisions);
+        }
+
+        invalidateTemplateConfirmationLocally(capturedRootId, capturedMeta.business_version);
+        await Promise.all([linkReg.refresh?.(), registry.refresh?.()]);
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
+          return { verified: true, value: undefined };
+        }
+        toast.success(msgCopy.libraryUnlinked);
+        return { verified: true, value: undefined };
+      });
     } catch (error) {
       if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
         toast.error(error instanceof Error ? error.message : "Could not unlink document.");

@@ -181,11 +181,19 @@ export function buildCapabilityScopeKey(
   return `${userId || "anon"}::${tenantId || "default"}::${flags}::${roles}::${perms}`;
 }
 
+export type AgendaStudioFailureClassification =
+  | "pre_dispatch_validation"
+  | "ambiguous_outcome"
+  | "lookup_failure"
+  | "authoritative_definitive_noncommit"
+  | "read_error";
+
 export interface AgendaStudioRpcRequest<TArgs = Record<string, unknown>> {
   /** Mandatory RFC 4122 UUID */
   request_id: string;
   root_id?: string | null;
   version_no?: number | null;
+  tenant_id?: string | null;
   /** Mandatory positive decimal string on mutations (null on create/read/capabilities/result) */
   expected_revision?: string | null;
   args: TArgs;
@@ -194,8 +202,10 @@ export interface AgendaStudioRpcRequest<TArgs = Record<string, unknown>> {
 export interface AgendaStudioRpcSuccess<TData = Record<string, unknown>> {
   ok: true;
   request_id: string;
+  operation?: AgendaStudioRpcOperation | string | null;
   root_id?: string | null;
   version_no?: number | null;
+  tenant_id?: string | null;
   /** Decimal string revision returned by server */
   revision?: string | null;
   status?: string | null;
@@ -205,17 +215,76 @@ export interface AgendaStudioRpcSuccess<TData = Record<string, unknown>> {
 
 export interface AgendaStudioRpcFailure {
   ok: false;
+  /** Server-echoed request_id ONLY when validated or pre-dispatch; never fabricated on bare non-2xx or transport failure */
   request_id?: string;
+  operation?: AgendaStudioRpcOperation | string | null;
+  root_id?: string | null;
+  version_no?: number | null;
+  tenant_id?: string | null;
+  status?: string | null;
   code: AgendaStudioErrorCode;
   message: string;
   field?: string;
   item_id?: string;
   retryable: boolean;
+  classification?: AgendaStudioFailureClassification;
+  authoritative_noncommit?: boolean;
 }
 
 export type AgendaStudioRpcEnvelope<TData = Record<string, unknown>> =
   | AgendaStudioRpcSuccess<TData>
   | AgendaStudioRpcFailure;
+
+const DEFINITIVE_REJECTION_CODES = new Set<AgendaStudioErrorCode>([
+  "FORBIDDEN",
+  "VALIDATION",
+  "CONFLICT",
+  "INVALID_STATE",
+  "INVALID_SNAPSHOT",
+  "QUOTA_EXCEEDED",
+]);
+
+/**
+ * Rev08 A2: Determines whether a failure envelope represents an authoritative, strictly correlated
+ * server-proven definitive non-commit (or pre-dispatch validation rejection), which is the ONLY
+ * condition allowed to release an in-flight/pending mutation lock without authoritative readback.
+ * Bare non-2xx HTTP responses, SQLSTATE-only errors, transport/abort failures, lookup permission
+ * denials (FORBIDDEN on result lookup), and uncorrelated 2xx failure envelopes ALWAYS return false.
+ */
+export function isAuthoritativeDefinitiveNoncommit(
+  envelope: AgendaStudioRpcEnvelope<unknown> | undefined | null,
+  expectedRequestId?: string | null,
+  options?: { isLookup?: boolean },
+): boolean {
+  if (!envelope || envelope.ok) return false;
+  if (
+    envelope.classification === "lookup_failure" ||
+    envelope.classification === "ambiguous_outcome" ||
+    envelope.classification === "read_error"
+  ) {
+    return false;
+  }
+  if (options?.isLookup && envelope.code === "FORBIDDEN") {
+    return false;
+  }
+  if (expectedRequestId && envelope.request_id !== expectedRequestId) {
+    return false;
+  }
+  if (envelope.authoritative_noncommit === true) {
+    return true;
+  }
+  if (envelope.authoritative_noncommit === false) {
+    return false;
+  }
+  // Backward-compatible fallback for in-memory mock RPC doubles that omit authoritative_noncommit:
+  // requires explicit matching request_id and definitive rejection error code.
+  return (
+    typeof envelope.request_id === "string" &&
+    isValidUuid(envelope.request_id) &&
+    DEFINITIVE_REJECTION_CODES.has(envelope.code) &&
+    envelope.retryable === false
+  );
+}
 
 export interface AgendaStudioBackendCapabilities {
   probed: boolean;
@@ -838,11 +907,23 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return Boolean(v && typeof v === "object" && !Array.isArray(v));
 }
 
-const KNOWN_SQLSTATE_CODES = new Set(["42501", "22023", "40001", "23503", "23514"]);
+const COMMITTED_LOOKUP_STATUSES = new Set(["committed", "completed", "no_op", "unchanged"]);
+const DEFINITIVE_NONCOMMIT_LOOKUP_STATUSES = new Set([
+  "rejected",
+  "aborted",
+  "failed",
+  "not_committed",
+  "rolled_back",
+  "definitive_rejection",
+]);
 
 export function createAgendaStudioRpcClient(
-  rpcPath = "/rest/v1/rpc/convay_agenda_studio",
+  rpcPathOrConfig: string | { baseUrl?: string; rpcPath?: string } = "/rest/v1/rpc/convay_agenda_studio",
 ): AgendaStudioRpcTransport {
+  const rpcPath =
+    typeof rpcPathOrConfig === "string"
+      ? rpcPathOrConfig
+      : `${(rpcPathOrConfig.baseUrl ?? "").replace(/\/+$/, "")}${rpcPathOrConfig.rpcPath ?? "/rest/v1/rpc/convay_agenda_studio"}`;
   const capCache = new Map<string, AgendaStudioBackendCapabilities>();
   const inflightCap = new Map<string, Promise<AgendaStudioBackendCapabilities>>();
   const inflightControllers = new Map<string, AbortController>();
@@ -861,6 +942,8 @@ export function createAgendaStudioRpcClient(
         code: "VALIDATION",
         message: "Invalid request_id: RFC 4122 UUID is required.",
         retryable: false,
+        classification: "pre_dispatch_validation",
+        authoritative_noncommit: true,
       };
     }
 
@@ -873,6 +956,8 @@ export function createAgendaStudioRpcClient(
         code: "VALIDATION",
         message: "Mutation requires a valid decimal-string expected_revision.",
         retryable: false,
+        classification: "pre_dispatch_validation",
+        authoritative_noncommit: true,
       };
     }
     if (
@@ -886,11 +971,13 @@ export function createAgendaStudioRpcClient(
         code: "VALIDATION",
         message: "expected_revision must be a positive decimal string or null.",
         retryable: false,
+        classification: "pre_dispatch_validation",
+        authoritative_noncommit: true,
       };
     }
 
-    // R5-02: Pre-dispatch abort maps to NETWORK; once authenticatedRequest is invoked (post-dispatch),
-    // any abort or network failure on a mutation or result lookup has an ambiguous commit outcome (UNKNOWN_COMMIT).
+    // R5-02: Pre-dispatch abort maps to NETWORK (safe pre-dispatch non-commit); once authenticatedRequest
+    // is invoked (post-dispatch), any abort or network failure on a mutation or result lookup is ambiguous.
     if (signal?.aborted) {
       return {
         ok: false,
@@ -898,10 +985,14 @@ export function createAgendaStudioRpcClient(
         code: "NETWORK",
         message: "Request was aborted prior to dispatch.",
         retryable: true,
+        classification: "pre_dispatch_validation",
+        authoritative_noncommit: true,
       };
     }
 
-    const isMutationOrResult = MUTATION_OPERATIONS.has(operation) || operation === "result";
+    const isMutation = MUTATION_OPERATIONS.has(operation);
+    const isLookup = operation === "result";
+    const isMutationOrResult = isMutation || isLookup;
 
     let res: Response;
     try {
@@ -916,9 +1007,9 @@ export function createAgendaStudioRpcClient(
       });
     } catch (error) {
       const aborted = Boolean(signal?.aborted) || (error instanceof DOMException && error.name === "AbortError");
+      // Rev08 A2: NEVER fabricate server request_id on transport/abort errors!
       return {
         ok: false,
-        request_id: request.request_id,
         code: isMutationOrResult ? "UNKNOWN_COMMIT" : "NETWORK",
         message: aborted
           ? isMutationOrResult
@@ -928,6 +1019,8 @@ export function createAgendaStudioRpcClient(
             ? error.message
             : "Network error calling Agenda Studio RPC.",
         retryable: true,
+        classification: isLookup ? "lookup_failure" : isMutation ? "ambiguous_outcome" : "read_error",
+        authoritative_noncommit: false,
       };
     }
 
@@ -940,10 +1033,10 @@ export function createAgendaStudioRpcClient(
 
     if (!res.ok) {
       const errObj = isPlainObject(body) ? body : {};
-      const mappedCode = mapSqlStateToStudioErrorCode(
-        typeof errObj.code === "string" ? errObj.code : undefined,
-        res.status,
-      );
+      const echoedServerRequestId =
+        typeof errObj.request_id === "string" && isValidUuid(errObj.request_id)
+          ? errObj.request_id
+          : undefined;
       const fallbackMessage =
         res.status === 401
           ? "Authentication required (401): please sign in again before invoking Agenda Studio RPC."
@@ -958,12 +1051,53 @@ export function createAgendaStudioRpcClient(
                   : res.status >= 500
                     ? `Server error (${res.status}) calling Agenda Studio RPC; commit status is uncertain.`
                     : `Agenda Studio RPC failed (${res.status}).`;
+
+      // Rev08 A2: Bare non-2xx HTTP responses on mutations (including HTTP 409 {code:"40001"} or HTTP 400 {})
+      // NEVER prove non-commit and NEVER fabricate server request_id. Always fail closed as UNKNOWN_COMMIT!
+      if (isMutation) {
+        return {
+          ok: false,
+          ...(echoedServerRequestId ? { request_id: echoedServerRequestId } : {}),
+          code: "UNKNOWN_COMMIT",
+          message:
+            typeof errObj.message === "string" && errObj.message.trim()
+              ? errObj.message
+              : fallbackMessage,
+          field: typeof errObj.field === "string" ? errObj.field : undefined,
+          item_id: typeof errObj.item_id === "string" ? errObj.item_id : undefined,
+          retryable: true,
+          classification: "ambiguous_outcome",
+          authoritative_noncommit: false,
+        };
+      }
+
+      // Rev08 A2: Non-2xx on `result` lookup is ALWAYS a lookup_failure (never proof of non-commit or replay permission).
+      if (isLookup) {
+        const lookupCode: AgendaStudioErrorCode =
+          res.status === 401 || res.status === 403 ? "FORBIDDEN" : "UNKNOWN_COMMIT";
+        return {
+          ok: false,
+          ...(echoedServerRequestId ? { request_id: echoedServerRequestId } : {}),
+          code: lookupCode,
+          message:
+            typeof errObj.message === "string" && errObj.message.trim()
+              ? errObj.message
+              : fallbackMessage,
+          retryable: lookupCode !== "FORBIDDEN",
+          classification: "lookup_failure",
+          authoritative_noncommit: false,
+        };
+      }
+
+      // Safe HTTP status mapping preserved strictly for read-only operations
+      // (capabilities, draft_read, recipients_search, attachment_read, attachment_list_library).
+      const mappedCode = mapSqlStateToStudioErrorCode(
+        typeof errObj.code === "string" ? errObj.code : undefined,
+        res.status,
+      );
       return {
         ok: false,
-        request_id:
-          typeof errObj.request_id === "string" && isValidUuid(errObj.request_id)
-            ? errObj.request_id
-            : request.request_id,
+        ...(echoedServerRequestId ? { request_id: echoedServerRequestId } : {}),
         code: mappedCode,
         message:
           typeof errObj.message === "string" && errObj.message.trim()
@@ -975,75 +1109,254 @@ export function createAgendaStudioRpcClient(
           typeof errObj.retryable === "boolean"
             ? errObj.retryable
             : mappedCode === "CONFLICT" || mappedCode === "UNKNOWN_COMMIT" || res.status >= 500,
+        classification: "read_error",
+        authoritative_noncommit: false,
       };
     }
 
-    // R2-02 / R5-02: Strict response envelope validation — NEVER treat arbitrary 2xx JSON/null as success!
+    // R2-02 / R5-02 / Rev08 A2: Strict response envelope validation — NEVER treat arbitrary 2xx JSON/null as success
+    // and NEVER fabricate request_id on malformed responses!
     if (!isPlainObject(body) || typeof body.ok !== "boolean") {
       return {
         ok: false,
-        request_id: request.request_id,
         code: "UNKNOWN_COMMIT",
         message: "Server returned a malformed Agenda Studio envelope; commit outcome is unknown.",
         retryable: true,
+        classification: isLookup ? "lookup_failure" : isMutation ? "ambiguous_outcome" : "read_error",
+        authoritative_noncommit: false,
       };
     }
 
     const expectedOpFromArgs =
-      operation === "result" &&
+      isLookup &&
       typeof (request.args as { expected_operation?: unknown } | undefined)?.expected_operation === "string"
         ? String((request.args as { expected_operation?: unknown }).expected_operation)
         : null;
     const expectedVerFromArgs =
-      operation === "result" &&
+      isLookup &&
       typeof (request.args as { expected_version_no?: unknown } | undefined)?.expected_version_no === "number"
         ? Number((request.args as { expected_version_no?: unknown }).expected_version_no)
         : null;
     const requiredVer = request.version_no ?? expectedVerFromArgs;
+    const expectedTenant =
+      typeof request.tenant_id === "string" && request.tenant_id.trim() ? request.tenant_id.trim() : null;
+    const bodyTenant =
+      typeof body.tenant_id === "string" && body.tenant_id.trim() ? body.tenant_id.trim() : null;
+    const tenantMismatched = Boolean(
+      (expectedTenant && bodyTenant !== expectedTenant) ||
+        (expectedTenant && !bodyTenant),
+    );
 
     if (body.ok === false) {
       const rawCode = typeof body.code === "string" ? body.code.trim() : "";
-      const isRecognizedErrorCode =
-        KNOWN_ERROR_CODES.has(rawCode as AgendaStudioErrorCode) || KNOWN_SQLSTATE_CODES.has(rawCode);
-      const hasCorrelatedRequestId =
-        typeof body.request_id === "string" && body.request_id === request.request_id;
-      const bodyOp = typeof body.operation === "string" ? body.operation : null;
-      const opMismatched =
-        bodyOp !== null &&
-        bodyOp !== operation &&
-        !(operation === "result" && expectedOpFromArgs && bodyOp === expectedOpFromArgs);
-      const rootMismatched =
-        Boolean(request.root_id) &&
-        typeof body.root_id === "string" &&
-        body.root_id !== request.root_id;
-      const versionMismatched =
-        requiredVer !== undefined &&
-        requiredVer !== null &&
-        typeof body.version_no === "number" &&
-        body.version_no !== requiredVer;
+      const isDocumentedStudioCode = KNOWN_ERROR_CODES.has(rawCode as AgendaStudioErrorCode);
+      const bodyRequestId = typeof body.request_id === "string" ? body.request_id : undefined;
+      const hasCorrelatedRequestId = bodyRequestId === request.request_id;
+      const bodyOp = typeof body.operation === "string" && body.operation.trim() ? body.operation.trim() : null;
+      const bodyDataObj = isPlainObject(body.data) ? body.data : null;
+      const dataOp =
+        bodyDataObj && typeof bodyDataObj.operation === "string" && bodyDataObj.operation.trim()
+          ? bodyDataObj.operation.trim()
+          : null;
+      const bodyRootId = typeof body.root_id === "string" ? body.root_id.trim() : body.root_id === null ? null : undefined;
+      const bodyVersionNo =
+        typeof body.version_no === "number" && Number.isInteger(body.version_no) && body.version_no >= 1
+          ? body.version_no
+          : undefined;
+      const statusNorm = typeof body.status === "string" ? body.status.trim().toLowerCase() : "";
 
-      if (
-        isMutationOrResult &&
-        (!hasCorrelatedRequestId || !isRecognizedErrorCode || opMismatched || rootMismatched || versionMismatched)
-      ) {
+      if (isMutation) {
+        const opMatches = bodyOp !== null && bodyOp === operation;
+        const rootMatches =
+          request.root_id
+            ? typeof bodyRootId === "string" && bodyRootId === request.root_id
+            : bodyRootId === null || typeof bodyRootId === "string";
+        const versionMatches =
+          requiredVer !== undefined && requiredVer !== null
+            ? bodyVersionNo === requiredVer
+            : bodyVersionNo === undefined || bodyVersionNo >= 1;
+        const isDefinitiveCode =
+          isDocumentedStudioCode && DEFINITIVE_REJECTION_CODES.has(rawCode as AgendaStudioErrorCode);
+
+        if (
+          !hasCorrelatedRequestId ||
+          !isDefinitiveCode ||
+          !opMatches ||
+          !rootMatches ||
+          !versionMatches ||
+          tenantMismatched
+        ) {
+          return {
+            ok: false,
+            ...(bodyRequestId ? { request_id: bodyRequestId } : {}),
+            ...(bodyOp ? { operation: bodyOp } : {}),
+            ...(bodyRootId !== undefined ? { root_id: bodyRootId } : {}),
+            ...(bodyVersionNo !== undefined ? { version_no: bodyVersionNo } : {}),
+            ...(bodyTenant ? { tenant_id: bodyTenant } : {}),
+            ...(statusNorm ? { status: statusNorm } : {}),
+            code: "UNKNOWN_COMMIT",
+            message:
+              typeof body.message === "string" && body.message.trim()
+                ? body.message
+                : "Server returned an uncorrelated or unrecognized failure envelope; commit outcome is unknown.",
+            field: typeof body.field === "string" ? body.field : undefined,
+            item_id: typeof body.item_id === "string" ? body.item_id : undefined,
+            retryable: true,
+            classification: "ambiguous_outcome",
+            authoritative_noncommit: false,
+          };
+        }
+
         return {
           ok: false,
-          request_id: typeof body.request_id === "string" ? body.request_id : request.request_id,
-          code: "UNKNOWN_COMMIT",
+          request_id: bodyRequestId,
+          operation: bodyOp,
+          root_id: bodyRootId ?? null,
+          version_no: bodyVersionNo ?? null,
+          ...(bodyTenant ? { tenant_id: bodyTenant } : {}),
+          ...(statusNorm ? { status: statusNorm } : {}),
+          code: rawCode as AgendaStudioErrorCode,
           message:
             typeof body.message === "string" && body.message.trim()
               ? body.message
-              : "Server returned an uncorrelated or unrecognized failure envelope; commit outcome is unknown.",
+              : "Agenda Studio request was rejected by server.",
           field: typeof body.field === "string" ? body.field : undefined,
           item_id: typeof body.item_id === "string" ? body.item_id : undefined,
-          retryable: true,
+          retryable: Boolean(body.retryable),
+          classification: "authoritative_definitive_noncommit",
+          authoritative_noncommit: true,
         };
       }
 
+      if (isLookup) {
+        // Lookup FORBIDDEN is ALWAYS a lookup_failure — denial of read access NEVER proves mutation non-commit!
+        if (rawCode === "FORBIDDEN") {
+          return {
+            ok: false,
+            ...(bodyRequestId ? { request_id: bodyRequestId } : {}),
+            ...(bodyOp ? { operation: bodyOp } : {}),
+            ...(bodyRootId !== undefined ? { root_id: bodyRootId } : {}),
+            ...(bodyVersionNo !== undefined ? { version_no: bodyVersionNo } : {}),
+            ...(bodyTenant ? { tenant_id: bodyTenant } : {}),
+            ...(statusNorm ? { status: statusNorm } : {}),
+            code: "FORBIDDEN",
+            message:
+              typeof body.message === "string" && body.message.trim()
+                ? body.message
+                : "Operation result lookup was denied; commit outcome remains unknown.",
+            retryable: false,
+            classification: "lookup_failure",
+            authoritative_noncommit: false,
+          };
+        }
+
+        const conflictingOps = Boolean(bodyOp && bodyOp !== "result" && dataOp && bodyOp !== dataOp);
+        const effectiveTargetOp = (bodyOp && bodyOp !== "result" ? bodyOp : null) ?? dataOp;
+        const opMatches =
+          !conflictingOps &&
+          Boolean(effectiveTargetOp) &&
+          MUTATION_OPERATIONS.has(effectiveTargetOp as AgendaStudioRpcOperation) &&
+          (!expectedOpFromArgs || effectiveTargetOp === expectedOpFromArgs);
+        const rootMatches =
+          request.root_id
+            ? typeof bodyRootId === "string" && bodyRootId === request.root_id
+            : bodyRootId === null || typeof bodyRootId === "string";
+        const versionMatches =
+          requiredVer !== undefined && requiredVer !== null
+            ? bodyVersionNo === requiredVer
+            : bodyVersionNo !== undefined && bodyVersionNo >= 1;
+        const hasDocumentedNoncommitStatus = DEFINITIVE_NONCOMMIT_LOOKUP_STATUSES.has(statusNorm);
+        const isDefinitiveNoncommitCode =
+          isDocumentedStudioCode &&
+          DEFINITIVE_REJECTION_CODES.has(rawCode as AgendaStudioErrorCode) &&
+          rawCode !== "FORBIDDEN";
+
+        // Explicit correlated idempotent not-found / still-pending / unknown lookup (allows controller retry policy)
+        const isCorrelatedPendingUnknown =
+          hasCorrelatedRequestId &&
+          rawCode === "UNKNOWN_COMMIT" &&
+          (statusNorm === "not_found" || statusNorm === "pending" || statusNorm === "unknown") &&
+          (!expectedOpFromArgs || !effectiveTargetOp || effectiveTargetOp === expectedOpFromArgs) &&
+          (!request.root_id || !bodyRootId || bodyRootId === request.root_id) &&
+          !tenantMismatched;
+
+        if (isCorrelatedPendingUnknown) {
+          return {
+            ok: false,
+            request_id: bodyRequestId,
+            ...(effectiveTargetOp ? { operation: effectiveTargetOp } : {}),
+            ...(bodyRootId !== undefined ? { root_id: bodyRootId } : {}),
+            ...(bodyVersionNo !== undefined ? { version_no: bodyVersionNo } : {}),
+            ...(bodyTenant ? { tenant_id: bodyTenant } : {}),
+            status: statusNorm,
+            code: "UNKNOWN_COMMIT",
+            message:
+              typeof body.message === "string" && body.message.trim()
+                ? body.message
+                : `Operation lookup returned unresolved status (${statusNorm}).`,
+            retryable: body.retryable !== false,
+            classification: "ambiguous_outcome",
+            authoritative_noncommit: false,
+          };
+        }
+
+        if (
+          !hasCorrelatedRequestId ||
+          !isDefinitiveNoncommitCode ||
+          !opMatches ||
+          !rootMatches ||
+          !versionMatches ||
+          !hasDocumentedNoncommitStatus ||
+          tenantMismatched
+        ) {
+          return {
+            ok: false,
+            ...(bodyRequestId ? { request_id: bodyRequestId } : {}),
+            ...(effectiveTargetOp ? { operation: effectiveTargetOp } : {}),
+            ...(bodyRootId !== undefined ? { root_id: bodyRootId } : {}),
+            ...(bodyVersionNo !== undefined ? { version_no: bodyVersionNo } : {}),
+            ...(bodyTenant ? { tenant_id: bodyTenant } : {}),
+            ...(statusNorm ? { status: statusNorm } : {}),
+            code: "UNKNOWN_COMMIT",
+            message:
+              typeof body.message === "string" && body.message.trim()
+                ? body.message
+                : "Operation lookup did not return an authoritative correlated non-commit result.",
+            field: typeof body.field === "string" ? body.field : undefined,
+            item_id: typeof body.item_id === "string" ? body.item_id : undefined,
+            retryable: true,
+            classification: "lookup_failure",
+            authoritative_noncommit: false,
+          };
+        }
+
+        return {
+          ok: false,
+          request_id: bodyRequestId,
+          operation: effectiveTargetOp!,
+          root_id: bodyRootId ?? null,
+          version_no: bodyVersionNo ?? null,
+          ...(bodyTenant ? { tenant_id: bodyTenant } : {}),
+          status: statusNorm,
+          code: rawCode as AgendaStudioErrorCode,
+          message:
+            typeof body.message === "string" && body.message.trim()
+              ? body.message
+              : "Operation was definitively rejected by server.",
+          field: typeof body.field === "string" ? body.field : undefined,
+          item_id: typeof body.item_id === "string" ? body.item_id : undefined,
+          retryable: Boolean(body.retryable),
+          classification: "authoritative_definitive_noncommit",
+          authoritative_noncommit: true,
+        };
+      }
+
+      // Read-only operation negative envelope
       const mappedCode = mapSqlStateToStudioErrorCode(rawCode || undefined, 400);
       return {
         ok: false,
-        request_id: typeof body.request_id === "string" ? body.request_id : request.request_id,
+        ...(bodyRequestId ? { request_id: bodyRequestId } : {}),
+        ...(bodyOp ? { operation: bodyOp } : {}),
         code: mappedCode,
         message:
           typeof body.message === "string" && body.message.trim()
@@ -1052,26 +1365,42 @@ export function createAgendaStudioRpcClient(
         field: typeof body.field === "string" ? body.field : undefined,
         item_id: typeof body.item_id === "string" ? body.item_id : undefined,
         retryable: Boolean(body.retryable),
+        classification: "read_error",
+        authoritative_noncommit: false,
       };
     }
 
-    // body.ok === true: strictly verify echoed request_id, operation, root_id, version_no, data object, and decimal-string revision!
+    // body.ok === true: strictly verify echoed request_id, operation, root_id, version_no, tenant_id, data object, and decimal-string revision!
     if (typeof body.request_id !== "string" || body.request_id !== request.request_id) {
       return {
         ok: false,
-        request_id: request.request_id,
         code: "UNKNOWN_COMMIT",
         message: "Server response request_id did not match the submitted request UUID.",
         retryable: true,
+        classification: isLookup ? "lookup_failure" : isMutation ? "ambiguous_outcome" : "read_error",
+        authoritative_noncommit: false,
+      };
+    }
+    if (tenantMismatched) {
+      return {
+        ok: false,
+        request_id: body.request_id,
+        code: "UNKNOWN_COMMIT",
+        message: "Server response tenant_id did not match the active tenant scope.",
+        retryable: true,
+        classification: isLookup ? "lookup_failure" : isMutation ? "ambiguous_outcome" : "read_error",
+        authoritative_noncommit: false,
       };
     }
     if (!isPlainObject(body.data)) {
       return {
         ok: false,
-        request_id: request.request_id,
+        request_id: body.request_id,
         code: "UNKNOWN_COMMIT",
         message: "Server response omitted a valid data payload.",
         retryable: true,
+        classification: isLookup ? "lookup_failure" : isMutation ? "ambiguous_outcome" : "read_error",
+        authoritative_noncommit: false,
       };
     }
 
@@ -1079,15 +1408,17 @@ export function createAgendaStudioRpcClient(
     const dataOp = typeof body.data.operation === "string" ? body.data.operation.trim() : null;
     const returnedRevision = body.revision;
 
-    if (MUTATION_OPERATIONS.has(operation)) {
-      // R5-02 Probe 2 fix: Mutation success envelopes MUST explicitly include matching operation, root_id, version_no, and decimal-string revision.
+    if (isMutation) {
+      // R5-02 / Rev08 A2: Mutation success envelopes MUST explicitly include matching operation, root_id, version_no, and decimal-string revision.
       if (!bodyOp || bodyOp !== operation) {
         return {
           ok: false,
-          request_id: request.request_id,
+          request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Mutation response omitted or mismatched operation.",
           retryable: true,
+          classification: "ambiguous_outcome",
+          authoritative_noncommit: false,
         };
       }
       if (
@@ -1097,10 +1428,12 @@ export function createAgendaStudioRpcClient(
       ) {
         return {
           ok: false,
-          request_id: request.request_id,
+          request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Mutation response omitted or mismatched root_id.",
           retryable: true,
+          classification: "ambiguous_outcome",
+          authoritative_noncommit: false,
         };
       }
       if (
@@ -1111,45 +1444,53 @@ export function createAgendaStudioRpcClient(
       ) {
         return {
           ok: false,
-          request_id: request.request_id,
+          request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Mutation response omitted or mismatched version_no.",
           retryable: true,
+          classification: "ambiguous_outcome",
+          authoritative_noncommit: false,
         };
       }
       if (!isValidRevisionDecimalString(returnedRevision)) {
         return {
           ok: false,
-          request_id: request.request_id,
+          request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Mutation response did not include an authoritative decimal-string revision.",
           retryable: true,
+          classification: "ambiguous_outcome",
+          authoritative_noncommit: false,
         };
       }
-    } else if (operation === "result") {
-      // R5-02 Probe 3 fix: Operation result lookup MUST explicitly include target mutation operation, root_id, version_no, and decimal-string revision.
+    } else if (isLookup) {
+      // R5-02 / Rev08 A2: Operation result lookup MUST explicitly include a documented committed terminal status
+      // (or explicit data.committed === true when status is absent), target mutation operation, root_id, version_no, and decimal-string revision.
       const statusNorm = typeof body.status === "string" ? body.status.trim().toLowerCase() : "";
-      if (
-        statusNorm === "unknown" ||
-        statusNorm === "pending" ||
-        statusNorm === "in_flight" ||
-        statusNorm === "not_found"
-      ) {
+      const hasCommittedStatus =
+        COMMITTED_LOOKUP_STATUSES.has(statusNorm) || (!statusNorm && body.data.committed === true);
+      if (!hasCommittedStatus) {
         return {
           ok: false,
-          request_id: request.request_id,
+          request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
-          message: `Operation lookup returned unresolved status (${body.status}).`,
+          message: statusNorm
+            ? `Operation lookup returned non-committed status (${body.status}).`
+            : "Operation lookup omitted a documented terminal status.",
           retryable: true,
+          classification: "lookup_failure",
+          authoritative_noncommit: false,
         };
       }
       if (bodyOp && bodyOp !== "result" && dataOp && bodyOp !== dataOp) {
         return {
           ok: false,
-          request_id: request.request_id,
+          request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Operation lookup returned conflicting operation fields.",
           retryable: true,
+          classification: "lookup_failure",
+          authoritative_noncommit: false,
         };
       }
       const effectiveTargetOp = (bodyOp && bodyOp !== "result" ? bodyOp : null) ?? dataOp;
@@ -1160,10 +1501,12 @@ export function createAgendaStudioRpcClient(
       ) {
         return {
           ok: false,
-          request_id: request.request_id,
+          request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Operation lookup omitted or mismatched target mutation operation.",
           retryable: true,
+          classification: "lookup_failure",
+          authoritative_noncommit: false,
         };
       }
       if (
@@ -1173,10 +1516,12 @@ export function createAgendaStudioRpcClient(
       ) {
         return {
           ok: false,
-          request_id: request.request_id,
+          request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Operation lookup omitted or mismatched root_id.",
           retryable: true,
+          classification: "lookup_failure",
+          authoritative_noncommit: false,
         };
       }
       if (
@@ -1187,38 +1532,46 @@ export function createAgendaStudioRpcClient(
       ) {
         return {
           ok: false,
-          request_id: request.request_id,
+          request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Operation lookup omitted or mismatched version_no.",
           retryable: true,
+          classification: "lookup_failure",
+          authoritative_noncommit: false,
         };
       }
       if (!isValidRevisionDecimalString(returnedRevision)) {
         return {
           ok: false,
-          request_id: request.request_id,
+          request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Operation lookup omitted a valid decimal-string revision.",
           retryable: true,
+          classification: "lookup_failure",
+          authoritative_noncommit: false,
         };
       }
     } else {
       if (bodyOp && bodyOp !== operation) {
         return {
           ok: false,
-          request_id: request.request_id,
+          request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Server response operation did not match the requested Agenda Studio operation.",
           retryable: true,
+          classification: "read_error",
+          authoritative_noncommit: false,
         };
       }
       if (request.root_id && typeof body.root_id === "string" && body.root_id !== request.root_id) {
         return {
           ok: false,
-          request_id: request.request_id,
+          request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Server response root_id did not match the requested root agenda.",
           retryable: true,
+          classification: "read_error",
+          authoritative_noncommit: false,
         };
       }
       if (
@@ -1229,10 +1582,12 @@ export function createAgendaStudioRpcClient(
       ) {
         return {
           ok: false,
-          request_id: request.request_id,
+          request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Server response version_no did not match the requested version.",
           retryable: true,
+          classification: "read_error",
+          authoritative_noncommit: false,
         };
       }
       if (
@@ -1242,10 +1597,12 @@ export function createAgendaStudioRpcClient(
       ) {
         return {
           ok: false,
-          request_id: request.request_id,
+          request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Server returned a non-decimal revision token.",
           retryable: true,
+          classification: "read_error",
+          authoritative_noncommit: false,
         };
       }
     }
@@ -1253,8 +1610,10 @@ export function createAgendaStudioRpcClient(
     return {
       ok: true,
       request_id: body.request_id,
+      operation: isLookup ? ((bodyOp && bodyOp !== "result" ? bodyOp : null) ?? dataOp) : (bodyOp ?? operation),
       root_id: typeof body.root_id === "string" ? body.root_id : null,
       version_no: typeof body.version_no === "number" ? body.version_no : null,
+      ...(bodyTenant ? { tenant_id: bodyTenant } : {}),
       revision: typeof returnedRevision === "string" ? returnedRevision : null,
       status: typeof body.status === "string" ? body.status : null,
       server_time: typeof body.server_time === "string" ? body.server_time : undefined,
