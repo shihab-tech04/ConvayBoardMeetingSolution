@@ -22,16 +22,16 @@ jobs:
           test "$(git rev-parse HEAD)" = 'a0619b729adab67a42679f9a8c300afa6360755e'
           test "$(git hash-object supabase/sql/convay_meeting_submission_recovery.sql)" = '467a9fd44f4d6fd329fc32d8f33570dc670af58b'
           test ! -e supabase/.temp/project-ref
-          mkdir -p "$RUNNER_TEMP/convay-sql03-auth"
+          mkdir -p "$RUNNER_TEMP/convay-sql01-auth"
           (
-            cd "$RUNNER_TEMP/convay-sql03-auth"
+            cd "$RUNNER_TEMP/convay-sql01-auth"
             supabase init
             python3 - <<'PY'
           from pathlib import Path
           import re
           p=Path("supabase/config.toml")
           s=p.read_text()
-          s,n=re.subn(r'(?m)^project_id\s*=.*$', 'project_id = "convay-sql03-auth"',s)
+          s,n=re.subn(r'(?m)^project_id\s*=.*$', 'project_id = "convay-sql01-auth"',s)
           assert n==1
           s,n=re.subn(r'(?m)^major_version\s*=\s*\d+\s*$', 'major_version = 17',s)
           assert n==1
@@ -514,8 +514,8 @@ jobs:
       - name: Stop disposable services
         if: always()
         run: |
-          if [ -f "$RUNNER_TEMP/convay-sql03-auth/supabase/config.toml" ]; then
-            cd "$RUNNER_TEMP/convay-sql03-auth"
+          if [ -f "$RUNNER_TEMP/convay-sql01-auth/supabase/config.toml" ]; then
+            cd "$RUNNER_TEMP/convay-sql01-auth"
             supabase stop --no-backup
           fi
           rm -f "$RUNNER_TEMP/convay-local.env"
