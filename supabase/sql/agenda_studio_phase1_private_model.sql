@@ -34,6 +34,12 @@ CREATE TABLE convay_private.studio_requests (
  CHECK ((root_id IS NULL)=(version_no IS NULL)),
  CHECK (root_id IS NOT NULL OR (operation='setup_create' AND result->'ok'='false'::jsonb)),
  CHECK ((jsonb_typeof(result->'ok') = 'boolean') IS TRUE),
+ -- The immutable row identity and terminal outcome must agree with every wire flag.
+ CHECK ((result->>'tenant_id' = tenant_id::text AND result->>'actor_id' = actor_id::text) IS TRUE),
+ CHECK ((jsonb_typeof(result->'committed')='boolean' AND result->'committed'=result->'ok') IS TRUE),
+ CHECK ((CASE WHEN result->'ok'='true'::jsonb THEN result->>'outcome'='committed' AND result->>'status'='Draft'
+ ELSE result->>'outcome'='definitive_noncommit' AND result->>'status'='rejected' END) IS TRUE),
+ CHECK (NOT COALESCE((result->'data') ? 'committed',false) OR (result->'data'->'committed'=result->'committed') IS TRUE),
  CHECK ((CASE WHEN result->'ok' = 'true'::jsonb THEN
    root_id IS NOT NULL AND jsonb_typeof(result->'version_no')='number' AND jsonb_typeof(result->'revision')='string' AND
    CASE WHEN result->>'revision' ~ '^[1-9][0-9]{0,18}$' THEN (result->>'revision')::numeric <= 9223372036854775807::numeric ELSE false END

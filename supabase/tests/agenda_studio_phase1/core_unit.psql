@@ -220,7 +220,17 @@ BEGIN
  v:=convay_private.studio_lock_draft(t,'r',1,'"1"'); IF v.revision<>1 THEN RAISE EXCEPTION 'incorrect lock'; END IF; n:=n+1;
  IF convay_private.studio_request_replay(t,'setup_update',req,rq,'r',1) IS NOT NULL THEN RAISE EXCEPTION 'phantom replay'; END IF; n:=n+1;
  o:=convay_private.studio_store_receipt(t,'setup_update',req,rq,'r',1,1,'{"saved":true}');
- IF o->>'revision'<>'1' OR o->>'operation'<>'setup_update' OR o->>'request_id'<>req::text THEN RAISE EXCEPTION 'receipt mismatch'; END IF; n:=n+1;
+ IF o->>'revision'<>'1' OR o->>'operation'<>'setup_update' OR o->>'request_id'<>req::text OR o->'committed' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'receipt mismatch'; END IF; n:=n+1;
+ BEGIN PERFORM convay_private.studio_lookup_receipt(t,'setup_update',req,NULL,1); RAISE EXCEPTION 'partial lookup scope accepted'; EXCEPTION WHEN SQLSTATE '22023' THEN NULL; END; n:=n+1;
+ BEGIN PERFORM convay_private.studio_lookup_receipt(t,'setup_update',req,'r',NULL); RAISE EXCEPTION 'partial lookup version accepted'; EXCEPTION WHEN SQLSTATE '22023' THEN NULL; END; n:=n+1;
+ BEGIN PERFORM convay_private.studio_lookup_receipt(t,'setup_update',req,NULL,NULL); RAISE EXCEPTION 'unscoped mutation lookup accepted'; EXCEPTION WHEN SQLSTATE '22023' THEN NULL; END; n:=n+1;
+ -- Direct private persistence must reject contradictory terminal receipts.
+ BEGIN INSERT INTO convay_private.studio_requests(tenant_id,actor_id,operation,request_id,root_id,version_no,input_hash,result)
+ VALUES(t,a,'setup_update','eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','r',1,repeat('0',64),o||'{"request_id":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","committed":false}'::jsonb); RAISE EXCEPTION 'contradictory committed flag accepted'; EXCEPTION WHEN check_violation THEN NULL; END; n:=n+1;
+ BEGIN INSERT INTO convay_private.studio_requests(tenant_id,actor_id,operation,request_id,root_id,version_no,input_hash,result)
+ VALUES(t,a,'setup_update','eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','r',1,repeat('0',64),o||'{"request_id":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","status":"rejected"}'::jsonb); RAISE EXCEPTION 'contradictory status accepted'; EXCEPTION WHEN check_violation THEN NULL; END; n:=n+1;
+ BEGIN INSERT INTO convay_private.studio_requests(tenant_id,actor_id,operation,request_id,root_id,version_no,input_hash,result)
+ VALUES(t,a,'setup_update','eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','r',1,repeat('0',64),o||'{"request_id":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","actor_id":"22222222-2222-4222-8222-222222222222"}'::jsonb); RAISE EXCEPTION 'contradictory actor accepted'; EXCEPTION WHEN check_violation THEN NULL; END; n:=n+1;
  IF convay_private.studio_request_replay(t,'setup_update',req,rq,'r',1) IS DISTINCT FROM o THEN RAISE EXCEPTION 'replay mismatch'; END IF; n:=n+1;
  IF convay_private.studio_lookup_receipt(t,'setup_update',req,'r',1) IS DISTINCT FROM o THEN RAISE EXCEPTION 'lookup mismatch'; END IF; n:=n+1;
  IF (convay_private.studio_lookup_receipt(t,'item_mutate',req,'r',1)->>'code')<>'UNKNOWN_COMMIT' THEN RAISE EXCEPTION 'incorrect operation correlation'; END IF; n:=n+1;
@@ -358,7 +368,7 @@ BEGIN
  q:=jsonb_build_object('request_id',rq->>'request_id','args',jsonb_build_object('lookup_request_id',rq->>'request_id','expected_operation','setup_create'));
  IF convay_private.studio_dispatch_phase1(t,'result',q) IS DISTINCT FROM (o||jsonb_build_object('status','committed','draft_status',o->'status')) THEN RAISE EXCEPTION 'create receipt lookup failed'; END IF;n:=n+1;
  q:=jsonb_set(jsonb_set(rq,'{request_id}',to_jsonb(gen_random_uuid())),'{args,title}','""');d:=convay_private.studio_dispatch_phase1(t,'setup_create',q);
- IF d->>'outcome'<>'definitive_noncommit' OR convay_private.studio_dispatch_phase1(t,'setup_create',q) IS DISTINCT FROM d THEN RAISE EXCEPTION 'rejection replay failed %',d; END IF;n:=n+1;
+ IF d->>'outcome'<>'definitive_noncommit' OR d->'committed' IS DISTINCT FROM 'false'::jsonb OR convay_private.studio_dispatch_phase1(t,'setup_create',q) IS DISTINCT FROM d THEN RAISE EXCEPTION 'rejection replay failed %',d; END IF;n:=n+1;
  IF convay_private.studio_dispatch_phase1(t,'result',jsonb_build_object('request_id',q->>'request_id','args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','setup_create'))) IS DISTINCT FROM (d||jsonb_build_object('status','rejected','draft_status',d->'status')) THEN RAISE EXCEPTION 'rejection lookup failed'; END IF;n:=n+1;
  BEGIN UPDATE convay_private.studio_requests SET input_hash=repeat('0',64) WHERE request_id=(rq->>'request_id')::uuid; RAISE EXCEPTION 'mutable receipt'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
  d:=o->'data';

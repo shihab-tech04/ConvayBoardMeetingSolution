@@ -34,7 +34,7 @@ DECLARE actor uuid:=convay_private.studio_require_maker(p_tenant); v convay_priv
 BEGIN
  IF p_request_id IS NULL OR jsonb_typeof(p_request) IS DISTINCT FROM 'object' OR jsonb_typeof(p_data) IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'Invalid receipt' USING ERRCODE='22023'; END IF;
  v:=convay_private.studio_lock_draft(p_tenant,p_root,p_version,to_jsonb(p_revision::text));
- o:=jsonb_build_object('ok',true,'outcome','committed','tenant_id',p_tenant,'actor_id',actor,'request_id',p_request_id,'operation',p_operation,'root_id',p_root,'version_no',p_version,'revision',p_revision::text,'status',v.state,'server_time',statement_timestamp(),'data',p_data);
+ o:=jsonb_build_object('ok',true,'committed',true,'outcome','committed','tenant_id',p_tenant,'actor_id',actor,'request_id',p_request_id,'operation',p_operation,'root_id',p_root,'version_no',p_version,'revision',p_revision::text,'status',v.state,'server_time',statement_timestamp(),'data',p_data);
  INSERT INTO convay_private.studio_requests(tenant_id,actor_id,operation,request_id,root_id,version_no,input_hash,result)
  VALUES(p_tenant,actor,p_operation,p_request_id,p_root,p_version,encode(sha256(convert_to(p_request::text,'UTF8')),'hex'),o);
  INSERT INTO convay_private.studio_events(tenant_id,root_id,version_no,actor_id,action,data)
@@ -45,7 +45,7 @@ CREATE OR REPLACE FUNCTION convay_private.studio_lookup_receipt(p_tenant uuid,p_
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 DECLARE actor uuid:=convay_private.studio_require_maker(p_tenant); prior convay_private.studio_requests;
 BEGIN
- IF p_request_id IS NULL OR p_operation IS NULL THEN RAISE EXCEPTION 'Original request and operation required' USING ERRCODE='22023'; END IF;
+ IF p_request_id IS NULL OR p_operation IS NULL OR ((p_root IS NULL OR p_version IS NULL) AND NOT (p_operation='setup_create' AND p_root IS NULL AND p_version IS NULL)) THEN RAISE EXCEPTION 'Exact original request scope required' USING ERRCODE='22023'; END IF;
  SELECT * INTO prior FROM convay_private.studio_requests WHERE tenant_id=p_tenant AND actor_id=actor AND operation=p_operation AND request_id=p_request_id
  AND (p_root IS NULL OR root_id=p_root) AND (p_version IS NULL OR version_no=p_version);
  IF NOT FOUND THEN RETURN jsonb_build_object('ok',false,'request_id',p_request_id,'code','UNKNOWN_COMMIT','message','No authorized matching committed receipt','retryable',true); END IF;
