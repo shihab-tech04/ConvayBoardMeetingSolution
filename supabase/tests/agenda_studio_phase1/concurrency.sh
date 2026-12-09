@@ -4,10 +4,7 @@ set -euo pipefail
 db="$1"
 run() { docker exec "$db" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"; }
 # Load the same tested fixtures into this disposable DB; do not connect to hosted.
-docker exec "$db" sh -c "sed 's/^ROLLBACK;$/COMMIT;/' /repo/supabase/tests/agenda_studio_phase1/core_unit.psql > /tmp/studio-core.psql"
-# Relative includes remain rooted in the real repository fixture directory.
-docker exec "$db" sh -c "sed -i 's|\\\\ir ../../sql/|\\\\i /repo/supabase/sql/|' /tmp/studio-core.psql"
-run -f /tmp/studio-core.psql
+run -v persist_fixture=true -f /repo/supabase/tests/agenda_studio_phase1/core_unit.psql
 actor='11111111-1111-4111-8111-111111111111'
 tenant='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 checker='22222222-2222-4222-8222-222222222222'
