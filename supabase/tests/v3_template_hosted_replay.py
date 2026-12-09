@@ -51,6 +51,36 @@ def verify_runtime(migrations, sql):
     return True
 
 
+SUBMISSION_MIGRATION = "20261209095436_convay_widget_sql01_meeting_submission_receipts.sql"
+SUBMISSION_SHA256 = "2af90c5bfc5d2ecce4e716a642469b3ab7c2a70c2b909bc84b8d932a93faf41f"
+BATCH_RPC = "public.convay_apply_entity_batch(jsonb)"
+BATCH_MD5 = "9fc423aad57882b0ca902d41e69a4034"
+SUBMISSION_EXPECTED = {
+    "convay_private.record_meeting_submission_child()": ["a26b0b7bdea8df9f6d38476c78335ec1", "{postgres=X/postgres}", "postgres"],
+    "convay_private.record_meeting_submission_request()": ["6be3771d6733ddaa22e52c84ce0f88a6", "{postgres=X/postgres}", "postgres"],
+    "convay_private.require_complete_meeting_submission()": ["6bff0c53e46ce67df56c8fa8861d7af5", "{postgres=X/postgres}", "postgres"],
+    "public.convay_apply_meeting_submission(uuid,uuid,jsonb)": ["aef281498324025c750898b1ec963ccf", HOSTED_ACL, "postgres"],
+    "public.convay_read_meeting_submission(uuid)": ["a352f6df8a264e8f463240d204679bc2", HOSTED_ACL, "postgres"],
+    "public.convay_read_meeting_submission_batch(uuid)": ["1303b71b09455661bb0ddc78d3c0cde7", HOSTED_ACL, "postgres"],
+}
+
+
+def submission_apply_or_verify(migrations, sql, root):
+    matched = [file for file in migrations if file.name == SUBMISSION_MIGRATION]
+    if not matched:
+        sql((root / "supabase/sql/convay_meeting_submission_recovery.sql").read_text())
+        return
+    assert len(matched)==1
+    assert hashlib.sha256(matched[0].read_bytes()).hexdigest()==SUBMISSION_SHA256
+    for sig, expected in SUBMISSION_EXPECTED.items():
+        assert metadata(sql,sig)==expected,(sig,metadata(sql,sig))
+    assert sql("select relrowsecurity from pg_class where oid='convay_private.meeting_submission_receipts'::regclass;",tuples=True)=="t"
+    assert sql("select count(*) from pg_trigger where not tgisinternal and tgname in ('convay_z9_meeting_submission_receipt','convay_z9_meeting_submission_child','convay_complete_meeting_submission') and tgenabled='O';",tuples=True)=="3"
+    assert sql("select count(*) from pg_policies where schemaname='convay_private' and tablename='meeting_submission_receipts' and policyname='meeting_submission_receipt_actor_read' and cmd='SELECT';",tuples=True)=="1"
+    assert sql("select has_table_privilege('authenticated','convay_private.meeting_submission_receipts','SELECT') and not has_table_privilege('authenticated','convay_private.meeting_submission_receipts','INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') and not has_table_privilege('anon','convay_private.meeting_submission_receipts','SELECT,INSERT,UPDATE,DELETE') and not has_table_privilege('service_role','convay_private.meeting_submission_receipts','SELECT,INSERT,UPDATE,DELETE');",tuples=True)=="t"
+    print("HOSTED_SQL01_EXACT_SOURCE_REPLAY_RECEIPTS_RLS_ACL_PASS",flush=True)
+
+
 def metadata(sql, signature):
     return json.loads(sql(
         "select jsonb_build_array(md5(pg_get_functiondef(p.oid)),p.proacl::text,"
@@ -60,6 +90,14 @@ def metadata(sql, signature):
 
 
 def prepare(file, sql):
+    if file.name == SUBMISSION_MIGRATION:
+        assert hashlib.sha256(file.read_bytes()).hexdigest()==SUBMISSION_SHA256
+        actual=metadata(sql,BATCH_RPC)
+        if actual in ([BATCH_MD5,LOCAL_PLATFORM_ACL,"postgres"],[BATCH_MD5,"{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}","postgres"]):
+            sql("REVOKE EXECUTE ON FUNCTION "+BATCH_RPC+" FROM service_role;")
+            print("ISOLATED_SUBMISSION_BATCH_ACL_ALIGNED_TO_HOSTED",flush=True)
+        assert metadata(sql,BATCH_RPC)==[BATCH_MD5,HOSTED_ACL,"postgres"]
+        return
     if file.name == RUNTIME_MIGRATION:
         assert hashlib.sha256(file.read_bytes()).hexdigest()==RUNTIME_SHA256
         for sig, old_md5 in RUNTIME_PRIOR_PUBLIC.items():

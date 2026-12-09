@@ -705,7 +705,7 @@ print("SQL04_ROSTER_PROVENANCE_LEADERSHIP_PROXY_AVAILABILITY_PASS",flush=True)
 
 # SQL-01 is independent of template metadata; install it only after SQL-03
 # staged-draft checks finish, then verify the RPC against the same local database.
-sql((ROOT/"supabase/sql/convay_meeting_submission_recovery.sql").read_text())
+hosted_template["submission_apply_or_verify"](migrations, sql, ROOT)
 sql("NOTIFY pgrst,'reload schema';")
 for attempt in range(30):
     if "/rpc/convay_apply_meeting_submission" in call("/rest/v1/",rt).get("paths",{}):

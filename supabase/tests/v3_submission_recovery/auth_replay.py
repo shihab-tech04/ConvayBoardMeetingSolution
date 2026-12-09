@@ -132,7 +132,7 @@ hosted_runtime_present = hosted_template["verify_runtime"](migrations, sql)
 
 # SQL-01 uses the existing checked-in migration stack and actual GoTrue sessions.
 # No external connections, seeded success receipts, disabled guards or real data.
-sql((ROOT / "supabase/sql/convay_meeting_submission_recovery.sql").read_text())
+hosted_template["submission_apply_or_verify"](migrations, sql, ROOT)
 hosted_template["apply_or_verify"](migrations, sql, ROOT)
 sql((ROOT / "supabase/sql/convay_template_definition_validation.sql").read_text())
 sql((ROOT / "supabase/sql/convay_template_runtime_validation.sql").read_text())

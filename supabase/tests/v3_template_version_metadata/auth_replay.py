@@ -133,7 +133,7 @@ hosted_runtime_present = hosted_template["verify_runtime"](migrations, sql)
 
 # Use the exact source migration stack; no hosted or seeded success data.
 # The candidate owns its transaction so the lock spans the guard and every DDL change.
-sql((ROOT / "supabase/sql/convay_meeting_submission_recovery.sql").read_text())
+hosted_template["submission_apply_or_verify"](migrations, sql, ROOT)
 hosted_template["apply_or_verify"](migrations, sql, ROOT)
 sql((ROOT / "supabase/sql/convay_template_definition_validation.sql").read_text())
 sql((ROOT / "supabase/sql/convay_template_runtime_validation.sql").read_text())
