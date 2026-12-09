@@ -508,6 +508,7 @@ jobs:
           source=p.read_text()
           marker="definition_validation_sql=(ROOT/"
           assert source.count(marker)==1
+          __file__=str(p)
           exec(compile(source[:source.index(marker)],str(p),"exec"),globals())
           # sql() verifies disposable container; login() obtains actual local Auth tokens.
           rt=login(root)
