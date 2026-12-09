@@ -201,7 +201,7 @@ CREATE FUNCTION convay_private.studio_review_decision(p_tenant uuid,p_root text,
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 DECLARE a uuid:=auth.uid(); v convay_private.studio_versions; prior convay_private.studio_requests; h text; d jsonb; o jsonb;
 BEGIN
- IF p_request_id IS NULL OR jsonb_typeof(p_args) IS DISTINCT FROM 'object' OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_args) k WHERE k NOT IN ('decision','reason','note')) OR jsonb_typeof(p_args->'decision') IS DISTINCT FROM 'string' THEN RAISE EXCEPTION 'Invalid decision envelope' USING ERRCODE='22023'; END IF;
+ IF p_request_id IS NULL OR jsonb_typeof(p_args) IS DISTINCT FROM 'object' OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_args) AS arg_keys(key) WHERE arg_keys.key NOT IN ('decision','reason','note')) OR jsonb_typeof(p_args->'decision') IS DISTINCT FROM 'string' THEN RAISE EXCEPTION 'Invalid decision envelope' USING ERRCODE='22023'; END IF;
  PERFORM convay_private.studio_parse_revision(p_expected);
  IF convay_private.studio_frozen_capacity(p_tenant,p_root,p_version,a) IS NULL THEN RAISE EXCEPTION 'Review unavailable' USING ERRCODE='42501'; END IF;
  h:=encode(sha256(convert_to(jsonb_build_object('root_id',p_root,'version_no',p_version,'expected_revision',p_expected,'args',p_args)::text,'UTF8')),'hex');
@@ -227,7 +227,7 @@ CREATE FUNCTION convay_private.studio_submit_review(p_tenant uuid,p_root text,p_
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 DECLARE a uuid:=convay_private.studio_require_maker(p_tenant); v convay_private.studio_versions; prior convay_private.studio_requests; d jsonb; root jsonb; meta jsonb; rec jsonb; cover jsonb; h text; actual text; artifact_hash text; expected_path text; p record; ev uuid; vote jsonb; o jsonb; u jsonb; k text;
 BEGIN
- IF p_request_id IS NULL OR jsonb_typeof(p_args) IS DISTINCT FROM 'object' OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_args) k WHERE k NOT IN ('to_user_ids','cc_user_ids','subject','message','template_key','template_revision','content_sha256','self_approve'))
+ IF p_request_id IS NULL OR jsonb_typeof(p_args) IS DISTINCT FROM 'object' OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_args) AS arg_keys(key) WHERE arg_keys.key NOT IN ('to_user_ids','cc_user_ids','subject','message','template_key','template_revision','content_sha256','self_approve'))
  OR jsonb_typeof(p_args->'self_approve') IS DISTINCT FROM 'boolean' OR jsonb_typeof(p_args->'template_key') IS DISTINCT FROM 'string'
  OR p_args->'template_revision' IS DISTINCT FROM '1'::jsonb OR jsonb_typeof(p_args->'content_sha256') IS DISTINCT FROM 'string' OR p_args->>'content_sha256' !~ '^[0-9a-f]{64}$' THEN RAISE EXCEPTION 'Invalid submission envelope' USING ERRCODE='22023'; END IF;
  PERFORM convay_private.studio_parse_revision(p_expected);
