@@ -381,4 +381,8 @@ BEGIN
  RAISE NOTICE 'C01_C06_PRIVATE_INTEGRATION_PASS % cases',n;
 END $$;
 
+\if :{?persist_fixture}
+COMMIT;
+\else
 ROLLBACK;
+\endif
