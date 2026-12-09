@@ -70,6 +70,18 @@ jobs:
         run: |
           set -euo pipefail
           python3 candidate/supabase/tests/agenda_studio_phase1/full_source_auth_replay.py "$RUNNER_TEMP/convay-local.env" "$GITHUB_WORKSPACE/base-source"
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.2.12
+      - name: Verify trusted byte transport against real local Storage
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          mkdir -p "$work/supabase/functions/_shared" "$work/supabase/tests/agenda_studio_phase1"
+          cp candidate/supabase/functions/_shared/agenda_studio_storage_transport.ts "$work/supabase/functions/_shared/"
+          cp candidate/supabase/tests/agenda_studio_phase1/storage_transport_real_test.ts "$work/supabase/tests/agenda_studio_phase1/"
+          cd "$work"
+          deno test --no-config --no-lock --node-modules-dir=none --allow-net=127.0.0.1:54321,localhost:54321 --allow-read="$RUNNER_TEMP/convay-local.env" supabase/tests/agenda_studio_phase1/storage_transport_real_test.ts -- "$RUNNER_TEMP/convay-local.env"
       - name: Stop disposable services
         if: always()
         run: |
