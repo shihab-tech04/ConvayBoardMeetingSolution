@@ -888,9 +888,9 @@ jobs:
               return json.loads(sql("select jsonb_build_array(md5(pg_get_functiondef(p.oid)),p.proacl::text,pg_get_userbyid(p.proowner)) from pg_proc p where p.oid='"+sig+"'::regprocedure;",tuples=True))
           for sig,h,acl in old+preserved:
               actual=meta(sig)
-              if sig in [x[0] for x in old] and actual==[h,"{postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}","postgres"]:
+              if sig.startswith("public.") and acl=="{postgres=X/postgres,authenticated=X/postgres}" and actual==[h,"{postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}","postgres"]:
                   sql("REVOKE EXECUTE ON FUNCTION "+sig+" FROM service_role;")
-                  print("ISOLATED_DRAFT_ACL_ALIGNED",flush=True)
+                  print("ISOLATED_PUBLIC_RPC_ACL_ALIGNED_TO_HOSTED",flush=True)
               assert meta(sig)==[h,acl,"postgres"],(sig,meta(sig))
           old_defs={sig:sql("select pg_get_functiondef('"+sig+"'::regprocedure);",tuples=True).rstrip()+";\n" for sig,_,_ in old}
           lock="SET LOCAL lock_timeout='5s';\nSET LOCAL statement_timeout='60s';\nLOCK TABLE convay_private.tenants,convay_private.tenant_memberships,convay_private.company_meeting_draft_staging,convay_private.tenant_meeting_draft_receipts,convay_private.tenant_control_events,convay_private.registry_types IN ACCESS EXCLUSIVE MODE;\nLOCK TABLE public.convay_entity_records IN SHARE ROW EXCLUSIVE MODE;\n"
@@ -923,23 +923,40 @@ jobs:
           start=source.index('tenant=rpc("convay_tenant_admin",rt,{"p_action":"create"',first)
           end=source.index("# SQL-01 is independent of template metadata",start)
           exec(compile(source[start:end],str(p),"exec"),globals())
-          # All positive/negative runtime operations must have passed. Once tenants or
-          # draft records exist, the exact rollback must refuse to remove live schema.
-          after=sql("select md5(coalesce(string_agg(to_jsonb(d)::text,E'\\n' order by draft_id),'')) from convay_private.company_meeting_draft_staging d",tuples=True)
+          # All positive/negative runtime operations must have passed. Once tenants
+          # or draft records exist, destructive rollback must refuse atomically.
+          scoped_tables=("convay_private.tenants","convay_private.tenant_memberships","convay_private.company_meeting_draft_staging","convay_private.tenant_meeting_draft_receipts","convay_private.tenant_control_events","convay_private.registry_types","public.convay_entity_records")
+          def digests():
+              return [sql("select md5(coalesce(string_agg(to_jsonb(t)::text,E'\\n' order by to_jsonb(t)::text),'')) from "+name+" t",tuples=True) for name in scoped_tables]
+          after=digests()
+          after_schema=[sql(q,tuples=True) for q in queries]
           try:
               sql(rollback)
               raise AssertionError("Destructive rollback accepted nonempty scope")
           except RuntimeError as e:
               assert "Nonempty runtime scope" in str(e)
-          assert sql("select md5(coalesce(string_agg(to_jsonb(d)::text,E'\\n' order by draft_id),'')) from convay_private.company_meeting_draft_staging d",tuples=True)==after
-          print("RUNTIME_REAL_AUTH_ALL_ORIGINAL_RUNTIME_ASSERTIONS_NONEMPTY_ROLLBACK_REFUSAL_PASS",flush=True)
+          assert digests()==after
+          assert [sql(q,tuples=True) for q in queries]==after_schema
+          # Reapply the idempotent frozen runtime DDL to populated scope without
+          # dropping columns, rows, permissions or validation. This is forward
+          # repair of known schema, NOT restoration of lost business data.
+          anchor="SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('convay-sql03-template-runtime-validation'));"
+          assert install.count(anchor)==1
+          forward="BEGIN;\n"+lock+install[install.index(anchor):]
+          sql(forward)
+          assert digests()==after
+          assert [sql(q,tuples=True) for q in queries]==after_schema
+          for sig,h,acl in preserved:
+              assert meta(sig)==[h,acl,"postgres"]
+          print("RUNTIME_REAL_AUTH_ORIGINAL_RUNTIME_ASSERTIONS_NONEMPTY_ROLLBACK_REFUSAL_FORWARD_PRESERVATION_PASS",flush=True)
           (artifact/"install.sql").write_text(install)
           (artifact/"rollback-empty.sql").write_text(rollback)
-          (artifact/"EVIDENCE.txt").write_text("Exact scoped pre-release fingerprints; two install cycles; exact empty rollback; original real Auth/REST runtime cases passed; nonempty rollback refused. No production data or credentials.\n")
+          (artifact/"forward-preserve.sql").write_text(forward)
+          (artifact/"EVIDENCE.txt").write_text("Exact scoped pre-release fingerprints; exact empty rollback; original real Auth/REST runtime cases passed; nonempty rollback refused; forward repair preserves every tested row and function/column/constraint/registry fingerprint. No production data or credentials. Not a native database export.\n")
           PY
           python3 "$RUNNER_TEMP/runtime-scoped-recovery.py" "$RUNNER_TEMP/convay-local.env" "$RUNNER_TEMP/runtime-install.sql" "$RUNNER_TEMP/runtime-recovery"
           cd "$RUNNER_TEMP/runtime-recovery"
-          sha256sum install.sql rollback-empty.sql EVIDENCE.txt > SHA256SUMS
+          sha256sum install.sql rollback-empty.sql forward-preserve.sql EVIDENCE.txt > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
