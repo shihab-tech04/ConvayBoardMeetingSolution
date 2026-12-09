@@ -1,0 +1,104 @@
+-- C11/C14: frozen history, comparison, timeline and private inbox delivery.
+-- No public grants, scheduler, provider call or route activation.
+CREATE FUNCTION convay_private.studio_list_frozen_versions(p_tenant uuid,p_root text,p_before int DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
+DECLARE a uuid:=auth.uid(); rows jsonb; next_version int;
+BEGIN
+ IF a IS NULL OR NOT convay_private.studio_user_has_grant(p_tenant,a,'agd_view') THEN RAISE EXCEPTION 'Authorized history required' USING ERRCODE='42501'; END IF;
+ -- A cursor must itself be visible to this actor, and must be an exact version of the lineage.
+ IF p_before IS NOT NULL AND convay_private.studio_frozen_capacity(p_tenant,p_root,p_before,a) IS NULL THEN RAISE EXCEPTION 'History cursor unavailable' USING ERRCODE='42501'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM convay_private.studio_snapshots s WHERE s.tenant_id=p_tenant AND s.root_id=p_root AND convay_private.studio_frozen_capacity(p_tenant,p_root,s.version_no,a) IS NOT NULL) THEN RAISE EXCEPTION 'History unavailable' USING ERRCODE='42501'; END IF;
+ WITH allowed AS (
+  SELECT v.version_no,v.base_version,v.state,v.archived_at,v.revision,s.frozen_at,s.content_sha256,s.artifact_sha256,s.template_key,s.template_revision
+  FROM convay_private.studio_versions v JOIN convay_private.studio_snapshots s USING(tenant_id,root_id,version_no)
+  WHERE v.tenant_id=p_tenant AND v.root_id=p_root AND (p_before IS NULL OR v.version_no<p_before)
+  AND convay_private.studio_frozen_capacity(p_tenant,p_root,v.version_no,a) IS NOT NULL
+  ORDER BY v.version_no DESC LIMIT 51
+ ), page AS (SELECT * FROM allowed ORDER BY version_no DESC LIMIT 50)
+ SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('version_no',version_no,'base_version_no',CASE WHEN base_version IS NOT NULL AND convay_private.studio_frozen_capacity(p_tenant,p_root,base_version,a) IS NOT NULL THEN base_version END,'status',state,'archived_at',archived_at,'revision',revision::text,'frozen_at',frozen_at,'content_sha256',content_sha256,'artifact_sha256',artifact_sha256,'template_key',template_key,'template_revision',template_revision) ORDER BY version_no DESC) FROM page),'[]'),
+ CASE WHEN (SELECT count(*) FROM allowed)>50 THEN (SELECT min(version_no) FROM page) END INTO rows,next_version;
+ RETURN jsonb_build_object('root_id',p_root,'versions',rows,'cursor',next_version);
+END $$;
+
+-- Use only exact authorized frozen projections. Diff stable item IDs rather than
+-- titles/indices, and include both source projections for consumer rendering.
+CREATE FUNCTION convay_private.studio_compare_frozen_versions(p_tenant uuid,p_root text,p_a int,p_b int)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
+DECLARE x jsonb; y jsonb; changes jsonb;
+BEGIN
+ IF p_a IS NULL OR p_b IS NULL OR p_a=p_b THEN RAISE EXCEPTION 'Two distinct exact versions required' USING ERRCODE='22023'; END IF;
+ x:=convay_private.studio_read_frozen_version(p_tenant,p_root,p_a);
+ y:=convay_private.studio_read_frozen_version(p_tenant,p_root,p_b);
+ WITH before_rows AS (SELECT e->>'id' id,convay_private.studio_hash_row(e) row FROM jsonb_array_elements(x->'content'->'items') e),
+ after_rows AS (SELECT e->>'id' id,convay_private.studio_hash_row(e) row FROM jsonb_array_elements(y->'content'->'items') e),
+ diff AS (SELECT COALESCE(b.id,a.id) id,CASE WHEN b.id IS NULL THEN 'added' WHEN a.id IS NULL THEN 'removed' ELSE 'changed' END kind,b.row old_row,a.row new_row
+ FROM before_rows b FULL JOIN after_rows a USING(id) WHERE b.row IS DISTINCT FROM a.row)
+ SELECT COALESCE(jsonb_agg(jsonb_build_object('item_id',id,'kind',kind,'before',old_row,'after',new_row) ORDER BY id),'[]') INTO changes FROM diff;
+ RETURN jsonb_build_object('version_a',p_a,'version_b',p_b,'before',x,'after',y,'item_changes',changes,
+ 'root_changed',convay_private.studio_hash_row(x->'content'->'root') IS DISTINCT FROM convay_private.studio_hash_row(y->'content'->'root'),
+ 'recipients_changed',x->'recipients' IS DISTINCT FROM y->'recipients','library_pins_changed',x->'content'->'links' IS DISTINCT FROM y->'content'->'links',
+ 'staged_pins_changed',x->'content'->'staged_attachments' IS DISTINCT FROM y->'content'->'staged_attachments',
+ 'template_changed',(x->'template_key',x->'template_revision') IS DISTINCT FROM (y->'template_key',y->'template_revision'),
+ 'cover_changed',(x->'content'->'root'->'agenda_studio'->'subject',x->'content'->'root'->'agenda_studio'->'message') IS DISTINCT FROM (y->'content'->'root'->'agenda_studio'->'subject',y->'content'->'root'->'agenda_studio'->'message'));
+END $$;
+
+CREATE FUNCTION convay_private.studio_read_version_timeline(p_tenant uuid,p_root text,p_version int,p_after uuid DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
+DECLARE a uuid:=auth.uid(); at_time timestamptz; rows jsonb; next_id uuid;
+BEGIN
+ IF convay_private.studio_frozen_capacity(p_tenant,p_root,p_version,a) IS NULL THEN RAISE EXCEPTION 'Exact authorized timeline required' USING ERRCODE='42501'; END IF;
+ IF p_after IS NOT NULL THEN
+  SELECT occurred_at INTO at_time FROM convay_private.studio_events WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND event_id=p_after;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Invalid timeline cursor' USING ERRCODE='22023'; END IF;
+ END IF;
+ WITH ordered AS (SELECT e.* FROM convay_private.studio_events e WHERE e.tenant_id=p_tenant AND e.root_id=p_root AND e.version_no=p_version
+ AND (p_after IS NULL OR (e.occurred_at,e.event_id)>(at_time,p_after)) ORDER BY e.occurred_at,e.event_id LIMIT 51),
+ page AS (SELECT * FROM ordered ORDER BY occurred_at,event_id LIMIT 50)
+ SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('event_id',event_id,'actor_id',actor_id,'action',action,'occurred_at',occurred_at,'data',data) ORDER BY occurred_at,event_id) FROM page),'[]'),
+ CASE WHEN (SELECT count(*) FROM ordered)>50 THEN (SELECT event_id FROM page ORDER BY occurred_at DESC,event_id DESC LIMIT 1) END INTO rows,next_id;
+ RETURN jsonb_build_object('version_no',p_version,'events',rows,'cursor',next_id);
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_list_frozen_versions(uuid,text,int),convay_private.studio_compare_frozen_versions(uuid,text,int,int),convay_private.studio_read_version_timeline(uuid,text,int,uuid) FROM PUBLIC,anon,authenticated,service_role;
+
+-- C14 use existing inbox, deterministic identity and one transaction. Denied or
+-- revoked recipients are terminally suppressed, never sent. Frontend exact
+-- deep-link consumption is a release condition; this worker stays private.
+ALTER TABLE convay_private.studio_notification_outbox ADD COLUMN suppressed_at timestamptz;
+ALTER TABLE convay_private.studio_notification_outbox ADD CONSTRAINT studio_outbox_suppression CHECK(suppressed_at IS NULL OR (state='retry' AND inbox_id IS NULL));
+CREATE FUNCTION convay_private.studio_deliver_comment_notification(p_event uuid,p_recipient uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+DECLARE q convay_private.studio_notification_outbox; e convay_private.studio_events; deterministic uuid; dest jsonb;
+BEGIN
+ SELECT * INTO q FROM convay_private.studio_notification_outbox WHERE event_id=p_event AND recipient_id=p_recipient AND channel='in_app' FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Notification queue entry unavailable' USING ERRCODE='22023'; END IF;
+ IF q.state='sent' THEN RETURN jsonb_build_object('state','sent','inbox_id',q.inbox_id); END IF;
+ IF q.suppressed_at IS NOT NULL THEN RETURN jsonb_build_object('state','suppressed','inbox_id',NULL); END IF;
+ IF q.next_attempt_at>statement_timestamp() THEN RETURN jsonb_build_object('state','retry','inbox_id',NULL); END IF;
+ SELECT * INTO STRICT e FROM convay_private.studio_events WHERE event_id=p_event;
+ IF e.action<>'comment_post' OR e.actor_id=p_recipient THEN RAISE EXCEPTION 'Unsupported notification event' USING ERRCODE='23514'; END IF;
+ -- Lock the membership that authorizes the recipient until this transaction
+ -- commits. No client-provided recipient or destination is trusted.
+ PERFORM 1 FROM convay_private.tenant_memberships m WHERE m.tenant_id=e.tenant_id AND m.user_id=p_recipient FOR SHARE;
+ IF convay_private.studio_frozen_capacity(e.tenant_id,e.root_id,e.version_no,p_recipient) IS NULL THEN
+  UPDATE convay_private.studio_notification_outbox SET state='retry',suppressed_at=statement_timestamp() WHERE event_id=p_event AND recipient_id=p_recipient AND channel='in_app';
+  RETURN jsonb_build_object('state','suppressed','inbox_id',NULL);
+ END IF;
+ IF NULLIF(e.data->>'item_id','') IS NULL OR NULLIF(e.data->>'comment_id','') IS NULL THEN RAISE EXCEPTION 'Event has no exact comment anchor' USING ERRCODE='23514'; END IF;
+ -- Verify real frozen comment identity and actor against the event.
+ IF NOT EXISTS(SELECT 1 FROM convay_private.studio_comments c WHERE c.tenant_id=e.tenant_id AND c.root_id=e.root_id AND c.version_no=e.version_no AND c.item_id=e.data->>'item_id' AND c.comment_id::text=e.data->>'comment_id' AND c.author_id=e.actor_id) THEN RAISE EXCEPTION 'Event anchor unavailable' USING ERRCODE='23514'; END IF;
+ deterministic:=md5('convay-agenda-studio-in-app:'||p_event::text||':'||p_recipient::text)::uuid;
+ dest:=jsonb_build_object('main','agenda-documents','sub','agenda-management','agenda_id',e.root_id,'version_no',e.version_no,'item_id',e.data->>'item_id');
+ BEGIN
+  INSERT INTO public.convay_user_notifications(id,recipient_user_id,type,priority,title,message,module,destination)
+  VALUES(deterministic,p_recipient,'status','medium','Agenda comment','A new comment is available in your assigned agenda version.','Board Meeting',dest)
+  ON CONFLICT(id) DO NOTHING;
+  IF NOT EXISTS(SELECT 1 FROM public.convay_user_notifications n WHERE n.id=deterministic AND n.recipient_user_id=p_recipient AND n.destination=dest) THEN RAISE EXCEPTION 'Inbox identity conflict' USING ERRCODE='23514'; END IF;
+  UPDATE convay_private.studio_notification_outbox SET state='sent',inbox_id=deterministic,attempt=attempt+1 WHERE event_id=p_event AND recipient_id=p_recipient AND channel='in_app';
+  RETURN jsonb_build_object('state','sent','inbox_id',deterministic);
+ EXCEPTION WHEN integrity_constraint_violation OR insufficient_privilege OR undefined_table THEN
+  UPDATE convay_private.studio_notification_outbox SET state='retry',attempt=attempt+1,next_attempt_at=statement_timestamp()+make_interval(secs=>least(3600,60*power(2,least(attempt,6))::int))
+  WHERE event_id=p_event AND recipient_id=p_recipient AND channel='in_app';
+  RETURN jsonb_build_object('state','retry','inbox_id',NULL);
+ END;
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_deliver_comment_notification(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;

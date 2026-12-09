@@ -3,6 +3,8 @@
 BEGIN;
 \ir ../../sql/agenda_studio_phase2_frozen_round.sql
 \ir ../../sql/agenda_studio_phase2_comments_history.sql
+\ir ../../migrations/20261104202552_convay_user_notification_inbox_rls.sql
+\ir ../../sql/agenda_studio_phase2_history_inbox.sql
 DO $$
 DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111';
  b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
@@ -94,5 +96,41 @@ BEGIN
  BEGIN PERFORM convay_private.studio_read_comment_thread(t,r,1,i,NULL);RAISE EXCEPTION 'Cross tenant thread exposed';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
  IF has_function_privilege('authenticated','convay_private.studio_post_comment(uuid,text,int,uuid,jsonb,text,uuid,text)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_read_frozen_version(uuid,text,int)','EXECUTE') THEN RAISE EXCEPTION 'Private API exposed';END IF;n:=n+1;
  RAISE NOTICE 'C09_C11_C14_PRIVATE_COMMENT_HISTORY_PASS % cases',n;
+END $$;
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111';
+ b uuid:='22222222-2222-4222-8222-222222222222'; r text:='phase2-round-fixture'; r2 text:='phase2-round-fixture-two'; h text:=repeat('b',64); q jsonb; out jsonb; ev uuid; ev2 uuid; inbox uuid; n int:=0; dt uuid;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ -- Existing historical round is rejected; build a second *frozen fixture* with
+ -- one changed row and a third unsent draft. No production fixture.
+ INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,state,created_by,base_version) VALUES(t,r,2,'Draft',a,1);
+ q:=jsonb_build_object('tenant_id',t,'version_no',2,'root',jsonb_build_object('id',r,'agenda_title','Revised','governance_body_id','body-1','confidentiality','Internal'),'items',jsonb_build_array(jsonb_build_object('id','phase2-item','agenda_title','New title')),'links','[]'::jsonb,'staged_attachments','[]'::jsonb);
+ INSERT INTO convay_private.studio_snapshots(tenant_id,root_id,version_no,frozen_by,content,template_key,template_revision,presentation,artifact_path,artifact_sha256,content_sha256) VALUES(t,r,2,a,q,'classic_board',1,'{}','fixture/private/revised',h,h);
+ INSERT INTO convay_private.studio_recipients VALUES(t,r,2,a,'to','{}');
+ UPDATE convay_private.studio_versions SET state='Approved' WHERE tenant_id=t AND root_id=r AND version_no=2;
+ INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,state,created_by,base_version) VALUES(t,r,3,'Draft',a,2);
+ out:=convay_private.studio_list_frozen_versions(t,r,NULL);
+ IF jsonb_array_length(out->'versions')<>2 OR out->'versions'->0->>'version_no'<>'2' THEN RAISE EXCEPTION 'Frozen history list incorrect %',out;END IF;n:=n+1;
+ out:=convay_private.studio_compare_frozen_versions(t,r,1,2);
+ IF out->>'root_changed'<>'true' OR out->'item_changes'->0->>'item_id'<>'phase2-item' OR out->'item_changes'->0->>'kind'<>'changed' THEN RAISE EXCEPTION 'Stable version diff incorrect %',out;END IF;n:=n+1;
+ IF convay_private.studio_list_frozen_versions(t,r,2)->'versions'->0->>'version_no'<>'1' THEN RAISE EXCEPTION 'Version cursor incorrect';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_read_frozen_version(t,r,3);RAISE EXCEPTION 'Unsent draft exposed as history';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ SELECT event_id INTO ev FROM convay_private.studio_events WHERE tenant_id=t AND root_id=r AND version_no=1 AND action='comment_post' AND actor_id=b;
+ SELECT event_id INTO ev2 FROM convay_private.studio_events WHERE tenant_id=t AND root_id=r AND version_no=1 AND action='comment_post' AND actor_id=a;
+ out:=convay_private.studio_read_version_timeline(t,r,1,NULL);
+ IF jsonb_array_length(out->'events')<>2 THEN RAISE EXCEPTION 'Timeline wrong count %',out;END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_read_version_timeline(t,r2,1,ev);RAISE EXCEPTION 'Cross-root timeline cursor accepted';EXCEPTION WHEN SQLSTATE '22023' THEN NULL;END;n:=n+1;
+ out:=convay_private.studio_deliver_comment_notification(ev,a);inbox:=(out->>'inbox_id')::uuid;
+ IF out->>'state'<>'sent' OR inbox IS NULL OR NOT EXISTS(SELECT 1 FROM public.convay_user_notifications WHERE id=inbox AND recipient_user_id=a AND destination->>'agenda_id'=r AND destination->>'version_no'='1' AND destination->>'item_id'='phase2-item') THEN RAISE EXCEPTION 'Inbox delivery failed %',out;END IF;n:=n+1;
+ IF convay_private.studio_deliver_comment_notification(ev,a) IS DISTINCT FROM out OR (SELECT count(*) FROM public.convay_user_notifications WHERE recipient_user_id=a)<>1 THEN RAISE EXCEPTION 'Duplicate delivery';END IF;n:=n+1;
+ IF convay_private.studio_deliver_comment_notification(ev2,b)->>'state'<>'suppressed' OR EXISTS(SELECT 1 FROM public.convay_user_notifications WHERE recipient_user_id=b) THEN RAISE EXCEPTION 'Revoked recipient delivered';END IF;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=NULL WHERE tenant_id=t AND user_id=b;
+ PERFORM set_config('test.actor',b::text,true);
+ IF jsonb_array_length(convay_private.studio_list_frozen_versions(t,r,NULL)->'versions')<>1 THEN RAISE EXCEPTION 'Unassigned newer snapshot exposed';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_compare_frozen_versions(t,r,1,2);RAISE EXCEPTION 'Unassigned comparison exposed';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ IF convay_private.studio_deliver_comment_notification(ev2,b)->>'state'<>'suppressed' THEN RAISE EXCEPTION 'Previously suppressed message revived';END IF;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_deliver_comment_notification(uuid,uuid)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_list_frozen_versions(uuid,text,int)','EXECUTE') THEN RAISE EXCEPTION 'Private worker/history exposed';END IF;n:=n+1;
+ RAISE NOTICE 'C11_C14_PRIVATE_HISTORY_INBOX_PASS % cases',n;
 END $$;
 ROLLBACK;
