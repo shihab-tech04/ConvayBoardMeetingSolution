@@ -1,0 +1,648 @@
+name: Convay isolated template metadata scoped recovery
+on:
+  push:
+    branches: [infra/native-connectivity-preflight-20261203]
+    paths: ['.github/workflows/convay-template-scoped-recovery.yml']
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'b4cd3a5340d37767163d0b9915e94cbb3b119698'
+          persist-credentials: false
+      - uses: supabase/setup-cli@v2
+        with:
+          version: 2.122.1
+      - name: Start disposable local schema without hosted access
+        run: |
+          test "$(git rev-parse HEAD)" = 'b4cd3a5340d37767163d0b9915e94cbb3b119698'
+          test "$(git hash-object supabase/sql/convay_template_runtime_validation.sql)" = 'a3ca7c2f524c1170e17725a7a4ada7db0fb4b870'
+          test ! -e supabase/.temp/project-ref
+          mkdir -p "$RUNNER_TEMP/convay-sql03-auth"
+          (
+            cd "$RUNNER_TEMP/convay-sql03-auth"
+            supabase init
+            python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path("supabase/config.toml")
+          s=p.read_text()
+          s,n=re.subn(r'(?m)^project_id\s*=.*$', 'project_id = "convay-sql03-auth"',s)
+          assert n==1
+          s,n=re.subn(r'(?m)^major_version\s*=\s*\d+\s*$', 'major_version = 17',s)
+          assert n==1
+          p.write_text(s)
+          PY
+            for attempt in 1 2; do
+              if supabase start -x studio,imgproxy,logflare,vector > "$RUNNER_TEMP/convay-start.log" 2>&1; then
+                echo "Disposable startup passed"
+                break
+              fi
+              python3 - "$RUNNER_TEMP/convay-start.log" <<'PY'
+          import re,sys
+          from pathlib import Path
+          for line in Path(sys.argv[1]).read_text(errors="replace").splitlines()[-120:]:
+              if not re.search(r"(?i)error|failed|unhealthy|no space|timeout|denied|health check|starting|stopping",line): continue
+              line=re.sub(r"https?://[^\s]+","[url]",line)
+              line=re.sub(r"[A-Za-z0-9_-]{32,}","[redacted]",line)
+              print(line[:400])
+          PY
+              if [ "$attempt" = 2 ]; then exit 1; fi
+              supabase stop --no-backup >/dev/null 2>&1 || true
+            done
+            supabase status -o env > "$RUNNER_TEMP/convay-local.env"
+            chmod 600 "$RUNNER_TEMP/convay-local.env"
+          )
+      - name: Verify exact hosted pre-release schema, install, rollback and preserve new history
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object supabase/sql/convay_template_definition_validation.sql)" = '337af90999115f6cfdada2a59ae62a036445a104'
+          test "$(git hash-object supabase/sql/convay_template_version_metadata.sql)" = 'c19b2061257c1d90b74f3fa5cadc2ea660fa9500'
+          cat > "$RUNNER_TEMP/template-install.sql" <<'INSTALL'
+          BEGIN;
+          SET LOCAL lock_timeout='5s';
+          SET LOCAL statement_timeout='60s';
+          LOCK TABLE convay_private.meeting_template_catalog,convay_private.meeting_template_versions,convay_private.meeting_template_receipts,convay_private.meeting_template_events,convay_private.company_meeting_draft_staging IN ACCESS EXCLUSIVE MODE;
+          DO $scope_guard$
+          BEGIN
+           IF EXISTS(SELECT 1 FROM convay_private.meeting_template_catalog)
+           OR EXISTS(SELECT 1 FROM convay_private.meeting_template_versions)
+           OR EXISTS(SELECT 1 FROM convay_private.meeting_template_receipts)
+           OR EXISTS(SELECT 1 FROM convay_private.meeting_template_events)
+           OR EXISTS(SELECT 1 FROM convay_private.company_meeting_draft_staging) THEN
+            RAISE EXCEPTION 'Scoped empty-table recovery is not applicable; native recovery required' USING ERRCODE='55000';
+           END IF;
+           IF pg_catalog.md5(pg_catalog.pg_get_functiondef('convay_private.validate_meeting_template_definition(jsonb)'::regprocedure)) IS DISTINCT FROM 'e4f9c0a6faa5c0acb594997295fac3b9' OR
+              (SELECT proacl::text FROM pg_catalog.pg_proc WHERE oid='convay_private.validate_meeting_template_definition(jsonb)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres}'
+              OR (SELECT pg_catalog.pg_get_userbyid(proowner) FROM pg_catalog.pg_proc WHERE oid='convay_private.validate_meeting_template_definition(jsonb)'::regprocedure) IS DISTINCT FROM 'postgres'
+           THEN RAISE EXCEPTION 'Exact pre-release function or grants changed' USING ERRCODE='55000'; END IF;
+           IF pg_catalog.md5(pg_catalog.pg_get_functiondef('convay_private.prevent_template_version_mutation()'::regprocedure)) IS DISTINCT FROM '54187613e6393235d29a4e56b212a4d4' OR
+              (SELECT proacl::text FROM pg_catalog.pg_proc WHERE oid='convay_private.prevent_template_version_mutation()'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres}'
+              OR (SELECT pg_catalog.pg_get_userbyid(proowner) FROM pg_catalog.pg_proc WHERE oid='convay_private.prevent_template_version_mutation()'::regprocedure) IS DISTINCT FROM 'postgres'
+           THEN RAISE EXCEPTION 'Exact pre-release function or grants changed' USING ERRCODE='55000'; END IF;
+           IF pg_catalog.md5(pg_catalog.pg_get_functiondef('public.convay_meeting_template_manage(text,jsonb)'::regprocedure)) IS DISTINCT FROM '64f3a7194f8faa8187197729f68c0f7f' OR
+              (SELECT proacl::text FROM pg_catalog.pg_proc WHERE oid='public.convay_meeting_template_manage(text,jsonb)'::regprocedure) IS DISTINCT FROM '{postgres=X/postgres,authenticated=X/postgres}'
+              OR (SELECT pg_catalog.pg_get_userbyid(proowner) FROM pg_catalog.pg_proc WHERE oid='public.convay_meeting_template_manage(text,jsonb)'::regprocedure) IS DISTINCT FROM 'postgres'
+           THEN RAISE EXCEPTION 'Exact pre-release function or grants changed' USING ERRCODE='55000'; END IF;
+          END $scope_guard$;
+          SET LOCAL lock_timeout='5s';
+          SET LOCAL statement_timeout='60s';
+          SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('convay-sql03-template-definition-validation'));
+          
+          create or replace function convay_private.validate_meeting_template_definition(p_definition jsonb)
+          returns void language plpgsql immutable security invoker set search_path='' as $fn$
+          declare
+           v_steps jsonb;v_step jsonb;v_fields jsonb;v_field jsonb;
+           v_step_ids text[]:=array[]::text[];v_field_ids text[]:=array[]::text[];
+           v_layout jsonb; v_layout_step jsonb; v_layout_field jsonb; v_flat jsonb; v_sql_step jsonb;
+           v_field_map jsonb:='{}'; v_condition jsonb; v_key text; v_next text; v_seen text[];
+           v_ui text; v_sql_type text; v_source text; v_i integer; v_j integer;
+           v_step_id text;v_field_id text;v_type text;v_title text;
+          begin
+           if pg_catalog.jsonb_typeof(p_definition) is distinct from 'object' then
+            raise exception 'A template definition object is required' using errcode='22023';
+           end if;
+           v_steps:=p_definition->'steps';
+           if pg_catalog.jsonb_typeof(v_steps) is distinct from 'array'
+            or pg_catalog.jsonb_array_length(v_steps) not between 1 and 20 then
+            raise exception 'Define 1 to 20 ordered meeting steps' using errcode='22023';
+           end if;
+           for v_step in select value from pg_catalog.jsonb_array_elements(v_steps) loop
+            v_step_id:=v_step->>'id';v_title:=v_step->>'title';
+            if pg_catalog.jsonb_typeof(v_step)<>'object'
+              or coalesce(v_step_id,'') !~ '^[a-z][a-z0-9_-]{1,63}$'
+              or coalesce(length(btrim(v_title)),0) not between 2 and 100
+              or v_step_id=any(v_step_ids) then
+              raise exception 'Invalid or repeated meeting step ID/title' using errcode='22023';
+            end if;
+            v_step_ids:=pg_catalog.array_append(v_step_ids,v_step_id);
+            v_fields:=v_step->'fields';
+            if pg_catalog.jsonb_typeof(v_fields) is distinct from 'array'
+             or pg_catalog.jsonb_array_length(v_fields)>30 then
+             raise exception 'Each step needs an ordered fields array (up to 30)' using errcode='22023';
+            end if;
+            for v_field in select value from pg_catalog.jsonb_array_elements(v_fields) loop
+             v_field_id:=v_field->>'id';v_type:=v_field->>'type';v_title:=v_field->>'label';
+             if pg_catalog.jsonb_typeof(v_field)<>'object'
+              or coalesce(v_field_id,'') !~ '^[a-z][a-z0-9_-]{1,63}$'
+              or v_field_id=any(v_field_ids)
+              or coalesce(length(btrim(v_title)),0) not between 2 and 100
+              or coalesce(v_type,'') not in ('text','textarea','date','datetime','number','select',
+                'multiselect','checkbox','file','participants','agenda','resolution','quorum',
+                'meeting_room','duration') then
+               raise exception 'Invalid or repeated meeting field ID/type/label' using errcode='22023';
+             end if;
+             if v_field ? 'required' and pg_catalog.jsonb_typeof(v_field->'required')<>'boolean' then
+              raise exception 'Field required must be boolean' using errcode='22023';
+             end if;
+             if v_type in ('select','multiselect') and (
+                pg_catalog.jsonb_typeof(v_field->'options') is distinct from 'array'
+                or pg_catalog.jsonb_array_length(v_field->'options') not between 1 and 30
+             ) then
+              raise exception 'Selection fields require 1 to 30 options' using errcode='22023';
+             end if;
+             if v_type in ('select','multiselect') and (
+               exists(select 1 from pg_catalog.jsonb_array_elements(v_field->'options') o where pg_catalog.jsonb_typeof(o.value) is distinct from 'string' or length(btrim(o.value#>>'{}'))=0)
+               or (select count(distinct o.value) from pg_catalog.jsonb_array_elements(v_field->'options') o)<>pg_catalog.jsonb_array_length(v_field->'options')
+             ) then raise exception 'Invalid or repeated selection option' using errcode='22023'; end if;
+             v_field_ids:=pg_catalog.array_append(v_field_ids,v_field_id);
+            end loop;
+           end loop;
+           if p_definition ? 'approvals' and
+              pg_catalog.jsonb_typeof(p_definition->'approvals')<>'object' then
+            raise exception 'Approvals metadata must be an object' using errcode='22023';
+           end if;
+           -- Validate the exact existing V3 serialization, rather than trusting two
+           -- independent definitions of the same fields. Legacy definitions remain valid.
+           if not coalesce(p_definition->'approvals' ? 'v3_layout',false) then return; end if;
+           v_layout:=p_definition->'approvals'->'v3_layout';
+           if pg_catalog.jsonb_typeof(v_layout) is distinct from 'object'
+           or v_layout->'version' is distinct from '3'::jsonb
+           or pg_catalog.jsonb_typeof(v_layout->'steps') is distinct from 'array'
+           or pg_catalog.jsonb_array_length(v_layout->'steps')<>pg_catalog.jsonb_array_length(v_steps) then
+             raise exception 'Invalid V3 layout' using errcode='22023';
+           end if;
+           for v_i in 0..pg_catalog.jsonb_array_length(v_steps)-1 loop
+             v_layout_step:=v_layout->'steps'->v_i; v_sql_step:=v_steps->v_i;
+             if v_layout_step->>'id' is distinct from v_sql_step->>'id'
+             or btrim(v_layout_step->>'title') is distinct from v_sql_step->>'title'
+             or pg_catalog.jsonb_typeof(v_layout_step->'sections') is distinct from 'array'
+             or exists(select 1 from pg_catalog.jsonb_array_elements(v_layout_step->'sections') s where pg_catalog.jsonb_typeof(s.value->'fields') is distinct from 'array') then
+               raise exception 'V3 step projection mismatch' using errcode='22023';
+             end if;
+             select coalesce(pg_catalog.jsonb_agg(f.value order by s.n,f.n),'[]'::jsonb) into v_flat
+             from pg_catalog.jsonb_array_elements(v_layout_step->'sections') with ordinality s(value,n)
+             cross join lateral pg_catalog.jsonb_array_elements(s.value->'fields') with ordinality f(value,n);
+             if pg_catalog.jsonb_array_length(v_flat)<>pg_catalog.jsonb_array_length(v_sql_step->'fields') then
+               raise exception 'V3 field count mismatch' using errcode='22023';
+             end if;
+             for v_j in 0..pg_catalog.jsonb_array_length(v_flat)-1 loop
+               v_layout_field:=v_flat->v_j; v_field:=v_sql_step->'fields'->v_j;
+               v_key:=v_layout_field->>'key'; v_ui:=v_layout_field->>'uiType';
+               v_source:=coalesce(v_layout_field->>'optionsSource','static');
+               v_sql_type:=case v_ui when 'radio' then 'select' when 'searchable-select' then 'select' when 'toggle' then 'checkbox' when 'time' then 'text' when 'email' then 'text' when 'phone' then 'text' else v_ui end;
+               if coalesce(v_key,'') !~ '^[a-z][a-z0-9_-]{1,63}$' or v_key in ('constructor','prototype','__proto__') or v_field_map ? v_key
+               or coalesce(v_ui,'') not in ('text','textarea','number','date','time','datetime','email','phone','select','multiselect','searchable-select','radio','checkbox','toggle','file')
+               or v_source not in ('static','governance_bodies','bms_users','approved_agendas')
+               or v_layout_field->>'id' is distinct from v_field->>'id'
+               or btrim(v_layout_field->>'label') is distinct from v_field->>'label'
+               or v_layout_field->'required' is distinct from v_field->'required'
+               or pg_catalog.jsonb_typeof(v_layout_field->'required') is distinct from 'boolean'
+               or (case when v_source<>'static' and v_sql_type in ('select','multiselect') then 'text' else v_sql_type end) is distinct from v_field->>'type'
+               then raise exception 'V3 field projection mismatch' using errcode='22023'; end if;
+               if v_source='static' and v_sql_type in ('select','multiselect') and v_layout_field->'options' is distinct from v_field->'options' then
+                 raise exception 'V3 option projection mismatch' using errcode='22023';
+               end if;
+               v_field_map:=v_field_map||pg_catalog.jsonb_build_object(v_key,v_layout_field);
+             end loop;
+           end loop;
+           -- A field depends on at most one other field in the current UI contract.
+           -- Reject dangling, self-referencing and cyclic conditions before persistence.
+           for v_key in select key from pg_catalog.jsonb_each(v_field_map) loop
+             v_next:=v_key; v_seen:=array[]::text[];
+             loop
+               if v_next=any(v_seen) then raise exception 'Cyclic V3 field condition' using errcode='22023'; end if;
+               v_seen:=pg_catalog.array_append(v_seen,v_next);
+               v_condition:=v_field_map->v_next->'condition';
+               exit when v_condition is null;
+               if pg_catalog.jsonb_typeof(v_condition) is distinct from 'object'
+               or coalesce(v_condition->>'operator','') not in ('equals','in','truthy')
+               or coalesce(v_condition->>'fieldKey','')=''
+               or not (v_field_map ? (v_condition->>'fieldKey'))
+               or (v_condition->>'operator'='equals' and coalesce(pg_catalog.jsonb_typeof(v_condition->'value'),'') not in ('string','boolean'))
+               or (v_condition->>'operator'='in' and pg_catalog.jsonb_typeof(v_condition->'value') is distinct from 'array') then
+                 raise exception 'Invalid V3 field condition' using errcode='22023';
+               end if;
+               v_next:=v_condition->>'fieldKey';
+             end loop;
+           end loop;
+          end $fn$;
+          revoke all on function convay_private.validate_meeting_template_definition(jsonb) from public,anon,authenticated;
+          set local lock_timeout='5s';
+          set local statement_timeout='60s';
+          select pg_catalog.pg_advisory_xact_lock(
+           pg_catalog.hashtextextended('convay:sql-02:template-version-metadata:v1',0));
+          do $prerequisite$
+          begin
+           if pg_catalog.to_regclass('convay_private.meeting_template_catalog') is null
+             or pg_catalog.to_regclass('convay_private.meeting_template_versions') is null
+             or pg_catalog.to_regprocedure('public.convay_meeting_template_manage(text,jsonb)') is null
+             or pg_catalog.to_regprocedure('convay_private.validate_meeting_template_definition(jsonb)') is null then
+            raise exception 'SQL-02 prerequisite schema or exact RPC signature is unavailable' using errcode='55000';
+           end if;
+           if exists(select 1 from information_schema.columns
+             where table_schema='convay_private' and table_name='meeting_template_versions'
+              and column_name in ('version_title','version_description'))
+             or exists(select 1 from pg_catalog.pg_trigger
+              where tgrelid=pg_catalog.to_regclass('convay_private.meeting_template_versions')
+                and not tgisinternal and tgname='convay_template_version_metadata')
+             or pg_catalog.to_regprocedure('convay_private.snapshot_template_version_metadata()') is not null then
+            raise exception 'SQL-02 metadata objects are partially installed; inspect before proceeding' using errcode='55000';
+           end if;
+          end $prerequisite$;
+          lock table convay_private.meeting_template_catalog, convay_private.meeting_template_versions in access exclusive mode;
+          do $guard$ begin
+           if exists(select 1 from convay_private.meeting_template_versions)
+             or exists(select 1 from convay_private.meeting_template_catalog
+               where current_revision>0 or published_revision is not null) then
+            raise exception 'Existing template revision data requires verified metadata migration' using errcode='55000';
+           end if;
+          end $guard$;
+          alter table convay_private.meeting_template_versions
+           add column version_title text not null check(length(btrim(version_title)) between 3 and 160),
+           add column version_description text not null check(length(version_description)<=2000);
+          create function convay_private.snapshot_template_version_metadata()
+          returns trigger language plpgsql security invoker set search_path='' as $fn$
+          begin
+           select c.title,c.description into strict new.version_title,new.version_description
+           from convay_private.meeting_template_catalog c where c.id=new.template_id;
+           return new;
+          end $fn$;
+          revoke all on function convay_private.snapshot_template_version_metadata() from public,anon,authenticated;
+          create trigger convay_template_version_metadata before insert on convay_private.meeting_template_versions
+           for each row execute function convay_private.snapshot_template_version_metadata();
+          create or replace function convay_private.prevent_template_version_mutation()
+          returns trigger language plpgsql security invoker set search_path='' as $fn$
+          begin
+           if tg_op='DELETE' then
+            raise exception 'Template version deletion is forbidden' using errcode='42501';
+           end if;
+           if old.state<>'draft' or new.state<>'published'
+             or new.definition is distinct from old.definition
+             or new.version_title is distinct from old.version_title
+             or new.version_description is distinct from old.version_description
+             or new.template_id is distinct from old.template_id
+             or new.revision is distinct from old.revision
+             or new.created_by is distinct from old.created_by
+             or new.created_at is distinct from old.created_at
+             or new.published_at is null then
+             raise exception 'A template version can only transition draft to published' using errcode='42501';
+           end if;
+           return new;
+          end $fn$;
+          revoke all on function convay_private.prevent_template_version_mutation() from public,anon,authenticated;
+          
+          create or replace function public.convay_meeting_template_manage(
+           p_action text,p_payload jsonb default '{}'::jsonb
+          ) returns jsonb language plpgsql security definer set search_path='' as $fn$
+          declare
+           v_actor uuid:=auth.uid();v_root boolean:=false;v_tenant uuid;
+           v_catalog convay_private.meeting_template_catalog%rowtype;
+           v_source convay_private.meeting_template_catalog%rowtype;
+           v_revision int;v_expected int;v_id uuid;v_source_id uuid;
+           v_name text;v_key text;v_description text;v_definition jsonb;
+           v_request uuid;v_previous convay_private.meeting_template_receipts%rowtype;
+           v_intent jsonb;v_output jsonb;v_read jsonb;v_allowed boolean:=false;
+          begin
+           select u.account_role='super_admin' into v_root from public.user_profiles u
+            where u.user_id=v_actor and u.account_status='active';
+           if v_actor is null or not exists (
+             select 1 from public.user_profiles u
+             where u.user_id=v_actor and u.account_status='active'
+           ) then raise exception 'Active authenticated account required' using errcode='42501';end if;
+           if pg_catalog.jsonb_typeof(p_payload) is distinct from 'object' then
+            raise exception 'Invalid template request' using errcode='22023';
+           end if;
+           if coalesce(p_action,'') not in ('list','read','create','revise','publish','copy') then
+            raise exception 'Unsupported meeting template action' using errcode='22023';
+           end if;
+           if p_action in ('list','create','copy') then
+            v_tenant:=nullif(p_payload->>'tenant_id','')::uuid;
+           else
+            v_id:=(p_payload->>'template_id')::uuid;
+            select * into v_catalog from convay_private.meeting_template_catalog
+             where id=v_id;
+            if not found then
+             raise exception 'Template not found' using errcode='P0002';
+            end if;
+            v_tenant:=v_catalog.tenant_id;
+           end if;
+           if v_tenant is null then
+            -- Global templates are Convay-owned; only an active platform root modifies.
+            if p_action='list' then
+             v_allowed:=coalesce(v_root,false) or exists(
+               select 1 from convay_private.tenant_memberships m
+               join convay_private.tenants t on t.id=m.tenant_id
+                where m.user_id=v_actor and m.membership_role='tenant_admin'
+                 and m.membership_state='active' and m.revoked_at is null
+                 and t.lifecycle_state in ('provisioning','active')
+             );
+            elsif p_action='read' then
+             v_allowed:=coalesce(v_root,false) or (v_catalog.published_revision is not null
+               and exists(select 1 from convay_private.tenant_memberships m
+                join convay_private.tenants t on t.id=m.tenant_id
+                where m.user_id=v_actor and m.membership_role='tenant_admin'
+                 and m.membership_state='active' and m.revoked_at is null
+                 and t.lifecycle_state in ('provisioning','active')));
+            else v_allowed:=coalesce(v_root,false);
+            end if;
+           else
+            v_allowed:=convay_private.tenant_admin_authorized(v_tenant) and exists(
+             select 1 from convay_private.tenants t where t.id=v_tenant
+              and t.lifecycle_state in ('provisioning','active')
+            );
+           end if;
+           if not v_allowed then
+            raise exception 'Meeting template administration denied' using errcode='42501';
+           end if;
+          
+           if p_action='list' then
+            return pg_catalog.jsonb_build_object('templates',coalesce((
+             select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+              'id',c.id,'tenant_id',c.tenant_id,'template_key',c.template_key,
+              'title',case when v_tenant is null and not coalesce(v_root,false) then pv.version_title else c.title end,
+              'description',case when v_tenant is null and not coalesce(v_root,false) then pv.version_description else c.description end,
+              'source_template_id',c.source_template_id,'revision',case when v_tenant is null and not coalesce(v_root,false) then c.published_revision else c.current_revision end,
+              'published_revision',c.published_revision,'updated_at',case when v_tenant is null and not coalesce(v_root,false) then pv.published_at else c.updated_at end
+             ) order by case when v_tenant is null and not coalesce(v_root,false) then pv.published_at else c.updated_at end desc, c.id)
+             from (select cc.* from convay_private.meeting_template_catalog cc
+                left join convay_private.meeting_template_versions pp on pp.template_id=cc.id and pp.revision=cc.published_revision
+                where cc.tenant_id is not distinct from v_tenant
+                  and (v_tenant is not null or coalesce(v_root,false) or cc.published_revision is not null)
+                order by case when v_tenant is null and not coalesce(v_root,false) then pp.published_at else cc.updated_at end desc, cc.id limit 100) c
+             left join convay_private.meeting_template_versions pv on pv.template_id=c.id and pv.revision=c.published_revision),'[]'::jsonb));
+           elsif p_action='read' then
+            v_revision:=coalesce((p_payload->>'revision')::integer,v_catalog.published_revision,
+              v_catalog.current_revision);
+            if not coalesce(v_root,false) and v_catalog.tenant_id is null
+               and not exists(select 1 from convay_private.meeting_template_versions v
+                where v.template_id=v_catalog.id and v.revision=v_revision and v.state='published') then
+              raise exception 'Only published Convay starters are visible' using errcode='42501';
+            end if;
+            select pg_catalog.jsonb_build_object(
+             'id',v_catalog.id,'tenant_id',v_catalog.tenant_id,
+             'template_key',v_catalog.template_key,'title',v.version_title,
+             'description',v.version_description,'source_template_id',v_catalog.source_template_id,
+             'revision',v.revision,'state',v.state,'definition',v.definition,
+             'published_at',v.published_at,'current_revision',case when v_catalog.tenant_id is null and not coalesce(v_root,false) then v_catalog.published_revision else v_catalog.current_revision end,
+             'published_revision',v_catalog.published_revision)
+             into v_read from convay_private.meeting_template_versions v
+             where v.template_id=v_catalog.id and v.revision=v_revision;
+            if v_read is null then raise exception 'Template revision not found' using errcode='P0002';end if;
+            return pg_catalog.jsonb_build_object('template',v_read);
+           end if;
+          
+           if coalesce(p_payload->>'request_id','') !~
+              '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then
+            raise exception 'An idempotency request ID is required' using errcode='22023';
+           end if;
+           v_request:=(p_payload->>'request_id')::uuid;
+           v_intent:=p_payload-'request_id';
+           perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('convay-template:'||v_actor::text));
+           select * into v_previous from convay_private.meeting_template_receipts
+            where actor_id=v_actor and request_id=v_request;
+           if found then
+            if v_previous.intent is distinct from pg_catalog.jsonb_build_object(
+              'action',p_action,'payload',v_intent) then
+              raise exception 'Template request ID reused with changed input' using errcode='23505';
+            end if;
+            return v_previous.response;
+           end if;
+           v_description:=coalesce(p_payload->>'description','');
+           if length(v_description)>2000 then
+            raise exception 'Description is too long' using errcode='22023';
+           end if;
+           if p_action in ('create','copy') then
+            v_name:=pg_catalog.btrim(p_payload->>'title');
+            v_key:=p_payload->>'template_key';
+            if coalesce(length(v_name),0) not between 3 and 160
+              or coalesce(v_key,'') !~ '^[a-z][a-z0-9_-]{2,63}$' then
+              raise exception 'Valid template title and key are required' using errcode='22023';
+            end if;
+            if p_action='copy' then
+             if v_tenant is null then
+              raise exception 'Copying a starter requires a tenant' using errcode='22023';
+             end if;
+             v_source_id:=(p_payload->>'source_template_id')::uuid;
+             select * into v_source from convay_private.meeting_template_catalog s
+              where s.id=v_source_id and s.tenant_id is null
+                and s.published_revision is not null;
+             if not found then
+              raise exception 'Published Convay starter template not found' using errcode='P0002';
+             end if;
+             select definition into v_definition from convay_private.meeting_template_versions v
+              where v.template_id=v_source.id and v.revision=v_source.published_revision
+                and v.state='published';
+            else
+             v_definition:=p_payload->'definition';
+            end if;
+            perform convay_private.validate_meeting_template_definition(v_definition);
+            insert into convay_private.meeting_template_catalog(
+              tenant_id,template_key,title,description,created_by,source_template_id)
+             values(v_tenant,v_key,v_name,v_description,v_actor,v_source_id)
+             returning * into v_catalog;
+            insert into convay_private.meeting_template_versions(
+              template_id,revision,definition,created_by)
+             values(v_catalog.id,1,v_definition,v_actor);
+            v_revision:=1;
+           elsif p_action='revise' then
+            if coalesce(p_payload->>'expected_revision','') !~ '^[1-9][0-9]{0,6}$' then
+             raise exception 'Expected template revision required' using errcode='22023';end if;
+            v_expected:=(p_payload->>'expected_revision')::integer;
+            select * into v_catalog from convay_private.meeting_template_catalog
+             where id=v_id for update;
+            if v_catalog.current_revision<>v_expected then
+             raise exception 'Template changed; reload before editing' using errcode='40001';end if;
+            v_definition:=p_payload->'definition';
+            perform convay_private.validate_meeting_template_definition(v_definition);
+            update convay_private.meeting_template_catalog
+             set current_revision=current_revision+1,
+                 title=coalesce(nullif(pg_catalog.btrim(p_payload->>'title'),''),title),
+                 description=case when p_payload ? 'description' then v_description else description end,
+                 updated_at=now()
+             where id=v_id returning * into v_catalog;
+            v_revision:=v_catalog.current_revision;
+            insert into convay_private.meeting_template_versions(
+             template_id,revision,definition,created_by)
+             values(v_id,v_revision,v_definition,v_actor);
+           else
+            if coalesce(p_payload->>'expected_revision','') !~ '^[1-9][0-9]{0,6}$' then
+             raise exception 'Expected template revision required' using errcode='22023';end if;
+            v_expected:=(p_payload->>'expected_revision')::integer;
+            select * into v_catalog from convay_private.meeting_template_catalog
+             where id=v_id for update;
+            if v_catalog.current_revision<>v_expected then
+             raise exception 'Template changed; reload before publishing' using errcode='40001';end if;
+            update convay_private.meeting_template_versions v set
+              state='published',published_at=now()
+             where v.template_id=v_id and v.revision=v_expected and v.state='draft';
+            if not found then
+             raise exception 'Only the latest draft revision can be published' using errcode='23514';end if;
+            update convay_private.meeting_template_catalog
+             set published_revision=v_expected,updated_at=now()
+             where id=v_id returning * into v_catalog;
+            v_revision:=v_expected;
+           end if;
+           insert into convay_private.meeting_template_events(
+             template_id,actor_id,request_id,operation,revision,details)
+           values(v_catalog.id,v_actor,v_request,p_action,v_revision,
+             pg_catalog.jsonb_build_object('tenant_id',v_catalog.tenant_id,
+               'source_template_id',v_catalog.source_template_id));
+           v_output:=pg_catalog.jsonb_build_object('template_id',v_catalog.id,
+            'tenant_id',v_catalog.tenant_id,'revision',v_revision,
+            'published_revision',v_catalog.published_revision,
+            'action',p_action,'request_id',v_request,'meeting_activation_enabled',false);
+           insert into convay_private.meeting_template_receipts(actor_id,request_id,intent,response)
+            values(v_actor,v_request,pg_catalog.jsonb_build_object(
+              'action',p_action,'payload',v_intent),v_output);
+           return v_output;
+          end $fn$;
+          revoke all on function public.convay_meeting_template_manage(text,jsonb) from public,anon,authenticated;
+          grant execute on function public.convay_meeting_template_manage(text,jsonb) to authenticated;
+          comment on function public.convay_meeting_template_manage(text,jsonb) is
+          'Admin-only company meeting template drafts, revisions, publish and Convay marketplace copy. Not a meeting creation or tenant-isolation grant.';
+          NOTIFY pgrst,'reload schema';
+          COMMIT;
+          INSTALL
+          cat > "$RUNNER_TEMP/template-scoped-recovery.py" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path("supabase/tests/v3_template_definition_validation/auth_replay.py").resolve()
+          source=p.read_text()
+          marker="definition_validation_sql=(ROOT/"
+          assert source.count(marker)==1
+          __file__=str(p)
+          exec(compile(source[:source.index(marker)],str(p),"exec"),globals())
+          old=[["convay_private.validate_meeting_template_definition(jsonb)","e4f9c0a6faa5c0acb594997295fac3b9","{postgres=X/postgres}"],["convay_private.prevent_template_version_mutation()","54187613e6393235d29a4e56b212a4d4","{postgres=X/postgres}"],["public.convay_meeting_template_manage(text,jsonb)","64f3a7194f8faa8187197729f68c0f7f","{postgres=X/postgres,authenticated=X/postgres}"]]
+          tables=["meeting_template_catalog","meeting_template_versions","meeting_template_receipts","meeting_template_events","company_meeting_draft_staging"]
+          artifact=Path(sys.argv[3])
+          artifact.mkdir(parents=True,exist_ok=True)
+          install=Path(sys.argv[2]).read_text()
+          def definition(sig):
+              return sql("select pg_get_functiondef('"+sig+"'::regprocedure);",tuples=True).rstrip()+";\n"
+          def metadata(sig):
+              return json.loads(sql("select jsonb_build_array(md5(pg_get_functiondef(p.oid)),p.proacl::text,pg_get_userbyid(p.proowner)) from pg_proc p where p.oid='"+sig+"'::regprocedure;",tuples=True))
+          for sig,md5,acl in old:
+              assert metadata(sig)==[md5,acl,"postgres"], (sig,metadata(sig))
+          for name in tables:
+              assert sql("select count(*) from convay_private."+name,tuples=True)=="0"
+          # Scope recovery uses exact prior DDL on an independently replayed database;
+          # all function hashes and grants must match the hosted pre-release objects.
+          old_defs={sig:definition(sig) for sig,_,_ in old}
+          inv="select n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),md5(pg_get_functiondef(p.oid)),coalesce(p.proacl::text,''),coalesce(obj_description(p.oid,'pg_proc'),'') from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in ('convay_private','public') and p.prokind='f' order by 1,2,3"
+          cols="select table_name,column_name,data_type,is_nullable,coalesce(column_default,'') from information_schema.columns where table_schema='convay_private' and table_name in ('meeting_template_catalog','meeting_template_versions','meeting_template_receipts','meeting_template_events','company_meeting_draft_staging') order by table_name,ordinal_position"
+          trig="select c.relname,t.tgname,pg_get_triggerdef(t.oid),t.tgenabled from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='convay_private' and c.relname in ('meeting_template_catalog','meeting_template_versions','meeting_template_receipts','meeting_template_events','company_meeting_draft_staging') and not t.tgisinternal order by 1,2"
+          cons="select c.relname,k.conname,pg_get_constraintdef(k.oid),k.convalidated from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='convay_private' and c.relname in ('meeting_template_catalog','meeting_template_versions','meeting_template_receipts','meeting_template_events','company_meeting_draft_staging') order by 1,2"
+          before=[sql(q,tuples=True) for q in (inv,cols,trig,cons)]
+          def empty_guard():
+              return "DO $$ BEGIN IF "+" OR ".join("EXISTS(SELECT 1 FROM convay_private."+t+")" for t in tables)+" THEN RAISE EXCEPTION 'Nonempty scope; refuse destructive rollback' USING ERRCODE='55000'; END IF; END $$;\n"
+          lock="LOCK TABLE "+",".join("convay_private."+t for t in tables)+" IN ACCESS EXCLUSIVE MODE;\n"
+          prefix="BEGIN;\nSET LOCAL lock_timeout='5s';\nSET LOCAL statement_timeout='60s';\n"+lock
+          tail="NOTIFY pgrst,'reload schema';\nCOMMIT;\n"
+          empty_rollback=prefix+empty_guard()+old_defs[old[2][0]]+old_defs[old[1][0]]+old_defs[old[0][0]]+"DROP TRIGGER convay_template_version_metadata ON convay_private.meeting_template_versions;\nDROP FUNCTION convay_private.snapshot_template_version_metadata() RESTRICT;\nALTER TABLE convay_private.meeting_template_versions DROP COLUMN version_title RESTRICT,DROP COLUMN version_description RESTRICT;\n"+tail
+          # If new versions exist after release, never drop their metadata or weaken the
+          # strengthened immutability trigger. Fall back only to the pre-release public RPC
+          # and validator; immutable history remains present. Re-promotion is forward-only.
+          fallback=prefix+old_defs[old[2][0]]+old_defs[old[0][0]]+tail
+          sql(install)
+          sql(empty_rollback)
+          assert [sql(q,tuples=True) for q in (inv,cols,trig,cons)]==before
+          for sig,md5,acl in old:
+              assert metadata(sig)==[md5,acl,"postgres"]
+          print("EMPTY_SCOPE_EXACT_FUNCTION_SCHEMA_ACL_ROLLBACK_PASS",flush=True)
+          sql(install)
+          new_defs={sig:definition(sig) for sig,_,_ in old}
+          new_meta={sig:metadata(sig) for sig,_,_ in old}
+          forward=prefix+new_defs[old[0][0]]+new_defs[old[2][0]]+tail
+          sql("NOTIFY pgrst,'reload schema';")
+          rt=login(root)
+          def create(definition,expected=(200,)):
+              return rpc("convay_meeting_template_manage",rt,{"p_action":"create","p_payload":{"request_id":rid(),"template_key":"sql03-"+rid(),"title":"SQL03 validation","definition":definition}},expected)
+          def step(sid,fields):
+              return {"id":sid,"title":"Details","fields":fields}
+          def field(fid):
+              return {"id":fid,"type":"text","label":"Field label","required":False}
+          f=field("field_one"); g=field("field_two")
+          assert create({"steps":[step("step_one",[f]),step("step_two",[g])]})["revision"]==1
+          assert create({"steps":[step("step_one",[f]),step("step_two",[f])]},(400,))["code"]=="22023"
+          assert create({"steps":[step("step_one",[{**f,"type":"select","options":["A","A"]}])]},(400,))["code"]=="22023"
+          assert create({"steps":[step("step_one",[{**f,"type":"select","options":[{"label":"A"}]}])]},(400,))["code"]=="22023"
+          def layout_field(fid,key,condition=None):
+              out={"id":fid,"key":key,"label":"Field label","uiType":"text","sqlType":"text","required":False,"width":"full","optionsSource":"static"}
+              if condition is not None: out["condition"]=condition
+              return out
+          def v3(a,b):
+              return {"steps":[step("step_one",[f,g])],"approvals":{"v3_layout":{"version":3,"steps":[{"id":"step_one","title":"Details","sections":[{"id":"main","title":"Details","fields":[a,b]}]}]}}}
+          a=layout_field("field_one","key_one"); b=layout_field("field_two","key_two",{"fieldKey":"key_one","operator":"equals","value":"A"})
+          assert create(v3(a,b))["revision"]==1
+          assert create(v3(a,{**b,"required":True}),(400,))["code"]=="22023"
+          assert create(v3(a,{**b,"condition":{"fieldKey":"missing","operator":"truthy"}}),(400,))["code"]=="22023"
+          assert create(v3({**a,"condition":{"fieldKey":"key_two","operator":"truthy"}},b),(400,))["code"]=="22023"
+          assert create(v3(a,{**b,"key":"key_one"}),(400,))["code"]=="22023"
+          assert sql("select count(*) from convay_private.meeting_template_catalog;",tuples=True)=="2"
+          print("SQL03_DEFINITION_PROJECTION_AND_DEPENDENCY_PASS",flush=True)
+          # Actual old-template API compatibility and preservation of per-version metadata.
+          def manage(action,payload,token=rt,expected=(200,)):
+              return rpc("convay_meeting_template_manage",token,{"p_action":action,"p_payload":{"request_id":rid(),**payload}},expected)
+          legacy_def={"steps":[step("step_one",[f])]}
+          created=manage("create",{"template_key":"metadata-"+rid()[:8],"title":"Immutable title one","description":"Description one","definition":legacy_def})
+          tid=created["template_id"]
+          assert manage("publish",{"template_id":tid,"expected_revision":1})["published_revision"]==1
+          assert manage("revise",{"template_id":tid,"expected_revision":1,"title":"Immutable title two","description":"Description two","definition":legacy_def})["revision"]==2
+          assert manage("publish",{"template_id":tid,"expected_revision":2})["published_revision"]==2
+          old_read=manage("read",{"template_id":tid,"revision":1})["template"]
+          new_read=manage("read",{"template_id":tid,"revision":2})["template"]
+          assert old_read["title"]=="Immutable title one" and old_read["description"]=="Description one"
+          assert new_read["title"]=="Immutable title two" and new_read["description"]=="Description two"
+          assert manage("read",{"template_id":tid,"revision":1},token=login(legacy),expected=(401,403))["code"]=="42501"
+          def history():
+              return sql("select md5(coalesce(string_agg(to_jsonb(v)::text, E'\\n' order by template_id,revision),'')) from convay_private.meeting_template_versions v",tuples=True)
+          hist=history()
+          try:
+              sql(empty_rollback)
+              raise AssertionError("Destructive rollback accepted nonempty template history")
+          except RuntimeError as e:
+              assert "Nonempty scope" in str(e)
+          assert history()==hist
+          sql(fallback)
+          assert history()==hist
+          assert metadata(old[1][0])==new_meta[old[1][0]]
+          assert metadata(old[2][0])==[old[2][1],old[2][2],"postgres"]
+          assert metadata(old[0][0])==[old[0][1],old[0][2],"postgres"]
+          assert manage("read",{"template_id":tid,"revision":1})["template"]["definition"]==legacy_def
+          # Old RPC remains able to use the newly extended schema; the metadata trigger
+          # must fill every new revision even while the old API implementation is active.
+          fallback_created=manage("create",{"template_key":"fallback-"+rid()[:8],"title":"Fallback compatibility","definition":legacy_def})
+          fallback_tid=fallback_created["template_id"]
+          assert manage("publish",{"template_id":fallback_tid,"expected_revision":1})["published_revision"]==1
+          assert sql("select count(*) from convay_private.meeting_template_versions where template_id='"+fallback_tid+"' and version_title='Fallback compatibility';",tuples=True)=="1"
+          hist_after=history()
+          sql(forward)
+          assert history()==hist_after
+          for sig in new_meta:
+              assert metadata(sig)==new_meta[sig]
+          assert manage("read",{"template_id":tid,"revision":1})["template"]["title"]=="Immutable title one"
+          assert manage("read",{"template_id":tid,"revision":2})["template"]["title"]=="Immutable title two"
+          assert manage("read",{"template_id":fallback_tid,"revision":1})["template"]["title"]=="Fallback compatibility"
+          print("REAL_AUTH_TEMPLATE_METADATA_HISTORY_NONEMPTY_SAFE_FALLBACK_AND_FORWARD_PASS",flush=True)
+          # Only DDL and non-sensitive object metadata; no production or fixture records.
+          (artifact/"install.sql").write_text(install)
+          (artifact/"rollback-empty.sql").write_text(empty_rollback)
+          (artifact/"rollback-preserve-history.sql").write_text(fallback)
+          (artifact/"forward-recovery.sql").write_text(forward)
+          (artifact/"prior-function-hashes.json").write_text(json.dumps(old,indent=2)+"\n")
+          (artifact/"EVIDENCE.txt").write_text("Exact hosted old function hashes and ACLs matched isolated source replay. Empty logical schema rollback passed; actual Auth legacy/V3/metadata tests and nonempty data-preserving fallback/forward passed. No hosted DB credentials or data.\n")
+          PY
+          python3 "$RUNNER_TEMP/template-scoped-recovery.py" "$RUNNER_TEMP/convay-local.env" "$RUNNER_TEMP/template-install.sql" "$RUNNER_TEMP/template-recovery"
+          cd "$RUNNER_TEMP/template-recovery"
+          sha256sum install.sql rollback-empty.sql rollback-preserve-history.sql forward-recovery.sql prior-function-hashes.json EVIDENCE.txt > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: convay-template-scoped-recovery
+          path: ${{ runner.temp }}/template-recovery/
+          retention-days: 3
+          if-no-files-found: error
+      - name: Stop disposable services
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/convay-sql03-auth/supabase/config.toml" ]; then
+            cd "$RUNNER_TEMP/convay-sql03-auth"
+            supabase stop --no-backup
+          fi
+          rm -f "$RUNNER_TEMP/convay-local.env"
