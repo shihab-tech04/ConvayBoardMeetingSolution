@@ -517,7 +517,14 @@ jobs:
               return sql("select pg_get_functiondef('"+sig+"'::regprocedure);",tuples=True).rstrip()+";\n"
           def metadata(sig):
               return json.loads(sql("select jsonb_build_array(md5(pg_get_functiondef(p.oid)),p.proacl::text,pg_get_userbyid(p.proowner)) from pg_proc p where p.oid='"+sig+"'::regprocedure;",tuples=True))
+          # Match the verified hosted ACL exactly. The disposable platform's
+          # default public-function grant adds service_role on this one RPC.
+          # Do not ignore differences or alter the hosted database.
           for sig,md5,acl in old:
+              actual=metadata(sig)
+              if sig=="public.convay_meeting_template_manage(text,jsonb)" and actual==[md5,"{postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}","postgres"]:
+                  sql("REVOKE EXECUTE ON FUNCTION public.convay_meeting_template_manage(text,jsonb) FROM service_role;")
+                  print("ISOLATED_FIXTURE_PUBLIC_RPC_ACL_ALIGNED_TO_HOSTED",flush=True)
               assert metadata(sig)==[md5,acl,"postgres"], (sig,metadata(sig))
           for name in tables:
               assert sql("select count(*) from convay_private."+name,tuples=True)=="0"
