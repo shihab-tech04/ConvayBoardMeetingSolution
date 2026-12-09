@@ -65,7 +65,7 @@ BEGIN
  meta:=convay_private.studio_clear_template(jsonb_build_object('business_version',1,'approved_version',NULL,'template_key','classic_board','template_revision',1,'recipients_to',recipients->'recipients_to','recipients_cc',recipients->'recipients_cc','subject','','message','','round_version',1,'round_decisions','[]'::jsonb,'comments','[]'::jsonb,'timeline','[]'::jsonb,'snapshots','[]'::jsonb,'staged_attachments','[]'::jsonb));
  root:=jsonb_build_object('id',id,'agenda_id',id,'agenda_title',title,'agenda_reference',id,'parent_agenda_id',NULL,'agenda_level',1,'display_order',1,'approval_status','Draft','meeting_id','','meeting_title','','committee','','governance_body_id','','meeting_type','','agenda_category','Governance','submitted_by',name,'submitting_division','','owner_user_id',actor::text,'presenter_user_id','','purpose','For Discussion','proposed_decision','','priority','Normal','confidentiality','Internal','estimated_duration','','voting_required','No','financial_impact','','description','','background_summary','','preferred_meeting_date','','submission_date','','created_at',statement_timestamp(),'studio_root_id',id,'studio_version_no',1,'agenda_studio',meta);
  -- Existing tenant-activation guard remains in force. No bypass or unscoped fallback.
- INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by) VALUES('bms.agenda',id,root,p_tenant,actor) RETURNING revision INTO rev;
+ rev:=convay_private.studio_write_agenda_row(p_tenant,id,1,id,'INSERT',root,NULL);
  INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,state,created_by,revision) VALUES(p_tenant,id,1,'Draft',actor,rev);
  RETURN convay_private.studio_read_draft(p_tenant,id,1);
 END $$;
@@ -75,8 +75,8 @@ DECLARE rev bigint; oldrev bigint;
 BEGIN
  SELECT revision INTO oldrev FROM convay_private.studio_versions WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND state='Draft' FOR UPDATE;
  IF NOT FOUND THEN RAISE EXCEPTION 'Draft not editable' USING ERRCODE='23514'; END IF;
- UPDATE public.convay_entity_records SET payload=p_root_payload WHERE entity_key='bms.agenda' AND record_id=p_root AND tenant_id=p_tenant AND revision=oldrev RETURNING revision INTO rev;
- IF NOT FOUND OR rev IS DISTINCT FROM oldrev+1 THEN RAISE EXCEPTION 'Registry revision did not advance exactly once' USING ERRCODE='40001'; END IF;
+ rev:=convay_private.studio_write_agenda_row(p_tenant,p_root,p_version,p_root,'UPDATE',p_root_payload,oldrev);
+ IF rev IS DISTINCT FROM oldrev+1 THEN RAISE EXCEPTION 'Registry revision did not advance exactly once' USING ERRCODE='40001'; END IF;
  UPDATE convay_private.studio_versions SET revision=rev WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version;
  RETURN rev;
 END $$;
@@ -151,8 +151,8 @@ BEGIN
  -- All proposed values have passed the whitelist and scope checks before any write.
  FOR id,row_data IN SELECT key,value FROM jsonb_each(nodes) ORDER BY key COLLATE "C" LOOP
   SELECT (x->>'revision')::bigint INTO oldrev FROM jsonb_array_elements(tree) x WHERE x->>'id'=id;
-  UPDATE public.convay_entity_records SET payload=row_data WHERE entity_key='bms.agenda' AND tenant_id=p_tenant AND record_id=id AND revision=oldrev RETURNING revision INTO rev;
-  IF NOT FOUND OR rev IS DISTINCT FROM oldrev+1 THEN RAISE EXCEPTION 'Item revision conflict' USING ERRCODE='40001'; END IF;
+  rev:=convay_private.studio_write_agenda_row(p_tenant,p_root,p_version,id,'UPDATE',row_data,oldrev);
+  IF rev IS DISTINCT FROM oldrev+1 THEN RAISE EXCEPTION 'Item revision conflict' USING ERRCODE='40001'; END IF;
  END LOOP;
  PERFORM convay_private.studio_update_root_revision(p_tenant,p_root,p_version,root);
  RETURN convay_private.studio_read_draft(p_tenant,p_root,p_version);
@@ -182,7 +182,7 @@ BEGIN
    row_data:=jsonb_build_object('agenda_category',root->>'agenda_category','priority','Normal','confidentiality',root->>'confidentiality','purpose','For Discussion','proposed_decision','','financial_impact','','estimated_duration','','voting_required','No','description','','background_summary','','preferred_meeting_date','','presenter_user_id','');
   END IF;
   row_data:=row_data||jsonb_build_object('id',id,'agenda_id',id,'agenda_reference',root->>'agenda_reference','agenda_title',q->>'title','parent_agenda_id',q->>'parent','agenda_level',q->'level','display_order',q->'order','approval_status','Draft','meeting_id','','meeting_title','','committee','','meeting_type','','submitted_by',v_name,'submitting_division','','submission_date','','created_at',statement_timestamp(),'studio_root_id',p_root,'studio_version_no',p_version);
-  INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by) VALUES('bms.agenda',id,row_data,p_tenant,actor);
+  PERFORM convay_private.studio_write_agenda_row(p_tenant,p_root,p_version,id,'INSERT',row_data,NULL);
   IF source IS NOT NULL THEN
    INSERT INTO convay_private.studio_attachment_link(tenant_id,root_id,version_no,item_id,origin,upload_id,document_id,document_version_id,library_storage_path,library_storage_version,display_order,sha256,file_name,mime_type,bytes)
    SELECT p_tenant,p_root,p_version,id,origin,upload_id,document_id,document_version_id,library_storage_path,library_storage_version,display_order,sha256,file_name,mime_type,bytes FROM convay_private.studio_attachment_link
@@ -191,15 +191,16 @@ BEGIN
  END LOOP;
  FOR q IN SELECT value FROM jsonb_array_elements(plan->'tree') WHERE (plan->'changed_ids') ? (value->>'id') AND value->>'id'<>p_root ORDER BY (value->>'level')::int,value->>'id' LOOP
   id:=q->>'id'; oldrev:=(q->>'revision')::bigint;
-  UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('agenda_title',q->>'title','parent_agenda_id',q->>'parent','agenda_level',q->'level','display_order',q->'order')
-  WHERE entity_key='bms.agenda' AND tenant_id=p_tenant AND record_id=id AND revision=oldrev RETURNING revision INTO rev;
-  IF NOT FOUND OR rev IS DISTINCT FROM oldrev+1 THEN RAISE EXCEPTION 'Hierarchy revision conflict' USING ERRCODE='40001'; END IF;
+  SELECT payload||jsonb_build_object('agenda_title',q->>'title','parent_agenda_id',q->>'parent','agenda_level',q->'level','display_order',q->'order') INTO row_data
+  FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=p_tenant AND record_id=id;
+  rev:=convay_private.studio_write_agenda_row(p_tenant,p_root,p_version,id,'UPDATE',row_data,oldrev);
+  IF rev IS DISTINCT FROM oldrev+1 THEN RAISE EXCEPTION 'Hierarchy revision conflict' USING ERRCODE='40001'; END IF;
  END LOOP;
  FOR q IN SELECT value FROM jsonb_array_elements(tree) WHERE deleted ? (value->>'id') ORDER BY (value->>'level')::int DESC,value->>'id' LOOP
   id:=q->>'id';
   DELETE FROM convay_private.studio_attachment_link WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND item_id=id;
-  DELETE FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=p_tenant AND record_id=id AND revision=(q->>'revision')::bigint;
-  IF NOT FOUND THEN RAISE EXCEPTION 'Hierarchy deletion conflict' USING ERRCODE='40001'; END IF;
+  rev:=convay_private.studio_write_agenda_row(p_tenant,p_root,p_version,id,'DELETE',NULL,(q->>'revision')::bigint);
+  IF rev IS DISTINCT FROM (q->>'revision')::bigint THEN RAISE EXCEPTION 'Hierarchy deletion conflict' USING ERRCODE='40001'; END IF;
  END LOOP;
  SELECT value INTO q FROM jsonb_array_elements(plan->'tree') WHERE value->>'id'=p_root;
  root:=root||jsonb_build_object('agenda_title',q->>'title','agenda_studio',convay_private.studio_clear_template(root->'agenda_studio'));
