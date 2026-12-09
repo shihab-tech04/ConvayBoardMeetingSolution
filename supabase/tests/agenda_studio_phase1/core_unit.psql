@@ -132,7 +132,7 @@ CREATE TABLE public.convay_user_roles(user_id uuid,role_id int);
 CREATE TABLE public.convay_roles(id int PRIMARY KEY,name text,status text);
 CREATE TABLE public.convay_permissions(id text PRIMARY KEY,status text);
 CREATE TABLE public.convay_role_permissions(role_id int,permission_id text);
-CREATE TABLE public.convay_entity_records(entity_key text,record_id text,payload jsonb,tenant_id uuid,PRIMARY KEY(entity_key,record_id));
+CREATE TABLE public.convay_entity_records(entity_key text,record_id text,payload jsonb,tenant_id uuid,created_by uuid,revision bigint NOT NULL DEFAULT 1,PRIMARY KEY(entity_key,record_id));
 \ir ../../sql/agenda_studio_phase1_private_model.sql
 \ir ../../sql/agenda_studio_phase1_rich_text.sql
 \ir ../../sql/agenda_studio_phase1_recipient_scope.sql
@@ -205,6 +205,46 @@ BEGIN
  n:=n+1;
  END LOOP;
  RAISE NOTICE 'C04_C05_SECURITY_MODEL_PASS % cases',n;
+END $$;
+
+
+\ir ../../sql/agenda_studio_phase1_transactions.sql
+\ir ../../sql/agenda_studio_phase1_content_hash.sql
+DO $$
+DECLARE a uuid:='11111111-1111-4111-8111-111111111111'; t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; b uuid:='22222222-2222-4222-8222-222222222222';
+ req uuid:='dddddddd-dddd-4ddd-8ddd-dddddddddddd'; rq jsonb:='{"args":{"title":"Root"}}'; o jsonb; n int:=0; v convay_private.studio_versions; expected text;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by,revision) VALUES('bms.agendas','r','{"id":"r","approval_status":"Draft"}',t,a,1);
+ v:=convay_private.studio_lock_draft(t,'r',1,'"1"'); IF v.revision<>1 THEN RAISE EXCEPTION 'incorrect lock'; END IF; n:=n+1;
+ IF convay_private.studio_request_replay(t,'setup_update',req,rq,'r',1) IS NOT NULL THEN RAISE EXCEPTION 'phantom replay'; END IF; n:=n+1;
+ o:=convay_private.studio_store_receipt(t,'setup_update',req,rq,'r',1,1,'{"saved":true}');
+ IF o->>'revision'<>'1' OR o->>'operation'<>'setup_update' OR o->>'request_id'<>req::text THEN RAISE EXCEPTION 'receipt mismatch'; END IF; n:=n+1;
+ IF convay_private.studio_request_replay(t,'setup_update',req,rq,'r',1) IS DISTINCT FROM o THEN RAISE EXCEPTION 'replay mismatch'; END IF; n:=n+1;
+ IF convay_private.studio_lookup_receipt(t,'setup_update',req,'r',1) IS DISTINCT FROM o THEN RAISE EXCEPTION 'lookup mismatch'; END IF; n:=n+1;
+ IF (convay_private.studio_lookup_receipt(t,'item_mutate',req,'r',1)->>'code')<>'UNKNOWN_COMMIT' THEN RAISE EXCEPTION 'incorrect operation correlation'; END IF; n:=n+1;
+ IF (convay_private.studio_lookup_receipt(t,'setup_update',req,'foreign',1)->>'code')<>'UNKNOWN_COMMIT' THEN RAISE EXCEPTION 'incorrect root correlation'; END IF; n:=n+1;
+ BEGIN PERFORM convay_private.studio_request_replay(t,'setup_update',req,'{"args":{"title":"Changed"}}','r',1); RAISE EXCEPTION 'different request payload accepted'; EXCEPTION WHEN SQLSTATE '40001' THEN NULL; END; n:=n+1;
+ BEGIN PERFORM convay_private.studio_lock_draft(t,'r',1,'"2"'); RAISE EXCEPTION 'stale request accepted'; EXCEPTION WHEN SQLSTATE '40001' THEN NULL; END; n:=n+1;
+ BEGIN PERFORM convay_private.studio_lock_draft(t,'foreign',1,'"1"'); RAISE EXCEPTION 'foreign root accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END; n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN PERFORM convay_private.studio_lookup_receipt(t,'setup_update',req,'r',1); RAISE EXCEPTION 'wrong actor accepted'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END; n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE public.convay_entity_records SET revision=2 WHERE entity_key='bms.agendas' AND record_id='r';
+ BEGIN PERFORM convay_private.studio_lock_draft(t,'r',1,'"1"'); RAISE EXCEPTION 'diverged revision accepted'; EXCEPTION WHEN SQLSTATE '40001' THEN NULL; END; n:=n+1;
+ UPDATE convay_private.studio_versions SET revision=2 WHERE tenant_id=t AND root_id='r';
+ IF convay_private.studio_lookup_receipt(t,'setup_update',req,'r',1) IS DISTINCT FROM o THEN RAISE EXCEPTION 'receipt not stable across later revision'; END IF; n:=n+1;
+ IF (SELECT count(*) FROM convay_private.studio_events WHERE tenant_id=t AND root_id='r')<>1 THEN RAISE EXCEPTION 'event duplication'; END IF; n:=n+1;
+ RAISE NOTICE 'C01_C02_REQUEST_TRANSACTION_PASS % cases',n;
+ n:=0;
+ IF convay_private.studio_canonical_json('{"b":2,"a":[1,"বাংলা",null],"c":true}')<>'{"a":[1,"বাংলা",null],"b":2,"c":true}' THEN RAISE EXCEPTION 'canonical JSON failed'; END IF; n:=n+1;
+ IF convay_private.studio_js_trim(U&'\00A0\FEFFবাংলা\3000')<>'বাংলা' THEN RAISE EXCEPTION 'JS trim mismatch'; END IF; n:=n+1;
+ IF convay_private.studio_utf16_key('😀')>=convay_private.studio_utf16_key(U&'\E000') THEN RAISE EXCEPTION 'UTF16 ordering mismatch'; END IF; n:=n+1;
+ IF convay_private.studio_content_hash('{"id":"r","agenda_title":"  বাংলা  "}','[]','{"business_version":1,"template_key":"classic_board","template_revision":1,"recipients_to":[{"user_id":"b"},{"user_id":"a"}],"recipients_cc":[],"subject":"  Test  "}','[]','[]')
+ IS DISTINCT FROM encode(sha256(convert_to('{"attachments_library":[],"attachments_staged":[],"business_version":1,"items":[],"message":"","recipients_cc":[],"recipients_to":["a","b"],"root":{"agenda_category":"","agenda_level":1,"agenda_reference":"","agenda_title":"বাংলা","background_summary":"","committee":"","confidentiality":"","description":"","display_order":0,"estimated_duration":"","financial_impact":"","governance_body_id":"","id":"r","meeting_type":"","owner_user_id":"","parent_agenda_id":"","preferred_meeting_date":"","presenter_user_id":"","priority":"","proposed_decision":"","purpose":"","submitting_division":"","voting_required":""},"schema_version":"convay.agenda.v2","subject":"Test","template_key":"classic_board","template_revision":1}','UTF8')),'hex') THEN RAISE EXCEPTION 'browser golden canonical content hash mismatch'; END IF; n:=n+1;
+ BEGIN PERFORM convay_private.studio_content_hash('{"id":"r"}','[]','{"business_version":1,"template_key":"wrong","template_revision":1,"recipients_to":[],"recipients_cc":[]}','[]','[]'); RAISE EXCEPTION 'unknown template accepted'; EXCEPTION WHEN SQLSTATE '22023' THEN NULL; END; n:=n+1;
+ BEGIN PERFORM convay_private.studio_canonical_json('1.2'); RAISE EXCEPTION 'noninteger accepted'; EXCEPTION WHEN SQLSTATE '22023' THEN NULL; END; n:=n+1;
+ RAISE NOTICE 'C06_CANONICAL_HASH_PASS % cases',n;
 END $$;
 
 ROLLBACK;
