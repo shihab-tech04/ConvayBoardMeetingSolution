@@ -15,12 +15,13 @@ BEGIN
  WHEN 'png' THEN p_mime='image/png' WHEN 'jpg' THEN p_mime='image/jpeg' WHEN 'jpeg' THEN p_mime='image/jpeg' ELSE false END;
  IF ok IS DISTINCT FROM true THEN RAISE EXCEPTION 'Filename extension and MIME do not match approved attachment types' USING ERRCODE='22023'; END IF;
 END $$;
-CREATE OR REPLACE FUNCTION convay_private.studio_verify_file_bytes(p_content bytea,p_name text,p_mime text,p_bytes bigint,p_sha text) RETURNS void
+CREATE OR REPLACE FUNCTION convay_private.studio_verify_file_bytes(p_content bytea,p_name text,p_mime text,p_bytes bigint,p_sha text,p_office_proof jsonb DEFAULT NULL) RETURNS void
 LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER SET search_path='' AS $$
-DECLARE valid boolean; decoded text;
+DECLARE valid boolean; decoded text; ext text;
 BEGIN
  PERFORM convay_private.studio_validate_upload_metadata(p_name,p_mime,p_bytes,p_sha);
  IF p_content IS NULL OR octet_length(p_content)<>p_bytes OR encode(sha256(p_content),'hex')<>p_sha THEN RAISE EXCEPTION 'Stored content checksum or size mismatch' USING ERRCODE='23514'; END IF;
+ IF p_office_proof IS NOT NULL AND p_mime NOT IN ('application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.openxmlformats-officedocument.presentationml.presentation') THEN RAISE EXCEPTION 'Unexpected Office evidence' USING ERRCODE='22023'; END IF;
  CASE p_mime
  WHEN 'application/pdf' THEN valid:=substring(p_content from 1 for 5)=decode('255044462d','hex');
  WHEN 'image/png' THEN valid:=substring(p_content from 1 for 8)=decode('89504e470d0a1a0a','hex');
@@ -28,9 +29,14 @@ BEGIN
  WHEN 'text/plain','text/csv','application/csv' THEN
   BEGIN decoded:=convert_from(p_content,'UTF8');valid:=decoded !~ '[\x01-\x08\x0B\x0C\x0E-\x1F\x7F]'; EXCEPTION WHEN character_not_in_repertoire OR untranslatable_character THEN valid:=false; END;
  ELSE
-  -- Office containers require the approved server-side package parser. A ZIP magic
-  -- alone is not evidence of valid OOXML or macro-free content.
-  RAISE EXCEPTION 'OOXML server package verification not certified' USING ERRCODE='23503';
+  -- Only the private trusted transfer entry can supply this evidence. It is
+  -- not a wire argument, and no client role is allowed to execute this function.
+  IF p_office_proof IS NULL THEN RAISE EXCEPTION 'OOXML server package verification unavailable' USING ERRCODE='23503'; END IF;
+  ext:=lower(substring(p_name from '\.([a-zA-Z0-9]+)$'));
+  IF jsonb_typeof(p_office_proof) IS DISTINCT FROM 'object' OR p_office_proof IS DISTINCT FROM
+    jsonb_build_object('verifier','convay-ooxml-v1','format',ext,'bytes',p_bytes,'sha256',p_sha)
+  THEN RAISE EXCEPTION 'OOXML server verification evidence mismatch' USING ERRCODE='23514'; END IF;
+  valid:=substring(p_content from 1 for 4)=decode('504b0304','hex');
  END CASE;
  IF valid IS DISTINCT FROM true THEN RAISE EXCEPTION 'Stored file signature does not match MIME' USING ERRCODE='23514'; END IF;
 END $$;
@@ -62,7 +68,7 @@ BEGIN
  rev:=convay_private.studio_invalidate_attachment_template(p_tenant,p_root,p_version);
  RETURN jsonb_build_object('upload_id',id,'storage_path',path,'revision',rev::text,'state','reserved');
 END $$;
-CREATE OR REPLACE FUNCTION convay_private.studio_complete_stored_attachment(p_tenant uuid,p_root text,p_version int,p_expected jsonb,p_item text,p_upload uuid,p_storage_version text,p_stored_bytes bytea) RETURNS jsonb
+CREATE OR REPLACE FUNCTION convay_private.studio_complete_stored_attachment(p_tenant uuid,p_root text,p_version int,p_expected jsonb,p_item text,p_upload uuid,p_storage_version text,p_stored_bytes bytea,p_office_proof jsonb DEFAULT NULL) RETURNS jsonb
 LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 DECLARE tree jsonb; u convay_private.studio_uploads; actor uuid:=convay_private.studio_require_maker(p_tenant); rev bigint;
 BEGIN
@@ -74,7 +80,7 @@ BEGIN
  SELECT 1 FROM storage.objects o JOIN storage.buckets b ON b.id=o.bucket_id WHERE o.bucket_id='agenda-staging' AND o.name=u.storage_path AND o.version=p_storage_version AND NOT b.public
  AND o.metadata->>'size'=u.bytes::text AND o.metadata->>'mimetype'=u.mime_type FOR SHARE OF o,b)
  THEN RAISE EXCEPTION 'Exact stored object unavailable' USING ERRCODE='23514'; END IF;
- PERFORM convay_private.studio_verify_file_bytes(p_stored_bytes,u.file_name,u.mime_type,u.bytes,u.sha256);
+ PERFORM convay_private.studio_verify_file_bytes(p_stored_bytes,u.file_name,u.mime_type,u.bytes,u.sha256,p_office_proof);
  UPDATE convay_private.studio_uploads SET state='verified',verified_at=statement_timestamp(),storage_version=p_storage_version WHERE tenant_id=p_tenant AND upload_id=p_upload;
  rev:=convay_private.studio_invalidate_attachment_template(p_tenant,p_root,p_version);
  RETURN jsonb_build_object('upload_id',p_upload,'revision',rev::text,'state','verified','sha256',u.sha256,'bytes',u.bytes,'file_name',u.file_name,'mime_type',u.mime_type);
@@ -103,4 +109,4 @@ BEGIN
  rev:=convay_private.studio_invalidate_attachment_template(p_tenant,p_root,p_version);
  RETURN convay_private.studio_read_draft(p_tenant,p_root,p_version)||jsonb_build_object('unlinked_id',p_link,'revision',rev::text);
 END $$;
-REVOKE ALL ON FUNCTION convay_private.studio_validate_upload_metadata(text,text,bigint,text),convay_private.studio_verify_file_bytes(bytea,text,text,bigint,text),convay_private.studio_require_item(jsonb,text),convay_private.studio_invalidate_attachment_template(uuid,text,int),convay_private.studio_reserve_attachment(uuid,text,int,jsonb,text,text,text,bigint,text),convay_private.studio_complete_stored_attachment(uuid,text,int,jsonb,text,uuid,text,bytea),convay_private.studio_link_staged_attachment(uuid,text,int,jsonb,text,uuid),convay_private.studio_unlink_attachment(uuid,text,int,jsonb,text,uuid) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION convay_private.studio_validate_upload_metadata(text,text,bigint,text),convay_private.studio_verify_file_bytes(bytea,text,text,bigint,text,jsonb),convay_private.studio_require_item(jsonb,text),convay_private.studio_invalidate_attachment_template(uuid,text,int),convay_private.studio_reserve_attachment(uuid,text,int,jsonb,text,text,text,bigint,text),convay_private.studio_complete_stored_attachment(uuid,text,int,jsonb,text,uuid,text,bytea,jsonb),convay_private.studio_link_staged_attachment(uuid,text,int,jsonb,text,uuid),convay_private.studio_unlink_attachment(uuid,text,int,jsonb,text,uuid) FROM PUBLIC,anon,authenticated;

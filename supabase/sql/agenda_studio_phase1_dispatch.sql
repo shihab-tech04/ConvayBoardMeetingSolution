@@ -1,6 +1,6 @@
 -- Private candidate dispatcher. The trusted caller must resolve an active tenant from
 -- authenticated server context; no public RPC, capability or transfer URL is enabled.
-CREATE OR REPLACE FUNCTION convay_private.studio_dispatch_phase1_internal(p_tenant uuid,p_operation text,p_request jsonb,p_trusted_transfer boolean,p_storage_version text,p_stored_bytes bytea)
+CREATE OR REPLACE FUNCTION convay_private.studio_dispatch_phase1_internal(p_tenant uuid,p_operation text,p_request jsonb,p_trusted_transfer boolean,p_storage_version text,p_stored_bytes bytea,p_office_proof jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 DECLARE actor uuid; req uuid; root text; ver int; exp jsonb; a jsonb; d jsonb; prior jsonb; v convay_private.studio_versions; op text:=p_operation; keys text[]; err text; code text; msg text; mutation boolean; original_op text;
 BEGIN
@@ -40,10 +40,10 @@ BEGIN
  IF keys IS NULL THEN RAISE EXCEPTION 'Operation outside Phase 1' USING ERRCODE='22023'; END IF;
  IF EXISTS(SELECT 1 FROM jsonb_object_keys(a) k WHERE NOT(k=ANY(keys))) THEN RAISE EXCEPTION 'Unknown operation argument' USING ERRCODE='22023'; END IF;
  -- Evidence is an internal argument, never accepted inside the wire envelope.
- IF p_trusted_transfer IS NOT TRUE AND (p_storage_version IS NOT NULL OR p_stored_bytes IS NOT NULL) THEN
+ IF p_trusted_transfer IS NOT TRUE AND (p_storage_version IS NOT NULL OR p_stored_bytes IS NOT NULL OR p_office_proof IS NOT NULL) THEN
   RAISE EXCEPTION 'Unexpected private transfer evidence' USING ERRCODE='42501';
  END IF;
- IF (p_storage_version IS NOT NULL OR p_stored_bytes IS NOT NULL) AND NOT (op='attachment_complete' OR (op='attachment_link' AND a->>'origin'='library')) THEN
+ IF (p_storage_version IS NOT NULL OR p_stored_bytes IS NOT NULL OR p_office_proof IS NOT NULL) AND NOT (op='attachment_complete' OR (op='attachment_link' AND a->>'origin'='library')) THEN
   RAISE EXCEPTION 'Unexpected private transfer evidence' USING ERRCODE='22023';
  END IF;
  IF op='result' THEN
@@ -110,12 +110,12 @@ BEGIN
      AND (NOT a ? 'sha256' OR a->>'sha256'=u.sha256)
      AND (NOT a ? 'storage_path' OR a->>'storage_path' IN ('',u.storage_path))
      ) THEN RAISE EXCEPTION 'Reservation metadata mismatch' USING ERRCODE='23514'; END IF;
-    d:=convay_private.studio_complete_stored_attachment(p_tenant,root,ver,exp,a->>'item_id',(a->>'upload_id')::uuid,p_storage_version,p_stored_bytes);
+    d:=convay_private.studio_complete_stored_attachment(p_tenant,root,ver,exp,a->>'item_id',(a->>'upload_id')::uuid,p_storage_version,p_stored_bytes,p_office_proof);
    WHEN 'attachment_link' THEN
     IF a->>'origin'='staged' AND NOT (a ? 'document_id' OR a ? 'document_version_id') THEN
      d:=convay_private.studio_link_staged_attachment(p_tenant,root,ver,exp,a->>'item_id',(a->>'upload_id')::uuid);
     ELSIF a->>'origin'='library' AND NOT a ? 'upload_id' AND p_trusted_transfer IS TRUE AND p_storage_version IS NOT NULL AND p_stored_bytes IS NOT NULL THEN
-     d:=convay_private.studio_link_library_stored(p_tenant,root,ver,exp,a->>'item_id',a->>'document_id',a->>'document_version_id',p_storage_version,p_stored_bytes);
+     d:=convay_private.studio_link_library_stored(p_tenant,root,ver,exp,a->>'item_id',a->>'document_id',a->>'document_version_id',p_storage_version,p_stored_bytes,p_office_proof);
     ELSE RAISE EXCEPTION 'Certified Library byte transport required' USING ERRCODE='23503'; END IF;
    WHEN 'template_confirm' THEN
     IF jsonb_typeof(a->'template_revision') IS DISTINCT FROM 'number' OR a->>'template_revision' IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'Invalid template revision' USING ERRCODE='22023'; END IF;
@@ -135,19 +135,19 @@ BEGIN
   RETURN d;
  END;
 END $$;
-REVOKE ALL ON FUNCTION convay_private.studio_dispatch_phase1_internal(uuid,text,jsonb,boolean,text,bytea) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION convay_private.studio_dispatch_phase1_internal(uuid,text,jsonb,boolean,text,bytea,jsonb) FROM PUBLIC,anon,authenticated;
 -- Preserve the existing private dispatcher, without transfer authority.
 CREATE OR REPLACE FUNCTION convay_private.studio_dispatch_phase1(p_tenant uuid,p_operation text,p_request jsonb)
 RETURNS jsonb LANGUAGE sql SECURITY INVOKER SET search_path='' AS $$
- SELECT convay_private.studio_dispatch_phase1_internal(p_tenant,p_operation,p_request,false,NULL,NULL)
+ SELECT convay_private.studio_dispatch_phase1_internal(p_tenant,p_operation,p_request,false,NULL,NULL,NULL)
 $$;
 REVOKE ALL ON FUNCTION convay_private.studio_dispatch_phase1(uuid,text,jsonb) FROM PUBLIC,anon,authenticated;
 -- Trusted server integration boundary only; no grants, public RPC or activation.
 -- A future approved gateway must authenticate the real actor, resolve tenant scope,
 -- obtain stored bytes and provider version independently, and separately issue tickets.
--- OOXML remains denied by studio_verify_file_bytes until its trusted verifier is wired.
-CREATE OR REPLACE FUNCTION convay_private.studio_dispatch_phase1_transfer(p_tenant uuid,p_operation text,p_request jsonb,p_storage_version text,p_stored_bytes bytea)
+-- OOXML is rejected unless exact trusted private verifier evidence accompanies the bytes.
+CREATE OR REPLACE FUNCTION convay_private.studio_dispatch_phase1_transfer(p_tenant uuid,p_operation text,p_request jsonb,p_storage_version text,p_stored_bytes bytea,p_office_proof jsonb DEFAULT NULL)
 RETURNS jsonb LANGUAGE sql SECURITY INVOKER SET search_path='' AS $$
- SELECT convay_private.studio_dispatch_phase1_internal(p_tenant,p_operation,p_request,true,p_storage_version,p_stored_bytes)
+ SELECT convay_private.studio_dispatch_phase1_internal(p_tenant,p_operation,p_request,true,p_storage_version,p_stored_bytes,p_office_proof)
 $$;
-REVOKE ALL ON FUNCTION convay_private.studio_dispatch_phase1_transfer(uuid,text,jsonb,text,bytea) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION convay_private.studio_dispatch_phase1_transfer(uuid,text,jsonb,text,bytea,jsonb) FROM PUBLIC,anon,authenticated;

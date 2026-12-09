@@ -74,7 +74,7 @@ BEGIN
  END LOOP;
  RETURN jsonb_build_object('items',items,'cursor',NULL);
 END $$;
-CREATE OR REPLACE FUNCTION convay_private.studio_link_library_stored(p_tenant uuid,p_root text,p_version int,p_expected jsonb,p_item text,p_document text,p_document_version text,p_storage_version text,p_stored_bytes bytea) RETURNS jsonb
+CREATE OR REPLACE FUNCTION convay_private.studio_link_library_stored(p_tenant uuid,p_root text,p_version int,p_expected jsonb,p_item text,p_document text,p_document_version text,p_storage_version text,p_stored_bytes bytea,p_office_proof jsonb DEFAULT NULL) RETURNS jsonb
 LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 DECLARE tree jsonb; o jsonb; seq int; link uuid; rev bigint;
 BEGIN
@@ -82,7 +82,7 @@ BEGIN
  PERFORM convay_private.studio_require_item(tree,p_item);
  o:=convay_private.studio_library_resolve(p_tenant,p_document,p_document_version);
  IF p_storage_version IS DISTINCT FROM o->>'storage_version' THEN RAISE EXCEPTION 'Library object version changed' USING ERRCODE='40001'; END IF;
- PERFORM convay_private.studio_verify_file_bytes(p_stored_bytes,o->>'file_name',o->>'mime_type',(o->>'bytes')::bigint,o->>'sha256');
+ PERFORM convay_private.studio_verify_file_bytes(p_stored_bytes,o->>'file_name',o->>'mime_type',(o->>'bytes')::bigint,o->>'sha256',p_office_proof);
  SELECT COALESCE(max(display_order),0)+1 INTO seq FROM convay_private.studio_attachment_link WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version AND item_id=p_item;
  INSERT INTO convay_private.studio_attachment_link(tenant_id,root_id,version_no,item_id,origin,document_id,document_version_id,library_storage_path,library_storage_version,display_order,sha256,file_name,mime_type,bytes)
  VALUES(p_tenant,p_root,p_version,p_item,'library',p_document,p_document_version,o->>'storage_path',o->>'storage_version',seq,o->>'sha256',o->>'file_name',o->>'mime_type',(o->>'bytes')::bigint) RETURNING link_id INTO link;
@@ -107,4 +107,4 @@ BEGIN
   RETURN o||jsonb_build_object('bucket','convay-documents');
  END IF;
 END $$;
-REVOKE ALL ON FUNCTION convay_private.studio_library_resolve(uuid,text,text),convay_private.studio_list_library(uuid,text,text),convay_private.studio_link_library_stored(uuid,text,int,jsonb,text,text,text,text,bytea),convay_private.studio_attachment_object(uuid,text,int,text,uuid) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION convay_private.studio_library_resolve(uuid,text,text),convay_private.studio_list_library(uuid,text,text),convay_private.studio_link_library_stored(uuid,text,int,jsonb,text,text,text,text,bytea,jsonb),convay_private.studio_attachment_object(uuid,text,int,text,uuid) FROM PUBLIC,anon,authenticated;

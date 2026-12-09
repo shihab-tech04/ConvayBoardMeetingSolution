@@ -412,6 +412,11 @@ BEGIN
  IF o->'root'->'agenda_studio'->>'template_confirmed'<>'false' OR NOT EXISTS(SELECT 1 FROM storage.objects WHERE name=path) THEN RAISE EXCEPTION 'unlink changed provider object or missed invalidation'; END IF;n:=n+1;
  IF (SELECT count(*) FROM public.convay_entity_records WHERE entity_key='bms.documents')<>1 THEN RAISE EXCEPTION 'staged upload created library record'; END IF;n:=n+1;
  IF has_function_privilege('authenticated','convay_private.studio_dispatch_phase1(uuid,text,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'private dispatcher exposed'; END IF;n:=n+1;
+ -- Office evidence is private, exact and mandatory. These are rejection
+ -- assertions only: positive real provider-byte evidence is exercised in Auth replay.
+ BEGIN PERFORM convay_private.studio_verify_file_bytes(decode('504b0304','hex'),'x.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document',4,encode(sha256(decode('504b0304','hex')),'hex'));RAISE EXCEPTION 'Office magic accepted without parser';EXCEPTION WHEN SQLSTATE '23503' THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_verify_file_bytes(decode('504b0304','hex'),'x.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document',4,encode(sha256(decode('504b0304','hex')),'hex'),'{"verifier":"convay-ooxml-v1","format":"xlsx","bytes":4,"sha256":"x"}');RAISE EXCEPTION 'Office mismatched evidence accepted';EXCEPTION WHEN SQLSTATE '23514' THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_verify_file_bytes(bytea,text,text,bigint,text,jsonb)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_complete_stored_attachment(uuid,text,int,jsonb,text,uuid,text,bytea,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Trusted verifier exposed';END IF;n:=n+1;
  -- Strict Rev08 terminal-status projection and tenant correlation.
  d:=convay_private.studio_read_draft(t,r,1);
  rq:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'expected_revision',NULL,'tenant_id',t,'args','{}'::jsonb);
@@ -461,7 +466,7 @@ BEGIN
  q:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_link',rq,'library-v1',bytes);
  IF q->>'ok'<>'true' OR convay_private.studio_attachment_object(t,r,1,k,(q->'data'->>'link_id')::uuid)->>'storage_version'<>'library-v1' THEN RAISE EXCEPTION 'private Library dispatch failed %',q; END IF;n:=n+1;
  IF convay_private.studio_dispatch_phase1_transfer(t,'attachment_link',rq,'library-v1',bytes) IS DISTINCT FROM q THEN RAISE EXCEPTION 'Library receipt not idempotent'; END IF;n:=n+1;
- IF has_function_privilege('authenticated','convay_private.studio_dispatch_phase1_transfer(uuid,text,jsonb,text,bytea)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_dispatch_phase1_internal(uuid,text,jsonb,boolean,text,bytea)','EXECUTE') THEN RAISE EXCEPTION 'private transfer dispatcher exposed'; END IF;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_dispatch_phase1_transfer(uuid,text,jsonb,text,bytea,jsonb)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_dispatch_phase1_internal(uuid,text,jsonb,boolean,text,bytea,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'private transfer dispatcher exposed'; END IF;n:=n+1;
  RAISE NOTICE 'C01_C06_PRIVATE_INTEGRATION_PASS % cases',n;
 END $$;
 
