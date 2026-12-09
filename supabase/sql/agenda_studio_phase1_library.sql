@@ -5,7 +5,7 @@
 -- grant policy, but never use a grant from another tenant or infer name identity.
 -- Unscoped legacy shares are not evidence of tenant access.
 CREATE OR REPLACE FUNCTION convay_private.studio_library_actor_allowed(p_tenant uuid,p_actor uuid,p_doc text) RETURNS boolean
-LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $
+LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
 DECLARE owner_id uuid; confidentiality text; grant_row jsonb; expiry timestamptz;
 BEGIN
  IF NOT convay_private.studio_user_has_grant(p_tenant,p_actor,'doc_view') THEN RETURN false; END IF;
@@ -33,7 +33,7 @@ BEGIN
   END;
  END LOOP;
  RETURN false;
-END $;
+END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_library_actor_allowed(uuid,uuid,text) FROM PUBLIC,anon,authenticated;
 
 CREATE OR REPLACE FUNCTION convay_private.studio_library_resolve(p_tenant uuid,p_document text,p_version text) RETURNS jsonb
