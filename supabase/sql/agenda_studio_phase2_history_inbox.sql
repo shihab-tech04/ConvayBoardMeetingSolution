@@ -121,3 +121,47 @@ BEGIN
  RETURN convay_private.studio_deliver_round_notification(p_event,p_recipient);
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_deliver_comment_notification(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+
+-- C14 exact-version notification navigation. Private until the public
+-- review boundary and current-session role checks are integrated.
+-- A delivered notification is not authorization: recheck current scope
+-- and frozen item identity on every navigation, including after revocation.
+CREATE FUNCTION convay_private.studio_resolve_notification_target(
+ p_tenant uuid,p_root text,p_version int,p_round int,p_item text DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
+DECLARE a uuid:=auth.uid(); v convay_private.studio_versions; s convay_private.studio_snapshots;
+ anchor text:=COALESCE(p_item,p_root); historical boolean;
+BEGIN
+ IF a IS NULL OR p_tenant IS NULL OR p_root IS NULL OR p_version IS NULL OR p_version<1
+ OR p_round IS DISTINCT FROM p_version
+ OR convay_private.studio_frozen_capacity(p_tenant,p_root,p_version,a) IS NULL THEN
+  RAISE EXCEPTION 'Notification target unavailable' USING ERRCODE='42501';
+ END IF;
+ SELECT * INTO STRICT v FROM convay_private.studio_versions
+ WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version;
+ SELECT * INTO STRICT s FROM convay_private.studio_snapshots
+ WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version;
+ IF anchor<>p_root AND NOT EXISTS(
+  SELECT 1 FROM jsonb_array_elements(s.content->'items') i WHERE i->>'id'=anchor
+ ) THEN RAISE EXCEPTION 'Notification target unavailable' USING ERRCODE='42501'; END IF;
+ -- Only the recipient's actual delivered event may resolve. An omitted item
+ -- means the root; it must never silently select an unrelated anchor.
+ IF NOT EXISTS(
+  SELECT 1 FROM convay_private.studio_notification_outbox q
+  JOIN convay_private.studio_events e USING(event_id)
+  JOIN public.convay_user_notifications n ON n.id=q.inbox_id AND n.recipient_user_id=q.recipient_id
+  WHERE q.recipient_id=a AND q.channel='in_app' AND q.state='sent'
+   AND e.tenant_id=p_tenant AND e.root_id=p_root AND e.version_no=p_version
+   AND e.action IN ('comment_post','send_submit','review_decision')
+   AND CASE WHEN e.action='comment_post' THEN e.data->>'item_id' ELSE e.root_id END=anchor
+   AND n.destination->>'main'='agenda-documents' AND n.destination->>'sub'='agenda-management'
+   AND n.destination->>'agenda_id'=p_root AND n.destination->>'version_no'=p_version::text
+   AND n.destination->>'item_id'=anchor
+ ) THEN RAISE EXCEPTION 'Notification target unavailable' USING ERRCODE='42501'; END IF;
+ historical:=v.archived_at IS NOT NULL OR v.state NOT IN ('Pending Approval','Partially Approved')
+ OR EXISTS(SELECT 1 FROM convay_private.studio_versions newer
+ WHERE newer.tenant_id=p_tenant AND newer.root_id=p_root AND newer.version_no>p_version);
+ RETURN jsonb_build_object('allowed',true,'root_id',p_root,'version_no',p_version,
+ 'round_no',p_round,'item_id',anchor,'stage','review','is_historical_only',historical);
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_resolve_notification_target(uuid,text,int,int,text) FROM PUBLIC,anon,authenticated,service_role;
