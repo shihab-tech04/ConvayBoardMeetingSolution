@@ -4,18 +4,18 @@ function assert(x:unknown,message="assertion failed"):asserts x{if(!x)throw new 
 const actor="11111111-1111-4111-8111-111111111111";
 const saved="<p>Saved content</p>";
 const payload={requestId:"req-123-abc",agendaId:"root",versionNumber:1,itemId:"item",action:"improve_writing",message:"Improve",contextScope:"current_item",provider:"gemini",model:"fixture",expectedRevision:"2",contentFingerprint:computeContentDigest(saved),itemContext:{currentDescription:saved,title:"UNTRUSTED TITLE"},maxOutputTokens:100};
-function fixture({authorized=true,verified=true,providerComplete=true}={}){
+function fixture({authorized=true,verified=true,providerComplete=true,authorizedRevision="2",description="Saved content"}={}){
  let calls=0,finish=0;const leases:string[]=[];
  const handler=createAgendaAiHandler({models:[{provider:"gemini",model:"fixture",key:"test"},{provider:"openai",model:"fixture",key:"test"}],
  authenticate:async b=>b==="test"?actor:null,
  rpc:async(name,args)=>{
   assert(args.p_actor===actor);
   if(name==="convay_agenda_ai_models")return authorized?[{provider:"gemini",model:"fixture"},{provider:"openai",model:"fixture"}]:[];
-  if(name==="convay_agenda_ai_begin"){leases.push(String(args.p_request));return {item_revision:"2",context:{title:"Authorized title",currentDescription:saved}};}
+  if(name==="convay_agenda_ai_begin"){leases.push(String(args.p_request));return {item_revision:authorizedRevision,context:{title:"Authorized title",currentDescription:saved}};}
   if(name==="convay_agenda_ai_finish"){finish++;return args.p_verify===true&&verified;}
   throw Error("unexpected rpc");
  },
- providerFetch:async(url,options)=>{calls++;const body=String(options?.body);assert(!body.includes("UNTRUSTED TITLE"));assert(body.includes("Authorized title"));assert(body.includes("Saved content"));
+ providerFetch:async(url,options)=>{calls++;const body=String(options?.body);assert(!body.includes("UNTRUSTED TITLE"));assert(!body.includes("UNTRUSTED OUTLINE"));assert(body.includes("Authorized title"));assert(body.includes(description));
   if(String(url).includes("openai.com"))return Response.json({choices:[{finish_reason:providerComplete?"stop":"length",message:{content:"<safe>"}}]});
   return Response.json({candidates:[{finishReason:providerComplete?"STOP":"MAX_TOKENS",content:{parts:[{text:"<safe>"}]}}]});
  }
@@ -35,6 +35,26 @@ Deno.test("authorization, consent, dirty content, truncated response and stale r
  x=fixture({verified:false});assert((await x.post()).status===409);
  x=fixture();const a=await x.handler(new Request("https://local/convay-agenda-ai?action=capabilities",{headers:{authorization:"Bearer test"}}));const c=await a.json();assert(c.models.length===2&&c.attachmentAnalysisEnabled===false);
 });
+Deno.test("consented working description is bound to its content and the authorized saved item revision",async()=>{
+ const dirty="<p>Working description with unsaved edits</p>";
+ const request={...payload,contentFingerprint:computeContentDigest(dirty),contextDisclosureConfirmed:true,
+  itemContext:{currentDescription:dirty,title:"UNTRUSTED TITLE",fullAgendaOutlineText:"UNTRUSTED OUTLINE"}};
+
+ const allowed=fixture({description:"Working description with unsaved edits"});
+ const response=await allowed.post(request);
+ assert(response.status===200&&(await response.json()).requestId===payload.requestId);
+ assert(allowed.counts().calls===1&&allowed.counts().finish===1);
+
+ const denied=fixture();
+ assert((await denied.post({...request,contextDisclosureConfirmed:false})).status===409);
+ assert((await denied.post({...request,contentFingerprint:payload.contentFingerprint})).status===409);
+ assert(denied.counts().calls===0&&denied.counts().finish===2);
+
+ const stale=fixture({authorizedRevision:"3"});
+ assert((await stale.post(request)).status===409);
+ assert(stale.counts().calls===0&&stale.counts().finish===1);
+});
+
 Deno.test("stable lease identity, no caller-supplied actor, and canonical fingerprint",async()=>{
  const x=fixture();await x.post();await x.post({...payload,p_actor:"other"});assert(x.counts().leases[0]===x.counts().leases[1]);
  const ui=await Deno.readTextFile("src/app/components/agenda/studio/agendaComposerStore.ts");const edge=await Deno.readTextFile("supabase/functions/_shared/agenda_studio_ai_fingerprint.ts");

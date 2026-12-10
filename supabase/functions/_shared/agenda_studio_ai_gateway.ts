@@ -114,12 +114,16 @@ export function createAgendaAiHandler(deps:Dependencies){
    lease=await leaseId(p.requestId);
    const data=await deps.rpc("convay_agenda_ai_begin",{p_actor:actor,p_request:lease,p_root:p.agendaId,p_version:p.versionNumber,p_item:p.itemId,p_revision:p.expectedRevision,p_provider:p.provider,p_model:p.model,p_scope:p.contextScope,p_confirm:p.confirm},abort.signal);
    leased=true;
-   if(!object(data)||!object(data.context)||data.item_revision!==p.expectedRevision||typeof data.context.currentDescription!=="string")return fail(503,"Authorized context unavailable.");
-   const saved=data.context.currentDescription;
-   if(computeContentDigest(saved)!==p.contentFingerprint||normalizeComparableHtml(saved)!==normalizeComparableHtml(p.currentDescription))
-    return fail(409,"Draft content changed or is unsaved. Save the current item before asking AI.");
-   if(count(JSON.stringify(data.context))>24000)return fail(400,"Authorized context exceeds the approved limit.");
-   let context=data.context;
+   if(!object(data)||!object(data.context)||typeof data.context.currentDescription!=="string")return fail(503,"Authorized context unavailable.");
+   if(data.item_revision!==p.expectedRevision)return fail(409,"Agenda item revision changed. Reload the item and generate again.");
+   if(computeContentDigest(p.currentDescription)!==p.contentFingerprint)return fail(409,"Agenda description no longer matches this request. Generate again.");
+
+   // Only this item's explicitly submitted working description can override
+   // saved context. SQL still owns the revision, metadata and expanded scope.
+   const dirty=normalizeComparableHtml(data.context.currentDescription)!==normalizeComparableHtml(p.currentDescription);
+   if(dirty&&!p.confirm)return fail(409,"Confirm sharing the current description before generating.");
+   let context=dirty?{...data.context,currentDescription:p.currentDescription}:data.context;
+   if(count(JSON.stringify(context))>24000)return fail(400,"Authorized context exceeds the approved limit.");
    if(p.contextScope==="attachments_authorized"){
     const args={p_actor:actor,p_request:lease,p_ids:p.attachmentIds};
     const resolve=async()=>{const x=await deps.rpc("convay_agenda_ai_attachment_claims",args,abort.signal);
