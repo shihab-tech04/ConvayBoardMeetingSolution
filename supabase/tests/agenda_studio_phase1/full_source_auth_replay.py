@@ -203,7 +203,7 @@ rootid=created["root_id"]
 assert created["version_no"]==1 and created["data"]["root"]["tenant_id"]==tenant
 assert public_studio(mt,"setup_create",new_create)==created
 create_lookup={"request_id":new_create["request_id"],"args":{"lookup_request_id":new_create["request_id"],"expected_operation":"setup_create"}}
-assert public_studio(mt,"result",create_lookup)["status"]=="committed"
+assert public_studio(mt,"result",create_lookup)==created
 def scoped(args,rev=None):
     return {"request_id":rid(),"root_id":rootid,"version_no":1,"expected_revision":rev,"tenant_id":tenant,"args":args}
 read=public_studio(mt,"draft_read",scoped({}))
@@ -222,10 +222,17 @@ save=scoped({"items":[{"item_id":itemid,"expected_revision":added["data"]["revis
 saved=public_studio(mt,"draft_save_batch",save)
 assert saved["ok"] is True and saved["committed"] is True and saved["status"]=="committed" and saved["draft_status"]=="Draft" and saved["data"]["items"][0]["estimated_duration"]=="25 min", saved
 assert public_studio(mt,"draft_save_batch",save)==saved
+# Recover the identical original mutation, not a fresh save or mutable draft status.
+save_lookup={"request_id":save["request_id"],"root_id":rootid,"version_no":1,"expected_revision":None,"tenant_id":tenant,"args":{"lookup_request_id":save["request_id"],"expected_operation":"draft_save_batch","expected_version_no":1}}
+assert public_studio(mt,"result",save_lookup)==saved
+for token in (ct,ot,rt,anon):
+    public_studio(token,"result",save_lookup,(401,403))
 assert public_studio(mt,"draft_read",scoped({}))["data"]==saved["data"]
 stale=scoped({"title":"Stale title","to_user_ids":[checker["id"]],"cc_user_ids":[]},created["revision"])
 conflict=public_studio(mt,"setup_update",stale)
 assert conflict["ok"] is False and conflict["code"]=="CONFLICT" and conflict["committed"] is False
+conflict_lookup={"request_id":stale["request_id"],"root_id":rootid,"version_no":1,"expected_revision":None,"tenant_id":tenant,"args":{"lookup_request_id":stale["request_id"],"expected_operation":"setup_update","expected_version_no":1}}
+assert public_studio(mt,"result",conflict_lookup)==conflict
 # A forged marker has no private write intent; tenant reassignment remains forbidden.
 forged2="studio-forged-"+rid()
 payload={"id":forged2,"agenda_id":forged2,"agenda_title":"Forbidden","agenda_reference":forged2,"agenda_level":1,"display_order":1,"approval_status":"Draft","studio_root_id":forged2,"studio_version_no":1}
