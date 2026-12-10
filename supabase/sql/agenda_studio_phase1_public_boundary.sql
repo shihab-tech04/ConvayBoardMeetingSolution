@@ -96,7 +96,18 @@ REVOKE ALL ON FUNCTION convay_private.studio_authenticated_entry(text,jsonb) FRO
 -- current active membership; the exposed wrapper has no direct table privilege.
 CREATE FUNCTION public.convay_agenda_studio(p_operation text,p_request jsonb) RETURNS jsonb
 LANGUAGE sql SECURITY INVOKER SET search_path='' AS $$
- SELECT convay_private.studio_authenticated_entry(p_operation,p_request)
+ -- The immutable internal receipt retains business state (Draft etc.).
+ -- The transport status must describe the commit, not business state:
+ -- the current React transport correctly treats a non-commit status as
+ -- an ambiguous outcome. Never normalize a rejected/unknown result.
+ WITH response AS MATERIALIZED (
+  SELECT convay_private.studio_authenticated_entry(p_operation,p_request) AS body
+ )
+ SELECT CASE WHEN body->'ok'='true'::jsonb AND body->'committed'='true'::jsonb
+  AND body->>'outcome'='committed' AND body->>'status'='Draft'
+  AND p_operation IN ('setup_create','setup_update','draft_save_batch','item_mutate','attachment_reserve','attachment_complete','attachment_link','attachment_unlink','template_confirm')
+ THEN body||jsonb_build_object('status','committed','draft_status',body->'status')
+ ELSE body END FROM response
 $$;
 REVOKE ALL ON FUNCTION public.convay_agenda_studio(text,jsonb) FROM PUBLIC,anon,authenticated,service_role;
 -- Schema USAGE is already part of the current guarded public wrapper pattern.
