@@ -399,3 +399,61 @@ BEGIN
  RETURN o||jsonb_build_object('operation',op,'status','committed','review_status',business_state,'data',d);
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_dispatch_review_mutation(uuid,text,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+
+-- C07 browser wire contract. The renderer/transport supplies verified bytes
+-- outside the browser envelope; this function is never granted to API roles.
+-- Validate the full browser manifest before the existing atomic transaction.
+CREATE FUNCTION convay_private.studio_dispatch_submit(p_tenant uuid,p_request jsonb,p_presentation jsonb,p_artifact_path text,p_storage_version text,p_artifact_bytes bytea)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+DECLARE a uuid:=convay_private.studio_require_maker(p_tenant); req uuid; r text; ver int; exp jsonb; args jsonb; d jsonb; v convay_private.studio_versions; mode text; k text; expected jsonb; got jsonb; o jsonb; state text;
+BEGIN
+ IF jsonb_typeof(p_request) IS DISTINCT FROM 'object'
+ OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_request) k1 WHERE k1 NOT IN ('request_id','root_id','version_no','expected_revision','tenant_id','args'))
+ OR jsonb_typeof(p_request->'request_id') IS DISTINCT FROM 'string' OR p_request->>'request_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+ OR jsonb_typeof(p_request->'root_id') IS DISTINCT FROM 'string' OR length(p_request->>'root_id') NOT BETWEEN 1 AND 180 OR p_request->>'root_id'<>btrim(p_request->>'root_id')
+ OR jsonb_typeof(p_request->'version_no') IS DISTINCT FROM 'number' OR p_request->>'version_no' !~ '^[1-9][0-9]{0,8}$'
+ OR jsonb_typeof(p_request->'args') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'Invalid submission wire envelope' USING ERRCODE='22023'; END IF;
+ IF p_request->>'tenant_id' IS NOT NULL AND (jsonb_typeof(p_request->'tenant_id') IS DISTINCT FROM 'string' OR p_request->>'tenant_id' IS DISTINCT FROM p_tenant::text)
+ THEN RAISE EXCEPTION 'Authorized submission required' USING ERRCODE='42501'; END IF;
+ req:=(p_request->>'request_id')::uuid;r:=p_request->>'root_id';ver:=(p_request->>'version_no')::int;exp:=p_request->'expected_revision';args:=p_request->'args';mode:=args->>'self_approve_mode';
+ PERFORM convay_private.studio_parse_revision(exp);
+ IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k1 WHERE k1 NOT IN ('to_user_ids','cc_user_ids','subject','message','template_key','template_revision','content_sha256','item_ids','library_link_ids','staged_upload_ids','self_approve_mode'))
+ OR NOT (args ? 'self_approve_mode') OR (mode IS NOT NULL AND (jsonb_typeof(args->'self_approve_mode') IS DISTINCT FROM 'string' OR mode NOT IN ('sole','partial')))
+ THEN RAISE EXCEPTION 'Invalid submission wire arguments' USING ERRCODE='22023'; END IF;
+ FOREACH k IN ARRAY ARRAY['to_user_ids','cc_user_ids','item_ids','library_link_ids','staged_upload_ids'] LOOP
+  IF jsonb_typeof(args->k) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'Missing submission manifest' USING ERRCODE='22023'; END IF;
+  IF EXISTS(SELECT 1 FROM jsonb_array_elements(args->k) x WHERE jsonb_typeof(x) IS DISTINCT FROM 'string' OR length(x#>>'{}') NOT BETWEEN 1 AND 180)
+  THEN RAISE EXCEPTION 'Invalid submission manifest identity' USING ERRCODE='22023'; END IF;
+ END LOOP;
+ IF mode IS NOT NULL AND (NOT (args->'to_user_ids' ? a::text) OR (mode='sole') IS DISTINCT FROM (jsonb_array_length(args->'to_user_ids')=1))
+ THEN RAISE EXCEPTION 'Self approval mode does not match exact To set' USING ERRCODE='22023'; END IF;
+ -- Same lock order as the underlying immutable request transaction.
+ PERFORM pg_advisory_xact_lock(hashtextextended(p_tenant::text||':'||a::text||':send_submit:'||req::text,0));
+ PERFORM 1 FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=p_tenant AND record_id=r FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Draft unavailable' USING ERRCODE='42501'; END IF;
+ SELECT * INTO v FROM convay_private.studio_versions WHERE tenant_id=p_tenant AND root_id=r AND version_no=ver AND created_by=a FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Draft unavailable' USING ERRCODE='42501'; END IF;
+ IF v.state='Draft' THEN
+  d:=convay_private.studio_read_draft(p_tenant,r,ver);
+ ELSE
+  IF convay_private.studio_frozen_capacity(p_tenant,r,ver,a) IS NULL OR NOT EXISTS(SELECT 1 FROM convay_private.studio_requests z WHERE z.tenant_id=p_tenant AND z.root_id=r AND z.version_no=ver AND z.actor_id=a AND z.operation='send_submit' AND z.request_id=req)
+  THEN RAISE EXCEPTION 'Exact original submission required' USING ERRCODE='42501'; END IF;
+  SELECT content INTO STRICT d FROM convay_private.studio_snapshots WHERE tenant_id=p_tenant AND root_id=r AND version_no=ver;
+ END IF;
+ FOREACH k IN ARRAY ARRAY['item_ids','library_link_ids','staged_upload_ids'] LOOP
+  SELECT COALESCE(jsonb_agg(x ORDER BY x COLLATE "C"),'[]') INTO got FROM jsonb_array_elements_text(args->k) x;
+  SELECT COALESCE(jsonb_agg(x ORDER BY x COLLATE "C"),'[]') INTO expected FROM (
+   SELECT e->>CASE k WHEN 'staged_upload_ids' THEN 'upload_id' ELSE 'id' END AS x
+   FROM jsonb_array_elements(CASE k WHEN 'item_ids' THEN d->'items' WHEN 'library_link_ids' THEN d->'links' ELSE d->'staged_attachments' END) e
+  ) ids;
+  IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION 'Submission manifest changed: %',k USING ERRCODE='40001'; END IF;
+ END LOOP;
+ o:=convay_private.studio_submit_review(p_tenant,r,ver,req,exp,(args-ARRAY['item_ids','library_link_ids','staged_upload_ids','self_approve_mode'])||jsonb_build_object('self_approve',mode IS NOT NULL),p_presentation,p_artifact_path,p_storage_version,p_artifact_bytes);
+ state:=o->>'status';
+ IF o->'ok' IS DISTINCT FROM 'true'::jsonb OR o->'committed' IS DISTINCT FROM 'true'::jsonb OR o->>'outcome' IS DISTINCT FROM 'committed'
+ OR o->>'request_id' IS DISTINCT FROM req::text OR o->>'operation' IS DISTINCT FROM 'send_submit'
+ OR o->>'root_id' IS DISTINCT FROM r OR o->'version_no' IS DISTINCT FROM to_jsonb(ver)
+ OR state NOT IN ('Pending Approval','Partially Approved','Approved') THEN RAISE EXCEPTION 'Submission receipt mismatch' USING ERRCODE='23514'; END IF;
+ RETURN o||jsonb_build_object('status','committed','review_status',state,'data',(o->'data'-'status')||jsonb_build_object('approval_status',state,'round_version',ver,'committed',true));
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_dispatch_submit(uuid,jsonb,jsonb,text,text,bytea) FROM PUBLIC,anon,authenticated,service_role;

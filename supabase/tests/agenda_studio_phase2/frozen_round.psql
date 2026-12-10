@@ -211,6 +211,15 @@ BEGIN
  INSERT INTO storage.buckets VALUES('agenda-artifacts',false,15728640);
  INSERT INTO storage.objects VALUES('agenda-artifacts',path,'v1',jsonb_build_object('size',octet_length(bytes),'mimetype','application/pdf'));
  BEGIN PERFORM convay_private.studio_submit_review(t,r,1,req,rev,q||'{"subject":"Changed"}'::jsonb,p,path,'v1',bytes);RAISE EXCEPTION 'Changed cover submitted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ receipt:=jsonb_build_object('request_id',req,'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',rev,'args',(q-'self_approve')||jsonb_build_object('item_ids',jsonb_build_array(i),'library_link_ids','[]'::jsonb,'staged_upload_ids',jsonb_build_array(up,up),'self_approve_mode',NULL));
+ BEGIN PERFORM convay_private.studio_dispatch_submit(t,jsonb_set(receipt,'{args,staged_upload_ids}',jsonb_build_array(up)),p,path,'v1',bytes);RAISE EXCEPTION 'Missing repeated staged association accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_submit(t,jsonb_set(receipt,'{args,item_ids}','[]'),p,path,'v1',bytes);RAISE EXCEPTION 'Missing item accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_submit(t,jsonb_set(receipt,'{args,self_approve_mode}','"sole"'),p,path,'v1',bytes);RAISE EXCEPTION 'Incorrect self mode accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ x:=convay_private.studio_dispatch_submit(t,receipt,p,path,'v1',bytes);
+ IF x->>'status' IS DISTINCT FROM 'committed' OR x->'data'->>'approval_status' IS DISTINCT FROM 'Pending Approval' THEN RAISE EXCEPTION 'Submission wire mismatch %',x;END IF;n:=n+1;
+ IF convay_private.studio_dispatch_submit(t,receipt,p,path,'v1',bytes) IS DISTINCT FROM x THEN RAISE EXCEPTION 'Submission wire replay mismatch';END IF;n:=n+1;
+ IF convay_private.studio_dispatch_review_mutation(t,'result',receipt||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',req,'expected_operation','send_submit','expected_version_no',1))) IS DISTINCT FROM x THEN RAISE EXCEPTION 'Submission wire lookup mismatch';END IF;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_dispatch_submit(uuid,jsonb,jsonb,text,text,bytea)','EXECUTE') OR has_function_privilege('service_role','convay_private.studio_dispatch_submit(uuid,jsonb,jsonb,text,text,bytea)','EXECUTE') THEN RAISE EXCEPTION 'Trusted submission exposed';END IF;n:=n+1;
  o:=convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes);
  IF o->>'status'<>'Pending Approval' OR o->>'committed'<>'true' OR (SELECT count(*) FROM convay_private.studio_recipients WHERE tenant_id=t AND root_id=r AND kind='to')<>2 THEN RAISE EXCEPTION 'Submission incorrect %',o;END IF;n:=n+1;
  IF convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Duplicate submission';END IF;n:=n+1;
