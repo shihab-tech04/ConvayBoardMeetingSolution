@@ -17,13 +17,13 @@ tenant, foreign, mt, ct, ot, rt, anon, rid, rootid, scoped = (ns[x] for x in ("t
 # No fixture trigger substitutions. The actual legacy functions and tracker
 # must accept the narrowly scoped compatibility changes or the test fails.
 names = ["frozen_round", "comments_history", "history_inbox", "submit_vote", "lifecycle", "revision", "revision_legacy_compat", "ai", "public_boundary", "transfer_gateway"]
-install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_browser.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_notification_delivery.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_frozen_attachment.sql").read_text()
+install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_browser.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_notification_delivery.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_frozen_attachment.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_binding_rpc.sql").read_text()
 before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + install + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
 sql("BEGIN;\n" + install + "\nCOMMIT;")
 after = sql(inventory, tuples=True)
-allowed_functions = {"studio_authenticated_entry", "studio_guard_registry_write", "studio_guard_registry_mutation", "studio_guard_attachment_pin", "studio_attachment_object", "studio_claim_transfer_ticket", "studio_read_draft", "studio_resolve_tenant_context", "studio_dispatch_phase1_internal", "guard_agenda_role_and_parent_approval", "guard_approved_agenda_content", "enforce_entity_state_transition", "track_entity_change"}
+allowed_functions = {"studio_authenticated_entry", "studio_guard_registry_write", "studio_guard_registry_mutation", "studio_guard_attachment_pin", "studio_attachment_object", "studio_claim_transfer_ticket", "studio_read_draft", "studio_resolve_tenant_context", "deny_unactivated_tenant_claim", "studio_dispatch_phase1_internal", "guard_agenda_role_and_parent_approval", "guard_approved_agenda_content", "enforce_entity_state_transition", "track_entity_change"}
 missing = [json.loads(x) for x in set(before.splitlines()) - set(after.splitlines())]
 for row in missing:
     assert (row[0] == "function" and row[2] in allowed_functions) or (row[0] == "constraint" and row[2].startswith("studio_")), row
@@ -136,3 +136,8 @@ for token in (mt,ct,ot,rt,anon):
     ns["rpc"]("convay_agenda_notification_retry",token,{"p_limit":1},(401,403,404))
 ns["ns"]["call"]("/rest/v1/rpc/convay_agenda_notification_retry",service,{"p_limit":1},expected=(403,),service_call=True)
 print("C14_SERVICE_RETRY_DISABLED_AND_AUTH_DENIAL_PASS",flush=True)
+
+# An ordinary authenticated draft is not an approved meeting binding source.
+for token in (mt,ct,ot,rt,anon):
+    public_studio(token,"meeting_bind_approved",scoped({"meeting_id":"unavailable","expected_meeting_revision":"1","agenda_root_id":rootid,"approved_version_no":1,"approved_content_sha256":"0"*64},"1"),(401,403))
+print("C15_FULL_SOURCE_UNAUTHORIZED_BINDING_DENIAL_PASS",flush=True)

@@ -769,4 +769,29 @@ BEGIN
  UPDATE convay_private.studio_runtime_contract SET private_transfer_enabled=false,c05_browser_enabled=false,private_transfer_origin=NULL WHERE singleton;
  RAISE NOTICE 'C05_FROZEN_PARTICIPANT_ATTACHMENT_PASS % cases',n;
 END $$;
+\ir ../../sql/agenda_studio_phase3_meeting_binding_rpc.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; r text; h text; mid text:='studio-c15-rpc-meeting'; q jsonb; o jsonb; rev bigint; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ SELECT record_id INTO STRICT r FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=t AND payload->>'agenda_title'='Terminal fixture self_partial';
+ SELECT content_sha256 INTO STRICT h FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetings',mid,t,a,jsonb_build_object('id',mid,'meeting_id',mid,'approval_status','Draft','governance_body_id','body-1','agenda_count','0')) RETURNING revision INTO rev;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',rev::text,'args',jsonb_build_object('meeting_id',mid,'expected_meeting_revision',rev::text,'agenda_root_id',r,'approved_version_no',1,'approved_content_sha256',h));
+ BEGIN PERFORM public.convay_agenda_studio('meeting_bind_approved',q);RAISE EXCEPTION 'Disabled C15 accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=true WHERE singleton;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('meeting_bind_approved',q);RAISE EXCEPTION 'Unauthorized C15 accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('meeting_bind_approved',q||jsonb_build_object('expected_revision','99999','args',(q->'args')||jsonb_build_object('expected_meeting_revision','99999')));RAISE EXCEPTION 'Stale meeting revision accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ o:=public.convay_agenda_studio('meeting_bind_approved',q);
+ IF o->>'status' IS DISTINCT FROM 'committed' OR o->'data'->>'meeting_revision' IS DISTINCT FROM (rev+1)::text OR o->'data'->>'bound_content_sha256' IS DISTINCT FROM h THEN RAISE EXCEPTION 'C15 binding ACK mismatch %',o;END IF;n:=n+1;
+ IF NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND record_id=o->'data'->>'binding_id' AND payload->>'approved_content_sha256'=h)
+ OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND record_id=mid AND revision=rev+1 AND payload->>'agenda_count'='1') THEN RAISE EXCEPTION 'C15 persisted readback mismatch';END IF;n:=n+1;
+ IF public.convay_agenda_studio('meeting_bind_approved',q) IS DISTINCT FROM o THEN RAISE EXCEPTION 'C15 replay diverged';END IF;n:=n+1;
+ IF public.convay_agenda_studio('result',q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','meeting_bind_approved','expected_version_no',1))) IS DISTINCT FROM o THEN RAISE EXCEPTION 'C15 result lookup diverged';END IF;n:=n+1;
+ IF EXISTS(SELECT 1 FROM convay_private.studio_meeting_link_intent) OR has_function_privilege('authenticated','convay_private.studio_bind_approved_meeting(text,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Binding authority leaked';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=false WHERE singleton;
+ RAISE NOTICE 'C15_EXISTING_MEETING_BINDING_RPC_PASS % cases',n;
+END $$;
 ROLLBACK;
