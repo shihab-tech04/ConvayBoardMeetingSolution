@@ -216,7 +216,7 @@ export function validateAgendaAiRequestLimits(
 
   if (
     (request.contextScope === "full_agenda" || request.contextScope === "attachments_authorized") &&
-    request.contextDisclosureConfirmed === false
+    request.contextDisclosureConfirmed !== true
   ) {
     return "Confirm expanded context disclosure before sending this AI request.";
   }
