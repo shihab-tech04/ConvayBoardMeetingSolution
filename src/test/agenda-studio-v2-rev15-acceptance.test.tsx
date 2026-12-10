@@ -37,6 +37,8 @@ import {
 } from "../app/pages/return-register/meetingAgendaProjection";
 import { buildMeetingDocumentPlan } from "../app/pages/return-register/meetingDocumentPlan";
 import { normalizeDraftRelationships } from "../app/pages/return-register/draftRelationshipPayload";
+import { readDocumentReadiness } from "../app/pages/return-register/documentReadiness";
+import { validateAgendaAiRequestLimits } from "../app/components/agenda/studio/agendaAiAdapter";
 
 vi.mock("sonner", () => ({
   toast: {
@@ -835,5 +837,72 @@ describe("Agenda Studio V2.0 â€” Rev15 Journey-First Closure (S1, S2, S3 & J01â€
     expect(
       buildMeetingDocumentPlan(mismatchedPinEntry, [], allAgendas, [], documents, versions).errors.length,
     ).toBeGreaterThan(0);
+
+    // 5. readDocumentReadiness pins Studio meeting links to frozen v1 snapshot attachments (never live v2 agendaDocs or unpinned Studio links)
+    const readinessDocs = [
+      {
+        id: "DOC-POLICY",
+        doc_id: "DOC-POLICY",
+        doc_name: "Treasury Policy Paper",
+        version: "2.0",
+        related_meeting: "",
+        related_agenda: "",
+        current_version_id: "VER-2",
+        original_file_ref: "storage/v2",
+      },
+      {
+        id: "DOC-DRAFT-LEAK",
+        doc_id: "DOC-DRAFT-LEAK",
+        doc_name: "Unapproved Working Draft Attachment",
+        version: "1.0",
+        related_meeting: "",
+        related_agenda: "AGD-PIN-V1V2",
+        original_file_ref: "storage/draft",
+      },
+    ];
+    const readinessVersions = [
+      { id: "VER-1", version_id: "VER-1", document_id: "DOC-POLICY", version_number: "1.0", content_ref: "storage/v1" },
+      { id: "VER-2", version_id: "VER-2", document_id: "DOC-POLICY", version_number: "2.0", content_ref: "storage/v2" },
+    ];
+    const liveMutatedAgendaDocs = [
+      { id: "LIVE-L1", agenda_id: "AGD-PIN-V1V2", document_id: "DOC-DRAFT-LEAK" },
+    ];
+    const pinnedReadiness = readDocumentReadiness(
+      "MTG-V1",
+      allAgendas,
+      [{ meeting_id: "MTG-V1", agenda_id: "AGD-PIN-V1V2", approved_version_no: 1, approved_content_sha256: SHA_V1 }],
+      [],
+      liveMutatedAgendaDocs,
+      readinessDocs,
+      readinessVersions,
+    );
+    expect(pinnedReadiness.map((r) => [r.documentId, r.version, r.status])).toEqual([
+      ["DOC-POLICY", "1.0", "reference_present"],
+    ]);
+    const unpinnedReadiness = readDocumentReadiness(
+      "MTG-UNPINNED",
+      allAgendas,
+      [{ meeting_id: "MTG-UNPINNED", agenda_id: "AGD-PIN-V1V2" }],
+      [],
+      liveMutatedAgendaDocs,
+      readinessDocs,
+      readinessVersions,
+    );
+    expect(unpinnedReadiness).toEqual([]);
+
+    // 6. J02 AI expanded context scope fails closed when contextDisclosureConfirmed is omitted
+    const omittedConsentErr = validateAgendaAiRequestLimits({
+      requestId: "REQ-CONSENT-OMITTED",
+      agendaId: "AGD-PIN-V1V2",
+      versionNumber: 1,
+      itemId: "AGD-PIN-V1V2",
+      action: "summarize",
+      message: "Summarize this agenda",
+      contextScope: "full_agenda",
+      provider: "gemini",
+      model: "gemini-2.5-flash",
+      itemContext: { title: "Policy", serial: "1" },
+    });
+    expect(omittedConsentErr).toMatch(/confirm expanded context disclosure/i);
   });
 });

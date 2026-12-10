@@ -1,7 +1,17 @@
 // Read-only meeting-scoped material projection. A metadata reference is NOT
 // proof of a successful download, a document grant, or an approved policy.
-type Agenda = { id: string; agenda_id: string; parent_agenda_id?: string };
-type AgendaLink = { meeting_id: string; agenda_id: string };
+import type { AgendaSubmission } from "../../data/boardMeetingData";
+import { selectBindableApprovedAgendaVersion } from "../../components/agenda/studio/agendaLifecycleIntegration";
+import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
+
+type Agenda = { id: string; agenda_id: string; parent_agenda_id?: string } & Partial<AgendaSubmission>;
+type AgendaLink = {
+  meeting_id: string;
+  agenda_id: string;
+  approved_version_no?: number;
+  approved_content_sha256?: string;
+  snapshot_sha256?: string;
+};
 type MeetingDoc = { id: string; meeting_id: string; document_id: string; version: string; document_version_id?: string; source: "agenda" | "additional"; source_agenda_id?: string; display_order: number };
 type AgendaDoc = { id: string; agenda_id: string; document_id: string; document_version_id?: string };
 type Document = { id: string; doc_id: string; doc_name: string; version: string; related_meeting: string; related_agenda: string; current_version_id?: string; original_file_ref?: string; content_body?: string };
@@ -9,13 +19,56 @@ type Version = { id: string; version_id: string; document_id: string; version_nu
 export type ReadinessMaterial = { key: string; documentId: string; title: string; source: string; version: string; inSnapshot: boolean; status: "reference_present" | "missing_content" | "unavailable_document" | "unavailable_version" };
 const nonempty = (s: string | undefined) => Boolean(s?.trim());
 export function readDocumentReadiness(meetingId: string, agendas: readonly Agenda[], agendaLinks: readonly AgendaLink[], meetingDocs: readonly MeetingDoc[], agendaDocs: readonly AgendaDoc[], documents: readonly Document[], versions: readonly Version[]) {
-  const agendaIds = new Set(agendaLinks.filter(l => l.meeting_id === meetingId).map(l => l.agenda_id));
+  const meetingLinks = agendaLinks.filter(l => l.meeting_id === meetingId);
+  const legacyAgendaIds = new Set<string>();
+  const studioSnapshotAgendaDocs: Array<{ document_id: string; document_version_id?: string }> = [];
+
+  for (const link of meetingLinks) {
+    const matchedRoot = agendas.find(a => a.id === link.agenda_id || a.agenda_id === link.agenda_id);
+    if (
+      matchedRoot &&
+      isStudioManagedAgendaTree(matchedRoot as AgendaSubmission, agendas as readonly AgendaSubmission[])
+    ) {
+      const pinnedVer = link.approved_version_no;
+      const pinnedSha = link.approved_content_sha256 ?? link.snapshot_sha256;
+      const hasValidPins =
+        pinnedVer !== undefined &&
+        Number.isInteger(pinnedVer) &&
+        pinnedVer >= 1 &&
+        typeof pinnedSha === "string" &&
+        /^[0-9a-f]{64}$/i.test(pinnedSha);
+      if (!hasValidPins) {
+        // Fail closed for unpinned Studio-managed agenda links: never fall back to mutable live draft docs.
+        continue;
+      }
+      const bindCheck = selectBindableApprovedAgendaVersion(
+        matchedRoot as AgendaSubmission,
+        undefined,
+        { pinnedVersionNo: pinnedVer, pinnedContentSha256: pinnedSha },
+      );
+      if (!bindCheck.eligible || !bindCheck.candidate) {
+        continue;
+      }
+      const snapLinks = bindCheck.candidate.approvedSnapshot.attachment_links ?? [];
+      for (const sl of snapLinks) {
+        const rec = sl as { origin?: string; document_id?: string; document_version_id?: string; version_id?: string };
+        if (rec.origin === "staged" || typeof rec.document_id !== "string" || !rec.document_id.trim()) continue;
+        studioSnapshotAgendaDocs.push({
+          document_id: rec.document_id,
+          document_version_id: rec.document_version_id || rec.version_id || undefined,
+        });
+      }
+    } else {
+      legacyAgendaIds.add(link.agenda_id);
+    }
+  }
+
   let changed = true;
   while (changed) {
     changed = false;
     for (const a of agendas) {
-      if (agendaIds.has(a.id) || agendaIds.has(a.agenda_id) || (a.parent_agenda_id && agendaIds.has(a.parent_agenda_id))) {
-        for (const id of [a.id, a.agenda_id]) if (id && !agendaIds.has(id)) { agendaIds.add(id); changed = true; }
+      if (legacyAgendaIds.has(a.id) || legacyAgendaIds.has(a.agenda_id) || (a.parent_agenda_id && legacyAgendaIds.has(a.parent_agenda_id))) {
+        for (const id of [a.id, a.agenda_id]) if (id && !legacyAgendaIds.has(id)) { legacyAgendaIds.add(id); changed = true; }
       }
     }
   }
@@ -66,11 +119,14 @@ export function readDocumentReadiness(meetingId: string, agendas: readonly Agend
     snapshotDocs.add(canonical(link.document_id));
     add(link.document_id, link.source === "agenda" ? "Meeting agenda" : "Additional meeting document", true, link.version, link.document_version_id);
   }
-  for (const link of agendaDocs.filter(l => agendaIds.has(l.agenda_id))) {
+  for (const link of studioSnapshotAgendaDocs) {
+    if (!snapshotDocs.has(canonical(link.document_id))) add(link.document_id, "Agenda reference — not in saved meeting links", false, undefined, link.document_version_id);
+  }
+  for (const link of agendaDocs.filter(l => legacyAgendaIds.has(l.agenda_id))) {
     if (!snapshotDocs.has(canonical(link.document_id))) add(link.document_id, "Agenda reference — not in saved meeting links", false, undefined, link.document_version_id);
   }
   // Legacy metadata is a reference only, not proof of an attached meeting document.
-  for (const doc of documents.filter(d => d.related_meeting === meetingId || (d.related_agenda && agendaIds.has(d.related_agenda)))) {
+  for (const doc of documents.filter(d => d.related_meeting === meetingId || (d.related_agenda && legacyAgendaIds.has(d.related_agenda)))) {
     if (!result.some(m => m.documentId === doc.doc_id)) add(doc.doc_id, "Legacy reference — not in saved meeting links", false);
   }
   return result;
