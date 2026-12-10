@@ -237,6 +237,54 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_project_frozen_snapshot(uuid,text,int) FROM PUBLIC,anon,authenticated,service_role;
 
+-- Current React readback calls draft_read even after a round is frozen.
+-- Construct a read-only tree from the exact frozen projection, never the mutable
+-- registry. Root revision is the current round revision; child revisions retain
+-- their frozen source identities and are not write authorization.
+CREATE FUNCTION convay_private.studio_project_frozen_tree(p_tenant uuid,p_root text,p_version int)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
+DECLARE a uuid:=auth.uid(); v convay_private.studio_versions; s convay_private.studio_snapshots;
+ snap jsonb; root jsonb; meta jsonb; revs jsonb; comments jsonb; timeline jsonb; staged jsonb;
+BEGIN
+ snap:=convay_private.studio_project_frozen_snapshot(p_tenant,p_root,p_version)->'snapshot';
+ SELECT * INTO STRICT v FROM convay_private.studio_versions WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version;
+ SELECT * INTO STRICT s FROM convay_private.studio_snapshots WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version;
+ root:=snap->'root'; meta:=root->'agenda_studio'; revs:=s.content->'revisions'; staged:=s.content->'staged_attachments';
+ IF jsonb_typeof(revs) IS DISTINCT FROM 'object' OR NOT (revs ? p_root)
+ OR EXISTS(SELECT 1 FROM jsonb_array_elements(snap->'items') i WHERE NOT (revs ? (i->>'id')))
+ OR EXISTS(SELECT 1 FROM jsonb_each_text(revs) r WHERE r.value IS NULL OR r.value !~ '^[0-9]+$')
+ THEN RAISE EXCEPTION 'Invalid frozen tree revision identity' USING ERRCODE='23514'; END IF;
+ revs:=revs||jsonb_build_object(p_root,v.revision::text);
+ SELECT COALESCE(jsonb_agg(jsonb_build_object('id',c.comment_id,'round_version',p_version,
+ 'version_label','v'||p_version::text,'item_id',NULLIF(c.item_id,p_root),
+ 'item_title',CASE WHEN c.item_id=p_root THEN NULL ELSE (SELECT i->>'agenda_title' FROM jsonb_array_elements(snap->'items') i WHERE i->>'id'=c.item_id) END,
+ 'author_id',c.author_id,'author_name',CASE WHEN c.author_id=v.created_by THEN root->>'submitted_by' ELSE r.metadata->>'name' END,
+ 'author_role',COALESCE(r.metadata->>'role',''),
+ 'author_capacity',CASE c.author_capacity WHEN 'to' THEN 'approver' ELSE c.author_capacity END,
+ 'body',c.body,'parent_comment_id',c.parent_comment_id,'created_at',c.created_at) ORDER BY c.created_at,c.comment_id),'[]') INTO comments
+ FROM convay_private.studio_comments c LEFT JOIN convay_private.studio_recipients r
+ ON (r.tenant_id,r.root_id,r.version_no,r.user_id)=(c.tenant_id,c.root_id,c.version_no,c.author_id)
+ WHERE c.tenant_id=p_tenant AND c.root_id=p_root AND c.version_no=p_version;
+ SELECT COALESCE(jsonb_agg(jsonb_build_object('id',e.event_id,'version_number',p_version,
+ 'actor_id',e.actor_id,'actor_name',CASE WHEN e.actor_id=v.created_by THEN root->>'submitted_by' ELSE r.metadata->>'name' END,
+ 'actor_role',COALESCE(r.metadata->>'role',''),
+ 'actor_capacity',CASE WHEN e.actor_id=v.created_by AND e.action='review_decision' THEN 'admin_dual' WHEN e.actor_id=v.created_by THEN 'maker' WHEN r.kind='to' THEN 'approver' WHEN r.kind='cc' THEN 'cc' ELSE 'system' END,
+ 'action',e.action,'status_from',COALESCE(e.data->>'status_from',CASE WHEN e.action='send_submit' THEN 'Draft' ELSE '' END),
+ 'status_to',COALESCE(e.data->>'status_to',''),'reason',d.reason,'note',d.note,'server_time',e.occurred_at) ORDER BY e.occurred_at,e.event_id),'[]') INTO timeline
+ FROM convay_private.studio_events e LEFT JOIN convay_private.studio_recipients r
+ ON (r.tenant_id,r.root_id,r.version_no,r.user_id)=(e.tenant_id,e.root_id,e.version_no,e.actor_id)
+ LEFT JOIN convay_private.studio_decisions d ON (d.tenant_id,d.root_id,d.version_no,d.user_id)=(e.tenant_id,e.root_id,e.version_no,e.actor_id) AND e.action='review_decision'
+ WHERE e.tenant_id=p_tenant AND e.root_id=p_root AND e.version_no=p_version;
+ meta:=meta||jsonb_build_object('business_version',p_version,'round_version',p_version,
+ 'approved_version',CASE WHEN v.state='Approved' THEN to_jsonb(p_version) ELSE meta->'approved_version' END,
+ 'recipients_to',snap->'recipients_to','recipients_cc',snap->'recipients_cc','round_decisions',snap->'decisions',
+ 'comments',comments,'timeline',timeline,'snapshots',jsonb_build_array(snap),'staged_attachments',staged);
+ root:=root||jsonb_build_object('agenda_studio',meta,'archived_at',v.archived_at);
+ RETURN jsonb_build_object('root',root,'items',snap->'items','revisions',revs,'links',s.content->'links',
+ 'staged_attachments',staged,'read_only',true,'tenant_id',p_tenant,'actor_id',a,'version_no',p_version);
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_project_frozen_tree(uuid,text,int) FROM PUBLIC,anon,authenticated,service_role;
+
 -- C11/C14 typed browser wire adapter. Tenant is resolved by the trusted
 -- gateway, never by the request hint. No public route or grant is enabled.
 CREATE FUNCTION convay_private.studio_dispatch_frozen_read(p_tenant uuid,p_operation text,p_request jsonb)
@@ -244,7 +292,7 @@ RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
 DECLARE a uuid:=auth.uid(); req uuid; r text; ver int; args jsonb; d jsonb; v convay_private.studio_versions;
 BEGIN
  IF a IS NULL OR p_tenant IS NULL THEN RAISE EXCEPTION 'Authorized frozen read required' USING ERRCODE='42501'; END IF;
- IF p_operation IS NULL OR p_operation NOT IN ('version_read_exact','notifications_resolve')
+ IF p_operation IS NULL OR p_operation NOT IN ('version_read_exact','notifications_resolve','draft_read')
  OR jsonb_typeof(p_request) IS DISTINCT FROM 'object'
  OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_request) k WHERE k NOT IN ('request_id','root_id','version_no','expected_revision','tenant_id','args'))
  OR jsonb_typeof(p_request->'request_id') IS DISTINCT FROM 'string'
@@ -252,8 +300,8 @@ BEGIN
  OR jsonb_typeof(p_request->'root_id') IS DISTINCT FROM 'string'
  OR length(p_request->>'root_id') NOT BETWEEN 1 AND 180
  OR p_request->>'root_id'<>btrim(p_request->>'root_id')
- OR jsonb_typeof(p_request->'version_no') IS DISTINCT FROM 'number'
- OR p_request->>'version_no' !~ '^[1-9][0-9]{0,8}$'
+ OR (NOT (p_operation='draft_read' AND p_request->>'version_no' IS NULL) AND
+ (jsonb_typeof(p_request->'version_no') IS DISTINCT FROM 'number' OR p_request->>'version_no' !~ '^[1-9][0-9]{0,8}$'))
  OR p_request->>'expected_revision' IS NOT NULL
  OR jsonb_typeof(p_request->'args') IS DISTINCT FROM 'object'
  THEN RAISE EXCEPTION 'Invalid frozen read envelope' USING ERRCODE='22023'; END IF;
@@ -261,9 +309,16 @@ BEGIN
   (jsonb_typeof(p_request->'tenant_id') IS DISTINCT FROM 'string' OR p_request->>'tenant_id' IS DISTINCT FROM p_tenant::text)
  THEN RAISE EXCEPTION 'Authorized frozen read required' USING ERRCODE='42501'; END IF;
  req:=(p_request->>'request_id')::uuid; r:=p_request->>'root_id'; ver:=(p_request->>'version_no')::int; args:=p_request->'args';
+ -- Null version means the current lineage only, never an older authorized fallback.
+ IF p_operation='draft_read' AND ver IS NULL THEN
+  SELECT max(version_no) INTO ver FROM convay_private.studio_versions WHERE tenant_id=p_tenant AND root_id=r;
+ END IF;
  IF convay_private.studio_frozen_capacity(p_tenant,r,ver,a) IS NULL THEN RAISE EXCEPTION 'Authorized frozen read required' USING ERRCODE='42501'; END IF;
  SELECT * INTO STRICT v FROM convay_private.studio_versions WHERE tenant_id=p_tenant AND root_id=r AND version_no=ver;
- IF p_operation='version_read_exact' THEN
+ IF p_operation='draft_read' THEN
+  IF args IS DISTINCT FROM '{}'::jsonb THEN RAISE EXCEPTION 'Invalid tree read arguments' USING ERRCODE='22023'; END IF;
+  d:=convay_private.studio_project_frozen_tree(p_tenant,r,ver);
+ ELSIF p_operation='version_read_exact' THEN
   IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k<>'version_no')
    OR args->'version_no' IS DISTINCT FROM to_jsonb(ver)
   THEN RAISE EXCEPTION 'Exact version argument required' USING ERRCODE='22023'; END IF;
