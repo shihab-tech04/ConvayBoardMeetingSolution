@@ -165,3 +165,74 @@ BEGIN
  'round_no',p_round,'item_id',anchor,'stage','review','is_historical_only',historical);
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_resolve_notification_target(uuid,text,int,int,text) FROM PUBLIC,anon,authenticated,service_role;
+
+-- C11 consumer projection, matching the current typed version_read_exact
+-- contract. Stored snapshots are immutable; approval status and the pending
+-- matrix are derived solely from the frozen To set and recorded decisions.
+-- Do not use mutable registry data, client hashes or synthetic historical rows.
+CREATE FUNCTION convay_private.studio_project_frozen_snapshot(p_tenant uuid,p_root text,p_version int)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
+DECLARE a uuid:=auth.uid(); v convay_private.studio_versions; s convay_private.studio_snapshots;
+ meta jsonb; rt jsonb; cc jsonb; votes jsonb; root jsonb; items jsonb; pins jsonb;
+ total int; approved int; pending int; rejected int; revised int; closed int;
+BEGIN
+ IF convay_private.studio_frozen_capacity(p_tenant,p_root,p_version,a) IS NULL THEN
+  RAISE EXCEPTION 'Exact authorized frozen version required' USING ERRCODE='42501';
+ END IF;
+ SELECT * INTO STRICT v FROM convay_private.studio_versions
+ WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version;
+ SELECT * INTO STRICT s FROM convay_private.studio_snapshots
+ WHERE tenant_id=p_tenant AND root_id=p_root AND version_no=p_version;
+ meta:=s.content->'root'->'agenda_studio';
+ IF jsonb_typeof(meta) IS DISTINCT FROM 'object'
+ OR meta->>'business_version' IS DISTINCT FROM p_version::text
+ OR meta->>'template_key' IS DISTINCT FROM s.template_key
+ OR meta->>'template_revision' IS DISTINCT FROM s.template_revision::text
+ OR s.presentation->>'content_sha256' IS DISTINCT FROM s.content_sha256
+ OR s.presentation->>'artifact_sha256' IS DISTINCT FROM s.artifact_sha256
+ OR s.content_sha256 IS DISTINCT FROM convay_private.studio_content_hash(
+  s.content->'root',s.content->'items',meta,s.content->'links',s.content->'staged_attachments')
+ THEN RAISE EXCEPTION 'Invalid frozen content identity' USING ERRCODE='23514'; END IF;
+ SELECT COALESCE(jsonb_agg(r.metadata||jsonb_build_object('user_id',r.user_id,'kind',r.kind)
+ ORDER BY r.user_id) FILTER(WHERE r.kind='to'),'[]'),
+ COALESCE(jsonb_agg(r.metadata||jsonb_build_object('user_id',r.user_id,'kind',r.kind)
+ ORDER BY r.user_id) FILTER(WHERE r.kind='cc'),'[]') INTO rt,cc
+ FROM convay_private.studio_recipients r
+ WHERE r.tenant_id=p_tenant AND r.root_id=p_root AND r.version_no=p_version;
+ IF (SELECT jsonb_agg(x->>'user_id' ORDER BY x->>'user_id') FROM jsonb_array_elements(rt) x)
+ IS DISTINCT FROM (SELECT jsonb_agg(x->>'user_id' ORDER BY x->>'user_id') FROM jsonb_array_elements(meta->'recipients_to') x)
+ OR (SELECT jsonb_agg(x->>'user_id' ORDER BY x->>'user_id') FROM jsonb_array_elements(cc) x)
+ IS DISTINCT FROM (SELECT jsonb_agg(x->>'user_id' ORDER BY x->>'user_id') FROM jsonb_array_elements(meta->'recipients_cc') x)
+ THEN RAISE EXCEPTION 'Invalid frozen recipients' USING ERRCODE='23514'; END IF;
+ SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('user_id',r.user_id,
+  'name',r.metadata->>'name','role',r.metadata->>'role','round_version',p_version,
+  'decision',COALESCE(d.decision,'pending'),'reason',d.reason,'note',d.note,
+  'decided_at',CASE WHEN d.decision='closed_unvoted' THEN NULL ELSE d.decided_at END,
+  'capacity',CASE d.capacity WHEN 'admin_maker' THEN 'admin_self_approval' WHEN 'checker' THEN 'approver' ELSE NULL END
+ )) ORDER BY r.user_id),'[]'),count(*),count(*) FILTER(WHERE d.decision='approved'),
+ count(*) FILTER(WHERE d.decision IS NULL),count(*) FILTER(WHERE d.decision='rejected'),
+ count(*) FILTER(WHERE d.decision='revision_requested'),count(*) FILTER(WHERE d.decision='closed_unvoted')
+ INTO votes,total,approved,pending,rejected,revised,closed
+ FROM convay_private.studio_recipients r LEFT JOIN convay_private.studio_decisions d
+ ON (d.tenant_id,d.root_id,d.version_no,d.user_id)=(r.tenant_id,r.root_id,r.version_no,r.user_id)
+ WHERE r.tenant_id=p_tenant AND r.root_id=p_root AND r.version_no=p_version AND r.kind='to';
+ IF total=0 OR NOT COALESCE(CASE v.state
+  WHEN 'Pending Approval' THEN pending=total
+  WHEN 'Partially Approved' THEN approved>0 AND pending>0 AND approved+pending=total
+  WHEN 'Approved' THEN approved=total
+  WHEN 'Rejected' THEN rejected=1 AND pending=0 AND revised=0 AND approved+rejected+closed=total
+  WHEN 'Revision Requested' THEN revised=1 AND pending=0 AND rejected=0 AND approved+revised+closed=total
+  ELSE false END,false) THEN RAISE EXCEPTION 'Invalid frozen decision matrix' USING ERRCODE='23514'; END IF;
+ root:=s.content->'root'||jsonb_build_object('approval_status',v.state);
+ SELECT COALESCE(jsonb_agg(x.value||jsonb_build_object('approval_status',v.state) ORDER BY x.ord),'[]') INTO items
+ FROM jsonb_array_elements(s.content->'items') WITH ORDINALITY x(value,ord);
+ pins:=(s.content->'links')||(s.content->'staged_attachments');
+ RETURN jsonb_build_object('read_only',true,'snapshot',jsonb_build_object(
+ 'tenant_id',p_tenant,'version_number',p_version,'version_label','v'||p_version::text,
+ 'round_version',p_version,'template_key',s.template_key,'template_revision',s.template_revision,
+ 'frozen_at',s.frozen_at,'frozen_by',s.frozen_by,'approval_status',v.state,
+ 'subject',meta->>'subject','message',meta->>'message','recipients_to',rt,'recipients_cc',cc,
+ 'decisions',votes,'root',root,'items',items,'attachment_links',pins,
+ 'content_sha256',s.content_sha256,'artifact_sha256',s.artifact_sha256));
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_project_frozen_snapshot(uuid,text,int) FROM PUBLIC,anon,authenticated,service_role;
