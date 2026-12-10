@@ -197,12 +197,28 @@ BEGIN
  o:=convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes);
  IF o->>'status'<>'Pending Approval' OR o->>'committed'<>'true' OR (SELECT count(*) FROM convay_private.studio_recipients WHERE tenant_id=t AND root_id=r AND kind='to')<>2 THEN RAISE EXCEPTION 'Submission incorrect %',o;END IF;n:=n+1;
  IF convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Duplicate submission';END IF;n:=n+1;
+ x:=convay_private.studio_project_frozen_snapshot(t,r,1);
+ IF x->>'read_only'<>'true' OR x->'snapshot'->>'approval_status'<>'Pending Approval'
+ OR x->'snapshot'->>'tenant_id'<>t::text OR x->'snapshot'->>'round_version'<>'1'
+ OR x->'snapshot'->>'content_sha256'<>h OR x->'snapshot'->>'artifact_sha256'<>ah
+ OR x->'snapshot'->>'frozen_by'<>a::text OR x->'snapshot'->'root'->>'id'<>r
+ OR x->'snapshot'->'items'->0->>'id'<>i OR jsonb_array_length(x->'snapshot'->'attachment_links')<>2
+ OR jsonb_array_length(x->'snapshot'->'recipients_to')<>2
+ OR jsonb_array_length(x->'snapshot'->'decisions')<>2
+ OR EXISTS(SELECT 1 FROM jsonb_array_elements(x->'snapshot'->'decisions') y WHERE y->>'decision'<>'pending' OR y->>'round_version'<>'1')
+ OR x->'snapshot' ? 'artifact_path'
+ THEN RAISE EXCEPTION 'C11 pending snapshot contract mismatch %',x;END IF;n:=n+1;
  IF EXISTS(SELECT 1 FROM convay_private.studio_publications WHERE tenant_id=t AND root_id=r) OR EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.tenant_id=t AND e.payload->>'studio_root_id'=r AND e.payload->>'approval_status'<>'Pending Approval') THEN RAISE EXCEPTION 'Premature publication or divergent registry';END IF;n:=n+1;
  BEGIN UPDATE public.convay_entity_records SET payload=payload||'{"approval_status":"Approved"}'::jsonb WHERE entity_key='bms.agenda' AND record_id=r;RAISE EXCEPTION 'Generic finalizer bypass';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
  PERFORM set_config('test.actor',b::text,true);
  d:=convay_private.studio_review_decision(t,r,1,vote_id,o->'revision','{"decision":"approved"}');
  IF d->>'status'<>'Partially Approved' OR d->'data'->>'approved_count'<>'1' OR EXISTS(SELECT 1 FROM convay_private.studio_publications WHERE tenant_id=t AND root_id=r) THEN RAISE EXCEPTION 'Partial vote incorrect %',d;END IF;n:=n+1;
  IF convay_private.studio_review_decision(t,r,1,vote_id,o->'revision','{"decision":"approved"}') IS DISTINCT FROM d THEN RAISE EXCEPTION 'Vote replay changed';END IF;n:=n+1;
+ x:=convay_private.studio_project_frozen_snapshot(t,r,1);
+ IF x->'snapshot'->>'approval_status'<>'Partially Approved' OR x->'snapshot'->>'content_sha256'<>h
+ OR (SELECT count(*) FROM jsonb_array_elements(x->'snapshot'->'decisions') y WHERE y->>'decision'='approved' AND y->>'user_id'=b::text)<>1
+ OR (SELECT count(*) FROM jsonb_array_elements(x->'snapshot'->'decisions') y WHERE y->>'decision'='pending' AND y->>'user_id'=a::text)<>1
+ THEN RAISE EXCEPTION 'C11 partial matrix mismatch %',x;END IF;n:=n+1;
  BEGIN PERFORM convay_private.studio_review_decision(t,r,1,gen_random_uuid(),d->'revision','{"decision":"approved"}');RAISE EXCEPTION 'Duplicate vote accepted';EXCEPTION WHEN unique_violation THEN NULL;END;n:=n+1;
  PERFORM set_config('test.actor',a::text,true);
  x:=convay_private.studio_review_decision(t,r,1,gen_random_uuid(),d->'revision','{"decision":"approved"}');
@@ -210,6 +226,21 @@ BEGIN
  IF EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.tenant_id=t AND e.payload->>'studio_root_id'=r AND (e.payload->>'approval_status'<>'Approved' OR e.payload->>'meeting_readiness'<>'Meeting Ready')) THEN RAISE EXCEPTION 'Registry descendants not final';END IF;n:=n+1;
  IF (SELECT count(*) FROM convay_private.studio_publications WHERE tenant_id=t AND root_id=r AND upload_id=up AND state='queued')<>1 THEN RAISE EXCEPTION 'Distinct staged file publication not queued once';END IF;n:=n+1;
  IF convay_private.studio_lookup_round_receipt(t,r,1,'send_submit',req)->>'status'<>'committed' THEN RAISE EXCEPTION 'Submission receipt lost after final vote';END IF;n:=n+1;
+ x:=convay_private.studio_project_frozen_snapshot(t,r,1);
+ IF x->'snapshot'->>'approval_status'<>'Approved' OR x->'snapshot'->'root'->>'approval_status'<>'Approved'
+ OR x->'snapshot'->>'content_sha256'<>h OR x->'snapshot'->>'artifact_sha256'<>ah
+ OR x->'snapshot'->'items'->0->>'description'<>'<p>Discussion</p>'
+ OR (SELECT count(*) FROM jsonb_array_elements(x->'snapshot'->'decisions') y WHERE y->>'decision'='approved')<>2
+ OR x->'snapshot'->>'subject'<>'Board agenda' OR x->'snapshot'->>'message'<>'Review'
+ THEN RAISE EXCEPTION 'C11 final snapshot mismatch %',x;END IF;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ IF convay_private.studio_project_frozen_snapshot(t,r,1) IS DISTINCT FROM x THEN RAISE EXCEPTION 'C11 actor changed immutable projection';END IF;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=now() WHERE tenant_id=t AND user_id=b;
+ BEGIN PERFORM convay_private.studio_project_frozen_snapshot(t,r,1);RAISE EXCEPTION 'C11 revoked read accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=NULL WHERE tenant_id=t AND user_id=b;
+ PERFORM set_config('test.actor',a::text,true);
+ BEGIN PERFORM convay_private.studio_project_frozen_snapshot(t,r,2);RAISE EXCEPTION 'C11 missing version substituted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_project_frozen_snapshot(uuid,text,int)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_project_frozen_snapshot(uuid,text,int)','EXECUTE') OR has_function_privilege('service_role','convay_private.studio_project_frozen_snapshot(uuid,text,int)','EXECUTE') THEN RAISE EXCEPTION 'C11 private projection exposed';END IF;n:=n+1;
  IF EXISTS(SELECT 1 FROM convay_private.studio_review_write_authority) THEN RAISE EXCEPTION 'Unconsumed review authority';END IF;n:=n+1;
  IF has_function_privilege('authenticated','convay_private.studio_submit_review(uuid,text,int,uuid,jsonb,jsonb,jsonb,text,text,bytea)','EXECUTE') OR has_function_privilege('authenticated','convay_private.studio_review_decision(uuid,text,int,uuid,jsonb,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Private review function exposed';END IF;n:=n+1;
  RAISE NOTICE 'C07_C08_ATOMIC_SUBMISSION_VOTE_PRIVATE_PASS % cases',n;
