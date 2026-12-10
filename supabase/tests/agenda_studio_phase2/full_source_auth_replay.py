@@ -17,7 +17,7 @@ tenant, foreign, mt, ct, ot, rt, anon, rid, rootid, scoped = (ns[x] for x in ("t
 # No fixture trigger substitutions. The actual legacy functions and tracker
 # must accept the narrowly scoped compatibility changes or the test fails.
 names = ["frozen_round", "comments_history", "history_inbox", "submit_vote", "lifecycle", "revision", "revision_legacy_compat", "ai", "public_boundary", "transfer_gateway"]
-install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_browser.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_notification_delivery.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_frozen_attachment.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_binding_rpc.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_draft_archive.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_submission.sql").read_text()
+install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_browser.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_notification_delivery.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_frozen_attachment.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_binding_rpc.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_draft_archive.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_submission.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_publication.sql").read_text()
 before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + install + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
@@ -169,3 +169,9 @@ for token in (mt,ct,ot,rt,anon):
     ns["rpc"]("convay_agenda_submit_verified",token,submit,(401,403,404))
 ns["ns"]["call"]("/rest/v1/rpc/convay_agenda_submit_verified",service,submit,expected=(403,),service_call=True)
 print("C07_FULL_SOURCE_TRUSTED_RENDER_DISABLED_AND_AUTH_DENIAL_PASS",flush=True)
+
+publication={"p_tenant":tenant,"p_upload":rid(),"p_stage":"resolve"}
+for token in (mt,ct,ot,rt,anon):
+    ns["rpc"]("convay_agenda_publication_verified",token,publication,(401,403,404))
+ns["ns"]["call"]("/rest/v1/rpc/convay_agenda_publication_verified",service,publication,expected=(403,),service_call=True)
+print("C07_C08_FULL_SOURCE_PUBLICATION_DISABLED_AND_AUTH_DENIAL_PASS",flush=True)
