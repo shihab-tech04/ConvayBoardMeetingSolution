@@ -63,6 +63,7 @@ import { reloadAccessSnapshot, useAccessSnapshot } from "../../services/supabase
 import { buildMeetingStartBatch } from "../../utils/meetingStartCommand";
 import { LiveMeetingMedia } from "./LiveMeetingMedia";
 import { OnlinePresenceTransition } from "./onlinePresenceTransition";
+import { projectLiveMeetingAgendasAndDocs } from "../return-register/meetingAgendaProjection";
 import { RegularAttendanceTransitionQueue, ScopedAttendanceReadbackGate, type AttendanceReadbackTicket } from "./regularMeetingAttendanceQueue";
 import { commitLiveAttendance, readLiveAttendance, type LiveAttendanceSnapshot } from "./regularMeetingAttendanceTransport";
 import { canOfferRegularMeetingPublishing, savedRegularMeetingRole, type RegularMeetingRole } from "./regularMeetingRoleProjection";
@@ -478,72 +479,18 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     return []; // no canonical data — empty state shown in UI
   })();
 
-  const agendaItems: LiveAgendaItem[] = (() => {
-    // 1. Try meeting-agenda links (preferred — gives correct display order)
-    const links = meetingAgendaLinks
-      .filter(l => l.meeting_id === meetingId)
-      .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
-
-    const linkedAgendas = links
-      .map(l => allAgendaItems.find(a => a.agenda_id === l.agenda_id || a.id === l.agenda_id))
-      .filter((a): a is NonNullable<typeof a> => !!a);
-
-    // Expand each linked agenda to include its descendants (children + grandchildren)
-    const expandedIds = new Set<string>();
-    const expandedItems: typeof linkedAgendas = [];
-
-    const collect = (id: string, depth: number) => {
-      if (expandedIds.has(id) || depth > 3) return;
-      expandedIds.add(id);
-      const item = allAgendaItems.find(a => a.id === id || a.agenda_id === id);
-      if (item) {
-        expandedItems.push(item);
-        allAgendaItems
-          .filter(c => c.parent_agenda_id === id)
-          .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0))
-          .forEach(c => collect(c.id, depth + 1));
-      }
-    };
-
-    linkedAgendas.forEach(a => collect(a.id, 1));
-
-    // Resolve a raw parent_agenda_id to the key format used by this list (agenda_id ?? id)
-    const resolveParentKey = (pid: string | undefined): string | undefined => {
-      if (!pid) return undefined;
-      const p = allAgendaItems.find(a => a.id === pid || a.agenda_id === pid);
-      return p ? (p.agenda_id ?? p.id) : pid;
-    };
-
-    if (expandedItems.length > 0) {
-      return expandedItems.map(a => ({
-        key: a.agenda_id ?? a.id,
-        title: a.agenda_title,
-        duration: parseInt(a.estimated_duration) || 15,
-        purpose: a.purpose ?? "",
-        presenter: (a as unknown as { presenter?: string }).presenter ?? "",
-        level: a.agenda_level ?? 1,
-        parentKey: resolveParentKey(a.parent_agenda_id),
-        description: a.description ?? "",
-        owner: (a as unknown as { owner?: string }).owner ?? "",
-      }));
-    }
-
-    // 2. Fallback: direct meeting_id filter
-    const fromReg = allAgendaItems.filter(a => a.meeting_id === meetingId);
-    if (fromReg.length > 0) {
-      return fromReg.map(a => ({
-        key: a.agenda_id ?? a.id,
-        title: a.agenda_title,
-        duration: parseInt(a.estimated_duration) || 15,
-        purpose: a.purpose ?? "",
-        presenter: (a as unknown as { presenter?: string }).presenter ?? "",
-        level: a.agenda_level ?? 1,
-        parentKey: resolveParentKey(a.parent_agenda_id),
-        description: a.description ?? "",
-      }));
-    }
-    return []; // no linked agendas — empty state shown in UI
-  })();
+  const liveAgendaProjection = useMemo(
+    () =>
+      projectLiveMeetingAgendasAndDocs({
+        meetingId: meetingId ?? "",
+        meetingAgendaLinks,
+        allAgendaItems,
+        agendaDocLinks,
+      }),
+    [meetingId, meetingAgendaLinks, allAgendaItems, agendaDocLinks],
+  );
+  const agendaItems: LiveAgendaItem[] = liveAgendaProjection.agendaItems;
+  const projectedAgendaDocLinks = liveAgendaProjection.docLinks;
 
   // ── Governance quorum ──────────────────────────────────────────────────────
   const govBody    = govBodies.find(g => g.body_name === meeting?.committee);
@@ -2272,7 +2219,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
               // ── Full agenda presentation view ─────────────────────────────
               const pIdx = presentingAgendaIdx as number;
               const pSt = agendaStatuses[pIdx];
-              const pDocLinks = agendaDocLinks
+              const pDocLinks = projectedAgendaDocLinks
                 .filter(l => l.agenda_id === presentedItem.key)
                 .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
               const pDocs = pDocLinks
@@ -2674,7 +2621,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   const st = agendaStatuses[detailIdx];
                   const isCurrentlyActive = detailIdx === activeIdx && st === "In Discussion";
 
-                  const itemDocLinks = agendaDocLinks
+                  const itemDocLinks = projectedAgendaDocLinks
                     .filter(l => l.agenda_id === detailItem.key)
                     .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
                   const itemDocs = itemDocLinks
@@ -3179,9 +3126,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
               {/* ── DOCUMENTS TAB ────────────────────────────────────────── */}
               {panelTab === "documents" && (() => {
-                const linkedAgendaIds = new Set(meetingAgendaLinks.filter(l => l.meeting_id === meetingId).map(l => l.agenda_id));
-                agendaItems.forEach(a => linkedAgendaIds.add(a.key));
-                const meetingDocIds = new Set(agendaDocLinks.filter(l => linkedAgendaIds.has(l.agenda_id)).map(l => l.document_id));
+                const meetingDocIds = new Set(projectedAgendaDocLinks.map(l => l.document_id));
                 const meetingDocs = allDocuments.filter(d => meetingDocIds.has(d.id));
                 return (
                   <LiveDocumentsTabPanel

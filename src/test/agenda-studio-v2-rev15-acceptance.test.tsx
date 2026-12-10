@@ -888,7 +888,13 @@ describe("Agenda Studio V2.0 â€” Rev15 Journey-First Closure (S1, S2, S3 & J01â€
       readinessDocs,
       readinessVersions,
     );
-    expect(unpinnedReadiness).toEqual([]);
+    expect(unpinnedReadiness.some((r) => r.documentId === "DOC-DRAFT-LEAK")).toBe(false);
+    expect(unpinnedReadiness).toHaveLength(1);
+    expect(unpinnedReadiness[0]).toMatchObject({
+      documentId: "AGD-PIN-V1V2",
+      inSnapshot: false,
+      status: "unavailable_document",
+    });
 
     // 6. J02 AI expanded context scope fails closed when contextDisclosureConfirmed is omitted
     const omittedConsentErr = validateAgendaAiRequestLimits({

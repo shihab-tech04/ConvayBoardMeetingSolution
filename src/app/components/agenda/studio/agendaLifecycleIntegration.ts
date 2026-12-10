@@ -350,6 +350,7 @@ export function validateHistoricalSnapshotIntegrity(
   let pendingCount = 0;
   let rejectedCount = 0;
   let revisionRequestedCount = 0;
+  let closedUnvotedCount = 0;
 
   for (const rawDec of snapshot.decisions) {
     if (!rawDec || typeof rawDec !== "object") {
@@ -402,6 +403,7 @@ export function validateHistoricalSnapshotIntegrity(
     else if (decVal === "pending") pendingCount += 1;
     else if (decVal === "rejected") rejectedCount += 1;
     else if (decVal === "revision_requested") revisionRequestedCount += 1;
+    else if (decVal === "closed_unvoted") closedUnvotedCount += 1;
   }
 
   if (decisionRounds.size > 1) {
@@ -419,7 +421,8 @@ export function validateHistoricalSnapshotIntegrity(
       approvedCount !== toIds.size ||
       pendingCount > 0 ||
       rejectedCount > 0 ||
-      revisionRequestedCount > 0
+      revisionRequestedCount > 0 ||
+      closedUnvotedCount > 0
     ) {
       return {
         valid: false,
@@ -430,10 +433,12 @@ export function validateHistoricalSnapshotIntegrity(
     if (
       toIds.size < 2 ||
       snapshot.decisions.length !== toIds.size ||
+      seenDecisionUsers.size !== toIds.size ||
       approvedCount < 1 ||
       pendingCount < 1 ||
       rejectedCount > 0 ||
-      revisionRequestedCount > 0
+      revisionRequestedCount > 0 ||
+      closedUnvotedCount > 0
     ) {
       return {
         valid: false,
@@ -442,16 +447,52 @@ export function validateHistoricalSnapshotIntegrity(
     }
   } else if (normalizedSnapStatus === "Pending Approval") {
     if (
-      (snapshot.decisions.length > 0 && snapshot.decisions.length !== toIds.size) ||
+      snapshot.decisions.length !== toIds.size ||
+      seenDecisionUsers.size !== toIds.size ||
+      pendingCount !== toIds.size ||
       approvedCount > 0 ||
       rejectedCount > 0 ||
-      revisionRequestedCount > 0
+      revisionRequestedCount > 0 ||
+      closedUnvotedCount > 0
     ) {
       return {
         valid: false,
         error: `Historical snapshot for v${expectedVersionNo} is marked Pending Approval but contains non-pending decisions or an incomplete decision matrix.`,
       };
     }
+  } else if (normalizedSnapStatus === "Rejected") {
+    if (
+      snapshot.decisions.length !== toIds.size ||
+      seenDecisionUsers.size !== toIds.size ||
+      rejectedCount < 1 ||
+      pendingCount > 0 ||
+      revisionRequestedCount > 0 ||
+      rejectedCount + approvedCount + closedUnvotedCount !== toIds.size
+    ) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} is marked Rejected without a valid terminal rejection decision matrix.`,
+      };
+    }
+  } else if (normalizedSnapStatus === "Revision Requested") {
+    if (
+      snapshot.decisions.length !== toIds.size ||
+      seenDecisionUsers.size !== toIds.size ||
+      revisionRequestedCount < 1 ||
+      pendingCount > 0 ||
+      rejectedCount > 0 ||
+      revisionRequestedCount + approvedCount + closedUnvotedCount !== toIds.size
+    ) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} is marked Revision Requested without a valid terminal revision-request decision matrix.`,
+      };
+    }
+  } else {
+    return {
+      valid: false,
+      error: `Historical snapshot for v${expectedVersionNo} has unrecognized approval_status ("${normalizedSnapStatus}").`,
+    };
   }
 
   const seenItemIds = new Set<string>([snapshot.root.id]);
@@ -1044,15 +1085,19 @@ const DISALLOWED_BIND_ROOT_STATUSES = new Set([
  * and NEVER substitutes mutable working draft `template_confirmed_sha256` when the frozen snapshot hash is absent.
  */
 export interface ApprovedVersionPinSelectionOptions {
-  pinnedVersionNo?: number;
-  pinnedContentSha256?: string;
+  pinnedVersionNo?: number | null;
+  pinnedContentSha256?: string | null;
+  pinnedSnapshotSha256?: string | null;
+  requireBoundPin?: boolean;
 }
 
 /**
  * Selects ONLY an immutable, approved agenda version snapshot eligible for meeting binding.
  * Never selects working drafts, rejected/revision-requested snapshots or roots, or archived agendas,
  * and NEVER substitutes mutable working draft `template_confirmed_sha256` when the frozen snapshot hash is absent.
- * When `pinOptions` specifies a previously bound `pinnedVersionNo` / `pinnedContentSha256`, resolves that exact
+ * When `pinOptions` is provided (bound meeting context), requires BOTH a valid positive integer
+ * `pinnedVersionNo` AND a valid 64-hex content hash (rejecting version-only, hash-only, null/empty,
+ * or conflicting `pinnedContentSha256`/`pinnedSnapshotSha256` aliases), and resolves that exact
  * historical approved snapshot even if a newer business version (vN+1) has since been drafted or approved.
  */
 export function selectBindableApprovedAgendaVersion(
@@ -1076,20 +1121,51 @@ export function selectBindableApprovedAgendaVersion(
       reason: "Only an approved agenda version can be bound to a meeting. Unapproved drafts are blocked.",
     };
   }
-  const hasPinnedVersion =
-    pinOptions?.pinnedVersionNo !== undefined && pinOptions?.pinnedVersionNo !== null;
-  if (
-    hasPinnedVersion &&
-    (!Number.isInteger(pinOptions!.pinnedVersionNo) ||
-      pinOptions!.pinnedVersionNo! < 1 ||
-      pinOptions!.pinnedVersionNo! > meta.approved_version)
-  ) {
-    return {
-      eligible: false,
-      reason: `Pinned approved_version_no (v${String(pinOptions?.pinnedVersionNo)}) does not match an approved version of agenda ${root.id}.`,
-    };
+
+  const isBoundContext = pinOptions !== undefined;
+  let normalizedBoundHash: string | null = null;
+  let targetVersionNo = meta.approved_version;
+
+  if (isBoundContext) {
+    const rawVer = pinOptions.pinnedVersionNo;
+    if (
+      typeof rawVer !== "number" ||
+      !Number.isInteger(rawVer) ||
+      rawVer < 1 ||
+      rawVer > meta.approved_version
+    ) {
+      return {
+        eligible: false,
+        reason: `Bound agenda ${root.id} requires a valid approved_version_no (got ${String(rawVer)}).`,
+      };
+    }
+
+    const contentSha =
+      typeof pinOptions.pinnedContentSha256 === "string"
+        ? pinOptions.pinnedContentSha256.trim()
+        : "";
+    const snapSha =
+      typeof pinOptions.pinnedSnapshotSha256 === "string"
+        ? pinOptions.pinnedSnapshotSha256.trim()
+        : "";
+    if (contentSha && snapSha && contentSha.toLowerCase() !== snapSha.toLowerCase()) {
+      return {
+        eligible: false,
+        reason: `Bound agenda ${root.id} has conflicting approved_content_sha256 and snapshot_sha256 hashes.`,
+      };
+    }
+    const resolvedPinHash = (contentSha || snapSha).toLowerCase();
+    if (!isValidSha256Hex(resolvedPinHash)) {
+      return {
+        eligible: false,
+        reason: `Bound agenda ${root.id} requires a valid 64-character hex approved_content_sha256 alongside approved_version_no v${rawVer}.`,
+      };
+    }
+
+    targetVersionNo = rawVer;
+    normalizedBoundHash = resolvedPinHash;
   }
-  const targetVersionNo = hasPinnedVersion ? pinOptions!.pinnedVersionNo! : meta.approved_version;
+
   const approvedSnap = meta.snapshots.find((s) => s.version_number === targetVersionNo);
   const rootTenant = (root as { tenant_id?: string | null }).tenant_id ?? null;
   const integrity = validateHistoricalSnapshotIntegrity(approvedSnap, targetVersionNo, root.id, {
@@ -1128,17 +1204,11 @@ export function selectBindableApprovedAgendaVersion(
     };
   }
 
-  if (
-    pinOptions?.pinnedContentSha256 !== undefined &&
-    pinOptions?.pinnedContentSha256 !== null
-  ) {
-    const normalizedPinnedHash = String(pinOptions.pinnedContentSha256).trim().toLowerCase();
-    if (!isValidSha256Hex(normalizedPinnedHash) || normalizedPinnedHash !== sha.toLowerCase()) {
-      return {
-        eligible: false,
-        reason: `Pinned approved_content_sha256 does not match frozen approved snapshot v${targetVersionNo} for agenda ${root.id}.`,
-      };
-    }
+  if (normalizedBoundHash !== null && normalizedBoundHash !== sha.toLowerCase()) {
+    return {
+      eligible: false,
+      reason: `Pinned approved_content_sha256 does not match frozen approved snapshot v${targetVersionNo} for agenda ${root.id}.`,
+    };
   }
 
   return {
