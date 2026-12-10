@@ -137,7 +137,7 @@ BEGIN
  OR (op='version_archive') IS DISTINCT FROM (v.archived_at IS NULL) THEN RAISE EXCEPTION 'Current inactive-round draft required' USING ERRCODE='23514';END IF;
  IF NOT convay_private.studio_user_has_grant(p_tenant,a,'agd_approve') THEN RAISE EXCEPTION 'Existing archive grant required' USING ERRCODE='42501';END IF;
  tree:=CASE WHEN v.archived_at IS NULL THEN convay_private.studio_lock_tree(p_tenant,r,ver,p_request->'expected_revision') ELSE convay_private.studio_lock_archived_draft_tree(p_tenant,r,ver,p_request->'expected_revision') END;
- IF EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.entity_key='bms.meetingAgendaLinks' AND e.payload->>'agenda_id' IN (SELECT x->>'id' FROM jsonb_array_elements(tree) x))
+ IF EXISTS(SELECT 1 FROM public.convay_entity_records link WHERE link.entity_key='bms.meetingAgendaLinks' AND link.payload->>'agenda_id' IN (SELECT x->>'id' FROM jsonb_array_elements(tree) x))
  THEN RAISE EXCEPTION 'Bound draft cannot be archived or restored' USING ERRCODE='23514';END IF;
  SELECT display_name INTO actor_name FROM public.user_profiles WHERE user_id=a AND account_status='active';
  IF actor_name IS NULL THEN RAISE EXCEPTION 'Current actor required' USING ERRCODE='42501'; END IF;
