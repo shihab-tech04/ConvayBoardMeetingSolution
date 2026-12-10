@@ -5,6 +5,8 @@ on:
     paths:
       - 'supabase/sql/agenda_studio_phase2_*.sql'
       - 'supabase/tests/agenda_studio_phase2/**'
+      - 'supabase/functions/convay-agenda-ai/**'
+      - 'supabase/functions/_shared/agenda_studio_ai_*.ts'
       - '.github/workflows/convay-agenda-studio-phase2-isolated.yml'
   workflow_dispatch:
 permissions:
@@ -31,3 +33,11 @@ jobs:
           done
           docker exec "$name" psql -X -v ON_ERROR_STOP=1 -v persist_fixture=1 -U postgres -d postgres -f /repo/supabase/tests/agenda_studio_phase1/core_unit.psql
           docker exec "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -f /repo/supabase/tests/agenda_studio_phase2/frozen_round.psql
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.2.12
+      - name: Check and test AI gateway without external provider calls
+        run: |
+          deno check --no-config supabase/functions/convay-agenda-ai/index.ts
+          deno test --no-config --allow-read=src/app/components/agenda/studio/agendaComposerStore.ts,supabase/functions/_shared/agenda_studio_ai_fingerprint.ts supabase/tests/agenda_studio_phase2/ai_gateway_test.ts
