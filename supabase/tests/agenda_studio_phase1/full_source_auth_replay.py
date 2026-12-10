@@ -247,6 +247,14 @@ assert public_studio(mt,"result",save_lookup)==saved
 for token in (ct,ot,rt,anon):
     public_studio(token,"result",save_lookup,(401,403))
 assert public_studio(mt,"draft_read",scoped({}))["data"]==saved["data"]
+# Verify the persisted description through a new Auth session, with the same
+# lookup path the builder uses when opening an existing draft from its register.
+reopened = public_studio(login(maker), "draft_read", current_read)
+assert reopened["revision"] == saved["revision"]
+assert reopened["data"]["root"]["id"] == rootid
+persisted_item = next(item for item in reopened["data"]["items"] if item["id"] == itemid)
+assert persisted_item["description"] == "<p>Verified local content</p>", persisted_item
+print("STUDIO_CREATE_SAVE_REOPEN_NEW_AUTH_SESSION_PASS", flush=True)
 stale=scoped({"title":"Stale title","to_user_ids":[checker["id"]],"cc_user_ids":[]},created["revision"])
 conflict=public_studio(mt,"setup_update",stale)
 assert conflict["ok"] is False and conflict["code"]=="CONFLICT" and conflict["committed"] is False
