@@ -5,6 +5,7 @@ The local tenant and actors are the same disposable Phase 1 fixtures.
 from pathlib import Path
 import json
 import sys
+import time
 
 candidate = Path(__file__).resolve().parents[3]
 phase1 = candidate / "supabase/tests/agenda_studio_phase1/full_source_auth_replay.py"
@@ -29,7 +30,7 @@ for row in missing:
 assert sql("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='convay_private' and p.proname like 'studio_%' and (has_function_privilege('anon',p.oid,'EXECUTE') or (p.proname<>'studio_authenticated_entry' and has_function_privilege('authenticated',p.oid,'EXECUTE')));", tuples=True) == "0"
 assert sql("select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='convay_private' and c.relkind='r' and c.relname like 'studio_%' and (not c.relrowsecurity or has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE'));", tuples=True) == "0"
 sql("NOTIFY pgrst,'reload schema';")
-ns["time"].sleep(2)
+time.sleep(2)
 print("STUDIO_PHASE2_FULL_SOURCE_INSTALL_ROLLBACK_AND_ACL_PASS", flush=True)
 
 req = {"request_id":rid(), "root_id":None,"version_no":None,"expected_revision":None,"tenant_id":tenant,"args":{}}
