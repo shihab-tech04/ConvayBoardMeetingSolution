@@ -262,7 +262,7 @@ BEGIN
  OR p->'data'->'root'->'agenda_studio'->'comments'->0->>'author_capacity' IS DISTINCT FROM 'approver'
  OR p->'data'->'root'->'agenda_studio'->'round_decisions' IS DISTINCT FROM x->'snapshot'->'decisions'
  THEN RAISE EXCEPTION 'Comment readback or vote preservation mismatch %',p;END IF;n:=n+1;
- PERFORM set_config('test.actor',c::text,true);
+ PERFORM set_config('test.actor','33333333-3333-4333-8333-333333333333',true);
  BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'draft_read',receipt);RAISE EXCEPTION 'Cross tenant tree read accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
  PERFORM set_config('test.actor',b::text,true);
  IF has_function_privilege('authenticated','convay_private.studio_project_frozen_tree(uuid,text,int)','EXECUTE') THEN RAISE EXCEPTION 'Private tree projection exposed';END IF;n:=n+1;
