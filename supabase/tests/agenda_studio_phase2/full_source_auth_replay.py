@@ -17,7 +17,7 @@ tenant, foreign, mt, ct, ot, rt, anon, rid, rootid, scoped = (ns[x] for x in ("t
 # No fixture trigger substitutions. The actual legacy functions and tracker
 # must accept the narrowly scoped compatibility changes or the test fails.
 names = ["frozen_round", "comments_history", "history_inbox", "submit_vote", "lifecycle", "revision", "revision_legacy_compat", "ai", "public_boundary", "transfer_gateway"]
-install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text()
+install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text()
 before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + install + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
@@ -61,3 +61,62 @@ assert public_studio(mt,"draft_read",scoped({}))["data"]==save["data"]
 sql("update convay_private.studio_runtime_contract set phase1_enabled=false,phase2_workflow_enabled=false where singleton;")
 sql(f"update convay_private.studio_tenant_activation set enabled=false where tenant_id='{tenant}';")
 print("STUDIO_PHASE2_REAL_AUTH_DISABLED_CAPS_DRAFT_REGRESSION_AND_FROZEN_DENIAL_PASS",flush=True)
+
+# Real Auth / service-only C05 evidence boundary. No actual provider or hosted
+# credentials: use local Storage API bytes and actual provider object version.
+import hashlib
+import base64
+from urllib.request import Request, urlopen
+service = ns["ns"]["service"]
+api_base = ns["ns"]["base"]
+maker_id=ns["maker"]["id"]
+checker_id=ns["checker"]["id"]
+sql("insert into storage.buckets(id,name,public,file_size_limit) values('agenda-staging','agenda-staging',false,15728640) on conflict (id) do update set public=false,file_size_limit=15728640;")
+sql("update convay_private.studio_runtime_contract set phase1_enabled=true,private_transfer_enabled=true where singleton;")
+sql(f"update convay_private.studio_tenant_activation set enabled=true where tenant_id='{tenant}';")
+read=public_studio(mt,"draft_read",scoped({}))
+raw=b"Verified transfer from real disposable Storage"
+h=hashlib.sha256(raw).hexdigest()
+reserve=scoped({"item_id":rootid,"file_name":"proof.txt","mime_type":"text/plain","bytes":len(raw),"sha256":h},read["revision"])
+# No public browser reserve route yet. Use explicit local authenticated fixture
+# transport to obtain a reservation, then the real candidate service RPC.
+sql("""
+CREATE FUNCTION public.convay_studio_local_reserve(p_tenant uuid,p_request jsonb) RETURNS jsonb
+LANGUAGE sql SECURITY DEFINER SET search_path='' AS $$
+ SELECT convay_private.studio_dispatch_phase1_transfer(p_tenant,'attachment_reserve',p_request,NULL,NULL,NULL)
+$$;
+REVOKE ALL ON FUNCTION public.convay_studio_local_reserve(uuid,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.convay_studio_local_reserve(uuid,jsonb) TO authenticated;
+NOTIFY pgrst,'reload schema';
+""")
+time.sleep(2)
+reserved=ns["rpc"]("convay_studio_local_reserve",mt,{"p_tenant":tenant,"p_request":reserve})
+assert reserved["ok"] is True,reserved
+uid=reserved["data"]["upload_id"]
+path=sql(f"select storage_path from convay_private.studio_uploads where tenant_id='{tenant}' and upload_id='{uid}';",tuples=True)
+request=Request(api_base+"/storage/v1/object/agenda-staging/"+path,raw,{"apikey":service,"Authorization":"Bearer "+service,"Content-Type":"text/plain","x-upsert":"false"},method="POST")
+with urlopen(request,timeout=30) as response:
+    assert response.status in (200,201)
+complete=scoped({"item_id":rootid,"upload_id":uid,"file_name":"proof.txt","mime_type":"text/plain","bytes":len(raw),"sha256":h,"storage_path":""},reserved["revision"])
+op={"p_actor":maker_id,"p_operation":"attachment_complete","p_request":complete,"p_stage":"resolve"}
+for token in (mt,ct,ot,rt,anon):
+    ns["rpc"]("convay_agenda_transfer_verified_operation",token,op,(401,403,404))
+def service_rpc(data,expected=(200,)):
+    return ns["ns"]["call"]("/rest/v1/rpc/convay_agenda_transfer_verified_operation",service,data,expected=expected,service_call=True)
+service_rpc({**op,"p_actor":checker_id},(403,))
+claim=service_rpc(op)["claim"]
+assert claim["actor_id"]==maker_id and claim["storage_path"]==path and claim["sha256"]==h
+with urlopen(Request(api_base+"/storage/v1/object/authenticated/agenda-staging/"+path,headers={"apikey":service,"Authorization":"Bearer "+service}),timeout=30) as response:
+    stored=response.read()
+assert stored==raw
+commit={**op,"p_stage":"commit","p_storage_version":claim["storage_version"],"p_bytes_b64":base64.b64encode(stored).decode()}
+out=service_rpc(commit)["receipt"]
+assert out["ok"] and out["status"]=="committed" and out["actor_id"]==maker_id and out["data"]["state"]=="verified",out
+assert service_rpc(op)["receipt"]==out
+assert service_rpc(commit)["receipt"]==out
+lookup=complete|{"expected_revision":None,"args":{"lookup_request_id":complete["request_id"],"expected_operation":"attachment_complete","expected_version_no":1}}
+assert public_studio(mt,"result",lookup)==out
+assert sql(f"select count(*) from convay_private.studio_uploads where tenant_id='{tenant}' and upload_id='{uid}' and state='verified';",tuples=True)=="1"
+sql("update convay_private.studio_runtime_contract set phase1_enabled=false,private_transfer_enabled=false where singleton;")
+assert service_rpc(op)["receipt"]==out
+print("C05_REAL_STORAGE_SERVICE_VERIFICATION_AND_REPLAY_PASS",flush=True)

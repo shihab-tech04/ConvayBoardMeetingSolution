@@ -46,3 +46,8 @@ jobs:
         run: |
           deno check --no-config supabase/functions/convay-agenda-transfer/index.ts
           deno test --no-config supabase/tests/agenda_studio_phase2/transfer_gateway_test.ts
+
+      - name: Check and test authenticated verified-byte transfer
+        run: |
+          deno check --no-config supabase/functions/convay-agenda-verify/index.ts
+          deno test --no-config supabase/tests/agenda_studio_phase2/verified_transfer_test.ts
