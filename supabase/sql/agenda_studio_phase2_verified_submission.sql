@@ -124,7 +124,17 @@ BEGIN
  SELECT * INTO c FROM convay_private.studio_submission_claims WHERE tenant_id=t AND actor_id=p_actor AND request_id=req FOR UPDATE;
  IF FOUND AND (c.input_sha256 IS DISTINCT FROM h OR c.root_id IS DISTINCT FROM r OR c.version_no IS DISTINCT FROM ver OR c.locale IS DISTINCT FROM p_locale) THEN RAISE EXCEPTION 'Submission request identity conflict' USING ERRCODE='40001';END IF;
  IF c.request_id IS NOT NULL AND EXISTS(SELECT 1 FROM convay_private.studio_requests z WHERE z.tenant_id=t AND z.actor_id=p_actor AND z.request_id=req AND z.operation='send_submit') THEN
-  IF p_stage='commit' AND p_render_sha256 IS DISTINCT FROM c.render_sha256 THEN RAISE EXCEPTION 'Render identity changed' USING ERRCODE='40001';END IF;
+  IF p_stage='commit' THEN
+   IF p_render_sha256 IS DISTINCT FROM c.render_sha256 THEN RAISE EXCEPTION 'Render identity changed' USING ERRCODE='40001';END IF;
+   -- A recovery commit must describe exactly the already committed artifact.
+   -- Do not depend on mutable Storage availability for a receipt lookup.
+   IF NOT EXISTS(SELECT 1 FROM convay_private.studio_snapshots z
+    WHERE z.tenant_id=t AND z.root_id=r AND z.version_no=ver
+      AND z.artifact_sha256=encode(sha256(decode(p_bytes_b64,'base64')),'hex')
+      AND z.presentation->>'storage_version'=p_storage_version
+      AND z.presentation->>'render_sha256'=c.render_sha256)
+   THEN RAISE EXCEPTION 'Committed artifact evidence changed' USING ERRCODE='40001';END IF;
+  END IF;
   result:=jsonb_build_object('receipt',convay_private.studio_dispatch_submit(t,p_request,NULL,NULL,NULL,NULL));
  ELSE
   IF NOT convay_private.studio_tenant_enabled(t) OR NOT EXISTS(SELECT 1 FROM convay_private.studio_runtime_contract WHERE singleton AND phase2_workflow_enabled AND phase2_submission_enabled)

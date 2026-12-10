@@ -848,6 +848,9 @@ BEGIN
  o:=public.convay_agenda_submit_verified(a,q,'en','commit',rh,'v2',replace(encode(bytes,'base64'),chr(10),''))->'receipt';
  IF o->>'status' IS DISTINCT FROM 'committed' OR o->'data'->>'approval_status' IS DISTINCT FROM 'Pending Approval' OR (SELECT content FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1) IS DISTINCT FROM prior THEN RAISE EXCEPTION 'V2 submit or V1 immutability failed %',o;END IF;n:=n+1;
  IF public.convay_agenda_submit_verified(a,q,'en','resolve')->'receipt' IS DISTINCT FROM o THEN RAISE EXCEPTION 'Committed render recovery failed';END IF;n:=n+1;
+ IF public.convay_agenda_submit_verified(a,q,'en','commit',rh,'v2',replace(encode(bytes,'base64'),chr(10),''))->'receipt' IS DISTINCT FROM o THEN RAISE EXCEPTION 'Exact artifact commit replay failed';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','commit',rh,'changed-version',replace(encode(bytes,'base64'),chr(10),''));RAISE EXCEPTION 'Changed committed Storage version accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','commit',rh,'v2',encode(convert_to('changed bytes','UTF8'),'base64'));RAISE EXCEPTION 'Changed committed artifact bytes accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
  IF has_function_privilege('authenticated','public.convay_agenda_submit_verified(uuid,jsonb,text,text,text,text,text)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_submit_verified(uuid,jsonb,text,text,text,text,text)','EXECUTE') THEN RAISE EXCEPTION 'Browser trusted commit exposed';END IF;n:=n+1;
  PERFORM set_config('test.actor',b::text,true);
  x:=convay_private.studio_review_decision(t,r,2,gen_random_uuid(),o->'revision','{"decision":"approved"}');
