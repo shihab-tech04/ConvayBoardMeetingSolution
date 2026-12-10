@@ -454,6 +454,6 @@ BEGIN
  OR o->>'request_id' IS DISTINCT FROM req::text OR o->>'operation' IS DISTINCT FROM 'send_submit'
  OR o->>'root_id' IS DISTINCT FROM r OR o->'version_no' IS DISTINCT FROM to_jsonb(ver)
  OR state NOT IN ('Pending Approval','Partially Approved','Approved') THEN RAISE EXCEPTION 'Submission receipt mismatch' USING ERRCODE='23514'; END IF;
- RETURN o||jsonb_build_object('status','committed','review_status',state,'data',(o->'data'-'status')||jsonb_build_object('approval_status',state,'round_version',ver,'committed',true));
+ RETURN o||jsonb_build_object('status','committed','review_status',state,'data',((o->'data')-'status')||jsonb_build_object('approval_status',state,'round_version',ver,'committed',true));
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_dispatch_submit(uuid,jsonb,jsonb,text,text,bytea) FROM PUBLIC,anon,authenticated,service_role;
