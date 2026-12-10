@@ -236,3 +236,49 @@ BEGIN
  'content_sha256',s.content_sha256,'artifact_sha256',s.artifact_sha256));
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_project_frozen_snapshot(uuid,text,int) FROM PUBLIC,anon,authenticated,service_role;
+
+-- C11/C14 typed browser wire adapter. Tenant is resolved by the trusted
+-- gateway, never by the request hint. No public route or grant is enabled.
+CREATE FUNCTION convay_private.studio_dispatch_frozen_read(p_tenant uuid,p_operation text,p_request jsonb)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
+DECLARE a uuid:=auth.uid(); req uuid; r text; ver int; args jsonb; d jsonb; v convay_private.studio_versions;
+BEGIN
+ IF a IS NULL OR p_tenant IS NULL THEN RAISE EXCEPTION 'Authorized frozen read required' USING ERRCODE='42501'; END IF;
+ IF p_operation IS NULL OR p_operation NOT IN ('version_read_exact','notifications_resolve')
+ OR jsonb_typeof(p_request) IS DISTINCT FROM 'object'
+ OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_request) k WHERE k NOT IN ('request_id','root_id','version_no','expected_revision','tenant_id','args'))
+ OR jsonb_typeof(p_request->'request_id') IS DISTINCT FROM 'string'
+ OR p_request->>'request_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+ OR jsonb_typeof(p_request->'root_id') IS DISTINCT FROM 'string'
+ OR length(p_request->>'root_id') NOT BETWEEN 1 AND 180
+ OR p_request->>'root_id'<>btrim(p_request->>'root_id')
+ OR jsonb_typeof(p_request->'version_no') IS DISTINCT FROM 'number'
+ OR p_request->>'version_no' !~ '^[1-9][0-9]{0,8}$'
+ OR p_request->>'expected_revision' IS NOT NULL
+ OR jsonb_typeof(p_request->'args') IS DISTINCT FROM 'object'
+ THEN RAISE EXCEPTION 'Invalid frozen read envelope' USING ERRCODE='22023'; END IF;
+ IF p_request->>'tenant_id' IS NOT NULL AND
+  (jsonb_typeof(p_request->'tenant_id') IS DISTINCT FROM 'string' OR p_request->>'tenant_id' IS DISTINCT FROM p_tenant::text)
+ THEN RAISE EXCEPTION 'Authorized frozen read required' USING ERRCODE='42501'; END IF;
+ req:=(p_request->>'request_id')::uuid; r:=p_request->>'root_id'; ver:=(p_request->>'version_no')::int; args:=p_request->'args';
+ IF convay_private.studio_frozen_capacity(p_tenant,r,ver,a) IS NULL THEN RAISE EXCEPTION 'Authorized frozen read required' USING ERRCODE='42501'; END IF;
+ SELECT * INTO STRICT v FROM convay_private.studio_versions WHERE tenant_id=p_tenant AND root_id=r AND version_no=ver;
+ IF p_operation='version_read_exact' THEN
+  IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k<>'version_no')
+   OR args->'version_no' IS DISTINCT FROM to_jsonb(ver)
+  THEN RAISE EXCEPTION 'Exact version argument required' USING ERRCODE='22023'; END IF;
+  d:=convay_private.studio_project_frozen_snapshot(p_tenant,r,ver);
+ ELSE
+  IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k NOT IN ('root_id','version_no','round_no','item_id'))
+   OR args->>'root_id' IS DISTINCT FROM r OR jsonb_typeof(args->'root_id') IS DISTINCT FROM 'string'
+   OR args->'version_no' IS DISTINCT FROM to_jsonb(ver)
+   OR args->'round_no' IS DISTINCT FROM to_jsonb(ver)
+   OR (args->>'item_id' IS NOT NULL AND (jsonb_typeof(args->'item_id') IS DISTINCT FROM 'string' OR length(args->>'item_id') NOT BETWEEN 1 AND 180 OR args->>'item_id'<>btrim(args->>'item_id')))
+  THEN RAISE EXCEPTION 'Exact notification root, version, round and anchor required' USING ERRCODE='22023'; END IF;
+  d:=convay_private.studio_resolve_notification_target(p_tenant,r,ver,ver,args->>'item_id');
+ END IF;
+ RETURN jsonb_build_object('ok',true,'request_id',req,'operation',p_operation,
+  'tenant_id',p_tenant,'actor_id',a,'root_id',r,'version_no',ver,'revision',v.revision::text,
+  'status',v.state,'server_time',statement_timestamp(),'data',d);
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_dispatch_frozen_read(uuid,text,jsonb) FROM PUBLIC,anon,authenticated,service_role;
