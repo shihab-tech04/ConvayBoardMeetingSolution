@@ -289,10 +289,10 @@ REVOKE ALL ON FUNCTION convay_private.studio_project_frozen_tree(uuid,text,int) 
 -- gateway, never by the request hint. No public route or grant is enabled.
 CREATE FUNCTION convay_private.studio_dispatch_frozen_read(p_tenant uuid,p_operation text,p_request jsonb)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
-DECLARE a uuid:=auth.uid(); req uuid; r text; ver int; args jsonb; d jsonb; v convay_private.studio_versions;
+DECLARE a uuid:=auth.uid(); req uuid; r text; ver int; args jsonb; d jsonb; v convay_private.studio_versions; cur uuid; before_no int; other_no int;
 BEGIN
  IF a IS NULL OR p_tenant IS NULL THEN RAISE EXCEPTION 'Authorized frozen read required' USING ERRCODE='42501'; END IF;
- IF p_operation IS NULL OR p_operation NOT IN ('version_read_exact','notifications_resolve','draft_read')
+ IF p_operation IS NULL OR p_operation NOT IN ('version_read_exact','notifications_resolve','draft_read','comments_read','version_list','version_compare')
  OR jsonb_typeof(p_request) IS DISTINCT FROM 'object'
  OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_request) k WHERE k NOT IN ('request_id','root_id','version_no','expected_revision','tenant_id','args'))
  OR jsonb_typeof(p_request->'request_id') IS DISTINCT FROM 'string'
@@ -300,7 +300,7 @@ BEGIN
  OR jsonb_typeof(p_request->'root_id') IS DISTINCT FROM 'string'
  OR length(p_request->>'root_id') NOT BETWEEN 1 AND 180
  OR p_request->>'root_id'<>btrim(p_request->>'root_id')
- OR (NOT (p_operation='draft_read' AND p_request->>'version_no' IS NULL) AND
+ OR (NOT (p_operation IN ('draft_read','version_list') AND p_request->>'version_no' IS NULL) AND
  (jsonb_typeof(p_request->'version_no') IS DISTINCT FROM 'number' OR p_request->>'version_no' !~ '^[1-9][0-9]{0,8}$'))
  OR p_request->>'expected_revision' IS NOT NULL
  OR jsonb_typeof(p_request->'args') IS DISTINCT FROM 'object'
@@ -313,9 +313,40 @@ BEGIN
  IF p_operation='draft_read' AND ver IS NULL THEN
   SELECT max(version_no) INTO ver FROM convay_private.studio_versions WHERE tenant_id=p_tenant AND root_id=r;
  END IF;
+ IF p_operation='version_list' AND ver IS NULL THEN
+  -- List only authorized frozen versions; never infer a current draft or
+  -- expose the existence of other versions through the envelope.
+  IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k<>'cursor')
+   OR (args->>'cursor' IS NOT NULL AND (jsonb_typeof(args->'cursor') IS DISTINCT FROM 'number' OR args->>'cursor' !~ '^[1-9][0-9]{0,8}$'))
+  THEN RAISE EXCEPTION 'Invalid version-list cursor' USING ERRCODE='22023'; END IF;
+  before_no:=(args->>'cursor')::int;
+  d:=convay_private.studio_list_frozen_versions(p_tenant,r,before_no);
+  RETURN jsonb_build_object('ok',true,'request_id',req,'operation',p_operation,'tenant_id',p_tenant,
+   'actor_id',a,'root_id',r,'version_no',NULL,'revision',NULL,'status',NULL,'server_time',statement_timestamp(),'data',d);
+ END IF;
  IF convay_private.studio_frozen_capacity(p_tenant,r,ver,a) IS NULL THEN RAISE EXCEPTION 'Authorized frozen read required' USING ERRCODE='42501'; END IF;
  SELECT * INTO STRICT v FROM convay_private.studio_versions WHERE tenant_id=p_tenant AND root_id=r AND version_no=ver;
- IF p_operation='draft_read' THEN
+ IF p_operation='version_list' THEN
+  IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k<>'cursor')
+   OR (args->>'cursor' IS NOT NULL AND (jsonb_typeof(args->'cursor') IS DISTINCT FROM 'number' OR args->>'cursor' !~ '^[1-9][0-9]{0,8}$'))
+  THEN RAISE EXCEPTION 'Invalid version-list cursor' USING ERRCODE='22023'; END IF;
+  d:=convay_private.studio_list_frozen_versions(p_tenant,r,(args->>'cursor')::int);
+ ELSIF p_operation='version_compare' THEN
+  IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k NOT IN ('version_a','version_b'))
+   OR args->'version_a' IS DISTINCT FROM to_jsonb(ver)
+   OR jsonb_typeof(args->'version_b') IS DISTINCT FROM 'number' OR args->>'version_b' !~ '^[1-9][0-9]{0,8}$'
+  THEN RAISE EXCEPTION 'Exact comparison versions required' USING ERRCODE='22023'; END IF;
+  other_no:=(args->>'version_b')::int;
+  d:=convay_private.studio_compare_frozen_versions(p_tenant,r,ver,other_no);
+ ELSIF p_operation='comments_read' THEN
+  IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k NOT IN ('item_id','cursor'))
+   OR NOT (args ? 'item_id')
+   OR (args->>'item_id' IS NOT NULL AND (jsonb_typeof(args->'item_id') IS DISTINCT FROM 'string' OR length(args->>'item_id') NOT BETWEEN 1 AND 180 OR args->>'item_id'<>btrim(args->>'item_id')))
+   OR (args->>'cursor' IS NOT NULL AND (jsonb_typeof(args->'cursor') IS DISTINCT FROM 'string' OR args->>'cursor' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'))
+  THEN RAISE EXCEPTION 'Exact thread scope required' USING ERRCODE='22023'; END IF;
+  cur:=(args->>'cursor')::uuid;
+  d:=convay_private.studio_read_comment_thread(p_tenant,r,ver,COALESCE(args->>'item_id',r),cur);
+ ELSIF p_operation='draft_read' THEN
   IF args IS DISTINCT FROM '{}'::jsonb THEN RAISE EXCEPTION 'Invalid tree read arguments' USING ERRCODE='22023'; END IF;
   d:=convay_private.studio_project_frozen_tree(p_tenant,r,ver);
  ELSIF p_operation='version_read_exact' THEN

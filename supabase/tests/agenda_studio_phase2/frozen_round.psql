@@ -275,6 +275,18 @@ BEGIN
  BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'draft_read',receipt);RAISE EXCEPTION 'Cross tenant tree read accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
  PERFORM set_config('test.actor',b::text,true);
  IF has_function_privilege('authenticated','convay_private.studio_project_frozen_tree(uuid,text,int)','EXECUTE') THEN RAISE EXCEPTION 'Private tree projection exposed';END IF;n:=n+1;
+ receipt:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',NULL,'args',jsonb_build_object('item_id',NULL));
+ p:=convay_private.studio_dispatch_frozen_read(t,'comments_read',receipt);
+ IF p->'data'->>'count' IS DISTINCT FROM '1' OR p->'data'->'comments'->0->>'comment_id' IS DISTINCT FROM q->'data'->>'comment_id' THEN RAISE EXCEPTION 'Exact thread adapter failed';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'comments_read',jsonb_set(receipt,'{args,item_id}','"missing"'));RAISE EXCEPTION 'Wrong thread anchor accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ receipt:=receipt||jsonb_build_object('version_no',NULL,'args','{}'::jsonb);
+ p:=convay_private.studio_dispatch_frozen_read(t,'version_list',receipt);
+ IF p->>'version_no' IS NOT NULL OR jsonb_array_length(p->'data'->'versions')<>1 OR p->'data'->'versions'->0->>'version_no' IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'Authorized version list failed';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'version_compare',receipt||jsonb_build_object('version_no',1,'args','{"version_a":1,"version_b":2}'::jsonb));RAISE EXCEPTION 'Missing comparison version accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor','33333333-3333-4333-8333-333333333333',true);
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'version_list',receipt);RAISE EXCEPTION 'Unauthorized history list accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+
  d:=d||jsonb_build_object('revision',q->>'revision');
 
  PERFORM set_config('test.actor',a::text,true);
