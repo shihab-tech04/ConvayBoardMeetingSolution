@@ -184,7 +184,7 @@ BEGIN
   IF args->'from_version' IS DISTINCT FROM to_jsonb(ver) THEN RAISE EXCEPTION 'Exact source version required' USING ERRCODE='22023'; END IF;
   IF op='version_create' THEN
    IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k NOT IN ('from_version','from_status','target_status'))
-   OR args->>'from_status' NOT IN ('Approved','Rejected','Revision Requested') OR args->>'target_status' IS DISTINCT FROM CASE WHEN args->>'from_status'='Revision Requested' THEN 'Revision Requested' ELSE 'Reopened' END
+   OR args->>'from_status' NOT IN ('Approved','Rejected','Revision Requested') OR args->>'target_status' IS DISTINCT FROM (CASE WHEN args->>'from_status'='Revision Requested' THEN 'Revision Requested' ELSE 'Reopened' END)
    THEN RAISE EXCEPTION 'Invalid revision transition' USING ERRCODE='22023'; END IF;
   ELSE
    IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k NOT IN ('from_version','reason')) OR jsonb_typeof(args->'reason') IS DISTINCT FROM 'string'
