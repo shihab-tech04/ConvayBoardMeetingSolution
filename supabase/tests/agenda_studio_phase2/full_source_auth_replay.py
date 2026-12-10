@@ -84,9 +84,20 @@ assert reserved["status"]=="committed"
 assert reserved["ok"] is True,reserved
 uid=reserved["data"]["upload_id"]
 path=sql(f"select storage_path from convay_private.studio_uploads where tenant_id='{tenant}' and upload_id='{uid}';",tuples=True)
+def ticket_claim(url,method,expected=(200,)):
+    return ns["ns"]["call"]("/rest/v1/rpc/convay_agenda_transfer_claim",service,{"p_token":url.split("ticket=")[1],"p_method":method},expected=expected,service_call=True)
+assert ticket_claim(reserved["data"]["upload_url"],"PUT")["storage_path"]==path
+ticket_claim(reserved["data"]["upload_url"],"PUT",(403,))
 request=Request(api_base+"/storage/v1/object/agenda-staging/"+path,raw,{"apikey":service,"Authorization":"Bearer "+service,"Content-Type":"text/plain","x-upsert":"false"},method="POST")
 with urlopen(request,timeout=30) as response:
     assert response.status in (200,201)
+reserve_lookup=reserve|{"expected_revision":None,"args":{"lookup_request_id":reserve["request_id"],"expected_operation":"attachment_reserve","expected_version_no":1}}
+recovered=public_studio(mt,"result",reserve_lookup)
+assert recovered["data"]["upload_id"]==uid and recovered["revision"]==reserved["revision"]
+recovery=ticket_claim(recovered["data"]["upload_url"],"PUT")
+assert recovery["kind"]=="verify" and recovery["sha256"]==h and recovery["storage_path"]==path
+assert ticket_claim(recovered["data"]["upload_url"],"PUT")==recovery
+ticket_claim(recovered["data"]["upload_url"],"GET",(403,))
 complete=scoped({"item_id":rootid,"upload_id":uid,"file_name":"proof.txt","mime_type":"text/plain","bytes":len(raw),"sha256":h,"storage_path":""},reserved["revision"])
 op={"p_actor":maker_id,"p_operation":"attachment_complete","p_request":complete,"p_stage":"resolve"}
 for token in (mt,ct,ot,rt,anon):
@@ -107,6 +118,15 @@ assert service_rpc(commit)["receipt"]==out
 lookup=complete|{"expected_revision":None,"args":{"lookup_request_id":complete["request_id"],"expected_operation":"attachment_complete","expected_version_no":1}}
 assert public_studio(mt,"result",lookup)==out
 assert sql(f"select count(*) from convay_private.studio_uploads where tenant_id='{tenant}' and upload_id='{uid}' and state='verified';",tuples=True)=="1"
+linked=public_studio(mt,"attachment_link",scoped({"item_id":rootid,"upload_id":uid,"invalidate_template_confirmed":True},out["revision"]))
+assert linked["ok"] and linked["data"]["link_id"]
+preview=public_studio(mt,"attachment_read",scoped({"upload_id":uid}))
+download=ticket_claim(preview["data"]["download_url"],"GET")
+assert download["storage_path"]==path and download["storage_version"]==claim["storage_version"] and download["sha256"]==h
+unlinked=public_studio(mt,"attachment_unlink",scoped({"item_id":rootid,"upload_id":uid,"link_id":linked["data"]["link_id"],"invalidate_template_confirmed":True},linked["revision"]))
+assert unlinked["ok"]
+ticket_claim(preview["data"]["download_url"],"GET",(403,))
+assert sql(f"select count(*) from storage.objects where bucket_id='agenda-staging' and name='{path}';",tuples=True)=="1"
 sql("update convay_private.studio_runtime_contract set phase1_enabled=false,private_transfer_enabled=false where singleton;")
 assert service_rpc(op)["receipt"]==out
 print("C05_REAL_STORAGE_SERVICE_VERIFICATION_AND_REPLAY_PASS",flush=True)

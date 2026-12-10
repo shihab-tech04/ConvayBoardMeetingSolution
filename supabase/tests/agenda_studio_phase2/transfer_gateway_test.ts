@@ -23,3 +23,10 @@ Deno.test("read checks exact ticket and returns no-store bytes; denied claims ne
  const r=await f.handler(new Request(base));assert(r.status===200&&r.headers.get("cache-control")==="no-store"&&new Uint8Array(await r.arrayBuffer()).join(",")==="1,2,3"&&f.stats().calls===2);
  f.deny();assert((await f.handler(new Request(base))).status===403&&f.stats().reads===1);
 });
+
+Deno.test("lost upload response recovers exact bytes without writing again",async()=>{
+ let writes=0;const c={...claim,kind:"verify",upload_id:"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",storage_version:"v1"} as StudioStorageClaim;
+ const handler=createAgendaTransferHandler({claim:async()=>c,transport:{writeReserved:async()=>{writes++;throw Error("unexpected overwrite");},readForVerification:async(resolve)=>({claim:await resolve(),bytes:new Uint8Array([49,50,51])}),readPinned:async()=>{throw Error("unexpected read");}} as ReturnType<typeof createStudioStorageTransport>});
+ const call=(body:string)=>handler(new Request("https://example.test/transfer?ticket="+token,{method:"PUT",headers:{"Content-Type":"text/plain"},body}));
+ assert((await call("123")).status===200);assert((await call("124")).status===409);assert(writes===0);
+});

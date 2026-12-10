@@ -23,8 +23,15 @@ export function createAgendaTransferHandler(deps:Deps){
   try{
    const c=await deps.claim(token,r.method);
    if(r.method==="PUT"){
-    if(c.kind!=="upload"||r.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!==c.mime_type)throw new StudioStorageFailure("VALIDATION");
-    const result=await deps.transport.writeReserved(c,await uploadBytes(r,c.bytes));
+    if((c.kind!=="upload"&&c.kind!=="verify")||r.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!==c.mime_type)throw new StudioStorageFailure("VALIDATION");
+    const supplied=await uploadBytes(r,c.bytes);
+    if(c.kind==="verify"){
+     if(c.bucket!=="agenda-staging"||!c.upload_id)throw new StudioStorageFailure("FORBIDDEN");
+     const recovered=await deps.transport.readForVerification(async()=>await deps.claim(token,"PUT"));
+     if(identity(recovered.claim)!==identity(c)||recovered.bytes.length!==supplied.length||recovered.bytes.some((v,i)=>v!==supplied[i]))throw new StudioStorageFailure("INVALID_STATE");
+     return reply(200,{stored:true});
+    }
+    const result=await deps.transport.writeReserved(c,supplied);
     if(result.stored!==true)return reply(503,{code:"UNKNOWN_COMMIT"});
     // A provider write is not the attachment-complete business transaction.
     return reply(200,{stored:true});
