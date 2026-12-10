@@ -181,6 +181,7 @@ BEGIN
  RAISE NOTICE 'C14_EXACT_DELIVERED_NOTIFICATION_TARGET_PASS % cases',n;
 END $$;
 \ir ../../sql/agenda_studio_phase2_submit_vote.sql
+\ir ../../sql/agenda_studio_phase2_lifecycle.sql
 DO $$
 DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222';
  d jsonb; o jsonb; q jsonb; p jsonb; r text; i text; h text; ah text; path text; bytes bytea:=convert_to('%PDF-1.4 synthetic isolated artifact bytes','UTF8');
@@ -409,6 +410,29 @@ BEGIN
   END IF;
   IF EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.tenant_id=t AND e.payload->>'studio_root_id'=r AND e.payload->>'approval_status'<>CASE scenario WHEN 'rejected' THEN 'Rejected' WHEN 'revision_requested' THEN 'Revision Requested' ELSE 'Approved' END) THEN RAISE EXCEPTION 'Terminal registry diverged';END IF;n:=n+1;
  END LOOP;
+
+ -- Exercise archive/restore for an actual finalized registry tree.
+ PERFORM set_config('test.actor',a::text,true);
+ SELECT to_jsonb(revision::text) INTO rev FROM convay_private.studio_versions WHERE tenant_id=t AND root_id=r AND version_no=1;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',rev,'args',jsonb_build_object('soft_archive',true,'reason','Closed business'));
+ BEGIN PERFORM convay_private.studio_dispatch_terminal_archive(t,'version_archive',q||jsonb_build_object('expected_revision','1'));RAISE EXCEPTION 'Stale archive accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM convay_private.studio_dispatch_terminal_archive(t,'version_archive',q);RAISE EXCEPTION 'Foreign archive accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ BEGIN UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('archived_at',statement_timestamp()) WHERE entity_key='bms.agenda' AND record_id=r;RAISE EXCEPTION 'Direct archive accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ d:=convay_private.studio_dispatch_terminal_archive(t,'version_archive',q);
+ IF d->>'status' IS DISTINCT FROM 'committed' OR d->'data'->>'approval_status' IS DISTINCT FROM 'Approved' OR d->'data'->>'archived_at' IS NULL THEN RAISE EXCEPTION 'Archive wire mismatch %',d;END IF;n:=n+1;
+ IF convay_private.studio_dispatch_terminal_archive(t,'version_archive',q) IS DISTINCT FROM d THEN RAISE EXCEPTION 'Archive replay mismatch';END IF;n:=n+1;
+ p:=q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','version_archive','expected_version_no',1));
+ IF convay_private.studio_dispatch_terminal_archive(t,'result',p) IS DISTINCT FROM d THEN RAISE EXCEPTION 'Archive lookup mismatch';END IF;n:=n+1;
+ IF convay_private.studio_project_frozen_tree(t,r,1)->'root'->>'archived_at' IS NULL OR EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.tenant_id=t AND e.payload->>'studio_root_id'=r AND e.payload->>'archived_at' IS NULL) THEN RAISE EXCEPTION 'Archive readback mismatch';END IF;n:=n+1;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',d->'revision','args','{"restore":true}'::jsonb);
+ o:=convay_private.studio_dispatch_terminal_archive(t,'version_restore',q);
+ IF o->>'status' IS DISTINCT FROM 'committed' OR o->'data'->>'approval_status' IS DISTINCT FROM 'Approved' OR convay_private.studio_project_frozen_tree(t,r,1)->'root'->>'archived_at' IS NOT NULL
+ OR (SELECT content_sha256 FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1) IS DISTINCT FROM h
+ OR (SELECT count(*) FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r AND decision='approved')<>2
+ THEN RAISE EXCEPTION 'Restore altered frozen content/decisions';END IF;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_dispatch_terminal_archive(uuid,text,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Private archive exposed';END IF;n:=n+1;
  RAISE NOTICE 'C07_C08_REJECT_RETURN_SELF_APPROVAL_PRIVATE_PASS % cases',n;
 END $$;
 

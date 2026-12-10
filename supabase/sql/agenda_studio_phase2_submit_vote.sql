@@ -17,14 +17,44 @@ CREATE TABLE convay_private.studio_review_write_authority (
 );
 ALTER TABLE convay_private.studio_review_write_authority ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON convay_private.studio_review_write_authority FROM PUBLIC,anon,authenticated,service_role;
+
+-- C12 authority is scoped to a single exact lifecycle-marker write.
+CREATE TABLE convay_private.studio_archive_write_authority (
+ transaction_id bigint NOT NULL,backend_pid int NOT NULL,actor_id uuid NOT NULL,tenant_id uuid NOT NULL,
+ root_id text NOT NULL,version_no int NOT NULL,record_id text NOT NULL,old_revision bigint NOT NULL,
+ payload_sha256 text NOT NULL CHECK(payload_sha256 ~ '^[0-9a-f]{64}$'),
+ PRIMARY KEY(transaction_id,backend_pid,record_id)
+);
+ALTER TABLE convay_private.studio_archive_write_authority ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON convay_private.studio_archive_write_authority FROM PUBLIC,anon,authenticated,service_role;
 CREATE OR REPLACE FUNCTION convay_private.studio_guard_registry_mutation() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE a uuid:=auth.uid(); row_data public.convay_entity_records; token convay_private.studio_registry_write_authority;
- protected boolean:=false; review_token convay_private.studio_review_write_authority;
+ protected boolean:=false; review_token convay_private.studio_review_write_authority; archive_token convay_private.studio_archive_write_authority;
 BEGIN
  IF TG_OP<>'INSERT' THEN protected:=convay_private.studio_registry_protected(OLD.entity_key,OLD.record_id,OLD.payload); END IF;
  IF TG_OP<>'DELETE' THEN protected:=protected OR convay_private.studio_registry_protected(NEW.entity_key,NEW.record_id,NEW.payload); END IF;
  IF NOT protected THEN RETURN CASE WHEN TG_OP='DELETE' THEN OLD ELSE NEW END; END IF;
+
+ -- C12 never changes content or review decisions; consume a one-row intent.
+ IF TG_OP='UPDATE' AND OLD.entity_key='bms.agenda' AND a IS NOT NULL THEN
+  DELETE FROM convay_private.studio_archive_write_authority m
+  WHERE m.transaction_id=txid_current() AND m.backend_pid=pg_backend_pid()
+   AND m.actor_id=a AND m.tenant_id=OLD.tenant_id AND m.record_id=OLD.record_id
+   AND m.root_id=OLD.payload->>'studio_root_id' AND m.version_no::text=OLD.payload->>'studio_version_no'
+   AND m.old_revision=OLD.revision AND m.payload_sha256=encode(sha256(convert_to(NEW.payload::text,'UTF8')),'hex')
+  RETURNING * INTO archive_token;
+  IF FOUND THEN
+   IF (NEW.entity_key,NEW.record_id,NEW.tenant_id,NEW.created_by) IS DISTINCT FROM (OLD.entity_key,OLD.record_id,OLD.tenant_id,OLD.created_by)
+    OR (NEW.payload-ARRAY['archived_at','archived_by','updated_at','updated_by']) IS DISTINCT FROM
+       (OLD.payload-ARRAY['archived_at','archived_by','updated_at','updated_by'])
+    OR OLD.payload->>'approval_status' NOT IN ('Approved','Rejected','Revision Requested')
+    OR NOT convay_private.studio_user_has_grant(OLD.tenant_id,a,'agd_approve')
+    OR convay_private.studio_frozen_capacity(OLD.tenant_id,archive_token.root_id,archive_token.version_no,a) IS NULL
+   THEN RAISE EXCEPTION 'Invalid exact archive authority' USING ERRCODE='42501'; END IF;
+   RETURN NEW;
+  END IF;
+ END IF;
  -- Review authority is separate from the Phase 1 maker-only write intent.
  IF TG_OP='UPDATE' AND OLD.entity_key='bms.agenda' AND a IS NOT NULL THEN
   DELETE FROM convay_private.studio_review_write_authority m WHERE m.transaction_id=txid_current() AND m.backend_pid=pg_backend_pid()
