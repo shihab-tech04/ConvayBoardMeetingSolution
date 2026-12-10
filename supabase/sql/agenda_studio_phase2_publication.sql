@@ -182,3 +182,21 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.convay_agenda_publication_verified(uuid,uuid,text,text,text,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.convay_agenda_publication_verified(uuid,uuid,text,text,text,text) TO service_role;
+
+-- Trusted worker reads the exact provider version on both sides of its byte
+-- readback. The claim and existing scope are checked again, not client supplied.
+CREATE FUNCTION public.convay_agenda_publication_destination_version(p_tenant uuid,p_upload uuid,p_claim_sha256 text)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE p convay_private.studio_publications; c jsonb; v text;
+BEGIN
+ IF p_tenant IS NULL OR p_upload IS NULL OR p_claim_sha256 IS NULL OR p_claim_sha256 !~ '^[0-9a-f]{64}$' THEN RAISE EXCEPTION 'Invalid publication identity' USING ERRCODE='22023';END IF;
+ SELECT * INTO p FROM convay_private.studio_publications WHERE tenant_id=p_tenant AND upload_id=p_upload FOR UPDATE;
+ IF NOT FOUND OR p.state<>'processing' OR p.claim_sha256 IS DISTINCT FROM p_claim_sha256 THEN RAISE EXCEPTION 'Exact processing claim required' USING ERRCODE='40001';END IF;
+ c:=convay_private.studio_publication_claim(p_tenant,p_upload);
+ IF encode(sha256(convert_to(c::text,'UTF8')),'hex') IS DISTINCT FROM p_claim_sha256 THEN RAISE EXCEPTION 'Publication claim changed' USING ERRCODE='40001';END IF;
+ SELECT o.version INTO v FROM storage.objects o JOIN storage.buckets b ON b.id=o.bucket_id AND NOT b.public
+ WHERE o.bucket_id='convay-documents' AND o.name=c->>'destination_path' AND o.metadata->>'size'=c->>'bytes' AND o.metadata->>'mimetype'=c->>'mime_type' FOR SHARE OF o,b;
+ RETURN v;
+END $$;
+REVOKE ALL ON FUNCTION public.convay_agenda_publication_destination_version(uuid,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.convay_agenda_publication_destination_version(uuid,uuid,text) TO service_role;

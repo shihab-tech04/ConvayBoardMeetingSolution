@@ -13,3 +13,7 @@ verify_jwt = false
 [functions.convay-agenda-verify]
 # The endpoint independently verifies the authenticated bearer with GoTrue.
 verify_jwt = true
+
+[functions.convay-agenda-publication]
+# Service-only worker: exact service bearer is independently checked by the endpoint.
+verify_jwt = false

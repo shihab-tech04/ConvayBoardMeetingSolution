@@ -27,3 +27,16 @@ Deno.test("replay avoids reading bytes; untrusted evidence, actor and receipt de
  x=fixture({wrongClaim:true});assert((await x.send()).status===403&&x.stats().commits===0);
  x=fixture({wrongReceipt:true});assert((await x.send()).status===503&&x.stats().commits===1);
 });
+
+import {publishAgendaAttachment} from "../../functions/_shared/agenda_studio_publication.ts";
+Deno.test("publication verifies exact bytes and recovers an existing destination without overwrite",async()=>{
+ const bytes=new TextEncoder().encode("abc"),hash="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+ const claim={tenant_id:tenant,upload_id:upload,root_id:"root",version_no:1,document_id:"doc",document_version_id:"ver",source_bucket:"agenda-staging",destination_bucket:"convay-documents",source_path:tenant+"/726f6f74/"+upload+"/original",destination_path:"doc/ver/original/"+upload,source_version:"source-v1",sha256:hash,bytes:3,mime_type:"text/plain",claim_sha256:"a".repeat(64)};
+ const registered={...claim,state:"registered",destination_version:"dest-v1"};let version:string|null=null,writes=0,commits=0,retries=0,wrong=false;
+ const deps={rpc:async(name:string,args:Record<string,unknown>)=>{if(name.endsWith("destination_version"))return version;if(args.p_stage==="resolve")return {claim};if(args.p_stage==="retry"){retries++;return {state:"retry"};}commits++;assert(args.p_destination_version==="dest-v1"&&args.p_bytes_b64==="YWJj");return {receipt:registered};},
+ read:async(bucket:string)=>bucket==="convay-documents"&&wrong?new TextEncoder().encode("bad"):bytes,
+ write:async()=>{writes++;version="dest-v1";throw Error("lost write response");}};
+ assert((await publishAgendaAttachment(deps,tenant,upload)).state==="registered"&&writes===1&&commits===1);
+ assert((await publishAgendaAttachment(deps,tenant,upload)).state==="registered"&&writes===1&&commits===2);
+ wrong=true;let failed=false;try{await publishAgendaAttachment(deps,tenant,upload);}catch{failed=true;}assert(failed&&commits===2&&retries===1&&writes===1);
+});
