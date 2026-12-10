@@ -205,31 +205,70 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
     let serverChildDesc = "<p>Persisted child manual description.</p>";
     let serverRootTitle = root.agenda_title;
 
-    vi.spyOn(convayAuth, "applyAgendaBatch").mockImplementation(async () => {
-      // Simulate server bumping revision while dropping content or reverting title
-      revChild += 1;
-      revRoot += 1;
-      serverChildDesc = "<p>WRONG DROPPED CONTENT</p>";
-      serverRootTitle = "STALE SERVER TITLE";
-      return undefined as never;
-    });
-    vi.spyOn(convayAuth, "registry").mockImplementation(async (entity) => {
-      if (entity === "bms.agenda_doc_links") return { records: [] };
-      return {
-        records: [
-          {
-            record_id: root.id,
-            payload: { ...root, agenda_title: serverRootTitle },
-            revision: revRoot,
-          },
-          {
-            record_id: child.id,
-            payload: { ...child, description: serverChildDesc },
-            revision: revChild,
-          },
-        ],
+    let currentBatchHandler: (ops: Array<{ record_id: string; payload: Record<string, unknown> }>) => Promise<void> =
+      async () => {
+        // Simulate server bumping revision while dropping content or reverting title
+        revChild += 1;
+        revRoot += 1;
+        serverChildDesc = "<p>WRONG DROPPED CONTENT</p>";
+        serverRootTitle = "STALE SERVER TITLE";
       };
-    });
+
+    const draftRpc: AgendaStudioRpcTransport = {
+      probeCapabilities: vi.fn().mockResolvedValue({
+        probed: true,
+        rpcAvailable: true,
+        contractRevision: "v2",
+        authoritativeWriteReadAvailable: true,
+        scopedRecipientsAvailable: false,
+        privateUploadStagingAvailable: false,
+        templateHashConfirmationAvailable: false,
+        c07SubmitAvailable: false,
+        c08DecideAvailable: false,
+        studioRpcOperations: ["setup_create", "setup_update", "draft_read", "draft_save_batch", "item_mutate", "result"],
+      }),
+      lookupOperationResult: vi.fn(),
+      resetCapabilityCache: vi.fn(),
+      invoke: vi.fn().mockImplementation(async (op: string, req) => {
+        if (op === "draft_save_batch") {
+          const ops = (req.args?.operations as Array<{ record_id: string; payload: Record<string, unknown> }>) ?? [];
+          await currentBatchHandler(ops);
+          return {
+            ok: true,
+            request_id: req.request_id,
+            operation: op,
+            root_id: root.id,
+            version_no: 1,
+            revision: String(revRoot),
+            status: "committed",
+            data: { revision: String(revRoot) },
+          };
+        }
+        if (op === "draft_read") {
+          return {
+            ok: true,
+            request_id: req.request_id,
+            operation: op,
+            root_id: root.id,
+            version_no: 1,
+            revision: String(revRoot),
+            data: {
+              root: { ...root, agenda_title: serverRootTitle },
+              items: [
+                { ...root, agenda_title: serverRootTitle },
+                { ...child, description: serverChildDesc },
+              ],
+              links: [],
+              item_revisions: {
+                [root.id]: String(revRoot),
+                [child.id]: String(revChild),
+              },
+            },
+          };
+        }
+        return { ok: false, code: "UNAVAILABLE", message: "none", retryable: false };
+      }),
+    };
 
     const { result } = renderHook(() =>
       useAgendaStudioController({
@@ -252,8 +291,11 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
         currentUser: { id: "USR-MKR", name: "Farhan Maker", designation: "Company Secretary" },
         requireAgendaRevision: (id: string) => (id === root.id ? revRoot : revChild),
         hasPermission: () => true,
+        studioRpcClientOverride: draftRpc,
       }),
     );
+
+    await waitFor(() => expect(result.current.backendCapabilities.authoritativeWriteReadAvailable).toBe(true));
 
     act(() => result.current.openBuilder("AGD-R1"));
 
@@ -298,18 +340,25 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
     });
     expect(itemSaved).toBe(false);
 
-    // 2) Concurrent edit generation preservation
+    // 2) Concurrent edit generation preservation (first reconcile pending mismatched save once server state corrects)
+    serverChildDesc = "<p>Updated accurate CapEx clause</p>";
+    await act(async () => {
+      const reconciledOk = await result.current.handleHeaderSaveDraft();
+      expect(reconciledOk).toBe(true);
+    });
+
+    let batchEntered = false;
     let resolveBatch: () => void = () => {};
-    vi.spyOn(convayAuth, "applyAgendaBatch").mockImplementationOnce(
-      () =>
-        new Promise((res) => {
-          resolveBatch = () => {
-            revChild += 1;
-            serverChildDesc = "<p>V1 wording</p>";
-            res(undefined as never);
-          };
-        }),
-    );
+    currentBatchHandler = () =>
+      new Promise<void>((res) => {
+        batchEntered = true;
+        resolveBatch = () => {
+          revChild += 1;
+          revRoot += 1;
+          serverChildDesc = "<p>V1 wording</p>";
+          res();
+        };
+      });
     const scope = {
       agendaId: "AGD-R1",
       versionNumber: 1,
@@ -325,6 +374,7 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
     act(() => {
       inFlightPromise = result.current.handleHeaderSaveDraft();
     });
+    await waitFor(() => expect(batchEntered).toBe(true));
     // User types V2 BEFORE V1 write finishes
     act(() => {
       result.current.composerManager.setDraft(scope, "<p>V2 newer concurrent edit</p>");
@@ -335,7 +385,7 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
     });
     expect(result.current.composerManager.getDraft(scope)).toBe("<p>V2 newer concurrent edit</p>");
 
-    // 3) setup_create reuses stable request_id across UNKNOWN_COMMIT / retry without duplicate creation
+    // 3) setup_create reuses stable request_id across UNKNOWN_COMMIT / retry under owner-confirmed safe_replay_statuses
     const seenSetupReqIds: string[] = [];
     let createdServerRoot: AgendaSubmission | null = null;
     vi.spyOn(convayAuth, "registry").mockImplementation(async (entity) => {
@@ -359,41 +409,60 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
         templateHashConfirmationAvailable: false,
         c07SubmitAvailable: false,
         c08DecideAvailable: false,
+        confirmedSafeReplayStatuses: ["not_found"],
         studioRpcOperations: ["setup_create", "setup_update", "draft_read", "draft_save_batch", "item_mutate", "result"],
       }),
-      lookupOperationResult: vi.fn().mockResolvedValue({ ok: false, code: "UNKNOWN_COMMIT", message: "pending", retryable: true }),
+      lookupOperationResult: vi.fn().mockImplementation(
+        async (
+          opReqId: string,
+          expectedRootId?: string | null,
+          _signal?: AbortSignal,
+          expectedOp?: string,
+          expectedVersionNo?: number | null,
+          tenantId?: string | null,
+        ) => ({
+          ok: false,
+          request_id: opReqId,
+          operation: expectedOp ?? "setup_create",
+          root_id: expectedRootId ?? undefined,
+          version_no: expectedVersionNo ?? 1,
+          ...(tenantId ? { tenant_id: tenantId } : {}),
+          status: "not_found",
+          code: "UNKNOWN_COMMIT",
+          message: "Original request not recorded; confirmed safe same-UUID replay",
+          classification: "ambiguous_outcome",
+          authoritative_noncommit: false,
+          retryable: false,
+        }),
+      ),
       resetCapabilityCache: vi.fn(),
       invoke: vi.fn().mockImplementation(async (op: string, req) => {
         if (op === "setup_create") {
           seenSetupReqIds.push(req.request_id);
           if (failFirstSetup) {
             failFirstSetup = false;
-            return { ok: false, code: "UNKNOWN_COMMIT", message: "timeout", retryable: true };
+            return { ok: false, code: "UNKNOWN_COMMIT", message: "timeout", retryable: false, classification: "ambiguous_outcome", authoritative_noncommit: false };
           }
           createdServerRoot = (req.args?.agenda as AgendaSubmission) ?? null;
-          return { ok: true, request_id: req.request_id, revision: "1", data: { root: createdServerRoot } };
+          return { ok: true, request_id: req.request_id, operation: op, root_id: createdServerRoot?.id, version_no: 1, revision: "1", status: "committed", data: { root: createdServerRoot } };
         }
         if (op === "draft_read" && createdServerRoot) {
           return {
             ok: true,
             request_id: req.request_id,
+            operation: op,
+            root_id: createdServerRoot.id,
+            version_no: 1,
             revision: "1",
-            data: { root: createdServerRoot, items: [createdServerRoot], links: [] },
-          };
-        }
-        if (op === "draft_read") {
-          return {
-            ok: true,
-            request_id: req.request_id,
-            revision: String(currentRootRev),
             data: {
-              root: currentRoot,
-              items: [child],
+              root: createdServerRoot,
+              items: [createdServerRoot],
               links: [],
+              item_revisions: { [createdServerRoot.id]: "1" },
             },
           };
         }
-        return { ok: false, code: "UNAVAILABLE", message: "none", retryable: false };
+        return { ok: false, request_id: req.request_id, code: "UNAVAILABLE", message: "Draft not yet created", retryable: false };
       }),
     };
 
@@ -1027,7 +1096,28 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
     expect(rpcDouble.lookupOperationResult).toHaveBeenCalledTimes(1);
     expect(result.current.stage).toBe("templates");
 
-    // 2) Clean positive C06 confirmation -> Final Preview -> Send Prep (fresh controller session since drift stays unresolved!)
+    // 1b) Rev09 D same-session recovery (NO remount bypass!): once authoritative server readback
+    // reflects the exact confirmed hash/revision, retrying in the SAME controller reconciles & advances!
+    const exactSha = String(lastTemplateArgs.content_sha256 ?? "");
+    currentRoot = {
+      ...root,
+      agenda_studio: createDefaultStudioMetadata({
+        ...((root as unknown as { agenda_studio: Record<string, unknown> }).agenda_studio),
+        template_key: "modern_corporate",
+        template_revision: 1,
+        template_confirmed: true,
+        template_confirmed_sha256: exactSha,
+        template_confirmed_revision: currentRootRev,
+      }),
+    } as AgendaSubmission;
+    await act(async () => {
+      await result.current.goToFinalPreviewFromTemplates();
+    });
+    expect(result.current.stage).toBe("final_preview");
+
+    // 2) Independent clean positive C06 confirmation -> Final Preview -> Send Prep
+    currentRoot = root;
+    currentRootRev = 2;
     simulatePostConfirmDrift = false;
     const { result: cleanResult } = renderHook(() =>
       useAgendaStudioController({

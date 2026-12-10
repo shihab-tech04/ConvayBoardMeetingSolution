@@ -336,6 +336,7 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
           root_id: "AGD-R1",
           version_no: 1,
           tenant_id: "T-1",
+          status: "rejected",
           code: "CONFLICT",
           message: "Revision mismatch",
           retryable: false,
@@ -1205,7 +1206,7 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
     const rpcDouble: AgendaStudioRpcTransport = {
       probeCapabilities: vi.fn().mockResolvedValue(makePhase1Caps()),
       resetCapabilityCache: vi.fn(),
-      lookupOperationResult: vi.fn(async (opReqId: string) => {
+      lookupOperationResult: vi.fn(async (opReqId: string, _rootId?: string | null, _sig?: AbortSignal, expectedOp?: string) => {
         if (opReqId === lastCompleteReqId) {
           return {
             ok: true,
@@ -1219,7 +1220,37 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
             data: { upload_id: "UPL-1", linked: false },
           };
         }
-        return { ok: false, code: "UNKNOWN_COMMIT", message: "Not found", retryable: true };
+        if (expectedOp === "attachment_reserve" && !returnUntrustedUploadOrigin) {
+          return {
+            ok: true,
+            request_id: opReqId,
+            operation: "attachment_reserve",
+            root_id: "AGD-R1",
+            version_no: 1,
+            tenant_id: "T-1",
+            revision: serverRootRev,
+            status: "committed",
+            data: {
+              upload_id: "UPL-2",
+              upload_url: "https://storage.convay.test/private/UPL-2?sig=recovered",
+              expires_at: new Date(Date.now() + 300_000).toISOString(),
+            },
+          };
+        }
+        return {
+          ok: false,
+          request_id: opReqId,
+          operation: expectedOp as AgendaStudioRpcOperation | undefined,
+          root_id: "AGD-R1",
+          version_no: 1,
+          tenant_id: "T-1",
+          status: "pending",
+          code: "UNKNOWN_COMMIT",
+          message: "Still pending",
+          classification: "ambiguous_outcome",
+          authoritative_noncommit: false,
+          retryable: false,
+        };
       }),
       invoke: vi.fn(async (op: AgendaStudioRpcOperation, req: AgendaStudioRpcRequest): Promise<AgendaStudioRpcEnvelope> => {
         if (op === "draft_read") {
@@ -1239,7 +1270,7 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
                   ...readAgendaStudioMetadata(serverRoot),
                   staged_attachments: stagedList.map((a) => ({
                     ...a,
-                    sha256: forceBadShaReadback ? "0".repeat(64) : expectedSha,
+                    sha256: forceBadShaReadback && a.upload_id === "UPL-1" ? "0".repeat(64) : a.sha256,
                   })),
                 },
               },
@@ -1300,17 +1331,20 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
           serverRootRev = bumpDecimal(serverRootRev);
           itemRevs.set("AGD-R1", serverRootRev);
           itemRevs.set("AGD-C1", serverRootRev);
-          stagedList.length = 0;
+          const linkedUploadId = String(req.args?.upload_id ?? "UPL-1");
+          const isSecond = linkedUploadId === "UPL-2";
+          const secondBytes = new TextEncoder().encode("SECOND-FILE");
+          const secondSha = await computeSha256Hex(secondBytes);
           stagedList.push({
             origin: "staged",
-            link_id: "STL-1",
+            link_id: isSecond ? "STL-2" : "STL-1",
             agenda_id: "AGD-C1",
-            upload_id: "UPL-1",
-            file_name: "board-brief.pdf",
+            upload_id: linkedUploadId,
+            file_name: isSecond ? "second.pdf" : "board-brief.pdf",
             mime_type: "application/pdf",
-            bytes: fileBytes.byteLength,
-            sha256: expectedSha,
-            display_order: 1,
+            bytes: isSecond ? secondBytes.byteLength : fileBytes.byteLength,
+            sha256: isSecond ? secondSha : expectedSha,
+            display_order: stagedList.length + 1,
           });
           return {
             ok: true,
@@ -1321,7 +1355,7 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
             tenant_id: "T-1",
             revision: serverRootRev,
             status: "committed",
-            data: { link_id: "STL-1", upload_id: "UPL-1", revision: serverRootRev },
+            data: { link_id: isSecond ? "STL-2" : "STL-1", upload_id: linkedUploadId, revision: serverRootRev },
           };
         }
         if (op === "draft_save_batch") {
@@ -1403,7 +1437,8 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
     expect(completeCalls).toBe(1);
     expect(linkCalls).toBe(1);
 
-    // Attempt 3: Untrusted upload origin fails closed AND releases policy-blocked reserve slot cleanly so next attempt isn't wedged
+    // Attempt 3 (Rev09 C): Untrusted upload origin blocks transfer BEFORE PUT AND preserves
+    // reservation identity + lock (NEVER silently clears lock without authoritative non-commit proof!).
     returnUntrustedUploadOrigin = true;
     const secondFile = new File([new TextEncoder().encode("SECOND-FILE")], "second.pdf", { type: "application/pdf" });
     await act(async () => {
@@ -1411,8 +1446,26 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
     });
     expect(uploadRes.ok).toBe(false);
     expect(putCalls).toBe(1); // Blocked BEFORE fetch PUT
+    expect(reserveCalls).toBe(2);
 
-    // Slot was released cleanly -> draft save on AGD-R1 is NOT wedged!
+    // While policy-blocked reservation is unresolved, unrelated draft_save_batch MUST remain blocked!
+    let blockedWhilePolicyHeld = true;
+    await act(async () => {
+      blockedWhilePolicyHeld = await result.current.handleHeaderSaveDraft();
+    });
+    expect(blockedWhilePolicyHeld).toBe(false);
+    expect(rpcDouble.invoke).not.toHaveBeenCalledWith("draft_save_batch", expect.anything());
+
+    // Now authoritative lookup returns a valid trusted HTTPS URL for the SAME UPL-2 -> retry completes
+    // cleanly WITHOUT issuing a duplicate attachment_reserve, and subsequent draft_save_batch succeeds!
+    returnUntrustedUploadOrigin = false;
+    await act(async () => {
+      uploadRes = await result.current.handleUploadStagedDocument("AGD-C1", secondFile);
+    });
+    expect(uploadRes.ok).toBe(true);
+    expect(reserveCalls).toBe(2); // Zero duplicate reserve!
+    expect(putCalls).toBe(2);
+
     await act(async () => {
       await result.current.handleHeaderSaveDraft();
     });

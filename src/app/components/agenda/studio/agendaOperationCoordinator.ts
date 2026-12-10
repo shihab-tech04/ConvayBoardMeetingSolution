@@ -24,6 +24,8 @@ export interface CoordinatedOperationRecord<TPayload = Record<string, unknown>> 
   fingerprint: string;
   status: CoordinatedOperationStatus;
   lastAckEnvelope?: unknown;
+  /** Rev09 B: Non-persistent in-memory verifier bound to original immutable inputs/scope/revision */
+  verifyCapturedAck?: (ackEnvelope: unknown) => Promise<boolean>;
   createdAtIso: string;
   updatedAtIso?: string;
 }
@@ -257,6 +259,19 @@ export class PendingOperationCoordinator {
     if (!entry) return false;
     if (expectedRequestId && entry.requestId !== expectedRequestId) return false;
     entry.status = "in_flight";
+    entry.updatedAtIso = new Date().toISOString();
+    return true;
+  }
+
+  attachAckVerifier(
+    scopeKey: string,
+    expectedRequestId: string | undefined,
+    verifier: (ackEnvelope: unknown) => Promise<boolean>,
+  ): boolean {
+    const entry = this.entries.get(scopeKey);
+    if (!entry) return false;
+    if (expectedRequestId && entry.requestId !== expectedRequestId) return false;
+    entry.verifyCapturedAck = verifier;
     entry.updatedAtIso = new Date().toISOString();
     return true;
   }

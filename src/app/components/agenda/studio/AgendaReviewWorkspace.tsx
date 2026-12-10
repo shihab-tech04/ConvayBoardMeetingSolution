@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Archive,
   ArrowLeft,
   CheckCircle2,
   Edit2,
@@ -11,6 +12,7 @@ import {
   MessageSquare,
   RefreshCw,
   RotateCcw,
+  RotateCw,
   Send,
   X,
   XCircle,
@@ -36,7 +38,7 @@ import {
   resolveAuthorizedAgendaProjection,
   summarizeApprovalProgress,
 } from "./agendaPermissionsAndApproval";
-import type { AgendaStudioMetadata } from "./agendaStudioTypes";
+import type { AgendaStudioMetadata, AgendaVersionSnapshot } from "./agendaStudioTypes";
 import { AgendaTimelineView, AgendaVersionsView } from "./AgendaVersionsAndTimeline";
 
 export interface AgendaReviewWorkspaceProps {
@@ -59,6 +61,8 @@ export interface AgendaReviewWorkspaceProps {
     mode: "sole" | "partial";
     error: string;
   } | null;
+  publicationStatus?: "published" | "queued" | "failed" | null;
+  onRetryPublication?: () => void;
   resolveUserName: (userId: string) => string;
   onBackToRegister: () => void;
   onEditDraft: () => void;
@@ -73,11 +77,25 @@ export interface AgendaReviewWorkspaceProps {
     parentCommentId?: string | null;
   }) => Promise<boolean>;
   onPreviewDocument: (docId: string, versionId?: string) => void;
+  onReopenAgenda?: () => Promise<boolean> | void;
+  onArchiveAgenda?: () => Promise<boolean> | void;
+  onRestoreAgenda?: () => Promise<boolean> | void;
+  canLifecycleManage?: boolean;
+  onFetchExactHistoricalSnapshot?: (
+    versionNumber: number,
+  ) => Promise<
+    | { ok: true; snapshot: AgendaVersionSnapshot; readOnly: true }
+    | { ok: false; error: string }
+  >;
+  requestedVersionNumber?: number | null;
+  requestedRoundNumber?: number | null;
+  focusedItemId?: string | null;
   onCloseModal?: () => void;
 }
 
 type ReviewTab = "agenda" | "comments" | "versions" | "timeline";
 type InlineDecisionMode = "none" | "approve" | "revision" | "reject";
+type ReviewDocZoom = "fit" | 75 | 100 | 125;
 
 export function AgendaReviewWorkspace({
   root,
@@ -95,6 +113,8 @@ export function AgendaReviewWorkspace({
   busy,
   errorMessage,
   partialRecovery,
+  publicationStatus,
+  onRetryPublication,
   resolveUserName,
   onBackToRegister,
   onEditDraft,
@@ -105,10 +125,19 @@ export function AgendaReviewWorkspace({
   onReject,
   onPostComment,
   onPreviewDocument,
+  onReopenAgenda,
+  onArchiveAgenda,
+  onRestoreAgenda,
+  canLifecycleManage = false,
+  onFetchExactHistoricalSnapshot,
+  requestedVersionNumber = null,
+  requestedRoundNumber = null,
+  focusedItemId = null,
   onCloseModal,
 }: AgendaReviewWorkspaceProps) {
   const copy = AGENDA_STUDIO_COPY[locale].review;
   const [activeTab, setActiveTab] = useState<ReviewTab>("agenda");
+  const [docZoom, setDocZoom] = useState<ReviewDocZoom>("fit");
   const [decisionMode, setDecisionMode] = useState<InlineDecisionMode>("none");
   const [noteInput, setNoteInput] = useState("");
   const [reasonInput, setReasonInput] = useState("");
@@ -126,7 +155,7 @@ export function AgendaReviewWorkspace({
     [root, currentUserId, currentUserName, access, studioMeta],
   );
 
-  // R08 / R05: Single authorized projection model — never falls back to mutable live data when a required frozen snapshot is missing
+  // R08 / R05 / C14: Single authorized projection model — never falls back to mutable live data when a required frozen snapshot is missing
   const projection = useMemo(
     () =>
       resolveAuthorizedAgendaProjection({
@@ -135,9 +164,11 @@ export function AgendaReviewWorkspace({
         liveDocLinks: docLinks,
         studioMeta,
         scope,
+        requestedVersionNumber,
       }),
-    [root, childItems, docLinks, studioMeta, scope],
+    [root, childItems, docLinks, studioMeta, scope, requestedVersionNumber],
   );
+
 
   const displayRoot = projection.displayedRoot;
   const displayItems = projection.displayedItems;
@@ -258,6 +289,32 @@ export function AgendaReviewWorkspace({
     progress.validSet &&
     (scope.canApproveRound || scope.canRequestRevisionRound || scope.canRejectRound);
   const hasRecovery = Boolean(partialRecovery && partialRecovery.rootId === root.id);
+  const isActiveRound = ["Pending Approval", "Partially Approved"].includes(projection.displayedStatus);
+  const isArchivedRoot = Boolean(displayRoot.archived_at || projection.displayedStatus === "Archived");
+  const isBoundToMeeting = Boolean(displayRoot.meeting_id && displayRoot.meeting_id.trim().length > 0);
+  const canTriggerLifecycleActor = scope.isMaker || (!access.error && hasAccess("agd_approve", access));
+  const showReopenBtn =
+    Boolean(onReopenAgenda) &&
+    canLifecycleManage &&
+    !projection.isHistoricalOnly &&
+    canTriggerLifecycleActor &&
+    !isActiveRound &&
+    !isArchivedRoot &&
+    ["Approved", "Rejected"].includes(projection.displayedStatus);
+  const showArchiveBtn =
+    Boolean(onArchiveAgenda) &&
+    canLifecycleManage &&
+    !projection.isHistoricalOnly &&
+    canTriggerLifecycleActor &&
+    !isActiveRound &&
+    !isArchivedRoot &&
+    !isBoundToMeeting;
+  const showRestoreBtn =
+    Boolean(onRestoreAgenda) &&
+    canLifecycleManage &&
+    !projection.isHistoricalOnly &&
+    canTriggerLifecycleActor &&
+    isArchivedRoot;
 
   if (!projection.authorized) {
     return (
@@ -348,6 +405,39 @@ export function AgendaReviewWorkspace({
               {copy.createNewVersion} (v{studioMeta.business_version + 1})
             </Button>
           )}
+          {showReopenBtn && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={RotateCw}
+              onClick={() => void onReopenAgenda?.()}
+              disabled={busy}
+            >
+              {copy.reopenAgenda}
+            </Button>
+          )}
+          {showArchiveBtn && (
+            <Button
+              variant="ghost"
+              size="sm"
+              leadingIcon={Archive}
+              onClick={() => void onArchiveAgenda?.()}
+              disabled={busy}
+            >
+              {copy.archiveAgenda}
+            </Button>
+          )}
+          {showRestoreBtn && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={RotateCcw}
+              onClick={() => void onRestoreAgenda?.()}
+              disabled={busy}
+            >
+              {copy.restoreAgenda}
+            </Button>
+          )}
           {onCloseModal && (
             <button
               type="button"
@@ -377,6 +467,7 @@ export function AgendaReviewWorkspace({
       {hasRecovery && partialRecovery && (
         <div
           role="alert"
+          className="print:hidden"
           style={{
             display: "flex",
             alignItems: "center",
@@ -407,6 +498,39 @@ export function AgendaReviewWorkspace({
               onClick={onRetrySelfApproval}
             >
               Retry Recording My Approval
+            </Button>
+          )}
+        </div>
+      )}
+
+      {(publicationStatus === "queued" || publicationStatus === "failed") && (
+        <div
+          role="status"
+          data-testid="review-publication-status-banner"
+          className="print:hidden"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            flexWrap: "wrap",
+            padding: "9px 14px",
+            borderRadius: 8,
+            border: `1px solid ${publicationStatus === "failed" ? "var(--color-error)" : "var(--color-warning)"}`,
+            backgroundColor: publicationStatus === "failed" ? "var(--color-error-alpha-8)" : "var(--color-warning-alpha-8)",
+            color: publicationStatus === "failed" ? "var(--color-error)" : "var(--color-on-warning-container)",
+            fontSize: "0.81rem",
+            marginBottom: 12,
+          }}
+        >
+          <span>
+            {publicationStatus === "failed"
+              ? "Document library publication failed after approval. The approval decision is preserved; retry publication without re-voting."
+              : "Document library publication is queued in the background."}
+          </span>
+          {publicationStatus === "failed" && onRetryPublication && (
+            <Button variant="secondary" size="sm" leadingIcon={RefreshCw} disabled={busy} onClick={onRetryPublication}>
+              Retry Publication
             </Button>
           )}
         </div>
@@ -555,26 +679,31 @@ export function AgendaReviewWorkspace({
                     round_version: displayMeta.round_version,
                     decision: "pending" as const,
                   }))
-              ).map((dec) => (
-                <span
-                  key={dec.user_id}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 5,
-                    padding: "2px 8px",
-                    borderRadius: 6,
-                    border: "1px solid var(--color-border)",
-                    backgroundColor: "var(--color-surface-secondary)",
-                    fontSize: "0.74rem",
-                  }}
-                >
-                  <strong style={{ color: "var(--color-text-primary)" }}>{dec.name}</strong>
-                  <span style={{ color: decisionColor(dec.decision), fontWeight: 600, textTransform: "capitalize" }}>
-                    {dec.decision.replace(/_/g, " ")}
+              ).map((dec, idx) => {
+                const decAny = dec as { approver_user_id?: string; approver_name?: string };
+                const decKey = dec.user_id || decAny.approver_user_id || `dec-${idx}`;
+                const decName = dec.name || decAny.approver_name || resolveUserName(dec.user_id || decAny.approver_user_id || "");
+                return (
+                  <span
+                    key={decKey}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                      padding: "2px 8px",
+                      borderRadius: 6,
+                      border: "1px solid var(--color-border)",
+                      backgroundColor: "var(--color-surface-secondary)",
+                      fontSize: "0.74rem",
+                    }}
+                  >
+                    <strong style={{ color: "var(--color-text-primary)" }}>{decName}</strong>
+                    <span style={{ color: decisionColor(dec.decision), fontWeight: 600, textTransform: "capitalize" }}>
+                      {dec.decision.replace(/_/g, " ")}
+                    </span>
                   </span>
-                </span>
-              ))}
+                );
+              })}
             </div>
 
             {displayMeta.recipients_cc.length > 0 && (
@@ -582,8 +711,8 @@ export function AgendaReviewWorkspace({
                 <span style={{ fontSize: "0.73rem", fontWeight: 700, color: "var(--color-text-secondary)" }}>
                   CC:
                 </span>
-                {displayMeta.recipients_cc.map((r) => (
-                  <span key={r.user_id} style={{ fontSize: "0.74rem", color: "var(--color-text-secondary)", padding: "1px 6px", borderRadius: 5, backgroundColor: "var(--color-background-subtle)", border: "1px solid var(--color-border-subtle)" }}>
+                {displayMeta.recipients_cc.map((r, idx) => (
+                  <span key={r.user_id || `cc-${idx}`} style={{ fontSize: "0.74rem", color: "var(--color-text-secondary)", padding: "1px 6px", borderRadius: 5, backgroundColor: "var(--color-background-subtle)", border: "1px solid var(--color-border-subtle)" }}>
                     {r.name}
                   </span>
                 ))}
@@ -592,10 +721,11 @@ export function AgendaReviewWorkspace({
           </div>
         )}
 
-        {/* CC Read-Only & Comment-Only Explicit Banner */}
-        {(scope.isCcRecipient || projection.isHistoricalOnly) && (
+        {/* CC Read-Only & Pinned Historical Version/Round/Item Explicit Banner */}
+        {(scope.isCcRecipient || projection.isHistoricalOnly || requestedVersionNumber != null) && (
           <div
             role="status"
+            data-testid="review-pinned-version-banner"
             style={{
               marginTop: 10,
               display: "flex",
@@ -612,11 +742,14 @@ export function AgendaReviewWorkspace({
             <Info size={14} style={{ color: "var(--color-primary)", flexShrink: 0 }} aria-hidden="true" />
             <span>
               {projection.isHistoricalOnly
-                ? `You are viewing your authorized historical snapshot (v${projection.displayedVersionNumber}) in read-only mode.`
-                : copy.ccReadOnlyNotice}
+                ? `You are viewing your authorized historical snapshot (v${projection.displayedVersionNumber}${requestedRoundNumber ? ` · Round r${requestedRoundNumber}` : ""}${focusedItemId && focusedItemId !== displayRoot.id ? ` · Item ${focusedItemId}` : ""}) in read-only mode.`
+                : requestedVersionNumber != null
+                  ? `Viewing version v${projection.displayedVersionNumber}${requestedRoundNumber ? ` · Round r${requestedRoundNumber}` : ""}${focusedItemId && focusedItemId !== displayRoot.id ? ` · Item ${focusedItemId}` : ""}.`
+                  : copy.ccReadOnlyNotice}
             </span>
           </div>
         )}
+
 
         {/* Inline Approval Controls — ONLY for Undecided Authorized To Approvers */}
         {showDecisionControls && (
@@ -867,17 +1000,119 @@ export function AgendaReviewWorkspace({
                 </div>
               )}
 
-              <AgendaDocumentRenderer
-                root={displayRoot}
-                items={displayItems}
-                docLinks={displayDocLinks}
-                documents={documents}
-                versions={versions}
-                templateKey={displayMeta.template_key}
-                studioMeta={displayMeta}
-                locale={locale}
-                resolveUserName={resolveUserName}
-              />
+              {/* Document-First Zoom/Fit & Section Comment Anchor Controls (excluded from print) */}
+              <div
+                data-testid="review-document-toolbar"
+                className="print:hidden"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  padding: "7px 12px",
+                  borderRadius: 8,
+                  backgroundColor: "var(--color-surface)",
+                  border: "1px solid var(--color-border)",
+                  fontSize: "0.75rem",
+                }}
+              >
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <span style={{ color: "var(--color-text-secondary)", fontWeight: 600, marginRight: 4 }}>
+                    {locale === "bn" ? "জুম:" : "Zoom:"}
+                  </span>
+                  {(["fit", 75, 100, 125] as const).map((z) => {
+                    const active = docZoom === z;
+                    return (
+                      <button
+                        key={String(z)}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setDocZoom(z)}
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: 5,
+                          border: `1px solid ${active ? "var(--color-primary)" : "var(--color-border)"}`,
+                          backgroundColor: active ? "var(--color-surface-selected)" : "var(--color-surface)",
+                          color: active ? "var(--color-primary)" : "var(--color-text-primary)",
+                          fontWeight: active ? 700 : 500,
+                          fontSize: "0.73rem",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {z === "fit" ? (locale === "bn" ? "ফিট" : "Fit") : `${z}%`}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {scope.canComment && !root.archived_at && !projection.isHistoricalOnly && outlineNodes.length > 0 && (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <select
+                      aria-label="Jump to section comment"
+                      value={commentItemId}
+                      onChange={(e) => setCommentItemId(e.target.value)}
+                      style={{
+                        border: "1px solid var(--color-border)",
+                        borderRadius: 5,
+                        padding: "2px 6px",
+                        fontSize: "0.73rem",
+                        backgroundColor: "var(--color-surface)",
+                        color: "var(--color-text-primary)",
+                      }}
+                    >
+                      <option value="">{locale === "bn" ? "সাধারণ মন্তব্য" : "General agenda"}</option>
+                      {outlineNodes.map((n) => (
+                        <option key={n.item.id} value={n.item.id}>
+                          {n.level === 1 ? "ROOT" : n.serial}: {n.item.agenda_title}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      data-testid="review-section-comment-btn"
+                      onClick={() => setActiveTab("comments")}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        padding: "3px 8px",
+                        borderRadius: 5,
+                        border: "1px solid var(--color-border)",
+                        backgroundColor: "var(--color-surface-secondary)",
+                        color: "var(--color-primary)",
+                        fontSize: "0.73rem",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <MessageSquare size={11} aria-hidden="true" />
+                      <span>{locale === "bn" ? "মন্তব্য করুন" : "Comment on section"}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div
+                data-testid="review-document-zoom-frame"
+                data-zoom={String(docZoom)}
+                style={{
+                  transform: docZoom === "fit" || docZoom === 100 ? undefined : `scale(${docZoom / 100})`,
+                  transformOrigin: "top center",
+                }}
+              >
+                <AgendaDocumentRenderer
+                  root={displayRoot}
+                  items={displayItems}
+                  docLinks={displayDocLinks}
+                  documents={documents}
+                  versions={versions}
+                  templateKey={displayMeta.template_key}
+                  studioMeta={displayMeta}
+                  locale={locale}
+                  resolveUserName={resolveUserName}
+                />
+              </div>
             </>
           )}
         </div>
@@ -1059,6 +1294,7 @@ export function AgendaReviewWorkspace({
           studioMeta={displayMeta}
           locale={locale}
           canViewSnapshotVersion={scope.canViewSnapshotVersion}
+          onFetchExactHistoricalSnapshot={onFetchExactHistoricalSnapshot}
           resolveUserName={resolveUserName}
         />
       )}
