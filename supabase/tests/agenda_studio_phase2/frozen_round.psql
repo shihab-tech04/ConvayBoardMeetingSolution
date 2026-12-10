@@ -609,4 +609,47 @@ BEGIN
  IF has_function_privilege('authenticated','public.convay_agenda_transfer_claim(text,text)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_transfer_issue(text,int,text,text,uuid,uuid,uuid)','EXECUTE') OR NOT has_function_privilege('service_role','public.convay_agenda_transfer_claim(text,text)','EXECUTE') THEN RAISE EXCEPTION 'Transfer grants wrong';END IF;
  RAISE NOTICE 'C05_TRANSFER_GATEWAY_SQL_BOUNDARY_PASS';
 END $$;
+\ir ../../sql/agenda_studio_phase3_meeting_pin.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
+ r text; old_r text; h text; wrong_h text:=repeat('0',64); mid text:='studio-c15-meeting'; q jsonb; v bigint; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ INSERT INTO public.convay_permissions VALUES('mtg_create','Active'),('mtg_update','Active') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_role_permissions VALUES(1,'mtg_create'),(1,'mtg_update');
+ SELECT record_id INTO STRICT r FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=t AND payload->>'agenda_title'='Terminal fixture self_partial';
+ SELECT content_sha256 INTO STRICT h FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetings',mid,t,a,jsonb_build_object('id',mid,'meeting_id',mid,'approval_status','Draft','governance_body_id','body-1'));
+ q:=jsonb_build_object('id','studio-c15-link','meeting_id',mid,'agenda_id',r,'approved_version_no',1,'approved_content_sha256',h,'snapshot_sha256',h,'display_order',1);
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,a,q);RAISE EXCEPTION 'Disabled binding accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=true WHERE singleton;
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,a,q-ARRAY['approved_version_no','approved_content_sha256','snapshot_sha256']);RAISE EXCEPTION 'Unpinned Studio link accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,a,q||jsonb_build_object('approved_content_sha256',wrong_h,'snapshot_sha256',wrong_h));RAISE EXCEPTION 'Wrong hash accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,a,q||jsonb_build_object('approved_version_no',2));RAISE EXCEPTION 'Wrong version accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,b,q);RAISE EXCEPTION 'Checker without meeting grant bound agenda';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,c,q);RAISE EXCEPTION 'Foreign actor bound agenda';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('governance_body_id','wrong-body') WHERE entity_key='bms.meetings' AND record_id=mid;
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,a,q);RAISE EXCEPTION 'Wrong governance accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('governance_body_id','body-1') WHERE entity_key='bms.meetings' AND record_id=mid;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,a,q);
+ IF (SELECT payload FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND record_id='studio-c15-link') IS DISTINCT FROM q THEN RAISE EXCEPTION 'Exact pin not retained';END IF;n:=n+1;
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-duplicate',t,a,q||jsonb_build_object('id','studio-c15-duplicate'));RAISE EXCEPTION 'Duplicate binding accepted';EXCEPTION WHEN unique_violation THEN NULL;END;n:=n+1;
+ BEGIN UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('approved_content_sha256',wrong_h) WHERE entity_key='bms.meetingAgendaLinks' AND record_id='studio-c15-link';RAISE EXCEPTION 'Implicit rebind accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ SELECT revision INTO STRICT v FROM convay_private.studio_versions WHERE tenant_id=t AND root_id=r AND version_no=1;
+ BEGIN PERFORM convay_private.studio_dispatch_terminal_archive(t,'version_archive',jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',v::text,'args',jsonb_build_object('soft_archive',true,'reason','Bound')));RAISE EXCEPTION 'Bound agenda archived';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('approval_status','Approved') WHERE entity_key='bms.meetings' AND record_id=mid;
+ BEGIN DELETE FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND record_id='studio-c15-link';RAISE EXCEPTION 'Published pin removed';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('approval_status','Draft') WHERE entity_key='bms.meetings' AND record_id=mid;
+ DELETE FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND record_id='studio-c15-link';
+ IF EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND record_id='studio-c15-link') THEN RAISE EXCEPTION 'Authorized draft unlink failed';END IF;n:=n+1;
+ SELECT record_id INTO STRICT old_r FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=t AND payload->>'agenda_title'='Revised title';
+ SELECT content_sha256 INTO STRICT h FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=old_r AND version_no=1;
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,a,q||jsonb_build_object('agenda_id',old_r,'approved_content_sha256',h,'snapshot_sha256',h));RAISE EXCEPTION 'Older approved version silently selected';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_validate_meeting_pin(public.convay_entity_records)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_validate_meeting_pin(public.convay_entity_records)','EXECUTE') THEN RAISE EXCEPTION 'Private pin validation exposed';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=false WHERE singleton;
+ RAISE NOTICE 'C15_EXACT_MEETING_PIN_GUARD_PASS % cases',n;
+END $$;
 ROLLBACK;
