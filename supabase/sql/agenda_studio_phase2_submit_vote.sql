@@ -27,15 +27,61 @@ CREATE TABLE convay_private.studio_archive_write_authority (
 );
 ALTER TABLE convay_private.studio_archive_write_authority ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON convay_private.studio_archive_write_authority FROM PUBLIC,anon,authenticated,service_role;
+
+-- C10 exact next-version transition authority. No generic write grant.
+CREATE TABLE convay_private.studio_revision_write_authority (
+ transaction_id bigint NOT NULL,backend_pid int NOT NULL,actor_id uuid NOT NULL,tenant_id uuid NOT NULL,
+ root_id text NOT NULL,source_version int NOT NULL,record_id text NOT NULL,old_revision bigint NOT NULL,
+ target_revision bigint NOT NULL CHECK(target_revision>old_revision),payload_sha256 text NOT NULL,
+ PRIMARY KEY(transaction_id,backend_pid,record_id)
+);
+ALTER TABLE convay_private.studio_revision_write_authority ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON convay_private.studio_revision_write_authority FROM PUBLIC,anon,authenticated,service_role;
+
+-- Used only by the actual revision tracker and guarded state transition.
+-- Return NULL for every ordinary write; the final registry guard consumes
+-- the exact token after verifying the audited new row revision.
+CREATE FUNCTION convay_private.studio_revision_intent_target(p_old public.convay_entity_records,p_new public.convay_entity_records)
+RETURNS bigint LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
+DECLARE a uuid:=auth.uid(); z convay_private.studio_revision_write_authority; v convay_private.studio_versions;
+BEGIN
+ IF a IS NULL OR p_old.entity_key<>'bms.agenda' OR p_old.created_by IS DISTINCT FROM a OR NOT (p_old.payload ? 'studio_root_id') THEN RETURN NULL; END IF;
+ SELECT * INTO z FROM convay_private.studio_revision_write_authority x WHERE x.transaction_id=txid_current() AND x.backend_pid=pg_backend_pid()
+ AND x.actor_id=a AND x.tenant_id=p_old.tenant_id AND x.record_id=p_old.record_id AND x.root_id=p_old.payload->>'studio_root_id'
+ AND x.source_version::text=p_old.payload->>'studio_version_no' AND x.old_revision=p_old.revision AND x.payload_sha256=encode(sha256(convert_to(p_new.payload::text,'UTF8')),'hex');
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ SELECT * INTO STRICT v FROM convay_private.studio_versions WHERE tenant_id=z.tenant_id AND root_id=z.root_id AND version_no=z.source_version;
+ IF (p_new.entity_key,p_new.record_id,p_new.tenant_id,p_new.created_by) IS DISTINCT FROM (p_old.entity_key,p_old.record_id,p_old.tenant_id,p_old.created_by)
+ OR v.state NOT IN ('Approved','Rejected','Revision Requested') OR v.state IS DISTINCT FROM p_old.payload->>'approval_status' OR v.archived_at IS NOT NULL
+ OR p_new.payload->>'approval_status' IS DISTINCT FROM 'Draft' OR p_new.payload->>'studio_version_no' IS DISTINCT FROM (z.source_version+1)::text
+ OR (p_new.payload-ARRAY['studio_version_no','approval_status','agenda_studio','meeting_readiness','approval_history','updated_at','updated_by']) IS DISTINCT FROM
+    (p_old.payload-ARRAY['studio_version_no','approval_status','agenda_studio','meeting_readiness','approval_history','updated_at','updated_by'])
+ OR NOT convay_private.studio_user_has_grant(z.tenant_id,a,'agd_submit') OR NOT convay_private.studio_user_has_grant(z.tenant_id,a,'agd_view')
+ OR (v.state='Approved' AND NOT convay_private.studio_user_has_grant(z.tenant_id,a,'agd_approve'))
+ OR NOT EXISTS(SELECT 1 FROM convay_private.studio_versions n WHERE n.tenant_id=z.tenant_id AND n.root_id=z.root_id AND n.version_no=z.source_version+1 AND n.base_version=z.source_version AND n.state='Draft' AND n.created_by=a)
+ OR z.target_revision IS DISTINCT FROM (CASE WHEN z.record_id=z.root_id THEN greatest(p_old.revision+1,v.revision+1) ELSE p_old.revision+1 END)
+ THEN RAISE EXCEPTION 'Invalid exact revision authority' USING ERRCODE='42501'; END IF;
+ RETURN z.target_revision;
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_revision_intent_target(public.convay_entity_records,public.convay_entity_records) FROM PUBLIC,anon,authenticated,service_role;
+
 CREATE OR REPLACE FUNCTION convay_private.studio_guard_registry_mutation() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE a uuid:=auth.uid(); row_data public.convay_entity_records; token convay_private.studio_registry_write_authority;
- protected boolean:=false; review_token convay_private.studio_review_write_authority; archive_token convay_private.studio_archive_write_authority;
+ protected boolean:=false; review_token convay_private.studio_review_write_authority; archive_token convay_private.studio_archive_write_authority; revision_target bigint;
 BEGIN
  IF TG_OP<>'INSERT' THEN protected:=convay_private.studio_registry_protected(OLD.entity_key,OLD.record_id,OLD.payload); END IF;
  IF TG_OP<>'DELETE' THEN protected:=protected OR convay_private.studio_registry_protected(NEW.entity_key,NEW.record_id,NEW.payload); END IF;
  IF NOT protected THEN RETURN CASE WHEN TG_OP='DELETE' THEN OLD ELSE NEW END; END IF;
 
+ IF TG_OP='UPDATE' AND OLD.entity_key='bms.agenda' AND a IS NOT NULL THEN
+  revision_target:=convay_private.studio_revision_intent_target(OLD,NEW);
+  IF revision_target IS NOT NULL THEN
+   IF NEW.revision IS DISTINCT FROM revision_target THEN RAISE EXCEPTION 'Revision tracker did not record exact version advance' USING ERRCODE='40001'; END IF;
+   DELETE FROM convay_private.studio_revision_write_authority z WHERE z.transaction_id=txid_current() AND z.backend_pid=pg_backend_pid() AND z.record_id=OLD.record_id;
+   RETURN NEW;
+  END IF;
+ END IF;
  -- C12 never changes content or review decisions; consume a one-row intent.
  IF TG_OP='UPDATE' AND OLD.entity_key='bms.agenda' AND a IS NOT NULL THEN
   DELETE FROM convay_private.studio_archive_write_authority m
@@ -299,7 +345,7 @@ BEGIN
  SELECT 1 FROM storage.objects so JOIN storage.buckets sb ON sb.id=so.bucket_id AND NOT sb.public WHERE so.bucket_id='agenda-artifacts' AND so.name=expected_path
  AND so.version=p_storage_version AND so.metadata->>'size'=octet_length(p_artifact_bytes)::text AND so.metadata->>'mimetype'='application/pdf' FOR SHARE OF so,sb) THEN RAISE EXCEPTION 'Exact private printable object unavailable' USING ERRCODE='23503'; END IF;
  PERFORM convay_private.studio_verify_file_bytes(p_artifact_bytes,'print.pdf','application/pdf',octet_length(p_artifact_bytes),artifact_hash);
- meta:=meta||jsonb_build_object('recipients_to',rec->'recipients_to','recipients_cc',rec->'recipients_cc');
+ meta:=meta||jsonb_build_object('recipients_to',rec->'recipients_to','recipients_cc',rec->'recipients_cc','snapshots','[]'::jsonb,'comments','[]'::jsonb,'timeline','[]'::jsonb);
  d:=jsonb_set(d,'{root,agenda_studio}',meta,true);
  -- Include immutable Library pin checksums without exposing provider paths.
  d:=jsonb_set(d,'{links}',COALESCE((SELECT jsonb_agg(x||jsonb_build_object('sha256',l.sha256,'file_name',l.file_name,'mime_type',l.mime_type,'bytes',l.bytes) ORDER BY l.item_id,l.display_order,l.link_id)
