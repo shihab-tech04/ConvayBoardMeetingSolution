@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 import re
 import json
+import hashlib
+import subprocess
 
 candidate = Path(__file__).resolve().parents[3]
 base_root = Path(sys.argv[2]).resolve()
@@ -54,6 +56,14 @@ before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + install + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Install transaction did not restore original catalog"
 print("STUDIO_FULL_SCHEMA_INSTALL_ROLLBACK_PASS", flush=True)
+
+# Exercise the complete release SQL against the unmodified baseline as one unit.
+# Activation remains off and no production identities are part of this SQL.
+activation = (candidate / "supabase/sql/agenda_studio_phase1_tenant_activation.sql").read_text()
+release_sql = install + "\n" + activation + "\nNOTIFY pgrst, 'reload schema';\n"
+sql("BEGIN;\n" + release_sql + "\nROLLBACK;")
+assert sql(inventory, tuples=True) == before, "Complete release SQL did not roll back"
+print("STUDIO_PHASE1_RELEASE_SQL_ROLLBACK_PASS", flush=True)
 sql("BEGIN;\n" + install + "\nCOMMIT;")
 after = sql(inventory, tuples=True)
 assert set(before.splitlines()).issubset(set(after.splitlines())), "Existing application object changed by candidate installation"
@@ -172,7 +182,6 @@ print("STUDIO_LEGACY_REGISTRY_AND_NO_PUBLIC_ACTIVATION_PASS",flush=True)
 
 # Proposed narrowly scoped activation on the exact source replay, disposable only.
 # The original disabled and fail-closed cases above are intentionally retained.
-activation=(candidate/"supabase/sql/agenda_studio_phase1_tenant_activation.sql").read_text()
 old_guard=sql("select pg_get_functiondef('convay_private.deny_unactivated_tenant_claim()'::regprocedure);",tuples=True)
 before_activation=sql(inventory,tuples=True)
 sql("BEGIN;\n"+activation+"\nROLLBACK;")
@@ -263,3 +272,20 @@ public_studio(mt,"draft_read",scoped({}),(409,))
 assert public_studio(mt,"result",create_lookup)["status"]=="committed"
 sql("update convay_private.studio_runtime_contract set phase1_enabled=false where singleton;")
 print("STUDIO_SCOPED_TENANT_ACTIVATION_REAL_AUTH_CRUD_AND_LEGACY_GUARDS_PASS",flush=True)
+
+# Write only checked SQL and source fingerprints, never local Auth configuration.
+if len(sys.argv) > 3:
+    artifact_dir = Path(sys.argv[3])
+    artifact_dir.mkdir(parents=True, exist_ok=False)
+    migration = artifact_dir / "agenda_studio_phase1_disabled.sql"
+    migration.write_bytes(release_sql.encode("utf-8"))
+    digest = hashlib.sha256(migration.read_bytes()).hexdigest()
+    (artifact_dir / "SHA256SUMS").write_text(f"{digest}  {migration.name}\n", encoding="utf-8")
+    provenance = {}
+    for label, checkout in (("baseline", base_root), ("candidate", candidate)):
+        provenance[label] = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=checkout, text=True
+        ).strip()
+    (artifact_dir / "source.json").write_text(
+        json.dumps(provenance, indent=2) + "\n", encoding="utf-8"
+    )

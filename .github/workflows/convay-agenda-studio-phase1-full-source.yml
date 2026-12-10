@@ -69,7 +69,7 @@ jobs:
       - name: Replay exact Main schema and exercise candidate
         run: |
           set -euo pipefail
-          python3 candidate/supabase/tests/agenda_studio_phase1/full_source_auth_replay.py "$RUNNER_TEMP/convay-local.env" "$GITHUB_WORKSPACE/base-source"
+          python3 candidate/supabase/tests/agenda_studio_phase1/full_source_auth_replay.py "$RUNNER_TEMP/convay-local.env" "$GITHUB_WORKSPACE/base-source" "$RUNNER_TEMP/convay-agenda-phase1-release"
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.2.12
@@ -85,6 +85,15 @@ jobs:
           cp "$GITHUB_WORKSPACE/candidate/supabase/functions/_shared/"agenda_studio_{office_verification,verification_bridge}.ts "$work/supabase/functions/_shared/"
           cp "$GITHUB_WORKSPACE/candidate/supabase/tests/agenda_studio_phase1/"{office-deno.lock,storage_verification_bridge_real_test.ts} "$work/supabase/tests/agenda_studio_phase1/"
           deno test --frozen --lock=supabase/tests/agenda_studio_phase1/office-deno.lock --node-modules-dir=none --allow-net=127.0.0.1:54321,localhost:54321 --allow-read="$RUNNER_TEMP/convay-local.env" --allow-run=docker supabase/tests/agenda_studio_phase1/storage_verification_bridge_real_test.ts -- "$RUNNER_TEMP/convay-local.env"
+      - name: Verify and retain the rehearsed, disabled release SQL
+        run: |
+          cd "$RUNNER_TEMP/convay-agenda-phase1-release"
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: convay-agenda-phase1-disabled-release-sql
+          path: ${{ runner.temp }}/convay-agenda-phase1-release/
+          if-no-files-found: error
       - name: Stop disposable services
         if: always()
         run: |
