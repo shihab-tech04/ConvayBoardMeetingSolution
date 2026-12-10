@@ -1088,7 +1088,16 @@ export function createAgendaStudioRpcClient(
 
     let res: Response;
     try {
-      res = await convayAuth.authenticatedRequest(rpcPath, {
+      // Only evidence-bearing C05 writes use the authenticated Edge verifier.
+      // All other operations, including durable receipt recovery, retain A09.
+      // Custom injected RPC paths used by existing tests/integrations stay intact.
+      const verifiedTransfer =
+        operation === "attachment_complete" ||
+        (operation === "attachment_link" && request.args?.origin === "library");
+      const endpoint = verifiedTransfer && rpcPath === "/rest/v1/rpc/convay_agenda_studio"
+        ? "/functions/v1/convay-agenda-verify"
+        : rpcPath;
+      res = await convayAuth.authenticatedRequest(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

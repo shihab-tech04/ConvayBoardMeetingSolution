@@ -17,7 +17,7 @@ tenant, foreign, mt, ct, ot, rt, anon, rid, rootid, scoped = (ns[x] for x in ("t
 # No fixture trigger substitutions. The actual legacy functions and tracker
 # must accept the narrowly scoped compatibility changes or the test fails.
 names = ["frozen_round", "comments_history", "history_inbox", "submit_vote", "lifecycle", "revision", "revision_legacy_compat", "ai", "public_boundary", "transfer_gateway"]
-install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text()
+install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_browser.sql").read_text()
 before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + install + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
@@ -72,25 +72,15 @@ api_base = ns["ns"]["base"]
 maker_id=ns["maker"]["id"]
 checker_id=ns["checker"]["id"]
 sql("insert into storage.buckets(id,name,public,file_size_limit) values('agenda-staging','agenda-staging',false,15728640) on conflict (id) do update set public=false,file_size_limit=15728640;")
-sql("update convay_private.studio_runtime_contract set phase1_enabled=true,private_transfer_enabled=true where singleton;")
+sql("update convay_private.studio_runtime_contract set phase1_enabled=true,private_transfer_enabled=true,c05_browser_enabled=true,private_transfer_origin='https://fixture.supabase.co' where singleton;")
 sql(f"update convay_private.studio_tenant_activation set enabled=true where tenant_id='{tenant}';")
 read=public_studio(mt,"draft_read",scoped({}))
 raw=b"Verified transfer from real disposable Storage"
 h=hashlib.sha256(raw).hexdigest()
 reserve=scoped({"item_id":rootid,"file_name":"proof.txt","mime_type":"text/plain","bytes":len(raw),"sha256":h},read["revision"])
-# No public browser reserve route yet. Use explicit local authenticated fixture
-# transport to obtain a reservation, then the real candidate service RPC.
-sql("""
-CREATE FUNCTION public.convay_studio_local_reserve(p_tenant uuid,p_request jsonb) RETURNS jsonb
-LANGUAGE sql SECURITY DEFINER SET search_path='' AS $$
- SELECT convay_private.studio_dispatch_phase1_transfer(p_tenant,'attachment_reserve',p_request,NULL,NULL,NULL)
-$$;
-REVOKE ALL ON FUNCTION public.convay_studio_local_reserve(uuid,jsonb) FROM PUBLIC,anon,authenticated;
-GRANT EXECUTE ON FUNCTION public.convay_studio_local_reserve(uuid,jsonb) TO authenticated;
-NOTIFY pgrst,'reload schema';
-""")
-time.sleep(2)
-reserved=ns["rpc"]("convay_studio_local_reserve",mt,{"p_tenant":tenant,"p_request":reserve})
+reserved=public_studio(mt,"attachment_reserve",reserve)
+assert reserved["data"]["upload_url"].startswith("https://fixture.supabase.co/functions/v1/convay-agenda-transfer?ticket=")
+assert reserved["status"]=="committed"
 assert reserved["ok"] is True,reserved
 uid=reserved["data"]["upload_id"]
 path=sql(f"select storage_path from convay_private.studio_uploads where tenant_id='{tenant}' and upload_id='{uid}';",tuples=True)
