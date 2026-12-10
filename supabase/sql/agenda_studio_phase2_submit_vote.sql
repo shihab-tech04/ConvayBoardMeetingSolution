@@ -301,3 +301,101 @@ BEGIN
  RETURN o||jsonb_build_object('status','committed','review_status',o->'status');
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_review_transition(uuid,text,int,text,text,text),convay_private.studio_apply_review_vote(uuid,text,int,text,text,text),convay_private.studio_review_decision(uuid,text,int,uuid,jsonb,jsonb),convay_private.studio_submit_review(uuid,text,int,uuid,jsonb,jsonb,jsonb,text,text,bytea),convay_private.studio_lookup_round_receipt(uuid,text,int,text,uuid) FROM PUBLIC,anon,authenticated,service_role;
+
+-- C08/C09 exact React wire adapter for the existing private transactions.
+-- Remains private until authenticated routing, snapshot readback and release
+-- gates are complete. No caller-supplied actor or approval count is accepted.
+CREATE FUNCTION convay_private.studio_dispatch_review_mutation(p_tenant uuid,p_operation text,p_request jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+DECLARE a uuid:=auth.uid(); req uuid; r text; ver int; args jsonb; exp jsonb; op text; o jsonb; d jsonb;
+ parent_id uuid; item text; impact text; reason text; suffix text; business_state text;
+BEGIN
+ IF a IS NULL OR p_tenant IS NULL THEN RAISE EXCEPTION 'Authorized review required' USING ERRCODE='42501'; END IF;
+ IF p_operation IS NULL OR p_operation NOT IN ('review_decision','comment_post','comment_reply','result')
+ OR jsonb_typeof(p_request) IS DISTINCT FROM 'object'
+ OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_request) k WHERE k NOT IN ('request_id','root_id','version_no','expected_revision','tenant_id','args'))
+ OR jsonb_typeof(p_request->'request_id') IS DISTINCT FROM 'string'
+ OR p_request->>'request_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+ OR jsonb_typeof(p_request->'root_id') IS DISTINCT FROM 'string' OR length(p_request->>'root_id') NOT BETWEEN 1 AND 180
+ OR p_request->>'root_id'<>btrim(p_request->>'root_id')
+ OR jsonb_typeof(p_request->'version_no') IS DISTINCT FROM 'number' OR p_request->>'version_no' !~ '^[1-9][0-9]{0,8}$'
+ OR jsonb_typeof(p_request->'args') IS DISTINCT FROM 'object'
+ THEN RAISE EXCEPTION 'Invalid review wire envelope' USING ERRCODE='22023'; END IF;
+ IF p_request->>'tenant_id' IS NOT NULL AND
+  (jsonb_typeof(p_request->'tenant_id') IS DISTINCT FROM 'string' OR p_request->>'tenant_id' IS DISTINCT FROM p_tenant::text)
+ THEN RAISE EXCEPTION 'Authorized review required' USING ERRCODE='42501'; END IF;
+ req:=(p_request->>'request_id')::uuid; r:=p_request->>'root_id'; ver:=(p_request->>'version_no')::int;
+ args:=p_request->'args'; exp:=NULLIF(p_request->'expected_revision','null'::jsonb); op:=p_operation;
+ IF convay_private.studio_frozen_capacity(p_tenant,r,ver,a) IS NULL THEN RAISE EXCEPTION 'Authorized review required' USING ERRCODE='42501'; END IF;
+ IF op='result' THEN
+  op:=args->>'expected_operation';
+  IF exp IS NOT NULL OR op IS NULL OR op NOT IN ('review_decision','comment_post','comment_reply','send_submit')
+   OR EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k NOT IN ('lookup_request_id','expected_operation','expected_version_no'))
+   OR args->>'lookup_request_id' IS DISTINCT FROM req::text
+   OR (args ? 'expected_version_no' AND args->'expected_version_no' IS DISTINCT FROM to_jsonb(ver))
+  THEN RAISE EXCEPTION 'Exact original review receipt required' USING ERRCODE='22023'; END IF;
+  IF op IN ('review_decision','send_submit') THEN
+   o:=convay_private.studio_lookup_round_receipt(p_tenant,r,ver,op,req);
+  ELSE
+   o:=convay_private.studio_lookup_comment_receipt(p_tenant,r,ver,req);
+  END IF;
+ ELSE
+  PERFORM convay_private.studio_parse_revision(exp);
+  IF args->'round_version' IS DISTINCT FROM to_jsonb(ver) THEN RAISE EXCEPTION 'Exact round required' USING ERRCODE='22023'; END IF;
+  IF op='review_decision' THEN
+   IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k NOT IN ('decision','reason','note','impact','round_version'))
+    OR jsonb_typeof(args->'decision') IS DISTINCT FROM 'string'
+    OR EXISTS(SELECT 1 FROM jsonb_each(args) e WHERE e.key IN ('reason','note','impact') AND jsonb_typeof(e.value) NOT IN ('string','null'))
+   THEN RAISE EXCEPTION 'Invalid decision arguments' USING ERRCODE='22023'; END IF;
+   -- Current React includes impact in the reason as well as a separate hint.
+   -- Confirm the hint is represented rather than silently discarding data.
+   impact:=NULLIF(convay_private.studio_js_trim(args->>'impact'),''); reason:=args->>'reason';
+   IF impact IS NOT NULL THEN
+    suffix:=' | Impact: '||impact;
+    IF reason IS NULL OR right(reason,length(suffix)) IS DISTINCT FROM suffix
+    OR (args->>'decision'<>'approved' AND NULLIF(convay_private.studio_js_trim(left(reason,length(reason)-length(suffix))),'') IS NULL)
+    THEN RAISE EXCEPTION 'Decision impact is not represented in reason' USING ERRCODE='22023'; END IF;
+   END IF;
+   o:=convay_private.studio_review_decision(p_tenant,r,ver,req,exp,jsonb_build_object('decision',args->>'decision','reason',reason,'note',args->>'note'));
+  ELSE
+   IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k NOT IN ('body','item_id','item_title','parent_comment_id','round_version'))
+    OR jsonb_typeof(args->'body') IS DISTINCT FROM 'string'
+    OR EXISTS(SELECT 1 FROM jsonb_each(args) e WHERE e.key IN ('item_id','item_title','parent_comment_id') AND jsonb_typeof(e.value) NOT IN ('string','null'))
+   THEN RAISE EXCEPTION 'Invalid comment arguments' USING ERRCODE='22023'; END IF;
+   item:=COALESCE(args->>'item_id',r);
+   IF length(item) NOT BETWEEN 1 AND 180 OR item<>btrim(item) THEN RAISE EXCEPTION 'Invalid item anchor' USING ERRCODE='22023'; END IF;
+   IF args->>'parent_comment_id' IS NOT NULL THEN
+    IF args->>'parent_comment_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+    THEN RAISE EXCEPTION 'Invalid parent comment identity' USING ERRCODE='22023'; END IF;
+    parent_id:=(args->>'parent_comment_id')::uuid;
+   END IF;
+   IF (op='comment_reply') IS DISTINCT FROM (parent_id IS NOT NULL) THEN RAISE EXCEPTION 'Comment/reply identity mismatch' USING ERRCODE='22023'; END IF;
+   -- item_title is display context only; identity is always resolved from the
+   -- immutable snapshot by the existing transaction and foreign-key guards.
+   o:=convay_private.studio_post_comment(p_tenant,r,ver,req,exp,item,parent_id,args->>'body');
+  END IF;
+ END IF;
+ IF o->>'code'='UNKNOWN_COMMIT' THEN
+  RETURN o||jsonb_build_object('operation',op);
+ END IF;
+ IF o->'ok' IS DISTINCT FROM 'true'::jsonb OR o->'committed' IS DISTINCT FROM 'true'::jsonb
+ OR o->>'outcome' IS DISTINCT FROM 'committed' OR o->>'request_id' IS DISTINCT FROM req::text
+ OR o->>'root_id' IS DISTINCT FROM r OR o->'version_no' IS DISTINCT FROM to_jsonb(ver)
+ OR o->>'tenant_id' IS DISTINCT FROM p_tenant::text OR o->>'actor_id' IS DISTINCT FROM a::text
+ OR jsonb_typeof(o->'data') IS DISTINCT FROM 'object'
+ THEN RAISE EXCEPTION 'Review commit identity mismatch' USING ERRCODE='23514'; END IF;
+ d:=o->'data'; business_state:=COALESCE(o->>'review_status',o->>'status');
+ IF business_state NOT IN ('Pending Approval','Partially Approved','Approved','Rejected','Revision Requested')
+ THEN RAISE EXCEPTION 'Invalid committed review state' USING ERRCODE='23514'; END IF;
+ IF op IN ('comment_post','comment_reply') THEN
+  IF o->>'operation' IS DISTINCT FROM 'comment_post' OR (op='comment_reply') IS DISTINCT FROM (d->>'parent_comment_id' IS NOT NULL)
+  THEN RAISE EXCEPTION 'Original comment operation mismatch' USING ERRCODE='40001'; END IF;
+ ELSE
+  IF o->>'operation' IS DISTINCT FROM op THEN RAISE EXCEPTION 'Original review operation mismatch' USING ERRCODE='40001'; END IF;
+ END IF;
+ -- Transport status is not an approval status. Preserve original business
+ -- state separately and normalize both direct and recovered acknowledgments.
+ d:=(d-'status')||jsonb_build_object('approval_status',business_state,'round_version',ver,'committed',true);
+ RETURN o||jsonb_build_object('operation',op,'status','committed','review_status',business_state,'data',d);
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_dispatch_review_mutation(uuid,text,jsonb) FROM PUBLIC,anon,authenticated,service_role;
