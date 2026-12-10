@@ -207,11 +207,29 @@ export function validateAgendaAiRequestLimits(
   }
 
   if (
+    capabilities?.models &&
+    capabilities.models.length > 0 &&
+    !capabilities.models.some(
+      (m) => m.provider === request.provider && m.model === request.model,
+    )
+  ) {
+    return `Selected AI model "${request.provider}/${request.model}" is not advertised by this workspace's server capabilities.`;
+  }
+
+  if (
     request.contextScope === "attachments_authorized" &&
     capabilities &&
     !capabilities.attachmentAnalysisEnabled
   ) {
     return "Authorized attachment analysis is not enabled by the server.";
+  }
+
+  if (
+    request.contextScope === "attachments_authorized" &&
+    (!Array.isArray(request.itemContext.authorizedAttachmentIds) ||
+      request.itemContext.authorizedAttachmentIds.filter((id) => typeof id === "string" && id.trim().length > 0).length === 0)
+  ) {
+    return "Link at least one authorized document before using attachment AI context.";
   }
 
   if (

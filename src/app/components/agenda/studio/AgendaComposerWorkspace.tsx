@@ -435,6 +435,14 @@ export function AgendaComposerWorkspace({
     if (!editable) return;
     const prev = composerManager.popUndoSnapshot(agendaId, businessVersion, selectedItem.id, composerScope);
     if (prev === undefined) return;
+    const currentBeforeUndo = lastManualHtmlRef.current;
+    const ok = await onSaveDescription(selectedItem.id, prev);
+    if (!ok) {
+      composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prev, composerScope);
+      setUndoRevision((r) => r + 1);
+      lastManualHtmlRef.current = currentBeforeUndo;
+      return;
+    }
     setUndoRevision((r) => r + 1);
     lastManualHtmlRef.current = prev;
     composerManager.setDraft(
@@ -451,7 +459,6 @@ export function AgendaComposerWorkspace({
       isProgrammaticSyncRef.current = false;
     }
     onLiveDescriptionChange?.(selectedItem.id, prev);
-    await onSaveDescription(selectedItem.id, prev);
     toast.info("Reverted previous description edit.");
   };
 
@@ -484,7 +491,17 @@ export function AgendaComposerWorkspace({
 
   const contextDisclosureRequired =
     contextScope === "full_agenda" || contextScope === "attachments_authorized";
-  const currentConsentKey = `${threadKey}::${contextScope}`;
+  const scopeContentFingerprint = useMemo(() => {
+    if (contextScope === "full_agenda") {
+      return `outline:${computeContentDigest(allOutlineText)}`;
+    }
+    if (contextScope === "attachments_authorized") {
+      const sortedIds = [...linkedDocIds].map((id) => id.trim()).filter(Boolean).sort();
+      return `docs:${computeContentDigest(sortedIds.join(","))}`;
+    }
+    return "item";
+  }, [allOutlineText, contextScope, linkedDocIds]);
+  const currentConsentKey = `${threadKey}::${contextScope}::${scopeContentFingerprint}`;
   const contextDisclosureConfirmed =
     !contextDisclosureRequired || consentedScopeKey === currentConsentKey;
 
@@ -516,7 +533,7 @@ export function AgendaComposerWorkspace({
 
   useEffect(() => {
     setPendingConsentPrompt(null);
-  }, [contextScope, threadKey]);
+  }, [currentConsentKey]);
 
   useEffect(() => {
     let active = true;
@@ -836,10 +853,11 @@ export function AgendaComposerWorkspace({
     const sanitized = sanitizeAgendaHtml(nextHtml);
     const prevHtml = selectedItem.description ?? "";
 
-    composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prevHtml, composerScope);
-    setUndoRevision((r) => r + 1);
     const ok = await onSaveDescription(selectedItem.id, sanitized);
     if (!ok) return;
+
+    composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prevHtml, composerScope);
+    setUndoRevision((r) => r + 1);
 
     lastManualHtmlRef.current = sanitized;
     composerManager.setDraft(
