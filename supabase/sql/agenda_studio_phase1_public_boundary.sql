@@ -105,7 +105,11 @@ LANGUAGE sql SECURITY INVOKER SET search_path='' AS $$
  )
  SELECT CASE WHEN body->'ok'='true'::jsonb AND body->'committed'='true'::jsonb
   AND body->>'outcome'='committed' AND body->>'status'='Draft'
-  AND p_operation IN ('setup_create','setup_update','draft_save_batch','item_mutate','attachment_reserve','attachment_complete','attachment_link','attachment_unlink','template_confirm')
+  AND body->>'operation' IN ('setup_create','setup_update','draft_save_batch','item_mutate','attachment_reserve','attachment_complete','attachment_link','attachment_unlink','template_confirm')
+  AND (p_operation=body->>'operation' OR (p_operation='result'
+   AND p_request->'args'->>'expected_operation'=body->>'operation'
+   AND p_request->'args'->>'lookup_request_id'=body->>'request_id'
+   AND p_request->>'request_id'=body->>'request_id'))
  THEN body||jsonb_build_object('status','committed','draft_status',body->'status')
  ELSE body END FROM response
 $$;
