@@ -182,6 +182,7 @@ BEGIN
 END $$;
 \ir ../../sql/agenda_studio_phase2_submit_vote.sql
 \ir ../../sql/agenda_studio_phase2_lifecycle.sql
+\ir ../../sql/agenda_studio_phase2_ai.sql
 DO $$
 DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222';
  d jsonb; o jsonb; q jsonb; p jsonb; r text; i text; h text; ah text; path text; bytes bytea:=convert_to('%PDF-1.4 synthetic isolated artifact bytes','UTF8');
@@ -471,4 +472,43 @@ BEGIN
  THEN RAISE EXCEPTION 'Review mutation adapter exposed';END IF;n:=n+1;
  RAISE NOTICE 'C08_C09_REVIEW_WIRE_ADAPTER_PASS % cases',n;
 END $$;
+
+-- C13 independent context and rate-limit tests, no provider or network calls.
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111';
+ b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
+ d jsonb; r text; i text; req uuid; o jsonb; rev bigint; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ d:=convay_private.studio_create_draft(t,'AI authorized fixture',jsonb_build_array(b),'[]');r:=d->'root'->>'id';
+ d:=convay_private.studio_apply_hierarchy(t,r,1,d->'revisions'->r,jsonb_build_object('action','add','target_parent_id',r,'target_order',1,'title','AI item','revisions',d->'revisions'));i:=d->'created_ids'->>0;
+ d:=convay_private.studio_save_batch(t,r,1,d->'revisions'->r,jsonb_build_array(jsonb_build_object('item_id',i,'expected_revision',d->'revisions'->i,'field_patch',jsonb_build_object('description','<p>Saved context</p>'))),NULL);
+ rev:=(d->'revisions'->>i)::bigint;req:=gen_random_uuid();
+ IF convay_private.studio_ai_models(a)<>'[]'::jsonb THEN RAISE EXCEPTION 'Default AI enabled';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_ai_begin(a,req,r,1,i,rev,'gemini','fixture','current_item',true);RAISE EXCEPTION 'Unconfigured provider accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ -- Only disposable fixture consent, never real production/provider activation.
+ INSERT INTO convay_private.studio_ai_processing VALUES(t,'gemini','fixture',true),(t,'openai','fixture',true);
+ IF jsonb_array_length(convay_private.studio_ai_models(a))<>2 OR convay_private.studio_ai_models(c)<>'[]'::jsonb THEN RAISE EXCEPTION 'AI capability scope mismatch';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_ai_begin(c,req,r,1,i,rev,'gemini','fixture','current_item',true);RAISE EXCEPTION 'Foreign AI context accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_ai_begin(a,req,r,1,i,rev,'gemini','fixture','full_agenda',false);RAISE EXCEPTION 'Unconsented expanded scope accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_ai_begin(a,req,r,1,i,rev+1,'gemini','fixture','current_item',true);RAISE EXCEPTION 'Stale revision accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ o:=convay_private.studio_ai_begin(a,req,r,1,i,rev,'gemini','fixture','current_item',true);
+ IF o->'context'->>'currentDescription' IS DISTINCT FROM '<p>Saved context</p>' OR o->'context' ? 'fullAgenda' THEN RAISE EXCEPTION 'Wrong AI context %',o;END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_ai_begin(a,gen_random_uuid(),r,1,i,rev,'openai','fixture','current_item',true);RAISE EXCEPTION 'Parallel AI request accepted';EXCEPTION WHEN raise_exception THEN IF SQLERRM='Parallel AI request accepted' THEN RAISE;END IF;END;n:=n+1;
+ IF convay_private.studio_ai_finish(a,req,true) IS DISTINCT FROM true OR convay_private.studio_ai_finish(a,req,true) IS DISTINCT FROM false THEN RAISE EXCEPTION 'AI finish mismatch';END IF;n:=n+1;
+ req:=gen_random_uuid();o:=convay_private.studio_ai_begin(a,req,r,1,i,rev,'openai','fixture','full_agenda',true);
+ IF jsonb_array_length(o->'context'->'fullAgenda')<>2 THEN RAISE EXCEPTION 'Expanded context mismatch';END IF;n:=n+1;
+ UPDATE convay_private.studio_ai_processing SET enabled=false WHERE tenant_id=t AND provider='openai';
+ IF convay_private.studio_ai_finish(a,req,true) IS DISTINCT FROM false THEN RAISE EXCEPTION 'Revoked processing returned result';END IF;n:=n+1;
+ FOR j IN 1..8 LOOP
+  req:=gen_random_uuid();PERFORM convay_private.studio_ai_begin(a,req,r,1,i,rev,'gemini','fixture','current_item',true);
+  PERFORM convay_private.studio_ai_finish(a,req,false);
+ END LOOP;
+ BEGIN PERFORM convay_private.studio_ai_begin(a,gen_random_uuid(),r,1,i,rev,'gemini','fixture','current_item',true);RAISE EXCEPTION 'Rate limit bypassed';EXCEPTION WHEN raise_exception THEN IF SQLERRM='Rate limit bypassed' THEN RAISE;END IF;END;n:=n+1;
+ IF has_function_privilege('authenticated','public.convay_agenda_ai_begin(uuid,uuid,text,int,text,text,text,text,text,boolean)','EXECUTE')
+ OR has_function_privilege('anon','public.convay_agenda_ai_models(uuid)','EXECUTE') OR NOT has_function_privilege('service_role','public.convay_agenda_ai_finish(uuid,uuid,boolean)','EXECUTE')
+ THEN RAISE EXCEPTION 'AI service ACL mismatch';END IF;n:=n+1;
+ RAISE NOTICE 'C13_AI_AUTHORIZED_CONTEXT_QUOTA_PRIVATE_PASS % cases',n;
+END $$;
+
 ROLLBACK;
