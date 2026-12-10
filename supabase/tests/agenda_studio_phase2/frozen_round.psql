@@ -244,6 +244,30 @@ BEGIN
  OR (SELECT count(*) FROM jsonb_array_elements(x->'snapshot'->'decisions') y WHERE y->>'decision'='pending' AND y->>'user_id'=a::text)<>1
  THEN RAISE EXCEPTION 'C11 partial matrix mismatch %',x;END IF;n:=n+1;
  BEGIN PERFORM convay_private.studio_review_decision(t,r,1,gen_random_uuid(),d->'revision','{"decision":"approved"}');RAISE EXCEPTION 'Duplicate vote accepted';EXCEPTION WHEN unique_violation THEN NULL;END;n:=n+1;
+ -- Frozen round readback is the actual React tree contract, with the live
+ -- round revision, immutable content, and canonical root comment anchor.
+ receipt:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',NULL,'tenant_id',t,'expected_revision',NULL,'args','{}'::jsonb);
+ p:=convay_private.studio_dispatch_frozen_read(t,'draft_read',receipt);
+ IF p->>'revision' IS DISTINCT FROM d->>'revision' OR p->'data'->'revisions'->>r IS DISTINCT FROM d->>'revision'
+ OR p->'data'->'root'->>'approval_status' IS DISTINCT FROM 'Partially Approved'
+ OR p->'data'->'root'->'agenda_studio'->'snapshots'->0->>'content_sha256' IS DISTINCT FROM h
+ OR p->'data'->'items'->0->>'id' IS DISTINCT FROM i
+ OR NOT (p->'data'->'revisions' ? i) OR p->'data'->>'read_only' IS DISTINCT FROM 'true'
+ THEN RAISE EXCEPTION 'Frozen React readback mismatch %',p;END IF;n:=n+1;
+ q:=convay_private.studio_post_comment(t,r,1,gen_random_uuid(),d->'revision',r,NULL,'Round readback comment');
+ p:=convay_private.studio_dispatch_frozen_read(t,'draft_read',receipt);
+ IF p->'data'->'revisions'->>r IS DISTINCT FROM q->>'revision'
+ OR p->'data'->'root'->'agenda_studio'->'comments'->0->>'id' IS DISTINCT FROM q->'data'->>'comment_id'
+ OR p->'data'->'root'->'agenda_studio'->'comments'->0->>'item_id' IS NOT NULL
+ OR p->'data'->'root'->'agenda_studio'->'comments'->0->>'author_capacity' IS DISTINCT FROM 'approver'
+ OR p->'data'->'root'->'agenda_studio'->'round_decisions' IS DISTINCT FROM x->'snapshot'->'decisions'
+ THEN RAISE EXCEPTION 'Comment readback or vote preservation mismatch %',p;END IF;n:=n+1;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'draft_read',receipt);RAISE EXCEPTION 'Cross tenant tree read accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ IF has_function_privilege('authenticated','convay_private.studio_project_frozen_tree(uuid,text,int)','EXECUTE') THEN RAISE EXCEPTION 'Private tree projection exposed';END IF;n:=n+1;
+ d:=d||jsonb_build_object('revision',q->>'revision');
+
  PERFORM set_config('test.actor',a::text,true);
  x:=convay_private.studio_review_decision(t,r,1,gen_random_uuid(),d->'revision','{"decision":"approved"}');
  IF x->>'status'<>'Approved' OR x->'data'->>'approved_count'<>'2' OR x->'data'->>'publication_count'<>'1' THEN RAISE EXCEPTION 'Unanimous finalization incorrect %',x;END IF;n:=n+1;
