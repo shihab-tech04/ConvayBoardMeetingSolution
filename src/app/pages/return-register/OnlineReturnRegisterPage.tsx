@@ -1825,22 +1825,36 @@ export function OnlineReturnRegisterPage() {
       // ── Agenda links (canonical via selected_agenda_ids_json — already parsed above) ─
       const agendaEntries = agendaEntriesRaw;
       const seenAgendaIds = new Set<string>();
-      const expectedAgendaPinsById = new Map<string, { versionNo: number; sha256: string }>();
-      agendaEntries.forEach((entry, idx) => {
-        if (seenAgendaIds.has(entry.agenda_id)) return;
+      const expectedAgendaLinksById = new Map<
+        string,
+        { agendaId: string; displayOrder: number; versionNo?: number; sha256?: string }
+      >();
+      for (let idx = 0; idx < agendaEntries.length; idx += 1) {
+        const entry = agendaEntries[idx];
+        if (seenAgendaIds.has(entry.agenda_id)) continue;
         seenAgendaIds.add(entry.agenda_id);
         const linkId = `${newId}-MAL${String(idx + 1).padStart(2, "0")}`;
         deterministicChildIds.agendaLinkIds.push(linkId);
         const pinnedVersionNo = entry.approved_version_no;
-        const pinnedSha256 =
-          entry.approved_content_sha256 ??
-          (entry as { snapshot_sha256?: string }).snapshot_sha256;
-        if (pinnedVersionNo !== undefined && pinnedSha256 !== undefined) {
-          expectedAgendaPinsById.set(linkId, {
-            versionNo: pinnedVersionNo,
-            sha256: pinnedSha256.toLowerCase(),
-          });
+        const contentSha =
+          typeof entry.approved_content_sha256 === "string"
+            ? entry.approved_content_sha256.trim()
+            : "";
+        const snapshotSha =
+          typeof (entry as { snapshot_sha256?: string }).snapshot_sha256 === "string"
+            ? (entry as { snapshot_sha256?: string }).snapshot_sha256!.trim()
+            : "";
+        if (contentSha && snapshotSha && contentSha.toLowerCase() !== snapshotSha.toLowerCase()) {
+          toast.error("Conflicting agenda version hash pin detected. Re-select the approved agenda before scheduling.");
+          return false;
         }
+        const pinnedSha256 = contentSha || snapshotSha || undefined;
+        expectedAgendaLinksById.set(linkId, {
+          agendaId: entry.agenda_id,
+          displayOrder: entry.display_order,
+          versionNo: pinnedVersionNo,
+          sha256: pinnedSha256 ? pinnedSha256.toLowerCase() : undefined,
+        });
         batch.push({ entity_key: "bms.meetingAgendaLinks", action: "create", payload: {
           id: linkId,
           meeting_id: newId,
@@ -1856,12 +1870,22 @@ export function OnlineReturnRegisterPage() {
               }
             : {}),
         } as never });
-      });
+      }
 
       // ── Document links: exactly the same plan shown in Review ──────────────────
+      const expectedDocLinksById = new Map<
+        string,
+        { documentId: string; version: string; documentVersionId?: string; displayOrder: number }
+      >();
       documentPlan.documents.forEach(({document_name,confidentiality,...link}) => {
         const docLinkId = `${newId}-MDL${String(link.display_order).padStart(3,"0")}`;
         deterministicChildIds.documentLinkIds.push(docLinkId);
+        expectedDocLinksById.set(docLinkId, {
+          documentId: link.document_id,
+          version: link.version,
+          documentVersionId: link.document_version_id,
+          displayOrder: link.display_order,
+        });
         batch.push({ entity_key: "bms.meetingDocumentLinks", action: "create", payload: {
           id: docLinkId,
           meeting_id:newId, ...link, added_by:organizerName || "Current User", added_at:now,
@@ -1931,16 +1955,53 @@ export function OnlineReturnRegisterPage() {
             return false;
           }
 
-          for (const [linkId, expectedPin] of expectedAgendaPinsById.entries()) {
+          for (const [linkId, expectedAgenda] of expectedAgendaLinksById.entries()) {
             const persistedLink = verified.agendas.find(a => a.id === linkId);
-            const persistedSha =
-              persistedLink?.approved_content_sha256 ??
-              (persistedLink as { snapshot_sha256?: string } | undefined)?.snapshot_sha256;
             if (
               !persistedLink ||
-              persistedLink.approved_version_no !== expectedPin.versionNo ||
-              typeof persistedSha !== "string" ||
-              persistedSha.toLowerCase() !== expectedPin.sha256
+              persistedLink.meeting_id !== frozenIntent.meetingId ||
+              persistedLink.agenda_id !== expectedAgenda.agendaId ||
+              persistedLink.display_order !== expectedAgenda.displayOrder
+            ) {
+              return false;
+            }
+            const persistedContentSha =
+              typeof persistedLink.approved_content_sha256 === "string"
+                ? persistedLink.approved_content_sha256.trim()
+                : "";
+            const persistedSnapshotSha =
+              typeof (persistedLink as { snapshot_sha256?: string }).snapshot_sha256 === "string"
+                ? (persistedLink as { snapshot_sha256?: string }).snapshot_sha256!.trim()
+                : "";
+            if (
+              persistedContentSha &&
+              persistedSnapshotSha &&
+              persistedContentSha.toLowerCase() !== persistedSnapshotSha.toLowerCase()
+            ) {
+              return false;
+            }
+            if (expectedAgenda.versionNo !== undefined || expectedAgenda.sha256 !== undefined) {
+              const persistedSha = (persistedContentSha || persistedSnapshotSha).toLowerCase();
+              if (
+                persistedLink.approved_version_no !== expectedAgenda.versionNo ||
+                !expectedAgenda.sha256 ||
+                persistedSha !== expectedAgenda.sha256
+              ) {
+                return false;
+              }
+            }
+          }
+
+          for (const [docLinkId, expectedDoc] of expectedDocLinksById.entries()) {
+            const persistedDoc = verified.documents.find(d => d.id === docLinkId);
+            if (
+              !persistedDoc ||
+              persistedDoc.meeting_id !== frozenIntent.meetingId ||
+              persistedDoc.document_id !== expectedDoc.documentId ||
+              persistedDoc.display_order !== expectedDoc.displayOrder ||
+              persistedDoc.version !== expectedDoc.version ||
+              (expectedDoc.documentVersionId !== undefined &&
+                persistedDoc.document_version_id !== expectedDoc.documentVersionId)
             ) {
               return false;
             }

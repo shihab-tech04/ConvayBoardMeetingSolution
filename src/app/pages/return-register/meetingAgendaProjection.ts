@@ -236,3 +236,224 @@ export function meetingAgendaRelatedIds(selected: readonly string[], rows: reado
   }
   return ids;
 }
+
+export interface LiveProjectedAgendaItem {
+  key: string;
+  title: string;
+  duration: number;
+  purpose: string;
+  presenter: string;
+  level: number;
+  parentKey?: string;
+  description: string;
+  owner?: string;
+}
+
+export interface LiveProjectedDocLink {
+  agenda_id: string;
+  document_id: string;
+  document_version_id?: string;
+  display_order: number;
+  is_primary?: boolean;
+}
+
+export interface LiveMeetingAgendaLinkInput {
+  meeting_id: string;
+  agenda_id: string;
+  display_order?: number;
+  approved_version_no?: number;
+  approved_content_sha256?: string;
+  snapshot_sha256?: string;
+}
+
+export interface LiveMeetingAgendaDocLinkInput {
+  agenda_id: string;
+  document_id: string;
+  document_version_id?: string;
+  display_order?: number;
+  is_primary?: boolean;
+}
+
+/**
+ * Pure live-meeting agenda and attachment projector.
+ * - Studio-managed agenda links project strictly from their pinned frozen approved snapshot
+ *   (version + 64-hex sha256, rejecting conflicting aliases or unpinned/missing roots).
+ * - Legacy non-Studio links and live temporary agendas preserve existing expansion & doc link behavior.
+ */
+export function projectLiveMeetingAgendasAndDocs(params: {
+  meetingId: string;
+  meetingAgendaLinks: readonly LiveMeetingAgendaLinkInput[];
+  allAgendaItems: readonly AgendaSubmission[];
+  agendaDocLinks: readonly LiveMeetingAgendaDocLinkInput[];
+}): {
+  agendaItems: LiveProjectedAgendaItem[];
+  docLinks: LiveProjectedDocLink[];
+  unavailableStudioAgendaIds: string[];
+} {
+  const { meetingId, meetingAgendaLinks, allAgendaItems, agendaDocLinks } = params;
+  const links = meetingAgendaLinks
+    .filter((l) => l.meeting_id === meetingId)
+    .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
+
+  const agendaItems: LiveProjectedAgendaItem[] = [];
+  const docLinks: LiveProjectedDocLink[] = [];
+  const unavailableStudioAgendaIds: string[] = [];
+  const emittedKeys = new Set<string>();
+  const legacyItemKeys = new Set<string>();
+
+  const resolveParentKey = (pid: string | undefined, pool: readonly AgendaSubmission[]): string | undefined => {
+    if (!pid) return undefined;
+    const p = pool.find((a) => a.id === pid || a.agenda_id === pid);
+    return p ? (p.agenda_id ?? p.id) : pid;
+  };
+
+  const toLiveItem = (a: AgendaSubmission, pool: readonly AgendaSubmission[], levelOverride?: number): LiveProjectedAgendaItem => ({
+    key: a.agenda_id ?? a.id,
+    title: a.agenda_title,
+    duration: parseInt(a.estimated_duration) || 15,
+    purpose: a.purpose ?? "",
+    presenter: (a as unknown as { presenter?: string }).presenter ?? "",
+    level: levelOverride ?? a.agenda_level ?? 1,
+    parentKey: resolveParentKey(a.parent_agenda_id, pool),
+    description: a.description ?? "",
+    owner: (a as unknown as { owner?: string }).owner ?? "",
+  });
+
+  if (links.length > 0) {
+    for (const link of links) {
+      const matchedRoot = allAgendaItems.find((a) => a.agenda_id === link.agenda_id || a.id === link.agenda_id);
+      const hasAnyStudioPin =
+        link.approved_version_no !== undefined ||
+        link.approved_content_sha256 !== undefined ||
+        link.snapshot_sha256 !== undefined;
+
+      if (!matchedRoot) {
+        if (hasAnyStudioPin) {
+          unavailableStudioAgendaIds.push(link.agenda_id);
+        }
+        continue;
+      }
+
+      if (isStudioManagedAgendaTree(matchedRoot, allAgendaItems)) {
+        const pinOptions: ApprovedVersionPinSelectionOptions = {
+          pinnedVersionNo: link.approved_version_no ?? null,
+          pinnedContentSha256: link.approved_content_sha256 ?? null,
+          pinnedSnapshotSha256: link.snapshot_sha256 ?? null,
+          requireBoundPin: true,
+        };
+        const bindCheck = selectBindableApprovedAgendaVersion(matchedRoot, undefined, pinOptions);
+        if (!bindCheck.eligible || !bindCheck.candidate) {
+          unavailableStudioAgendaIds.push(link.agenda_id);
+          continue;
+        }
+        const projectedRoot = resolveMeetingProjectedAgendaRoot(matchedRoot, allAgendaItems, pinOptions);
+        const outline = meetingAgendaOutline(matchedRoot, allAgendaItems, pinOptions);
+        const snapPool = [projectedRoot, ...outline.map((o) => o.item)];
+        const rootLive = toLiveItem(projectedRoot, snapPool, 1);
+        if (!emittedKeys.has(rootLive.key)) {
+          emittedKeys.add(rootLive.key);
+          agendaItems.push(rootLive);
+        }
+        for (const entry of outline) {
+          const childLive = toLiveItem(entry.item, snapPool, entry.level);
+          if (!emittedKeys.has(childLive.key)) {
+            emittedKeys.add(childLive.key);
+            agendaItems.push(childLive);
+          }
+        }
+        const snapAttachLinks = bindCheck.candidate.approvedSnapshot.attachment_links ?? [];
+        const idToKey = new Map<string, string>();
+        for (const item of snapPool) {
+          const k = item.agenda_id ?? item.id;
+          idToKey.set(item.id, k);
+          if (item.agenda_id) idToKey.set(item.agenda_id, k);
+        }
+        snapAttachLinks.forEach((rawLink, idx) => {
+          const rec = rawLink as {
+            origin?: string;
+            agenda_item_id?: string;
+            agenda_id?: string;
+            document_id?: string;
+            document_version_id?: string;
+            version_id?: string;
+            display_order?: number;
+            is_primary?: boolean;
+          };
+          if (rec.origin === "staged") return;
+          const docId = typeof rec.document_id === "string" ? rec.document_id.trim() : "";
+          if (!docId) return;
+          const targetItemRaw = (rec.agenda_item_id || rec.agenda_id || projectedRoot.id).trim();
+          const targetKey = idToKey.get(targetItemRaw) ?? rootLive.key;
+          docLinks.push({
+            agenda_id: targetKey,
+            document_id: docId,
+            document_version_id: (rec.document_version_id || rec.version_id || undefined),
+            display_order: typeof rec.display_order === "number" ? rec.display_order : idx + 1,
+            is_primary: Boolean(rec.is_primary),
+          });
+        });
+        continue;
+      }
+
+      // Legacy non-Studio agenda: preserve recursive descendant expansion (depth <= 3)
+      const collect = (id: string, depth: number) => {
+        if (depth > 3) return;
+        const item = allAgendaItems.find((a) => a.id === id || a.agenda_id === id);
+        if (!item) return;
+        const key = item.agenda_id ?? item.id;
+        if (emittedKeys.has(key)) return;
+        emittedKeys.add(key);
+        legacyItemKeys.add(key);
+        legacyItemKeys.add(item.id);
+        agendaItems.push(toLiveItem(item, allAgendaItems));
+        allAgendaItems
+          .filter((c) => c.parent_agenda_id === item.id)
+          .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0))
+          .forEach((c) => collect(c.id, depth + 1));
+      };
+      collect(matchedRoot.id, 1);
+    }
+
+    // Append any live temporary agendas attached directly to this meeting
+    for (const temp of allAgendaItems.filter((a) => a.is_temporary && a.meeting_id === meetingId)) {
+      const key = temp.agenda_id ?? temp.id;
+      if (!emittedKeys.has(key)) {
+        emittedKeys.add(key);
+        legacyItemKeys.add(key);
+        legacyItemKeys.add(temp.id);
+        agendaItems.push(toLiveItem(temp, allAgendaItems));
+      }
+    }
+  } else {
+    // Fallback when no meetingAgendaLinks exist: direct meeting_id filter (skip unpinned Studio roots unless temporary)
+    const fromReg = allAgendaItems.filter(
+      (a) =>
+        a.meeting_id === meetingId &&
+        (a.is_temporary || !isStudioManagedAgendaTree(a, allAgendaItems)),
+    );
+    for (const item of fromReg) {
+      const key = item.agenda_id ?? item.id;
+      if (!emittedKeys.has(key)) {
+        emittedKeys.add(key);
+        legacyItemKeys.add(key);
+        legacyItemKeys.add(item.id);
+        agendaItems.push(toLiveItem(item, allAgendaItems));
+      }
+    }
+  }
+
+  for (const dl of agendaDocLinks) {
+    if (legacyItemKeys.has(dl.agenda_id)) {
+      docLinks.push({
+        agenda_id: dl.agenda_id,
+        document_id: dl.document_id,
+        document_version_id: dl.document_version_id,
+        display_order: dl.display_order ?? 0,
+        is_primary: dl.is_primary,
+      });
+    }
+  }
+
+  return { agendaItems, docLinks, unavailableStudioAgendaIds };
+}
+

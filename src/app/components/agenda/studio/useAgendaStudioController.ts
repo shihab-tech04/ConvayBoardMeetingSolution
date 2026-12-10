@@ -7794,16 +7794,57 @@ export function useAgendaStudioController({
           } catch {
             return { verified: false, value: null as string | null };
           }
+          if (
+            verifiedMeta.business_version !== targetVersion ||
+            verifiedMeta.round_version !== targetRound
+          ) {
+            return { verified: false, value: null as string | null };
+          }
           const myDec = verifiedMeta.round_decisions.find(
             (d) => d.round_version === targetRound && d.user_id === currentUser.id,
           );
           if (!myDec || myDec.decision !== decision) {
             return { verified: false, value: null as string | null };
           }
-          if (verifiedMeta.round_version !== targetRound) {
+          const verifiedSnap = verifiedMeta.snapshots.find(
+            (s) => s.version_number === targetVersion,
+          );
+          const expectedTenantId =
+            (verifyTree.root as { tenant_id?: string | null }).tenant_id ?? null;
+          const snapCheck = validateHistoricalSnapshotIntegrity(
+            verifiedSnap,
+            targetVersion,
+            capturedRoot.id,
+            { expectedTenantId, requireHash: true },
+          );
+          if (!snapCheck.valid || !verifiedSnap) {
             return { verified: false, value: null as string | null };
           }
-          return { verified: true, value: verifyTree.root.approval_status || "Pending Approval" };
+          const snapActorDec = verifiedSnap.decisions.find(
+            (d) => d.round_version === targetRound && d.user_id === currentUser.id,
+          );
+          if (!snapActorDec || snapActorDec.decision !== decision) {
+            return { verified: false, value: null as string | null };
+          }
+          const rootStatus = (verifyTree.root.approval_status || "").trim();
+          const snapStatus = verifiedSnap.approval_status.trim();
+          if (!rootStatus || rootStatus !== snapStatus) {
+            return { verified: false, value: null as string | null };
+          }
+          if (
+            ackEnvelope.data?.approval_status &&
+            ackEnvelope.data.approval_status.trim() !== rootStatus
+          ) {
+            return { verified: false, value: null as string | null };
+          }
+          if (
+            rootStatus === "Approved" &&
+            (!Number.isInteger(verifiedMeta.approved_version) ||
+              (verifiedMeta.approved_version ?? 0) < targetVersion)
+          ) {
+            return { verified: false, value: null as string | null };
+          }
+          return { verified: true, value: rootStatus };
         };
 
         const coordinated = await invokeCoordinatedRpc<{
@@ -7858,7 +7899,10 @@ export function useAgendaStudioController({
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return false;
 
         if (coordinated.envelope.data?.publication_status) {
-          setPublicationStatus(coordinated.envelope.data.publication_status);
+          const ackPub = coordinated.envelope.data.publication_status;
+          if (verifiedStatus === "Approved" || ackPub !== "published") {
+            setPublicationStatus(ackPub);
+          }
         }
         await registry.refresh?.();
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return false;
@@ -8289,11 +8333,36 @@ export function useAgendaStudioController({
             return { verified: false, value: null as number | null };
           }
           const versionAdvanced = verifiedMeta.business_version === prevVersion + 1;
-          const priorImmutablePreserved = verifiedMeta.snapshots.some(
+          const priorSnap = verifiedMeta.snapshots.find(
             (s) => s.version_number === prevVersion,
           );
+          const expectedTenantId =
+            (verifyTree.root as { tenant_id?: string | null }).tenant_id ?? null;
+          const priorIntegrity = validateHistoricalSnapshotIntegrity(
+            priorSnap,
+            prevVersion,
+            capturedRoot.id,
+            { expectedTenantId, requireHash: true },
+          );
           const templateReset = verifiedMeta.template_confirmed === false;
-          if (!versionAdvanced || !priorImmutablePreserved || !templateReset) {
+          const rootDraftStatus = (verifyTree.root.approval_status || "").trim();
+          const validDraftStatus =
+            rootDraftStatus === "Draft" ||
+            rootDraftStatus === "Reopened" ||
+            rootDraftStatus === "Revision Requested";
+          const currentRoundDecisions = verifiedMeta.round_decisions.filter(
+            (d) => d.round_version === verifiedMeta.round_version,
+          );
+          const hasCarriedOverVotes = currentRoundDecisions.some(
+            (d) => d.decision !== "pending",
+          );
+          if (
+            !versionAdvanced ||
+            !priorIntegrity.valid ||
+            !templateReset ||
+            !validDraftStatus ||
+            hasCarriedOverVotes
+          ) {
             return { verified: false, value: null as number | null };
           }
           return { verified: true, value: verifiedMeta.business_version };
