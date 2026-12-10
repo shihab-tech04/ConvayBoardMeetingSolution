@@ -29,7 +29,7 @@ BEGIN
  IF p_request->>'root_id' IS NOT NULL THEN
   IF jsonb_typeof(p_request->'root_id') IS DISTINCT FROM 'string' OR length(p_request->>'root_id') NOT BETWEEN 1 AND 180
    OR (p_request->>'version_no' IS NULL AND p_operation IS DISTINCT FROM 'draft_read')
-   OR (p_request->>'version_no' IS NOT NULL AND (jsonb_typeof(p_request->'version_no') IS DISTINCT FROM 'number' OR p_request->>'version_no' !~ '^[1-9][0-9]{0,8}
+   OR (p_request->>'version_no' IS NOT NULL AND (jsonb_typeof(p_request->'version_no') IS DISTINCT FROM 'number' OR p_request->>'version_no' !~ '^[1-9][0-9]{0,8}$')) THEN
    RAISE EXCEPTION 'Exact root and version required' USING ERRCODE='22023';
   END IF;
   requested_root:=p_request->>'root_id';ver:=(p_request->>'version_no')::int;
