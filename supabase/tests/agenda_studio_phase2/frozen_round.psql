@@ -820,4 +820,41 @@ BEGIN
  IF EXISTS(SELECT 1 FROM convay_private.studio_archive_write_authority) THEN RAISE EXCEPTION 'Archive authority left behind';END IF;n:=n+1;
  RAISE NOTICE 'C12_DRAFT_ARCHIVE_RESTORE_PASS % cases',n;
 END $$;
+\ir ../../sql/agenda_studio_phase2_verified_submission.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; r text; d jsonb; q jsonb; x jsonb; o jsonb; h text; rh text; ah text; path text; bytes bytea:=convert_to('%PDF-1.4 isolated trusted submission test','UTF8'); prior jsonb; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ SELECT root_id,content INTO STRICT r,prior FROM convay_private.studio_snapshots WHERE tenant_id=t AND version_no=1 AND content->'root'->>'agenda_title'='Atomic submission fixture';
+ d:=convay_private.studio_read_draft(t,r,2);
+ h:=convay_private.studio_content_hash(d->'root',d->'items',d->'root'->'agenda_studio',d->'links',d->'staged_attachments');
+ d:=convay_private.studio_confirm_template(t,r,2,d->'revisions'->r,'classic_board',1,h);
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',2,'expected_revision',d->'revisions'->r,'tenant_id',t,'args',jsonb_build_object(
+ 'to_user_ids',(SELECT jsonb_agg(x->'user_id') FROM jsonb_array_elements(d->'root'->'agenda_studio'->'recipients_to') x),'cc_user_ids','[]'::jsonb,
+ 'subject',d->'root'->'agenda_studio'->>'subject','message',d->'root'->'agenda_studio'->>'message','template_key','classic_board','template_revision',1,'content_sha256',h,
+ 'item_ids',(SELECT jsonb_agg(x->'id') FROM jsonb_array_elements(d->'items') x),'library_link_ids','[]'::jsonb,
+ 'staged_upload_ids',(SELECT jsonb_agg(x->'upload_id') FROM jsonb_array_elements(d->'staged_attachments') x),'self_approve_mode',NULL));
+ BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','resolve');RAISE EXCEPTION 'Disabled render accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase2_submission_enabled=true WHERE singleton;
+ BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','resolve');RAISE EXCEPTION 'Uncertified render accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ INSERT INTO convay_private.studio_render_certifications VALUES(t,'en','isolated-fixture-only','{}','{}',true);
+ x:=public.convay_agenda_submit_verified(a,q,'en','resolve')->'claim';rh:=x->>'render_sha256';
+ IF rh IS NULL OR x->'presentation'->>'content_sha256' IS DISTINCT FROM h OR x->'content'->'root'->>'agenda_title' IS DISTINCT FROM 'Revised title' THEN RAISE EXCEPTION 'Render claim mismatch %',x;END IF;n:=n+1;
+ IF public.convay_agenda_submit_verified(a,q,'en','resolve')->'claim' IS DISTINCT FROM x THEN RAISE EXCEPTION 'Render claim replay changed';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','commit',repeat('0',64),'v2',replace(encode(bytes,'base64'),chr(10),''));RAISE EXCEPTION 'Changed render hash accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ ah:=encode(sha256(bytes),'hex');path:=t::text||'/'||encode(convert_to(r,'UTF8'),'hex')||'/2/'||ah||'/print.pdf';
+ BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','commit',rh,'v2',replace(encode(bytes,'base64'),chr(10),''));RAISE EXCEPTION 'Missing artifact accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ INSERT INTO storage.objects VALUES('agenda-artifacts',path,'v2',jsonb_build_object('size',octet_length(bytes),'mimetype','application/pdf'));
+ o:=public.convay_agenda_submit_verified(a,q,'en','commit',rh,'v2',replace(encode(bytes,'base64'),chr(10),''))->'receipt';
+ IF o->>'status' IS DISTINCT FROM 'committed' OR o->'data'->>'approval_status' IS DISTINCT FROM 'Pending Approval' OR (SELECT content FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1) IS DISTINCT FROM prior THEN RAISE EXCEPTION 'V2 submit or V1 immutability failed %',o;END IF;n:=n+1;
+ IF public.convay_agenda_submit_verified(a,q,'en','resolve')->'receipt' IS DISTINCT FROM o THEN RAISE EXCEPTION 'Committed render recovery failed';END IF;n:=n+1;
+ IF has_function_privilege('authenticated','public.convay_agenda_submit_verified(uuid,jsonb,text,text,text,text,text)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_submit_verified(uuid,jsonb,text,text,text,text,text)','EXECUTE') THEN RAISE EXCEPTION 'Browser trusted commit exposed';END IF;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ x:=convay_private.studio_review_decision(t,r,2,gen_random_uuid(),o->'revision','{"decision":"approved"}');
+ PERFORM set_config('test.actor',a::text,true);
+ IF x->>'status'='Partially Approved' THEN x:=convay_private.studio_review_decision(t,r,2,gen_random_uuid(),x->'revision','{"decision":"approved"}');END IF;
+ IF x->>'status' IS DISTINCT FROM 'Approved' OR (SELECT content FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1) IS DISTINCT FROM prior THEN RAISE EXCEPTION 'V2 reapproval or historical integrity failed %',x;END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase2_submission_enabled=false WHERE singleton;
+ RAISE NOTICE 'C07_C10_TRUSTED_RENDER_RESUBMIT_REAPPROVE_PASS % cases',n;
+END $$;
 ROLLBACK;
