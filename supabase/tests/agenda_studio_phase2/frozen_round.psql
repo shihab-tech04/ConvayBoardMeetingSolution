@@ -161,6 +161,23 @@ BEGIN
  OR has_function_privilege('anon','convay_private.studio_resolve_notification_target(uuid,text,int,int,text)','EXECUTE')
  OR has_function_privilege('service_role','convay_private.studio_resolve_notification_target(uuid,text,int,int,text)','EXECUTE')
  THEN RAISE EXCEPTION 'Private resolver exposed';END IF;n:=n+1;
+
+ -- Exercise the actual React request envelope, not only the private helper.
+ o:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,
+ 'tenant_id',t,'expected_revision',NULL,'args',jsonb_build_object('root_id',r,'version_no',1,'round_no',1,'item_id',i));
+ PERFORM set_config('test.actor',a::text,true);
+ IF convay_private.studio_dispatch_frozen_read(t,'notifications_resolve',o)->'data'->>'version_no'<>'1'
+ OR convay_private.studio_dispatch_frozen_read(t,'notifications_resolve',o)->>'request_id' IS DISTINCT FROM o->>'request_id'
+ THEN RAISE EXCEPTION 'C14 wire response correlation failed';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'notifications_resolve',jsonb_set(o,'{args,round_no}','2'));RAISE EXCEPTION 'Wrong wire round accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'notifications_resolve',o||'{"expected_revision":"1"}');RAISE EXCEPTION 'Write revision on read accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'notifications_resolve',o||jsonb_build_object('tenant_id',gen_random_uuid()));RAISE EXCEPTION 'Wrong tenant hint accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'notifications_resolve',o);RAISE EXCEPTION 'Wrong recipient wire read accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_dispatch_frozen_read(uuid,text,jsonb)','EXECUTE')
+ OR has_function_privilege('anon','convay_private.studio_dispatch_frozen_read(uuid,text,jsonb)','EXECUTE')
+ OR has_function_privilege('service_role','convay_private.studio_dispatch_frozen_read(uuid,text,jsonb)','EXECUTE')
+ THEN RAISE EXCEPTION 'Private wire adapter exposed';END IF;n:=n+1;
  RAISE NOTICE 'C14_EXACT_DELIVERED_NOTIFICATION_TARGET_PASS % cases',n;
 END $$;
 \ir ../../sql/agenda_studio_phase2_submit_vote.sql
@@ -198,6 +215,13 @@ BEGIN
  IF o->>'status'<>'Pending Approval' OR o->>'committed'<>'true' OR (SELECT count(*) FROM convay_private.studio_recipients WHERE tenant_id=t AND root_id=r AND kind='to')<>2 THEN RAISE EXCEPTION 'Submission incorrect %',o;END IF;n:=n+1;
  IF convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Duplicate submission';END IF;n:=n+1;
  x:=convay_private.studio_project_frozen_snapshot(t,r,1);
+
+ -- C11 read adapter matches exact client request and versioned response envelope.
+ receipt:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',NULL,'args',jsonb_build_object('version_no',1));
+ IF convay_private.studio_dispatch_frozen_read(t,'version_read_exact',receipt)->'data' IS DISTINCT FROM x
+ OR convay_private.studio_dispatch_frozen_read(t,'version_read_exact',receipt)->>'request_id' IS DISTINCT FROM receipt->>'request_id'
+ THEN RAISE EXCEPTION 'C11 exact wire projection mismatch';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'version_read_exact',jsonb_set(receipt,'{args,version_no}','2'));RAISE EXCEPTION 'Wrong wire version accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
  IF x->>'read_only'<>'true' OR x->'snapshot'->>'approval_status'<>'Pending Approval'
  OR x->'snapshot'->>'tenant_id'<>t::text OR x->'snapshot'->>'round_version'<>'1'
  OR x->'snapshot'->>'content_sha256'<>h OR x->'snapshot'->>'artifact_sha256'<>ah
