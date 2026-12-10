@@ -17,13 +17,13 @@ tenant, foreign, mt, ct, ot, rt, anon, rid, rootid, scoped = (ns[x] for x in ("t
 # No fixture trigger substitutions. The actual legacy functions and tracker
 # must accept the narrowly scoped compatibility changes or the test fails.
 names = ["frozen_round", "comments_history", "history_inbox", "submit_vote", "lifecycle", "revision", "revision_legacy_compat", "ai", "public_boundary", "transfer_gateway"]
-install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text()
+install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text()
 before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + install + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
 sql("BEGIN;\n" + install + "\nCOMMIT;")
 after = sql(inventory, tuples=True)
-allowed_functions = {"studio_authenticated_entry", "studio_guard_registry_write", "studio_guard_registry_mutation", "studio_guard_attachment_pin", "studio_attachment_object", "studio_claim_transfer_ticket", "studio_read_draft", "guard_agenda_role_and_parent_approval", "guard_approved_agenda_content", "enforce_entity_state_transition", "track_entity_change"}
+allowed_functions = {"studio_authenticated_entry", "studio_guard_registry_write", "studio_guard_registry_mutation", "studio_guard_attachment_pin", "studio_attachment_object", "studio_claim_transfer_ticket", "studio_read_draft", "studio_resolve_tenant_context", "studio_dispatch_phase1_internal", "guard_agenda_role_and_parent_approval", "guard_approved_agenda_content", "enforce_entity_state_transition", "track_entity_change"}
 missing = [json.loads(x) for x in set(before.splitlines()) - set(after.splitlines())]
 for row in missing:
     assert (row[0] == "function" and row[2] in allowed_functions) or (row[0] == "constraint" and row[2].startswith("studio_")), row

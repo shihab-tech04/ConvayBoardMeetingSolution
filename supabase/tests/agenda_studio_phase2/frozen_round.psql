@@ -652,4 +652,43 @@ BEGIN
  UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=false WHERE singleton;
  RAISE NOTICE 'C15_EXACT_MEETING_PIN_GUARD_PASS % cases',n;
 END $$;
+\ir ../../sql/agenda_studio_phase2_c05_wire.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222';
+ r text; d jsonb; q jsonb; o jsonb; uid uuid; link uuid; raw bytea:=convert_to('Wire test','UTF8'); n int:=0; h text; path text;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ d:=convay_private.studio_create_draft(t,'C05 browser wire fixture',jsonb_build_array(b),'[]');r:=d->'root'->>'id';
+ h:=encode(sha256(raw),'hex');
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',d->'revisions'->r,'args',jsonb_build_object('item_id',r,'file_name','wire.txt','mime_type','text/plain','bytes',octet_length(raw),'sha256',h));
+ o:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_reserve',q,NULL,NULL,NULL);
+ uid:=(o->'data'->>'upload_id')::uuid;
+ SELECT storage_path INTO STRICT path FROM convay_private.studio_uploads WHERE tenant_id=t AND upload_id=uid;
+ INSERT INTO storage.objects VALUES('agenda-staging',path,'wire-v1',jsonb_build_object('size',octet_length(raw),'mimetype','text/plain'));
+ q:=q||jsonb_build_object('request_id',gen_random_uuid(),'expected_revision',o->'revision','args',(q->'args')||jsonb_build_object('upload_id',uid,'storage_path',''));
+ o:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_complete',q,'wire-v1',raw,NULL);
+ IF o->'ok' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'Wire complete failed %',o;END IF;n:=n+1;
+ q:=q||jsonb_build_object('request_id',gen_random_uuid(),'expected_revision',o->'revision','args',jsonb_build_object('item_id',r,'upload_id',uid,'invalidate_template_confirmed',true));
+ o:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_link',q,NULL,NULL,NULL);
+ IF o->'ok' IS DISTINCT FROM 'true'::jsonb OR o->'data'->>'link_id' IS NULL THEN RAISE EXCEPTION 'React staged link failed %',o;END IF;n:=n+1;
+ link:=(o->'data'->>'link_id')::uuid;
+ IF convay_private.studio_dispatch_phase1_transfer(t,'attachment_link',q,NULL,NULL,NULL) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Staged link replay diverged';END IF;n:=n+1;
+ q:=q||jsonb_build_object('request_id',gen_random_uuid(),'expected_revision',NULL,'args',jsonb_build_object('upload_id',uid));
+ d:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_read',q,NULL,NULL,NULL);
+ IF d->'data'->>'link_id' IS DISTINCT FROM link::text OR d->'data'->>'storage_version' IS DISTINCT FROM 'wire-v1' THEN RAISE EXCEPTION 'Exact upload preview failed';END IF;n:=n+1;
+ q:=q||jsonb_build_object('request_id',gen_random_uuid(),'expected_revision',o->'revision','args',jsonb_build_object('item_id',r,'upload_id',gen_random_uuid(),'link_id',link,'invalidate_template_confirmed',true));
+ d:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_unlink',q,NULL,NULL,NULL);
+ IF d->>'code' IS DISTINCT FROM 'FORBIDDEN' THEN RAISE EXCEPTION 'Wrong upload identity unlinked %',d;END IF;n:=n+1;
+ q:=q||jsonb_build_object('request_id',gen_random_uuid(),'args',jsonb_set(q->'args','{upload_id}',to_jsonb(uid)));
+ d:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_unlink',q,NULL,NULL,NULL);
+ IF d->'ok' IS DISTINCT FROM 'true'::jsonb OR EXISTS(SELECT 1 FROM convay_private.studio_attachment_link WHERE link_id=link) THEN RAISE EXCEPTION 'React staged unlink failed %',d;END IF;n:=n+1;
+ IF NOT EXISTS(SELECT 1 FROM storage.objects WHERE name=path AND bucket_id='agenda-staging') THEN RAISE EXCEPTION 'Unlink deleted source bytes';END IF;n:=n+1;
+ q:=q||jsonb_build_object('request_id',gen_random_uuid(),'expected_revision',NULL,'version_no',NULL,'args','{}'::jsonb);
+ IF convay_private.studio_resolve_tenant_context('attachment_list_library',q) IS DISTINCT FROM t THEN RAISE EXCEPTION 'Root-only catalog scope failed';END IF;n:=n+1;
+ INSERT INTO public.convay_permissions VALUES('doc_view','Active') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_role_permissions VALUES(1,'doc_view');
+ d:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_list_library',q,NULL,NULL,NULL);
+ IF d->>'version_no' IS DISTINCT FROM '1' OR jsonb_typeof(d->'data'->'documents') IS DISTINCT FROM 'array' OR jsonb_typeof(d->'data'->'versions') IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'React catalog projection failed';END IF;n:=n+1;
+ RAISE NOTICE 'C05_EXACT_BROWSER_WIRE_PASS % cases',n;
+END $$;
 ROLLBACK;
