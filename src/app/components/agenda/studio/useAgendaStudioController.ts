@@ -319,6 +319,7 @@ export function useAgendaStudioController({
   } | null>(null);
   const latestRegistryItemsRef = useRef<readonly AgendaSubmission[]>(registry.items);
   latestRegistryItemsRef.current = registry.items;
+  const [, bumpReadbackTick] = useState(0);
   const actorEpochRef = useRef(0);
   const rootSwitchEpochRef = useRef(0);
   const previewTransitionInFlightRef = useRef(false);
@@ -6853,7 +6854,7 @@ export function useAgendaStudioController({
             snap,
             freshMeta.business_version,
             freshRoot.id,
-            { expectedTenantId: capturedTenant },
+            { expectedTenantId: capturedTenant, requireHash: true },
           );
           if (!statusOk || !snap || !integrity.valid) {
             return { verified: false, value: false };
@@ -6864,7 +6865,18 @@ export function useAgendaStudioController({
             .map((it) => String((it as { id?: unknown }).id ?? ""))
             .filter(Boolean)
             .sort();
+          const snapRootRec = (snap.root ?? {}) as Record<string, unknown>;
+          const rootContentMatches =
+            String(snapRootRec.id ?? "") === freshRoot.id &&
+            String(snapRootRec.agenda_title ?? "") === (freshRoot.agenda_title ?? "") &&
+            String(snapRootRec.description ?? "") === (freshRoot.description ?? "") &&
+            String(snapRootRec.purpose ?? "") === (freshRoot.purpose ?? "") &&
+            String(snapRootRec.agenda_category ?? "") === (freshRoot.agenda_category ?? "") &&
+            String(snapRootRec.confidentiality ?? "") === (freshRoot.confidentiality ?? "") &&
+            String(snapRootRec.estimated_duration ?? "") === (freshRoot.estimated_duration ?? "") &&
+            String(snapRootRec.priority ?? "") === (freshRoot.priority ?? "");
           const itemsContentMatches =
+            rootContentMatches &&
             actualItemIds.length === expectedItemIds.length &&
             JSON.stringify(actualItemIds) === JSON.stringify(expectedItemIds) &&
             freshKids.every((kid) => {
@@ -6875,6 +6887,12 @@ export function useAgendaStudioController({
               return (
                 actualParent === expectedParent &&
                 String(snapKid.agenda_title ?? "") === (kid.agenda_title ?? "") &&
+                String(snapKid.description ?? "") === (kid.description ?? "") &&
+                String(snapKid.purpose ?? "") === (kid.purpose ?? "") &&
+                String(snapKid.agenda_category ?? "") === (kid.agenda_category ?? "") &&
+                String(snapKid.confidentiality ?? "") === (kid.confidentiality ?? "") &&
+                String(snapKid.estimated_duration ?? "") === (kid.estimated_duration ?? "") &&
+                String(snapKid.priority ?? "") === (kid.priority ?? "") &&
                 Number(snapKid.display_order ?? snapKid.sort_order ?? 0) ===
                   Number(kid.display_order ?? (kid as { sort_order?: number }).sort_order ?? 0)
               );
@@ -6905,16 +6923,19 @@ export function useAgendaStudioController({
             snap.template_key === freshMeta.template_key &&
             snap.template_revision === freshMeta.template_revision;
           const snapSha = resolveSnapshotContentSha256(snap);
-          const hasExplicitSnapSha =
-            "content_sha256" in snap &&
-            (snap as { content_sha256?: unknown }).content_sha256 !== undefined &&
-            (snap as { content_sha256?: unknown }).content_sha256 !== null;
-          const shaMatches = !hasExplicitSnapSha || (Boolean(snapSha) && snapSha === contentSha256);
+          const shaMatches =
+            Boolean(snapSha) && snapSha!.toLowerCase() === contentSha256.toLowerCase();
+          const decisionsRoundMatches =
+            snap.decisions.length === expectedToIds.length &&
+            snap.decisions.every(
+              (d) => d.round_version === verifiedMeta.round_version && expectedToIds.includes(d.user_id),
+            );
           const setsMatch =
             JSON.stringify(actualToIds) === JSON.stringify(expectedToIds) &&
             JSON.stringify(actualCcIds) === JSON.stringify(expectedCcIds) &&
             itemsContentMatches &&
-            attachmentsMatch;
+            attachmentsMatch &&
+            decisionsRoundMatches;
           if (!subjectMatches || !messageMatches || !templateMatches || !shaMatches || !setsMatch) {
             return { verified: false, value: false };
           }
@@ -7322,7 +7343,7 @@ export function useAgendaStudioController({
             snap,
             freshMeta.business_version,
             freshRoot.id,
-            { expectedTenantId: capturedTenant },
+            { expectedTenantId: capturedTenant, requireHash: true },
           );
           if (!snap || !integrity.valid) {
             return { verified: false, value: { ok: false, selfApprovalPending: false } };
@@ -7333,7 +7354,18 @@ export function useAgendaStudioController({
             .map((it) => String((it as { id?: unknown }).id ?? ""))
             .filter(Boolean)
             .sort();
+          const snapRootRec = (snap.root ?? {}) as Record<string, unknown>;
+          const rootContentMatches =
+            String(snapRootRec.id ?? "") === freshRoot.id &&
+            String(snapRootRec.agenda_title ?? "") === (freshRoot.agenda_title ?? "") &&
+            String(snapRootRec.description ?? "") === (freshRoot.description ?? "") &&
+            String(snapRootRec.purpose ?? "") === (freshRoot.purpose ?? "") &&
+            String(snapRootRec.agenda_category ?? "") === (freshRoot.agenda_category ?? "") &&
+            String(snapRootRec.confidentiality ?? "") === (freshRoot.confidentiality ?? "") &&
+            String(snapRootRec.estimated_duration ?? "") === (freshRoot.estimated_duration ?? "") &&
+            String(snapRootRec.priority ?? "") === (freshRoot.priority ?? "");
           const itemsContentMatches =
+            rootContentMatches &&
             actualItemIds.length === expectedItemIds.length &&
             JSON.stringify(actualItemIds) === JSON.stringify(expectedItemIds) &&
             freshKids.every((kid) => {
@@ -7344,6 +7376,12 @@ export function useAgendaStudioController({
               return (
                 actualParent === expectedParent &&
                 String(snapKid.agenda_title ?? "") === (kid.agenda_title ?? "") &&
+                String(snapKid.description ?? "") === (kid.description ?? "") &&
+                String(snapKid.purpose ?? "") === (kid.purpose ?? "") &&
+                String(snapKid.agenda_category ?? "") === (kid.agenda_category ?? "") &&
+                String(snapKid.confidentiality ?? "") === (kid.confidentiality ?? "") &&
+                String(snapKid.estimated_duration ?? "") === (kid.estimated_duration ?? "") &&
+                String(snapKid.priority ?? "") === (kid.priority ?? "") &&
                 Number(snapKid.display_order ?? snapKid.sort_order ?? 0) ===
                   Number(kid.display_order ?? (kid as { sort_order?: number }).sort_order ?? 0)
               );
@@ -7374,37 +7412,51 @@ export function useAgendaStudioController({
             snap.template_key === freshMeta.template_key &&
             snap.template_revision === freshMeta.template_revision;
           const snapSha = resolveSnapshotContentSha256(snap);
-          const hasExplicitSnapSha =
-            "content_sha256" in snap &&
-            (snap as { content_sha256?: unknown }).content_sha256 !== undefined &&
-            (snap as { content_sha256?: unknown }).content_sha256 !== null;
-          const shaMatches = !hasExplicitSnapSha || (Boolean(snapSha) && snapSha === contentSha256);
+          const shaMatches =
+            Boolean(snapSha) && snapSha!.toLowerCase() === contentSha256.toLowerCase();
+          const decisionsRoundMatches =
+            snap.decisions.length === expectedToIds.length &&
+            snap.decisions.every(
+              (d) => d.round_version === verifiedMeta.round_version && expectedToIds.includes(d.user_id),
+            );
           const setsMatch =
             JSON.stringify(actualToIds) === JSON.stringify(expectedToIds) &&
             JSON.stringify(actualCcIds) === JSON.stringify(expectedCcIds) &&
             itemsContentMatches &&
-            attachmentsMatch;
+            attachmentsMatch &&
+            decisionsRoundMatches;
           if (!subjectMatches || !messageMatches || !templateMatches || !shaMatches || !setsMatch) {
             return { verified: false, value: { ok: false, selfApprovalPending: false } };
           }
-          const myVote =
-            verifiedMeta.round_decisions.find(
-              (d) => d.round_version === verifiedMeta.round_version && d.user_id === currentUser.id,
-            ) ??
-            snap.decisions.find((d) => d.user_id === currentUser.id);
+          const myRoundVote = verifiedMeta.round_decisions.find(
+            (d) => d.round_version === verifiedMeta.round_version && d.user_id === currentUser.id,
+          );
+          const mySnapVote = snap.decisions.find(
+            (d) => d.round_version === verifiedMeta.round_version && d.user_id === currentUser.id,
+          );
+          const myVote = myRoundVote ?? mySnapVote;
           const selfApprovalPending = Boolean(ackEnvelope.data?.self_approval_pending);
           if (selfApprovalPending) {
-            if (verifiedRoot.approval_status !== "Pending Approval") {
+            if (
+              verifiedRoot.approval_status !== "Pending Approval" ||
+              myVote?.decision === "approved"
+            ) {
               return { verified: false, value: { ok: false, selfApprovalPending: false } };
             }
             return { verified: true, value: { ok: true, selfApprovalPending: true } };
           }
-          if (!myVote || myVote.decision !== "approved") {
+          if (
+            !myVote ||
+            myVote.decision !== "approved" ||
+            !mySnapVote ||
+            mySnapVote.decision !== "approved"
+          ) {
             return { verified: false, value: { ok: false, selfApprovalPending: false } };
           }
           if (mode === "sole") {
             if (
               verifiedRoot.approval_status !== "Approved" ||
+              snap.approval_status !== "Approved" ||
               verifiedMeta.approved_version !== freshMeta.business_version
             ) {
               return { verified: false, value: { ok: false, selfApprovalPending: false } };
@@ -8859,7 +8911,7 @@ export function useAgendaStudioController({
               value: { ok: false as const, error: "Server promotion acknowledgement failed status or provenance validation." },
             };
           }
-          const nextRev = toRevisionDecimalString(ackEnvelope.data?.source_revision ?? ackEnvelope.revision);
+          const nextRev = toRevisionDecimalString(ackEnvelope.data?.source_revision);
           const revOk =
             nextRev !== null &&
             (compareRevisionDecimalStrings(nextRev, expectedRevision) > 0 ||
@@ -8871,33 +8923,51 @@ export function useAgendaStudioController({
               value: { ok: false as const, error: "Server promotion acknowledgement failed to advance source revision." },
             };
           }
-          await registry.refresh?.();
-          const latestItems = latestRegistryItemsRef.current as TemporaryAgendaWithProvenance[];
+          const refreshResult = await registry.refresh?.();
+          bumpReadbackTick((n) => n + 1);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          const latestItems = (
+            Array.isArray(refreshResult) ? refreshResult : latestRegistryItemsRef.current
+          ) as TemporaryAgendaWithProvenance[];
           const sourceAfter = latestItems.find((a) => a.id === tempAgenda.id);
-          if (sourceAfter && sourceAfter.promoted_agenda_id && sourceAfter.promoted_agenda_id !== promotedId) {
+          const promotedAfter = latestItems.find((a) => a.id === promotedId);
+          if (!sourceAfter || !promotedAfter) {
             return {
               verified: false,
-              value: { ok: false as const, error: "Source temporary agenda readback did not match promoted agenda ID." },
+              value: { ok: false as const, error: "Authoritative readback after promotion is missing source or promoted agenda row." },
             };
           }
-          if (
-            sourceAfter &&
-            (sourceAfter.source_meeting_id ?? sourceAfter.meeting_id ?? "").trim() !== sourceMeetingId
-          ) {
+          if (sourceAfter.promoted_agenda_id !== promotedId) {
+            return {
+              verified: false,
+              value: { ok: false as const, error: "Source temporary agenda readback did not persist promoted agenda ID." },
+            };
+          }
+          if ((sourceAfter.source_meeting_id ?? sourceAfter.meeting_id ?? "").trim() !== sourceMeetingId) {
             return {
               verified: false,
               value: { ok: false as const, error: "Source temporary agenda meeting provenance was altered during promotion." },
             };
           }
-          const promotedAfter = latestItems.find((a) => a.id === promotedId);
           if (
-            promotedAfter &&
-            (promotedAfter.is_temporary ||
-              (promotedAfter.approval_status !== "Draft" && promotedAfter.approval_status !== "Incomplete"))
+            promotedAfter.is_temporary ||
+            (promotedAfter.approval_status !== "Draft" && promotedAfter.approval_status !== "Incomplete")
           ) {
             return {
               verified: false,
               value: { ok: false as const, error: "Promoted agenda readback failed Draft status invariant." },
+            };
+          }
+          const promotedLineageTempId = (
+            (promotedAfter as { promoted_from_temp_id?: string }).promoted_from_temp_id ??
+            (promotedAfter as { source_temp_agenda_id?: string }).source_temp_agenda_id ??
+            (readAgendaStudioMetadata(promotedAfter) as { source_temp_agenda_id?: string }).source_temp_agenda_id ??
+            ""
+          ).trim();
+          if (promotedLineageTempId !== tempAgenda.id) {
+            return {
+              verified: false,
+              value: { ok: false as const, error: "Promoted agenda readback is missing source temporary agenda lineage." },
             };
           }
           authoritativeDecimalRevisionsRef.current.set(tempAgenda.id, nextRev!);

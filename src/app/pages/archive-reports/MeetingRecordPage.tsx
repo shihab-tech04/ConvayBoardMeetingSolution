@@ -440,21 +440,88 @@ export function MeetingRecordPage() {
         <EmptyState icon={BookOpen} message="No agendas linked to this meeting." />
       ) : meetingAgendas.map(rawAgenda => {
         const isStudio = isStudioManagedAgendaTree(rawAgenda, agendaReg.items);
-        const studioBind = isStudio ? selectBindableApprovedAgendaVersion(rawAgenda) : null;
-        const a = resolveMeetingProjectedAgendaRoot(rawAgenda, agendaReg.items);
         const linkRow = agendaLinks.items.find(
           l => l.meeting_id === mid && (l.agenda_id === rawAgenda.id || l.agenda_id === rawAgenda.agenda_id),
         );
+        const linkPinnedVer = linkRow?.approved_version_no;
+        const linkPinnedSha =
+          linkRow?.approved_content_sha256 ??
+          (linkRow as { snapshot_sha256?: string } | undefined)?.snapshot_sha256;
+        const pinOpts =
+          linkPinnedVer !== undefined || linkPinnedSha !== undefined
+            ? {
+                pinnedVersionNo: linkPinnedVer,
+                pinnedContentSha256: linkPinnedSha,
+              }
+            : undefined;
+        const hasValidStudioPins =
+          !isStudio ||
+          (linkPinnedVer !== undefined &&
+            Number.isInteger(linkPinnedVer) &&
+            linkPinnedVer >= 1 &&
+            typeof linkPinnedSha === "string" &&
+            /^[0-9a-f]{64}$/i.test(linkPinnedSha));
+        const studioBind =
+          isStudio && hasValidStudioPins
+            ? selectBindableApprovedAgendaVersion(rawAgenda, undefined, pinOpts)
+            : null;
+        if (isStudio && (!hasValidStudioPins || !studioBind?.eligible || !studioBind.candidate)) {
+          return (
+            <SectionCard key={rawAgenda.id} title={`Agenda ${rawAgenda.agenda_id || rawAgenda.id} — Snapshot Unverified`}>
+              <p style={{ fontSize: "0.82rem", color: "var(--color-destructive, #dc2626)", margin: 0 }}>
+                {!hasValidStudioPins
+                  ? "This Studio-managed meeting agenda link is missing its required approved_version_no or approved_content_sha256 pin. Mutable working draft data is blocked."
+                  : studioBind && !studioBind.eligible
+                    ? studioBind.reason
+                    : "Approved version snapshot could not be verified."}
+              </p>
+            </SectionCard>
+          );
+        }
+        const a = resolveMeetingProjectedAgendaRoot(rawAgenda, agendaReg.items, pinOpts);
         const pinnedVer =
-          linkRow?.approved_version_no ??
+          linkPinnedVer ??
           (studioBind?.eligible && studioBind.candidate ? studioBind.candidate.approvedVersionNo : undefined);
-        const docIds: string[] =
+        const pinnedDocBadges: Array<{ key: string; label: string }> =
           studioBind?.eligible && studioBind.candidate
             ? (studioBind.candidate.approvedSnapshot.attachment_links ?? [])
-                .filter(l => (l as { origin?: string }).origin !== "staged" && typeof l.document_id === "string" && Boolean(l.document_id))
-                .map(l => String(l.document_id))
-            : agendaDocLinks.items.filter(l => l.agenda_id === a.id).map(l => l.document_id);
-        const docs = documentReg.items.filter(d => docIds.includes(d.id) || (d.doc_id && docIds.includes(d.doc_id)));
+                .filter(
+                  l =>
+                    (l as { origin?: string }).origin !== "staged" &&
+                    typeof l.document_id === "string" &&
+                    Boolean(l.document_id),
+                )
+                .map((l, idx) => {
+                  const docId = String(l.document_id);
+                  const pinnedVerId = String(
+                    l.document_version_id ?? (l as { version_id?: string }).version_id ?? "",
+                  );
+                  const matchedDoc = documentReg.items.find(
+                    d => d.id === docId || (d.doc_id && d.doc_id === docId),
+                  );
+                  const baseTitle =
+                    matchedDoc?.document_title ?? matchedDoc?.doc_name ?? matchedDoc?.file_name ?? docId;
+                  return {
+                    key: `${docId}-${pinnedVerId || idx}`,
+                    label: pinnedVerId ? `${baseTitle} (${pinnedVerId})` : baseTitle,
+                  };
+                })
+            : agendaDocLinks.items
+                .filter(l => l.agenda_id === a.id)
+                .map(l => {
+                  const matchedDoc = documentReg.items.find(
+                    d => d.id === l.document_id || (d.doc_id && d.doc_id === l.document_id),
+                  );
+                  const baseTitle =
+                    matchedDoc?.document_title ??
+                    matchedDoc?.doc_name ??
+                    matchedDoc?.file_name ??
+                    l.document_id;
+                  return {
+                    key: l.id || l.document_id,
+                    label: l.document_version_id ? `${baseTitle} (${l.document_version_id})` : baseTitle,
+                  };
+                });
         return (
           <SectionCard key={a.id} title={a.agenda_title}>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem", marginBottom: "0.75rem" }}>
@@ -471,13 +538,13 @@ export function MeetingRecordPage() {
                 <KV label="Priority"     value={a.priority} />
               </div>
             </div>
-            {docs.length > 0 && (
+            {pinnedDocBadges.length > 0 && (
               <div>
                 <p style={{ fontSize: "0.72rem", fontWeight: 700, color: "var(--color-muted-foreground)", marginBottom: "0.4rem", textTransform: "uppercase", letterSpacing: "0.05em" }}>Attached Documents</p>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
-                  {docs.map(d => (
-                    <span key={d.id} style={{ fontSize: "0.75rem", padding: "2px 10px", borderRadius: 6, background: "var(--color-muted)", border: "1px solid var(--color-border)" }}>
-                      {d.document_title ?? d.file_name ?? d.id}
+                  {pinnedDocBadges.map(b => (
+                    <span key={b.key} style={{ fontSize: "0.75rem", padding: "2px 10px", borderRadius: 6, background: "var(--color-muted)", border: "1px solid var(--color-border)" }}>
+                      {b.label}
                     </span>
                   ))}
                 </div>

@@ -295,8 +295,25 @@ function makeFrozenSnapshot(
     subject: "Q4 Board Capital Plan",
     message: "Please review before Friday.",
     decisions: [
-      { user_id: "USR-CHK-1", name: "Tariq Approver", decision: "pending", round_version: 1 },
-      { user_id: "USR-CHK-2", name: "Nadia Director", decision: "pending", round_version: 1 },
+      {
+        user_id: "USR-CHK-1",
+        name: "Tariq Approver",
+        decision:
+          status === "Approved"
+            ? "approved"
+            : status === "Rejected"
+              ? "rejected"
+              : status === "Revision Requested"
+                ? "revision_requested"
+                : "pending",
+        round_version: versionNo,
+      },
+      {
+        user_id: "USR-CHK-2",
+        name: "Nadia Director",
+        decision: status === "Approved" ? "approved" : "pending",
+        round_version: versionNo,
+      },
     ],
     root: { ...root } as unknown as Record<string, unknown>,
     items: children.map((c) => ({ ...c } as unknown as Record<string, unknown>)),

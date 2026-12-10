@@ -1000,16 +1000,20 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
           };
         }
         if (op === "temp_agenda_promote") {
-          const promotedRoot = makeStudioRoot(
-            {
-              id: "AGD-PROMO-999",
-              agenda_id: "AGD-PROMO-999",
-              agenda_reference: "AGD-PROMO-999",
-              agenda_title: "Emergency Liquidity Bridge",
-              approval_status: "Draft",
-            },
-            { business_version: 1, snapshots: [] },
-          );
+          const promotedRoot = {
+            ...makeStudioRoot(
+              {
+                id: "AGD-PROMO-999",
+                agenda_id: "AGD-PROMO-999",
+                agenda_reference: "AGD-PROMO-999",
+                agenda_title: "Emergency Liquidity Bridge",
+                approval_status: "Draft",
+              },
+              { business_version: 1, snapshots: [] },
+            ),
+            promoted_from_temp_id: "TEMP-500",
+            source_temp_agenda_id: "TEMP-500",
+          };
           mockRegisterState.agendas = [
             formalRoot,
             formalChild,
@@ -1031,6 +1035,7 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
               source_temp_agenda_id: "TEMP-500",
               source_meeting_id: "MTG-500",
               approval_status: "Draft",
+              source_revision: "4",
             },
           };
         }
@@ -1152,16 +1157,20 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
       invoke: vi.fn(async (op, req) => {
         rpcOps.push(op);
         if (op === "temp_agenda_promote") {
-          const promotedRoot = makeStudioRoot(
-            {
-              id: "AGD-PROMO-501",
-              agenda_id: "AGD-PROMO-501",
-              agenda_reference: "AGD-PROMO-501",
-              agenda_title: "Mobile Temp Liquidity Review",
-              approval_status: "Draft",
-            },
-            { business_version: 1, snapshots: [] },
-          );
+          const promotedRoot = {
+            ...makeStudioRoot(
+              {
+                id: "AGD-PROMO-501",
+                agenda_id: "AGD-PROMO-501",
+                agenda_reference: "AGD-PROMO-501",
+                agenda_title: "Mobile Temp Liquidity Review",
+                approval_status: "Draft",
+              },
+              { business_version: 1, snapshots: [] },
+            ),
+            promoted_from_temp_id: "TEMP-501",
+            source_temp_agenda_id: "TEMP-501",
+          };
           mockRegisterState.agendas = [
             { ...tempMobile, promoted_agenda_id: "AGD-PROMO-501" },
             promotedRoot,
@@ -1181,6 +1190,7 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
               source_temp_agenda_id: "TEMP-501",
               source_meeting_id: "MTG-501",
               approval_status: "Draft",
+              source_revision: "4",
             },
           };
         }

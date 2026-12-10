@@ -191,6 +191,15 @@ export function validateHistoricalSnapshotIntegrity(
       error: `Historical snapshot for v${expectedVersionNo} is corrupt (missing frozen root record).`,
     };
   }
+  if (
+    typeof (snapshot.root as { agenda_title?: unknown }).agenda_title !== "string" ||
+    !String((snapshot.root as { agenda_title?: unknown }).agenda_title).trim()
+  ) {
+    return {
+      valid: false,
+      error: `Historical snapshot for v${expectedVersionNo} is missing a frozen root agenda_title.`,
+    };
+  }
   if (expectedRootId && snapshot.root.id !== expectedRootId) {
     return {
       valid: false,
@@ -202,6 +211,8 @@ export function validateHistoricalSnapshotIntegrity(
     tenant_id?: unknown;
     content_sha256?: unknown;
     artifact_sha256?: unknown;
+    round_version?: unknown;
+    round_no?: unknown;
   };
   const snapTenant =
     typeof snapExt.tenant_id === "string" && snapExt.tenant_id.trim()
@@ -262,6 +273,12 @@ export function validateHistoricalSnapshotIntegrity(
     }
     toIds.add(r.user_id);
   }
+  if (toIds.size === 0) {
+    return {
+      valid: false,
+      error: `Historical snapshot for v${expectedVersionNo} must include at least one To approver recipient.`,
+    };
+  }
   const ccIds = new Set<string>();
   for (const r of snapshot.recipients_cc) {
     if (!r || typeof r !== "object" || typeof r.user_id !== "string" || !r.user_id.trim()) {
@@ -277,6 +294,164 @@ export function validateHistoricalSnapshotIntegrity(
       };
     }
     ccIds.add(r.user_id);
+  }
+
+  if (
+    snapExt.round_version !== undefined &&
+    snapExt.round_version !== null &&
+    (typeof snapExt.round_version !== "number" ||
+      !Number.isInteger(snapExt.round_version) ||
+      snapExt.round_version < 1)
+  ) {
+    return {
+      valid: false,
+      error: `Historical snapshot for v${expectedVersionNo} has an invalid round_version.`,
+    };
+  }
+  if (
+    snapExt.round_no !== undefined &&
+    snapExt.round_no !== null &&
+    (typeof snapExt.round_no !== "number" ||
+      !Number.isInteger(snapExt.round_no) ||
+      snapExt.round_no < 1)
+  ) {
+    return {
+      valid: false,
+      error: `Historical snapshot for v${expectedVersionNo} has an invalid round_no.`,
+    };
+  }
+  if (
+    typeof snapExt.round_version === "number" &&
+    typeof snapExt.round_no === "number" &&
+    snapExt.round_version !== snapExt.round_no
+  ) {
+    return {
+      valid: false,
+      error: `Historical snapshot for v${expectedVersionNo} has conflicting round_version and round_no.`,
+    };
+  }
+  const explicitSnapRound =
+    typeof snapExt.round_version === "number"
+      ? snapExt.round_version
+      : typeof snapExt.round_no === "number"
+        ? snapExt.round_no
+        : null;
+
+  const validDecisionValues = new Set([
+    "pending",
+    "approved",
+    "rejected",
+    "revision_requested",
+    "closed_unvoted",
+  ]);
+  const seenDecisionUsers = new Set<string>();
+  const decisionRounds = new Set<number>();
+  let approvedCount = 0;
+  let pendingCount = 0;
+  let rejectedCount = 0;
+  let revisionRequestedCount = 0;
+
+  for (const rawDec of snapshot.decisions) {
+    if (!rawDec || typeof rawDec !== "object") {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} contains a malformed decision record.`,
+      };
+    }
+    const decUid = typeof rawDec.user_id === "string" ? rawDec.user_id.trim() : "";
+    if (!decUid || !toIds.has(decUid) || ccIds.has(decUid)) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} contains a decision from a non-To recipient (${decUid || "unknown"}).`,
+      };
+    }
+    if (seenDecisionUsers.has(decUid)) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} contains duplicate decision entries for To recipient (${decUid}).`,
+      };
+    }
+    seenDecisionUsers.add(decUid);
+
+    if (
+      typeof rawDec.round_version !== "number" ||
+      !Number.isInteger(rawDec.round_version) ||
+      rawDec.round_version < 1
+    ) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} contains a decision with an invalid round_version.`,
+      };
+    }
+    if (explicitSnapRound !== null && rawDec.round_version !== explicitSnapRound) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} contains a decision from round r${rawDec.round_version} that does not match snapshot round r${explicitSnapRound}.`,
+      };
+    }
+    decisionRounds.add(rawDec.round_version);
+
+    const decVal = typeof rawDec.decision === "string" ? rawDec.decision.trim() : "";
+    if (!validDecisionValues.has(decVal)) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} contains an unrecognized decision value ("${decVal}").`,
+      };
+    }
+    if (decVal === "approved") approvedCount += 1;
+    else if (decVal === "pending") pendingCount += 1;
+    else if (decVal === "rejected") rejectedCount += 1;
+    else if (decVal === "revision_requested") revisionRequestedCount += 1;
+  }
+
+  if (decisionRounds.size > 1) {
+    return {
+      valid: false,
+      error: `Historical snapshot for v${expectedVersionNo} contains decisions from mixed approval rounds.`,
+    };
+  }
+
+  const normalizedSnapStatus = snapshot.approval_status.trim();
+  if (normalizedSnapStatus === "Approved") {
+    if (
+      snapshot.decisions.length !== toIds.size ||
+      seenDecisionUsers.size !== toIds.size ||
+      approvedCount !== toIds.size ||
+      pendingCount > 0 ||
+      rejectedCount > 0 ||
+      revisionRequestedCount > 0
+    ) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} is marked Approved but lacks unanimous approved decisions from all To recipients.`,
+      };
+    }
+  } else if (normalizedSnapStatus === "Partially Approved") {
+    if (
+      toIds.size < 2 ||
+      snapshot.decisions.length !== toIds.size ||
+      approvedCount < 1 ||
+      pendingCount < 1 ||
+      rejectedCount > 0 ||
+      revisionRequestedCount > 0
+    ) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} is marked Partially Approved without a valid partial decision matrix.`,
+      };
+    }
+  } else if (normalizedSnapStatus === "Pending Approval") {
+    if (
+      (snapshot.decisions.length > 0 && snapshot.decisions.length !== toIds.size) ||
+      approvedCount > 0 ||
+      rejectedCount > 0 ||
+      revisionRequestedCount > 0
+    ) {
+      return {
+        valid: false,
+        error: `Historical snapshot for v${expectedVersionNo} is marked Pending Approval but contains non-pending decisions or an incomplete decision matrix.`,
+      };
+    }
   }
 
   const seenItemIds = new Set<string>([snapshot.root.id]);
@@ -454,12 +629,13 @@ export async function fetchExactHistoricalVersionSnapshot(params: {
   rootId: string;
   versionNo: number;
   tenantId?: string | null;
+  expectedTenantId?: string | null;
   signal?: AbortSignal;
 }): Promise<
   | { ok: true; snapshot: AgendaVersionSnapshot; readOnly: true }
   | { ok: false; error: string; code: string }
 > {
-  const { rpcClient, capabilities, rootId, versionNo, tenantId, signal } = params;
+  const { rpcClient, capabilities, rootId, versionNo, tenantId, expectedTenantId, signal } = params;
   if (!capabilities.rpcAvailable || !capabilities.c11HistoryAvailable) {
     return {
       ok: false,
@@ -474,7 +650,7 @@ export async function fetchExactHistoricalVersionSnapshot(params: {
       error: "Valid root ID and positive integer version number are required for historical read.",
     };
   }
-  const normalizedTenant = tenantId?.trim() || null;
+  const normalizedTenant = (tenantId ?? expectedTenantId)?.trim() || null;
   const reqId = createStudioRequestId();
   const res = await rpcClient.invoke<{ snapshot?: AgendaVersionSnapshot; read_only?: boolean }>(
     "version_read_exact",
@@ -497,10 +673,10 @@ export async function fetchExactHistoricalVersionSnapshot(params: {
   }
   if (
     res.request_id !== reqId ||
-    (res.root_id !== null && res.root_id !== undefined && res.root_id !== rootId) ||
-    (res.version_no !== null && res.version_no !== undefined && res.version_no !== versionNo) ||
-    (normalizedTenant && res.tenant_id !== null && res.tenant_id !== undefined && res.tenant_id !== normalizedTenant) ||
-    res.data?.read_only === false
+    res.root_id !== rootId ||
+    res.version_no !== versionNo ||
+    (normalizedTenant && res.tenant_id !== undefined && res.tenant_id !== null && res.tenant_id !== normalizedTenant) ||
+    res.data?.read_only !== true
   ) {
     return {
       ok: false,
@@ -510,6 +686,7 @@ export async function fetchExactHistoricalVersionSnapshot(params: {
   }
   const integrity = validateHistoricalSnapshotIntegrity(res.data?.snapshot, versionNo, rootId, {
     expectedTenantId: normalizedTenant,
+    requireHash: true,
   });
   if (!integrity.valid || !res.data?.snapshot) {
     return {
@@ -866,9 +1043,22 @@ const DISALLOWED_BIND_ROOT_STATUSES = new Set([
  * Never selects working drafts, rejected/revision-requested snapshots or roots, or archived agendas,
  * and NEVER substitutes mutable working draft `template_confirmed_sha256` when the frozen snapshot hash is absent.
  */
+export interface ApprovedVersionPinSelectionOptions {
+  pinnedVersionNo?: number;
+  pinnedContentSha256?: string;
+}
+
+/**
+ * Selects ONLY an immutable, approved agenda version snapshot eligible for meeting binding.
+ * Never selects working drafts, rejected/revision-requested snapshots or roots, or archived agendas,
+ * and NEVER substitutes mutable working draft `template_confirmed_sha256` when the frozen snapshot hash is absent.
+ * When `pinOptions` specifies a previously bound `pinnedVersionNo` / `pinnedContentSha256`, resolves that exact
+ * historical approved snapshot even if a newer business version (vN+1) has since been drafted or approved.
+ */
 export function selectBindableApprovedAgendaVersion(
   root: AgendaSubmission | null | undefined,
   studioMeta?: AgendaStudioMetadata | null,
+  pinOptions?: ApprovedVersionPinSelectionOptions,
 ): { eligible: true; candidate: ApprovedMeetingBindCandidate } | { eligible: false; reason: string } {
   if (!root) {
     return { eligible: false, reason: "Select an agenda to bind to a meeting." };
@@ -886,22 +1076,36 @@ export function selectBindableApprovedAgendaVersion(
       reason: "Only an approved agenda version can be bound to a meeting. Unapproved drafts are blocked.",
     };
   }
-  const approvedSnap = meta.snapshots.find((s) => s.version_number === meta.approved_version);
+  const hasPinnedVersion =
+    pinOptions?.pinnedVersionNo !== undefined && pinOptions?.pinnedVersionNo !== null;
+  if (
+    hasPinnedVersion &&
+    (!Number.isInteger(pinOptions!.pinnedVersionNo) ||
+      pinOptions!.pinnedVersionNo! < 1 ||
+      pinOptions!.pinnedVersionNo! > meta.approved_version)
+  ) {
+    return {
+      eligible: false,
+      reason: `Pinned approved_version_no (v${String(pinOptions?.pinnedVersionNo)}) does not match an approved version of agenda ${root.id}.`,
+    };
+  }
+  const targetVersionNo = hasPinnedVersion ? pinOptions!.pinnedVersionNo! : meta.approved_version;
+  const approvedSnap = meta.snapshots.find((s) => s.version_number === targetVersionNo);
   const rootTenant = (root as { tenant_id?: string | null }).tenant_id ?? null;
-  const integrity = validateHistoricalSnapshotIntegrity(approvedSnap, meta.approved_version, root.id, {
+  const integrity = validateHistoricalSnapshotIntegrity(approvedSnap, targetVersionNo, root.id, {
     expectedTenantId: rootTenant,
     requireHash: true,
   });
   if (!integrity.valid || !approvedSnap) {
     return {
       eligible: false,
-      reason: integrity.error ?? `Approved snapshot v${meta.approved_version} is missing or corrupt.`,
+      reason: integrity.error ?? `Approved snapshot v${targetVersionNo} is missing or corrupt.`,
     };
   }
   if (approvedSnap.approval_status !== "Approved") {
     return {
       eligible: false,
-      reason: `Snapshot v${meta.approved_version} has status "${approvedSnap.approval_status}" and cannot be bound as Approved.`,
+      reason: `Snapshot v${targetVersionNo} has status "${approvedSnap.approval_status}" and cannot be bound as Approved.`,
     };
   }
   const snapRootStatus =
@@ -912,7 +1116,7 @@ export function selectBindableApprovedAgendaVersion(
   if (snapRootArchivedAt || DISALLOWED_BIND_ROOT_STATUSES.has(snapRootStatus)) {
     return {
       eligible: false,
-      reason: `Snapshot v${meta.approved_version} root state (${snapRootStatus || "Archived"}) is not eligible for meeting binding.`,
+      reason: `Snapshot v${targetVersionNo} root state (${snapRootStatus || "Archived"}) is not eligible for meeting binding.`,
     };
   }
 
@@ -920,18 +1124,31 @@ export function selectBindableApprovedAgendaVersion(
   if (!sha) {
     return {
       eligible: false,
-      reason: `Approved snapshot v${meta.approved_version} lacks an immutable 64-character hex content_sha256 hash.`,
+      reason: `Approved snapshot v${targetVersionNo} lacks an immutable 64-character hex content_sha256 hash.`,
     };
+  }
+
+  if (
+    pinOptions?.pinnedContentSha256 !== undefined &&
+    pinOptions?.pinnedContentSha256 !== null
+  ) {
+    const normalizedPinnedHash = String(pinOptions.pinnedContentSha256).trim().toLowerCase();
+    if (!isValidSha256Hex(normalizedPinnedHash) || normalizedPinnedHash !== sha.toLowerCase()) {
+      return {
+        eligible: false,
+        reason: `Pinned approved_content_sha256 does not match frozen approved snapshot v${targetVersionNo} for agenda ${root.id}.`,
+      };
+    }
   }
 
   return {
     eligible: true,
     candidate: {
       rootId: root.id,
-      approvedVersionNo: meta.approved_version,
+      approvedVersionNo: targetVersionNo,
       approvedContentSha256: sha,
       approvedSnapshot: approvedSnap,
-      title: String(approvedSnap.root?.agenda_title ?? root.agenda_title ?? ""),
+      title: String(approvedSnap.root?.agenda_title ?? ""),
     },
   };
 }
@@ -1235,7 +1452,7 @@ export async function promoteTemporaryAgendaToStudio(params: {
     };
   }
 
-  const nextRev = toRevisionDecimalString(res.data?.source_revision ?? res.revision);
+  const nextRev = toRevisionDecimalString(res.data?.source_revision);
   const revAdvancedOrCorrelatedNoop =
     nextRev !== null &&
     (compareRevisionDecimalStrings(nextRev, normalizedExpectedRev) > 0 ||

@@ -327,7 +327,14 @@ export function MeetingReviewPanel({
     const totalDuration = agendaEntries.reduce((sum, entry) => {
       const root = allAgendas.find(a => (a.agenda_id ?? a.id) === entry.agenda_id);
       if (!root) return sum;
-      return sum + meetingAgendaDuration(root, allAgendas);
+      const pinOpts =
+        entry.approved_version_no !== undefined || entry.approved_content_sha256 !== undefined
+          ? {
+              pinnedVersionNo: entry.approved_version_no,
+              pinnedContentSha256: entry.approved_content_sha256,
+            }
+          : undefined;
+      return sum + meetingAgendaDuration(root, allAgendas, pinOpts);
     }, 0);
     const votingCount = allAgendas.filter(a =>
       includedIds.has(a.agenda_id ?? a.id) &&

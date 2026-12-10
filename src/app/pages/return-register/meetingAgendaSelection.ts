@@ -30,12 +30,38 @@ export function parseOptionalMeetingAgendas(raw: unknown): SelectedAgendaEntry[]
         ) {
           return false;
         }
+        if (
+          rec.snapshot_sha256 !== undefined &&
+          (typeof rec.snapshot_sha256 !== "string" ||
+            !/^[0-9a-f]{64}$/i.test(rec.snapshot_sha256))
+        ) {
+          return false;
+        }
+        if (
+          rec.approved_content_sha256 !== undefined &&
+          rec.snapshot_sha256 !== undefined &&
+          String(rec.approved_content_sha256).toLowerCase() !== String(rec.snapshot_sha256).toLowerCase()
+        ) {
+          return false;
+        }
+        const hasVer = rec.approved_version_no !== undefined;
+        const hasSha = rec.approved_content_sha256 !== undefined || rec.snapshot_sha256 !== undefined;
+        if (hasVer !== hasSha) {
+          return false;
+        }
         return true;
       })
     ) {
       return null;
     }
-    return entries as SelectedAgendaEntry[];
+    return (entries as Array<SelectedAgendaEntry & { snapshot_sha256?: string }>).map((e) => ({
+      agenda_id: e.agenda_id,
+      display_order: e.display_order,
+      ...(e.approved_version_no !== undefined ? { approved_version_no: e.approved_version_no } : {}),
+      ...((e.approved_content_sha256 ?? e.snapshot_sha256) !== undefined
+        ? { approved_content_sha256: e.approved_content_sha256 ?? e.snapshot_sha256 }
+        : {}),
+    }));
   } catch {
     return null;
   }
@@ -136,35 +162,38 @@ export function validateOptionalMeetingAgendas(
       errors.push(
         `Agenda "${agenda.agenda_title || id}" is temporary and cannot be scheduled as a permanent agenda. Remove it to continue.`,
       );
+    } else if (isStudioManagedAgendaTree(agenda, allAgendas)) {
+      const pinnedVer = entry.approved_version_no;
+      const pinnedSha =
+        entry.approved_content_sha256 ??
+        (entry as { snapshot_sha256?: string }).snapshot_sha256;
+      if (
+        pinnedVer === undefined ||
+        !Number.isInteger(pinnedVer) ||
+        pinnedVer < 1 ||
+        typeof pinnedSha !== "string" ||
+        !/^[0-9a-f]{64}$/i.test(pinnedSha)
+      ) {
+        errors.push(
+          `Agenda "${agenda.agenda_title || id}" requires an exact pinned approved_version_no and 64-character hex approved_content_sha256.`,
+        );
+        continue;
+      }
+      const bindCheck = selectBindableApprovedAgendaVersion(agenda, undefined, {
+        pinnedVersionNo: pinnedVer,
+        pinnedContentSha256: pinnedSha,
+      });
+      if (!bindCheck.eligible || !bindCheck.candidate || !isAgendaMeetingReady(agenda, allAgendas)) {
+        errors.push(
+          bindCheck.eligible
+            ? `Agenda "${agenda.agenda_title || id}" must be Approved and Meeting Ready, or removed to continue without an agenda.`
+            : `Agenda "${agenda.agenda_title || id}" pinned version/hash is not a verified approved snapshot: ${bindCheck.reason}`,
+        );
+      }
     } else if (!isAgendaMeetingReady(agenda, allAgendas)) {
       errors.push(
         `Agenda "${agenda.agenda_title || id}" must be Approved and Meeting Ready, or removed to continue without an agenda.`,
       );
-    } else if (isStudioManagedAgendaTree(agenda, allAgendas)) {
-      const bindCheck = selectBindableApprovedAgendaVersion(agenda);
-      if (!bindCheck.eligible || !bindCheck.candidate) {
-        errors.push(
-          `Agenda "${agenda.agenda_title || id}" has no verified approved version snapshot.`,
-        );
-      } else {
-        if (
-          entry.approved_version_no !== undefined &&
-          entry.approved_version_no !== bindCheck.candidate.approvedVersionNo
-        ) {
-          errors.push(
-            `Agenda "${bindCheck.candidate.title || agenda.agenda_title || id}" pinned version v${entry.approved_version_no} does not match bindable approved version v${bindCheck.candidate.approvedVersionNo}.`,
-          );
-        }
-        if (
-          entry.approved_content_sha256 !== undefined &&
-          entry.approved_content_sha256.toLowerCase() !==
-            bindCheck.candidate.approvedContentSha256.toLowerCase()
-        ) {
-          errors.push(
-            `Agenda "${bindCheck.candidate.title || agenda.agenda_title || id}" pinned content hash does not match bindable approved snapshot.`,
-          );
-        }
-      }
     }
   }
   return errors;

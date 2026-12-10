@@ -236,9 +236,16 @@ interface SelectedRowProps {
 function SelectedRow({ entry, agenda, allAgendas, onMoveUp, onMoveDown, onRemove, onPreview, isFirst, isLast, canEdit }: SelectedRowProps) {
   if (!agenda) return null;
   const aid = agenda.agenda_id ?? agenda.id;
-  const projected = resolveMeetingProjectedAgendaRoot(agenda, allAgendas);
-  const children = meetingAgendaOutline(agenda, allAgendas);
-  const totalMin = meetingAgendaDuration(agenda, allAgendas);
+  const pinOpts =
+    entry.approved_version_no !== undefined || entry.approved_content_sha256 !== undefined
+      ? {
+          pinnedVersionNo: entry.approved_version_no,
+          pinnedContentSha256: entry.approved_content_sha256,
+        }
+      : undefined;
+  const projected = resolveMeetingProjectedAgendaRoot(agenda, allAgendas, pinOpts);
+  const children = meetingAgendaOutline(agenda, allAgendas, pinOpts);
+  const totalMin = meetingAgendaDuration(agenda, allAgendas, pinOpts);
 
   return (
     <div className="flex items-center gap-3 px-3 py-2.5 border border-[var(--border)] rounded-xl bg-[var(--surface)] hover:shadow-sm transition-shadow">
@@ -344,7 +351,14 @@ export function AgendaDocumentStep({
     return selectedEntries.reduce((sum, entry) => {
       const parent = allAgendas.find(a => (a.agenda_id ?? a.id) === entry.agenda_id);
       if (!parent) return sum;
-      return sum + meetingAgendaDuration(parent, allAgendas);
+      const pinOpts =
+        entry.approved_version_no !== undefined || entry.approved_content_sha256 !== undefined
+          ? {
+              pinnedVersionNo: entry.approved_version_no,
+              pinnedContentSha256: entry.approved_content_sha256,
+            }
+          : undefined;
+      return sum + meetingAgendaDuration(parent, allAgendas, pinOpts);
     }, 0);
   }, [selectedEntries, allAgendas]);
 
@@ -373,7 +387,14 @@ export function AgendaDocumentStep({
     for (const entry of selectedEntries) {
       const root = allAgendas.find(a => (a.agenda_id ?? a.id) === entry.agenda_id);
       if (!root || !isStudioManagedAgendaTree(root, allAgendas)) continue;
-      const bindCheck = selectBindableApprovedAgendaVersion(root);
+      const pinOpts =
+        entry.approved_version_no !== undefined || entry.approved_content_sha256 !== undefined
+          ? {
+              pinnedVersionNo: entry.approved_version_no,
+              pinnedContentSha256: entry.approved_content_sha256,
+            }
+          : undefined;
+      const bindCheck = selectBindableApprovedAgendaVersion(root, undefined, pinOpts);
       if (!bindCheck.eligible || !bindCheck.candidate) continue;
       for (const link of bindCheck.candidate.approvedSnapshot.attachment_links ?? []) {
         const docId = typeof link.document_id === "string" ? link.document_id.trim() : "";
@@ -485,12 +506,21 @@ export function AgendaDocumentStep({
   }
 
   // ── Preview panel ─────────────────────────────────────────────────────────
+  const previewEntry = previewId ? selectedEntries.find(e => e.agenda_id === previewId) : undefined;
+  const previewPinOpts =
+    previewEntry &&
+    (previewEntry.approved_version_no !== undefined || previewEntry.approved_content_sha256 !== undefined)
+      ? {
+          pinnedVersionNo: previewEntry.approved_version_no,
+          pinnedContentSha256: previewEntry.approved_content_sha256,
+        }
+      : undefined;
   const previewAgendaRaw = previewId ? allAgendas.find(a => (a.agenda_id ?? a.id) === previewId) : null;
   const previewAgenda = previewAgendaRaw
-    ? resolveMeetingProjectedAgendaRoot(previewAgendaRaw, allAgendas)
+    ? resolveMeetingProjectedAgendaRoot(previewAgendaRaw, allAgendas, previewPinOpts)
     : null;
   const previewChildren = previewAgendaRaw
-    ? meetingAgendaOutline(previewAgendaRaw, allAgendas)
+    ? meetingAgendaOutline(previewAgendaRaw, allAgendas, previewPinOpts)
     : [];
 
   // ── Purpose options ───────────────────────────────────────────────────────

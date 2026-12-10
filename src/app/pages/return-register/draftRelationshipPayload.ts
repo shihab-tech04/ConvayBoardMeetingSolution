@@ -13,6 +13,7 @@ export type DraftAgendaEntry = {
   display_order: number;
   approved_version_no?: number;
   approved_content_sha256?: string;
+  snapshot_sha256?: string;
 };
 export type DraftDocumentEntry = { doc_id: string; version: string; source_label: string };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -70,8 +71,16 @@ export function normalizeDraftRelationships(values: Record<string, unknown>, new
     if (!object(row) || !identity(row.agenda_id) || !Number.isSafeInteger(row.display_order) || Number(row.display_order)<1) return invalid("agenda");
     if (row.approved_version_no !== undefined && (!Number.isSafeInteger(row.approved_version_no) || Number(row.approved_version_no) < 1)) return invalid("agenda");
     if (row.approved_content_sha256 !== undefined && !sha256Hex(row.approved_content_sha256)) return invalid("agenda");
+    if (row.snapshot_sha256 !== undefined && !sha256Hex(row.snapshot_sha256)) return invalid("agenda");
+    if (
+      row.approved_content_sha256 !== undefined &&
+      row.snapshot_sha256 !== undefined &&
+      String(row.approved_content_sha256).toLowerCase() !== String(row.snapshot_sha256).toLowerCase()
+    ) return invalid("agenda");
     const approvedVersionNo = row.approved_version_no !== undefined ? Number(row.approved_version_no) : undefined;
-    const approvedContentSha256 = row.approved_content_sha256 !== undefined ? String(row.approved_content_sha256) : undefined;
+    const rawSha = row.approved_content_sha256 ?? row.snapshot_sha256;
+    const approvedContentSha256 = rawSha !== undefined ? String(rawSha) : undefined;
+    if ((approvedVersionNo !== undefined) !== (approvedContentSha256 !== undefined)) return invalid("agenda");
     const previous=byAgenda.get(row.agenda_id);
     if (
       previous &&

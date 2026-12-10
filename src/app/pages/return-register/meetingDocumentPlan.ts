@@ -42,18 +42,29 @@ export function buildMeetingDocumentPlan(
     }
     const rootAgenda = matches[0];
     if (isStudioManagedAgendaTree(rootAgenda as AgendaSubmission, agendas as readonly AgendaSubmission[])) {
-      const bindCheck = selectBindableApprovedAgendaVersion(rootAgenda as AgendaSubmission);
-      if (!bindCheck.eligible || !bindCheck.candidate) {
-        errors.push("Selected agenda has no verified approved version snapshot: " + item.agenda_id);
+      const pinnedVer = item.approved_version_no;
+      const pinnedSha =
+        item.approved_content_sha256 ??
+        (item as { snapshot_sha256?: string }).snapshot_sha256;
+      if (
+        pinnedVer === undefined ||
+        !Number.isInteger(pinnedVer) ||
+        pinnedVer < 1 ||
+        typeof pinnedSha !== "string" ||
+        !/^[0-9a-f]{64}$/i.test(pinnedSha)
+      ) {
+        errors.push(
+          "Selected Studio agenda is missing required approved_version_no or approved_content_sha256 pin: " +
+            item.agenda_id,
+        );
         continue;
       }
-      if (
-        (item.approved_version_no !== undefined &&
-          item.approved_version_no !== bindCheck.candidate.approvedVersionNo) ||
-        (item.approved_content_sha256 !== undefined &&
-          item.approved_content_sha256.toLowerCase() !==
-            bindCheck.candidate.approvedContentSha256.toLowerCase())
-      ) {
+      const bindCheck = selectBindableApprovedAgendaVersion(
+        rootAgenda as AgendaSubmission,
+        undefined,
+        { pinnedVersionNo: pinnedVer, pinnedContentSha256: pinnedSha },
+      );
+      if (!bindCheck.eligible || !bindCheck.candidate) {
         errors.push("Selected agenda pinned version or hash does not match approved snapshot: " + item.agenda_id);
         continue;
       }
@@ -64,7 +75,7 @@ export function buildMeetingDocumentPlan(
         visited.add(rootCanonicalId);
         orderedAgendas.push({
           id: rootCanonicalId,
-          title: snapRoot.agenda_title || rootAgenda.agenda_title || rootCanonicalId,
+          title: snapRoot.agenda_title || rootCanonicalId,
           depth: 0,
         });
         aliases.set(rootAgenda.id, rootCanonicalId);
