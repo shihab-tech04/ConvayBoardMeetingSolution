@@ -331,12 +331,54 @@ BEGIN
    IF convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Self vote replay changed';END IF;n:=n+1;
    IF scenario='self_partial' THEN
     PERFORM set_config('test.actor',b::text,true);
-    d:=convay_private.studio_review_decision(t,r,1,gen_random_uuid(),o->'revision','{"decision":"approved"}');
-    IF d->>'status'<>'Approved' THEN RAISE EXCEPTION 'Self-partial round failed final approval';END IF;n:=n+1;
+    q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',o->'revision',
+     'args',jsonb_build_object('decision','approved','reason','','note','','impact','','round_version',1));
+    BEGIN PERFORM convay_private.studio_dispatch_review_mutation(t,'review_decision',jsonb_set(q,'{args,round_version}','2'));RAISE EXCEPTION 'Wrong decision round accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+    d:=convay_private.studio_dispatch_review_mutation(t,'review_decision',q);
+    IF d->>'status'<>'committed' OR d->'data'->>'approval_status'<>'Approved' OR d->'data' ? 'status' OR d->'data'->>'decision'<>'approved' THEN RAISE EXCEPTION 'Self-partial round failed wire final approval %',d;END IF;n:=n+1;
+    IF convay_private.studio_dispatch_review_mutation(t,'review_decision',q) IS DISTINCT FROM d THEN RAISE EXCEPTION 'Decision replay mismatch';END IF;n:=n+1;
+    p:=q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','review_decision','expected_version_no',1));
+    IF convay_private.studio_dispatch_review_mutation(t,'result',p) IS DISTINCT FROM d THEN RAISE EXCEPTION 'Decision recovery mismatch';END IF;n:=n+1;
    END IF;
   END IF;
   IF EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.tenant_id=t AND e.payload->>'studio_root_id'=r AND e.payload->>'approval_status'<>CASE scenario WHEN 'rejected' THEN 'Rejected' WHEN 'revision_requested' THEN 'Revision Requested' ELSE 'Approved' END) THEN RAISE EXCEPTION 'Terminal registry diverged';END IF;n:=n+1;
  END LOOP;
  RAISE NOTICE 'C07_C08_REJECT_RETURN_SELF_APPROVAL_PRIVATE_PASS % cases',n;
+END $$;
+
+-- C09 exact current React comment/reply wire contract, with original request
+-- recovery and operation correlation, without modifying existing test cases.
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111';
+ b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
+ r text:='phase2-round-fixture-two'; q jsonb; o jsonb; w jsonb; lookup jsonb; rev text; n int:=0; votes int;
+BEGIN
+ PERFORM set_config('test.actor',b::text,true);
+ SELECT revision::text INTO STRICT rev FROM convay_private.studio_versions WHERE tenant_id=t AND root_id=r AND version_no=1;
+ SELECT count(*) INTO votes FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r AND version_no=1;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',rev,
+ 'args',jsonb_build_object('body','Root comment','item_id',NULL,'item_title',NULL,'parent_comment_id',NULL,'round_version',1));
+ o:=convay_private.studio_dispatch_review_mutation(t,'comment_post',q);
+ IF o->>'operation'<>'comment_post' OR o->>'status'<>'committed' OR o->'data'->>'item_id'<>r OR o->'data'->>'approval_status'<>'Pending Approval'
+ THEN RAISE EXCEPTION 'Root comment wire mismatch %',o;END IF;n:=n+1;
+ IF convay_private.studio_dispatch_review_mutation(t,'comment_post',q) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Comment replay mismatch';END IF;n:=n+1;
+ lookup:=q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','comment_post','expected_version_no',1));
+ IF convay_private.studio_dispatch_review_mutation(t,'result',lookup) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Comment recovery mismatch';END IF;n:=n+1;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',o->'revision',
+ 'args',jsonb_build_object('body','Root reply','item_id',NULL,'item_title',NULL,'parent_comment_id',o->'data'->>'comment_id','round_version',1));
+ BEGIN PERFORM convay_private.studio_dispatch_review_mutation(t,'comment_post',q);RAISE EXCEPTION 'Reply submitted as post';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ w:=convay_private.studio_dispatch_review_mutation(t,'comment_reply',q);
+ IF w->>'operation'<>'comment_reply' OR w->>'status'<>'committed' OR w->'data'->>'parent_comment_id' IS DISTINCT FROM o->'data'->>'comment_id'
+ THEN RAISE EXCEPTION 'Reply wire mismatch %',w;END IF;n:=n+1;
+ lookup:=q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','comment_reply','expected_version_no',1));
+ IF convay_private.studio_dispatch_review_mutation(t,'result',lookup) IS DISTINCT FROM w THEN RAISE EXCEPTION 'Reply recovery mismatch';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_review_mutation(t,'result',jsonb_set(lookup,'{args,expected_operation}','"comment_post"'));RAISE EXCEPTION 'Wrong original operation accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ IF (SELECT count(*) FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r AND version_no=1)<>votes THEN RAISE EXCEPTION 'Comment changed votes';END IF;n:=n+1;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM convay_private.studio_dispatch_review_mutation(t,'result',lookup);RAISE EXCEPTION 'Cross tenant receipt accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_dispatch_review_mutation(uuid,text,jsonb)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_dispatch_review_mutation(uuid,text,jsonb)','EXECUTE')
+ OR has_function_privilege('service_role','convay_private.studio_dispatch_review_mutation(uuid,text,jsonb)','EXECUTE')
+ THEN RAISE EXCEPTION 'Review mutation adapter exposed';END IF;n:=n+1;
+ RAISE NOTICE 'C08_C09_REVIEW_WIRE_ADAPTER_PASS % cases',n;
 END $$;
 ROLLBACK;
