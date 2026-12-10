@@ -213,9 +213,9 @@ BEGIN
        (OLD.payload-ARRAY['archived_at','archived_by','updated_at','updated_by'])
     OR OLD.payload->>'approval_status' NOT IN ('Draft','Approved','Rejected','Revision Requested')
     OR NOT convay_private.studio_user_has_grant(OLD.tenant_id,a,'agd_approve')
-    OR NOT CASE WHEN OLD.payload->>'approval_status'='Draft' THEN OLD.created_by=a AND convay_private.studio_user_has_grant(OLD.tenant_id,a,'agd_view') AND convay_private.studio_user_has_grant(OLD.tenant_id,a,'agd_submit')
+    OR NOT (CASE WHEN OLD.payload->>'approval_status'='Draft' THEN OLD.created_by=a AND convay_private.studio_user_has_grant(OLD.tenant_id,a,'agd_view') AND convay_private.studio_user_has_grant(OLD.tenant_id,a,'agd_submit')
      AND EXISTS(SELECT 1 FROM convay_private.studio_versions v WHERE v.tenant_id=OLD.tenant_id AND v.root_id=archive_token.root_id AND v.version_no=archive_token.version_no AND v.state='Draft' AND v.created_by=a)
-    ELSE convay_private.studio_frozen_capacity(OLD.tenant_id,archive_token.root_id,archive_token.version_no,a) IS NOT NULL END
+    ELSE convay_private.studio_frozen_capacity(OLD.tenant_id,archive_token.root_id,archive_token.version_no,a) IS NOT NULL END)
    THEN RAISE EXCEPTION 'Invalid exact archive authority' USING ERRCODE='42501'; END IF;
    RETURN NEW;
   END IF;
