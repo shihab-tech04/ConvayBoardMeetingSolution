@@ -17,7 +17,7 @@ tenant, foreign, mt, ct, ot, rt, anon, rid, rootid, scoped = (ns[x] for x in ("t
 # No fixture trigger substitutions. The actual legacy functions and tracker
 # must accept the narrowly scoped compatibility changes or the test fails.
 names = ["frozen_round", "comments_history", "history_inbox", "submit_vote", "lifecycle", "revision", "revision_legacy_compat", "ai", "public_boundary", "transfer_gateway"]
-install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_browser.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_notification_delivery.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_frozen_attachment.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_binding_rpc.sql").read_text()
+install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_browser.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_notification_delivery.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_frozen_attachment.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_binding_rpc.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_draft_archive.sql").read_text()
 before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + install + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
@@ -141,3 +141,24 @@ print("C14_SERVICE_RETRY_DISABLED_AND_AUTH_DENIAL_PASS",flush=True)
 for token in (mt,ct,ot,rt,anon):
     public_studio(token,"meeting_bind_approved",scoped({"meeting_id":"unavailable","expected_meeting_revision":"1","agenda_root_id":rootid,"approved_version_no":1,"approved_content_sha256":"0"*64},"1"),(401,403))
 print("C15_FULL_SOURCE_UNAUTHORIZED_BINDING_DENIAL_PASS",flush=True)
+
+# Actual current legacy archive permission remains mandatory; no maker-only bypass.
+sql("update convay_private.studio_runtime_contract set phase1_enabled=true,phase2_workflow_enabled=true where singleton;")
+read=public_studio(mt,"draft_read",scoped({}))
+archive=scoped({"soft_archive":True,"reason":"Retain abandoned draft"},read["revision"])
+public_studio(mt,"version_archive",archive,(403,))
+sql(f"insert into public.convay_role_permissions(role_id,permission_id) values('{ns['maker_role']}','agd_approve') on conflict do nothing;")
+arch=public_studio(mt,"version_archive",archive)
+assert arch["data"]["approval_status"]=="Draft" and arch["data"]["archived_at"]
+assert public_studio(mt,"version_archive",archive)==arch
+assert public_studio(mt,"result",archive|{"expected_revision":None,"args":{"lookup_request_id":archive["request_id"],"expected_operation":"version_archive","expected_version_no":1}})==arch
+archived=public_studio(mt,"draft_read",scoped({})|{"version_no":None})
+assert archived["data"]["read_only"] is True and archived["revision"]==arch["revision"] and archived["data"]["root"]["archived_at"]
+for token in (ct,ot,rt,anon):
+    public_studio(token,"draft_read",scoped({})|{"version_no":None},(401,403))
+restore=public_studio(mt,"version_restore",scoped({"restore":True},arch["revision"]))
+assert restore["data"]["archived_at"] is None and restore["data"]["approval_status"]=="Draft"
+readback=public_studio(mt,"draft_read",scoped({}))
+assert readback["data"]["root"]["archived_at"] is None and readback["revision"]==restore["revision"]
+assert readback["data"]["root"]["agenda_title"]==read["data"]["root"]["agenda_title"]
+print("C12_REAL_AUTH_DRAFT_ARCHIVE_RESTORE_PASS",flush=True)

@@ -794,4 +794,30 @@ BEGIN
  UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=false WHERE singleton;
  RAISE NOTICE 'C15_EXISTING_MEETING_BINDING_RPC_PASS % cases',n;
 END $$;
+\ir ../../sql/agenda_studio_phase2_draft_archive.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; r text; d jsonb; q jsonb; o jsonb; restored jsonb; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true,phase2_workflow_enabled=true WHERE singleton;
+ d:=convay_private.studio_create_draft(t,'C12 archive working draft',jsonb_build_array(b),'[]');r:=d->'root'->>'id';
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',d->'revisions'->r,'args',jsonb_build_object('soft_archive',true,'reason','Unsubmitted draft retained'));
+ o:=public.convay_agenda_studio('version_archive',q);
+ IF o->>'status' IS DISTINCT FROM 'committed' OR o->'data'->>'approval_status' IS DISTINCT FROM 'Draft' OR o->'data'->>'archived_at' IS NULL THEN RAISE EXCEPTION 'Draft archive failed %',o;END IF;n:=n+1;
+ IF public.convay_agenda_studio('version_archive',q) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Archive replay failed';END IF;n:=n+1;
+ IF public.convay_agenda_studio('result',q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','version_archive','expected_version_no',1))) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Archive lookup failed';END IF;n:=n+1;
+ d:=public.convay_agenda_studio('draft_read',q||jsonb_build_object('version_no',NULL,'expected_revision',NULL,'args','{}'::jsonb));
+ IF d->'data'->'root'->>'archived_at' IS NULL OR d->'data'->>'read_only' IS DISTINCT FROM 'true' OR d->>'revision' IS DISTINCT FROM o->>'revision' THEN RAISE EXCEPTION 'Archived draft readback failed';END IF;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('draft_read',q||jsonb_build_object('version_no',NULL,'expected_revision',NULL,'args','{}'::jsonb));RAISE EXCEPTION 'Private archived draft exposed';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ BEGIN PERFORM convay_private.studio_lock_draft(t,r,1,NULL);RAISE EXCEPTION 'Archived draft became editable';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ q:=q||jsonb_build_object('request_id',gen_random_uuid(),'expected_revision',o->'revision','args','{"restore":true}'::jsonb);
+ restored:=public.convay_agenda_studio('version_restore',q);
+ IF restored->'data'->>'archived_at' IS NOT NULL OR restored->'data'->>'approval_status' IS DISTINCT FROM 'Draft' OR (restored->>'revision')::bigint<>(o->>'revision')::bigint+1 THEN RAISE EXCEPTION 'Restore failed';END IF;n:=n+1;
+ d:=convay_private.studio_read_draft(t,r,1);
+ IF d->'root'->>'agenda_title'<>'C12 archive working draft' OR d->'root'->>'archived_at' IS NOT NULL OR EXISTS(SELECT 1 FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r) THEN RAISE EXCEPTION 'Restore changed content/history';END IF;n:=n+1;
+ IF EXISTS(SELECT 1 FROM convay_private.studio_archive_write_authority) THEN RAISE EXCEPTION 'Archive authority left behind';END IF;n:=n+1;
+ RAISE NOTICE 'C12_DRAFT_ARCHIVE_RESTORE_PASS % cases',n;
+END $$;
 ROLLBACK;
