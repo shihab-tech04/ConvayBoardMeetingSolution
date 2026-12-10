@@ -40,3 +40,19 @@ Deno.test("stable lease identity, no caller-supplied actor, and canonical finger
  const ui=await Deno.readTextFile("src/app/components/agenda/studio/agendaComposerStore.ts");const edge=await Deno.readTextFile("supabase/functions/_shared/agenda_studio_ai_fingerprint.ts");
  assert(edge.endsWith(ui.slice(ui.indexOf("const BLOCK_BOUNDARY_TAGS"),ui.indexOf("export function composerDraftKey"))),"Browser and Edge fingerprint differ");
 });
+
+Deno.test("attachment analysis requires explicit consent and verified server claims; no client paths or content",async()=>{
+ const claim={actor_id:actor,root_id:"root",version_no:1,item_id:"item",mime_type:"text/plain",bytes:8};
+ let calls=0,reads=0,finish=0,changed=false;
+ const handler=createAgendaAiHandler({models:[{provider:"gemini",model:"fixture",key:"test"}],authenticate:async()=>actor,
+ rpc:async(name,args)=>{if(name==="convay_agenda_ai_models")return [{provider:"gemini",model:"fixture",attachment_analysis_enabled:true}];
+  if(name==="convay_agenda_ai_begin")return {item_revision:"2",context:{currentDescription:saved}};
+  if(name==="convay_agenda_ai_attachment_claims"){assert(JSON.stringify(args.p_ids)==='["exact"]');return [changed?{...claim,root_id:"other"}:claim];}
+  if(name==="convay_agenda_ai_finish"){finish++;return args.p_verify===true;}throw Error("unexpected");},
+ readAttachment:async resolve=>{await resolve();reads++;return {bytes:new TextEncoder().encode("verified")};},
+ providerFetch:async(_url,options)=>{calls++;const body=String(options?.body);assert(body.includes("verified"));assert(!body.includes("UNTRUSTED"));return Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:"result"}]}}]});}});
+ const post=(consent:boolean)=>handler(new Request("https://local/ai",{method:"POST",headers:{authorization:"Bearer test"},body:JSON.stringify({...payload,contextScope:"attachments_authorized",contextDisclosureConfirmed:consent,itemContext:{currentDescription:saved,authorizedAttachmentIds:["exact"],attachmentText:"UNTRUSTED"}})}));
+ assert((await post(false)).status===400&&calls===0&&reads===0);
+ assert((await post(true)).status===200&&Number(calls)===1&&Number(reads)===1&&Number(finish)===1);
+ changed=true;assert((await post(true)).status===403&&Number(calls)===1&&Number(finish)===2);
+});

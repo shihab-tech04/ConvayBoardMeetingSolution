@@ -1,5 +1,7 @@
 import { computeContentDigest, normalizeComparableHtml } from "./agenda_studio_ai_fingerprint.ts";
 
+import {createStudioStorageTransport,type StudioStorageClaim} from "./agenda_studio_storage_transport.ts";
+
 type Model = {provider:"gemini"|"openai";model:string;key:string};
 type Json = Record<string,unknown>;
 type Dependencies = {
@@ -7,6 +9,7 @@ type Dependencies = {
   authenticate:(bearer:string,signal:AbortSignal)=>Promise<string|null>;
   rpc:(name:string,args:Json,signal:AbortSignal)=>Promise<unknown>;
   providerFetch:typeof fetch;
+  readAttachment?:(resolve:()=>Promise<StudioStorageClaim>)=>Promise<{bytes:Uint8Array}>;
 };
 const ACTIONS=["draft_description","improve_writing","formalize","summarize","expand","shorten","fix_grammar","translate_en","translate_bn","ask"];
 const MODEL=/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
@@ -45,15 +48,17 @@ function validate(input:unknown){
  ||typeof versionNumber!=="number"||!Number.isSafeInteger(versionNumber)||versionNumber<1||versionNumber>999999999
  ||typeof action!=="string"||!ACTIONS.includes(action)
  ||typeof message!=="string"||!message.trim()||count(message.trim())>8000
- ||(contextScope!=="current_item"&&contextScope!=="full_agenda")
- ||(contextScope==="full_agenda"&&contextDisclosureConfirmed!==true)
+ ||(contextScope!=="current_item"&&contextScope!=="full_agenda"&&contextScope!=="attachments_authorized")
+ ||(contextScope!=="current_item"&&contextDisclosureConfirmed!==true)
  ||(provider!=="gemini"&&provider!=="openai")||typeof model!=="string"||!MODEL.test(model)
  ||typeof expectedRevision!=="string"||!/^[1-9][0-9]{0,18}$/.test(expectedRevision)||BigInt(expectedRevision)>9223372036854775807n
  ||typeof contentFingerprint!=="string"||!/^\d+:[0-9a-f]{1,8}$/.test(contentFingerprint)
  ||!object(itemContext)||typeof itemContext.currentDescription!=="string"
  ||(maxOutputTokens!==undefined&&(typeof maxOutputTokens!=="number"||!Number.isInteger(maxOutputTokens)||maxOutputTokens<1||maxOutputTokens>4096)))
  return fail(400,"Invalid scope, revision, instruction or output limit. Save the draft and retry.");
- return {requestId,agendaId,versionNumber,itemId,action,message:message.trim(),contextScope,provider,model,expectedRevision,contentFingerprint,
+ const ids=itemContext.authorizedAttachmentIds;
+ if(contextScope==="attachments_authorized"&&(!Array.isArray(ids)||ids.length<1||ids.length>5||ids.some(x=>typeof x!=="string"||!x||x.length>160)||new Set(ids).size!==ids.length))return fail(400,"Select exact authorized attachments.");
+ return {requestId,agendaId,versionNumber,itemId,action,message:message.trim(),contextScope,provider,model,expectedRevision,contentFingerprint,attachmentIds:contextScope==="attachments_authorized"?ids as string[]:[],
   currentDescription:itemContext.currentDescription,maxOutputTokens:typeof maxOutputTokens==="number"?maxOutputTokens:4096,confirm:contextDisclosureConfirmed===true};
 }
 async function generate(fetcher:typeof fetch,m:Model,action:string,message:string,context:Json,max:number,signal:AbortSignal){
@@ -95,15 +100,17 @@ export function createAgendaAiHandler(deps:Dependencies){
    const permitted=await deps.rpc("convay_agenda_ai_models",{p_actor:actor},abort.signal);
    if(!Array.isArray(permitted))return fail(503,"AI authorization unavailable.");
    const models=configured.filter(m=>permitted.some(p=>object(p)&&p.provider===m.provider&&p.model===m.model));
+   const attachmentEnabled=!!deps.readAttachment&&models.some(m=>permitted.some(p=>object(p)&&p.provider===m.provider&&p.model===m.model&&p.attachment_analysis_enabled===true));
    if(req.method==="GET"&&new URL(req.url).searchParams.get("action")==="capabilities"){
-    return respond(200,{available:models.length>0,models:models.map(m=>({provider:m.provider,model:m.model,label:m.model})),attachmentAnalysisEnabled:false,
-     allowedActions:ACTIONS,allowedContextScopes:["current_item","full_agenda"],maxInstructionChars:8000,maxContextChars:24000,maxOutputTokens:4096,rateLimitPerMin:10,timeoutMs:60000,
+    return respond(200,{available:models.length>0,models:models.map(m=>({provider:m.provider,model:m.model,label:m.model})),attachmentAnalysisEnabled:attachmentEnabled,
+     allowedActions:ACTIONS,allowedContextScopes:["current_item","full_agenda",...(attachmentEnabled?["attachments_authorized"]:[])],maxInstructionChars:8000,maxContextChars:24000,maxOutputTokens:4096,rateLimitPerMin:10,timeoutMs:60000,
      ...(!models.length?{reason:"No authorized AI provider quota is configured. Manual writing remains available."}:{})});
    }
    if(req.method!=="POST")return respond(405,{message:"POST required."});
    let input:unknown;try{input=JSON.parse(await bounded(req));}catch{return fail(400,"Invalid AI request JSON.");}
    const p=validate(input);const chosen=models.find(m=>m.provider===p.provider&&m.model===p.model);
    if(!chosen)return fail(403,"Requested AI provider is not authorized.");
+   if(p.contextScope==="attachments_authorized"&&(!deps.readAttachment||!permitted.some(m=>object(m)&&m.provider===p.provider&&m.model===p.model&&m.attachment_analysis_enabled===true)))return fail(403,"Attachment analysis is not authorized.");
    lease=await leaseId(p.requestId);
    const data=await deps.rpc("convay_agenda_ai_begin",{p_actor:actor,p_request:lease,p_root:p.agendaId,p_version:p.versionNumber,p_item:p.itemId,p_revision:p.expectedRevision,p_provider:p.provider,p_model:p.model,p_scope:p.contextScope,p_confirm:p.confirm},abort.signal);
    leased=true;
@@ -112,7 +119,25 @@ export function createAgendaAiHandler(deps:Dependencies){
    if(computeContentDigest(saved)!==p.contentFingerprint||normalizeComparableHtml(saved)!==normalizeComparableHtml(p.currentDescription))
     return fail(409,"Draft content changed or is unsaved. Save the current item before asking AI.");
    if(count(JSON.stringify(data.context))>24000)return fail(400,"Authorized context exceeds the approved limit.");
-   const result=await generate(deps.providerFetch,chosen,p.action,p.message,data.context,p.maxOutputTokens,abort.signal);
+   let context=data.context;
+   if(p.contextScope==="attachments_authorized"){
+    const args={p_actor:actor,p_request:lease,p_ids:p.attachmentIds};
+    const resolve=async()=>{const x=await deps.rpc("convay_agenda_ai_attachment_claims",args,abort.signal);
+     if(!Array.isArray(x)||x.length!==p.attachmentIds.length||x.some(c=>!object(c)||c.actor_id!==actor||c.root_id!==p.agendaId||c.version_no!==p.versionNumber||c.item_id!==p.itemId||!["text/plain","text/csv","application/csv"].includes(String(c.mime_type))||!Number.isSafeInteger(c.bytes)||Number(c.bytes)<1))return fail(403,"Attachment authorization unavailable.");
+     if(x.reduce((n,c)=>n+Number(c.bytes),0)>24000)return fail(400,"Attachment context exceeds the approved limit.");
+     return x as StudioStorageClaim[];};
+    const claims=await resolve();const manifest=JSON.stringify(claims);const attachmentText:string[]=[];
+    for(let i=0;i<claims.length;i++){
+     const read=await deps.readAttachment!(async()=>{const fresh=await resolve();if(JSON.stringify(fresh)!==manifest)return fail(409,"Attachment identity changed.");return fresh[i];});
+     const value=new TextDecoder("utf-8",{fatal:true}).decode(read.bytes);
+     if(!value.trim()||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value))return fail(400,"Attachment contains unsupported text.");
+     attachmentText.push(value);
+    }
+    if(JSON.stringify(await resolve())!==manifest||abort.signal.aborted)return fail(409,"Attachment authorization changed.");
+    context={...context,attachmentText};
+   }
+   if(count(JSON.stringify(context))>24000)return fail(400,"Authorized context exceeds the approved limit.");
+   const result=await generate(deps.providerFetch,chosen,p.action,p.message,context,p.maxOutputTokens,abort.signal);
    if(abort.signal.aborted)return fail(503,"AI request expired.");
    const verified=await deps.rpc("convay_agenda_ai_finish",{p_actor:actor,p_request:lease,p_verify:true},abort.signal);
    leased=false;
@@ -130,7 +155,8 @@ export function createAgendaAiServer(config:{origin:string;serviceKey:string;mod
  const url=new URL(config.origin);
  if(url.protocol!=="https:"||url.username||url.password||url.pathname!=="/"||url.search||url.hash||!config.serviceKey)throw new Error("Missing trusted server configuration");
  const origin=url.origin;const key=config.serviceKey;
- return createAgendaAiHandler({models:config.models,providerFetch:fetch,
+ const transport=createStudioStorageTransport(config);
+ return createAgendaAiHandler({models:config.models,providerFetch:fetch,readAttachment:transport.readForVerification,
   async authenticate(bearer,signal){
    const r=await fetch(origin+"/auth/v1/user",{headers:{apikey:key,Authorization:"Bearer "+bearer},signal,redirect:"error"});
    if(r.status===401||r.status===403){await r.body?.cancel();return null;}
@@ -138,7 +164,7 @@ export function createAgendaAiServer(config:{origin:string;serviceKey:string;mod
    const u=JSON.parse(await bounded(r));return typeof u?.id==="string"?u.id:null;
   },
   async rpc(name,args,signal){
-   if(!["convay_agenda_ai_models","convay_agenda_ai_begin","convay_agenda_ai_finish"].includes(name))return fail(503,"Invalid server action.");
+   if(!["convay_agenda_ai_models","convay_agenda_ai_begin","convay_agenda_ai_finish","convay_agenda_ai_attachment_claims"].includes(name))return fail(503,"Invalid server action.");
    const r=await fetch(origin+"/rest/v1/rpc/"+name,{method:"POST",headers:{apikey:key,Authorization:"Bearer "+key,"Content-Type":"application/json"},body:JSON.stringify(args),signal,redirect:"error"});
    const data=JSON.parse(await bounded(r));
    if(!r.ok){

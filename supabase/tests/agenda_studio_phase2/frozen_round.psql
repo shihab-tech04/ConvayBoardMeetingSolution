@@ -892,4 +892,33 @@ BEGIN
  UPDATE convay_private.studio_runtime_contract SET phase2_publication_enabled=false WHERE singleton;
  RAISE NOTICE 'C07_C08_APPROVED_LIBRARY_PUBLICATION_PASS % cases',n;
 END $$;
+-- C13 text-only attachment authorization, using disposable verified storage metadata.
+DO $
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222';
+ d jsonb; r text; u jsonb; o jsonb; raw bytea:=convert_to('fixture text','UTF8'); pin uuid; req uuid; rev bigint; ids jsonb;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE convay_private.studio_ai_leases SET started_at=started_at-interval '2 minutes',expires_at=expires_at-interval '2 minutes',finished_at=finished_at-interval '2 minutes' WHERE actor_id=a;
+ d:=convay_private.studio_create_draft(t,'AI attachment fixture',jsonb_build_array(b),'[]');r:=d->'root'->>'id';
+ u:=convay_private.studio_reserve_attachment(t,r,1,d->'revisions'->r,r,'fixture.txt','text/plain',octet_length(raw),encode(sha256(raw),'hex'));
+ INSERT INTO storage.objects VALUES('agenda-staging',u->>'storage_path','ai-v1',jsonb_build_object('size',octet_length(raw),'mimetype','text/plain'));
+ o:=convay_private.studio_complete_stored_attachment(t,r,1,u->'revision',r,(u->>'upload_id')::uuid,'ai-v1',raw);
+ o:=convay_private.studio_link_staged_attachment(t,r,1,o->'revision',r,(u->>'upload_id')::uuid);
+ SELECT link_id INTO STRICT pin FROM convay_private.studio_attachment_link WHERE tenant_id=t AND root_id=r AND item_id=r;
+ SELECT revision INTO STRICT rev FROM public.convay_entity_records WHERE tenant_id=t AND entity_key='bms.agenda' AND record_id=r;
+ req:=gen_random_uuid();ids:=jsonb_build_array(pin);
+ BEGIN PERFORM convay_private.studio_ai_begin(a,req,r,1,r,rev,'gemini','fixture','attachments_authorized',true);RAISE EXCEPTION 'Disabled attachment disclosure accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;
+ UPDATE convay_private.studio_ai_processing SET attachment_analysis_enabled=true WHERE tenant_id=t AND provider='gemini';
+ BEGIN PERFORM convay_private.studio_ai_begin(a,req,r,1,r,rev,'gemini','fixture','attachments_authorized',false);RAISE EXCEPTION 'Missing consent accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;
+ PERFORM convay_private.studio_ai_begin(a,req,r,1,r,rev,'gemini','fixture','attachments_authorized',true);
+ BEGIN PERFORM public.convay_agenda_ai_attachment_claims(a,req,jsonb_build_array(gen_random_uuid()));RAISE EXCEPTION 'Unlinked attachment accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;
+ o:=public.convay_agenda_ai_attachment_claims(a,req,ids);
+ IF o->0->>'storage_version' IS DISTINCT FROM 'ai-v1' OR public.convay_agenda_ai_attachment_claims(a,req,ids) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Verified claim identity mismatch';END IF;
+ IF NOT convay_private.studio_ai_finish(a,req,true) THEN RAISE EXCEPTION 'Authorized attachment finish failed';END IF;
+ req:=gen_random_uuid();PERFORM convay_private.studio_ai_begin(a,req,r,1,r,rev,'gemini','fixture','attachments_authorized',true);
+ PERFORM public.convay_agenda_ai_attachment_claims(a,req,ids);
+ UPDATE convay_private.studio_ai_processing SET attachment_analysis_enabled=false WHERE tenant_id=t AND provider='gemini';
+ IF convay_private.studio_ai_finish(a,req,true) OR has_function_privilege('authenticated','public.convay_agenda_ai_attachment_claims(uuid,uuid,jsonb)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_ai_attachment_claims(uuid,uuid,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Attachment authority leaked';END IF;
+ RAISE NOTICE 'C13_AUTHORIZED_ATTACHMENT_TEXT_PASS';
+END $;
 ROLLBACK;
