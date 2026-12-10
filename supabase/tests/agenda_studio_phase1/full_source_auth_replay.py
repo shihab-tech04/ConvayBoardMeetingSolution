@@ -208,6 +208,16 @@ def scoped(args,rev=None):
     return {"request_id":rid(),"root_id":rootid,"version_no":1,"expected_revision":rev,"tenant_id":tenant,"args":args}
 read=public_studio(mt,"draft_read",scoped({}))
 assert read["data"]["root"]["id"]==rootid and read["revision"]==created["revision"]
+# The live React readback sometimes omits version_no for a current draft.
+# Only the unique active owned draft can resolve; writes still require exact version.
+current_read=scoped({}); current_read["version_no"]=None
+current_result=public_studio(mt,"draft_read",current_read)
+assert current_result["version_no"]==1 and current_result["revision"]==read["revision"] and current_result["data"]==read["data"]
+for token in (ct,ot,rt,anon):
+    public_studio(token,"draft_read",current_read,(401,403))
+missing_version=scoped({"title":"Must not mutate","to_user_ids":[checker["id"]],"cc_user_ids":[]},read["revision"]); missing_version["version_no"]=None
+public_studio(mt,"setup_update",missing_version,(400,403))
+assert public_studio(mt,"draft_read",scoped({}))["data"]==read["data"]
 # No generic raw draft read, even for maker, checker or same-tenant legacy grants.
 for token in (mt,ct,ot,rt):
     assert call("/rest/v1/convay_entity_records?entity_key=eq.bms.agenda&record_id=eq."+rootid,token)==[]
