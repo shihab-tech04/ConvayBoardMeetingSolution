@@ -368,3 +368,43 @@ BEGIN
   'status',v.state,'server_time',statement_timestamp(),'data',d);
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_dispatch_frozen_read(uuid,text,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+
+-- Derive scope from the authenticated frozen participant, never a caller's
+-- tenant hint. This private entry does not advertise or activate workflow.
+CREATE FUNCTION convay_private.studio_review_entry(p_operation text,p_request jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+DECLARE a uuid:=auth.uid(); hint uuid; r text; ver int; candidates uuid[]; resolved uuid; original_op text;
+BEGIN
+ IF a IS NULL THEN RAISE EXCEPTION 'Authorized review required' USING ERRCODE='42501'; END IF;
+ IF p_operation IS NULL OR p_operation NOT IN ('draft_read','version_read_exact','version_list','version_compare','comments_read','notifications_resolve','review_decision','comment_post','comment_reply','result')
+ OR jsonb_typeof(p_request) IS DISTINCT FROM 'object'
+ OR jsonb_typeof(p_request->'root_id') IS DISTINCT FROM 'string' OR length(p_request->>'root_id') NOT BETWEEN 1 AND 180
+ OR p_request->>'root_id'<>btrim(p_request->>'root_id')
+ OR jsonb_typeof(p_request->'args') IS DISTINCT FROM 'object'
+ OR (p_request->>'version_no' IS NULL AND p_operation NOT IN ('draft_read','version_list'))
+ OR (p_request->>'version_no' IS NOT NULL AND (jsonb_typeof(p_request->'version_no') IS DISTINCT FROM 'number' OR p_request->>'version_no' !~ '^[1-9][0-9]{0,8}$'))
+ THEN RAISE EXCEPTION 'Exact review scope required' USING ERRCODE='22023'; END IF;
+ IF p_request->>'tenant_id' IS NOT NULL THEN
+  IF jsonb_typeof(p_request->'tenant_id') IS DISTINCT FROM 'string' OR p_request->>'tenant_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+  THEN RAISE EXCEPTION 'Invalid tenant context' USING ERRCODE='22023'; END IF;
+  hint:=(p_request->>'tenant_id')::uuid;
+ END IF;
+ r:=p_request->>'root_id';ver:=(p_request->>'version_no')::int;
+ IF p_operation='result' THEN
+  original_op:=p_request->'args'->>'expected_operation';
+  IF original_op IS NULL OR original_op NOT IN ('send_submit','review_decision','comment_post','comment_reply')
+  THEN RAISE EXCEPTION 'Review receipt operation required' USING ERRCODE='22023'; END IF;
+ END IF;
+ SELECT array_agg(DISTINCT v.tenant_id) INTO candidates FROM convay_private.studio_versions v
+ WHERE v.root_id=r AND (hint IS NULL OR v.tenant_id=hint)
+ AND (v.version_no=ver OR (ver IS NULL AND (p_operation='version_list'
+ OR (p_operation='draft_read' AND v.version_no=(SELECT max(n.version_no) FROM convay_private.studio_versions n WHERE n.tenant_id=v.tenant_id AND n.root_id=r)))))
+ AND convay_private.studio_frozen_capacity(v.tenant_id,r,v.version_no,a) IS NOT NULL;
+ IF COALESCE(cardinality(candidates),0)<>1 THEN RAISE EXCEPTION 'Exact authorized review required' USING ERRCODE='42501'; END IF;
+ resolved:=candidates[1];
+ IF p_operation IN ('review_decision','comment_post','comment_reply','result') THEN
+  RETURN convay_private.studio_dispatch_review_mutation(resolved,p_operation,p_request);
+ END IF;
+ RETURN convay_private.studio_dispatch_frozen_read(resolved,p_operation,p_request);
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_review_entry(text,jsonb) FROM PUBLIC,anon,authenticated,service_role;

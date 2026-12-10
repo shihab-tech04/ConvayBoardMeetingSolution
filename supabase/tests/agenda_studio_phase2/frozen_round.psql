@@ -287,6 +287,16 @@ BEGIN
  BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'version_list',receipt);RAISE EXCEPTION 'Unauthorized history list accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
  PERFORM set_config('test.actor',b::text,true);
 
+
+ -- Resolve tenant from the authenticated frozen participant.
+ receipt:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',NULL,'expected_revision',NULL,'args','{}'::jsonb);
+ p:=convay_private.studio_review_entry('draft_read',receipt);
+ IF p->>'tenant_id' IS DISTINCT FROM t::text OR p->'data'->'root'->>'id' IS DISTINCT FROM r OR p->'data'->'revisions'->>r IS DISTINCT FROM q->>'revision' THEN RAISE EXCEPTION 'Checker tenant resolution failed';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_review_entry('draft_read',receipt||jsonb_build_object('tenant_id',gen_random_uuid()));RAISE EXCEPTION 'Foreign hint granted review';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=now() WHERE tenant_id=t AND user_id=b;
+ BEGIN PERFORM convay_private.studio_review_entry('draft_read',receipt);RAISE EXCEPTION 'Revoked participant routed';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=NULL WHERE tenant_id=t AND user_id=b;
+ IF has_function_privilege('authenticated','convay_private.studio_review_entry(text,jsonb)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_review_entry(text,jsonb)','EXECUTE') OR has_function_privilege('service_role','convay_private.studio_review_entry(text,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Private reviewer entry exposed';END IF;n:=n+1;
  d:=d||jsonb_build_object('revision',q->>'revision');
 
  PERFORM set_config('test.actor',a::text,true);
