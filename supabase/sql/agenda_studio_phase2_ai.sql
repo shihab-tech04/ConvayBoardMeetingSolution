@@ -105,7 +105,7 @@ BEGIN
 END $$;
 -- The service adapter resolves exact consented links, not browser paths or content.
 CREATE FUNCTION convay_private.studio_ai_attachment_claims(p_actor uuid,p_request uuid,p_ids jsonb)
-RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 DECLARE l convay_private.studio_ai_leases; pin convay_private.studio_attachment_link;
  ctx jsonb; claims jsonb:='[]'; o jsonb; ident text; ids jsonb; manifest text; total bigint:=0;
  seen uuid[]:='{}'; old_sub text:=current_setting('request.jwt.claim.sub',true);
@@ -145,10 +145,10 @@ BEGIN
  PERFORM set_config('request.jwt.claim.sub',COALESCE(old_sub,''),true);
  PERFORM set_config('request.jwt.claims',COALESCE(old_claims,''),true);
  RETURN claims;
-END $;
+END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_ai_attachment_claims(uuid,uuid,jsonb) FROM PUBLIC,anon,authenticated,service_role;
 CREATE FUNCTION public.convay_agenda_ai_attachment_claims(p_actor uuid,p_request uuid,p_ids jsonb) RETURNS jsonb
-LANGUAGE sql SECURITY DEFINER SET search_path='' AS $ SELECT convay_private.studio_ai_attachment_claims(p_actor,p_request,p_ids) $;
+LANGUAGE sql SECURITY DEFINER SET search_path='' AS $$ SELECT convay_private.studio_ai_attachment_claims(p_actor,p_request,p_ids) $$;
 REVOKE ALL ON FUNCTION public.convay_agenda_ai_attachment_claims(uuid,uuid,jsonb) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.convay_agenda_ai_attachment_claims(uuid,uuid,jsonb) TO service_role;
 
