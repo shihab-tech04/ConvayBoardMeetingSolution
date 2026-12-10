@@ -17,7 +17,7 @@ tenant, foreign, mt, ct, ot, rt, anon, rid, rootid, scoped = (ns[x] for x in ("t
 # No fixture trigger substitutions. The actual legacy functions and tracker
 # must accept the narrowly scoped compatibility changes or the test fails.
 names = ["frozen_round", "comments_history", "history_inbox", "submit_vote", "lifecycle", "revision", "revision_legacy_compat", "ai", "public_boundary", "transfer_gateway"]
-install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_browser.sql").read_text()
+install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_browser.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_notification_delivery.sql").read_text()
 before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + install + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
@@ -130,3 +130,9 @@ assert sql(f"select count(*) from storage.objects where bucket_id='agenda-stagin
 sql("update convay_private.studio_runtime_contract set phase1_enabled=false,private_transfer_enabled=false where singleton;")
 assert service_rpc(op)["receipt"]==out
 print("C05_REAL_STORAGE_SERVICE_VERIFICATION_AND_REPLAY_PASS",flush=True)
+
+# Retry boundary is disabled by default and never available to browser users.
+for token in (mt,ct,ot,rt,anon):
+    ns["rpc"]("convay_agenda_notification_retry",token,{"p_limit":1},(401,403,404))
+ns["ns"]["call"]("/rest/v1/rpc/convay_agenda_notification_retry",service,{"p_limit":1},expected=(403,),service_call=True)
+print("C14_SERVICE_RETRY_DISABLED_AND_AUTH_DENIAL_PASS",flush=True)

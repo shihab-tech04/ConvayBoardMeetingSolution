@@ -719,4 +719,24 @@ BEGIN
  UPDATE convay_private.studio_runtime_contract SET private_transfer_enabled=false,c05_browser_enabled=false,private_transfer_origin=NULL WHERE singleton;
  RAISE NOTICE 'C05_BROWSER_SIGNED_RESERVE_AND_RECEIPT_PASS % cases',n;
 END $$;
+\ir ../../sql/agenda_studio_phase2_notification_delivery.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; r text; v int; rev bigint; ev uuid; o jsonb; n int:=0;
+BEGIN
+ BEGIN PERFORM public.convay_agenda_notification_retry(1);RAISE EXCEPTION 'Disabled retry accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','public.convay_agenda_notification_retry(int)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_notification_retry(int)','EXECUTE') OR NOT has_function_privilege('service_role','public.convay_agenda_notification_retry(int)','EXECUTE') THEN RAISE EXCEPTION 'Retry authority incorrect';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase2_notification_delivery_enabled=true WHERE singleton;
+ BEGIN PERFORM public.convay_agenda_notification_retry(101);RAISE EXCEPTION 'Unbounded retry accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ o:=public.convay_agenda_notification_retry(1);
+ IF (o->>'attempted')::int>1 THEN RAISE EXCEPTION 'Retry limit ignored';END IF;n:=n+1;
+ SELECT s.root_id,s.version_no,s.revision INTO STRICT r,v,rev FROM convay_private.studio_versions s
+ WHERE s.tenant_id=t AND s.created_by=a AND s.state IN ('Pending Approval','Partially Approved') AND s.archived_at IS NULL
+ AND EXISTS(SELECT 1 FROM convay_private.studio_recipients rc WHERE rc.tenant_id=t AND rc.root_id=s.root_id AND rc.version_no=s.version_no AND rc.user_id=b AND convay_private.studio_frozen_capacity(t,s.root_id,s.version_no,b) IS NOT NULL) ORDER BY s.root_id,s.version_no LIMIT 1;
+ PERFORM set_config('test.actor',a::text,true);
+ o:=convay_private.studio_post_comment(t,r,v,gen_random_uuid(),to_jsonb(rev::text),r,NULL,'C14 synchronous delivery regression');
+ SELECT e.event_id INTO STRICT ev FROM convay_private.studio_events e WHERE e.tenant_id=t AND e.root_id=r AND e.version_no=v AND e.action='comment_post' AND e.data->>'comment_id'=o->'data'->>'comment_id';
+ IF NOT EXISTS(SELECT 1 FROM convay_private.studio_notification_outbox q JOIN public.convay_user_notifications i ON i.id=q.inbox_id AND i.recipient_user_id=b WHERE q.event_id=ev AND q.recipient_id=b AND q.state='sent' AND i.destination->>'agenda_id'=r AND i.destination->>'version_no'=v::text) THEN RAISE EXCEPTION 'New event not delivered atomically %',o;END IF;n:=n+1;
+ IF convay_private.studio_deliver_round_notification(ev,b)->>'state' IS DISTINCT FROM 'sent' THEN RAISE EXCEPTION 'Replay failed';END IF;n:=n+1;
+ RAISE NOTICE 'C14_ATOMIC_NOTIFICATION_AND_BOUNDED_RETRY_PASS % cases',n;
+END $$;
 ROLLBACK;
