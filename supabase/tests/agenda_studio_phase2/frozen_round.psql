@@ -830,10 +830,10 @@ BEGIN
  h:=convay_private.studio_content_hash(d->'root',d->'items',d->'root'->'agenda_studio',d->'links',d->'staged_attachments');
  d:=convay_private.studio_confirm_template(t,r,2,d->'revisions'->r,'classic_board',1,h);
  q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',2,'expected_revision',d->'revisions'->r,'tenant_id',t,'args',jsonb_build_object(
- 'to_user_ids',(SELECT jsonb_agg(x->'user_id') FROM jsonb_array_elements(d->'root'->'agenda_studio'->'recipients_to') x),'cc_user_ids','[]'::jsonb,
+ 'to_user_ids',(SELECT jsonb_agg(el->'user_id') FROM jsonb_array_elements(d->'root'->'agenda_studio'->'recipients_to') el),'cc_user_ids','[]'::jsonb,
  'subject',d->'root'->'agenda_studio'->>'subject','message',d->'root'->'agenda_studio'->>'message','template_key','classic_board','template_revision',1,'content_sha256',h,
- 'item_ids',(SELECT jsonb_agg(x->'id') FROM jsonb_array_elements(d->'items') x),'library_link_ids','[]'::jsonb,
- 'staged_upload_ids',(SELECT jsonb_agg(x->'upload_id') FROM jsonb_array_elements(d->'staged_attachments') x),'self_approve_mode',NULL));
+ 'item_ids',(SELECT jsonb_agg(el->'id') FROM jsonb_array_elements(d->'items') el),'library_link_ids','[]'::jsonb,
+ 'staged_upload_ids',(SELECT jsonb_agg(el->'upload_id') FROM jsonb_array_elements(d->'staged_attachments') el),'self_approve_mode',NULL));
  BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','resolve');RAISE EXCEPTION 'Disabled render accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
  UPDATE convay_private.studio_runtime_contract SET phase2_submission_enabled=true WHERE singleton;
  BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','resolve');RAISE EXCEPTION 'Uncertified render accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
