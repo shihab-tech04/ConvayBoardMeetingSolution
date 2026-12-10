@@ -2,8 +2,10 @@
  * substitute a guessed version when a selected document or pinned version is missing. */
 import type { AgendaSubmission, AgendaDocumentLink, BoardDocument, DocumentVersion } from "../../data/boardMeetingData";
 import type { DraftAgendaEntry, DraftDocumentEntry, DraftRosterEntry } from "./draftRelationshipPayload";
+import { selectBindableApprovedAgendaVersion } from "../../components/agenda/studio/agendaLifecycleIntegration";
+import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
 
-type Agenda = Pick<AgendaSubmission,"id"|"agenda_id"|"agenda_title"|"parent_agenda_id"|"archived_at">;
+type Agenda = Pick<AgendaSubmission,"id"|"agenda_id"|"agenda_title"|"parent_agenda_id"|"archived_at"> & Partial<AgendaSubmission>;
 type Link = Pick<AgendaDocumentLink,"id"|"agenda_id"|"document_id"|"document_version_id"|"display_order">;
 type Doc = Pick<BoardDocument,"id"|"doc_id"|"doc_name"|"related_agenda"|"version"|"current_version_id"|"confidentiality">;
 type Version = Pick<DocumentVersion,"id"|"version_id"|"document_id"|"version_number">;
@@ -19,6 +21,8 @@ export function buildMeetingDocumentPlan(
   const errors: string[] = [];
   const orderedAgendas: Array<{id:string;title:string;depth:number}> = [];
   const aliases = new Map<string,string>();
+  const studioSnapshotLinksByAgendaId = new Map<string, Link[]>();
+  const studioManagedAgendaIds = new Set<string>();
   const visited = new Set<string>();
   const visit = (agenda: Agenda, depth: number) => {
     const id = agenda.agenda_id || agenda.id;
@@ -32,8 +36,126 @@ export function buildMeetingDocumentPlan(
   };
   for (const item of [...selected].sort((a,b)=>a.display_order-b.display_order)) {
     const matches=agendas.filter(a=>a.id===item.agenda_id || a.agenda_id===item.agenda_id);
-    if (matches.length!==1) errors.push("Selected agenda is unavailable or ambiguous: "+item.agenda_id);
-    else visit(matches[0],0);
+    if (matches.length!==1) {
+      errors.push("Selected agenda is unavailable or ambiguous: "+item.agenda_id);
+      continue;
+    }
+    const rootAgenda = matches[0];
+    if (isStudioManagedAgendaTree(rootAgenda as AgendaSubmission, agendas as readonly AgendaSubmission[])) {
+      const pinnedVer = item.approved_version_no;
+      const pinnedSha =
+        item.approved_content_sha256 ??
+        (item as { snapshot_sha256?: string }).snapshot_sha256;
+      if (
+        pinnedVer === undefined ||
+        !Number.isInteger(pinnedVer) ||
+        pinnedVer < 1 ||
+        typeof pinnedSha !== "string" ||
+        !/^[0-9a-f]{64}$/i.test(pinnedSha)
+      ) {
+        errors.push(
+          "Selected Studio agenda is missing required approved_version_no or approved_content_sha256 pin: " +
+            item.agenda_id,
+        );
+        continue;
+      }
+      const bindCheck = selectBindableApprovedAgendaVersion(
+        rootAgenda as AgendaSubmission,
+        undefined,
+        { pinnedVersionNo: pinnedVer, pinnedContentSha256: pinnedSha },
+      );
+      if (!bindCheck.eligible || !bindCheck.candidate) {
+        errors.push("Selected agenda pinned version or hash does not match approved snapshot: " + item.agenda_id);
+        continue;
+      }
+      const snap = bindCheck.candidate.approvedSnapshot;
+      const snapRoot = snap.root as Partial<AgendaSubmission>;
+      const rootCanonicalId = rootAgenda.agenda_id || rootAgenda.id || String(snapRoot.id ?? "");
+      if (!visited.has(rootCanonicalId)) {
+        visited.add(rootCanonicalId);
+        orderedAgendas.push({
+          id: rootCanonicalId,
+          title: snapRoot.agenda_title || rootCanonicalId,
+          depth: 0,
+        });
+        aliases.set(rootAgenda.id, rootCanonicalId);
+        aliases.set(rootCanonicalId, rootCanonicalId);
+        if (snapRoot.id) aliases.set(snapRoot.id, rootCanonicalId);
+        if (snapRoot.agenda_id) {
+          aliases.set(snapRoot.agenda_id, rootCanonicalId);
+        }
+        studioManagedAgendaIds.add(rootCanonicalId);
+
+        const snapItems = (snap.items ?? []) as Array<Partial<AgendaSubmission>>;
+        const visitSnapChildren = (parentIds: string[], depth: number) => {
+          const children = snapItems
+            .filter(
+              (c) =>
+                Boolean(c.parent_agenda_id) &&
+                parentIds.includes(String(c.parent_agenda_id)),
+            )
+            .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
+          for (const child of children) {
+            const childId = String(child.id ?? "");
+            const childCanonicalId = child.agenda_id || childId;
+            if (!childCanonicalId || visited.has(childCanonicalId)) continue;
+            visited.add(childCanonicalId);
+            if (!child.archived_at) {
+              orderedAgendas.push({
+                id: childCanonicalId,
+                title: child.agenda_title || childCanonicalId,
+                depth,
+              });
+              if (childId) aliases.set(childId, childCanonicalId);
+              aliases.set(childCanonicalId, childCanonicalId);
+              studioManagedAgendaIds.add(childCanonicalId);
+            }
+            visitSnapChildren(
+              [childId, childCanonicalId].filter(Boolean),
+              depth + 1,
+            );
+          }
+        };
+        visitSnapChildren(
+          [
+            rootAgenda.id,
+            rootCanonicalId,
+            snapRoot.id ?? "",
+            snapRoot.agenda_id ?? "",
+          ].filter(Boolean),
+          1,
+        );
+
+        const snapLinks = ((snap.attachment_links ?? []) as Array<
+          Partial<AgendaDocumentLink> & { origin?: string; version_id?: string }
+        >).filter(
+          (l) =>
+            l.origin !== "staged" &&
+            typeof l.document_id === "string" &&
+            l.document_id.trim().length > 0,
+        );
+        for (const sl of snapLinks) {
+          const slDocId = String(sl.document_id ?? "");
+          const slAgendaId = String(sl.agenda_id ?? "");
+          const targetAgendaId =
+            aliases.get(slAgendaId) ?? rootCanonicalId;
+          const bucket = studioSnapshotLinksByAgendaId.get(targetAgendaId) ?? [];
+          bucket.push({
+            id: sl.id || `${targetAgendaId}-${slDocId}`,
+            agenda_id: targetAgendaId,
+            document_id: slDocId,
+            document_version_id:
+              sl.document_version_id ||
+              sl.version_id ||
+              "",
+            display_order: typeof sl.display_order === "number" ? sl.display_order : bucket.length + 1,
+          });
+          studioSnapshotLinksByAgendaId.set(targetAgendaId, bucket);
+        }
+      }
+    } else {
+      visit(rootAgenda, 0);
+    }
   }
   const planned = new Map<string,PlannedMeetingDocument>();
   const add = (id:string, source:"agenda"|"additional", sourceAgenda?:string, pinnedId?:string, chosenVersion?:string) => {
@@ -75,13 +197,21 @@ export function buildMeetingDocumentPlan(
   // Explicit links win over a legacy related_agenda alias. Never replace an
   // explicit pinned version with the document's current version.
   for (const a of orderedAgendas) {
+    if (studioManagedAgendaIds.has(a.id)) {
+      const snapExplicit = (studioSnapshotLinksByAgendaId.get(a.id) ?? [])
+        .sort((x,y)=>(x.display_order??0)-(y.display_order??0)||x.id.localeCompare(y.id));
+      for (const l of snapExplicit) add(l.document_id,"agenda",a.id,l.document_version_id);
+      continue;
+    }
     const explicit = links.filter(l=>aliases.get(l.agenda_id)===a.id)
       .sort((x,y)=>(x.display_order??0)-(y.display_order??0)||x.id.localeCompare(y.id));
     for (const l of explicit) add(l.document_id,"agenda",a.id,l.document_version_id);
   }
   for (const doc of documents) {
     const agendaId=aliases.get(doc.related_agenda);
-    if (agendaId && !planned.has(doc.doc_id||doc.id)) add(doc.doc_id||doc.id,"agenda",agendaId);
+    if (agendaId && !studioManagedAgendaIds.has(agendaId) && !planned.has(doc.doc_id||doc.id)) {
+      add(doc.doc_id||doc.id,"agenda",agendaId);
+    }
   }
   for (const entry of additional) add(entry.doc_id,"additional",undefined,undefined,entry.version);
   const result=[...planned.values()];

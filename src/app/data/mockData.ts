@@ -21,6 +21,11 @@ export interface Notification {
     main: string;
     sub?: string;
     third?: string;
+    agendaRoot?: string;
+    version?: number;
+    round?: number;
+    item?: string;
+    tenantId?: string;
   };
 }
 

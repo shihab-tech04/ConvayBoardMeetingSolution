@@ -10,6 +10,8 @@ import { normalizeMeetingIdentity, validateMeetingIdentity } from "./meetingIden
 import { normalizeMeetingSchedule, validateMeetingSchedule } from "./meetingSchedule";
 import { meetingAccessBlockers, meetingUpdateAccessBlockers, meetingWizardAccess } from "./meetingAccess";
 import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "./meetingAgendaSelection";
+import { selectBindableApprovedAgendaVersion } from "../../components/agenda/studio/agendaLifecycleIntegration";
+import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
 import { resolveMeetingDraftTarget } from "./meetingDraftTarget";
 import { readMeetingDraftSnapshot, restoreMeetingDraftRow, assertResumedDraftRevision, assertDraftRelationshipReadback } from "./meetingDraftResume";
 import { matchesFrozenTemplateReadback } from "./meetingTemplateReadback";
@@ -1497,6 +1499,8 @@ export function OnlineReturnRegisterPage() {
           meeting_id: mid, agenda_id: e.agenda_id,
           display_order: e.display_order, added_at: now,
           added_by: draftOrg || "Current User",
+          ...(e.approved_version_no !== undefined ? { approved_version_no: e.approved_version_no } : {}),
+          ...(e.approved_content_sha256 !== undefined ? { approved_content_sha256: e.approved_content_sha256 } : {}),
         } as never });
       });
 
@@ -1821,11 +1825,22 @@ export function OnlineReturnRegisterPage() {
       // ── Agenda links (canonical via selected_agenda_ids_json — already parsed above) ─
       const agendaEntries = agendaEntriesRaw;
       const seenAgendaIds = new Set<string>();
+      const expectedAgendaPinsById = new Map<string, { versionNo: number; sha256: string }>();
       agendaEntries.forEach((entry, idx) => {
         if (seenAgendaIds.has(entry.agenda_id)) return;
         seenAgendaIds.add(entry.agenda_id);
         const linkId = `${newId}-MAL${String(idx + 1).padStart(2, "0")}`;
         deterministicChildIds.agendaLinkIds.push(linkId);
+        const pinnedVersionNo = entry.approved_version_no;
+        const pinnedSha256 =
+          entry.approved_content_sha256 ??
+          (entry as { snapshot_sha256?: string }).snapshot_sha256;
+        if (pinnedVersionNo !== undefined && pinnedSha256 !== undefined) {
+          expectedAgendaPinsById.set(linkId, {
+            versionNo: pinnedVersionNo,
+            sha256: pinnedSha256.toLowerCase(),
+          });
+        }
         batch.push({ entity_key: "bms.meetingAgendaLinks", action: "create", payload: {
           id: linkId,
           meeting_id: newId,
@@ -1833,6 +1848,13 @@ export function OnlineReturnRegisterPage() {
           display_order: entry.display_order,
           added_at: now,
           added_by: organizerName || "Current User",
+          ...(pinnedVersionNo !== undefined ? { approved_version_no: pinnedVersionNo } : {}),
+          ...(pinnedSha256 !== undefined
+            ? {
+                approved_content_sha256: pinnedSha256,
+                snapshot_sha256: pinnedSha256,
+              }
+            : {}),
         } as never });
       });
 
@@ -1907,6 +1929,21 @@ export function OnlineReturnRegisterPage() {
             !sameIdSet(verified.documents.map(d => d.id), frozenIntent.childIds.documentLinkIds)
           ) {
             return false;
+          }
+
+          for (const [linkId, expectedPin] of expectedAgendaPinsById.entries()) {
+            const persistedLink = verified.agendas.find(a => a.id === linkId);
+            const persistedSha =
+              persistedLink?.approved_content_sha256 ??
+              (persistedLink as { snapshot_sha256?: string } | undefined)?.snapshot_sha256;
+            if (
+              !persistedLink ||
+              persistedLink.approved_version_no !== expectedPin.versionNo ||
+              typeof persistedSha !== "string" ||
+              persistedSha.toLowerCase() !== expectedPin.sha256
+            ) {
+              return false;
+            }
           }
 
           if (

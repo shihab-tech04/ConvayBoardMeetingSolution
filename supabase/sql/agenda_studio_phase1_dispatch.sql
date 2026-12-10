@@ -55,13 +55,27 @@ BEGIN
   d:=convay_private.studio_lookup_receipt(p_tenant,original_op,req,root,ver);
   IF d->>'code'='UNKNOWN_COMMIT' THEN RETURN d||jsonb_build_object('operation',original_op,'root_id',root,'version_no',ver,'tenant_id',p_tenant,'actor_id',actor,'outcome','unknown','status','unknown'); END IF;
   -- Preserve stored receipt and business state; expose explicit terminal lookup status only on the read adapter.
-  RETURN d||jsonb_build_object('status',CASE WHEN d->>'ok'='true' THEN 'committed' ELSE 'rejected' END,'draft_status',d->'status');
+  IF d->'ok'='true'::jsonb AND d->'committed'='true'::jsonb AND d->>'outcome'='committed' AND d->>'status'='Draft' THEN
+   RETURN d||jsonb_build_object('status','committed','draft_status',d->'status');
+  END IF;
+  -- A definitive rejection must be identical to the original stored failure.
+  -- Never turn malformed or unresolved evidence into a terminal outcome.
+  RETURN d;
  END IF;
  IF op IN ('capabilities','setup_create') THEN
   IF root IS NOT NULL OR ver IS NOT NULL OR exp IS NOT NULL THEN RAISE EXCEPTION 'Unexpected create or capability scope' USING ERRCODE='22023'; END IF;
  ELSIF op IN ('recipients_search','attachment_list_library') AND root IS NULL AND ver IS NULL THEN
   IF exp IS NOT NULL THEN RAISE EXCEPTION 'Unexpected read revision' USING ERRCODE='22023'; END IF;
  ELSE
+  -- The current React client uses a null version for a fresh working-draft read.
+  -- Resolve only the unique active draft owned by this authorized actor. No
+  -- historical/latest fallback and no relaxation of mutation/receipt scope.
+  IF op='draft_read' AND root IS NOT NULL AND ver IS NULL THEN
+   SELECT min(version_no) INTO ver FROM convay_private.studio_versions
+    WHERE tenant_id=p_tenant AND root_id=root AND created_by=actor AND state='Draft' AND archived_at IS NULL
+    HAVING count(*)=1;
+   IF ver IS NULL THEN RAISE EXCEPTION 'Draft not available' USING ERRCODE='42501'; END IF;
+  END IF;
   IF root IS NULL OR ver IS NULL THEN RAISE EXCEPTION 'Exact draft scope required' USING ERRCODE='22023'; END IF;
   v:=convay_private.studio_lock_draft(p_tenant,root,ver,NULL);
  END IF;

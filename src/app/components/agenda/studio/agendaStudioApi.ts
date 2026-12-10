@@ -28,9 +28,21 @@ export type AgendaStudioRpcOperation =
   | "attachment_read"
   | "attachment_list_library"
   | "send_submit"
+  | "self_approve"
   | "review_decision"
   | "comment_post"
-  | "version_create";
+  | "comment_reply"
+  | "comments_read"
+  | "version_create"
+  | "version_reopen"
+  | "version_archive"
+  | "version_restore"
+  | "version_read_exact"
+  | "version_list"
+  | "version_compare"
+  | "notifications_resolve"
+  | "meeting_bind_approved"
+  | "temp_agenda_promote";
 
 export type AgendaStudioErrorCode =
   | "FORBIDDEN"
@@ -68,9 +80,16 @@ const MUTATION_OPERATIONS = new Set<AgendaStudioRpcOperation>([
   "attachment_link",
   "attachment_unlink",
   "send_submit",
+  "self_approve",
   "review_decision",
   "comment_post",
+  "comment_reply",
   "version_create",
+  "version_reopen",
+  "version_archive",
+  "version_restore",
+  "meeting_bind_approved",
+  "temp_agenda_promote",
 ]);
 
 const REQUIRED_C01_C02_OPERATIONS = [
@@ -245,11 +264,12 @@ const DEFINITIVE_REJECTION_CODES = new Set<AgendaStudioErrorCode>([
 ]);
 
 /**
- * Rev08 A2: Determines whether a failure envelope represents an authoritative, strictly correlated
- * server-proven definitive non-commit (or pre-dispatch validation rejection), which is the ONLY
- * condition allowed to release an in-flight/pending mutation lock without authoritative readback.
+ * Rev08 A2 / Rev09 A: Determines whether a failure envelope represents an authoritative, strictly
+ * correlated server-proven definitive non-commit (or pre-dispatch validation rejection), which is the
+ * ONLY condition allowed to release an in-flight/pending mutation lock without authoritative readback.
  * Bare non-2xx HTTP responses, SQLSTATE-only errors, transport/abort failures, lookup permission
- * denials (FORBIDDEN on result lookup), and uncorrelated 2xx failure envelopes ALWAYS return false.
+ * denials (FORBIDDEN on result lookup), uncorrelated/contradictory 2xx failure envelopes, and
+ * statusless or mock-only envelopes ALWAYS return false.
  */
 export function isAuthoritativeDefinitiveNoncommit(
   envelope: AgendaStudioRpcEnvelope<unknown> | undefined | null,
@@ -257,33 +277,27 @@ export function isAuthoritativeDefinitiveNoncommit(
   options?: { isLookup?: boolean },
 ): boolean {
   if (!envelope || envelope.ok) return false;
-  if (
-    envelope.classification === "lookup_failure" ||
-    envelope.classification === "ambiguous_outcome" ||
-    envelope.classification === "read_error"
-  ) {
+  if (envelope.authoritative_noncommit !== true) return false;
+  if (expectedRequestId && envelope.request_id !== expectedRequestId) {
+    return false;
+  }
+  if (envelope.classification === "pre_dispatch_validation") {
+    return true;
+  }
+  if (envelope.classification !== "authoritative_definitive_noncommit") {
     return false;
   }
   if (options?.isLookup && envelope.code === "FORBIDDEN") {
     return false;
   }
-  if (expectedRequestId && envelope.request_id !== expectedRequestId) {
+  if (typeof envelope.request_id !== "string" || !isValidUuid(envelope.request_id)) {
     return false;
   }
-  if (envelope.authoritative_noncommit === true) {
-    return true;
-  }
-  if (envelope.authoritative_noncommit === false) {
+  if (!DEFINITIVE_REJECTION_CODES.has(envelope.code)) {
     return false;
   }
-  // Backward-compatible fallback for in-memory mock RPC doubles that omit authoritative_noncommit:
-  // requires explicit matching request_id and definitive rejection error code.
-  return (
-    typeof envelope.request_id === "string" &&
-    isValidUuid(envelope.request_id) &&
-    DEFINITIVE_REJECTION_CODES.has(envelope.code) &&
-    envelope.retryable === false
-  );
+  const statusNorm = typeof envelope.status === "string" ? envelope.status.trim().toLowerCase() : "";
+  return DEFINITIVE_NONCOMMIT_LOOKUP_STATUSES.has(statusNorm);
 }
 
 export interface AgendaStudioBackendCapabilities {
@@ -300,14 +314,32 @@ export interface AgendaStudioBackendCapabilities {
   templateHashConfirmationAvailable: boolean;
   /** Phase 2 C07 submit/send authoritative RPC availability */
   c07SubmitAvailable: boolean;
+  /** Phase 2 C07 dual-role explicit self-approval RPC availability */
+  c07SelfApproveAvailable?: boolean;
   /** Phase 2 C08 review decision / self-approve authoritative RPC availability */
   c08DecideAvailable: boolean;
+  /** Phase 2 C09 scoped comments/replies authoritative RPC availability */
+  c09CommentsAvailable?: boolean;
+  /** Phase 2/3 C10 working draft revision creation authoritative RPC availability */
+  c10VersionCreateAvailable?: boolean;
+  /** Phase 3 C10 lifecycle reopen/archive/restore authoritative RPC availability */
+  c10LifecycleAvailable?: boolean;
+  /** Phase 3 C11 exact-version read/list/compare authoritative RPC availability */
+  c11HistoryAvailable?: boolean;
+  /** Phase 3 C14 exact-version notification deep-link resolution RPC availability */
+  c14NotificationsAvailable?: boolean;
+  /** Phase 3 C15 approved-version meeting binding RPC availability */
+  c15MeetingBindAvailable?: boolean;
+  /** Phase 3 C16 temporary live agenda promotion RPC availability */
+  c16TempPromoteAvailable?: boolean;
   /** Exact declared operation list from server */
   studioRpcOperations: string[];
   /** Owner-confirmed HTTPS origins allowed for C05 signed PUT/GET transfers */
   trustedStorageOrigins?: string[];
   /** Whether C05 signed transfer URLs require explicit valid expires_at timestamps (fail closed by default) */
   signedUrlRequiresExpiry?: boolean;
+  /** Rev09 A: Owner-confirmed result lookup statuses explicitly proven safe for same-UUID immutable replay (empty by default: lookup/readback only) */
+  confirmedSafeReplayStatuses?: string[];
   transientError?: boolean;
   reason?: string;
 }
@@ -321,13 +353,71 @@ export const DEFAULT_FAIL_CLOSED_CAPABILITIES: AgendaStudioBackendCapabilities =
   privateUploadStagingAvailable: false,
   templateHashConfirmationAvailable: false,
   c07SubmitAvailable: false,
+  c07SelfApproveAvailable: false,
   c08DecideAvailable: false,
+  c09CommentsAvailable: false,
+  c10VersionCreateAvailable: false,
+  c10LifecycleAvailable: false,
+  c11HistoryAvailable: false,
+  c14NotificationsAvailable: false,
+  c15MeetingBindAvailable: false,
+  c16TempPromoteAvailable: false,
   studioRpcOperations: [],
   trustedStorageOrigins: [],
   signedUrlRequiresExpiry: true,
+  confirmedSafeReplayStatuses: [],
   transientError: false,
   reason: "Agenda Studio backend capabilities (C01-C06) are awaiting verification.",
 };
+
+/**
+ * Rev11 Batch 1A: Shared commit-evidence consistency validator used across both direct mutation
+ * responses and `result` lookup responses. Rejects contradictory `data.committed` or `data.status`
+ * claims in either direction (`ok:true` with `data.committed !== true`, or `ok:false` with
+ * `data.committed !== false`) so neither branch can falsely claim commit or definitive non-commit.
+ */
+export function validateCommittedEvidenceConsistency(params: {
+  ok: boolean;
+  statusNorm: string;
+  dataObj: Record<string, unknown> | null;
+}): string | null {
+  const { ok, statusNorm, dataObj } = params;
+  if (!dataObj) return null;
+
+  const hasCommittedKey = Object.prototype.hasOwnProperty.call(dataObj, "committed");
+  const hasDataStatusKey = Object.prototype.hasOwnProperty.call(dataObj, "status");
+  const rawDataStatus = hasDataStatusKey ? dataObj.status : undefined;
+  const dataStatusNorm = typeof rawDataStatus === "string" ? rawDataStatus.trim().toLowerCase() : "";
+
+  if (ok) {
+    if (hasCommittedKey && dataObj.committed !== true) {
+      return `Committed response carried contradictory data.committed (${String(dataObj.committed)}).`;
+    }
+    if (hasDataStatusKey && rawDataStatus !== undefined && rawDataStatus !== null) {
+      if (!dataStatusNorm || !COMMITTED_LOOKUP_STATUSES.has(dataStatusNorm)) {
+        return `Committed response carried contradictory data.status (${String(rawDataStatus)}).`;
+      }
+    }
+    return null;
+  }
+
+  // ok === false: any data.committed other than explicit `false` contradicts non-commit!
+  if (hasCommittedKey && dataObj.committed !== false) {
+    return `Failure envelope carried contradictory data.committed (${String(dataObj.committed)}).`;
+  }
+  if (hasDataStatusKey && rawDataStatus !== undefined && rawDataStatus !== null) {
+    if (
+      COMMITTED_LOOKUP_STATUSES.has(dataStatusNorm) ||
+      (statusNorm &&
+        DEFINITIVE_NONCOMMIT_LOOKUP_STATUSES.has(statusNorm) &&
+        dataStatusNorm &&
+        !DEFINITIVE_NONCOMMIT_LOOKUP_STATUSES.has(dataStatusNorm))
+    ) {
+      return `Failure envelope carried contradictory data.status (${String(rawDataStatus)}).`;
+    }
+  }
+  return null;
+}
 
 export class AgendaStudioApiError extends Error {
   readonly code: AgendaStudioErrorCode;
@@ -860,6 +950,7 @@ export interface AgendaStudioRpcTransport {
     signal?: AbortSignal,
     expectedOperation?: AgendaStudioRpcOperation,
     expectedVersionNo?: number | null,
+    tenantId?: string | null,
   ): Promise<AgendaStudioRpcEnvelope<TData>>;
   probeCapabilities(
     scopeKey: string,
@@ -916,6 +1007,7 @@ const DEFINITIVE_NONCOMMIT_LOOKUP_STATUSES = new Set([
   "rolled_back",
   "definitive_rejection",
 ]);
+const UNRESOLVED_LOOKUP_STATUSES = new Set(["not_found", "pending", "unknown", "in_flight"]);
 
 export function createAgendaStudioRpcClient(
   rpcPathOrConfig: string | { baseUrl?: string; rpcPath?: string } = "/rest/v1/rpc/convay_agenda_studio",
@@ -1177,14 +1269,23 @@ export function createAgendaStudioRpcClient(
             : bodyVersionNo === undefined || bodyVersionNo >= 1;
         const isDefinitiveCode =
           isDocumentedStudioCode && DEFINITIVE_REJECTION_CODES.has(rawCode as AgendaStudioErrorCode);
+        const hasDefinitiveNoncommitStatus = DEFINITIVE_NONCOMMIT_LOOKUP_STATUSES.has(statusNorm);
+
+        const evidenceContradiction = validateCommittedEvidenceConsistency({
+          ok: false,
+          statusNorm,
+          dataObj: bodyDataObj,
+        });
 
         if (
           !hasCorrelatedRequestId ||
           !isDefinitiveCode ||
+          !hasDefinitiveNoncommitStatus ||
           !opMatches ||
           !rootMatches ||
           !versionMatches ||
-          tenantMismatched
+          tenantMismatched ||
+          evidenceContradiction !== null
         ) {
           return {
             ok: false,
@@ -1196,12 +1297,13 @@ export function createAgendaStudioRpcClient(
             ...(statusNorm ? { status: statusNorm } : {}),
             code: "UNKNOWN_COMMIT",
             message:
-              typeof body.message === "string" && body.message.trim()
+              evidenceContradiction ??
+              (typeof body.message === "string" && body.message.trim()
                 ? body.message
-                : "Server returned an uncorrelated or unrecognized failure envelope; commit outcome is unknown.",
+                : "Server returned an uncorrelated, contradictory, or unconfirmed failure envelope; commit outcome is unknown."),
             field: typeof body.field === "string" ? body.field : undefined,
             item_id: typeof body.item_id === "string" ? body.item_id : undefined,
-            retryable: true,
+            retryable: false,
             classification: "ambiguous_outcome",
             authoritative_noncommit: false,
           };
@@ -1214,7 +1316,7 @@ export function createAgendaStudioRpcClient(
           root_id: bodyRootId ?? null,
           version_no: bodyVersionNo ?? null,
           ...(bodyTenant ? { tenant_id: bodyTenant } : {}),
-          ...(statusNorm ? { status: statusNorm } : {}),
+          status: statusNorm,
           code: rawCode as AgendaStudioErrorCode,
           message:
             typeof body.message === "string" && body.message.trim()
@@ -1271,22 +1373,32 @@ export function createAgendaStudioRpcClient(
           DEFINITIVE_REJECTION_CODES.has(rawCode as AgendaStudioErrorCode) &&
           rawCode !== "FORBIDDEN";
 
-        // Explicit correlated idempotent not-found / still-pending / unknown lookup (allows controller retry policy)
+        const lookupEvidenceContradiction = validateCommittedEvidenceConsistency({
+          ok: false,
+          statusNorm,
+          dataObj: bodyDataObj,
+        });
+
+        // Rev09 A / Rev11 1A: Unresolved pending/unknown/not_found/in_flight lookups MUST strictly correlate
+        // request_id, operation, root_id, version_no, tenant_id, and carry zero contradictory commit evidence.
+        // Even when correlated, retryable is forced false — status alone NEVER authorizes replay.
         const isCorrelatedPendingUnknown =
           hasCorrelatedRequestId &&
           rawCode === "UNKNOWN_COMMIT" &&
-          (statusNorm === "not_found" || statusNorm === "pending" || statusNorm === "unknown") &&
-          (!expectedOpFromArgs || !effectiveTargetOp || effectiveTargetOp === expectedOpFromArgs) &&
-          (!request.root_id || !bodyRootId || bodyRootId === request.root_id) &&
-          !tenantMismatched;
+          UNRESOLVED_LOOKUP_STATUSES.has(statusNorm) &&
+          opMatches &&
+          rootMatches &&
+          versionMatches &&
+          !tenantMismatched &&
+          lookupEvidenceContradiction === null;
 
         if (isCorrelatedPendingUnknown) {
           return {
             ok: false,
             request_id: bodyRequestId,
-            ...(effectiveTargetOp ? { operation: effectiveTargetOp } : {}),
-            ...(bodyRootId !== undefined ? { root_id: bodyRootId } : {}),
-            ...(bodyVersionNo !== undefined ? { version_no: bodyVersionNo } : {}),
+            operation: effectiveTargetOp!,
+            root_id: bodyRootId ?? null,
+            version_no: bodyVersionNo ?? null,
             ...(bodyTenant ? { tenant_id: bodyTenant } : {}),
             status: statusNorm,
             code: "UNKNOWN_COMMIT",
@@ -1294,7 +1406,7 @@ export function createAgendaStudioRpcClient(
               typeof body.message === "string" && body.message.trim()
                 ? body.message
                 : `Operation lookup returned unresolved status (${statusNorm}).`,
-            retryable: body.retryable !== false,
+            retryable: false,
             classification: "ambiguous_outcome",
             authoritative_noncommit: false,
           };
@@ -1307,7 +1419,8 @@ export function createAgendaStudioRpcClient(
           !rootMatches ||
           !versionMatches ||
           !hasDocumentedNoncommitStatus ||
-          tenantMismatched
+          tenantMismatched ||
+          lookupEvidenceContradiction !== null
         ) {
           return {
             ok: false,
@@ -1319,12 +1432,13 @@ export function createAgendaStudioRpcClient(
             ...(statusNorm ? { status: statusNorm } : {}),
             code: "UNKNOWN_COMMIT",
             message:
-              typeof body.message === "string" && body.message.trim()
+              lookupEvidenceContradiction ??
+              (typeof body.message === "string" && body.message.trim()
                 ? body.message
-                : "Operation lookup did not return an authoritative correlated non-commit result.",
+                : "Operation lookup did not return an authoritative correlated non-commit result."),
             field: typeof body.field === "string" ? body.field : undefined,
             item_id: typeof body.item_id === "string" ? body.item_id : undefined,
-            retryable: true,
+            retryable: false,
             classification: "lookup_failure",
             authoritative_noncommit: false,
           };
@@ -1409,14 +1523,58 @@ export function createAgendaStudioRpcClient(
     const returnedRevision = body.revision;
 
     if (isMutation) {
-      // R5-02 / Rev08 A2: Mutation success envelopes MUST explicitly include matching operation, root_id, version_no, and decimal-string revision.
+      // R5-02 / Rev08 A2 / Rev09 A / Rev11 1A: Mutation success envelopes MUST explicitly include matching operation,
+      // root_id, version_no, decimal-string revision, and neither status nor data.committed may contradict commit.
+      const bodyStatusRaw = body.status;
+      const bodyStatusNorm = typeof bodyStatusRaw === "string" ? bodyStatusRaw.trim().toLowerCase() : "";
+      if (
+        bodyStatusRaw !== undefined &&
+        bodyStatusRaw !== null &&
+        !COMMITTED_LOOKUP_STATUSES.has(bodyStatusNorm)
+      ) {
+        return {
+          ok: false,
+          request_id: body.request_id,
+          ...(bodyOp ? { operation: bodyOp } : {}),
+          ...(typeof body.root_id === "string" ? { root_id: body.root_id } : {}),
+          ...(typeof body.version_no === "number" ? { version_no: body.version_no } : {}),
+          ...(bodyTenant ? { tenant_id: bodyTenant } : {}),
+          ...(bodyStatusNorm ? { status: bodyStatusNorm } : {}),
+          code: "UNKNOWN_COMMIT",
+          message: `Mutation success envelope carried contradictory status (${String(bodyStatusRaw)}).`,
+          retryable: false,
+          classification: "ambiguous_outcome",
+          authoritative_noncommit: false,
+        };
+      }
+      const mutationEvidenceContradiction = validateCommittedEvidenceConsistency({
+        ok: true,
+        statusNorm: bodyStatusNorm,
+        dataObj: body.data,
+      });
+      if (mutationEvidenceContradiction !== null) {
+        return {
+          ok: false,
+          request_id: body.request_id,
+          ...(bodyOp ? { operation: bodyOp } : {}),
+          ...(typeof body.root_id === "string" ? { root_id: body.root_id } : {}),
+          ...(typeof body.version_no === "number" ? { version_no: body.version_no } : {}),
+          ...(bodyTenant ? { tenant_id: bodyTenant } : {}),
+          ...(bodyStatusNorm ? { status: bodyStatusNorm } : {}),
+          code: "UNKNOWN_COMMIT",
+          message: mutationEvidenceContradiction,
+          retryable: false,
+          classification: "ambiguous_outcome",
+          authoritative_noncommit: false,
+        };
+      }
       if (!bodyOp || bodyOp !== operation) {
         return {
           ok: false,
           request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Mutation response omitted or mismatched operation.",
-          retryable: true,
+          retryable: false,
           classification: "ambiguous_outcome",
           authoritative_noncommit: false,
         };
@@ -1431,7 +1589,7 @@ export function createAgendaStudioRpcClient(
           request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Mutation response omitted or mismatched root_id.",
-          retryable: true,
+          retryable: false,
           classification: "ambiguous_outcome",
           authoritative_noncommit: false,
         };
@@ -1447,7 +1605,7 @@ export function createAgendaStudioRpcClient(
           request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Mutation response omitted or mismatched version_no.",
-          retryable: true,
+          retryable: false,
           classification: "ambiguous_outcome",
           authoritative_noncommit: false,
         };
@@ -1458,15 +1616,37 @@ export function createAgendaStudioRpcClient(
           request_id: body.request_id,
           code: "UNKNOWN_COMMIT",
           message: "Mutation response did not include an authoritative decimal-string revision.",
-          retryable: true,
+          retryable: false,
           classification: "ambiguous_outcome",
           authoritative_noncommit: false,
         };
       }
     } else if (isLookup) {
-      // R5-02 / Rev08 A2: Operation result lookup MUST explicitly include a documented committed terminal status
-      // (or explicit data.committed === true when status is absent), target mutation operation, root_id, version_no, and decimal-string revision.
+      // R5-02 / Rev08 A2 / Rev11 1A: Operation result lookup MUST explicitly include a documented committed terminal status
+      // (or explicit data.committed === true when status is absent — preserved pending SQL owner confirmation),
+      // target mutation operation, root_id, version_no, decimal-string revision, and NO contradictory data.committed/data.status.
       const statusNorm = typeof body.status === "string" ? body.status.trim().toLowerCase() : "";
+      const lookupCommitContradiction = validateCommittedEvidenceConsistency({
+        ok: true,
+        statusNorm,
+        dataObj: body.data,
+      });
+      if (lookupCommitContradiction !== null) {
+        return {
+          ok: false,
+          request_id: body.request_id,
+          ...(bodyOp ? { operation: bodyOp } : {}),
+          ...(typeof body.root_id === "string" ? { root_id: body.root_id } : {}),
+          ...(typeof body.version_no === "number" ? { version_no: body.version_no } : {}),
+          ...(bodyTenant ? { tenant_id: bodyTenant } : {}),
+          ...(statusNorm ? { status: statusNorm } : {}),
+          code: "UNKNOWN_COMMIT",
+          message: lookupCommitContradiction,
+          retryable: false,
+          classification: "lookup_failure",
+          authoritative_noncommit: false,
+        };
+      }
       const hasCommittedStatus =
         COMMITTED_LOOKUP_STATUSES.has(statusNorm) || (!statusNorm && body.data.committed === true);
       if (!hasCommittedStatus) {
@@ -1622,8 +1802,9 @@ export function createAgendaStudioRpcClient(
   }
 
   /**
-   * R2-02 / R4-02 / R5-02: Looks up the committed outcome of an ambiguous/timed-out mutation
-   * using the EXACT SAME original RFC 4122 request UUID and validates operation, root_id, version_no, and revision.
+   * R2-02 / R4-02 / R5-02 / Rev09 A: Looks up the committed outcome of an ambiguous/timed-out mutation
+   * using the EXACT SAME original RFC 4122 request UUID and validates operation, root_id, version_no,
+   * optional tenant_id, and revision.
    */
   async function lookupOperationResult<TData = Record<string, unknown>>(
     originalRequestId: string,
@@ -1631,13 +1812,16 @@ export function createAgendaStudioRpcClient(
     signal?: AbortSignal,
     expectedOperation?: AgendaStudioRpcOperation,
     expectedVersionNo?: number | null,
+    tenantId?: string | null,
   ): Promise<AgendaStudioRpcEnvelope<TData>> {
+    const normalizedTenant = typeof tenantId === "string" && tenantId.trim() ? tenantId.trim() : undefined;
     return invoke<TData>(
       "result",
       {
         request_id: originalRequestId,
         root_id: rootId ?? null,
         version_no: expectedVersionNo ?? null,
+        ...(normalizedTenant ? { tenant_id: normalizedTenant } : {}),
         expected_revision: null,
         args: {
           lookup_request_id: originalRequestId,
@@ -1691,9 +1875,12 @@ export function createAgendaStudioRpcClient(
           operations?: string[];
           private_upload_staging?: boolean;
           template_hash_confirmation?: boolean;
+          phase2_workflow_enabled?: boolean;
+          phase3_lifecycle_enabled?: boolean;
           trusted_storage_origins?: string[];
           storage_origins?: string[];
           signed_url_requires_expiry?: boolean;
+          safe_replay_statuses?: string[];
         }>(
           "capabilities",
           {
@@ -1733,6 +1920,21 @@ export function createAgendaStudioRpcClient(
             res.data.trusted_storage_origins ?? res.data.storage_origins,
           );
           const signedUrlRequiresExpiry = res.data.signed_url_requires_expiry !== false;
+          const confirmedSafeReplayStatuses = Array.isArray(res.data.safe_replay_statuses)
+            ? Array.from(
+                new Set(
+                  res.data.safe_replay_statuses
+                    .filter((s): s is string => typeof s === "string")
+                    .map((s) => s.trim().toLowerCase())
+                    .filter(
+                      (s) =>
+                        s.length > 0 &&
+                        !COMMITTED_LOOKUP_STATUSES.has(s) &&
+                        !DEFINITIVE_NONCOMMIT_LOOKUP_STATUSES.has(s),
+                    ),
+                ),
+              )
+            : [];
 
           // R2-02: Require valid contract_revision AND exact required operation sets
           const hasAllC05Ops =
@@ -1748,10 +1950,42 @@ export function createAgendaStudioRpcClient(
             REQUIRED_C01_C02_OPERATIONS.every((op) => opSet.has(op));
           const hasC04 = contractValid && opSet.has("recipients_search");
 
-          // R2-06: Phase 2 C07/C08 submit & decision operations are permanently gated false in Phase 1
-          // regardless of advertised RPC operation names.
-          const hasC07 = false;
-          const hasC08 = false;
+          // Rev12 Batch 2B/3: Phase 2/3 capabilities fail closed UNLESS full C01-C06 prerequisites,
+          // explicit server-confirmed phase feature flags AND exact required operation sets are declared.
+          const phase2Confirmed =
+            contractValid &&
+            hasC01C02 &&
+            hasC04 &&
+            hasC06 &&
+            res.data.phase2_workflow_enabled === true;
+          const phase3Confirmed =
+            phase2Confirmed &&
+            res.data.phase3_lifecycle_enabled === true;
+
+          const hasC07 = phase2Confirmed && opSet.has("send_submit");
+          const hasC08 = phase2Confirmed && hasC07 && opSet.has("review_decision");
+          const hasC07SelfApprove = hasC07 && hasC08 && opSet.has("self_approve");
+          const hasC09 =
+            phase2Confirmed &&
+            hasC07 &&
+            opSet.has("comment_post") &&
+            opSet.has("comment_reply") &&
+            opSet.has("comments_read");
+          const hasC10Create = phase2Confirmed && hasC07 && opSet.has("version_create");
+          const hasC10Lifecycle =
+            phase3Confirmed &&
+            hasC10Create &&
+            opSet.has("version_reopen") &&
+            opSet.has("version_archive") &&
+            opSet.has("version_restore");
+          const hasC11 =
+            phase3Confirmed &&
+            opSet.has("version_read_exact") &&
+            opSet.has("version_list") &&
+            opSet.has("version_compare");
+          const hasC14 = phase3Confirmed && opSet.has("notifications_resolve");
+          const hasC15 = phase3Confirmed && opSet.has("meeting_bind_approved");
+          const hasC16 = phase3Confirmed && opSet.has("temp_agenda_promote");
 
           result = {
             probed: true,
@@ -1762,10 +1996,19 @@ export function createAgendaStudioRpcClient(
             privateUploadStagingAvailable: hasAllC05Ops,
             templateHashConfirmationAvailable: hasC06,
             c07SubmitAvailable: hasC07,
+            c07SelfApproveAvailable: hasC07SelfApprove,
             c08DecideAvailable: hasC08,
+            c09CommentsAvailable: hasC09,
+            c10VersionCreateAvailable: hasC10Create,
+            c10LifecycleAvailable: hasC10Lifecycle,
+            c11HistoryAvailable: hasC11,
+            c14NotificationsAvailable: hasC14,
+            c15MeetingBindAvailable: hasC15,
+            c16TempPromoteAvailable: hasC16,
             studioRpcOperations: ops,
             trustedStorageOrigins,
             signedUrlRequiresExpiry,
+            confirmedSafeReplayStatuses,
             transientError: false,
             reason: !contractValid
               ? "Agenda Studio backend returned an unsupported or missing contract_revision."

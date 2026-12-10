@@ -151,6 +151,11 @@ export const AGENDA_STUDIO_COPY: Record<
       reject: string;
       ccReadOnlyNotice: string;
       createNewVersion: string;
+      reopenAgenda: string;
+      archiveAgenda: string;
+      restoreAgenda: string;
+      loadingHistoricalSnapshot: string;
+      historicalSnapshotReadFailed: string;
     };
     messages: {
       newDraft: string;
@@ -160,6 +165,7 @@ export const AGENDA_STUDIO_COPY: Record<
       saveConflictOrStale: string;
       saveUnknownCommit: string;
       serverReadbackUnavailable: string;
+      studioWriteUnavailable: string;
       templateConfirmUnavailableC06: string;
       templateConfirmDrift: string;
       phase1SubmitGuardedC07: string;
@@ -181,6 +187,21 @@ export const AGENDA_STUDIO_COPY: Record<
       unsavedSetupMessage: string;
       unsavedBuilderMessage: string;
       unsavedCoverMessage: string;
+      c10LifecycleUnavailable: string;
+      c10ActiveRoundBlocked: string;
+      c10BoundArchiveBlocked: string;
+      c10AlreadyOpenDraft: string;
+      c10UnauthorizedLifecycle: string;
+      c10ReopenVerifyFailed: string;
+      c10ArchiveVerifyFailed: string;
+      c10RestoreVerifyFailed: string;
+      c10ReopenedSuccess: string;
+      c10ArchivedSuccess: string;
+      c10RestoredSuccess: string;
+      c14NotificationBlocked: string;
+      c16PromoteToStudio: string;
+      c16PromotedSuccess: string;
+      c16AlreadyPromoted: string;
     };
   }
 > = {
@@ -348,6 +369,11 @@ export const AGENDA_STUDIO_COPY: Record<
       reject: "Reject",
       ccReadOnlyNotice: "Copied as CC — View and comment access only. Approval actions are disabled.",
       createNewVersion: "Create New Draft Version",
+      reopenAgenda: "Reopen Agenda",
+      archiveAgenda: "Archive Agenda",
+      restoreAgenda: "Restore Agenda",
+      loadingHistoricalSnapshot: "Loading immutable snapshot from server…",
+      historicalSnapshotReadFailed: "Unable to load immutable historical snapshot.",
     },
     messages: {
       newDraft: "New draft",
@@ -357,6 +383,7 @@ export const AGENDA_STUDIO_COPY: Record<
       saveConflictOrStale: "Server readback did not confirm your latest edits (stale revision or conflict). Your local edits were preserved; refresh and retry.",
       saveUnknownCommit: "Save outcome is uncertain due to a transport or envelope error. Your local edits were preserved; verify before retrying.",
       serverReadbackUnavailable: "Could not verify the latest saved agenda from the server. Retry after refreshing.",
+      studioWriteUnavailable: "Agenda Studio authoritative save contract (C01/C02) is unavailable or denied. Studio-managed drafts cannot fall back to legacy writes.",
       templateConfirmUnavailableC06: "Server template confirmation (C06) is not available on this backend yet. Template selection stays local and cannot be confirmed until backend contract C06 is deployed.",
       templateConfirmDrift: "Agenda content changed after template confirmation. Re-confirm the template in the Template Gallery before continuing.",
       phase1SubmitGuardedC07: "Agenda Studio submission (C07) is gated behind Phase 2 backend deployment. Drafts remain safely in Draft status until C07 is active.",
@@ -378,6 +405,21 @@ export const AGENDA_STUDIO_COPY: Record<
       unsavedSetupMessage: "You have unsaved changes to this agenda's setup. Save or discard them before leaving.",
       unsavedBuilderMessage: "You have unsaved draft changes. Save your draft or discard unsaved changes before leaving.",
       unsavedCoverMessage: "You have unsaved cover note edits. Save your draft or discard unsaved changes before leaving.",
+      c10LifecycleUnavailable: "Agenda lifecycle reopen, archive, and restore (C10/C12) require Phase 3 backend verification.",
+      c10ActiveRoundBlocked: "Cannot reopen or archive an agenda while an approval round is actively pending.",
+      c10BoundArchiveBlocked: "Cannot archive an agenda currently bound to a meeting. Unbind from the meeting first.",
+      c10AlreadyOpenDraft: "This agenda already has an open working draft.",
+      c10UnauthorizedLifecycle: "You are not authorized to perform this lifecycle action on this agenda.",
+      c10ReopenVerifyFailed: "Reopen could not be verified on authoritative readback.",
+      c10ArchiveVerifyFailed: "Archive could not be verified on authoritative readback.",
+      c10RestoreVerifyFailed: "Restore could not be verified on authoritative readback.",
+      c10ReopenedSuccess: "Agenda reopened as a new working draft.",
+      c10ArchivedSuccess: "Agenda archived cleanly (preserved for audit history).",
+      c10RestoredSuccess: "Agenda restored.",
+      c14NotificationBlocked: "This agenda notification link cannot be opened for the requested version or round.",
+      c16PromoteToStudio: "Promote to Studio",
+      c16PromotedSuccess: "Temporary agenda item promoted to Agenda Studio.",
+      c16AlreadyPromoted: "Already promoted",
     },
   },
   bn: {
@@ -544,6 +586,11 @@ export const AGENDA_STUDIO_COPY: Record<
       reject: "প্রত্যাখ্যান",
       ccReadOnlyNotice: "সিসি প্রাপক — শুধু দেখা ও মন্তব্য করার অনুমতি আছে।",
       createNewVersion: "নতুন খসড়া সংস্করণ তৈরি করুন",
+      reopenAgenda: "পুনরায় খুলুন",
+      archiveAgenda: "আর্কাইভ করুন",
+      restoreAgenda: "পুনরুদ্ধার করুন",
+      loadingHistoricalSnapshot: "সার্ভার থেকে অপরিবর্তনীয় স্ন্যাপশট লোড হচ্ছে…",
+      historicalSnapshotReadFailed: "অপরিবর্তনীয় ঐতিহাসিক স্ন্যাপশট লোড করা যায়নি।",
     },
     messages: {
       newDraft: "নতুন খসড়া",
@@ -553,6 +600,7 @@ export const AGENDA_STUDIO_COPY: Record<
       saveConflictOrStale: "সার্ভার রিডব্যাক আপনার সর্বশেষ পরিবর্তন নিশ্চিত করেনি (পুরনো রিভিশন বা দ্বন্দ্ব)। আপনার স্থানীয় লেখা সুরক্ষিত আছে; রিফ্রেশ করে আবার চেষ্টা করুন।",
       saveUnknownCommit: "নেটওয়ার্ক বা রেসপন্স ত্রুটির কারণে সংরক্ষণ নিশ্চিত হয়নি। আপনার স্থানীয় পরিবর্তন সুরক্ষিত আছে।",
       serverReadbackUnavailable: "সার্ভার থেকে সর্বশেষ সংরক্ষিত এজেন্ডা যাচাই করা যায়নি। রিফ্রেশ করে আবার চেষ্টা করুন।",
+      studioWriteUnavailable: "এজেন্ডা স্টুডিওর অনুমোদিত সংরক্ষণ চুক্তি (C01/C02) উপলব্ধ নয় বা অনুমোদিত নয়। স্টুডিও খসড়া লিগ্যাসি রাইটে স্থানান্তর করা যাবে না।",
       templateConfirmUnavailableC06: "সার্ভার টেমপ্লেট নিশ্চিতকরণ (C06) এই ব্যাকএন্ডে এখনো চালু হয়নি। C06 চালু না হওয়া পর্যন্ত টেমপ্লেট নিশ্চিত করা যাবে না।",
       templateConfirmDrift: "টেমপ্লেট নিশ্চিতকরণের পর এজেন্ডার বিষয়বস্তু পরিবর্তিত হয়েছে। এগিয়ে যাওয়ার আগে পুনরায় টেমপ্লেট নিশ্চিত করুন।",
       phase1SubmitGuardedC07: "এজেন্ডা স্টুডিও প্রেরণ (C07) ফেজ-২ ব্যাকএন্ড স্থাপনের জন্য সংরক্ষিত। C07 চালু না হওয়া পর্যন্ত খসড়া নিরাপদে সংরক্ষিত থাকবে।",
@@ -574,6 +622,21 @@ export const AGENDA_STUDIO_COPY: Record<
       unsavedSetupMessage: "এই এজেন্ডার সেটআপে অসংরক্ষিত পরিবর্তন আছে। বের হওয়ার আগে সংরক্ষণ বা বাতিল করুন।",
       unsavedBuilderMessage: "খসড়ায় অসংরক্ষিত পরিবর্তন আছে। বের হওয়ার আগে সংরক্ষণ বা বাতিল করুন।",
       unsavedCoverMessage: "কভার বার্তায় অসংরক্ষিত পরিবর্তন আছে। বের হওয়ার আগে সংরক্ষণ বা বাতিল করুন।",
+      c10LifecycleUnavailable: "এজেন্ডা পুনরায় খোলা, আর্কাইভ এবং পুনরুদ্ধার (C10/C12) ফেজ-৩ ব্যাকএন্ড যাচাইয়ের জন্য সংরক্ষিত।",
+      c10ActiveRoundBlocked: "অনুমোদন ধাপ চলমান অবস্থায় এজেন্ডা পুনরায় খোলা বা আর্কাইভ করা যাবে না।",
+      c10BoundArchiveBlocked: "মিটিংয়ে যুক্ত থাকা এজেন্ডা আর্কাইভ করা যাবে না। আগে মিটিং থেকে বিচ্ছিন্ন করুন।",
+      c10AlreadyOpenDraft: "এই এজেন্ডায় ইতিমধ্যে একটি সক্রিয় খসড়া রয়েছে।",
+      c10UnauthorizedLifecycle: "এই এজেন্ডায় এই জীবনচক্র কার্যক্রম চালানোর অনুমতি আপনার নেই।",
+      c10ReopenVerifyFailed: "সার্ভার রিডব্যাকে পুনরায় খোলা যাচাই করা যায়নি।",
+      c10ArchiveVerifyFailed: "সার্ভার রিডব্যাকে আর্কাইভ যাচাই করা যায়নি।",
+      c10RestoreVerifyFailed: "সার্ভার রিডব্যাকে পুনরুদ্ধার যাচাই করা যায়নি।",
+      c10ReopenedSuccess: "এজেন্ডা নতুন খসড়া হিসেবে পুনরায় খোলা হয়েছে।",
+      c10ArchivedSuccess: "এজেন্ডা নিরাপদে আর্কাইভ করা হয়েছে (অডিট ইতিহাস সংরক্ষিত)।",
+      c10RestoredSuccess: "এজেন্ডা পুনরুদ্ধার করা হয়েছে।",
+      c14NotificationBlocked: "অনুরোধকৃত সংস্করণ বা অনুমোদন ধাপের জন্য এই বিজ্ঞপ্তি লিঙ্ক খোলা যাবে না।",
+      c16PromoteToStudio: "স্টুডিওতে রূপান্তর",
+      c16PromotedSuccess: "অস্থায়ী এজেন্ডা আইটেম সফলভাবে এজেন্ডা স্টুডিওতে রূপান্তরিত হয়েছে।",
+      c16AlreadyPromoted: "ইতিমধ্যে রূপান্তরিত",
     },
   },
 };

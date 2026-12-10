@@ -9,6 +9,7 @@ import type {
 import { formatAgendaHistoryTimestamp } from "../../../pages/register-stock/agendaHistoryPresentation";
 import { StatusBadge } from "../../badges/StatusBadge";
 import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
+import { validateHistoricalSnapshotIntegrity } from "./agendaLifecycleIntegration";
 import { buildFrozenAgendaSnapshot, diffAgendaSnapshots } from "./agendaVersionDiff";
 import {
   createDefaultStudioMetadata,
@@ -16,7 +17,7 @@ import {
   type AgendaStudioMetadata,
   type AgendaVersionSnapshot,
 } from "./agendaStudioTypes";
-import type { AgendaUiLocale } from "./agendaLocalization";
+import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 
 export interface AgendaVersionsViewProps {
   root: AgendaSubmission;
@@ -27,6 +28,12 @@ export interface AgendaVersionsViewProps {
   studioMeta: AgendaStudioMetadata;
   locale?: AgendaUiLocale;
   canViewSnapshotVersion?: (versionNumber: number) => boolean;
+  onFetchExactHistoricalSnapshot?: (
+    versionNumber: number,
+  ) => Promise<
+    | { ok: true; snapshot: AgendaVersionSnapshot; readOnly: true }
+    | { ok: false; error: string }
+  >;
   resolveUserName: (id: string) => string;
 }
 
@@ -43,8 +50,24 @@ export function AgendaVersionsView({
   studioMeta,
   locale = "en",
   canViewSnapshotVersion,
+  onFetchExactHistoricalSnapshot,
   resolveUserName,
 }: AgendaVersionsViewProps) {
+  const reviewCopy = AGENDA_STUDIO_COPY[locale].review;
+  const [serverSnapshotsByVersion, setServerSnapshotsByVersion] = useState<
+    Record<number, AgendaVersionSnapshot>
+  >({});
+  const [loadingVersionNo, setLoadingVersionNo] = useState<number | null>(null);
+  const [serverReadError, setServerReadError] = useState<string | null>(null);
+  const fetchEpochRef = React.useRef(0);
+
+  React.useEffect(() => {
+    fetchEpochRef.current += 1;
+    setServerSnapshotsByVersion({});
+    setLoadingVersionNo(null);
+    setServerReadError(null);
+  }, [root.id]);
+
   const workingSnapshot = useMemo<AgendaVersionSnapshot>(
     () =>
       buildFrozenAgendaSnapshot({
@@ -73,12 +96,15 @@ export function AgendaVersionsView({
       root.approval_status || "Draft",
     );
 
-    const list: Array<{ id: string; label: string; badge?: string; snapshot: AgendaVersionSnapshot }> = visibleSnaps.map((s) => ({
-      id: `v${s.version_number}`,
-      label: `v${s.version_number}${studioMeta.approved_version === s.version_number ? " (Approved)" : ""}`,
-      badge: s.approval_status,
-      snapshot: s,
-    }));
+    const list: Array<{ id: string; label: string; badge?: string; snapshot: AgendaVersionSnapshot }> = visibleSnaps.map((s) => {
+      const serverSnap = serverSnapshotsByVersion[s.version_number] ?? s;
+      return {
+        id: `v${s.version_number}`,
+        label: `v${s.version_number}${studioMeta.approved_version === s.version_number ? " (Approved)" : ""}`,
+        badge: serverSnap.approval_status,
+        snapshot: serverSnap,
+      };
+    });
 
     if (
       isEditableDraft &&
@@ -93,7 +119,7 @@ export function AgendaVersionsView({
       });
     }
     return list;
-  }, [studioMeta, root.approval_status, workingSnapshot, canViewSnapshotVersion]);
+  }, [studioMeta, root.approval_status, workingSnapshot, canViewSnapshotVersion, serverSnapshotsByVersion]);
 
   const [selectedId, setSelectedId] = useState<string>(
     versionChoices[versionChoices.length - 1]?.id ?? "",
@@ -102,8 +128,42 @@ export function AgendaVersionsView({
     versionChoices.length >= 2 ? versionChoices[0].id : "",
   );
   const [compareToId, setCompareToId] = useState<string>(
-    versionChoices[versionChoices.length - 1]?.id ?? "",
+    versionChoices.length >= 2 ? versionChoices[versionChoices.length - 1].id : (versionChoices[0]?.id ?? ""),
   );
+
+  const handleSelectVersionChoice = (choice: { id: string; snapshot: AgendaVersionSnapshot }) => {
+    setSelectedId(choice.id);
+    setServerReadError(null);
+    if (choice.id.startsWith("draft-") || !onFetchExactHistoricalSnapshot) {
+      return;
+    }
+    const targetVersion = choice.snapshot.version_number;
+    if (serverSnapshotsByVersion[targetVersion]) {
+      return;
+    }
+    const epoch = ++fetchEpochRef.current;
+    setLoadingVersionNo(targetVersion);
+    void onFetchExactHistoricalSnapshot(targetVersion)
+      .then((res) => {
+        if (fetchEpochRef.current !== epoch) return;
+        setLoadingVersionNo(null);
+        if (res.ok) {
+          setServerSnapshotsByVersion((prev) => ({
+            ...prev,
+            [targetVersion]: res.snapshot,
+          }));
+        } else {
+          setServerReadError(res.error || reviewCopy.historicalSnapshotReadFailed);
+        }
+      })
+      .catch((err) => {
+        if (fetchEpochRef.current !== epoch) return;
+        setLoadingVersionNo(null);
+        setServerReadError(
+          err instanceof Error && err.message ? err.message : reviewCopy.historicalSnapshotReadFailed,
+        );
+      });
+  };
 
   const activeEntry =
     versionChoices.find((c) => c.id === selectedId) ?? versionChoices[versionChoices.length - 1];
@@ -171,7 +231,7 @@ export function AgendaVersionsView({
             <button
               key={choice.id}
               type="button"
-              onClick={() => setSelectedId(choice.id)}
+              onClick={() => handleSelectVersionChoice(choice)}
               style={{
                 display: "inline-flex",
                 alignItems: "center",
@@ -192,6 +252,40 @@ export function AgendaVersionsView({
           );
         })}
       </div>
+
+      {loadingVersionNo !== null && (
+        <div
+          role="status"
+          data-testid="historical-snapshot-loading-banner"
+          style={{
+            padding: "10px 14px",
+            borderRadius: 8,
+            border: "1px solid var(--color-border)",
+            backgroundColor: "var(--color-surface)",
+            color: "var(--color-text-secondary)",
+            fontSize: "0.82rem",
+          }}
+        >
+          {reviewCopy.loadingHistoricalSnapshot}
+        </div>
+      )}
+
+      {serverReadError && (
+        <div
+          role="alert"
+          data-testid="historical-snapshot-server-error-banner"
+          style={{
+            padding: "12px 14px",
+            borderRadius: 8,
+            border: "1px solid var(--color-error)",
+            backgroundColor: "var(--color-error-alpha-8)",
+            color: "var(--color-error)",
+            fontSize: "0.82rem",
+          }}
+        >
+          {serverReadError}
+        </div>
+      )}
 
       {/* Version Diff Comparison */}
       {versionChoices.length >= 2 && (
@@ -272,38 +366,62 @@ export function AgendaVersionsView({
       )}
 
       {/* Selected Snapshot Read-Only Document */}
-      {activeSnap && (
-        <div>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              marginBottom: 8,
-              fontSize: "0.76rem",
-              color: "var(--color-text-secondary)",
-            }}
-          >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600 }}>
-              <Lock size={12} aria-hidden="true" />
-              {activeEntry?.id.startsWith("draft-")
-                ? `Working Draft v${activeSnap.version_number}`
-                : `Immutable Snapshot v${activeSnap.version_number} · Frozen ${formatAgendaHistoryTimestamp(activeSnap.frozen_at)} by ${activeSnap.frozen_by}`}
-            </span>
+      {!serverReadError && activeSnap && (() => {
+        const isWorkingChoice = Boolean(activeEntry?.id.startsWith("draft-"));
+        const integrity = isWorkingChoice
+          ? { valid: true as const }
+          : validateHistoricalSnapshotIntegrity(activeSnap, activeSnap.version_number, root.id);
+        if (!integrity.valid) {
+          return (
+            <div
+              role="alert"
+              data-testid="historical-snapshot-corrupt-banner"
+              style={{
+                padding: "16px 18px",
+                borderRadius: 10,
+                border: "1px dashed var(--color-error)",
+                backgroundColor: "var(--color-error-alpha-8)",
+                color: "var(--color-error)",
+                fontSize: "0.84rem",
+              }}
+            >
+              {integrity.error}
+            </div>
+          );
+        }
+        return (
+          <div>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: 8,
+                fontSize: "0.76rem",
+                color: "var(--color-text-secondary)",
+              }}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600 }}>
+                <Lock size={12} aria-hidden="true" />
+                {isWorkingChoice
+                  ? `Working Draft v${activeSnap.version_number}`
+                  : `Immutable Snapshot v${activeSnap.version_number} · Frozen ${formatAgendaHistoryTimestamp(activeSnap.frozen_at)} by ${activeSnap.frozen_by}`}
+              </span>
+            </div>
+            <AgendaDocumentRenderer
+              root={hydrateSnapshotSubmission(activeSnap.root)}
+              items={activeSnap.items.map(hydrateSnapshotSubmission)}
+              docLinks={activeSnap.attachment_links as unknown as AgendaDocumentLink[]}
+              documents={documents}
+              versions={versions}
+              templateKey={activeSnap.template_key}
+              studioMeta={activeMeta}
+              locale={locale}
+              resolveUserName={resolveUserName}
+            />
           </div>
-          <AgendaDocumentRenderer
-            root={hydrateSnapshotSubmission(activeSnap.root)}
-            items={activeSnap.items.map(hydrateSnapshotSubmission)}
-            docLinks={activeSnap.attachment_links as unknown as AgendaDocumentLink[]}
-            documents={documents}
-            versions={versions}
-            templateKey={activeSnap.template_key}
-            studioMeta={activeMeta}
-            locale={locale}
-            resolveUserName={resolveUserName}
-          />
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

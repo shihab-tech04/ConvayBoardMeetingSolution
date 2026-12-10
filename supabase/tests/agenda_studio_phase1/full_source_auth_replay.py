@@ -198,16 +198,26 @@ assert public_studio(mt,"capabilities",req)["data"]["enabled"] is True
 assert public_studio(ot,"capabilities",req)["data"]["enabled"] is False
 new_create=envelope({"title":"Authorized Studio draft","to_user_ids":[checker["id"]],"cc_user_ids":[]})
 created=public_studio(mt,"setup_create",new_create)
-assert created["ok"] is True and created["committed"] is True and created["status"]=="Draft", created
+assert created["ok"] is True and created["committed"] is True and created["status"]=="committed" and created["draft_status"]=="Draft" and created["data"]["root"]["approval_status"]=="Draft", created
 rootid=created["root_id"]
 assert created["version_no"]==1 and created["data"]["root"]["tenant_id"]==tenant
 assert public_studio(mt,"setup_create",new_create)==created
 create_lookup={"request_id":new_create["request_id"],"args":{"lookup_request_id":new_create["request_id"],"expected_operation":"setup_create"}}
-assert public_studio(mt,"result",create_lookup)["status"]=="committed"
+assert public_studio(mt,"result",create_lookup)==created
 def scoped(args,rev=None):
     return {"request_id":rid(),"root_id":rootid,"version_no":1,"expected_revision":rev,"tenant_id":tenant,"args":args}
 read=public_studio(mt,"draft_read",scoped({}))
 assert read["data"]["root"]["id"]==rootid and read["revision"]==created["revision"]
+# The live React readback sometimes omits version_no for a current draft.
+# Only the unique active owned draft can resolve; writes still require exact version.
+current_read=scoped({}); current_read["version_no"]=None
+current_result=public_studio(mt,"draft_read",current_read)
+assert current_result["version_no"]==1 and current_result["revision"]==read["revision"] and current_result["data"]==read["data"]
+for token in (ct,ot,rt,anon):
+    public_studio(token,"draft_read",current_read,(401,403))
+missing_version=scoped({"title":"Must not mutate","to_user_ids":[checker["id"]],"cc_user_ids":[]},read["revision"]); missing_version["version_no"]=None
+public_studio(mt,"setup_update",missing_version,(400,403))
+assert public_studio(mt,"draft_read",scoped({}))["data"]==read["data"]
 # No generic raw draft read, even for maker, checker or same-tenant legacy grants.
 for token in (mt,ct,ot,rt):
     assert call("/rest/v1/convay_entity_records?entity_key=eq.bms.agenda&record_id=eq."+rootid,token)==[]
@@ -215,17 +225,24 @@ for token in (ct,ot,rt,anon):
     public_studio(token,"draft_read",scoped({}),(401,403))
 add=scoped({"action":"add","target_parent_id":rootid,"target_order":1,"title":"Authorized child","revisions":read["data"]["revisions"]},read["revision"])
 added=public_studio(mt,"item_mutate",add)
-assert added["ok"] is True and len(added["data"]["items"])==1,added
+assert added["ok"] is True and added["committed"] is True and added["status"]=="committed" and added["draft_status"]=="Draft" and len(added["data"]["items"])==1,added
 itemid=added["data"]["items"][0]["id"]
 assert added["data"]["items"][0]["parent_agenda_id"]==rootid
 save=scoped({"items":[{"item_id":itemid,"expected_revision":added["data"]["revisions"][itemid],"field_patch":{"description":"<p>Verified local content</p>","estimated_duration":"25"}}],"cover":{"subject":"Verified local cover","message":"Review"}},added["revision"])
 saved=public_studio(mt,"draft_save_batch",save)
-assert saved["ok"] is True and saved["data"]["items"][0]["estimated_duration"]=="25 min", saved
+assert saved["ok"] is True and saved["committed"] is True and saved["status"]=="committed" and saved["draft_status"]=="Draft" and saved["data"]["items"][0]["estimated_duration"]=="25 min", saved
 assert public_studio(mt,"draft_save_batch",save)==saved
+# Recover the identical original mutation, not a fresh save or mutable draft status.
+save_lookup={"request_id":save["request_id"],"root_id":rootid,"version_no":1,"expected_revision":None,"tenant_id":tenant,"args":{"lookup_request_id":save["request_id"],"expected_operation":"draft_save_batch","expected_version_no":1}}
+assert public_studio(mt,"result",save_lookup)==saved
+for token in (ct,ot,rt,anon):
+    public_studio(token,"result",save_lookup,(401,403))
 assert public_studio(mt,"draft_read",scoped({}))["data"]==saved["data"]
 stale=scoped({"title":"Stale title","to_user_ids":[checker["id"]],"cc_user_ids":[]},created["revision"])
 conflict=public_studio(mt,"setup_update",stale)
 assert conflict["ok"] is False and conflict["code"]=="CONFLICT" and conflict["committed"] is False
+conflict_lookup={"request_id":stale["request_id"],"root_id":rootid,"version_no":1,"expected_revision":None,"tenant_id":tenant,"args":{"lookup_request_id":stale["request_id"],"expected_operation":"setup_update","expected_version_no":1}}
+assert public_studio(mt,"result",conflict_lookup)==conflict
 # A forged marker has no private write intent; tenant reassignment remains forbidden.
 forged2="studio-forged-"+rid()
 payload={"id":forged2,"agenda_id":forged2,"agenda_title":"Forbidden","agenda_reference":forged2,"agenda_level":1,"display_order":1,"approval_status":"Draft","studio_root_id":forged2,"studio_version_no":1}

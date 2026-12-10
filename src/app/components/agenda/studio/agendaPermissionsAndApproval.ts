@@ -725,9 +725,10 @@ export function resolveAuthorizedAgendaProjection(params: {
 
     return withAliases({
       authorized: true,
-      isHistoricalOnly: !scope.canViewCurrentVersion,
+      isHistoricalOnly: !isCurrentVersion || !scope.canViewCurrentVersion,
       snapshotIntegrityError: null,
       displayedVersionNumber: snap.version_number,
+
       displayedStatus: projectedStatus,
       displayedRoot: projectedRoot,
       displayedItems: snap.items as unknown as AgendaSubmission[],
@@ -742,7 +743,11 @@ export function resolveAuthorizedAgendaProjection(params: {
 
   // Case 1: Actor is NOT authorized on current version
   if (!scope.canViewCurrentVersion) {
-    if (permittedSnapshots.length === 0) {
+    const requestedPermittedSnap =
+      requestedVersionNumber != null
+        ? permittedSnapshots.find((s) => s.version_number === requestedVersionNumber)
+        : permittedSnapshots[permittedSnapshots.length - 1];
+    if (permittedSnapshots.length === 0 || !requestedPermittedSnap) {
       const redactedStudio = createDefaultStudioMetadata({
         business_version: 1,
         snapshots: [],
@@ -751,7 +756,7 @@ export function resolveAuthorizedAgendaProjection(params: {
         authorized: false,
         isHistoricalOnly: false,
         snapshotIntegrityError: "You do not have permission to view this agenda version.",
-        displayedVersionNumber: 1,
+        displayedVersionNumber: requestedVersionNumber ?? 1,
         displayedStatus: "Restricted",
         displayedRoot: {
           id: root.id,
@@ -769,12 +774,9 @@ export function resolveAuthorizedAgendaProjection(params: {
       });
     }
 
-    const targetSnap =
-      (requestedVersionNumber != null
-        ? permittedSnapshots.find((s) => s.version_number === requestedVersionNumber)
-        : undefined) ?? permittedSnapshots[permittedSnapshots.length - 1];
-    return projectFromSnapshot(targetSnap, false);
+    return projectFromSnapshot(requestedPermittedSnap, false);
   }
+
 
   // Case 2: Actor IS authorized on current version, and explicitly requested an older snapshot version
   if (
