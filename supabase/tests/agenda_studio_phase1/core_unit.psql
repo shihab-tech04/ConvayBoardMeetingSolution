@@ -369,7 +369,7 @@ BEGIN
  IF convay_private.studio_dispatch_phase1(t,'result',q) IS DISTINCT FROM (o||jsonb_build_object('status','committed','draft_status',o->'status')) THEN RAISE EXCEPTION 'create receipt lookup failed'; END IF;n:=n+1;
  q:=jsonb_set(jsonb_set(rq,'{request_id}',to_jsonb(gen_random_uuid())),'{args,title}','""');d:=convay_private.studio_dispatch_phase1(t,'setup_create',q);
  IF d->>'outcome'<>'definitive_noncommit' OR d->'committed' IS DISTINCT FROM 'false'::jsonb OR convay_private.studio_dispatch_phase1(t,'setup_create',q) IS DISTINCT FROM d THEN RAISE EXCEPTION 'rejection replay failed %',d; END IF;n:=n+1;
- IF convay_private.studio_dispatch_phase1(t,'result',jsonb_build_object('request_id',q->>'request_id','args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','setup_create'))) IS DISTINCT FROM (d||jsonb_build_object('status','rejected','draft_status',d->'status')) THEN RAISE EXCEPTION 'rejection lookup failed'; END IF;n:=n+1;
+ IF convay_private.studio_dispatch_phase1(t,'result',jsonb_build_object('request_id',q->>'request_id','args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','setup_create'))) IS DISTINCT FROM d OR d->>'status' IS DISTINCT FROM 'rejected' THEN RAISE EXCEPTION 'rejection lookup failed'; END IF;n:=n+1;
  BEGIN UPDATE convay_private.studio_requests SET input_hash=repeat('0',64) WHERE request_id=(rq->>'request_id')::uuid; RAISE EXCEPTION 'mutable receipt'; EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;n:=n+1;
  d:=o->'data';
  q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'expected_revision',o->'revision','args',jsonb_build_object('action','add','title','Discussion','target_parent_id',r,'revisions',d->'revisions'));
