@@ -198,7 +198,7 @@ assert public_studio(mt,"capabilities",req)["data"]["enabled"] is True
 assert public_studio(ot,"capabilities",req)["data"]["enabled"] is False
 new_create=envelope({"title":"Authorized Studio draft","to_user_ids":[checker["id"]],"cc_user_ids":[]})
 created=public_studio(mt,"setup_create",new_create)
-assert created["ok"] is True and created["committed"] is True and created["status"]=="Draft", created
+assert created["ok"] is True and created["committed"] is True and created["status"]=="committed" and created["draft_status"]=="Draft" and created["data"]["root"]["approval_status"]=="Draft", created
 rootid=created["root_id"]
 assert created["version_no"]==1 and created["data"]["root"]["tenant_id"]==tenant
 assert public_studio(mt,"setup_create",new_create)==created
@@ -215,12 +215,12 @@ for token in (ct,ot,rt,anon):
     public_studio(token,"draft_read",scoped({}),(401,403))
 add=scoped({"action":"add","target_parent_id":rootid,"target_order":1,"title":"Authorized child","revisions":read["data"]["revisions"]},read["revision"])
 added=public_studio(mt,"item_mutate",add)
-assert added["ok"] is True and len(added["data"]["items"])==1,added
+assert added["ok"] is True and added["committed"] is True and added["status"]=="committed" and added["draft_status"]=="Draft" and len(added["data"]["items"])==1,added
 itemid=added["data"]["items"][0]["id"]
 assert added["data"]["items"][0]["parent_agenda_id"]==rootid
 save=scoped({"items":[{"item_id":itemid,"expected_revision":added["data"]["revisions"][itemid],"field_patch":{"description":"<p>Verified local content</p>","estimated_duration":"25"}}],"cover":{"subject":"Verified local cover","message":"Review"}},added["revision"])
 saved=public_studio(mt,"draft_save_batch",save)
-assert saved["ok"] is True and saved["data"]["items"][0]["estimated_duration"]=="25 min", saved
+assert saved["ok"] is True and saved["committed"] is True and saved["status"]=="committed" and saved["draft_status"]=="Draft" and saved["data"]["items"][0]["estimated_duration"]=="25 min", saved
 assert public_studio(mt,"draft_save_batch",save)==saved
 assert public_studio(mt,"draft_read",scoped({}))["data"]==saved["data"]
 stale=scoped({"title":"Stale title","to_user_ids":[checker["id"]],"cc_user_ids":[]},created["revision"])
