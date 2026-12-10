@@ -336,6 +336,17 @@ BEGIN
  IF receipt->>'state'<>'sent' OR NOT EXISTS(SELECT 1 FROM public.convay_user_notifications WHERE id=(receipt->>'inbox_id')::uuid AND recipient_user_id=b AND destination->>'agenda_id'=r AND destination->>'version_no'='1') THEN RAISE EXCEPTION 'Final decision notification failed';END IF;n:=n+1;
  IF convay_private.studio_deliver_round_notification(ev,b) IS DISTINCT FROM receipt THEN RAISE EXCEPTION 'Final decision notification duplicated';END IF;n:=n+1;
  IF has_function_privilege('authenticated','convay_private.studio_deliver_round_notification(uuid,uuid)','EXECUTE') OR has_function_privilege('service_role','convay_private.studio_deliver_round_notification(uuid,uuid)','EXECUTE') THEN RAISE EXCEPTION 'Private notification worker exposed';END IF;n:=n+1;
+
+ -- Actual bounded worker processes remaining jobs exactly once.
+ receipt:=convay_private.studio_drain_round_notifications(t,r,1,1);
+ IF (receipt->>'attempted')::int>1 THEN RAISE EXCEPTION 'Worker exceeded limit';END IF;n:=n+1;
+ receipt:=convay_private.studio_drain_round_notifications(t,r,1,100);
+ IF (receipt->>'retry')::int<>0 OR EXISTS(SELECT 1 FROM convay_private.studio_notification_outbox z JOIN convay_private.studio_events e USING(event_id)
+  WHERE e.tenant_id=t AND e.root_id=r AND e.version_no=1 AND z.state<>'sent' AND z.suppressed_at IS NULL)
+ THEN RAISE EXCEPTION 'Bounded worker did not deliver eligible jobs %',receipt;END IF;n:=n+1;
+ IF convay_private.studio_drain_round_notifications(t,r,1,100)->>'attempted' IS DISTINCT FROM '0' THEN RAISE EXCEPTION 'Worker duplicated delivery';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_drain_round_notifications(t,r,1,101);RAISE EXCEPTION 'Unbounded worker limit accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_drain_round_notifications(uuid,text,int,int)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_drain_round_notifications(uuid,text,int,int)','EXECUTE') OR has_function_privilege('service_role','convay_private.studio_drain_round_notifications(uuid,text,int,int)','EXECUTE') THEN RAISE EXCEPTION 'Worker exposed';END IF;n:=n+1;
  RAISE NOTICE 'C14_SUBMIT_DECISION_INBOX_PRIVATE_PASS % cases',n;
 END $$;
 -- Actual private mutation paths, beyond the earlier pure decision planner.

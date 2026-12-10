@@ -408,3 +408,39 @@ BEGIN
  RETURN convay_private.studio_dispatch_frozen_read(resolved,p_operation,p_request);
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_review_entry(text,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+
+-- C14 bounded recovery worker for the existing in-app notification outbox.
+-- Select only due rows from one exact frozen scope; concurrent workers cannot
+-- claim the same row. Recipient authorization is rechecked by the delivery
+-- transaction, not inferred from an event or the worker's authority.
+CREATE FUNCTION convay_private.studio_drain_round_notifications(p_tenant uuid,p_root text,p_version int,p_limit int DEFAULT 50)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+DECLARE q record; out jsonb; sent_count int:=0; retry_count int:=0; suppressed_count int:=0; attempted int:=0;
+BEGIN
+ IF p_tenant IS NULL OR p_root IS NULL OR p_version IS NULL OR p_version<1 OR p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 100
+ THEN RAISE EXCEPTION 'Exact notification drain scope required' USING ERRCODE='22023'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM convay_private.studio_snapshots s WHERE s.tenant_id=p_tenant AND s.root_id=p_root AND s.version_no=p_version)
+ THEN RAISE EXCEPTION 'Notification round unavailable' USING ERRCODE='42501'; END IF;
+ FOR q IN SELECT n.event_id,n.recipient_id FROM convay_private.studio_notification_outbox n
+ JOIN convay_private.studio_events e USING(event_id)
+ WHERE e.tenant_id=p_tenant AND e.root_id=p_root AND e.version_no=p_version
+ AND n.channel='in_app' AND n.state IN ('queued','retry') AND n.suppressed_at IS NULL AND n.next_attempt_at<=statement_timestamp()
+ ORDER BY n.next_attempt_at,n.event_id,n.recipient_id LIMIT p_limit FOR UPDATE OF n SKIP LOCKED
+ LOOP
+  attempted:=attempted+1;
+  BEGIN
+   out:=convay_private.studio_deliver_round_notification(q.event_id,q.recipient_id);
+   CASE out->>'state' WHEN 'sent' THEN sent_count:=sent_count+1; WHEN 'suppressed' THEN suppressed_count:=suppressed_count+1;
+    WHEN 'retry' THEN retry_count:=retry_count+1; ELSE RAISE EXCEPTION 'Invalid notification result' USING ERRCODE='23514'; END CASE;
+  EXCEPTION WHEN OTHERS THEN
+   -- The subtransaction rolls back incomplete inbox writes. Retain the
+   -- durable job and back off, without exposing internal details or content.
+   UPDATE convay_private.studio_notification_outbox SET state='retry',attempt=attempt+1,
+    next_attempt_at=statement_timestamp()+make_interval(secs=>least(3600,60*power(2,least(attempt,6))::int))
+   WHERE event_id=q.event_id AND recipient_id=q.recipient_id AND channel='in_app' AND state<>'sent' AND suppressed_at IS NULL;
+   retry_count:=retry_count+1;
+  END;
+ END LOOP;
+ RETURN jsonb_build_object('attempted',attempted,'sent',sent_count,'retry',retry_count,'suppressed',suppressed_count);
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_drain_round_notifications(uuid,text,int,int) FROM PUBLIC,anon,authenticated,service_role;
