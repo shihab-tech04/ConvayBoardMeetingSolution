@@ -1,6 +1,6 @@
 import { legacyNamedArchiveVotes, recordedVoteCount } from "./legacyArchiveVoteView";
 import React from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { recordListState } from "./recordListState";
 import { normalizeRecordedQuorum } from "./recordedQuorumStatus";
 import {
@@ -16,7 +16,16 @@ import { SavedMeetingTemplatePanel } from "../meetings/templateEngine/SavedMeeti
 import { buildPhaseLinkedOptions } from "../meetings/templateEngine/phaseAnswerFields";
 import { hasSavedTemplateMetadata, mayViewSavedTemplate, type SavedMeetingTemplateRecord } from "../meetings/templateEngine/savedMeetingTemplate";
 import { useBmsUserRegistry } from "../../data/bmsUsers";
-import { selectBindableApprovedAgendaVersion } from "../../components/agenda/studio/agendaLifecycleIntegration";
+import {
+  promoteTemporaryAgendaToStudio,
+  selectBindableApprovedAgendaVersion,
+  validateTemporaryAgendaForPromotion,
+  type TemporaryAgendaWithProvenance,
+} from "../../components/agenda/studio/agendaLifecycleIntegration";
+import {
+  createAgendaStudioRpcClient,
+  createStudioRequestId,
+} from "../../components/agenda/studio/agendaStudioApi";
 import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
 import { resolveMeetingProjectedAgendaRoot } from "../return-register/meetingAgendaProjection";
 import {
@@ -174,9 +183,11 @@ export function MeetingRecordPage() {
   const [revisionMinutesId, setRevisionMinutesId] = useState<string | null>(null);
   const [revisionInstructions, setRevisionInstructions] = useState("");
   const access = useAccessSnapshot();
+  const currentUser = useCurrentUser();
   const canApproveMinutes = access.loaded && (access.is_super_admin || access.effective_permissions.includes("min_approve"));
   const canEditMinutes = access.loaded && (access.is_super_admin || access.effective_permissions.includes("min_create"));
   const [tempAgendaParent, setTempAgendaParent] = useState<Record<string, string>>({});
+  const tempPromoReqIdsRef = useRef<Record<string, string>>({});
 
   const meetingReg     = useMeetingRegistry();
   const participantReg = useParticipantRegistry();
@@ -1043,13 +1054,62 @@ export function MeetingRecordPage() {
                         <button
                           style={{ marginLeft: "0.5rem", padding: "0.3rem 0.75rem", borderRadius: 6, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.78rem", fontWeight: 600 }}
                           onClick={async () => {
-                            const parentId = tempAgendaParent[a.id];
-                            const saved = await agendaReg.update(a.id, {
-                              is_temporary: false,
-                              parent_agenda_id: parentId || undefined,
-                              approval_status: "Approved",
-                            } as never);
-                            if (saved !== false) toast.success("Temporary agenda promoted to permanent.");
+                            const tempCandidate: TemporaryAgendaWithProvenance = {
+                              ...(a as TemporaryAgendaWithProvenance),
+                              source_meeting_id:
+                                (a as TemporaryAgendaWithProvenance).source_meeting_id ??
+                                a.meeting_id ??
+                                meeting?.meeting_id ??
+                                meeting?.id ??
+                                meetingId ??
+                                null,
+                            };
+                            const validation = validateTemporaryAgendaForPromotion(
+                              tempCandidate,
+                              agendaReg.items as TemporaryAgendaWithProvenance[],
+                            );
+                            if (!validation.valid) {
+                              toast.error(validation.reason);
+                              return;
+                            }
+                            const promoTenantId =
+                              (a as { tenant_id?: string | null }).tenant_id ??
+                              (meeting as { tenant_id?: string | null } | undefined)?.tenant_id ??
+                              null;
+                            const promoScopeKey = `${promoTenantId ?? "default"}::${currentUser.id ?? "anon"}`;
+                            const rpcClient = createAgendaStudioRpcClient();
+                            const capabilities = await rpcClient.probeCapabilities(promoScopeKey);
+                            if (!capabilities.rpcAvailable || !capabilities.c16TempPromoteAvailable) {
+                              toast.error(
+                                "Temporary agenda promotion requires the Agenda Studio C16 backend service. Direct approval bypass is disabled.",
+                              );
+                              return;
+                            }
+                            const rawRev = (a as { revision?: string | number }).revision;
+                            const expectedRevision =
+                              typeof rawRev === "number" || (typeof rawRev === "string" && /^\d+$/.test(rawRev.trim()))
+                                ? String(rawRev).trim()
+                                : "1";
+                            const stableReqId =
+                              (tempPromoReqIdsRef.current[a.id] ??= createStudioRequestId());
+                            const result = await promoteTemporaryAgendaToStudio({
+                              rpcClient,
+                              capabilities,
+                              tempAgenda: tempCandidate,
+                              allAgendas: agendaReg.items as TemporaryAgendaWithProvenance[],
+                              expectedRevision,
+                              tenantId: promoTenantId,
+                              requestId: stableReqId,
+                            });
+                            if (!result.ok) {
+                              toast.error(result.error);
+                              return;
+                            }
+                            delete tempPromoReqIdsRef.current[a.id];
+                            await agendaReg.refresh?.();
+                            toast.success(
+                              `Temporary agenda promoted to formal Agenda Studio draft (${result.promotedAgendaId}). Original meeting record preserved.`,
+                            );
                           }}
                         >
                           Make Permanent

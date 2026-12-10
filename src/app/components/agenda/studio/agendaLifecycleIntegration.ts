@@ -399,6 +399,16 @@ export function validateHistoricalSnapshotIntegrity(
         error: `Historical snapshot for v${expectedVersionNo} contains an unrecognized decision value ("${decVal}").`,
       };
     }
+    if (decVal === "rejected" || decVal === "revision_requested") {
+      const trimmedReason = typeof rawDec.reason === "string" ? rawDec.reason.trim() : "";
+      const reasonCodePoints = [...trimmedReason].length;
+      if (!trimmedReason || reasonCodePoints > 4000) {
+        return {
+          valid: false,
+          error: `Historical snapshot for v${expectedVersionNo} has a ${decVal} decision from (${decUid}) without a valid trimmed reason (1..4000 characters).`,
+        };
+      }
+    }
     if (decVal === "approved") approvedCount += 1;
     else if (decVal === "pending") pendingCount += 1;
     else if (decVal === "rejected") rejectedCount += 1;
@@ -464,28 +474,28 @@ export function validateHistoricalSnapshotIntegrity(
     if (
       snapshot.decisions.length !== toIds.size ||
       seenDecisionUsers.size !== toIds.size ||
-      rejectedCount < 1 ||
+      rejectedCount !== 1 ||
       pendingCount > 0 ||
       revisionRequestedCount > 0 ||
       rejectedCount + approvedCount + closedUnvotedCount !== toIds.size
     ) {
       return {
         valid: false,
-        error: `Historical snapshot for v${expectedVersionNo} is marked Rejected without a valid terminal rejection decision matrix.`,
+        error: `Historical snapshot for v${expectedVersionNo} is marked Rejected without a coherent single terminal rejection decision matrix.`,
       };
     }
   } else if (normalizedSnapStatus === "Revision Requested") {
     if (
       snapshot.decisions.length !== toIds.size ||
       seenDecisionUsers.size !== toIds.size ||
-      revisionRequestedCount < 1 ||
+      revisionRequestedCount !== 1 ||
       pendingCount > 0 ||
       rejectedCount > 0 ||
       revisionRequestedCount + approvedCount + closedUnvotedCount !== toIds.size
     ) {
       return {
         valid: false,
-        error: `Historical snapshot for v${expectedVersionNo} is marked Revision Requested without a valid terminal revision-request decision matrix.`,
+        error: `Historical snapshot for v${expectedVersionNo} is marked Revision Requested without a coherent single terminal revision-request decision matrix.`,
       };
     }
   } else {

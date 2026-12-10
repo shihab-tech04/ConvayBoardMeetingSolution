@@ -402,6 +402,14 @@ export function AgendaComposerWorkspace({
     }
   };
 
+  const currentExpectedRevision =
+    composerManager.getBaselineRevision(agendaId, businessVersion, selectedItem.id, composerScope) ??
+    selectedItem.updated_at ??
+    null;
+  const activeComposerContextKey = `${tenantId ?? "default"}::${userId ?? "anon"}::${agendaId}::v${businessVersion}::${selectedItem.id}::${currentExpectedRevision ?? ""}`;
+  const activeComposerContextKeyRef = useRef(activeComposerContextKey);
+  activeComposerContextKeyRef.current = activeComposerContextKey;
+
   const handleSaveWriteDescription = async () => {
     if (!editable) return;
     if (isAiCommand) {
@@ -412,43 +420,60 @@ export function AgendaComposerWorkspace({
       await sendAiPrompt("ask", aiCommandPrompt, { restoreProtectedOnDone: true });
       return;
     }
+    const capturedContextKey = activeComposerContextKeyRef.current;
+    const capturedItemId = selectedItem.id;
+    const capturedAgendaId = agendaId;
+    const capturedVersion = businessVersion;
+    const capturedScope = composerScope;
+    const capturedUserId = userId;
+    const capturedTenantId = tenantId;
     const sanitized = sanitizeAgendaHtml(writeHtml);
     const prevHtml = selectedItem.description ?? "";
+    const ok = await onSaveDescription(capturedItemId, sanitized);
+    if (!ok) return;
     if (normalizeComparableHtml(prevHtml) !== normalizeComparableHtml(sanitized)) {
-      composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prevHtml, composerScope);
-      setUndoRevision((r) => r + 1);
+      composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prevHtml, capturedScope);
     }
-    const ok = await onSaveDescription(selectedItem.id, sanitized);
-    if (ok) {
-      lastManualHtmlRef.current = sanitized;
-      composerManager.setDraft(
-        { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
-        sanitized,
-      );
-      setWriteHtml(sanitized);
-      setEditorText(htmlToPlainCommandText(sanitized));
-      onLiveDescriptionChange?.(selectedItem.id, sanitized);
-    }
+    composerManager.setDraft(
+      { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
+      sanitized,
+    );
+    if (activeComposerContextKeyRef.current !== capturedContextKey) return;
+    setUndoRevision((r) => r + 1);
+    lastManualHtmlRef.current = sanitized;
+    setWriteHtml(sanitized);
+    setEditorText(htmlToPlainCommandText(sanitized));
+    onLiveDescriptionChange?.(capturedItemId, sanitized);
   };
 
   const handleUndoDescription = async () => {
     if (!editable) return;
-    const prev = composerManager.popUndoSnapshot(agendaId, businessVersion, selectedItem.id, composerScope);
+    const capturedContextKey = activeComposerContextKeyRef.current;
+    const capturedItemId = selectedItem.id;
+    const capturedAgendaId = agendaId;
+    const capturedVersion = businessVersion;
+    const capturedScope = composerScope;
+    const capturedUserId = userId;
+    const capturedTenantId = tenantId;
+    const prev = composerManager.popUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, capturedScope);
     if (prev === undefined) return;
     const currentBeforeUndo = lastManualHtmlRef.current;
-    const ok = await onSaveDescription(selectedItem.id, prev);
+    const ok = await onSaveDescription(capturedItemId, prev);
     if (!ok) {
-      composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prev, composerScope);
-      setUndoRevision((r) => r + 1);
-      lastManualHtmlRef.current = currentBeforeUndo;
+      composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prev, capturedScope);
+      if (activeComposerContextKeyRef.current === capturedContextKey) {
+        setUndoRevision((r) => r + 1);
+        lastManualHtmlRef.current = currentBeforeUndo;
+      }
       return;
     }
-    setUndoRevision((r) => r + 1);
-    lastManualHtmlRef.current = prev;
     composerManager.setDraft(
-      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
+      { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
       prev,
     );
+    if (activeComposerContextKeyRef.current !== capturedContextKey) return;
+    setUndoRevision((r) => r + 1);
+    lastManualHtmlRef.current = prev;
     setInstructionMode(false);
     setInstructionText("");
     setWriteHtml(prev);
@@ -458,7 +483,7 @@ export function AgendaComposerWorkspace({
       editor.commands.setContent(prev || "");
       isProgrammaticSyncRef.current = false;
     }
-    onLiveDescriptionChange?.(selectedItem.id, prev);
+    onLiveDescriptionChange?.(capturedItemId, prev);
     toast.info("Reverted previous description edit.");
   };
 
@@ -484,10 +509,6 @@ export function AgendaComposerWorkspace({
 
   const threadKey = `${tenantId ?? "default"}::${userId ?? "anon"}::${agendaId}::v${businessVersion}::${selectedItem.id}`;
   const messages = threadsByKey[threadKey] ?? [];
-  const currentExpectedRevision =
-    composerManager.getBaselineRevision(agendaId, businessVersion, selectedItem.id, composerScope) ??
-    selectedItem.updated_at ??
-    null;
 
   const contextDisclosureRequired =
     contextScope === "full_agenda" || contextScope === "attachments_authorized";
@@ -850,32 +871,30 @@ export function AgendaComposerWorkspace({
       nextHtml = appendHtmlParagraphs(currentManual, sug.contentHtml);
     }
 
+    const capturedContextKey = activeComposerContextKeyRef.current;
+    const capturedItemId = selectedItem.id;
+    const capturedAgendaId = agendaId;
+    const capturedVersion = businessVersion;
+    const capturedScope = composerScope;
+    const capturedThreadKey = threadKey;
+    const capturedUserId = userId;
+    const capturedTenantId = tenantId;
+    const capturedManualFingerprint = normalizeComparableHtml(lastManualHtmlRef.current);
+
     const sanitized = sanitizeAgendaHtml(nextHtml);
     const prevHtml = selectedItem.description ?? "";
 
-    const ok = await onSaveDescription(selectedItem.id, sanitized);
+    const ok = await onSaveDescription(capturedItemId, sanitized);
     if (!ok) return;
 
-    composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prevHtml, composerScope);
-    setUndoRevision((r) => r + 1);
-
-    lastManualHtmlRef.current = sanitized;
+    composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prevHtml, capturedScope);
     composerManager.setDraft(
-      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
+      { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
       sanitized,
     );
-    setWriteHtml(sanitized);
-    setEditorText(htmlToPlainCommandText(sanitized));
-    onLiveDescriptionChange?.(selectedItem.id, sanitized);
-    if (editor) {
-      isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(sanitized || "");
-      isProgrammaticSyncRef.current = false;
-    }
-
     setThreadsByKey((prev) => ({
       ...prev,
-      [threadKey]: (prev[threadKey] ?? []).map((t) =>
+      [capturedThreadKey]: (prev[capturedThreadKey] ?? []).map((t) =>
         t.id === turn.id && t.suggestion
           ? {
               ...t,
@@ -887,6 +906,26 @@ export function AgendaComposerWorkspace({
           : t,
       ),
     }));
+
+    // If user switched item, version, account, revision, or edited text while save was in-flight,
+    // never overwrite the newly active editor state.
+    if (
+      activeComposerContextKeyRef.current !== capturedContextKey ||
+      normalizeComparableHtml(lastManualHtmlRef.current) !== capturedManualFingerprint
+    ) {
+      return;
+    }
+
+    setUndoRevision((r) => r + 1);
+    lastManualHtmlRef.current = sanitized;
+    setWriteHtml(sanitized);
+    setEditorText(htmlToPlainCommandText(sanitized));
+    onLiveDescriptionChange?.(capturedItemId, sanitized);
+    if (editor) {
+      isProgrammaticSyncRef.current = true;
+      editor.commands.setContent(sanitized || "");
+      isProgrammaticSyncRef.current = false;
+    }
     toast.success(behavior === "replace" ? "Suggestion applied to description." : "Suggestion inserted.");
   };
 

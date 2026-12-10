@@ -21,7 +21,7 @@ import {
   useVoteRegistry, useGovernanceRegistry, useParticipantGroupRegistry,
   useQuorumRuleRegistry, useMeetingInteractionRegistry, useLiveMeetingSessionRegistry,
   useMeetingAgendaLinkRegistry, useAgendaDocumentLinkRegistry, useDocumentRegistry,
-  useMeetingParticipantLinkRegistry,
+  useDocumentVersionRegistry, useMeetingParticipantLinkRegistry,
 } from "../../data/boardMeetingData";
 import { useBmsUserRegistry } from "../../data/bmsUsers";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
@@ -63,7 +63,12 @@ import { reloadAccessSnapshot, useAccessSnapshot } from "../../services/supabase
 import { buildMeetingStartBatch } from "../../utils/meetingStartCommand";
 import { LiveMeetingMedia } from "./LiveMeetingMedia";
 import { OnlinePresenceTransition } from "./onlinePresenceTransition";
-import { projectLiveMeetingAgendasAndDocs } from "../return-register/meetingAgendaProjection";
+import {
+  projectLiveMeetingAgendasAndDocs,
+  resolveLiveMeetingDocumentSnapshots,
+  type LiveResolvedDocumentEntry,
+} from "../return-register/meetingAgendaProjection";
+import { documentContentStore } from "../../services/repositories/documentContentStore";
 import { RegularAttendanceTransitionQueue, ScopedAttendanceReadbackGate, type AttendanceReadbackTicket } from "./regularMeetingAttendanceQueue";
 import { commitLiveAttendance, readLiveAttendance, type LiveAttendanceSnapshot } from "./regularMeetingAttendanceTransport";
 import { canOfferRegularMeetingPublishing, savedRegularMeetingRole, type RegularMeetingRole } from "./regularMeetingRoleProjection";
@@ -421,6 +426,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const { items: meetingAgendaLinks }                                    = useMeetingAgendaLinkRegistry();
   const { items: agendaDocLinks }                                        = useAgendaDocumentLinkRegistry();
   const { items: allDocuments }                                          = useDocumentRegistry();
+  const { items: allDocVersions }                                        = useDocumentVersionRegistry();
   const { items: docCommentThreads, add: addDocThread, update: updateDocThread } = useDocumentCommentRegistry();
   const { items: interactionItems, add: addInteraction, refresh: refreshInteractions } = useMeetingInteractionRegistry();
   const { items: liveSessions, refresh: refreshLiveSessions } = useLiveMeetingSessionRegistry();
@@ -479,6 +485,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     return []; // no canonical data — empty state shown in UI
   })();
 
+  const activeTenantId =
+    ((meeting as { tenant_id?: string | null } | undefined)?.tenant_id ??
+      (currentUser as { tenant_id?: string | null }).tenant_id ??
+      null) || null;
   const liveAgendaProjection = useMemo(
     () =>
       projectLiveMeetingAgendasAndDocs({
@@ -486,11 +496,22 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
         meetingAgendaLinks,
         allAgendaItems,
         agendaDocLinks,
+        activeTenantId,
       }),
-    [meetingId, meetingAgendaLinks, allAgendaItems, agendaDocLinks],
+    [meetingId, meetingAgendaLinks, allAgendaItems, agendaDocLinks, activeTenantId],
   );
   const agendaItems: LiveAgendaItem[] = liveAgendaProjection.agendaItems;
   const projectedAgendaDocLinks = liveAgendaProjection.docLinks;
+  const meetingResolvedDocs = useMemo(
+    () =>
+      resolveLiveMeetingDocumentSnapshots({
+        docLinks: projectedAgendaDocLinks,
+        allDocuments,
+        allVersions: allDocVersions,
+        activeTenantId,
+      }),
+    [projectedAgendaDocLinks, allDocuments, allDocVersions, activeTenantId],
+  );
 
   // ── Governance quorum ──────────────────────────────────────────────────────
   const govBody    = govBodies.find(g => g.body_name === meeting?.committee);
@@ -809,6 +830,96 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const [viewMode, setViewMode]       = useState<ViewMode>("speaker");
   const [presentingAgendaIdx, setPresentingAgendaIdx] = useState<number | null>(null);
   const [presentingDoc, setPresentingDoc] = useState<BoardDocument | null>(null);
+  const [presentingDocEntry, setPresentingDocEntry] = useState<LiveResolvedDocumentEntry | null>(null);
+  const [presentingDocVersionState, setPresentingDocVersionState] = useState<{
+    key: string;
+    body: string | null;
+    loading: boolean;
+    unavailableReason?: string;
+  } | null>(null);
+  const presentingDocLoadSeqRef = useRef(0);
+
+  const clearPresentingDoc = useCallback(() => {
+    presentingDocLoadSeqRef.current += 1;
+    setPresentingDoc(null);
+    setPresentingDocEntry(null);
+    setPresentingDocVersionState(null);
+  }, []);
+
+  const openResolvedDoc = useCallback(
+    (entry: LiveResolvedDocumentEntry, recordInteraction = false) => {
+      if (!entry.available || !entry.doc) {
+        toast.error(entry.unavailableReason ?? "Selected document version is unavailable.");
+        return;
+      }
+      if (recordInteraction && meetingId) {
+        addInteraction({
+          id: mkId("DOC"),
+          meeting_id: meetingId,
+          agenda_id: agendaItems[activeIdx]?.key,
+          user_id: currentUser.id,
+          interaction_type: "document_view",
+          content: `Viewed: ${entry.title} (v${entry.versionLabel})`,
+          metadata: {
+            document_id: entry.documentId,
+            document_version_id: entry.versionId,
+            document_version_label: entry.versionLabel,
+            document_name: entry.title,
+            time: nowISO(),
+          },
+          created_at: nowISO(),
+        } as never);
+      }
+      const seq = ++presentingDocLoadSeqRef.current;
+      setPresentingDoc(entry.doc);
+      setPresentingDocEntry(entry);
+      setViewMode("document");
+      if (entry.inlineBody && entry.inlineBody.trim().length > 0) {
+        setPresentingDocVersionState({ key: entry.key, body: entry.inlineBody, loading: false });
+        return;
+      }
+      if (entry.versionId) {
+        setPresentingDocVersionState({ key: entry.key, body: null, loading: true });
+        void documentContentStore
+          .getEditorContent(entry.documentId, entry.versionId)
+          .then((stored) => {
+            if (presentingDocLoadSeqRef.current !== seq) return;
+            if (typeof stored === "string" && stored.trim().length > 0) {
+              setPresentingDocVersionState({ key: entry.key, body: stored, loading: false });
+            } else {
+              setPresentingDocVersionState({
+                key: entry.key,
+                body: null,
+                loading: false,
+                unavailableReason:
+                  entry.isCurrentVersion
+                    ? "This document type cannot be rendered inline."
+                    : "Pinned version content could not be rendered inline; current version is not substituted.",
+              });
+            }
+          })
+          .catch(() => {
+            if (presentingDocLoadSeqRef.current !== seq) return;
+            setPresentingDocVersionState({
+              key: entry.key,
+              body: null,
+              loading: false,
+              unavailableReason: "Pinned document version bytes could not be retrieved.",
+            });
+          });
+        return;
+      }
+      setPresentingDocVersionState({
+        key: entry.key,
+        body: entry.isCurrentVersion ? (entry.doc.content_body || null) : null,
+        loading: false,
+        unavailableReason: entry.isCurrentVersion
+          ? undefined
+          : "Pinned version content is unavailable; current version is not substituted.",
+      });
+    },
+    [activeIdx, addInteraction, agendaItems, currentUser.id, meetingId],
+  );
   // No fabricated participant statements, motions or votes may appear as governance evidence.
   // New activity must originate from a real participant action, not mount-time defaults.
 
@@ -2058,12 +2169,21 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
               // ── Inline document view ──────────────────────────────────────
               if (presentingDoc) {
+                const activeVersionState =
+                  presentingDocEntry && presentingDocVersionState?.key === presentingDocEntry.key
+                    ? presentingDocVersionState
+                    : null;
+                const displayVersionLabel = presentingDocEntry?.versionLabel ?? presentingDoc.version ?? "1.0";
+                const displayDocName = presentingDocEntry?.title ?? presentingDoc.doc_name ?? presentingDoc.file_name ?? presentingDoc.id;
+                const resolvedInlineBody = presentingDocEntry
+                  ? activeVersionState?.body ?? (presentingDocEntry.inlineBody || null)
+                  : (presentingDoc.content_body || null);
                 return (
                   <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, borderRadius: "10px", overflow: "hidden", background: "#0f172a", border: "1px solid #1e293b" }}>
                     {/* Doc header */}
                     <div style={{ height: 44, background: "#1e293b", borderBottom: "1px solid #334155", display: "flex", alignItems: "center", padding: "0 1rem", gap: "0.75rem", flexShrink: 0 }}>
                       <button
-                        onClick={() => setPresentingDoc(null)}
+                        onClick={clearPresentingDoc}
                         style={{ background: "none", border: "none", cursor: "pointer", color: "#94a3b8", display: "flex", alignItems: "center", gap: "0.35rem", fontSize: "0.75rem", padding: "0.25rem 0.5rem", borderRadius: "5px" }}
                       >
                         <ArrowLeft size={13} /> Back to Agenda
@@ -2071,10 +2191,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                       <div style={{ width: 1, height: 20, background: "#334155" }} />
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <p style={{ margin: 0, fontSize: "0.78rem", fontWeight: 600, color: "#f1f5f9", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {presentingDoc.doc_name ?? presentingDoc.file_name ?? presentingDoc.id}
+                          {displayDocName}
                         </p>
                         <p style={{ margin: 0, fontSize: "0.62rem", color: "#64748b" }}>
-                          v{presentingDoc.version ?? "1.0"} · {presentingDoc.confidentiality ?? "Confidential"} · {presentingDoc.doc_type ?? "Document"}
+                          v{displayVersionLabel} · {presentingDocEntry?.confidentiality ?? presentingDoc.confidentiality ?? "Confidential"} · {presentingDocEntry?.docType ?? presentingDoc.doc_type ?? "Document"}
                         </p>
                       </div>
                       <span style={{ fontSize: "0.62rem", padding: "0.15rem 0.45rem", borderRadius: 9999, background: "#1e3a5f", color: "#60a5fa", fontWeight: 600, flexShrink: 0 }}>Read-only · Live Meeting</span>
@@ -2083,15 +2203,21 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                     <div className="convay-live-document-split" style={{ flex: 1, display: "flex", minHeight: 0 }}>
                       {/* Body */}
                       <div className="convay-live-document-body" style={{ flex: 1, overflowY: "auto", padding: "1.5rem 2rem" }}>
-                        {presentingDoc.content_body ? (
+                        {activeVersionState?.loading ? (
+                          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", gap: "0.75rem", color: "#94a3b8" }}>
+                            <p style={{ fontSize: "0.82rem", fontWeight: 600, margin: 0 }}>Loading pinned version v{displayVersionLabel}…</p>
+                          </div>
+                        ) : resolvedInlineBody ? (
                           <pre style={{ margin: 0, fontFamily: "inherit", fontSize: "0.82rem", color: "#cbd5e1", lineHeight: 1.8, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-                            {presentingDoc.content_body}
+                            {resolvedInlineBody}
                           </pre>
                         ) : (
                           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", gap: "0.75rem", color: "#475569" }}>
                             <FileText size={36} style={{ color: "#334155" }} />
                             <p style={{ fontSize: "0.82rem", fontWeight: 600, margin: 0 }}>No preview available</p>
-                            <p style={{ fontSize: "0.72rem", margin: 0, color: "#64748b" }}>This document type cannot be rendered inline.</p>
+                            <p style={{ fontSize: "0.72rem", margin: 0, color: "#64748b" }}>
+                              {activeVersionState?.unavailableReason ?? "This document type cannot be rendered inline."}
+                            </p>
                           </div>
                         )}
                       </div>
@@ -2219,12 +2345,13 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
               // ── Full agenda presentation view ─────────────────────────────
               const pIdx = presentingAgendaIdx as number;
               const pSt = agendaStatuses[pIdx];
-              const pDocLinks = projectedAgendaDocLinks
-                .filter(l => l.agenda_id === presentedItem.key)
-                .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
-              const pDocs = pDocLinks
-                .map(l => allDocuments.find(d => d.id === l.document_id))
-                .filter((d): d is NonNullable<typeof d> => !!d);
+              const pResolvedDocs = resolveLiveMeetingDocumentSnapshots({
+                docLinks: projectedAgendaDocLinks,
+                allDocuments,
+                allVersions: allDocVersions,
+                activeTenantId,
+                filterAgendaKey: presentedItem.key,
+              });
               const purposeColor: Record<string, string> = {
                 "For approval": "#7c3aed", "For discussion": "#0284c7", "For information": "#047857",
                 "For noting": "#64748b", "For review": "#0284c7",
@@ -2250,12 +2377,12 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                         </span>
                       )}
                       <button
-                        onClick={() => { const prev = (pIdx - 1 + agendaItems.length) % agendaItems.length; setPresentingAgendaIdx(prev); setActiveIdx(prev); setPresentingDoc(null); }}
+                        onClick={() => { const prev = (pIdx - 1 + agendaItems.length) % agendaItems.length; setPresentingAgendaIdx(prev); setActiveIdx(prev); clearPresentingDoc(); }}
                         disabled={agendaItems.length <= 1}
                         style={{ padding: "0.2rem 0.5rem", borderRadius: "4px", background: "#334155", color: "#94a3b8", border: "none", cursor: "pointer", fontSize: "0.72rem" }}
                       >◀</button>
                       <button
-                        onClick={() => { const next = (pIdx + 1) % agendaItems.length; setPresentingAgendaIdx(next); setActiveIdx(next); setPresentingDoc(null); }}
+                        onClick={() => { const next = (pIdx + 1) % agendaItems.length; setPresentingAgendaIdx(next); setActiveIdx(next); clearPresentingDoc(); }}
                         disabled={agendaItems.length <= 1}
                         style={{ padding: "0.2rem 0.5rem", borderRadius: "4px", background: "#334155", color: "#94a3b8", border: "none", cursor: "pointer", fontSize: "0.72rem" }}
                       >▶</button>
@@ -2293,34 +2420,38 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                     )}
 
                     {/* Documents */}
-                    {pDocs.length > 0 && (
+                    {pResolvedDocs.length > 0 && (
                       <div style={{ marginTop: "1.25rem" }}>
                         <p style={{ margin: "0 0 0.65rem", fontSize: "0.65rem", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.08em", display: "flex", alignItems: "center", gap: "0.4rem" }}>
-                          <FileText size={11} /> Supporting Documents ({pDocs.length})
+                          <FileText size={11} /> Supporting Documents ({pResolvedDocs.length})
                         </p>
                         <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
-                          {pDocs.map(doc => {
-                            const link = pDocLinks.find(l => l.document_id === doc.id);
-                            const isPrimary = !!link?.is_primary;
-                            const dName = doc.doc_name ?? doc.file_name ?? doc.id;
-                            return (
-                              <div key={doc.id} style={{ display: "flex", alignItems: "center", gap: "1rem", padding: "0.7rem 0.9rem 0.7rem 1rem", borderRadius: "8px", background: "#1e293b", borderLeft: `3px solid ${isPrimary ? "#3b82f6" : "#334155"}` }}>
-                                <div style={{ flex: 1, minWidth: 0 }}>
-                                  <p style={{ margin: 0, fontSize: "0.88rem", fontWeight: 600, color: "#e2e8f0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{dName}</p>
-                                  <p style={{ margin: "0.2rem 0 0", fontSize: "0.7rem", color: "#64748b" }}>
-                                    {doc.doc_type ?? "Document"} · v{doc.version ?? "1.0"}{isPrimary ? <span style={{ color: "#3b82f6", fontWeight: 600 }}> · Primary</span> : null}
-                                    {doc.confidentiality ? ` · ${doc.confidentiality}` : ""}
-                                  </p>
-                                </div>
+                          {pResolvedDocs.map(entry => (
+                            <div key={entry.key} style={{ display: "flex", alignItems: "center", gap: "1rem", padding: "0.7rem 0.9rem 0.7rem 1rem", borderRadius: "8px", background: "#1e293b", borderLeft: `3px solid ${entry.available ? (entry.isPrimary ? "#3b82f6" : "#334155") : "#f59e0b"}` }}>
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <p style={{ margin: 0, fontSize: "0.88rem", fontWeight: 600, color: "#e2e8f0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.title}</p>
+                                <p style={{ margin: "0.2rem 0 0", fontSize: "0.7rem", color: "#64748b" }}>
+                                  {entry.docType} · v{entry.versionLabel}{entry.isPrimary ? <span style={{ color: "#3b82f6", fontWeight: 600 }}> · Primary</span> : null}
+                                  {entry.confidentiality ? ` · ${entry.confidentiality}` : ""}
+                                </p>
+                                {!entry.available && entry.unavailableReason && (
+                                  <p style={{ margin: "0.15rem 0 0", fontSize: "0.68rem", color: "#fbbf24" }}>{entry.unavailableReason}</p>
+                                )}
+                              </div>
+                              {entry.available && entry.doc ? (
                                 <button
-                                  onClick={() => setPresentingDoc(doc as BoardDocument)}
+                                  onClick={() => openResolvedDoc(entry)}
                                   style={{ padding: "0.3rem 0.8rem", borderRadius: "6px", background: "rgba(96,165,250,0.12)", color: "#60a5fa", border: "1px solid rgba(96,165,250,0.25)", cursor: "pointer", fontSize: "0.72rem", fontWeight: 600, flexShrink: 0 }}
                                 >
                                   Open →
                                 </button>
-                              </div>
-                            );
-                          })}
+                              ) : (
+                                <span style={{ fontSize: "0.65rem", padding: "0.2rem 0.55rem", borderRadius: "6px", background: "rgba(245,158,11,0.14)", color: "#fbbf24", fontWeight: 700, flexShrink: 0 }}>
+                                  Unavailable
+                                </span>
+                              )}
+                            </div>
+                          ))}
                         </div>
                       </div>
                     )}
@@ -2621,12 +2752,13 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   const st = agendaStatuses[detailIdx];
                   const isCurrentlyActive = detailIdx === activeIdx && st === "In Discussion";
 
-                  const itemDocLinks = projectedAgendaDocLinks
-                    .filter(l => l.agenda_id === detailItem.key)
-                    .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
-                  const itemDocs = itemDocLinks
-                    .map(l => allDocuments.find(d => d.id === l.document_id))
-                    .filter((d): d is NonNullable<typeof d> => !!d);
+                  const itemResolvedDocs = resolveLiveMeetingDocumentSnapshots({
+                    docLinks: projectedAgendaDocLinks,
+                    allDocuments,
+                    allVersions: allDocVersions,
+                    activeTenantId,
+                    filterAgendaKey: detailItem.key,
+                  });
 
                   const dItemDecisions = decisionItems.filter(d => (d as Decision & { agenda_item?: string }).agenda_item === detailItem.key);
                   const dItemResolutions = resolutionItems.filter(r => (r as Resolution & { source_decision?: string }).source_decision && dItemDecisions.some(d => d.id === (r as Resolution & { source_decision?: string }).source_decision));
@@ -2663,7 +2795,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   const DETAIL_TABS = [
                     { id: "info",       label: "Details",    badge: 0 },
                     { id: "activities", label: "Activity",   badge: activityCount },
-                    { id: "docs",       label: "Docs",       badge: itemDocs.length },
+                    { id: "docs",       label: "Docs",       badge: itemResolvedDocs.length },
                     { id: "comments",   label: "Comments",   badge: dComments.length },
                     { id: "voting",     label: "Voting",     badge: adQvTotal },
                   ] as const;
@@ -2808,24 +2940,28 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                         {/* DOCS TAB */}
                         {agendaDetailTab === "docs" && (
                           <>
-                            {itemDocs.length === 0 ? (
+                            {itemResolvedDocs.length === 0 ? (
                               <p className="clw-empty-italic">No documents linked to this agenda item.</p>
                             ) : (
                               <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
-                                {itemDocs.map(doc => {
-                                  const link = itemDocLinks.find(l => l.document_id === doc.id);
-                                  const isPrimary = !!link?.is_primary;
-                                  const docName = doc.doc_name ?? doc.file_name ?? doc.id;
-                                  return (
-                                    <div key={doc.id} style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.5rem 0.65rem 0.5rem 0.75rem", borderRadius: "8px", background: "#1e293b", borderLeft: `3px solid ${isPrimary ? "#3b82f6" : "#334155"}` }}>
-                                      <div style={{ flex: 1, minWidth: 0 }}>
-                                        <p style={{ margin: 0, fontSize: "0.75rem", fontWeight: 600, color: "#e2e8f0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{docName}</p>
-                                        <p style={{ margin: "0.1rem 0 0", fontSize: "0.62rem", color: "#475569" }}>{doc.doc_type ?? "Document"} · v{doc.version ?? "1.0"}{isPrimary ? " · Primary" : ""}</p>
-                                      </div>
-                                      <button onClick={() => { setPresentingDoc(doc as BoardDocument); setViewMode("document"); }} style={{ padding: "0.22rem 0.55rem", borderRadius: "5px", background: "rgba(96,165,250,0.12)", color: "#60a5fa", border: "1px solid rgba(96,165,250,0.25)", cursor: "pointer", fontSize: "0.65rem", fontWeight: 600, flexShrink: 0 }}>Open →</button>
+                                {itemResolvedDocs.map(entry => (
+                                  <div key={entry.key} style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.5rem 0.65rem 0.5rem 0.75rem", borderRadius: "8px", background: "#1e293b", borderLeft: `3px solid ${entry.available ? (entry.isPrimary ? "#3b82f6" : "#334155") : "#f59e0b"}` }}>
+                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                      <p style={{ margin: 0, fontSize: "0.75rem", fontWeight: 600, color: "#e2e8f0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.title}</p>
+                                      <p style={{ margin: "0.1rem 0 0", fontSize: "0.62rem", color: "#475569" }}>
+                                        {entry.docType} · v{entry.versionLabel}{entry.isPrimary ? " · Primary" : ""}
+                                      </p>
+                                      {!entry.available && entry.unavailableReason && (
+                                        <p style={{ margin: "0.1rem 0 0", fontSize: "0.62rem", color: "#fbbf24" }}>{entry.unavailableReason}</p>
+                                      )}
                                     </div>
-                                  );
-                                })}
+                                    {entry.available && entry.doc ? (
+                                      <button onClick={() => openResolvedDoc(entry)} style={{ padding: "0.22rem 0.55rem", borderRadius: "5px", background: "rgba(96,165,250,0.12)", color: "#60a5fa", border: "1px solid rgba(96,165,250,0.25)", cursor: "pointer", fontSize: "0.65rem", fontWeight: 600, flexShrink: 0 }}>Open →</button>
+                                    ) : (
+                                      <span style={{ fontSize: "0.6rem", padding: "0.15rem 0.4rem", borderRadius: "5px", background: "rgba(245,158,11,0.14)", color: "#fbbf24", fontWeight: 700, flexShrink: 0 }}>Unavailable</span>
+                                    )}
+                                  </div>
+                                ))}
                               </div>
                             )}
                           </>
@@ -2986,6 +3122,28 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                 return (
                   <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", flexShrink: 0 }}>
 
+                    {liveAgendaProjection.unavailableStudioAgendaIds.length > 0 && (
+                      <div
+                        data-testid="live-unavailable-studio-agendas-banner"
+                        role="alert"
+                        style={{
+                          padding: "0.55rem 0.75rem",
+                          borderRadius: "8px",
+                          background: "rgba(245,158,11,0.12)",
+                          border: "1px solid rgba(245,158,11,0.35)",
+                          color: "#fde68a",
+                          fontSize: "0.7rem",
+                          lineHeight: 1.45,
+                        }}
+                      >
+                        <strong style={{ color: "#fbbf24" }}>
+                          {liveAgendaProjection.unavailableStudioAgendaIds.length} bound Studio agenda{" "}
+                          {liveAgendaProjection.unavailableStudioAgendaIds.length === 1 ? "snapshot" : "snapshots"} unavailable.
+                        </strong>{" "}
+                        Unverified or unapproved agenda material is withheld from this live meeting view.
+                      </div>
+                    )}
+
                     {/* ── Meeting Progress Tracker ── */}
                     {totalItems > 0 && (
                       <div style={{ borderRadius: "10px", background: "#1e293b", border: "1px solid #334155", overflow: "hidden" }}>
@@ -3125,23 +3283,23 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
             })()}
 
               {/* ── DOCUMENTS TAB ────────────────────────────────────────── */}
-              {panelTab === "documents" && (() => {
-                const meetingDocIds = new Set(projectedAgendaDocLinks.map(l => l.document_id));
-                const meetingDocs = allDocuments.filter(d => meetingDocIds.has(d.id));
-                return (
-                  <LiveDocumentsTabPanel
-                    docs={meetingDocs}
-                    onOpenDoc={doc => {
-                      if (meetingId) {
-                        const docName = doc.doc_name ?? doc.file_name ?? doc.id;
-                        addInteraction({ id: mkId("DOC"), meeting_id: meetingId, agenda_id: agendaItems[activeIdx]?.key, user_id: currentUser.id, interaction_type: "document_view", content: `Viewed: ${docName}`, metadata: { document_id: doc.id, document_name: docName, time: nowISO() }, created_at: nowISO() } as never);
-                      }
-                      setPresentingDoc(doc);
-                      setViewMode("document");
-                    }}
-                  />
-                );
-              })()}
+              {panelTab === "documents" && (
+                <LiveDocumentsTabPanel
+                  docs={meetingResolvedDocs.map(e => e.doc).filter((d): d is BoardDocument => !!d)}
+                  resolvedEntries={meetingResolvedDocs}
+                  onOpenDoc={doc => {
+                    if (meetingId) {
+                      const docName = doc.doc_name ?? doc.file_name ?? doc.id;
+                      addInteraction({ id: mkId("DOC"), meeting_id: meetingId, agenda_id: agendaItems[activeIdx]?.key, user_id: currentUser.id, interaction_type: "document_view", content: `Viewed: ${docName}`, metadata: { document_id: doc.id, document_name: docName, time: nowISO() }, created_at: nowISO() } as never);
+                    }
+                    setPresentingDoc(doc);
+                    setPresentingDocEntry(null);
+                    setPresentingDocVersionState(null);
+                    setViewMode("document");
+                  }}
+                  onOpenResolvedDoc={entry => openResolvedDoc(entry, true)}
+                />
+              )}
 
               {/* ── PARTICIPANTS TAB (Section 13) ─────────────────────────── */}
               {panelTab === "participants" && (() => {

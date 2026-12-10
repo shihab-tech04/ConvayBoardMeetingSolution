@@ -1,4 +1,5 @@
-import type { AgendaSubmission } from "../../data/boardMeetingData";
+import type { AgendaSubmission, BoardDocument, DocumentVersion } from "../../data/boardMeetingData";
+import { resolvePinnedAgendaPreview } from "../../components/agenda/agendaAttachmentVersions";
 import {
   selectBindableApprovedAgendaVersion,
   type ApprovedVersionPinSelectionOptions,
@@ -255,6 +256,11 @@ export interface LiveProjectedDocLink {
   document_version_id?: string;
   display_order: number;
   is_primary?: boolean;
+  /** True when the link came from a frozen Studio snapshot (exact version pin required). */
+  from_studio_snapshot?: boolean;
+  /** True when an unpublished staged attachment appeared in a frozen snapshot. */
+  unpublished_staged?: boolean;
+  staged_upload_id?: string;
 }
 
 export interface LiveMeetingAgendaLinkInput {
@@ -274,23 +280,45 @@ export interface LiveMeetingAgendaDocLinkInput {
   is_primary?: boolean;
 }
 
+export interface LiveResolvedDocumentEntry {
+  key: string;
+  agendaId: string;
+  documentId: string;
+  versionId?: string;
+  versionLabel: string;
+  title: string;
+  docType: string;
+  confidentiality: string;
+  isPrimary: boolean;
+  available: boolean;
+  unavailableReason?: string;
+  /** Safe immutable projection of the document pinned to this exact version (never relabels latest bytes). */
+  doc: BoardDocument | null;
+  inlineBody?: string;
+  contentRef?: string;
+  isCurrentVersion: boolean;
+}
+
 /**
  * Pure live-meeting agenda and attachment projector.
- * - Studio-managed agenda links project strictly from their pinned frozen approved snapshot
- *   (version + 64-hex sha256, rejecting conflicting aliases or unpinned/missing roots).
- * - Legacy non-Studio links and live temporary agendas preserve existing expansion & doc link behavior.
+ * - Any link carrying a Studio pin OR targeting a Studio-managed agenda root MUST resolve strictly
+ *   from its pinned frozen approved snapshot (version + 64-hex sha256, rejecting stripped metadata,
+ *   conflicting aliases, tenant mismatch, missing roots, or unknown attachment anchors).
+ * - Legacy non-Studio links (without Studio pin fields or Studio metadata) and live temporary agendas
+ *   preserve existing expansion & doc link behavior.
  */
 export function projectLiveMeetingAgendasAndDocs(params: {
   meetingId: string;
   meetingAgendaLinks: readonly LiveMeetingAgendaLinkInput[];
   allAgendaItems: readonly AgendaSubmission[];
   agendaDocLinks: readonly LiveMeetingAgendaDocLinkInput[];
+  activeTenantId?: string | null;
 }): {
   agendaItems: LiveProjectedAgendaItem[];
   docLinks: LiveProjectedDocLink[];
   unavailableStudioAgendaIds: string[];
 } {
-  const { meetingId, meetingAgendaLinks, allAgendaItems, agendaDocLinks } = params;
+  const { meetingId, meetingAgendaLinks, allAgendaItems, agendaDocLinks, activeTenantId } = params;
   const links = meetingAgendaLinks
     .filter((l) => l.meeting_id === meetingId)
     .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
@@ -300,6 +328,7 @@ export function projectLiveMeetingAgendasAndDocs(params: {
   const unavailableStudioAgendaIds: string[] = [];
   const emittedKeys = new Set<string>();
   const legacyItemKeys = new Set<string>();
+  const normalizedActiveTenant = activeTenantId?.trim() || null;
 
   const resolveParentKey = (pid: string | undefined, pool: readonly AgendaSubmission[]): string | undefined => {
     if (!pid) return undefined;
@@ -326,15 +355,25 @@ export function projectLiveMeetingAgendasAndDocs(params: {
         link.approved_version_no !== undefined ||
         link.approved_content_sha256 !== undefined ||
         link.snapshot_sha256 !== undefined;
+      const isStudioTree = Boolean(
+        matchedRoot && isStudioManagedAgendaTree(matchedRoot, allAgendaItems),
+      );
 
-      if (!matchedRoot) {
-        if (hasAnyStudioPin) {
+      // Classify as Studio whenever a Studio pin is present OR root has Studio authority.
+      // Missing root, stripped metadata, or tenant mismatch MUST fail closed and NEVER fall into legacy.
+      if (hasAnyStudioPin || isStudioTree) {
+        if (!matchedRoot || !isStudioTree) {
           unavailableStudioAgendaIds.push(link.agenda_id);
+          continue;
         }
-        continue;
-      }
-
-      if (isStudioManagedAgendaTree(matchedRoot, allAgendaItems)) {
+        const rootTenant =
+          typeof (matchedRoot as { tenant_id?: unknown }).tenant_id === "string"
+            ? String((matchedRoot as { tenant_id?: unknown }).tenant_id).trim()
+            : null;
+        if (normalizedActiveTenant && rootTenant && rootTenant !== normalizedActiveTenant) {
+          unavailableStudioAgendaIds.push(link.agenda_id);
+          continue;
+        }
         const pinOptions: ApprovedVersionPinSelectionOptions = {
           pinnedVersionNo: link.approved_version_no ?? null,
           pinnedContentSha256: link.approved_content_sha256 ?? null,
@@ -346,10 +385,83 @@ export function projectLiveMeetingAgendasAndDocs(params: {
           unavailableStudioAgendaIds.push(link.agenda_id);
           continue;
         }
+        const snapTenant =
+          typeof (bindCheck.candidate.approvedSnapshot as { tenant_id?: unknown }).tenant_id === "string"
+            ? String((bindCheck.candidate.approvedSnapshot as { tenant_id?: unknown }).tenant_id).trim()
+            : null;
+        if (normalizedActiveTenant && snapTenant && snapTenant !== normalizedActiveTenant) {
+          unavailableStudioAgendaIds.push(link.agenda_id);
+          continue;
+        }
+
         const projectedRoot = resolveMeetingProjectedAgendaRoot(matchedRoot, allAgendaItems, pinOptions);
         const outline = meetingAgendaOutline(matchedRoot, allAgendaItems, pinOptions);
         const snapPool = [projectedRoot, ...outline.map((o) => o.item)];
         const rootLive = toLiveItem(projectedRoot, snapPool, 1);
+
+        const idToKey = new Map<string, string>();
+        for (const item of snapPool) {
+          const k = item.agenda_id ?? item.id;
+          idToKey.set(item.id, k);
+          if (item.agenda_id) idToKey.set(item.agenda_id, k);
+        }
+
+        // Validate every attachment anchor BEFORE emitting this snapshot.
+        // Unknown attachment anchor MUST reject the inconsistent snapshot instead of falling back to root.
+        const snapAttachLinks = bindCheck.candidate.approvedSnapshot.attachment_links ?? [];
+        const stagedDocLinksForSnapshot: LiveProjectedDocLink[] = [];
+        let snapshotConsistent = true;
+        for (let idx = 0; idx < snapAttachLinks.length; idx += 1) {
+          const rec = snapAttachLinks[idx] as {
+            origin?: string;
+            agenda_item_id?: string;
+            agenda_id?: string;
+            document_id?: string;
+            document_version_id?: string;
+            version_id?: string;
+            upload_id?: string;
+            display_order?: number;
+            is_primary?: boolean;
+          };
+          const rawAnchor = (rec.agenda_item_id || rec.agenda_id || "").trim();
+          const targetKey = rawAnchor ? idToKey.get(rawAnchor) : undefined;
+          if (!targetKey) {
+            snapshotConsistent = false;
+            break;
+          }
+          const docId = typeof rec.document_id === "string" ? rec.document_id.trim() : "";
+          const verId = (rec.document_version_id || rec.version_id || "").trim();
+          if (rec.origin === "staged" && (!docId || !verId)) {
+            stagedDocLinksForSnapshot.push({
+              agenda_id: targetKey,
+              document_id: rec.upload_id || docId || `${link.agenda_id}-staged-${idx + 1}`,
+              display_order: typeof rec.display_order === "number" ? rec.display_order : idx + 1,
+              is_primary: Boolean(rec.is_primary),
+              from_studio_snapshot: true,
+              unpublished_staged: true,
+              staged_upload_id: rec.upload_id,
+            });
+            continue;
+          }
+          if (!docId) {
+            snapshotConsistent = false;
+            break;
+          }
+          stagedDocLinksForSnapshot.push({
+            agenda_id: targetKey,
+            document_id: docId,
+            document_version_id: verId || undefined,
+            display_order: typeof rec.display_order === "number" ? rec.display_order : idx + 1,
+            is_primary: Boolean(rec.is_primary),
+            from_studio_snapshot: true,
+          });
+        }
+
+        if (!snapshotConsistent) {
+          unavailableStudioAgendaIds.push(link.agenda_id);
+          continue;
+        }
+
         if (!emittedKeys.has(rootLive.key)) {
           emittedKeys.add(rootLive.key);
           agendaItems.push(rootLive);
@@ -361,45 +473,18 @@ export function projectLiveMeetingAgendasAndDocs(params: {
             agendaItems.push(childLive);
           }
         }
-        const snapAttachLinks = bindCheck.candidate.approvedSnapshot.attachment_links ?? [];
-        const idToKey = new Map<string, string>();
-        for (const item of snapPool) {
-          const k = item.agenda_id ?? item.id;
-          idToKey.set(item.id, k);
-          if (item.agenda_id) idToKey.set(item.agenda_id, k);
-        }
-        snapAttachLinks.forEach((rawLink, idx) => {
-          const rec = rawLink as {
-            origin?: string;
-            agenda_item_id?: string;
-            agenda_id?: string;
-            document_id?: string;
-            document_version_id?: string;
-            version_id?: string;
-            display_order?: number;
-            is_primary?: boolean;
-          };
-          if (rec.origin === "staged") return;
-          const docId = typeof rec.document_id === "string" ? rec.document_id.trim() : "";
-          if (!docId) return;
-          const targetItemRaw = (rec.agenda_item_id || rec.agenda_id || projectedRoot.id).trim();
-          const targetKey = idToKey.get(targetItemRaw) ?? rootLive.key;
-          docLinks.push({
-            agenda_id: targetKey,
-            document_id: docId,
-            document_version_id: (rec.document_version_id || rec.version_id || undefined),
-            display_order: typeof rec.display_order === "number" ? rec.display_order : idx + 1,
-            is_primary: Boolean(rec.is_primary),
-          });
-        });
+        docLinks.push(...stagedDocLinksForSnapshot);
         continue;
       }
 
-      // Legacy non-Studio agenda: preserve recursive descendant expansion (depth <= 3)
+      if (!matchedRoot) continue;
+
+      // Legacy non-Studio agenda (no Studio pin fields and no Studio metadata):
+      // preserve recursive descendant expansion (depth <= 3)
       const collect = (id: string, depth: number) => {
         if (depth > 3) return;
         const item = allAgendaItems.find((a) => a.id === id || a.agenda_id === id);
-        if (!item) return;
+        if (!item || isStudioManagedAgendaTree(item, allAgendaItems)) return;
         const key = item.agenda_id ?? item.id;
         if (emittedKeys.has(key)) return;
         emittedKeys.add(key);
@@ -425,7 +510,7 @@ export function projectLiveMeetingAgendasAndDocs(params: {
       }
     }
   } else {
-    // Fallback when no meetingAgendaLinks exist: direct meeting_id filter (skip unpinned Studio roots unless temporary)
+    // Fallback when no meetingAgendaLinks exist: direct meeting_id filter (skip Studio roots unless temporary)
     const fromReg = allAgendaItems.filter(
       (a) =>
         a.meeting_id === meetingId &&
@@ -450,10 +535,214 @@ export function projectLiveMeetingAgendasAndDocs(params: {
         document_version_id: dl.document_version_id,
         display_order: dl.display_order ?? 0,
         is_primary: dl.is_primary,
+        from_studio_snapshot: false,
       });
     }
   }
 
   return { agendaItems, docLinks, unavailableStudioAgendaIds };
+}
+
+/**
+ * Resolves live-meeting document links strictly to their pinned exact document+version identity.
+ * - Dedupes by exact (documentId, resolvedVersionKey) so multiple versions of the same document stay distinct.
+ * - Never substitutes mutable current/latest content_body when a pinned older version lacks verified bytes.
+ * - Fails closed with explicit unavailable state for missing doc, missing/ambiguous version pin,
+ *   unpublished staged attachment, or tenant mismatch.
+ */
+export function resolveLiveMeetingDocumentSnapshots(params: {
+  docLinks: readonly LiveProjectedDocLink[];
+  allDocuments: readonly BoardDocument[];
+  allVersions: readonly DocumentVersion[];
+  activeTenantId?: string | null;
+  filterAgendaKey?: string;
+}): LiveResolvedDocumentEntry[] {
+  const { docLinks, allDocuments, allVersions, activeTenantId, filterAgendaKey } = params;
+  const normalizedTenant = activeTenantId?.trim() || null;
+  const filtered = (filterAgendaKey
+    ? docLinks.filter((l) => l.agenda_id === filterAgendaKey)
+    : docLinks
+  ).slice().sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
+
+  const seen = new Set<string>();
+  const resolved: LiveResolvedDocumentEntry[] = [];
+
+  for (const link of filtered) {
+    if (link.unpublished_staged) {
+      const key = `staged:${link.staged_upload_id || link.document_id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      resolved.push({
+        key,
+        agendaId: link.agenda_id,
+        documentId: link.document_id,
+        versionLabel: "Unpublished",
+        title: "Staged attachment unavailable",
+        docType: "Staged attachment",
+        confidentiality: "Restricted",
+        isPrimary: Boolean(link.is_primary),
+        available: false,
+        unavailableReason: "Staged attachment has not been published to the Document Library.",
+        doc: null,
+        isCurrentVersion: false,
+      });
+      continue;
+    }
+
+    const docMatches = allDocuments.filter(
+      (d) => d.id === link.document_id || d.doc_id === link.document_id,
+    );
+    const doc = docMatches.length === 1 ? docMatches[0] : undefined;
+    const docTenant =
+      doc && typeof (doc as { tenant_id?: unknown }).tenant_id === "string"
+        ? String((doc as { tenant_id?: unknown }).tenant_id).trim()
+        : null;
+    const tenantMismatch = Boolean(normalizedTenant && docTenant && docTenant !== normalizedTenant);
+
+    const pinnedVersionId = link.document_version_id?.trim() || undefined;
+    const canonicalDocId = doc?.doc_id || doc?.id || link.document_id;
+    const dedupKey = JSON.stringify([canonicalDocId, pinnedVersionId || doc?.current_version_id || doc?.version || "unpinned"]);
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+
+    if (!doc || tenantMismatch) {
+      resolved.push({
+        key: dedupKey,
+        agendaId: link.agenda_id,
+        documentId: link.document_id,
+        versionId: pinnedVersionId,
+        versionLabel: pinnedVersionId || "Unavailable",
+        title: "Document unavailable",
+        docType: "Document",
+        confidentiality: "Restricted",
+        isPrimary: Boolean(link.is_primary),
+        available: false,
+        unavailableReason: tenantMismatch
+          ? "Document belongs to another tenant and cannot be displayed."
+          : "Document unavailable to this account.",
+        doc: null,
+        isCurrentVersion: false,
+      });
+      continue;
+    }
+
+    const docName = doc.doc_name ?? doc.file_name ?? doc.id;
+    const docType = doc.doc_type ?? "Document";
+    const confidentiality = doc.confidentiality ?? "Confidential";
+
+    // Studio snapshot links ALWAYS require an exact resolvable version pin
+    if (link.from_studio_snapshot || pinnedVersionId) {
+      if (!pinnedVersionId) {
+        resolved.push({
+          key: dedupKey,
+          agendaId: link.agenda_id,
+          documentId: canonicalDocId,
+          versionLabel: "Unpinned",
+          title: docName,
+          docType,
+          confidentiality,
+          isPrimary: Boolean(link.is_primary),
+          available: false,
+          unavailableReason: "Pinned document version ID is missing from the frozen agenda snapshot.",
+          doc: null,
+          isCurrentVersion: false,
+        });
+        continue;
+      }
+
+      const matchedVersion = resolvePinnedAgendaPreview(doc, pinnedVersionId, allVersions);
+      if (!matchedVersion) {
+        resolved.push({
+          key: dedupKey,
+          agendaId: link.agenda_id,
+          documentId: canonicalDocId,
+          versionId: pinnedVersionId,
+          versionLabel: pinnedVersionId,
+          title: docName,
+          docType,
+          confidentiality,
+          isPrimary: Boolean(link.is_primary),
+          available: false,
+          unavailableReason: "Selected document version is unavailable to this account.",
+          doc: null,
+          isCurrentVersion: false,
+        });
+        continue;
+      }
+
+      const resolvedVersionId = matchedVersion.version_id || matchedVersion.id;
+      const isCurrentVersion = Boolean(
+        matchedVersion.version_number === doc.version &&
+          (!doc.current_version_id ||
+            doc.current_version_id === matchedVersion.id ||
+            doc.current_version_id === matchedVersion.version_id),
+      );
+      const versionBody = (matchedVersion as DocumentVersion & { content_body?: string }).content_body;
+      const versionRef = matchedVersion.content_ref || matchedVersion.original_file_ref;
+      // Never substitute mutable current doc.content_body for an older pinned version!
+      const inlineBody = versionBody || (isCurrentVersion ? doc.content_body : undefined);
+      const contentRef = versionRef || (isCurrentVersion ? (doc.original_file_ref || doc.content_body) : undefined);
+      const hasVerifiedContent = Boolean(
+        (inlineBody && inlineBody.trim().length > 0) || (contentRef && contentRef.trim().length > 0),
+      );
+
+      const pinnedDocProjection: BoardDocument = {
+        ...doc,
+        version: matchedVersion.version_number,
+        content_body: inlineBody ?? "",
+        original_file_ref: matchedVersion.original_file_ref || (isCurrentVersion ? doc.original_file_ref : undefined),
+      };
+
+      resolved.push({
+        key: dedupKey,
+        agendaId: link.agenda_id,
+        documentId: canonicalDocId,
+        versionId: resolvedVersionId,
+        versionLabel: matchedVersion.version_number,
+        title: docName,
+        docType,
+        confidentiality,
+        isPrimary: Boolean(link.is_primary),
+        available: hasVerifiedContent,
+        unavailableReason: hasVerifiedContent
+          ? undefined
+          : "Pinned version content reference is unavailable; current document version is not substituted.",
+        doc: hasVerifiedContent ? pinnedDocProjection : null,
+        inlineBody,
+        contentRef,
+        isCurrentVersion,
+      });
+      continue;
+    }
+
+    // Legacy unpinned document link (non-Studio agenda only)
+    const matchedCurrent = doc.current_version_id
+      ? resolvePinnedAgendaPreview(doc, doc.current_version_id, allVersions)
+      : undefined;
+    const inlineBody = doc.content_body;
+    const contentRef =
+      matchedCurrent?.content_ref ||
+      matchedCurrent?.original_file_ref ||
+      doc.original_file_ref ||
+      doc.content_body;
+    resolved.push({
+      key: dedupKey,
+      agendaId: link.agenda_id,
+      documentId: canonicalDocId,
+      versionId: matchedCurrent ? (matchedCurrent.version_id || matchedCurrent.id) : doc.current_version_id,
+      versionLabel: matchedCurrent?.version_number || doc.version || "1.0",
+      title: docName,
+      docType,
+      confidentiality,
+      isPrimary: Boolean(link.is_primary),
+      available: true,
+      doc,
+      inlineBody,
+      contentRef,
+      isCurrentVersion: true,
+    });
+  }
+
+  return resolved;
 }
 

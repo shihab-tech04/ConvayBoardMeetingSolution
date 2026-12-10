@@ -21,6 +21,7 @@ const nonempty = (s: string | undefined) => Boolean(s?.trim());
 export function readDocumentReadiness(meetingId: string, agendas: readonly Agenda[], agendaLinks: readonly AgendaLink[], meetingDocs: readonly MeetingDoc[], agendaDocs: readonly AgendaDoc[], documents: readonly Document[], versions: readonly Version[]) {
   const meetingLinks = agendaLinks.filter(l => l.meeting_id === meetingId);
   const legacyAgendaIds = new Set<string>();
+  const blockedStudioAgendaIds = new Set<string>();
   const studioSnapshotAgendaDocs: Array<{ document_id: string; document_version_id?: string }> = [];
   const studioUnavailableEntries: ReadinessMaterial[] = [];
 
@@ -42,32 +43,39 @@ export function readDocumentReadiness(meetingId: string, agendas: readonly Agend
       link.approved_version_no !== undefined ||
       link.approved_content_sha256 !== undefined ||
       link.snapshot_sha256 !== undefined;
-
-    if (!matchedRoot && hasAnyStudioPinField) {
-      // Missing/denied Studio agenda root must NEVER fall through to legacy mutable lookups.
-      pushUnavailableStudioRow(
-        `missing_root_${link.agenda_id}`,
-        link.agenda_id,
-        `Pinned agenda ${link.agenda_id} unavailable`,
-        "Studio agenda snapshot — root unavailable to this account",
-        link.approved_version_no !== undefined ? `v${link.approved_version_no}` : "Unavailable",
-      );
-      continue;
-    }
-
-    if (
+    const isMatchedStudioTree = Boolean(
       matchedRoot &&
-      isStudioManagedAgendaTree(matchedRoot as AgendaSubmission, agendas as readonly AgendaSubmission[])
-    ) {
+        isStudioManagedAgendaTree(matchedRoot as AgendaSubmission, agendas as readonly AgendaSubmission[]),
+    );
+
+    if (hasAnyStudioPinField || isMatchedStudioTree) {
+      blockedStudioAgendaIds.add(link.agenda_id);
+      if (matchedRoot) {
+        blockedStudioAgendaIds.add(matchedRoot.id);
+        if (matchedRoot.agenda_id) blockedStudioAgendaIds.add(matchedRoot.agenda_id);
+      }
+
+      // Missing/denied root OR pinned link whose root was stripped of agenda_studio metadata must fail closed
+      // and NEVER fall through to legacy mutable lookups or leak mutable draft titles.
+      if (!matchedRoot || !isMatchedStudioTree) {
+        pushUnavailableStudioRow(
+          `missing_studio_authority_${link.agenda_id}`,
+          link.agenda_id,
+          "Agenda material unavailable",
+          "Studio agenda snapshot — version authority unavailable",
+          link.approved_version_no !== undefined ? `v${link.approved_version_no}` : "Unavailable",
+        );
+        continue;
+      }
+
       const pinnedVer = link.approved_version_no;
       const contentSha = typeof link.approved_content_sha256 === "string" ? link.approved_content_sha256.trim() : "";
       const snapSha = typeof link.snapshot_sha256 === "string" ? link.snapshot_sha256.trim() : "";
       if (contentSha && snapSha && contentSha.toLowerCase() !== snapSha.toLowerCase()) {
-        // Conflicting hash aliases must fail closed with an explicit unavailable entry.
         pushUnavailableStudioRow(
           `conflicting_hash_${link.agenda_id}`,
           link.agenda_id,
-          matchedRoot.agenda_title || link.agenda_id,
+          "Agenda material unavailable",
           "Studio agenda snapshot — conflicting content hash pin",
           pinnedVer !== undefined ? `v${pinnedVer}` : "Unavailable",
         );
@@ -80,12 +88,10 @@ export function readDocumentReadiness(meetingId: string, agendas: readonly Agend
         pinnedVer >= 1 &&
         /^[0-9a-f]{64}$/i.test(pinnedSha);
       if (!hasValidPins) {
-        // Fail closed for unpinned or partially pinned Studio-managed agenda links:
-        // never fall back to mutable live draft docs, and surface an explicit unavailable material row.
         pushUnavailableStudioRow(
           `unpinned_${link.agenda_id}`,
           link.agenda_id,
-          matchedRoot.agenda_title || link.agenda_id,
+          "Agenda material unavailable",
           "Studio agenda snapshot — unpinned or incomplete version pin",
           pinnedVer !== undefined ? `v${pinnedVer}` : "Unpinned",
         );
@@ -105,7 +111,7 @@ export function readDocumentReadiness(meetingId: string, agendas: readonly Agend
         pushUnavailableStudioRow(
           `invalid_snapshot_${link.agenda_id}_v${pinnedVer}`,
           link.agenda_id,
-          matchedRoot.agenda_title || link.agenda_id,
+          "Agenda material unavailable",
           "Studio agenda snapshot — pinned approved version unavailable",
           `v${pinnedVer}`,
         );
@@ -119,17 +125,15 @@ export function readDocumentReadiness(meetingId: string, agendas: readonly Agend
           document_version_id?: string;
           version_id?: string;
           upload_id?: string;
-          file_name?: string;
         };
         const docId = typeof rec.document_id === "string" ? rec.document_id.trim() : "";
         const verId = (rec.document_version_id || rec.version_id || "").trim();
         if (rec.origin === "staged" && (!docId || !verId)) {
-          // Unpublished staged attachment in a frozen snapshot must be surfaced as unavailable rather than silently omitted.
           const stagedId = rec.upload_id || docId || `${link.agenda_id}-staged-${sIdx + 1}`;
           pushUnavailableStudioRow(
             `staged_${link.agenda_id}_${stagedId}`,
             stagedId,
-            rec.file_name || `Staged attachment (${stagedId})`,
+            "Staged attachment unavailable",
             "Studio agenda snapshot — staged attachment not published to Library",
             "Unpublished",
           );
@@ -146,10 +150,37 @@ export function readDocumentReadiness(meetingId: string, agendas: readonly Agend
     }
   }
 
+  // Expand blocked Studio agenda IDs to all descendants so legacy metadata fallback can never expose draft children
+  for (const a of agendas) {
+    if (isStudioManagedAgendaTree(a as AgendaSubmission, agendas as readonly AgendaSubmission[])) {
+      blockedStudioAgendaIds.add(a.id);
+      if (a.agenda_id) blockedStudioAgendaIds.add(a.agenda_id);
+    }
+  }
+  let blockedChanged = true;
+  while (blockedChanged) {
+    blockedChanged = false;
+    for (const a of agendas) {
+      if (
+        blockedStudioAgendaIds.has(a.id) ||
+        blockedStudioAgendaIds.has(a.agenda_id) ||
+        (a.parent_agenda_id && blockedStudioAgendaIds.has(a.parent_agenda_id))
+      ) {
+        for (const id of [a.id, a.agenda_id]) {
+          if (id && !blockedStudioAgendaIds.has(id)) {
+            blockedStudioAgendaIds.add(id);
+            blockedChanged = true;
+          }
+        }
+      }
+    }
+  }
+
   let changed = true;
   while (changed) {
     changed = false;
     for (const a of agendas) {
+      if (blockedStudioAgendaIds.has(a.id) || blockedStudioAgendaIds.has(a.agenda_id)) continue;
       if (legacyAgendaIds.has(a.id) || legacyAgendaIds.has(a.agenda_id) || (a.parent_agenda_id && legacyAgendaIds.has(a.parent_agenda_id))) {
         for (const id of [a.id, a.agenda_id]) if (id && !legacyAgendaIds.has(id)) { legacyAgendaIds.add(id); changed = true; }
       }
@@ -232,11 +263,15 @@ export function readDocumentReadiness(meetingId: string, agendas: readonly Agend
       result.push(entry);
     }
   }
-  for (const link of agendaDocs.filter(l => legacyAgendaIds.has(l.agenda_id))) {
+  for (const link of agendaDocs.filter(l => legacyAgendaIds.has(l.agenda_id) && !blockedStudioAgendaIds.has(l.agenda_id))) {
     if (!snapshotDocs.has(canonical(link.document_id))) add(link.document_id, "Agenda reference — not in saved meeting links", false, undefined, link.document_version_id);
   }
   // Legacy metadata is a reference only, not proof of an attached meeting document.
-  for (const doc of documents.filter(d => d.related_meeting === meetingId || (d.related_agenda && legacyAgendaIds.has(d.related_agenda)))) {
+  // Never expose documents tied to Studio-managed or Studio-pinned agendas through legacy fallback.
+  for (const doc of documents.filter(d => {
+    if (d.related_agenda && blockedStudioAgendaIds.has(d.related_agenda)) return false;
+    return d.related_meeting === meetingId || (d.related_agenda && legacyAgendaIds.has(d.related_agenda));
+  })) {
     if (!result.some(m => m.documentId === doc.doc_id)) add(doc.doc_id, "Legacy reference — not in saved meeting links", false);
   }
   return result;
