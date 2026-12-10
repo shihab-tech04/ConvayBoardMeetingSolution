@@ -55,7 +55,12 @@ BEGIN
   d:=convay_private.studio_lookup_receipt(p_tenant,original_op,req,root,ver);
   IF d->>'code'='UNKNOWN_COMMIT' THEN RETURN d||jsonb_build_object('operation',original_op,'root_id',root,'version_no',ver,'tenant_id',p_tenant,'actor_id',actor,'outcome','unknown','status','unknown'); END IF;
   -- Preserve stored receipt and business state; expose explicit terminal lookup status only on the read adapter.
-  RETURN d||jsonb_build_object('status',CASE WHEN d->>'ok'='true' THEN 'committed' ELSE 'rejected' END,'draft_status',d->'status');
+  IF d->'ok'='true'::jsonb AND d->'committed'='true'::jsonb AND d->>'outcome'='committed' AND d->>'status'='Draft' THEN
+   RETURN d||jsonb_build_object('status','committed','draft_status',d->'status');
+  END IF;
+  -- A definitive rejection must be identical to the original stored failure.
+  -- Never turn malformed or unresolved evidence into a terminal outcome.
+  RETURN d;
  END IF;
  IF op IN ('capabilities','setup_create') THEN
   IF root IS NOT NULL OR ver IS NOT NULL OR exp IS NOT NULL THEN RAISE EXCEPTION 'Unexpected create or capability scope' USING ERRCODE='22023'; END IF;
