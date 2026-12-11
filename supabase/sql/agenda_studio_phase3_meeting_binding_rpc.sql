@@ -146,7 +146,7 @@ BEGIN
    OR jsonb_typeof(args->'pins') IS DISTINCT FROM 'array'
   THEN RAISE EXCEPTION 'Ordered agenda pin array required' USING ERRCODE='22023'; END IF;
   pins:=args->'pins';
-  IF jsonb_array_length(pins) NOT BETWEEN 1 AND 100 THEN RAISE EXCEPTION 'Invalid number of agenda pins' USING ERRCODE='22023'; END IF;
+  IF jsonb_array_length(pins)=0 THEN RAISE EXCEPTION 'Invalid number of agenda pins' USING ERRCODE='22023'; END IF;
   IF EXISTS(SELECT 1 FROM jsonb_array_elements(pins) p WHERE jsonb_typeof(p) IS DISTINCT FROM 'object')
   THEN RAISE EXCEPTION 'Invalid agenda pin' USING ERRCODE='22023'; END IF;
   IF EXISTS(SELECT 1 FROM jsonb_array_elements(pins) p WHERE
