@@ -278,6 +278,106 @@ def verify_phase(migrations,sql):
     return True
 
 
+LIFECYCLE_MIGRATION = "20261209125205_convay_widget_sql10_additive_lifecycle_minutes_distribution.sql"
+LIFECYCLE_GIT_BLOB = "b70f751f758794bcab8ba6238f8aa180ddbbc9f2"
+LIFECYCLE_EXPECTED = {
+    "convay_private.audit_minutes_distribution()": [
+        "d93d2b93f6cae0db752b3d5b3559857a",
+        "{postgres=X/postgres}",
+        "postgres"
+    ],
+    "convay_private.commit_lifecycle_action(text,uuid,text,uuid,bigint,jsonb)": [
+        "8efb14bd672f42b82722e4775e39f25e",
+        "{postgres=X/postgres,authenticated=X/postgres}",
+        "postgres"
+    ],
+    "convay_private.minutes_distribution_recipients(public.convay_entity_records,jsonb,text)": [
+        "39d91bc4f771c2174a7b78e814f78cf8",
+        "{postgres=X/postgres}",
+        "postgres"
+    ],
+    "convay_private.read_minutes_distribution(uuid,text,text)": [
+        "5683c9b1ed37d93a6ea21592fc93254f",
+        "{postgres=X/postgres,authenticated=X/postgres}",
+        "postgres"
+    ],
+    "convay_private.require_legacy_live_scope(text)": [
+        "a8152e7db8ed70d897ab993c4e517b5e",
+        "{postgres=X/postgres}",
+        "postgres"
+    ],
+    "public.convay_commit_lifecycle_action(text,uuid,text,uuid,bigint,jsonb)": [
+        "e43d1c45848706f545d66f74d49c21ac",
+        "{postgres=X/postgres,authenticated=X/postgres}",
+        "postgres"
+    ],
+    "public.convay_minutes_delivery_worker(text,text,jsonb)": [
+        "5131dda8e19cfbc7f43ea59fb0dfc112",
+        "{postgres=X/postgres,service_role=X/postgres}",
+        "postgres"
+    ],
+    "public.convay_read_minutes_distribution(uuid,text,text)": [
+        "289cd7fc06068a18dfd5c23b7302a148",
+        "{postgres=X/postgres,authenticated=X/postgres}",
+        "postgres"
+    ]
+}
+LIFECYCLE_PRIOR_LIVE = {
+    "convay_private.enforce_authoritative_live_meeting_writes()": [
+        "3e2d3e6ac07657759d31ac0599142271",
+        "{postgres=X/postgres}",
+        "postgres"
+    ],
+    "convay_private.invalidate_live_quorum_on_scope_change()": [
+        "c911ad4d5c633d67b324c50ca5e006fe",
+        "{postgres=X/postgres}",
+        "postgres"
+    ],
+    "public.convay_commit_live_attendance(uuid,text,text,text,bigint,text,boolean,text)": [
+        "d4203f17bf20ac10775acce6fe5a5e0e",
+        "{postgres=X/postgres,service_role=X/postgres}",
+        "postgres"
+    ],
+    "public.convay_read_live_attendance(uuid,text,text)": [
+        "db3dc24f2617257e35cbe4656bde8227",
+        "{postgres=X/postgres,service_role=X/postgres}",
+        "postgres"
+    ]
+}
+LIFECYCLE_TABLES = ["convay_private.lifecycle_commands","convay_private.minutes_distribution_jobs","convay_private.minutes_distribution_adapters","convay_private.minutes_distribution_events"]
+
+
+def verify_lifecycle(migrations,sql):
+    matched=[file for file in migrations if file.name==LIFECYCLE_MIGRATION]
+    if not matched:
+        return False
+    assert len(matched)==1
+    assert batch_source_hash(matched[0])==LIFECYCLE_GIT_BLOB
+    for sig,expected in {**LIFECYCLE_EXPECTED,**LIFECYCLE_PRIOR_LIVE}.items():
+        assert metadata(sql,sig)==expected,(sig,metadata(sql,sig))
+    for tab in LIFECYCLE_TABLES:
+        assert sql("select relrowsecurity from pg_class where oid='"+tab+"'::regclass;",tuples=True)=="t"
+        for role in ("anon","authenticated","service_role"):
+            assert sql("select not has_table_privilege('"+role+"','"+tab+"','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER');",tuples=True)=="t"
+    assert sql("select count(*) from pg_trigger where not tgisinternal and tgenabled='O' and tgrelid='convay_private.minutes_distribution_jobs'::regclass and tgname='convay_minutes_distribution_audit';",tuples=True)=="1"
+    print("HOSTED_SQL10_ADDITIVE_LIFECYCLE_EXACT_SOURCE_REPLAY_RLS_ACL_LIVE_PRESERVED_PASS",flush=True)
+    return True
+
+
+def apply_pending_live_scope_fixture(migrations,sql,root):
+    # Existing hosted additive lifecycle leaves the four live functions intact.
+    # Run the remaining frozen scope hardening only in the isolated lane,
+    # after proving legacy physical/virtual/hybrid closure with actual prior SQL.
+    assert verify_lifecycle(migrations,sql)
+    file=root/"supabase/sql/convay_lifecycle_transactions.sql"
+    assert batch_source_hash(file)=="0d99c8096cf92775ca5470c6a8ead602163d8ba2"
+    source=file.read_text()
+    marker="create or replace function public.convay_commit_live_attendance("
+    assert source.count(marker)==1 and source.rstrip().endswith("COMMIT;")
+    sql("BEGIN;\n"+source[source.index(marker):])
+    print("ISOLATED_ONLY_PENDING_LIVE_SCOPE_REPLACEMENT_APPLIED",flush=True)
+
+
 def metadata(sql, signature):
     return json.loads(sql(
         "select jsonb_build_array(md5(pg_get_functiondef(p.oid)),p.proacl::text,"
@@ -287,6 +387,9 @@ def metadata(sql, signature):
 
 
 def prepare(file, sql):
+    if file.name == LIFECYCLE_MIGRATION:
+        assert batch_source_hash(file)==LIFECYCLE_GIT_BLOB
+        return
     if file.name == PHASE_MIGRATION:
         assert batch_source_hash(file)==PHASE_GIT_BLOB
         return

@@ -134,6 +134,7 @@ print("SOURCE_MIGRATION_REPLAY_PASS", len(migrations), flush=True)
 hosted_runtime_present = hosted_template["verify_runtime"](migrations, sql)
 hosted_batch_present = hosted_template["verify_batch"](migrations, sql)
 hosted_phase_present = hosted_template["verify_phase"](migrations, sql)
+hosted_lifecycle_present = hosted_template["verify_lifecycle"](migrations, sql)
 
 
 
