@@ -797,6 +797,24 @@ BEGIN
  OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND record_id=mid AND revision=rev+1 AND payload->>'agenda_count'='1') THEN RAISE EXCEPTION 'C15 persisted readback mismatch';END IF;n:=n+1;
  IF public.convay_agenda_studio('meeting_bind_approved',q) IS DISTINCT FROM o THEN RAISE EXCEPTION 'C15 replay diverged';END IF;n:=n+1;
  IF public.convay_agenda_studio('result',q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','meeting_bind_approved','expected_version_no',1))) IS DISTINCT FROM o THEN RAISE EXCEPTION 'C15 result lookup diverged';END IF;n:=n+1;
+ -- Simulate a corrupted historical snapshot only inside a disposable fixture
+ -- subtransaction. Restore both its bytes and trigger state by rollback.
+ BEGIN
+  ALTER TABLE convay_private.studio_snapshots DISABLE TRIGGER studio_round_immutable;
+  UPDATE convay_private.studio_snapshots SET content=jsonb_set(content,'{root,agenda_title}',to_jsonb('C15 corrupted fixture'::text),false)
+  WHERE tenant_id=t AND root_id=q->>'root_id' AND version_no=(q->>'version_no')::int;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Single binding snapshot fixture missing'; END IF;
+  BEGIN
+   PERFORM public.convay_agenda_studio('meeting_bind_approved',q);
+   RAISE EXCEPTION 'Corrupted frozen content accepted by binding replay';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN
+   PERFORM public.convay_agenda_studio('result',q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','meeting_bind_approved','expected_version_no',1)));
+   RAISE EXCEPTION 'Corrupted frozen content accepted by binding recovery';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  RAISE EXCEPTION USING ERRCODE='P0901',MESSAGE='Rollback disposable integrity corruption fixture';
+ EXCEPTION WHEN SQLSTATE 'P0901' THEN NULL; END;
+ IF public.convay_agenda_studio('meeting_bind_approved',q) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Single receipt changed after fixture rollback'; END IF;n:=n+3;
  IF EXISTS(SELECT 1 FROM convay_private.studio_meeting_link_intent) OR has_function_privilege('authenticated','convay_private.studio_bind_approved_meeting(text,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Binding authority leaked';END IF;n:=n+1;
  UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=false WHERE singleton;
  RAISE NOTICE 'C15_EXISTING_MEETING_BINDING_RPC_PASS % cases',n;
@@ -851,6 +869,25 @@ BEGIN
  THEN RAISE EXCEPTION 'Complete ordered binding ACK required'; END IF;
  IF public.convay_agenda_studio('meeting_bind_approved_set',q) IS DISTINCT FROM ack OR public.convay_agenda_studio('result',lookup) IS DISTINCT FROM ack
  THEN RAISE EXCEPTION 'Meeting set replay or lost response lookup diverged'; END IF;
+ -- Corrupt the second snapshot with its asserted digest unchanged. Both exact
+ -- replay and result must reject the entire set rather than report success.
+ BEGIN
+  ALTER TABLE convay_private.studio_snapshots DISABLE TRIGGER studio_round_immutable;
+  UPDATE convay_private.studio_snapshots SET content=jsonb_set(content,'{root,agenda_title}',to_jsonb('C15 second corrupted fixture'::text),false)
+  WHERE tenant_id=t AND root_id=pins#>>'{1,agenda_root_id}' AND version_no=(pins#>>'{1,approved_version_no}')::int;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Meeting set snapshot fixture missing'; END IF;
+  BEGIN
+   PERFORM public.convay_agenda_studio('meeting_bind_approved_set',q);
+   RAISE EXCEPTION 'Corrupted second snapshot accepted by set replay';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN
+   PERFORM public.convay_agenda_studio('result',lookup);
+   RAISE EXCEPTION 'Corrupted second snapshot accepted by set recovery';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  RAISE EXCEPTION USING ERRCODE='P0901',MESSAGE='Rollback disposable integrity corruption fixture';
+ EXCEPTION WHEN SQLSTATE 'P0901' THEN NULL; END;
+ IF public.convay_agenda_studio('meeting_bind_approved_set',q) IS DISTINCT FROM ack OR public.convay_agenda_studio('result',lookup) IS DISTINCT FROM ack
+ THEN RAISE EXCEPTION 'Meeting set receipt changed after fixture rollback'; END IF;
  BEGIN
   PERFORM public.convay_agenda_studio('meeting_bind_approved_set',bad);
   RAISE EXCEPTION 'Changed payload reused a committed request';
