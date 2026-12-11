@@ -1176,4 +1176,46 @@ BEGIN
  UPDATE convay_private.studio_runtime_contract SET phase3_temporary_promotion_enabled=false WHERE singleton;
  RAISE NOTICE 'C16_TENANT_SCOPED_PERMANENT_DRAFT_PROMOTION_PASS % cases',n;
 END $$;
+
+\ir ../../sql/agenda_studio_phase3_temporary_lifecycle.sql
+-- Exercise exact authority consumption in the disposable fixture as well as
+-- the real trigger installation in the full-source replay.
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';a uuid:='11111111-1111-4111-8111-111111111111';b uuid:='22222222-2222-4222-8222-222222222222';c uuid:='33333333-3333-4333-8333-333333333333';
+ mid text:='c16-live-meeting';sid text:='c16-live-session';aid text:='TAGD-c16-live';iid text:='IA-c16-live';p jsonb;n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true,phase3_temporary_promotion_enabled=false WHERE singleton;
+ INSERT INTO public.convay_permissions VALUES('mtg_view','Active'),('mtg_update','Active'),('mtg_join','Active') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_role_permissions VALUES(1,'mtg_view'),(1,'mtg_update'),(1,'mtg_join') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES
+ ('bms.meetings',mid,t,a,jsonb_build_object('id',mid,'meeting_id',mid,'approval_status','In Progress','governance_body_id','body-1','chairperson_user_id',a::text,'meeting_type','Regular')),
+ ('bms.liveSessions',sid,t,a,jsonb_build_object('id',sid,'meeting_id',mid,'session_status','active'));
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.convay_entity_records'::regclass AND tgfoid='convay_private.deny_unactivated_tenant_claim()'::regprocedure AND NOT tgisinternal) THEN
+  CREATE TRIGGER convay_a0_test_ten_staging_guard BEFORE INSERT OR UPDATE ON public.convay_entity_records FOR EACH ROW EXECUTE FUNCTION convay_private.deny_unactivated_tenant_claim();
+ END IF;
+ BEGIN PERFORM public.convay_create_temporary_agenda(mid,sid,aid,iid,'Live test','Exact text');RAISE EXCEPTION 'Disabled C16 creation accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_temporary_promotion_enabled=true WHERE singleton;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM public.convay_create_temporary_agenda(mid,sid,aid,iid,'Live test','Exact text');RAISE EXCEPTION 'Foreign tenant creation accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ BEGIN PERFORM public.convay_create_temporary_agenda(mid,'wrong-session',aid,iid,'Live test','Exact text');RAISE EXCEPTION 'Wrong active session accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ IF public.convay_create_temporary_agenda(mid,sid,aid,iid,'Live test','Exact text')<>3 THEN RAISE EXCEPTION 'Temporary pair creation failed';END IF;n:=n+1;
+ IF public.convay_create_temporary_agenda(mid,sid,aid,iid,'Live test','Exact text')<>3 OR (SELECT count(*) FROM public.convay_entity_records WHERE record_id IN(aid,iid))<>2 THEN RAISE EXCEPTION 'Exact replay duplicated source';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_create_temporary_agenda(mid,sid,aid,iid,'Changed text','Exact text');RAISE EXCEPTION 'Changed request replay accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ SELECT payload INTO STRICT p FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND record_id=aid;
+ IF p->>'approval_status' IS DISTINCT FROM 'Pending Approval' OR p->>'source_session_id' IS DISTINCT FROM sid OR p->>'source_interaction_id' IS DISTINCT FROM iid OR p->>'confidentiality' IS DISTINCT FROM 'Confidential' THEN RAISE EXCEPTION 'Source readback mismatch';END IF;n:=n+1;
+ BEGIN UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{source_session_id}','"forged"') WHERE entity_key='bms.agenda' AND record_id=aid;RAISE EXCEPTION 'Source mutation accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('approval_status','Approved','approval_history',(p->'approval_history')||jsonb_build_array(jsonb_build_object('action','approve','status','Approved','prev_status','Pending Approval'))) WHERE entity_key='bms.agenda' AND record_id=aid;RAISE EXCEPTION 'Live review accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{session_status}','"ended"') WHERE entity_key='bms.liveSessions' AND record_id=sid;
+ UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{approval_status}','"Completed"') WHERE entity_key='bms.meetings' AND record_id=mid;
+ PERFORM set_config('test.actor',b::text,true);
+ UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('approval_status','Approved','approval_history',(p->'approval_history')||jsonb_build_array(jsonb_build_object('action','approve','status','Approved','prev_status','Pending Approval'))) WHERE entity_key='bms.agenda' AND record_id=aid;
+ IF NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND record_id=aid AND payload->>'approval_status'='Approved' AND payload->'approval_history'->-1->>'actor_id'=b::text) THEN RAISE EXCEPTION 'Closed review or actor evidence failed';END IF;n:=n+1;
+ IF EXISTS(SELECT 1 FROM convay_private.studio_temporary_write_intent) OR has_table_privilege('authenticated','convay_private.studio_temporary_write_intent','INSERT') OR has_function_privilege('anon','public.convay_create_temporary_agenda(text,text,text,text,text,text)','EXECUTE') THEN RAISE EXCEPTION 'Temporary authority leaked';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_temporary_promotion_enabled=false WHERE singleton;
+ RAISE NOTICE 'C16_TEMPORARY_CREATION_AND_CLOSED_REVIEW_PASS % cases',n;
+END $$;
 ROLLBACK;

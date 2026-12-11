@@ -17,7 +17,7 @@ tenant, foreign, mt, ct, ot, rt, anon, rid, rootid, scoped = (ns[x] for x in ("t
 # No fixture trigger substitutions. The actual legacy functions and tracker
 # must accept the narrowly scoped compatibility changes or the test fails.
 names = ["frozen_round", "comments_history", "history_inbox", "submit_vote", "lifecycle", "revision", "revision_legacy_compat", "ai", "public_boundary", "transfer_gateway"]
-install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_browser.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_notification_delivery.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_frozen_attachment.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_binding_rpc.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_draft_archive.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_submission.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_publication.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_temporary_promotion.sql").read_text()
+install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_browser.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_notification_delivery.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_frozen_attachment.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_binding_rpc.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_draft_archive.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_submission.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_publication.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_temporary_promotion.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_temporary_lifecycle.sql").read_text()
 release_sql = install + "\nNOTIFY pgrst, 'reload schema';\n"
 before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + release_sql + "\nROLLBACK;")
@@ -179,6 +179,13 @@ for token in (mt,ct,ot,rt,anon):
     ns["rpc"]("convay_agenda_publication_verified",token,publication,(401,403,404))
 ns["ns"]["call"]("/rest/v1/rpc/convay_agenda_publication_verified",service,publication,expected=(403,),service_call=True)
 print("C07_C08_FULL_SOURCE_PUBLICATION_DISABLED_AND_AUTH_DENIAL_PASS",flush=True)
+
+# Real authenticated HTTP callers cannot create a temporary agenda without an
+# actual authorized tenant meeting and enabled C16; never trust browser scope.
+temp_create={"p_meeting_id":"missing-source","p_session_id":"missing-session","p_agenda_id":"TAGD-invalid","p_interaction_id":"IA-invalid","p_title":"Temporary candidate","p_description":""}
+for token in (mt,ct,ot,rt,anon):
+    ns["rpc"]("convay_create_temporary_agenda",token,temp_create,(400,401,403,404))
+print("C16_FULL_SOURCE_TEMPORARY_CREATE_AUTH_DENIAL_PASS",flush=True)
 
 # Only the exact rehearsed, disabled SQL is exported. No fixture IDs, auth secrets
 # or local data are part of the release artifacts.

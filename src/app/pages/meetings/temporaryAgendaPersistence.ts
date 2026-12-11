@@ -119,7 +119,15 @@ export async function createTemporaryAgendaAtomic(input: TempInput): Promise<str
     const intent=beginDurableActionIntent(scope,{payloadFingerprint:fingerprint});
     const ops=buildTemporaryAgendaOperations(input,session.record_id,intent.requestId,intent.createdAt);
     try {
-      await convayAuth.applyBatch(ops);
+      if(meta.tenant_id) {
+        await convayAuth.createTenantTemporaryAgenda({
+          meetingId:input.meetingId,sessionId:session.record_id,
+          agendaId:ops[0].record_id!,interactionId:ops[2].record_id!,
+          title:input.title.trim(),description:input.description.trim(),
+        });
+      } else {
+        await convayAuth.applyBatch(ops);
+      }
       const confirmed=await checkPair(intent.requestId);
       if(!confirmed) throw new Error("Temporary agenda has not been confirmed by readback.");
       clearDurableActionIntent(scope);return confirmed;

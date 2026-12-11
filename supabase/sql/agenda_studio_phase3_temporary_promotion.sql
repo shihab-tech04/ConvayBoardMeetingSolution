@@ -103,6 +103,10 @@ BEGIN
   -- template confirmation or meeting binding. Maker must explicitly select To.
   SELECT COALESCE(jsonb_object_agg(key,value),'{}') INTO patch FROM jsonb_each(src.payload)
   WHERE key IN ('agenda_title','meeting_type','agenda_category','submitting_division','purpose','priority','confidentiality','estimated_duration','preferred_meeting_date','voting_required','proposed_decision','financial_impact','description','background_summary') AND value<>'null'::jsonb;
+  -- Legacy live temporary items store the purpose label in the category field.
+  -- Preserve their immutable source. The independent Studio draft keeps its
+  -- existing Governance default rather than passing an invalid category value.
+  IF patch->>'agenda_category'='For Discussion' AND patch->>'purpose'='For Discussion' THEN patch:=patch-'agenda_category';END IF;
   patch:=convay_private.studio_validate_field_patch(patch,1,conf);
   IF patch->>'agenda_title' IS NULL THEN RAISE EXCEPTION 'Source title unavailable' USING ERRCODE='22023';END IF;
   IF patch?'description' THEN patch:=jsonb_set(patch,'{description}',to_jsonb(convay_private.studio_sanitize_rich_text(patch->>'description')));END IF;
