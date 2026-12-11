@@ -698,6 +698,10 @@ export function Register4ListPage({
     }
   }
 
+  const agendaStudioCreateReady =
+    studio.backendCapabilities.probed &&
+    studio.backendCapabilities.authoritativeWriteReadAvailable;
+
   function openAdd() {
     // Mirror the SQL registry's agd_submit capability. A read-only user must
     // never be sent into a form that can only fail on Save.
@@ -707,6 +711,10 @@ export function Register4ListPage({
     }
     if (registry.loading || registry.error) {
       toast.error("Agenda data is not ready. Refresh it before creating an agenda.");
+      return;
+    }
+    if (!agendaStudioCreateReady) {
+      toast.error(AGENDA_STUDIO_COPY[locale].messages.studioWriteUnavailable);
       return;
     }
     captureRegisterContext();
@@ -2446,12 +2454,32 @@ export function Register4ListPage({
             </div>
             <div className="table-page__actions" style={{ display: "flex", alignItems: "center", gap: 8 }}>
               {activeView === "all" && hasPermission("create") && !registry.error && (
-                <Button type="button" variant="primary" size="lg" leadingIcon={Plus} onClick={openAdd}>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="lg"
+                  leadingIcon={Plus}
+                  onClick={openAdd}
+                  disabled={!agendaStudioCreateReady}
+                  title={!agendaStudioCreateReady ? AGENDA_STUDIO_COPY[locale].messages.createUnavailableNotice : undefined}
+                  aria-describedby={!agendaStudioCreateReady && studio.backendCapabilities.probed ? "agenda-create-unavailable" : undefined}
+                >
                   {copy.createAgenda}
                 </Button>
               )}
             </div>
           </div>
+          {activeView === "all" && hasPermission("create") && !registry.error &&
+            studio.backendCapabilities.probed && !agendaStudioCreateReady && (
+              <p
+                id="agenda-create-unavailable"
+                role="status"
+                aria-live="polite"
+                style={{ margin: "8px 0 0", fontSize: 13, color: "var(--color-text-secondary)" }}
+              >
+                {copy.messages.createUnavailableNotice}
+              </p>
+            )}
         </div>
 
         {registry.error && (
