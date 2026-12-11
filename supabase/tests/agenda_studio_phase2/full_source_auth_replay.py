@@ -18,11 +18,15 @@ tenant, foreign, mt, ct, ot, rt, anon, rid, rootid, scoped = (ns[x] for x in ("t
 # must accept the narrowly scoped compatibility changes or the test fails.
 names = ["frozen_round", "comments_history", "history_inbox", "submit_vote", "lifecycle", "revision", "revision_legacy_compat", "ai", "public_boundary", "transfer_gateway"]
 install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_browser.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_notification_delivery.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_frozen_attachment.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_binding_rpc.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_draft_archive.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_submission.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_publication.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_temporary_promotion.sql").read_text()
+release_sql = install + "\nNOTIFY pgrst, 'reload schema';\n"
 before = sql(inventory, tuples=True)
-sql("BEGIN;\n" + install + "\nROLLBACK;")
+sql("BEGIN;\n" + release_sql + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
-sql("BEGIN;\n" + install + "\nCOMMIT;")
+sql("BEGIN;\n" + release_sql + "\nCOMMIT;")
 after = sql(inventory, tuples=True)
+# Every runtime enable flag must be false on the exact installed release SQL.
+assert sql("select count(*) from convay_private.studio_runtime_contract c cross join lateral jsonb_each(to_jsonb(c)) f where f.key like '%_enabled' and f.value is distinct from 'false'::jsonb;", tuples=True) == "0"
+assert sql("select count(*) from convay_private.studio_tenant_activation where enabled;", tuples=True) == "0"
 allowed_functions = {"studio_authenticated_entry", "studio_guard_registry_write", "studio_guard_registry_mutation", "studio_guard_attachment_pin", "studio_attachment_object", "studio_claim_transfer_ticket", "studio_read_draft", "studio_resolve_tenant_context", "deny_unactivated_tenant_claim", "studio_dispatch_phase1_internal", "guard_agenda_role_and_parent_approval", "guard_approved_agenda_content", "enforce_entity_state_transition", "track_entity_change"}
 missing = [json.loads(x) for x in set(before.splitlines()) - set(after.splitlines())]
 for row in missing:
@@ -175,3 +179,16 @@ for token in (mt,ct,ot,rt,anon):
     ns["rpc"]("convay_agenda_publication_verified",token,publication,(401,403,404))
 ns["ns"]["call"]("/rest/v1/rpc/convay_agenda_publication_verified",service,publication,expected=(403,),service_call=True)
 print("C07_C08_FULL_SOURCE_PUBLICATION_DISABLED_AND_AUTH_DENIAL_PASS",flush=True)
+
+# Only the exact rehearsed, disabled SQL is exported. No fixture IDs, auth secrets
+# or local data are part of the release artifacts.
+if len(sys.argv) > 4:
+    import subprocess
+    artifact_dir = Path(sys.argv[4])
+    artifact_dir.mkdir(parents=True, exist_ok=False)
+    migration = artifact_dir / "agenda_studio_phase2_3_disabled.sql"
+    migration.write_bytes(release_sql.encode("utf-8"))
+    digest = hashlib.sha256(migration.read_bytes()).hexdigest()
+    (artifact_dir / "SHA256SUMS").write_text(f"{digest}  {migration.name}\n", encoding="utf-8")
+    provenance = {label: subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip() for label, checkout in (("baseline", Path(sys.argv[2]).resolve()), ("candidate", candidate))}
+    (artifact_dir / "source.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")

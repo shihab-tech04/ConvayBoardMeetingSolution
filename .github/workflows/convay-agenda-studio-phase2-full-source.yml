@@ -70,7 +70,16 @@ jobs:
       - name: Replay exact Main schema and exercise candidate
         run: |
           set -euo pipefail
-          python3 candidate/supabase/tests/agenda_studio_phase2/full_source_auth_replay.py "$RUNNER_TEMP/convay-local.env" "$GITHUB_WORKSPACE/base-source"
+          python3 candidate/supabase/tests/agenda_studio_phase2/full_source_auth_replay.py "$RUNNER_TEMP/convay-local.env" "$GITHUB_WORKSPACE/base-source" "$RUNNER_TEMP/convay-agenda-phase1-release" "$RUNNER_TEMP/convay-agenda-phase2-release"
+      - name: Verify exact rehearsed disabled SQL checksums
+        run: |
+          (cd "$RUNNER_TEMP/convay-agenda-phase1-release" && sha256sum -c SHA256SUMS)
+          (cd "$RUNNER_TEMP/convay-agenda-phase2-release" && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: convay-agenda-phase2-3-disabled-release-sql
+          path: ${{ runner.temp }}/convay-agenda-phase2-release/
+          if-no-files-found: error
       - name: Stop disposable services
         if: always()
         run: |
