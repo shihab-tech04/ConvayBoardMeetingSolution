@@ -114,6 +114,13 @@ BEGIN
  IF jsonb_array_length(out->'versions')<>2 OR out->'versions'->0->>'version_no'<>'2' THEN RAISE EXCEPTION 'Frozen history list incorrect %',out;END IF;n:=n+1;
  out:=convay_private.studio_compare_frozen_versions(t,r,1,2);
  IF out->>'root_changed'<>'true' OR out->'item_changes'->0->>'item_id'<>'phase2-item' OR out->'item_changes'->0->>'kind'<>'changed' THEN RAISE EXCEPTION 'Stable version diff incorrect %',out;END IF;n:=n+1;
+ -- These structural fixtures deliberately lack certified canonical content.
+ -- A private diff can exercise stable IDs, but the consumer route must deny it.
+ BEGIN
+  PERFORM convay_private.studio_dispatch_frozen_read(t,'version_compare',jsonb_build_object(
+   'request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'args',jsonb_build_object('version_a',1,'version_b',2)));
+  RAISE EXCEPTION 'Invalid frozen content was returned by comparison';
+ EXCEPTION WHEN check_violation THEN NULL; END;n:=n+1;
  IF convay_private.studio_list_frozen_versions(t,r,2)->'versions'->0->>'version_no'<>'1' THEN RAISE EXCEPTION 'Version cursor incorrect';END IF;n:=n+1;
  BEGIN PERFORM convay_private.studio_read_frozen_version(t,r,3);RAISE EXCEPTION 'Unsent draft exposed as history';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
  SELECT event_id INTO ev FROM convay_private.studio_events WHERE tenant_id=t AND root_id=r AND version_no=1 AND action='comment_post' AND actor_id=b;
@@ -921,6 +928,14 @@ BEGIN
  PERFORM set_config('test.actor',a::text,true);
  IF x->>'status'='Partially Approved' THEN x:=convay_private.studio_review_decision(t,r,2,gen_random_uuid(),x->'revision','{"decision":"approved"}');END IF;
  IF x->>'status' IS DISTINCT FROM 'Approved' OR (SELECT content FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1) IS DISTINCT FROM prior THEN RAISE EXCEPTION 'V2 reapproval or historical integrity failed %',x;END IF;n:=n+1;
+ x:=convay_private.studio_dispatch_frozen_read(t,'version_compare',jsonb_build_object(
+  'request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'args',jsonb_build_object('version_a',1,'version_b',2)));
+ IF x->'data'->'root_changed' IS DISTINCT FROM 'true'::jsonb
+ OR x#>>'{data,before,content,root,agenda_title}' IS DISTINCT FROM 'Atomic submission fixture'
+ OR x#>>'{data,after,content,root,agenda_title}' IS DISTINCT FROM 'Revised title'
+ OR x#>>'{data,after,content_sha256}' IS DISTINCT FROM h
+ THEN RAISE EXCEPTION 'Exact two-round comparison failed'; END IF;n:=n+1;
+ RAISE NOTICE 'C11_EXACT_TWO_ROUND_COMPARISON_PASS';
  UPDATE convay_private.studio_runtime_contract SET phase2_submission_enabled=false WHERE singleton;
  RAISE NOTICE 'C07_C10_TRUSTED_RENDER_RESUBMIT_REAPPROVE_PASS % cases',n;
 END $$;

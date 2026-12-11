@@ -133,7 +133,13 @@ export function createAgendaAiHandler(deps:Dependencies){
     const claims=await resolve();const manifest=JSON.stringify(claims);const attachmentText:string[]=[];
     for(let i=0;i<claims.length;i++){
      const read=await deps.readAttachment!(async()=>{const fresh=await resolve();if(JSON.stringify(fresh)!==manifest)return fail(409,"Attachment identity changed.");return fresh[i];});
-     const value=new TextDecoder("utf-8",{fatal:true}).decode(read.bytes);
+     let value:string;
+     try {
+      value=new TextDecoder("utf-8",{fatal:true}).decode(read.bytes);
+     } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      return fail(400,"Attachment is not valid UTF-8 text.");
+     }
      if(!value.trim()||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value))return fail(400,"Attachment contains unsupported text.");
      attachmentText.push(value);
     }

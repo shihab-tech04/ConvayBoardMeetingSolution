@@ -337,6 +337,10 @@ BEGIN
    OR jsonb_typeof(args->'version_b') IS DISTINCT FROM 'number' OR args->>'version_b' !~ '^[1-9][0-9]{0,8}$'
   THEN RAISE EXCEPTION 'Exact comparison versions required' USING ERRCODE='22023'; END IF;
   other_no:=(args->>'version_b')::int;
+  -- The comparison exposes both snapshots. Apply the exact-open integrity
+  -- gate to each side before returning either source or the computed diff.
+  PERFORM convay_private.studio_project_frozen_snapshot(p_tenant,r,ver);
+  PERFORM convay_private.studio_project_frozen_snapshot(p_tenant,r,other_no);
   d:=convay_private.studio_compare_frozen_versions(p_tenant,r,ver,other_no);
  ELSIF p_operation='comments_read' THEN
   IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k NOT IN ('item_id','cursor'))
