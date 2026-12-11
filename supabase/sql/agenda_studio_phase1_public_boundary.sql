@@ -66,7 +66,7 @@ REVOKE ALL ON FUNCTION convay_private.studio_resolve_tenant_context(text,jsonb) 
 CREATE FUNCTION convay_private.studio_capability_registry() RETURNS jsonb
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' AS $$
  SELECT jsonb_build_object('contract_revision','v2.0','enabled',c.phase1_enabled,
-  'operations',CASE WHEN c.phase1_enabled THEN '["capabilities","result","setup_create","setup_update","draft_read","draft_save_batch","item_mutate","recipients_search","template_confirm"]'::jsonb ELSE '[]'::jsonb END,
+  'operations',CASE WHEN c.phase1_enabled THEN '["capabilities","result","setup_create","setup_update","draft_read","draft_list","draft_save_batch","item_mutate","recipients_search","template_confirm"]'::jsonb ELSE '[]'::jsonb END,
   'private_upload_staging',false,'template_hash_confirmation',c.phase1_enabled,
   'trusted_storage_origins','[]'::jsonb,'signed_url_requires_expiry',true,
   'reason',CASE WHEN c.phase1_enabled THEN 'Private attachment transfer not activated' ELSE 'Phase 1 candidate not activated' END)
