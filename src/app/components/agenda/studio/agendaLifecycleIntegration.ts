@@ -2147,6 +2147,7 @@ export async function promoteTemporaryAgendaToStudio(params: {
       sourceTempAgendaId: string;
       sourceMeetingId: string;
       revision: string;
+      immutableSourceVerified?: true;
     }
   | { ok: false; error: string }
 > {
@@ -2181,6 +2182,9 @@ export async function promoteTemporaryAgendaToStudio(params: {
     source_meeting_id?: string | null;
     approval_status?: string;
     source_revision?: string | number;
+    source_unchanged?: boolean;
+    source_sha256?: string;
+    promoted_revision?: string | number;
   }>(
     "temp_agenda_promote",
     {
@@ -2240,6 +2244,70 @@ export async function promoteTemporaryAgendaToStudio(params: {
   }
 
   const nextRev = toRevisionDecimalString(res.data?.source_revision);
+  // C16 creates a new independent draft without mutating the historical source.
+  // Accept an unchanged source only when the exact persisted receipt and
+  // authorized Studio draft both prove the same immutable provenance.
+  if (res.data?.source_unchanged !== undefined) {
+    const promotedRevision = toRevisionDecimalString(res.data.promoted_revision);
+    const sourceHash = res.data.source_sha256;
+    const exactTenant = res.tenant_id;
+    const invalid = { ok: false as const, error: "Immutable promotion provenance or authorized draft readback could not be verified. Retry safely to confirm." };
+    if (
+      res.data.source_unchanged !== true ||
+      !nextRev || compareRevisionDecimalStrings(nextRev, normalizedExpectedRev) !== 0 ||
+      res.revision !== nextRev ||
+      res.root_id !== tempAgenda.id || res.version_no !== 1 ||
+      !exactTenant || (normalizedTenant && exactTenant !== normalizedTenant) ||
+      !promotedRevision || typeof sourceHash !== "string" || !SHA256_HEX_REGEX.test(sourceHash) ||
+      res.data.approval_status !== "Draft" ||
+      !["committed", "no_op", "unchanged"].includes(res.status ?? "")
+    ) return invalid;
+
+    try {
+      const receipt = await rpcClient.lookupOperationResult<typeof res.data>(
+        effectiveRequestId, tempAgenda.id, signal, "temp_agenda_promote", 1, exactTenant,
+      );
+      if (!receipt.ok || receipt.request_id !== effectiveRequestId ||
+          receipt.root_id !== tempAgenda.id || receipt.version_no !== 1 ||
+          receipt.tenant_id !== exactTenant || receipt.revision !== nextRev ||
+          !["committed", "no_op", "unchanged"].includes(receipt.status ?? "") ||
+          receipt.data?.source_unchanged !== true ||
+          receipt.data?.promoted_agenda_id !== promotedId ||
+          receipt.data?.source_temp_agenda_id !== returnedSourceTempId ||
+          receipt.data?.source_meeting_id !== returnedSourceMeetingId ||
+          receipt.data?.source_revision !== nextRev ||
+          receipt.data?.source_sha256 !== sourceHash ||
+          toRevisionDecimalString(receipt.data?.promoted_revision) !== promotedRevision ||
+          receipt.data?.approval_status !== "Draft") return invalid;
+
+      const readId = createStudioRequestId();
+      const readback = await rpcClient.invoke<{
+        root?: Record<string, unknown>;
+        revisions?: Record<string, string | number>;
+      }>("draft_read", {
+        request_id: readId, root_id: promotedId, version_no: 1,
+        tenant_id: exactTenant, expected_revision: null, args: {},
+      }, signal);
+      if (!readback.ok || readback.request_id !== readId ||
+          readback.root_id !== promotedId || readback.version_no !== 1 ||
+          readback.tenant_id !== exactTenant) return invalid;
+      const root = readback.data?.root;
+      const readRev = toRevisionDecimalString(readback.data?.revisions?.[promotedId]);
+      if (!root || root.id !== promotedId || root.tenant_id !== exactTenant ||
+          root.studio_root_id !== promotedId || root.studio_version_no !== 1 ||
+          root.is_temporary !== false || root.approval_status !== "Draft" ||
+          root.source_temporary_agenda_id !== returnedSourceTempId ||
+          root.source_meeting_id !== returnedSourceMeetingId ||
+          root.source_temporary_revision !== nextRev ||
+          root.source_temporary_sha256 !== sourceHash ||
+          !readRev || compareRevisionDecimalStrings(readRev, promotedRevision) < 0) return invalid;
+    } catch {
+      return invalid;
+    }
+    return { ok: true, promotedAgendaId: promotedId, sourceTempAgendaId: returnedSourceTempId,
+      sourceMeetingId: returnedSourceMeetingId, revision: nextRev, immutableSourceVerified: true };
+  }
+
   const revAdvancedOrCorrelatedNoop =
     nextRev !== null &&
     (compareRevisionDecimalStrings(nextRev, normalizedExpectedRev) > 0 ||

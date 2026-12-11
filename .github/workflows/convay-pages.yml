@@ -2,7 +2,7 @@ name: Convay Board Meeting — GitHub Pages
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'sql/agenda-studio-phase1-contract-foundation']
   push:
     branches: [main]
   workflow_dispatch:
