@@ -33,3 +33,41 @@ describe("mounted C15 scheduling recovery",()=>{
   expect(readDurableActionIntent(scope)).toBeNull();expect(refresh).toHaveBeenCalledTimes(1);
  });
 });
+
+describe("C15 scheduling authorization and durable recovery behavior",()=>{
+ it.each(["rpcAvailable","c15MeetingBindSetAvailable","c15MeetingScheduleAvailable"] as const)("denies %s before any planning read or mutation",async(key)=>{
+  vi.stubGlobal("crypto",webcrypto);
+  const invoke=vi.fn(),readDraft=vi.fn(),readScheduled=vi.fn(),refresh=vi.fn();
+  await expect(finalizeStudioSchedule({scope,pins,rpcClient:{invoke} as AgendaStudioRpcTransport,capabilities:{...caps,[key]:false},readDraft,readScheduled,refresh})).rejects.toThrow("unavailable");
+  expect(invoke).not.toHaveBeenCalled();expect(readDraft).not.toHaveBeenCalled();
+  expect(readScheduled).not.toHaveBeenCalled();expect(refresh).not.toHaveBeenCalled();
+  expect(readDurableActionIntent(scope)).toBeNull();
+ });
+ it.each([
+  {...draft,tenantId:"other"},
+  {...draft,meeting:{...draft.meeting,approval_status:"Scheduled"}},
+  {...draft,agendas:scheduled.agendas},
+  {...draft,revision:0},
+ ])("rejects an invalid authoritative planning draft without issuing a request",async(bad)=>{
+  vi.stubGlobal("crypto",webcrypto);
+  const invoke=vi.fn(),readScheduled=vi.fn(),refresh=vi.fn();
+  await expect(finalizeStudioSchedule({scope,pins,rpcClient:{invoke} as AgendaStudioRpcTransport,capabilities:caps,readDraft:async()=>bad,readScheduled,refresh})).rejects.toThrow();
+  expect(invoke).not.toHaveBeenCalled();expect(readScheduled).not.toHaveBeenCalled();expect(refresh).not.toHaveBeenCalled();
+  expect(readDurableActionIntent(scope)).toBeNull();
+ });
+ it("keeps the original recovery identity on mismatched pins or scheduled readback",async()=>{
+  vi.stubGlobal("crypto",webcrypto);
+  const invoke=vi.fn().mockImplementation(async(_op,req)=>receipt(req.request_id));
+  const readDraft=vi.fn().mockResolvedValue(draft);
+  const readScheduled=vi.fn().mockResolvedValueOnce({...scheduled,agendas:[{...scheduled.agendas[0],snapshot_sha256:"b".repeat(64)}]}).mockResolvedValueOnce(scheduled);
+  const refresh=vi.fn().mockResolvedValue(undefined);
+  const p={scope,pins,rpcClient:{invoke} as AgendaStudioRpcTransport,capabilities:caps,readDraft,readScheduled,refresh};
+  await expect(finalizeStudioSchedule(p)).rejects.toThrow("different frozen agenda set");
+  const pending=readDurableActionIntent(scope);expect(pending?.expectedRevision).toBe(4);expect(refresh).not.toHaveBeenCalled();
+  await expect(finalizeStudioSchedule({...p,pins:[{...pins[0],approved_version_no:2}]})).rejects.toThrow("unresolved results");
+  expect(invoke).toHaveBeenCalledTimes(1);expect(readDurableActionIntent(scope)?.requestId).toBe(pending?.requestId);
+  await expect(finalizeStudioSchedule(p)).resolves.toMatchObject({scheduled:true,meetingRevision:"6"});
+  expect(invoke.mock.calls[1][1]).toEqual(invoke.mock.calls[0][1]);expect(readDraft).toHaveBeenCalledTimes(1);
+  expect(refresh).toHaveBeenCalledTimes(1);expect(readDurableActionIntent(scope)).toBeNull();
+ });
+});

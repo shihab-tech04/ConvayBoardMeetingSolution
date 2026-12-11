@@ -39,7 +39,7 @@ export async function finalizeStudioSchedule(p:{
  rpcClient:AgendaStudioRpcTransport;capabilities:AgendaStudioBackendCapabilities;
  readDraft:()=>Promise<Snapshot>;readScheduled:()=>Promise<Snapshot>;refresh:()=>Promise<void>;
 }){
-  if(!p.scope.tenantId||!p.scope.actorUserId||!p.scope.recordId||!p.capabilities.c15MeetingScheduleAvailable||!p.capabilities.c15MeetingBindSetAvailable)throw Error("Authorized tenant-scoped scheduling is unavailable.");
+  if(!p.scope.tenantId||!p.scope.actorUserId||!p.scope.recordId||!p.capabilities.rpcAvailable||!p.capabilities.c15MeetingScheduleAvailable||!p.capabilities.c15MeetingBindSetAvailable)throw Error("Authorized tenant-scoped scheduling is unavailable.");
   const fp=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(p.pins)))),x=>x.toString(16).padStart(2,"0")).join("");
   if(!acquireDurableActionLease(p.scope))throw Error("A meeting scheduling request is already active in another tab.");
   try{

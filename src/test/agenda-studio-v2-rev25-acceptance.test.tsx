@@ -1118,11 +1118,19 @@ describe("Rev25 P0 — C15 Atomic meeting_bind_approved_set & Result Recovery", 
   it("OnlineReturnRegisterPage preserves non-final Draft planning state and uses atomic set binding without falsely marking Scheduled", () => {
     const src = readFileSync("src/app/pages/return-register/OnlineReturnRegisterPage.tsx", "utf8");
     expect(src).toContain('const effectiveApprovalStatus = hasStudioAgendaSelection ? "Draft" : approvalStatus;');
-    expect(src).toContain("studioBindReqIdsRef");
-    expect(src).toContain("bindApprovedAgendaVersionSetToMeeting({");
+    const schedule = readFileSync("src/app/pages/return-register/meetingStudioSchedule.ts", "utf8");
+    expect(src).toContain("readDurableActionIntent(scope)");
+    expect(src).toContain("await finalizeStudioSchedule({");
     expect(src).not.toContain("bindApprovedAgendaVersionToMeeting(");
-    expect(src).toContain('preBindStatus !== "Draft"');
-    expect(src).toContain("Final scheduling awaits an authorized meeting finalization contract");
+    expect(src).toContain("c15MeetingScheduleAvailable");
+    expect(schedule).toContain("beginDurableActionIntent(p.scope");
+    expect(schedule).toContain("requestId:intent.requestId");
+    expect(schedule).toContain('d.meeting.approval_status!=="Draft"');
+    expect(schedule).toContain("await bindApprovedAgendaVersionSetToMeeting({");
+    expect(schedule).toContain("scheduleNow:true");
+    expect(schedule).toContain("assertExactScheduledStudioSnapshot(await p.readScheduled()");
+    expect(schedule.indexOf("await p.refresh();")).toBeLessThan(schedule.lastIndexOf("clearDurableActionIntent(p.scope);"));
+    expect(src.indexOf('toast.success("Approved Studio agenda set bound and meeting scheduled.")')).toBeGreaterThan(src.lastIndexOf("await finalizeStudioSchedule({"));
   });
 });
 
