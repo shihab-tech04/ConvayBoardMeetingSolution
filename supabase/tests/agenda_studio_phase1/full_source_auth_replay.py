@@ -64,6 +64,31 @@ release_sql = install + "\n" + activation + "\nNOTIFY pgrst, 'reload schema';\n"
 sql("BEGIN;\n" + release_sql + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Complete release SQL did not roll back"
 print("STUDIO_PHASE1_RELEASE_SQL_ROLLBACK_PASS", flush=True)
+
+# Replay the exact versioned disabled production migrations before local tenant
+# fixtures exist. Do not replace the original per-contract tests below.
+production_migrations = [
+ ("20261211125103_convay_agenda_studio_phase1_disabled_foundation.sql","7f54d978ebd64ccecaa89d8591d1cda21d6451c802df9f46c597ae2346a17b1c"),
+ ("20261211125336_convay_agenda_studio_phase2_3_disabled_foundation.sql","6335721afb71ecbe904b1eea3d0bcb9e88626b3a413edb3a812821bb26a505ce"),
+ ("20261211125623_convay_agenda_studio_private_buckets.sql","45462e8243775e70de0e33ecc9afbc28a645aec9e0bc830c53b62a3fd73876bd"),
+]
+production_sql = []
+for filename, expected in production_migrations:
+    raw=(candidate/"supabase/migrations"/filename).read_bytes()
+    assert hashlib.sha256(raw).hexdigest()==expected, filename
+    production_sql.append(raw.decode("utf-8"))
+production_gate = """
+DO $installed$ BEGIN
+ IF EXISTS(SELECT 1 FROM convay_private.studio_runtime_contract c,LATERAL jsonb_each(to_jsonb(c)-'singleton') j WHERE j.value='true'::jsonb)
+ OR EXISTS(SELECT 1 FROM convay_private.studio_tenant_activation)
+ OR (SELECT count(*) FROM storage.buckets WHERE id IN ('agenda-staging','agenda-artifacts') AND NOT public AND file_size_limit=15728640)<>2
+ THEN RAISE EXCEPTION 'Production disabled install mismatch';END IF;
+END $installed$;
+"""
+sql("BEGIN;\n"+"\n".join(production_sql)+"\n"+production_gate+"\nROLLBACK;")
+assert sql(inventory, tuples=True)==before,"Versioned production migrations changed baseline on rollback"
+assert sql("select count(*) from storage.buckets where id in ('agenda-staging','agenda-artifacts');",tuples=True)=="0"
+print("STUDIO_EXACT_VERSIONED_PRODUCTION_INSTALL_ROLLBACK_PASS",flush=True)
 sql("BEGIN;\n" + install + "\nCOMMIT;")
 after = sql(inventory, tuples=True)
 assert set(before.splitlines()).issubset(set(after.splitlines())), "Existing application object changed by candidate installation"

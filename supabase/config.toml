@@ -21,3 +21,6 @@ verify_jwt = false
 [functions.convay-agenda-submit]
 # Authenticated trusted submission. The gateway also validates the user bearer.
 verify_jwt = true
+
+[functions.convay-agenda-ai]
+verify_jwt = true
