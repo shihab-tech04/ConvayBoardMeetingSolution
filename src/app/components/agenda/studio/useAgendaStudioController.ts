@@ -417,7 +417,7 @@ export function useAgendaStudioController({
     const abortCtrl = new AbortController();
     let cancelled = false;
     void studioRpcClient
-      .probeCapabilities(capabilityScopeKey, { signal: abortCtrl.signal })
+      .probeCapabilities(capabilityScopeKey, { signal: abortCtrl.signal, tenantId: explicitTenantId })
       .then((caps) => {
         if (!cancelled && !abortCtrl.signal.aborted && actorEpochRef.current === startActorEpoch) {
           setBackendCapabilities(caps);
@@ -427,16 +427,16 @@ export function useAgendaStudioController({
       cancelled = true;
       abortCtrl.abort();
     };
-  }, [composerManager, currentUser.id, activeTenantId, capabilityScopeKey, studioRpcClient]);
+  }, [composerManager, currentUser.id, activeTenantId, explicitTenantId, capabilityScopeKey, studioRpcClient]);
 
   const retryCapabilitiesProbe = useCallback(async (): Promise<AgendaStudioBackendCapabilities> => {
     const startActorEpoch = actorEpochRef.current;
-    const caps = await studioRpcClient.probeCapabilities(capabilityScopeKey, { forceRetry: true });
+    const caps = await studioRpcClient.probeCapabilities(capabilityScopeKey, { forceRetry: true, tenantId: explicitTenantId });
     if (actorEpochRef.current === startActorEpoch) {
       setBackendCapabilities(caps);
     }
     return caps;
-  }, [capabilityScopeKey, studioRpcClient]);
+  }, [capabilityScopeKey, explicitTenantId, studioRpcClient]);
 
   const aiTransport = useMemo(
     () => aiTransportOverride ?? createAuthenticatedAgendaAiTransport(),
