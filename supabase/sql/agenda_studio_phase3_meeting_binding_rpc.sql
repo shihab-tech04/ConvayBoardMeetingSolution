@@ -105,7 +105,7 @@ ALTER TABLE convay_private.studio_runtime_contract ADD COLUMN phase3_meeting_sch
 -- exact owned planning row already locked by the C15 set transaction.
 -- No arbitrary meeting payload, participant creation, approval or tenant claim.
 CREATE FUNCTION convay_private.studio_schedule_bound_draft(p_tenant uuid,p_meeting text,p_revision bigint)
-RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $
+RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 DECLARE a uuid:=auth.uid(); m public.convay_entity_records; nextrev bigint;
 BEGIN
  IF a IS NULL OR NOT convay_private.studio_tenant_enabled(p_tenant)
@@ -140,7 +140,7 @@ BEGIN
   AND e.tenant_id=p_tenant AND e.record_id=p_meeting AND e.revision=nextrev AND e.payload->>'approval_status'='Scheduled' AND e.payload->>'status'='Scheduled')
  THEN RAISE EXCEPTION 'Exact scheduled meeting readback required' USING ERRCODE='40001';END IF;
  RETURN nextrev;
-END $;
+END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_schedule_bound_draft(uuid,text,bigint) FROM PUBLIC,anon,authenticated,service_role;
 CREATE TABLE convay_private.studio_meeting_set_receipts (
  tenant_id uuid NOT NULL, actor_id uuid NOT NULL REFERENCES auth.users(id),
