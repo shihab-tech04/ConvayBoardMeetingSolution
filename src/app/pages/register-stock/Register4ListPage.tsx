@@ -48,7 +48,9 @@ import {
 } from "../../components/agenda/studio/agendaStudioTypes";
 import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
 import {
+  fetchAuthoritativeDraftList,
   validateTemporaryAgendaForPromotion,
+  type AuthoritativeDraftListRow,
   type TemporaryAgendaWithProvenance,
 } from "../../components/agenda/studio/agendaLifecycleIntegration";
 import type { AgendaAiTransport } from "../../components/agenda/studio/agendaAiAdapter";
@@ -472,10 +474,130 @@ export function Register4ListPage({
   const studioRef = useRef(studio);
   studioRef.current = studio;
 
+  const [authoritativeDraftState, setAuthoritativeDraftState] = useState<{
+    status: "idle" | "loading" | "ready" | "unavailable" | "forbidden" | "error";
+    rows: AuthoritativeDraftListRow[];
+    total: number;
+    limit: number;
+    offset: number;
+    error?: string;
+    scopeKey: string;
+  }>({
+    status: "idle",
+    rows: [],
+    total: 0,
+    limit: PER_PAGE,
+    offset: 0,
+    scopeKey: "",
+  });
+  const [draftListReloadTick, setDraftListReloadTick] = useState(0);
+  const draftListSeqRef = useRef(0);
+  const draftListScopeKey = `${currentUser.id}::${studio.explicitTenantId ?? "default"}::${access.loaded ? "1" : "0"}::${access.error ?? ""}::${hasPermission("create") ? "1" : "0"}::${hasPermission("view_history") ? "1" : "0"}`;
+  const draftListEnabled = Boolean(
+    studio.backendCapabilities.probed &&
+      studio.backendCapabilities.rpcAvailable &&
+      studio.backendCapabilities.draftListAvailable &&
+      access.loaded &&
+      !access.error &&
+      Boolean(currentUser.id),
+  );
+  const rawDraftListQuery = (activeView === "mine" ? approvalSearch : allSearch).trim().slice(0, 180);
+  const activeDraftListPage = activeView === "mine" ? approvalPage : allPage;
+
+  useEffect(() => {
+    draftListSeqRef.current += 1;
+    setDrawerOpen(false);
+    setDrawerParentId(null);
+    setDrawerChildId(null);
+    setAuthoritativeDraftState({
+      status: "idle",
+      rows: [],
+      total: 0,
+      limit: PER_PAGE,
+      offset: 0,
+      scopeKey: draftListScopeKey,
+    });
+  }, [draftListScopeKey]);
+
+  useEffect(() => {
+    if (!draftListEnabled) return;
+    if (activeView !== "all" && activeView !== "mine") return;
+    const seq = ++draftListSeqRef.current;
+    const controller = new AbortController();
+    const offset = Math.max(0, (activeDraftListPage - 1) * PER_PAGE);
+    const runFetch = () => {
+      setAuthoritativeDraftState((prev) =>
+        prev.scopeKey === draftListScopeKey
+          ? { ...prev, status: "loading", error: undefined }
+          : {
+              status: "loading",
+              rows: [],
+              total: 0,
+              limit: PER_PAGE,
+              offset,
+              scopeKey: draftListScopeKey,
+            },
+      );
+      void fetchAuthoritativeDraftList({
+        rpcClient: studioRef.current.studioRpcClient,
+        capabilities: studioRef.current.backendCapabilities,
+        tenantId: studioRef.current.explicitTenantId ?? null,
+        query: rawDraftListQuery,
+        limit: PER_PAGE,
+        offset,
+        signal: controller.signal,
+      }).then((result) => {
+        if (controller.signal.aborted || draftListSeqRef.current !== seq) return;
+        if (result.ok) {
+          setAuthoritativeDraftState({
+            status: "ready",
+            rows: result.rows,
+            total: result.total,
+            limit: result.limit,
+            offset: result.offset,
+            scopeKey: draftListScopeKey,
+          });
+        } else {
+          setAuthoritativeDraftState({
+            status: result.kind,
+            rows: [],
+            total: 0,
+            limit: PER_PAGE,
+            offset,
+            error: result.error,
+            scopeKey: draftListScopeKey,
+          });
+        }
+      });
+    };
+    const debounceMs = rawDraftListQuery.length > 0 ? 180 : 0;
+    if (debounceMs === 0) {
+      runFetch();
+      return () => {
+        controller.abort();
+      };
+    }
+    const timer = window.setTimeout(runFetch, debounceMs);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    activeDraftListPage,
+    activeView,
+    draftListEnabled,
+    draftListReloadTick,
+    draftListScopeKey,
+    rawDraftListQuery,
+  ]);
+
   useEffect(() => {
     const prev = prevStudioStageRef.current;
     prevStudioStageRef.current = studio.stage;
     if (prev !== "register" && studio.stage === "register") {
+      if (draftListEnabled) {
+        setDraftListReloadTick((n) => n + 1);
+      }
       if (typeof window !== "undefined") {
         window.scrollTo({ top: registerScrollYRef.current });
       }
@@ -483,7 +605,7 @@ export function Register4ListPage({
         registerTriggerElRef.current.focus();
       }
     }
-  }, [studio.stage]);
+  }, [draftListEnabled, studio.stage]);
 
   useEffect(() => {
     if (!pendingPromotedAgendaId) return;
@@ -594,6 +716,12 @@ export function Register4ListPage({
     setEditAgendaId(agendaId); setInitialChildId(childId ?? null); setModalOpen(true);
   }
   function openEdit(agendaId: string, childId?: string | null) {
+    const authDraft = authoritativeDraftByRootId.get(agendaId);
+    if (authDraft && !childId) {
+      captureRegisterContext();
+      void studio.openAuthoritativeDraft(authDraft.root_id, authDraft.version_no);
+      return;
+    }
     const item = registry.items.find(a => a.id === agendaId);
     if (!item) return;
     if (item.is_temporary) {
@@ -605,6 +733,10 @@ export function Register4ListPage({
     const rootItem = item.parent_agenda_id ? (agendaBuilderPath(agendaId, registry.items)?.[0] ?? item) : item;
     const rootStatus = rootItem.approval_status ?? "Draft";
     if (["Draft", "Incomplete", "Reopened", "Revision Requested"].includes(rootStatus)) {
+      if (draftListEnabled && !childId && isStudioManagedAgendaTree(rootItem, allItems)) {
+        void studio.openAuthoritativeDraft(rootItem.id);
+        return;
+      }
       studio.openBuilder(childId ?? agendaId);
       return;
     }
@@ -1149,15 +1281,95 @@ export function Register4ListPage({
     };
   }
 
-  const parentRows = useMemo(() =>
-    authorizedParentEntries.map(buildParentRowFromEntry),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [authorizedParentEntries, linkReg.items, bmsUserReg.items, currentUser.id, access],
+  const authoritativeDraftByRootId = useMemo(
+    () =>
+      draftListEnabled &&
+      authoritativeDraftState.status === "ready" &&
+      authoritativeDraftState.scopeKey === draftListScopeKey
+        ? new Map(authoritativeDraftState.rows.map((r) => [r.root_id, r]))
+        : new Map<string, AuthoritativeDraftListRow>(),
+    [authoritativeDraftState.rows, authoritativeDraftState.scopeKey, authoritativeDraftState.status, draftListEnabled, draftListScopeKey],
   );
 
-  const myParentEntries = useMemo(() =>
-    authorizedParentEntries.filter((entry) => entry.scope.isMaker),
-    [authorizedParentEntries],
+  const authoritativeDraftTableRows = useMemo<TableRow[]>(() => {
+    if (
+      !draftListEnabled ||
+      authoritativeDraftState.status !== "ready" ||
+      authoritativeDraftState.scopeKey !== draftListScopeKey
+    ) {
+      return [];
+    }
+    const seenKeys = new Set<string>();
+    const out: TableRow[] = [];
+    for (const row of authoritativeDraftState.rows) {
+      const dedupeKey = `${row.root_id}::v${row.version_no}`;
+      if (seenKeys.has(dedupeKey) || seenKeys.has(row.root_id)) continue;
+      seenKeys.add(dedupeKey);
+      seenKeys.add(row.root_id);
+      const makerName = resolveUserName(currentUser.id);
+      const existingRegEntry = authorizedEntryById.get(row.root_id);
+      const childCount = existingRegEntry ? existingRegEntry.proj.displayedItems.length : 0;
+      const confidentiality = existingRegEntry?.proj.displayedRoot.confidentiality ?? "";
+      out.push({
+        id: row.root_id,
+        agenda_title: row.title,
+        agenda_reference: row.reference,
+        version_display: `v${row.version_no}`,
+        approval_progress_display: "—",
+        next_action_display: "Continue Draft",
+        child_count: childCount,
+        child_count_display: `${childCount} child${childCount !== 1 ? " agendas" : " agenda"}`,
+        owner_name: makerName,
+        total_duration: "—",
+        doc_count: 0,
+        doc_count_display: "—",
+        approval_status: "Draft",
+        confidentiality,
+        purpose_filter: "",
+        _purpose_values: [],
+        updated_at_display: formatDate(row.updated_at),
+        has_children: childCount > 0 ? "Yes" : "No",
+        _search: `${row.title} ${row.reference} ${makerName}`.toLowerCase(),
+        _authoritative_draft: true,
+        _draft_version_no: row.version_no,
+      });
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    authoritativeDraftState.rows,
+    authoritativeDraftState.scopeKey,
+    authoritativeDraftState.status,
+    bmsUserReg.items,
+    currentUser.id,
+    draftListEnabled,
+    draftListScopeKey,
+  ]);
+
+  // When authoritative draft_list is active, Studio Drafts are sourced strictly from draft_list
+  // (never silently falling back to generic registry rows on forbidden/error).
+  const nonAuthoritativeRegistryParentEntries = useMemo(() => {
+    if (!draftListEnabled) return authorizedParentEntries;
+    return authorizedParentEntries.filter((entry) => {
+      if (
+        entry.proj.displayedStatus === "Draft" &&
+        isStudioManagedAgendaTree(entry.rawParent, allItems)
+      ) {
+        return false;
+      }
+      return !authoritativeDraftByRootId.has(entry.rawParent.id);
+    });
+  }, [allItems, authoritativeDraftByRootId, authorizedParentEntries, draftListEnabled]);
+
+  const parentRows = useMemo(
+    () => nonAuthoritativeRegistryParentEntries.map(buildParentRowFromEntry),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [nonAuthoritativeRegistryParentEntries, linkReg.items, bmsUserReg.items, currentUser.id, access],
+  );
+
+  const myParentEntries = useMemo(
+    () => nonAuthoritativeRegistryParentEntries.filter((entry) => entry.scope.isMaker),
+    [nonAuthoritativeRegistryParentEntries],
   );
 
   const pendingMineParentEntries = useMemo(() =>
@@ -1223,7 +1435,7 @@ export function Register4ListPage({
 
   // ── Client-side filter + search for All view ──────────────────────────────
 
-  const filteredParentRows = useMemo(() => {
+  const filteredRegistryParentRows = useMemo(() => {
     let rows = parentRows;
     const q = allSearch.trim().toLowerCase();
     if (q) rows = rows.filter(r => String(r._search ?? "").includes(q) || String(r.agenda_title ?? "").toLowerCase().includes(q));
@@ -1235,10 +1447,86 @@ export function Register4ListPage({
     return rows;
   }, [parentRows, allSearch, allApplied]);
 
+  const filteredAuthoritativeDraftRows = useMemo(() => {
+    let rows = authoritativeDraftTableRows;
+    if (allApplied.approval_status)  rows = rows.filter(r => r.approval_status === allApplied.approval_status);
+    if (allApplied.owner_name)        rows = rows.filter(r => String(r.owner_name ?? "").toLowerCase().includes(allApplied.owner_name.toLowerCase()));
+    if (allApplied.purpose_filter)    rows = rows.filter(r => agendaPurposeMatches(r._purpose_values ?? [], allApplied.purpose_filter));
+    if (allApplied.confidentiality)   rows = rows.filter(r => r.confidentiality === allApplied.confidentiality);
+    if (allApplied.has_children)      rows = rows.filter(r => r.has_children === allApplied.has_children);
+    return rows;
+  }, [authoritativeDraftTableRows, allApplied]);
+
+  const hasClientFiltersOnAll = Boolean(
+    allApplied.approval_status ||
+      allApplied.owner_name ||
+      allApplied.purpose_filter ||
+      allApplied.confidentiality ||
+      allApplied.has_children,
+  );
+
+  const allTableTotalCount = useMemo(() => {
+    if (!draftListEnabled || authoritativeDraftState.status !== "ready") {
+      return filteredRegistryParentRows.length;
+    }
+    const draftTotal = hasClientFiltersOnAll
+      ? filteredAuthoritativeDraftRows.length
+      : authoritativeDraftState.total;
+    return draftTotal + filteredRegistryParentRows.length;
+  }, [
+    authoritativeDraftState.status,
+    authoritativeDraftState.total,
+    draftListEnabled,
+    filteredAuthoritativeDraftRows.length,
+    filteredRegistryParentRows.length,
+    hasClientFiltersOnAll,
+  ]);
+
   const paginatedAllRows = useMemo(() => {
     const start = (allPage - 1) * PER_PAGE;
-    return filteredParentRows.slice(start, start + PER_PAGE);
-  }, [filteredParentRows, allPage]);
+    if (!draftListEnabled || authoritativeDraftState.status !== "ready") {
+      return filteredRegistryParentRows.slice(start, start + PER_PAGE);
+    }
+    if (filteredRegistryParentRows.length === 0) {
+      return filteredAuthoritativeDraftRows;
+    }
+    const seen = new Set<string>();
+    const merged: TableRow[] = [];
+    for (const r of filteredAuthoritativeDraftRows) {
+      const id = String(r.id ?? "");
+      if (seen.has(id)) continue;
+      seen.add(id);
+      merged.push(r);
+    }
+    if (authoritativeDraftState.offset === 0) {
+      for (const r of filteredRegistryParentRows) {
+        const id = String(r.id ?? "");
+        if (seen.has(id)) continue;
+        seen.add(id);
+        merged.push(r);
+      }
+      return merged.slice(start, start + PER_PAGE);
+    }
+    const remainingSlots = Math.max(0, PER_PAGE - merged.length);
+    if (remainingSlots > 0) {
+      const regOffset = Math.max(0, start - authoritativeDraftState.total);
+      for (const r of filteredRegistryParentRows.slice(regOffset, regOffset + remainingSlots)) {
+        const id = String(r.id ?? "");
+        if (seen.has(id)) continue;
+        seen.add(id);
+        merged.push(r);
+      }
+    }
+    return merged;
+  }, [
+    allPage,
+    authoritativeDraftState.offset,
+    authoritativeDraftState.status,
+    authoritativeDraftState.total,
+    draftListEnabled,
+    filteredAuthoritativeDraftRows,
+    filteredRegistryParentRows,
+  ]);
 
   // ── Client-side search for scoped secondary views ─────────────────────────
 
@@ -1263,10 +1551,59 @@ export function Register4ListPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeView, myRows, approvalRows, ccRows, archivedRows, approvalSearch]);
 
+  const activeScopedTotalCount = useMemo(() => {
+    if (activeView === "mine" && draftListEnabled && authoritativeDraftState.status === "ready") {
+      return authoritativeDraftState.total + activeScopedRows.length;
+    }
+    return activeScopedRows.length;
+  }, [activeScopedRows.length, activeView, authoritativeDraftState.status, authoritativeDraftState.total, draftListEnabled]);
+
   const paginatedScopedRows = useMemo(() => {
     const start = (approvalPage - 1) * PER_PAGE;
-    return activeScopedRows.slice(start, start + PER_PAGE);
-  }, [activeScopedRows, approvalPage]);
+    if (activeView !== "mine" || !draftListEnabled || authoritativeDraftState.status !== "ready") {
+      return activeScopedRows.slice(start, start + PER_PAGE);
+    }
+    if (activeScopedRows.length === 0) {
+      return authoritativeDraftTableRows;
+    }
+    const seen = new Set<string>();
+    const merged: TableRow[] = [];
+    for (const r of authoritativeDraftTableRows) {
+      const id = String(r.id ?? "");
+      if (seen.has(id)) continue;
+      seen.add(id);
+      merged.push(r);
+    }
+    if (authoritativeDraftState.offset === 0) {
+      for (const r of activeScopedRows) {
+        const id = String(r.id ?? "");
+        if (seen.has(id)) continue;
+        seen.add(id);
+        merged.push(r);
+      }
+      return merged.slice(start, start + PER_PAGE);
+    }
+    const remainingSlots = Math.max(0, PER_PAGE - merged.length);
+    if (remainingSlots > 0) {
+      const regOffset = Math.max(0, start - authoritativeDraftState.total);
+      for (const r of activeScopedRows.slice(regOffset, regOffset + remainingSlots)) {
+        const id = String(r.id ?? "");
+        if (seen.has(id)) continue;
+        seen.add(id);
+        merged.push(r);
+      }
+    }
+    return merged;
+  }, [
+    activeScopedRows,
+    activeView,
+    approvalPage,
+    authoritativeDraftState.offset,
+    authoritativeDraftState.status,
+    authoritativeDraftState.total,
+    authoritativeDraftTableRows,
+    draftListEnabled,
+  ]);
 
   // ── KPIs (derived strictly from authorized rows) ──────────────────────────
 
@@ -2068,9 +2405,12 @@ export function Register4ListPage({
     return items.length > 0 ? items : undefined;
   })();
 
+  const authoritativeDraftTabAdd =
+    draftListEnabled && authoritativeDraftState.status === "ready" ? authoritativeDraftState.total : 0;
+
   const tabs = [
-    { id: "all",          label: copy.tabs.all,               count: authorizedParentEntries.length },
-    { id: "mine",         label: copy.tabs.mine,              count: myParentEntries.length },
+    { id: "all",          label: copy.tabs.all,               count: nonAuthoritativeRegistryParentEntries.length + authoritativeDraftTabAdd },
+    { id: "mine",         label: copy.tabs.mine,              count: myParentEntries.length + authoritativeDraftTabAdd },
     { id: "pending_mine", label: copy.tabs.pendingMyApproval, count: approvalParentEntries.length },
     { id: "cc",           label: copy.tabs.ccShared,          count: ccParentEntries.length },
     { id: "temp",         label: copy.tabs.temp,              count: tempRows.length },
@@ -2123,6 +2463,47 @@ export function Register4ListPage({
           </div>
         )}
 
+        {draftListEnabled &&
+          (activeView === "all" || activeView === "mine") &&
+          (authoritativeDraftState.status === "forbidden" ||
+            authoritativeDraftState.status === "error" ||
+            authoritativeDraftState.status === "unavailable") && (
+            <div
+              role="alert"
+              data-testid="studio-draft-list-status"
+              data-status={authoritativeDraftState.status}
+              style={{
+                margin: "12px 24px 0",
+                padding: "12px 14px",
+                border: "1px solid var(--color-border)",
+                borderRadius: 8,
+                background: "var(--color-surface)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                flexWrap: "wrap",
+              }}
+            >
+              <span style={{ color: "var(--color-text-primary)", fontSize: 13 }}>
+                {authoritativeDraftState.error ||
+                  (authoritativeDraftState.status === "forbidden"
+                    ? "You are not authorized to load Studio drafts."
+                    : authoritativeDraftState.status === "unavailable"
+                      ? "Authoritative Studio draft register is unavailable on this backend."
+                      : "Authoritative Studio drafts could not be loaded.")}
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setDraftListReloadTick((n) => n + 1)}
+              >
+                Retry loading drafts
+              </Button>
+            </div>
+          )}
+
         {/* ── KPI row — always visible ───────────────────────────────── */}
         <div style={{ padding: "16px 24px 0" }}>
           <KpiRow kpis={kpis} />
@@ -2134,7 +2515,7 @@ export function Register4ListPage({
             <UnifiedDataTable
               title={copy.tabs.all}
               countLabel="parent agendas"
-              totalCount={filteredParentRows.length}
+              totalCount={allTableTotalCount}
               cols={PARENT_COLS}
               rows={paginatedAllRows}
               actions={PRIMARY_TABLE_ACTIONS}
@@ -2179,7 +2560,7 @@ export function Register4ListPage({
                       : copy.tabs.archived
               }
               countLabel="agendas"
-              totalCount={activeScopedRows.length}
+              totalCount={activeScopedTotalCount}
               cols={PARENT_COLS}
               rows={paginatedScopedRows}
               actions={PRIMARY_TABLE_ACTIONS}

@@ -678,10 +678,12 @@ function canonicalizeFrozenAttachmentPin(rawLink: unknown): string {
   if (!rawLink || typeof rawLink !== "object") return "corrupt";
   const rec = rawLink as Record<string, unknown>;
   const agendaId = typeof rec.agenda_id === "string" ? rec.agenda_id.trim() : "";
+  const order = typeof rec.display_order === "number" ? String(rec.display_order) : "";
+  const primary = rec.is_primary === true ? "1" : "0";
   if (rec.origin === "staged") {
     const uploadId = typeof rec.upload_id === "string" ? rec.upload_id.trim() : "";
     const sha = typeof rec.sha256 === "string" ? rec.sha256.trim().toLowerCase() : "";
-    return `staged|${agendaId}|${uploadId}|${sha}`;
+    return `staged|${agendaId}|${uploadId}|${sha}|${order}|${primary}`;
   }
   const docId = typeof rec.document_id === "string" ? rec.document_id.trim() : "";
   const verId =
@@ -690,7 +692,62 @@ function canonicalizeFrozenAttachmentPin(rawLink: unknown): string {
       : typeof rec.version_id === "string" && rec.version_id.trim()
         ? rec.version_id.trim()
         : "";
-  return `library|${agendaId}|${docId}|${verId}`;
+  return `library|${agendaId}|${docId}|${verId}|${order}|${primary}`;
+}
+
+function normStr(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function normRawStr(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function normNumStr(value: unknown): string {
+  return typeof value === "number" && Number.isFinite(value)
+    ? String(value)
+    : typeof value === "string"
+      ? value.trim()
+      : "";
+}
+
+function canonicalizeFrozenItemProjection(rawItem: unknown): string {
+  if (!rawItem || typeof rawItem !== "object") return "corrupt";
+  const rec = rawItem as Record<string, unknown>;
+  return JSON.stringify([
+    normStr(rec.id),
+    normStr(rec.agenda_id),
+    normStr(rec.parent_agenda_id),
+    normRawStr(rec.agenda_title),
+    normRawStr(rec.description),
+    normStr(rec.purpose),
+    normNumStr(rec.display_order),
+    normNumStr(rec.estimated_duration),
+    normStr(rec.presenter_user_id),
+    normStr(rec.owner_user_id),
+    normStr(rec.priority),
+    normStr(rec.confidentiality),
+    normRawStr(rec.proposed_decision),
+    normRawStr(rec.financial_impact),
+    normStr(rec.tenant_id),
+  ]);
+}
+
+function canonicalizeFrozenRootProjection(rawRoot: unknown): string {
+  if (!rawRoot || typeof rawRoot !== "object") return "corrupt";
+  const rec = rawRoot as Record<string, unknown>;
+  return JSON.stringify([
+    normStr(rec.id),
+    normStr(rec.agenda_id),
+    normRawStr(rec.agenda_title),
+    normRawStr(rec.description),
+    normStr(rec.purpose),
+    normStr(rec.governance_body),
+    normStr(rec.confidentiality),
+    normStr(rec.agenda_reference),
+    normStr(rec.owner_user_id),
+    normStr(rec.tenant_id),
+  ]);
 }
 
 function sortedStringSetEqual(a: readonly string[], b: readonly string[]): boolean {
@@ -703,10 +760,24 @@ function sortedStringSetEqual(a: readonly string[], b: readonly string[]): boole
   return true;
 }
 
+function resolveSnapshotRoundValue(snap: AgendaVersionSnapshot): number | null {
+  const ext = snap as AgendaVersionSnapshot & { round_version?: unknown; round_no?: unknown };
+  if (typeof ext.round_version === "number" && Number.isInteger(ext.round_version)) {
+    return ext.round_version;
+  }
+  if (typeof ext.round_no === "number" && Number.isInteger(ext.round_no)) {
+    return ext.round_no;
+  }
+  return null;
+}
+
 /**
  * Verifies exact frozen snapshot identity preservation across decision and version-create ACK readbacks.
- * Compares content_sha256, exact sorted To/CC recipient user IDs, item IDs, canonical attachment pin tuples,
- * template_key / template_revision, and artifact_sha256 (never length-only equality).
+ * Compares the FULL canonical immutable projection — root identity/tenant/title/description/metadata,
+ * version_number, round_version, full immutable item content/hierarchy/order, exact To/CC recipient sets,
+ * subject/message, template_key/template_revision/artifact_sha256, exact attachment pin tuples, AND
+ * content_sha256 — never relying on repeated asserted hash or array length alone.
+ * Legitimately mutable decision state (`decisions`, `approval_status`) is preserved.
  */
 export function verifyFrozenSnapshotIdentityPreserved(
   beforeSnap: AgendaVersionSnapshot | null | undefined,
@@ -718,28 +789,58 @@ export function verifyFrozenSnapshotIdentityPreserved(
   if (beforeSnap.version_number !== afterSnap.version_number) {
     return { preserved: false, reason: "Frozen snapshot version_number drifted." };
   }
+  const beforeRound = resolveSnapshotRoundValue(beforeSnap);
+  const afterRound = resolveSnapshotRoundValue(afterSnap);
+  if (beforeRound !== afterRound) {
+    return { preserved: false, reason: "Frozen snapshot round_version drifted." };
+  }
+  const beforeExt = beforeSnap as unknown as Record<string, unknown>;
+  const afterExt = afterSnap as unknown as Record<string, unknown>;
+  if (normStr(beforeExt.tenant_id) !== normStr(afterExt.tenant_id)) {
+    return { preserved: false, reason: "Frozen snapshot tenant_id drifted." };
+  }
+
   const beforeHash = resolveSnapshotContentSha256(beforeSnap);
   const afterHash = resolveSnapshotContentSha256(afterSnap);
   if (!beforeHash || !afterHash || beforeHash !== afterHash) {
     return { preserved: false, reason: "Frozen snapshot content_sha256 drifted or is missing." };
   }
 
-  const beforeTo = beforeSnap.recipients_to.map((r) => (r.user_id ?? "").trim());
-  const afterTo = afterSnap.recipients_to.map((r) => (r.user_id ?? "").trim());
+  if (canonicalizeFrozenRootProjection(beforeSnap.root) !== canonicalizeFrozenRootProjection(afterSnap.root)) {
+    return { preserved: false, reason: "Frozen snapshot root identity or immutable content drifted." };
+  }
+
+  const beforeTo = beforeSnap.recipients_to.map((r) =>
+    JSON.stringify([normStr(r.user_id), normStr(r.email)]),
+  );
+  const afterTo = afterSnap.recipients_to.map((r) =>
+    JSON.stringify([normStr(r.user_id), normStr(r.email)]),
+  );
   if (!sortedStringSetEqual(beforeTo, afterTo)) {
     return { preserved: false, reason: "Frozen snapshot To recipient identities drifted." };
   }
 
-  const beforeCc = (beforeSnap.recipients_cc ?? []).map((r) => (r.user_id ?? "").trim());
-  const afterCc = (afterSnap.recipients_cc ?? []).map((r) => (r.user_id ?? "").trim());
+  const beforeCc = (beforeSnap.recipients_cc ?? []).map((r) =>
+    JSON.stringify([normStr(r.user_id), normStr(r.email)]),
+  );
+  const afterCc = (afterSnap.recipients_cc ?? []).map((r) =>
+    JSON.stringify([normStr(r.user_id), normStr(r.email)]),
+  );
   if (!sortedStringSetEqual(beforeCc, afterCc)) {
     return { preserved: false, reason: "Frozen snapshot CC recipient identities drifted." };
   }
 
-  const beforeItems = beforeSnap.items.map((it) => (typeof it.id === "string" ? it.id.trim() : ""));
-  const afterItems = afterSnap.items.map((it) => (typeof it.id === "string" ? it.id.trim() : ""));
+  if (normRawStr(beforeExt.subject) !== normRawStr(afterExt.subject)) {
+    return { preserved: false, reason: "Frozen snapshot cover subject drifted." };
+  }
+  if (normRawStr(beforeExt.message) !== normRawStr(afterExt.message)) {
+    return { preserved: false, reason: "Frozen snapshot cover message drifted." };
+  }
+
+  const beforeItems = beforeSnap.items.map(canonicalizeFrozenItemProjection);
+  const afterItems = afterSnap.items.map(canonicalizeFrozenItemProjection);
   if (!sortedStringSetEqual(beforeItems, afterItems)) {
-    return { preserved: false, reason: "Frozen snapshot item identities drifted." };
+    return { preserved: false, reason: "Frozen snapshot item hierarchy, order, or immutable text drifted." };
   }
 
   const beforePins = beforeSnap.attachment_links.map(canonicalizeFrozenAttachmentPin);
@@ -748,33 +849,231 @@ export function verifyFrozenSnapshotIdentityPreserved(
     return { preserved: false, reason: "Frozen snapshot attachment pin identities drifted." };
   }
 
-  const beforeExt = beforeSnap as unknown as Record<string, unknown>;
-  const afterExt = afterSnap as unknown as Record<string, unknown>;
-  const beforeTplKey = typeof beforeExt.template_key === "string" ? beforeExt.template_key.trim() : "";
-  const afterTplKey = typeof afterExt.template_key === "string" ? afterExt.template_key.trim() : "";
+  const beforeTplKey = normStr(beforeExt.template_key);
+  const afterTplKey = normStr(afterExt.template_key);
   if ((beforeTplKey || afterTplKey) && beforeTplKey !== afterTplKey) {
     return { preserved: false, reason: "Frozen snapshot template_key drifted." };
   }
-  const beforeTplRev =
-    beforeExt.template_revision !== undefined && beforeExt.template_revision !== null
-      ? String(beforeExt.template_revision).trim()
-      : "";
-  const afterTplRev =
-    afterExt.template_revision !== undefined && afterExt.template_revision !== null
-      ? String(afterExt.template_revision).trim()
-      : "";
+  const beforeTplRev = normNumStr(beforeExt.template_revision);
+  const afterTplRev = normNumStr(afterExt.template_revision);
   if ((beforeTplRev || afterTplRev) && beforeTplRev !== afterTplRev) {
     return { preserved: false, reason: "Frozen snapshot template_revision drifted." };
   }
-  const beforeArtifact =
-    typeof beforeExt.artifact_sha256 === "string" ? beforeExt.artifact_sha256.trim().toLowerCase() : "";
-  const afterArtifact =
-    typeof afterExt.artifact_sha256 === "string" ? afterExt.artifact_sha256.trim().toLowerCase() : "";
+  const beforeArtifact = normStr(beforeExt.artifact_sha256).toLowerCase();
+  const afterArtifact = normStr(afterExt.artifact_sha256).toLowerCase();
   if ((beforeArtifact || afterArtifact) && beforeArtifact !== afterArtifact) {
     return { preserved: false, reason: "Frozen snapshot artifact_sha256 drifted." };
   }
 
   return { preserved: true };
+}
+
+// ── C01 Authoritative Maker-Scoped Draft List Consumer (`draft_list`) ────────
+
+export interface AuthoritativeDraftListRow {
+  root_id: string;
+  version_no: number;
+  revision: string;
+  title: string;
+  reference: string;
+  updated_at: string;
+  status: "Draft";
+}
+
+export type AuthoritativeDraftListResult =
+  | {
+      ok: true;
+      total: number;
+      limit: number;
+      offset: number;
+      rows: AuthoritativeDraftListRow[];
+    }
+  | {
+      ok: false;
+      kind: "unavailable" | "forbidden" | "error";
+      error: string;
+    };
+
+export const DRAFT_LIST_DEFAULT_LIMIT = 20;
+export const DRAFT_LIST_MAX_LIMIT = 100;
+export const DRAFT_LIST_MAX_QUERY_CHARS = 180;
+
+/**
+ * C01 scoped read consumer for `public.convay_agenda_studio(p_operation='draft_list', p_request=...)`.
+ * Maker-owned active unarchived root drafts only; distinguishes empty list from unavailable/forbidden/error.
+ */
+export async function fetchAuthoritativeDraftList(params: {
+  rpcClient: AgendaStudioRpcTransport;
+  capabilities: AgendaStudioBackendCapabilities;
+  tenantId?: string | null;
+  query?: string;
+  limit?: number;
+  offset?: number;
+  signal?: AbortSignal;
+}): Promise<AuthoritativeDraftListResult> {
+  const {
+    rpcClient,
+    capabilities,
+    tenantId,
+    query = "",
+    limit = DRAFT_LIST_DEFAULT_LIMIT,
+    offset = 0,
+    signal,
+  } = params;
+
+  if (!capabilities.rpcAvailable || !capabilities.draftListAvailable) {
+    return {
+      ok: false,
+      kind: "unavailable",
+      error: "Authoritative Studio draft listing (draft_list) is not enabled on this backend environment.",
+    };
+  }
+
+  const trimmedQuery = typeof query === "string" ? query.trim() : "";
+  if (Array.from(trimmedQuery).length > DRAFT_LIST_MAX_QUERY_CHARS) {
+    return {
+      ok: false,
+      kind: "error",
+      error: `Draft search query exceeds the ${DRAFT_LIST_MAX_QUERY_CHARS}-character limit.`,
+    };
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > DRAFT_LIST_MAX_LIMIT) {
+    return {
+      ok: false,
+      kind: "error",
+      error: `Draft list limit must be an integer between 1 and ${DRAFT_LIST_MAX_LIMIT}.`,
+    };
+  }
+  if (!Number.isInteger(offset) || offset < 0) {
+    return {
+      ok: false,
+      kind: "error",
+      error: "Draft list offset must be a nonnegative integer.",
+    };
+  }
+
+  const normalizedTenant = tenantId?.trim() || null;
+  const reqId = createStudioRequestId();
+  const res = await rpcClient.invoke<{
+    total?: unknown;
+    limit?: unknown;
+    offset?: unknown;
+    rows?: unknown;
+  }>(
+    "draft_list",
+    {
+      request_id: reqId,
+      ...(normalizedTenant ? { tenant_id: normalizedTenant } : {}),
+      expected_revision: null,
+      args: {
+        query: trimmedQuery,
+        limit,
+        offset,
+      },
+    },
+    signal,
+  );
+
+  if (!res.ok) {
+    if (res.code === "FORBIDDEN") {
+      return { ok: false, kind: "forbidden", error: res.message || "Access denied to Studio drafts." };
+    }
+    if (res.code === "UNAVAILABLE" || res.code === "DEPENDENCY_UNAVAILABLE") {
+      return { ok: false, kind: "unavailable", error: res.message || "Studio draft list is unavailable." };
+    }
+    return { ok: false, kind: "error", error: res.message || "Failed to load authoritative Studio drafts." };
+  }
+
+  if (
+    res.request_id !== reqId ||
+    (normalizedTenant && res.tenant_id !== undefined && res.tenant_id !== null && res.tenant_id !== normalizedTenant)
+  ) {
+    return {
+      ok: false,
+      kind: "error",
+      error: "Server draft_list response identity did not match the requested scope.",
+    };
+  }
+
+  const total = res.data?.total;
+  const respLimit = res.data?.limit;
+  const respOffset = res.data?.offset;
+  const rawRows = res.data?.rows;
+  if (
+    typeof total !== "number" ||
+    !Number.isInteger(total) ||
+    total < 0 ||
+    typeof respLimit !== "number" ||
+    !Number.isInteger(respLimit) ||
+    respLimit < 1 ||
+    typeof respOffset !== "number" ||
+    !Number.isInteger(respOffset) ||
+    respOffset < 0 ||
+    !Array.isArray(rawRows)
+  ) {
+    return {
+      ok: false,
+      kind: "error",
+      error: "Server draft_list response returned malformed pagination or rows metadata.",
+    };
+  }
+
+  const parsedRows: AuthoritativeDraftListRow[] = [];
+  const seenKeys = new Set<string>();
+  for (const item of rawRows) {
+    if (!item || typeof item !== "object") {
+      return { ok: false, kind: "error", error: "Server draft_list returned a malformed draft row." };
+    }
+    const rec = item as Record<string, unknown>;
+    const rootId = typeof rec.root_id === "string" ? rec.root_id.trim() : "";
+    const verNo = rec.version_no;
+    const revStr = toRevisionDecimalString(rec.revision as string | number | null | undefined);
+    const title = typeof rec.title === "string" ? rec.title : "";
+    const reference = typeof rec.reference === "string" ? rec.reference : "";
+    const updatedAt = typeof rec.updated_at === "string" ? rec.updated_at.trim() : "";
+    const status = typeof rec.status === "string" ? rec.status.trim() : "";
+    if (
+      !rootId ||
+      typeof verNo !== "number" ||
+      !Number.isInteger(verNo) ||
+      verNo < 1 ||
+      !revStr ||
+      !updatedAt ||
+      status !== "Draft"
+    ) {
+      return {
+        ok: false,
+        kind: "error",
+        error: "Server draft_list row failed strict draft identity/revision validation.",
+      };
+    }
+    const dedupeKey = `${rootId}::v${verNo}`;
+    if (seenKeys.has(dedupeKey)) {
+      return {
+        ok: false,
+        kind: "error",
+        error: `Server draft_list returned duplicate canonical root/version entry (${dedupeKey}).`,
+      };
+    }
+    seenKeys.add(dedupeKey);
+    parsedRows.push({
+      root_id: rootId,
+      version_no: verNo,
+      revision: revStr,
+      title,
+      reference,
+      updated_at: updatedAt,
+      status: "Draft",
+    });
+  }
+
+  return {
+    ok: true,
+    total,
+    limit: respLimit,
+    offset: respOffset,
+    rows: parsedRows,
+  };
 }
 
 export async function fetchExactHistoricalVersionSnapshot(params: {
@@ -1467,6 +1766,311 @@ export async function bindApprovedAgendaVersionToMeeting(params: {
       boundContentSha256: returnedHash,
       meetingRevision: nextMeetingRev,
     },
+  };
+}
+
+export interface ApprovedAgendaSetPin {
+  agenda_root_id: string;
+  approved_version_no: number;
+  approved_content_sha256: string;
+}
+
+export interface MeetingAgendaSetBindingResult {
+  ok: boolean;
+  recovered?: boolean;
+  uncertain?: boolean;
+  requestId?: string;
+  error?: string;
+  bindingSet?: {
+    meetingId: string;
+    meetingRevision: string;
+    bindings: Array<{
+      agendaRootId: string;
+      boundVersionNo: number;
+      boundContentSha256: string;
+      meetingRevision: string;
+    }>;
+  };
+}
+
+interface RawMeetingBindSetResponseData {
+  meeting_id?: string;
+  meeting_revision?: string | number;
+  committed?: boolean;
+  status?: string;
+  bindings?: Array<{
+    agenda_root_id?: string;
+    bound_version_no?: number;
+    bound_content_sha256?: string;
+    meeting_revision?: string | number;
+  }>;
+}
+
+function validateCommittedMeetingBindSetData(params: {
+  data: RawMeetingBindSetResponseData | undefined;
+  envelopeRevision?: string | null;
+  meetingId: string;
+  expectedMeetingRevision: string;
+  pins: readonly ApprovedAgendaSetPin[];
+}): { valid: true; bindingSet: NonNullable<MeetingAgendaSetBindingResult["bindingSet"]> } | { valid: false; error: string } {
+  const { data, envelopeRevision, meetingId, expectedMeetingRevision, pins } = params;
+  if (!data || data.meeting_id !== meetingId) {
+    return { valid: false, error: "Server meeting set binding response omitted or mismatched meeting_id." };
+  }
+  const nextMeetingRev =
+    toRevisionDecimalString(data.meeting_revision) ?? toRevisionDecimalString(envelopeRevision);
+  if (!nextMeetingRev || compareRevisionDecimalStrings(nextMeetingRev, expectedMeetingRevision) <= 0) {
+    return {
+      valid: false,
+      error: "Server meeting set binding response omitted or failed to advance authoritative meeting_revision.",
+    };
+  }
+  if (!Array.isArray(data.bindings) || data.bindings.length !== pins.length) {
+    return {
+      valid: false,
+      error: "Server meeting set binding response returned missing, extra, or incomplete bindings.",
+    };
+  }
+  const seenReturnedRoots = new Set<string>();
+  const verifiedBindings: NonNullable<MeetingAgendaSetBindingResult["bindingSet"]>["bindings"] = [];
+  for (let i = 0; i < pins.length; i += 1) {
+    const expectedPin = pins[i];
+    const returned = data.bindings[i];
+    if (!returned || typeof returned !== "object") {
+      return { valid: false, error: "Server meeting set binding response contained a malformed binding entry." };
+    }
+    const retRoot = typeof returned.agenda_root_id === "string" ? returned.agenda_root_id.trim() : "";
+    const retHash =
+      typeof returned.bound_content_sha256 === "string" ? returned.bound_content_sha256.trim().toLowerCase() : "";
+    const retRev = toRevisionDecimalString(returned.meeting_revision) ?? nextMeetingRev;
+    if (
+      retRoot !== expectedPin.agenda_root_id ||
+      seenReturnedRoots.has(retRoot) ||
+      returned.bound_version_no !== expectedPin.approved_version_no ||
+      !isValidSha256Hex(retHash) ||
+      retHash !== expectedPin.approved_content_sha256.toLowerCase()
+    ) {
+      return {
+        valid: false,
+        error: `Server meeting set binding entry #${i + 1} did not match requested ordered pin (${expectedPin.agenda_root_id} v${expectedPin.approved_version_no}).`,
+      };
+    }
+    seenReturnedRoots.add(retRoot);
+    verifiedBindings.push({
+      agendaRootId: retRoot,
+      boundVersionNo: returned.bound_version_no,
+      boundContentSha256: retHash,
+      meetingRevision: retRev,
+    });
+  }
+  return {
+    valid: true,
+    bindingSet: {
+      meetingId,
+      meetingRevision: nextMeetingRev,
+      bindings: verifiedBindings,
+    },
+  };
+}
+
+/**
+ * C15 atomic ordered-set consumer (`meeting_bind_approved_set` + exact `result` recovery).
+ * Binds the complete ordered set of approved Studio agenda versions to an EXISTING empty draft
+ * meeting atomically using a single stable operation UUID. Never substitutes a per-agenda loop
+ * or fabricates success on ambiguous timeout.
+ */
+export async function bindApprovedAgendaVersionSetToMeeting(params: {
+  rpcClient: AgendaStudioRpcTransport;
+  capabilities: AgendaStudioBackendCapabilities;
+  meetingId: string;
+  expectedMeetingRevision: string;
+  pins: readonly ApprovedAgendaSetPin[];
+  tenantId?: string | null;
+  requestId?: string;
+  signal?: AbortSignal;
+}): Promise<MeetingAgendaSetBindingResult> {
+  const {
+    rpcClient,
+    capabilities,
+    meetingId,
+    expectedMeetingRevision,
+    pins,
+    tenantId,
+    requestId,
+    signal,
+  } = params;
+
+  if (!capabilities.rpcAvailable || !capabilities.c15MeetingBindSetAvailable) {
+    return {
+      ok: false,
+      error: "Atomic ordered-set approved agenda binding (meeting_bind_approved_set) is not enabled on this backend environment.",
+    };
+  }
+  const normalizedMeetingId = meetingId.trim();
+  const normalizedExpectedRev = expectedMeetingRevision.trim();
+  if (!normalizedMeetingId || !isValidRevisionDecimalString(normalizedExpectedRev)) {
+    return {
+      ok: false,
+      error: "Valid existing draft meeting ID and decimal expected_revision are required for ordered set binding.",
+    };
+  }
+  if (!Array.isArray(pins) || pins.length === 0) {
+    return {
+      ok: false,
+      error: "At least one approved Studio agenda pin is required for ordered set binding.",
+    };
+  }
+
+  const normalizedPins: ApprovedAgendaSetPin[] = [];
+  const seenRoots = new Set<string>();
+  for (const pin of pins) {
+    const rootId = typeof pin.agenda_root_id === "string" ? pin.agenda_root_id.trim() : "";
+    const verNo = pin.approved_version_no;
+    const sha = typeof pin.approved_content_sha256 === "string" ? pin.approved_content_sha256.trim().toLowerCase() : "";
+    if (!rootId || seenRoots.has(rootId) || !Number.isInteger(verNo) || verNo < 1 || !isValidSha256Hex(sha)) {
+      return {
+        ok: false,
+        error: "Ordered agenda pin set contains duplicate, unapproved, or malformed (agenda_root_id, approved_version_no, approved_content_sha256).",
+      };
+    }
+    seenRoots.add(rootId);
+    normalizedPins.push({
+      agenda_root_id: rootId,
+      approved_version_no: verNo,
+      approved_content_sha256: sha,
+    });
+  }
+
+  const effectiveRequestId = requestId ?? createStudioRequestId();
+  const normalizedTenant = tenantId?.trim() || null;
+
+  const res = await rpcClient.invoke<RawMeetingBindSetResponseData>(
+    "meeting_bind_approved_set",
+    {
+      request_id: effectiveRequestId,
+      ...(normalizedTenant ? { tenant_id: normalizedTenant } : {}),
+      expected_revision: normalizedExpectedRev,
+      args: {
+        meeting_id: normalizedMeetingId,
+        pins: normalizedPins,
+      },
+    },
+    signal,
+  );
+
+  if (res.ok) {
+    if (
+      res.request_id !== effectiveRequestId ||
+      (normalizedTenant && res.tenant_id !== undefined && res.tenant_id !== null && res.tenant_id !== normalizedTenant)
+    ) {
+      return {
+        ok: false,
+        uncertain: true,
+        requestId: effectiveRequestId,
+        error: "Server meeting_bind_approved_set response identity did not match request UUID or tenant.",
+      };
+    }
+    const validated = validateCommittedMeetingBindSetData({
+      data: res.data,
+      envelopeRevision: res.revision,
+      meetingId: normalizedMeetingId,
+      expectedMeetingRevision: normalizedExpectedRev,
+      pins: normalizedPins,
+    });
+    if (!validated.valid) {
+      return {
+        ok: false,
+        uncertain: true,
+        requestId: effectiveRequestId,
+        error: validated.error,
+      };
+    }
+    return {
+      ok: true,
+      recovered: false,
+      requestId: effectiveRequestId,
+      bindingSet: validated.bindingSet,
+    };
+  }
+
+  // Definitive server non-commit rejection: zero bindings committed, safe to report without false recovery.
+  if (res.authoritative_noncommit === true) {
+    return {
+      ok: false,
+      uncertain: false,
+      requestId: effectiveRequestId,
+      error: res.message || "Approved agenda set binding was rejected by server.",
+    };
+  }
+
+  // Ambiguous / timeout / lost-ACK outcome: recover using exact same UUID via `result` operation!
+  const lookupRes = await rpcClient.invoke<RawMeetingBindSetResponseData>(
+    "result",
+    {
+      request_id: effectiveRequestId,
+      ...(normalizedTenant ? { tenant_id: normalizedTenant } : {}),
+      expected_revision: null,
+      args: {
+        meeting_id: normalizedMeetingId,
+        lookup_request_id: effectiveRequestId,
+        expected_operation: "meeting_bind_approved_set",
+      },
+    },
+    signal,
+  );
+
+  if (lookupRes.ok) {
+    if (
+      lookupRes.request_id !== effectiveRequestId ||
+      (normalizedTenant && lookupRes.tenant_id !== undefined && lookupRes.tenant_id !== null && lookupRes.tenant_id !== normalizedTenant)
+    ) {
+      return {
+        ok: false,
+        uncertain: true,
+        requestId: effectiveRequestId,
+        error: "Recovery result response identity did not match request UUID or tenant.",
+      };
+    }
+    const validated = validateCommittedMeetingBindSetData({
+      data: lookupRes.data,
+      envelopeRevision: lookupRes.revision,
+      meetingId: normalizedMeetingId,
+      expectedMeetingRevision: normalizedExpectedRev,
+      pins: normalizedPins,
+    });
+    if (!validated.valid) {
+      return {
+        ok: false,
+        uncertain: true,
+        requestId: effectiveRequestId,
+        error: validated.error,
+      };
+    }
+    return {
+      ok: true,
+      recovered: true,
+      requestId: effectiveRequestId,
+      bindingSet: validated.bindingSet,
+    };
+  }
+
+  if (lookupRes.authoritative_noncommit === true) {
+    return {
+      ok: false,
+      uncertain: false,
+      requestId: effectiveRequestId,
+      error: lookupRes.message || "Approved agenda set binding did not commit on server.",
+    };
+  }
+
+  return {
+    ok: false,
+    uncertain: true,
+    requestId: effectiveRequestId,
+    error:
+      lookupRes.message ||
+      res.message ||
+      "Approved agenda set binding outcome is uncertain; keep the planning draft intact and retry with the same request ID.",
   };
 }
 

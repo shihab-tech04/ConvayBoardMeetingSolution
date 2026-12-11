@@ -841,7 +841,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     unavailableReason?: string;
   } | null>(null);
   const presentingDocLoadSeqRef = useRef(0);
-  const liveDocEpochKey = `${activeTenantId ?? ""}::${currentUser.id ?? ""}::${meetingId ?? ""}::${confirmedMinutesSession?.id ?? ""}`;
+  const liveDocsAuthorizedRef = useRef(liveDocsAuthorized);
+  liveDocsAuthorizedRef.current = liveDocsAuthorized;
+  const liveDocEpochKey = `${activeTenantId ?? ""}::${currentUser.id ?? ""}::${meetingId ?? ""}::${confirmedMinutesSession?.id ?? ""}::${liveDocsAuthorized ? "auth1" : "auth0"}`;
   const liveDocEpochRef = useRef(liveDocEpochKey);
   liveDocEpochRef.current = liveDocEpochKey;
 
@@ -858,11 +860,21 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
   const openResolvedDoc = useCallback(
     (entry: LiveResolvedDocumentEntry, recordInteraction = false) => {
-      if (!entry.available || !entry.doc) {
+      if (!liveDocsAuthorizedRef.current || !entry.available || !entry.doc) {
         toast.error(entry.unavailableReason ?? "Selected document version is unavailable.");
         return;
       }
-      if (recordInteraction && meetingId) {
+      const seq = ++presentingDocLoadSeqRef.current;
+      const capturedEpoch = liveDocEpochRef.current;
+      const emitAuthorizedDocView = () => {
+        if (!recordInteraction || !meetingId) return;
+        if (
+          presentingDocLoadSeqRef.current !== seq ||
+          liveDocEpochRef.current !== capturedEpoch ||
+          !liveDocsAuthorizedRef.current
+        ) {
+          return;
+        }
         addInteraction({
           id: mkId("DOC"),
           meeting_id: meetingId,
@@ -879,14 +891,17 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           },
           created_at: nowISO(),
         } as never);
-      }
-      const seq = ++presentingDocLoadSeqRef.current;
-      const capturedEpoch = liveDocEpochRef.current;
+      };
       setPresentingDoc(entry.doc);
       setPresentingDocEntry(entry);
       setViewMode("document");
-      if (entry.inlineBody && entry.inlineBody.trim().length > 0) {
+      if (
+        entry.inlineBody &&
+        entry.inlineBody.trim().length > 0 &&
+        entry.contentProofState === "inline_verified"
+      ) {
         setPresentingDocVersionState({ key: entry.key, body: entry.inlineBody, loading: false });
+        emitAuthorizedDocView();
         return;
       }
       if (entry.versionId) {
@@ -894,9 +909,16 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
         void documentContentStore
           .getEditorContent(entry.documentId, entry.versionId)
           .then((stored) => {
-            if (presentingDocLoadSeqRef.current !== seq || liveDocEpochRef.current !== capturedEpoch) return;
+            if (
+              presentingDocLoadSeqRef.current !== seq ||
+              liveDocEpochRef.current !== capturedEpoch ||
+              !liveDocsAuthorizedRef.current
+            ) {
+              return;
+            }
             if (typeof stored === "string" && stored.trim().length > 0) {
               setPresentingDocVersionState({ key: entry.key, body: stored, loading: false });
+              emitAuthorizedDocView();
             } else {
               setPresentingDocVersionState({
                 key: entry.key,
@@ -908,7 +930,13 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
             }
           })
           .catch(() => {
-            if (presentingDocLoadSeqRef.current !== seq || liveDocEpochRef.current !== capturedEpoch) return;
+            if (
+              presentingDocLoadSeqRef.current !== seq ||
+              liveDocEpochRef.current !== capturedEpoch ||
+              !liveDocsAuthorizedRef.current
+            ) {
+              return;
+            }
             setPresentingDocVersionState({
               key: entry.key,
               body: null,
@@ -918,14 +946,24 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           });
         return;
       }
+      const verifiedInlineFallback =
+        entry.isCurrentVersion &&
+        entry.contentProofState === "inline_verified" &&
+        typeof entry.doc.content_body === "string" &&
+        entry.doc.content_body.trim().length > 0
+          ? entry.doc.content_body
+          : null;
       setPresentingDocVersionState({
         key: entry.key,
-        body: entry.isCurrentVersion && entry.contentProofState === "inline_verified" ? (entry.doc.content_body || null) : null,
+        body: verifiedInlineFallback,
         loading: false,
-        unavailableReason: entry.isCurrentVersion && entry.contentProofState === "inline_verified"
+        unavailableReason: verifiedInlineFallback
           ? undefined
           : "Pinned version content is unavailable; mutable document body is not substituted.",
       });
+      if (verifiedInlineFallback) {
+        emitAuthorizedDocView();
+      }
     },
     [activeIdx, addInteraction, agendaItems, currentUser.id, meetingId],
   );
