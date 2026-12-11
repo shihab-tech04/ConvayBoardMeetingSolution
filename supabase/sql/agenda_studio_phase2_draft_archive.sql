@@ -316,6 +316,7 @@ BEGIN
  END IF;
  IF op='meeting_bind_approved' THEN RETURN convay_private.studio_bind_approved_meeting(p_operation,p_request);END IF;
  IF op='meeting_bind_approved_set' THEN RETURN convay_private.studio_bind_approved_meeting_set(p_operation,p_request);END IF;
+ IF op='temp_agenda_promote' THEN RETURN convay_private.studio_promote_temporary(p_operation,p_request);END IF;
  frozen_route:=op IN ('review_decision','comment_post','comment_reply','comments_read','version_create','version_reopen','version_archive','version_restore','version_read_exact','version_list','version_compare','notifications_resolve','send_submit');
  IF p_operation='draft_read' THEN
   -- An exact/current working draft is maker-only; a frozen read is participant-only.

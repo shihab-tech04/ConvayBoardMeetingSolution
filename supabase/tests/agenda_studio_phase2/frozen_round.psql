@@ -1045,4 +1045,46 @@ BEGIN
  IF convay_private.studio_ai_finish(a,req,true) OR has_function_privilege('authenticated','public.convay_agenda_ai_attachment_claims(uuid,uuid,jsonb)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_ai_attachment_claims(uuid,uuid,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Attachment authority leaked';END IF;
  RAISE NOTICE 'C13_AUTHORIZED_ATTACHMENT_TEXT_PASS';
 END $$;
+
+\ir ../../sql/agenda_studio_phase3_temporary_promotion.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
+ sid text:='studio-temp-source-fixture';mid text:='studio-temp-meeting-fixture';sess text:='studio-temp-session-fixture';inter text:='studio-temp-interaction-fixture';q jsonb;o jsonb;d jsonb;root text;source jsonb;rev bigint;n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true WHERE singleton;
+ INSERT INTO public.convay_permissions VALUES('mtg_view','Active') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_role_permissions VALUES(1,'mtg_view') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES
+ ('bms.meetings',mid,t,a,jsonb_build_object('id',mid,'meeting_id',mid,'approval_status','Completed','governance_body_id','body-1')),
+ ('bms.liveSessions',sess,t,a,jsonb_build_object('id',sess,'meeting_id',mid,'session_status','ended')),
+ ('bms.meetingInteractions',inter,t,a,jsonb_build_object('id',inter,'meeting_id',mid,'agenda_id',sid,'interaction_type','agenda_change','metadata',jsonb_build_object('is_temporary',true,'session_id',sess)));
+ source:=jsonb_build_object('id',sid,'agenda_id',sid,'agenda_title','Reviewed temporary fixture','description','<p>Reviewed source</p>','meeting_id',mid,'source_session_id',sess,'source_interaction_id',inter,'approval_status','Approved','is_temporary',true,'agenda_level',1,'confidentiality','Internal','approval_history',jsonb_build_array(jsonb_build_object('action','approve','status','Approved','actor_id',b)));
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.agenda',sid,t,a,source) RETURNING revision INTO rev;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',sid,'version_no',1,'expected_revision',rev::text,'tenant_id',t,'args',jsonb_build_object('temp_agenda_id',sid,'source_meeting_id',mid));
+ BEGIN PERFORM public.convay_agenda_studio('temp_agenda_promote',q);RAISE EXCEPTION 'Disabled C16 accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_temporary_promotion_enabled=true WHERE singleton;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('temp_agenda_promote',q);RAISE EXCEPTION 'Foreign C16 accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('temp_agenda_promote',jsonb_set(q,'{expected_revision}','"999"'));RAISE EXCEPTION 'Stale C16 accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{session_status}','"active"') WHERE entity_key='bms.liveSessions' AND record_id=sess;
+ BEGIN PERFORM public.convay_agenda_studio('temp_agenda_promote',q);RAISE EXCEPTION 'Active source session accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{session_status}','"ended"') WHERE entity_key='bms.liveSessions' AND record_id=sess;
+ o:=public.convay_agenda_studio('temp_agenda_promote',q);root:=o->'data'->>'promoted_agenda_id';
+ IF root IS NULL OR root=sid OR o->>'status' IS DISTINCT FROM 'committed' OR o->'data'->'source_unchanged' IS DISTINCT FROM 'true'::jsonb
+ OR o->'data'->>'source_revision' IS DISTINCT FROM rev::text OR o->'data'->>'approval_status' IS DISTINCT FROM 'Draft'
+ OR (SELECT payload FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND record_id=sid) IS DISTINCT FROM source THEN RAISE EXCEPTION 'C16 promotion/immutability failed %',o;END IF;n:=n+1;
+ IF public.convay_agenda_studio('temp_agenda_promote',q) IS DISTINCT FROM o THEN RAISE EXCEPTION 'C16 receipt replay changed';END IF;n:=n+1;
+ IF public.convay_agenda_studio('result',q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','temp_agenda_promote','expected_version_no',1))) IS DISTINCT FROM o THEN RAISE EXCEPTION 'C16 result lookup changed';END IF;n:=n+1;
+ d:=public.convay_agenda_studio('temp_agenda_promote',q||jsonb_build_object('request_id',gen_random_uuid()));
+ IF d->>'status' IS DISTINCT FROM 'no_op' OR d->'data'->>'promoted_agenda_id' IS DISTINCT FROM root OR (SELECT count(*) FROM convay_private.studio_temporary_promotions WHERE tenant_id=t AND source_id=sid)<>1 THEN RAISE EXCEPTION 'Duplicate permanent lineage';END IF;n:=n+1;
+ d:=convay_private.studio_read_draft(t,root,1);
+ IF d->'root'->>'source_temporary_agenda_id' IS DISTINCT FROM sid OR d->'root'->>'source_meeting_id' IS DISTINCT FROM mid OR d->'root'->>'approval_status' IS DISTINCT FROM 'Draft' OR d->'root'->'agenda_studio'->'recipients_to' IS DISTINCT FROM '[]'::jsonb THEN RAISE EXCEPTION 'Promoted draft readback or implied approval';END IF;n:=n+1;
+ d:=convay_private.studio_setup_update(t,root,1,d->'revisions'->root,'Reviewed temporary fixture',jsonb_build_array(b),'[]'::jsonb);
+ IF d->'root'->'agenda_studio'->'recipients_to'->0->>'user_id' IS DISTINCT FROM b::text THEN RAISE EXCEPTION 'Independent permanent draft setup failed';END IF;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_promote_temporary(text,jsonb)','EXECUTE') OR has_table_privilege('authenticated','convay_private.studio_temporary_promotions','SELECT') THEN RAISE EXCEPTION 'C16 private authority leaked';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_temporary_promotion_enabled=false WHERE singleton;
+ RAISE NOTICE 'C16_TENANT_SCOPED_PERMANENT_DRAFT_PROMOTION_PASS % cases',n;
+END $$;
 ROLLBACK;
