@@ -139,7 +139,7 @@ export function createAgendaAiHandler(deps:Dependencies){
      try {
       value=claims[i].mime_type.startsWith("application/vnd.openxmlformats-")?await extractAgendaOfficeText(read.bytes,claims[i].file_name!,claims[i].mime_type):new TextDecoder("utf-8",{fatal:true}).decode(read.bytes);
      } catch (error) {
-      return fail(400,"Attachment is not valid extractable text or a supported verified Office document.");
+      return fail(400,claims[i].mime_type.startsWith("application/vnd.openxmlformats-")?"Attachment is not a supported verified Office document.":"Attachment is not valid UTF-8 text.");
      }
      if(!value.trim()||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value))return fail(400,"Attachment contains unsupported text.");
      attachmentText.push(value);
