@@ -1,11 +1,14 @@
 """Real local GoTrue/Auth + PostgREST test, never a hosted database.
 The only bootstrap substitution is the first migration's existing identity binding,
-using the new disposable Auth root. All other checked-in migrations run unchanged.
+using the new disposable Auth root. Exact hosted ACL parity is prepared only
+in the disposable local database via the shared Widget replay helper.
+All checked-in migrations run unchanged.
 This is a source replay, not a native backup of production data or a release.
 """
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import json
+import runpy
 import io
 import zipfile
 import re
@@ -115,6 +118,7 @@ CREATE EVENT TRIGGER ensure_rls ON ddl_command_end
  WHEN TAG IN ('CREATE TABLE','CREATE TABLE AS','SELECT INTO')
  EXECUTE FUNCTION public.rls_auto_enable();
 """)
+hosted_template = runpy.run_path(str(ROOT / "supabase/tests/v3_template_hosted_replay.py"))
 migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))
 assert migrations and migrations[0].name == "20261103170409_bootstrap_single_super_admin_profile.sql"
 for index, file in enumerate(migrations):
@@ -123,9 +127,17 @@ for index, file in enumerate(migrations):
         pattern = r"where id = '[0-9a-f-]{36}'::uuid\s+and lower\(email\) = '[^']+'"
         source, n = re.subn(pattern, "where id = '" + root["id"] + "'::uuid\n    and lower(email) = '" + root["email"] + "'", source)
         assert n == 1, "Bootstrap binding changed; do not weaken original identity verification"
+    hosted_template["prepare"](file, sql)
     print("Applying local source migration", file.name, flush=True)
     sql(source)
 print("SOURCE_MIGRATION_REPLAY_PASS", len(migrations), flush=True)
+# The current source must include the exact installed Widget SQL10 stack.
+# Verify actual catalog definitions, grants, tables, triggers and source hashes
+# before proceeding with this owner-specific Auth/REST acceptance.
+assert hosted_template["verify_runtime"](migrations, sql)
+assert hosted_template["verify_batch"](migrations, sql)
+assert hosted_template["verify_phase"](migrations, sql)
+assert hosted_template["verify_lifecycle"](migrations, sql)
 
 
 # Real disposable GoTrue identities and database grants. No production credentials.
