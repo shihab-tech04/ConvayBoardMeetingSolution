@@ -88,6 +88,145 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_bind_approved_meeting(text,jsonb) FROM PUBLIC,anon,authenticated,service_role;
 
+-- Bind the complete ordered set for an owned, empty planning draft in a single
+-- RPC transaction. Publishing/scheduling the meeting is a separate contract.
+CREATE TABLE convay_private.studio_meeting_set_receipts (
+ tenant_id uuid NOT NULL, actor_id uuid NOT NULL REFERENCES auth.users(id),
+ request_id uuid NOT NULL, meeting_id text NOT NULL, input_sha256 text NOT NULL,
+ result jsonb NOT NULL,
+ PRIMARY KEY(tenant_id,actor_id,request_id)
+);
+ALTER TABLE convay_private.studio_meeting_set_receipts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON convay_private.studio_meeting_set_receipts FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER studio_meeting_set_receipt_immutable BEFORE UPDATE OR DELETE ON convay_private.studio_meeting_set_receipts
+ FOR EACH ROW EXECUTE FUNCTION convay_private.studio_immutable_receipt_event();
+
+CREATE FUNCTION convay_private.studio_meeting_set_child_request(p_request uuid,p_order bigint)
+RETURNS uuid LANGUAGE sql IMMUTABLE STRICT SECURITY INVOKER SET search_path='' AS $$
+ SELECT (substr(h,1,8)||'-'||substr(h,9,4)||'-5'||substr(h,14,3)||'-8'||substr(h,18,3)||'-'||substr(h,21,12))::uuid
+ FROM (SELECT md5('convay/agenda/meeting-set/'||p_request::text||'/'||p_order::text) AS h) d
+$$;
+REVOKE ALL ON FUNCTION convay_private.studio_meeting_set_child_request(uuid,bigint) FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE FUNCTION convay_private.studio_bind_approved_meeting_set(p_operation text,p_request jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+DECLARE
+ actor uuid:=auth.uid(); tenant uuid; request uuid; meeting_id text;
+ args jsonb; pins jsonb; expected_revision bigint; current_revision bigint;
+ input_hash text; meeting_row public.convay_entity_records; saved convay_private.studio_meeting_set_receipts;
+ pin record; child_request uuid; child_result jsonb; binding jsonb; result jsonb;
+ bound_links jsonb:='[]'::jsonb; is_lookup boolean:=p_operation='result';
+BEGIN
+ IF actor IS NULL THEN RAISE EXCEPTION 'Authenticated meeting owner required' USING ERRCODE='42501'; END IF;
+ IF p_operation NOT IN ('meeting_bind_approved_set','result')
+  OR jsonb_typeof(p_request) IS DISTINCT FROM 'object'
+  OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_request) k WHERE k NOT IN ('request_id','tenant_id','args','expected_revision','root_id','version_no'))
+  OR p_request->>'root_id' IS NOT NULL OR p_request->>'version_no' IS NOT NULL
+  OR jsonb_typeof(p_request->'request_id') IS DISTINCT FROM 'string'
+  OR NOT COALESCE(p_request->>'request_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',false)
+  OR jsonb_typeof(p_request->'tenant_id') IS DISTINCT FROM 'string'
+  OR NOT COALESCE(p_request->>'tenant_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',false)
+  OR jsonb_typeof(p_request->'args') IS DISTINCT FROM 'object'
+ THEN RAISE EXCEPTION 'Exact meeting set envelope required' USING ERRCODE='22023'; END IF;
+ tenant:=(p_request->>'tenant_id')::uuid;
+ request:=(p_request->>'request_id')::uuid;
+ args:=p_request->'args';
+ meeting_id:=args->>'meeting_id';
+ IF jsonb_typeof(args->'meeting_id') IS DISTINCT FROM 'string' OR length(meeting_id) NOT BETWEEN 1 AND 180 OR meeting_id<>btrim(meeting_id)
+ THEN RAISE EXCEPTION 'Exact meeting required' USING ERRCODE='22023'; END IF;
+ IF NOT convay_private.studio_user_has_grant(tenant,actor,'mtg_update') OR NOT convay_private.studio_tenant_enabled(tenant)
+ THEN RAISE EXCEPTION 'Authorized meeting set required' USING ERRCODE='42501'; END IF;
+ IF is_lookup THEN
+  IF p_request->>'expected_revision' IS NOT NULL OR args->>'lookup_request_id' IS DISTINCT FROM request::text
+   OR args->>'expected_operation' IS DISTINCT FROM 'meeting_bind_approved_set'
+   OR EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k NOT IN ('meeting_id','lookup_request_id','expected_operation'))
+  THEN RAISE EXCEPTION 'Exact meeting set lookup required' USING ERRCODE='22023'; END IF;
+ ELSE
+  IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k NOT IN ('meeting_id','pins'))
+   OR jsonb_typeof(args->'pins') IS DISTINCT FROM 'array'
+  THEN RAISE EXCEPTION 'Ordered agenda pin array required' USING ERRCODE='22023'; END IF;
+  pins:=args->'pins';
+  IF jsonb_array_length(pins) NOT BETWEEN 1 AND 100 THEN RAISE EXCEPTION 'Invalid number of agenda pins' USING ERRCODE='22023'; END IF;
+  IF EXISTS(SELECT 1 FROM jsonb_array_elements(pins) p WHERE jsonb_typeof(p) IS DISTINCT FROM 'object')
+  THEN RAISE EXCEPTION 'Invalid agenda pin' USING ERRCODE='22023'; END IF;
+  IF EXISTS(SELECT 1 FROM jsonb_array_elements(pins) p WHERE
+   jsonb_typeof(p->'agenda_root_id') IS DISTINCT FROM 'string'
+   OR length(p->>'agenda_root_id') NOT BETWEEN 1 AND 180 OR p->>'agenda_root_id'<>btrim(p->>'agenda_root_id')
+   OR jsonb_typeof(p->'approved_version_no') IS DISTINCT FROM 'number' OR p->>'approved_version_no' !~ '^[1-9][0-9]{0,8}$'
+   OR jsonb_typeof(p->'approved_content_sha256') IS DISTINCT FROM 'string' OR p->>'approved_content_sha256' !~ '^[0-9a-f]{64}$'
+   OR EXISTS(SELECT 1 FROM jsonb_object_keys(p) k WHERE k NOT IN ('agenda_root_id','approved_version_no','approved_content_sha256')))
+   OR (SELECT count(DISTINCT p->>'agenda_root_id') FROM jsonb_array_elements(pins) p)<>jsonb_array_length(pins)
+  THEN RAISE EXCEPTION 'Exact, unique agenda pins required' USING ERRCODE='22023'; END IF;
+  expected_revision:=convay_private.studio_parse_revision(p_request->'expected_revision');
+  input_hash:=encode(sha256(convert_to(jsonb_build_object('meeting_id',meeting_id,'expected_revision',expected_revision::text,'pins',pins)::text,'UTF8')),'hex');
+ END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended(tenant::text||':'||actor::text||':meeting_bind_approved_set:'||request::text,0));
+ SELECT * INTO saved FROM convay_private.studio_meeting_set_receipts
+ WHERE tenant_id=tenant AND actor_id=actor AND request_id=request;
+ -- Single-pin operations lock their request before the meeting. Keep that order
+ -- even if a caller uses one of the derived identities on the existing route.
+ IF NOT is_lookup AND saved.request_id IS NULL THEN
+  FOR pin IN SELECT ord FROM jsonb_array_elements(pins) WITH ORDINALITY x(value,ord) ORDER BY ord LOOP
+   child_request:=convay_private.studio_meeting_set_child_request(request,pin.ord);
+   PERFORM pg_advisory_xact_lock(hashtextextended(tenant::text||':'||actor::text||':meeting_bind_approved:'||child_request::text,0));
+  END LOOP;
+ END IF;
+ SELECT * INTO meeting_row FROM public.convay_entity_records
+ WHERE entity_key='bms.meetings' AND tenant_id=tenant AND record_id=meeting_id FOR UPDATE;
+ IF NOT FOUND OR meeting_row.created_by IS DISTINCT FROM actor OR meeting_row.payload->>'meeting_id' IS DISTINCT FROM meeting_id
+  OR NULLIF(meeting_row.payload->>'archived_at','') IS NOT NULL
+ THEN RAISE EXCEPTION 'Authorized owned meeting required' USING ERRCODE='42501'; END IF;
+ IF saved.request_id IS NOT NULL THEN
+  IF saved.meeting_id IS DISTINCT FROM meeting_id OR (NOT is_lookup AND saved.input_sha256 IS DISTINCT FROM input_hash)
+  THEN RAISE EXCEPTION 'Meeting set request identity conflict' USING ERRCODE='40001'; END IF;
+  bound_links:=saved.result->'data'->'bindings';
+  IF (SELECT count(*) FROM public.convay_entity_records e WHERE e.tenant_id=tenant AND e.entity_key='bms.meetingAgendaLinks' AND e.payload->>'meeting_id'=meeting_id)<>jsonb_array_length(bound_links)
+  THEN RAISE EXCEPTION 'Original meeting binding set changed' USING ERRCODE='40001'; END IF;
+  FOR pin IN SELECT value,ord FROM jsonb_array_elements(bound_links) WITH ORDINALITY x(value,ord) LOOP
+   IF convay_private.studio_frozen_capacity(tenant,pin.value->>'agenda_root_id',(pin.value->>'bound_version_no')::int,actor) IS NULL
+   THEN RAISE EXCEPTION 'Original frozen agenda is no longer authorized' USING ERRCODE='42501'; END IF;
+   IF NOT EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.tenant_id=tenant AND e.entity_key='bms.meetingAgendaLinks'
+    AND e.record_id=pin.value->>'binding_id' AND e.payload->>'meeting_id'=meeting_id
+    AND e.payload->>'agenda_id'=pin.value->>'agenda_root_id' AND e.payload->'display_order'=to_jsonb(pin.ord)
+    AND e.payload->'approved_version_no'=pin.value->'bound_version_no'
+    AND e.payload->>'approved_content_sha256'=pin.value->>'bound_content_sha256'
+    AND e.payload->>'snapshot_sha256'=pin.value->>'bound_content_sha256')
+   THEN RAISE EXCEPTION 'Original meeting pin changed' USING ERRCODE='40001'; END IF;
+  END LOOP;
+  RETURN saved.result;
+ END IF;
+ IF is_lookup THEN RETURN jsonb_build_object('ok',false,'committed',false,'outcome','unknown','code','UNKNOWN_COMMIT',
+  'request_id',request,'operation','meeting_bind_approved_set','tenant_id',tenant,'actor_id',actor,'retryable',true); END IF;
+ IF meeting_row.revision IS DISTINCT FROM expected_revision THEN RAISE EXCEPTION 'Meeting revision conflict' USING ERRCODE='40001'; END IF;
+ IF meeting_row.payload->>'approval_status' IS DISTINCT FROM 'Draft'
+  OR EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.tenant_id=tenant AND e.entity_key='bms.meetingAgendaLinks' AND e.payload->>'meeting_id'=meeting_id)
+ THEN RAISE EXCEPTION 'An empty planning draft is required' USING ERRCODE='23514'; END IF;
+ -- Ordered root locks avoid conflicting lock orders across different drafts;
+ -- the submitted array's order is still the persisted board-pack display order.
+ PERFORM 1 FROM public.convay_entity_records e
+  WHERE e.tenant_id=tenant AND e.entity_key='bms.agenda'
+  AND e.record_id IN (SELECT p->>'agenda_root_id' FROM jsonb_array_elements(pins) p)
+  ORDER BY e.record_id COLLATE "C" FOR UPDATE;
+ current_revision:=expected_revision;
+ FOR pin IN SELECT value,ord FROM jsonb_array_elements(pins) WITH ORDINALITY x(value,ord) ORDER BY ord LOOP
+  child_request:=convay_private.studio_meeting_set_child_request(request,pin.ord);
+  child_result:=convay_private.studio_bind_approved_meeting('meeting_bind_approved',jsonb_build_object(
+   'request_id',child_request,'tenant_id',tenant,'root_id',pin.value->>'agenda_root_id','version_no',pin.value->'approved_version_no',
+   'expected_revision',current_revision::text,'args',pin.value||jsonb_build_object('meeting_id',meeting_id,'expected_meeting_revision',current_revision::text)));
+  binding:=child_result->'data';
+  current_revision:=current_revision+1;
+  IF child_result->'committed' IS DISTINCT FROM 'true'::jsonb OR binding->>'meeting_revision' IS DISTINCT FROM current_revision::text
+  THEN RAISE EXCEPTION 'Meeting set write did not advance revision' USING ERRCODE='40001'; END IF;
+  bound_links:=bound_links||jsonb_build_array(binding);
+ END LOOP;
+ result:=jsonb_build_object('ok',true,'committed',true,'outcome','committed','status','committed','operation','meeting_bind_approved_set',
+  'request_id',request,'tenant_id',tenant,'actor_id',actor,'revision',current_revision::text,'server_time',statement_timestamp(),
+  'data',jsonb_build_object('meeting_id',meeting_id,'meeting_revision',current_revision::text,'bindings',bound_links));
+ INSERT INTO convay_private.studio_meeting_set_receipts VALUES(tenant,actor,request,meeting_id,input_hash,result);
+ RETURN result;
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_bind_approved_meeting_set(text,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+
 CREATE OR REPLACE FUNCTION convay_private.deny_unactivated_tenant_claim() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 BEGIN
@@ -159,6 +298,7 @@ BEGIN
   RETURN jsonb_build_object('ok',true,'tenant_id',t,'actor_id',a,'request_id',req,'operation','capabilities','root_id',NULL,'version_no',NULL,'revision',NULL,'status',NULL,'server_time',statement_timestamp(),'data',cap);
  END IF;
  IF op='meeting_bind_approved' THEN RETURN convay_private.studio_bind_approved_meeting(p_operation,p_request);END IF;
+ IF op='meeting_bind_approved_set' THEN RETURN convay_private.studio_bind_approved_meeting_set(p_operation,p_request);END IF;
  frozen_route:=op IN ('review_decision','comment_post','comment_reply','comments_read','version_create','version_reopen','version_archive','version_restore','version_read_exact','version_list','version_compare','notifications_resolve','send_submit');
  IF p_operation='draft_read' THEN
   -- An exact/current working draft is maker-only; a frozen read is participant-only.
