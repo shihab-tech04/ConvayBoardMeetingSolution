@@ -25,7 +25,7 @@ CREATE TRIGGER studio_binding_receipt_immutable BEFORE UPDATE OR DELETE ON conva
 CREATE FUNCTION convay_private.studio_bind_approved_meeting(p_operation text,p_request jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
 DECLARE a uuid:=auth.uid(); t uuid; r text; ver int; req uuid; args jsonb; mid text; hash text; h text; exp bigint; nextrev bigint;
- prior convay_private.studio_meeting_binding_receipts; m public.convay_entity_records; l public.convay_entity_records; p jsonb; id text; ord int; total int; name text; o jsonb; candidates uuid[];
+ prior convay_private.studio_meeting_binding_receipts; m public.convay_entity_records; l public.convay_entity_records; p jsonb; id text; ord int; total int; name text; o jsonb; candidates uuid[]; frozen jsonb;
 BEGIN
  IF a IS NULL OR p_operation NOT IN ('meeting_bind_approved','result') OR jsonb_typeof(p_request) IS DISTINCT FROM 'object'
  OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_request) k WHERE k NOT IN ('request_id','root_id','version_no','expected_revision','tenant_id','args'))
@@ -60,7 +60,14 @@ BEGIN
  IF NOT FOUND OR m.created_by IS DISTINCT FROM a OR m.payload->>'meeting_id' IS DISTINCT FROM mid OR NULLIF(m.payload->>'archived_at','') IS NOT NULL
  THEN RAISE EXCEPTION 'Authorized owned meeting required' USING ERRCODE='42501';END IF;
  IF prior.request_id IS NOT NULL THEN
-  IF NOT EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.entity_key='bms.meetingAgendaLinks' AND e.tenant_id=t AND e.record_id=prior.link_id AND e.payload->>'meeting_id'=mid AND e.payload->>'agenda_id'=r AND e.payload->>'approved_version_no'=ver::text AND e.payload->>'approved_content_sha256'=prior.result->'data'->>'bound_content_sha256') THEN RAISE EXCEPTION 'Original link no longer available' USING ERRCODE='40001';END IF;
+  -- A durable receipt proves what was committed, not that the current frozen
+  -- snapshot still passes integrity checks. Revalidate exact historical identity
+  -- without imposing the new-bind requirement that the meeting remain a draft.
+  frozen:=convay_private.studio_project_frozen_snapshot(t,r,ver)->'snapshot';
+  IF frozen->>'approval_status' IS DISTINCT FROM 'Approved'
+   OR frozen->>'content_sha256' IS DISTINCT FROM prior.result->'data'->>'bound_content_sha256'
+  THEN RAISE EXCEPTION 'Original frozen meeting snapshot changed' USING ERRCODE='40001'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.entity_key='bms.meetingAgendaLinks' AND e.tenant_id=t AND e.record_id=prior.link_id AND e.payload->>'id'=prior.link_id AND e.payload->>'meeting_id'=mid AND e.payload->>'agenda_id'=r AND e.payload->'approved_version_no'=to_jsonb(ver) AND e.payload->>'approved_content_sha256'=prior.result->'data'->>'bound_content_sha256' AND e.payload->>'snapshot_sha256'=prior.result->'data'->>'bound_content_sha256') THEN RAISE EXCEPTION 'Original link no longer available' USING ERRCODE='40001';END IF;
   RETURN prior.result;
  END IF;
  IF NOT convay_private.studio_tenant_enabled(t) OR NOT EXISTS(SELECT 1 FROM convay_private.studio_runtime_contract WHERE singleton AND phase3_meeting_binding_enabled)
@@ -114,7 +121,7 @@ DECLARE
  actor uuid:=auth.uid(); tenant uuid; request uuid; meeting_id text;
  args jsonb; pins jsonb; expected_revision bigint; current_revision bigint;
  input_hash text; meeting_row public.convay_entity_records; saved convay_private.studio_meeting_set_receipts;
- pin record; child_request uuid; child_result jsonb; binding jsonb; result jsonb;
+ pin record; child_request uuid; child_result jsonb; binding jsonb; result jsonb; frozen jsonb;
  bound_links jsonb:='[]'::jsonb; is_lookup boolean:=p_operation='result';
 BEGIN
  IF actor IS NULL THEN RAISE EXCEPTION 'Authenticated meeting owner required' USING ERRCODE='42501'; END IF;
@@ -183,10 +190,14 @@ BEGIN
   IF (SELECT count(*) FROM public.convay_entity_records e WHERE e.tenant_id=tenant AND e.entity_key='bms.meetingAgendaLinks' AND e.payload->>'meeting_id'=meeting_id)<>jsonb_array_length(bound_links)
   THEN RAISE EXCEPTION 'Original meeting binding set changed' USING ERRCODE='40001'; END IF;
   FOR pin IN SELECT value,ord FROM jsonb_array_elements(bound_links) WITH ORDINALITY x(value,ord) LOOP
-   IF convay_private.studio_frozen_capacity(tenant,pin.value->>'agenda_root_id',(pin.value->>'bound_version_no')::int,actor) IS NULL
-   THEN RAISE EXCEPTION 'Original frozen agenda is no longer authorized' USING ERRCODE='42501'; END IF;
+   -- Apply the exact-open integrity check to every historical pin before
+   -- returning the set receipt. Current authorization is checked by the projection.
+   frozen:=convay_private.studio_project_frozen_snapshot(tenant,pin.value->>'agenda_root_id',(pin.value->>'bound_version_no')::int)->'snapshot';
+   IF frozen->>'approval_status' IS DISTINCT FROM 'Approved'
+    OR frozen->>'content_sha256' IS DISTINCT FROM pin.value->>'bound_content_sha256'
+   THEN RAISE EXCEPTION 'Original frozen meeting set snapshot changed' USING ERRCODE='40001'; END IF;
    IF NOT EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.tenant_id=tenant AND e.entity_key='bms.meetingAgendaLinks'
-    AND e.record_id=pin.value->>'binding_id' AND e.payload->>'meeting_id'=meeting_id
+    AND e.record_id=pin.value->>'binding_id' AND e.payload->>'id'=e.record_id AND e.payload->>'meeting_id'=meeting_id
     AND e.payload->>'agenda_id'=pin.value->>'agenda_root_id' AND e.payload->'display_order'=to_jsonb(pin.ord)
     AND e.payload->'approved_version_no'=pin.value->'bound_version_no'
     AND e.payload->>'approved_content_sha256'=pin.value->>'bound_content_sha256'
