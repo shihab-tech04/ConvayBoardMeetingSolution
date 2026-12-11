@@ -40,3 +40,29 @@ Deno.test("publication verifies exact bytes and recovers an existing destination
  assert((await publishAgendaAttachment(deps,tenant,upload)).state==="registered"&&writes===1&&commits===2);
  wrong=true;let failed=false;try{await publishAgendaAttachment(deps,tenant,upload);}catch{failed=true;}assert(failed&&commits===2&&retries===1&&writes===1);
 });
+
+import {submitCertifiedAgenda} from "../../functions/_shared/agenda_studio_submission.ts";
+import {publishDueAgendaAttachments} from "../../functions/_shared/agenda_studio_publication.ts";
+Deno.test("trusted submission bridge recovers lost write/commit, rejects changed bytes and preserves receipt",async()=>{
+ const bytes=new TextEncoder().encode("%PDF-1.7\nfixture bytes\n%%EOF\n"), h="a".repeat(64);
+ const q={...p,args:{content_sha256:h}};
+ const claim={tenant_id:tenant,actor_id:actor,root_id:q.root_id,version_no:q.version_no,revision:q.expected_revision,render_sha256:h,content:{root:{id:q.root_id}},presentation:{locale:"en",renderer_revision:"test-fixture",content_sha256:h}};
+ const receipt={...data,operation:"send_submit",data:{approval_status:"Pending Approval"}};
+ let stored=false,committed=false,writes=0,renders=0,commits=0,wrong=false;
+ const deps={rpc:async(name:string,args:Record<string,unknown>)=>{
+  if(name.endsWith("artifact_version"))return {storage_version:stored?"v1":null};
+  if(args.p_stage==="resolve")return committed?{receipt}:{claim};
+  commits++;assert(args.p_storage_version==="v1"&&args.p_render_sha256===h);committed=true;throw Error("lost commit response");
+ },render:async()=>{renders++;return {bytes,renderSha256:h,rendererRevision:"test-fixture"};},
+ write:async()=>{writes++;stored=true;throw Error("lost write response");},
+ read:async()=>wrong?new Uint8Array(bytes.length):bytes};
+ wrong=true;let failed=false;try{await submitCertifiedAgenda(deps,actor,q,"en");}catch{failed=true;}assert(failed&&commits===0&&writes===1);
+ wrong=false;assert((await submitCertifiedAgenda(deps,actor,q,"en")).status==="committed"&&Number(commits)===1&&writes===1);
+ assert((await submitCertifiedAgenda(deps,actor,q,"en")).status==="committed"&&Number(renders)===2&&Number(commits)===1);
+});
+Deno.test("publication queue bounds and duplicate identities fail before storage",async()=>{
+ let calls=0;const deps={rpc:async(name:string)=>{calls++;assert(name.endsWith("_due"));return [{tenant_id:tenant,upload_id:upload},{tenant_id:tenant,upload_id:upload}];},read:async()=>{throw Error("unexpected");},write:async()=>{throw Error("unexpected");}};
+ let failed=false;try{await publishDueAgendaAttachments(deps,4);}catch{failed=true;}assert(failed&&calls===0);
+ failed=false;try{await publishDueAgendaAttachments(deps,2);}catch{failed=true;}assert(failed&&Number(calls)===1);
+ const empty=await publishDueAgendaAttachments({...deps,rpc:async()=>[]},1);assert(empty.selected===0&&empty.pending===0);
+});

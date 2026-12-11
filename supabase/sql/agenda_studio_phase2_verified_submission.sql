@@ -159,3 +159,28 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.convay_agenda_submit_verified(uuid,jsonb,text,text,text,text,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.convay_agenda_submit_verified(uuid,jsonb,text,text,text,text,text) TO service_role;
+
+-- The trusted submission transport must re-read the exact private Storage
+-- version before and after byte verification. Browser actors cannot call this.
+CREATE FUNCTION public.convay_agenda_submit_artifact_version(p_actor uuid,p_request jsonb,p_locale text,p_render_sha256 text,p_artifact_sha256 text,p_bytes bigint)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE x jsonb; c jsonb; path text; o storage.objects;
+BEGIN
+ IF p_render_sha256 IS NULL OR p_render_sha256 !~ '^[0-9a-f]{64}$' OR p_artifact_sha256 IS NULL OR p_artifact_sha256 !~ '^[0-9a-f]{64}$'
+ OR p_bytes IS NULL OR p_bytes NOT BETWEEN 1 AND 15728640 THEN RAISE EXCEPTION 'Invalid artifact identity' USING ERRCODE='22023';END IF;
+ x:=public.convay_agenda_submit_verified(p_actor,p_request,p_locale,'resolve');
+ IF x ? 'receipt' THEN
+  RETURN x;
+ END IF;
+ c:=x->'claim';
+ IF c->>'render_sha256' IS DISTINCT FROM p_render_sha256 THEN RAISE EXCEPTION 'Render claim changed' USING ERRCODE='40001';END IF;
+ path:=(c->>'tenant_id')||'/'||encode(convert_to(c->>'root_id','UTF8'),'hex')||'/'||(c->>'version_no')||'/'||p_artifact_sha256||'/print.pdf';
+ IF NOT EXISTS(SELECT 1 FROM storage.buckets b WHERE b.id='agenda-artifacts' AND NOT b.public FOR SHARE) THEN RAISE EXCEPTION 'Private artifact bucket unavailable' USING ERRCODE='42501';END IF;
+ SELECT * INTO o FROM storage.objects WHERE bucket_id='agenda-artifacts' AND name=path FOR SHARE;
+ IF NOT FOUND THEN RETURN jsonb_build_object('storage_version',NULL);END IF;
+ IF NULLIF(o.version,'') IS NULL OR o.metadata->>'size' IS DISTINCT FROM p_bytes::text OR o.metadata->>'mimetype' IS DISTINCT FROM 'application/pdf'
+ THEN RAISE EXCEPTION 'Artifact object metadata changed' USING ERRCODE='40001';END IF;
+ RETURN jsonb_build_object('storage_version',o.version);
+END $$;
+REVOKE ALL ON FUNCTION public.convay_agenda_submit_artifact_version(uuid,jsonb,text,text,text,bigint) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.convay_agenda_submit_artifact_version(uuid,jsonb,text,text,text,bigint) TO service_role;

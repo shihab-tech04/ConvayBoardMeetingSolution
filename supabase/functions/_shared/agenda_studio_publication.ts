@@ -56,6 +56,14 @@ export async function publishAgendaAttachment(deps:Deps,t:string,u:string):Promi
   throw e;
  }
 }
+export async function publishDueAgendaAttachments(deps:Deps,limit:number):Promise<Json>{
+ if(!Number.isInteger(limit)||limit<1||limit>3)throw Error("Invalid batch limit");
+ const rows=await deps.rpc("convay_agenda_publication_due",{p_limit:limit});
+ if(!Array.isArray(rows)||rows.length>limit||rows.some(r=>!object(r)||typeof r.tenant_id!=="string"||!uuid.test(r.tenant_id)||typeof r.upload_id!=="string"||!uuid.test(r.upload_id)))throw Error("Invalid due queue");
+ const keys=rows.map(r=>r.tenant_id+"/"+r.upload_id);if(new Set(keys).size!==keys.length)throw Error("Duplicate due claim");
+ const outcomes=await Promise.allSettled(rows.map(r=>publishAgendaAttachment(deps,r.tenant_id,r.upload_id)));
+ return {selected:rows.length,registered:outcomes.filter(r=>r.status==="fulfilled").length,pending:outcomes.filter(r=>r.status==="rejected").length};
+}
 export function createAgendaPublicationServer(config:{origin:string;serviceKey:string}){
  const url=new URL(config.origin);if(url.protocol!=="https:"||url.pathname!=="/"||url.username||url.password||url.search||url.hash||!config.serviceKey)throw Error("Invalid publication configuration");
  const origin=url.origin,key=config.serviceKey;
@@ -79,6 +87,10 @@ export function createAgendaPublicationServer(config:{origin:string;serviceKey:s
    const reader=req.body.getReader();const buf=new Uint8Array(1024);let at=0;
    try{for(;;){const {done,value}=await reader.read();if(done)break;if(at+value.length>buf.length){await reader.cancel();return reply(400,{code:"VALIDATION"});}buf.set(value,at);at+=value.length;}}finally{reader.releaseLock();}
    let input:unknown;try{input=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(buf.subarray(0,at)));}catch{return reply(400,{code:"VALIDATION"});}
+   if(object(input)&&Object.keys(input).length===1&&"limit" in input){
+    if(typeof input.limit!=="number"||!Number.isInteger(input.limit)||input.limit<1||input.limit>3)return reply(400,{code:"VALIDATION"});
+    return reply(200,await publishDueAgendaAttachments(deps,input.limit));
+   }
    if(!object(input)||Object.keys(input).length!==2||typeof input.tenant_id!=="string"||!uuid.test(input.tenant_id)||typeof input.upload_id!=="string"||!uuid.test(input.upload_id))return reply(400,{code:"VALIDATION"});
    return reply(200,await publishAgendaAttachment(deps,input.tenant_id,input.upload_id));
   }catch{return reply(503,{code:"PUBLICATION_PENDING"});}

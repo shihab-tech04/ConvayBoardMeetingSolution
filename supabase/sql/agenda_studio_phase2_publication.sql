@@ -200,3 +200,19 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.convay_agenda_publication_destination_version(uuid,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.convay_agenda_publication_destination_version(uuid,uuid,text) TO service_role;
+
+-- A bounded service-only queue reader. No activation or scheduled execution
+-- is installed here. The verified worker still resolves and rechecks each item.
+CREATE FUNCTION public.convay_agenda_publication_due(p_limit int DEFAULT 1)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path='' AS $$
+BEGIN
+ IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 3 THEN RAISE EXCEPTION 'Invalid publication batch limit' USING ERRCODE='22023';END IF;
+ IF NOT EXISTS(SELECT 1 FROM convay_private.studio_runtime_contract WHERE singleton AND phase2_publication_enabled AND phase2_workflow_enabled) THEN RAISE EXCEPTION 'Publication unavailable' USING ERRCODE='42501';END IF;
+ RETURN (SELECT COALESCE(jsonb_agg(jsonb_build_object('tenant_id',q.tenant_id,'upload_id',q.upload_id) ORDER BY q.next_attempt_at,q.tenant_id,q.upload_id),'[]'::jsonb)
+ FROM (SELECT p.tenant_id,p.upload_id,p.next_attempt_at FROM convay_private.studio_publications p
+ JOIN convay_private.studio_publication_policy pol ON pol.tenant_id=p.tenant_id AND pol.enabled
+ WHERE p.state IN ('queued','retry','processing') AND p.next_attempt_at<=statement_timestamp() AND convay_private.studio_tenant_enabled(p.tenant_id)
+ ORDER BY p.next_attempt_at,p.tenant_id,p.upload_id LIMIT p_limit) q);
+END $$;
+REVOKE ALL ON FUNCTION public.convay_agenda_publication_due(int) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.convay_agenda_publication_due(int) TO service_role;

@@ -915,7 +915,11 @@ BEGIN
  BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','commit',repeat('0',64),'v2',replace(encode(bytes,'base64'),chr(10),''));RAISE EXCEPTION 'Changed render hash accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
  ah:=encode(sha256(bytes),'hex');path:=t::text||'/'||encode(convert_to(r,'UTF8'),'hex')||'/2/'||ah||'/print.pdf';
  BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','commit',rh,'v2',replace(encode(bytes,'base64'),chr(10),''));RAISE EXCEPTION 'Missing artifact accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ IF public.convay_agenda_submit_artifact_version(a,q,'en',rh,ah,octet_length(bytes))->'storage_version' IS DISTINCT FROM 'null'::jsonb THEN RAISE EXCEPTION 'Missing artifact version fabricated';END IF;n:=n+1;
  INSERT INTO storage.objects VALUES('agenda-artifacts',path,'v2',jsonb_build_object('size',octet_length(bytes),'mimetype','application/pdf'));
+ IF public.convay_agenda_submit_artifact_version(a,q,'en',rh,ah,octet_length(bytes))->>'storage_version' IS DISTINCT FROM 'v2' THEN RAISE EXCEPTION 'Artifact version unavailable';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_submit_artifact_version(a,q,'en',rh,ah,octet_length(bytes)+1);RAISE EXCEPTION 'Changed artifact metadata accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','public.convay_agenda_submit_artifact_version(uuid,jsonb,text,text,text,bigint)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_submit_artifact_version(uuid,jsonb,text,text,text,bigint)','EXECUTE') THEN RAISE EXCEPTION 'Artifact inspection leaked';END IF;n:=n+1;
  o:=public.convay_agenda_submit_verified(a,q,'en','commit',rh,'v2',replace(encode(bytes,'base64'),chr(10),''))->'receipt';
  IF o->>'status' IS DISTINCT FROM 'committed' OR o->'data'->>'approval_status' IS DISTINCT FROM 'Pending Approval' OR (SELECT content FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1) IS DISTINCT FROM prior THEN RAISE EXCEPTION 'V2 submit or V1 immutability failed %',o;END IF;n:=n+1;
  IF public.convay_agenda_submit_verified(a,q,'en','resolve')->'receipt' IS DISTINCT FROM o THEN RAISE EXCEPTION 'Committed render recovery failed';END IF;n:=n+1;
@@ -949,6 +953,9 @@ BEGIN
  UPDATE convay_private.studio_runtime_contract SET phase2_publication_enabled=true WHERE singleton;
  BEGIN PERFORM public.convay_agenda_publication_verified(t,u,'resolve');RAISE EXCEPTION 'Uncertified policy accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
  INSERT INTO convay_private.studio_publication_policy VALUES(t,true,'Fixture Library category');
+ IF public.convay_agenda_publication_due(1) IS DISTINCT FROM jsonb_build_array(jsonb_build_object('tenant_id',t,'upload_id',u)) THEN RAISE EXCEPTION 'Publication due selection mismatch';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_publication_due(4);RAISE EXCEPTION 'Unbounded publication batch accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','public.convay_agenda_publication_due(int)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_publication_due(int)','EXECUTE') THEN RAISE EXCEPTION 'Publication queue leaked';END IF;n:=n+1;
  BEGIN PERFORM public.convay_agenda_publication_verified(t,u,'resolve');RAISE EXCEPTION 'Unprivileged Library owner accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
  INSERT INTO public.convay_permissions VALUES('doc_upload','Active'),('doc_approve','Active'),('doc_share','Active') ON CONFLICT DO NOTHING;
  INSERT INTO public.convay_role_permissions VALUES(1,'doc_upload'),(1,'doc_approve'),(1,'doc_share') ON CONFLICT DO NOTHING;
@@ -967,6 +974,7 @@ BEGIN
  IF public.convay_agenda_publication_verified(t,u,'commit',h,'copy-v1',enc)->'receipt' IS DISTINCT FROM o OR public.convay_agenda_publication_verified(t,u,'resolve')->'receipt' IS DISTINCT FROM o THEN RAISE EXCEPTION 'Publication replay diverged';END IF;n:=n+1;
  IF convay_private.studio_library_resolve(t,doc,ver)->>'sha256' IS DISTINCT FROM cl->>'sha256' OR convay_private.studio_library_actor_allowed(t,c,doc) THEN RAISE EXCEPTION 'Published Library identity or ACL wrong';END IF;n:=n+1;
  IF EXISTS(SELECT 1 FROM convay_private.studio_publication_intent) OR has_function_privilege('authenticated','public.convay_agenda_publication_verified(uuid,uuid,text,text,text,text)','EXECUTE') THEN RAISE EXCEPTION 'Publication service authority leaked';END IF;n:=n+1;
+ IF public.convay_agenda_publication_due(1) IS DISTINCT FROM '[]'::jsonb THEN RAISE EXCEPTION 'Registered publication requeued';END IF;n:=n+1;
  IF (SELECT count(*) FROM convay_private.studio_publications WHERE tenant_id=t AND upload_id=u)<>1 OR NOT EXISTS(SELECT 1 FROM storage.objects WHERE bucket_id='agenda-staging' AND name=cl->>'source_path') THEN RAISE EXCEPTION 'Duplicate registration or lost source';END IF;n:=n+1;
  UPDATE convay_private.studio_runtime_contract SET phase2_publication_enabled=false WHERE singleton;
  RAISE NOTICE 'C07_C08_APPROVED_LIBRARY_PUBLICATION_PASS % cases',n;
