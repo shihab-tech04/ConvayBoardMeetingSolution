@@ -66,3 +66,35 @@ Deno.test("publication queue bounds and duplicate identities fail before storage
  failed=false;try{await publishDueAgendaAttachments(deps,2);}catch{failed=true;}assert(failed&&Number(calls)===1);
  const empty=await publishDueAgendaAttachments({...deps,rpc:async()=>[]},1);assert(empty.selected===0&&empty.pending===0);
 });
+
+import {createAgendaPublicationServer,retryAgendaNotifications} from "../../functions/_shared/agenda_studio_publication.ts";
+Deno.test("C14 bounded service recovery validates the authoritative delivery receipt",async()=>{
+ let calls=0;
+ const valid={attempted:3,sent:1,retry:1,suppressed:1};
+ const rpc=async(name:string,args:Record<string,unknown>)=>{calls++;assert(name==="convay_agenda_notification_retry"&&args.p_limit===3);return valid;};
+ assert(JSON.stringify(await retryAgendaNotifications(rpc,3))===JSON.stringify(valid));
+ for(const limit of [0,101,1.5,NaN]){let rejected=false;try{await retryAgendaNotifications(rpc,limit);}catch{rejected=true;}assert(rejected);}
+ assert(calls===1);
+ for(const bad of [null,{attempted:3,sent:3,retry:1,suppressed:0},{...valid,attempted:4},{...valid,sent:"1"},{...valid,retry:-1},{...valid,suppressed:1.5}]){
+  let rejected=false;try{await retryAgendaNotifications(async()=>bad,3);}catch{rejected=true;}assert(rejected);
+ }
+});
+Deno.test("C14 worker accepts only an authenticated exact bounded retry request",async()=>{
+ const key="service-test-key";let calls=0,available=true;
+ const server=createAgendaPublicationServer({origin:"https://fixture.example",serviceKey:key,fetcher:async(url,init)=>{
+  calls++;assert(String(url)==="https://fixture.example/rest/v1/rpc/convay_agenda_notification_retry");
+  assert(new Headers(init?.headers).get("authorization")==="Bearer "+key);
+  assert(new Headers(init?.headers).get("apikey")===key&&init?.redirect==="error");
+  assert(JSON.parse(String(init?.body)).p_limit===2);
+  return available?Response.json({attempted:2,sent:1,retry:1,suppressed:0}):Response.json({message:"disabled"},{status:403});
+ }});
+ const post=(body:unknown,bearer=key)=>server(new Request("https://fixture.example/functions/v1/convay-agenda-publication",{method:"POST",headers:{Authorization:"Bearer "+bearer},body:JSON.stringify(body)}));
+ assert((await post({notification_limit:2},"user-jwt")).status===403);
+ for(const bad of [{notification_limit:0},{notification_limit:101},{notification_limit:"2"},{notification_limit:2,tenant_id:tenant},{notification_limit:2,limit:1}]){
+  assert((await post(bad)).status===400);
+ }
+ assert(calls===0);
+ const good=await post({notification_limit:2});assert(good.status===200&&(await good.json()).retry===1);
+ available=false;const failed=await post({notification_limit:2});assert(failed.status===503&&(await failed.json()).code==="NOTIFICATION_RECOVERY_PENDING");
+ assert(Number(calls)===2);
+});

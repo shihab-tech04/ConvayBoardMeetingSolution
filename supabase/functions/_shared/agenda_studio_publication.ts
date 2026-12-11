@@ -64,16 +64,29 @@ export async function publishDueAgendaAttachments(deps:Deps,limit:number):Promis
  const outcomes=await Promise.allSettled(rows.map(r=>publishAgendaAttachment(deps,r.tenant_id,r.upload_id)));
  return {selected:rows.length,registered:outcomes.filter(r=>r.status==="fulfilled").length,pending:outcomes.filter(r=>r.status==="rejected").length};
 }
-export function createAgendaPublicationServer(config:{origin:string;serviceKey:string}){
+// C14: reuse the existing service-only worker transport for bounded in-app
+// notification recovery. The SQL RPC rechecks activation and recipient access.
+// No caller-supplied recipient, tenant, message, provider or destination.
+export async function retryAgendaNotifications(rpc:Deps["rpc"],limit:number):Promise<Json>{
+ if(!Number.isInteger(limit)||limit<1||limit>100)throw Error("Invalid notification retry limit");
+ const result=await rpc("convay_agenda_notification_retry",{p_limit:limit});
+ if(!object(result))throw Error("Invalid notification recovery receipt");
+ const fields=["attempted","sent","retry","suppressed"] as const;
+ if(fields.some(k=>typeof result[k]!=="number"||!Number.isSafeInteger(result[k])||Number(result[k])<0||Number(result[k])>limit)||
+    Number(result.attempted)!==Number(result.sent)+Number(result.retry)+Number(result.suppressed))
+  throw Error("Inconsistent notification recovery receipt");
+ return {attempted:result.attempted,sent:result.sent,retry:result.retry,suppressed:result.suppressed};
+}
+export function createAgendaPublicationServer(config:{origin:string;serviceKey:string;fetcher?:typeof fetch}){
  const url=new URL(config.origin);if(url.protocol!=="https:"||url.pathname!=="/"||url.username||url.password||url.search||url.hash||!config.serviceKey)throw Error("Invalid publication configuration");
- const origin=url.origin,key=config.serviceKey;
+ const origin=url.origin,key=config.serviceKey,send=config.fetcher??fetch;
  const headers=()=>new Headers({apikey:key,Authorization:"Bearer "+key});
  const path=(bucket:string,p:string)=>origin+"/storage/v1/object/"+bucket+"/"+p.split("/").map(encodeURIComponent).join("/");
  const deps:Deps={
-  async rpc(name,args){const h=headers();h.set("Content-Type","application/json");const r=await fetch(origin+"/rest/v1/rpc/"+name,{method:"POST",headers:h,body:JSON.stringify(args),redirect:"error",signal:AbortSignal.timeout(30000)});if(!r.ok){await r.body?.cancel();throw Error("Publication RPC unavailable");}return r.json();},
-  async read(bucket,p,n,mime){const r=await fetch(path("authenticated/"+bucket,p),{headers:headers(),redirect:"error",cache:"no-store",signal:AbortSignal.timeout(30000)});if(!r.ok||r.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!==mime||!r.body){await r.body?.cancel();throw Error("Private object unavailable");}
+  async rpc(name,args){const h=headers();h.set("Content-Type","application/json");const r=await send(origin+"/rest/v1/rpc/"+name,{method:"POST",headers:h,body:JSON.stringify(args),redirect:"error",signal:AbortSignal.timeout(30000)});if(!r.ok){await r.body?.cancel();throw Error("Publication RPC unavailable");}return r.json();},
+  async read(bucket,p,n,mime){const r=await send(path("authenticated/"+bucket,p),{headers:headers(),redirect:"error",cache:"no-store",signal:AbortSignal.timeout(30000)});if(!r.ok||r.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!==mime||!r.body){await r.body?.cancel();throw Error("Private object unavailable");}
    const out=new Uint8Array(n);const reader=r.body.getReader();let at=0;try{for(;;){const {done,value}=await reader.read();if(done)break;if(at+value.length>n){await reader.cancel();throw Error("Object size changed");}out.set(value,at);at+=value.length;}}finally{reader.releaseLock();}if(at!==n)throw Error("Object size changed");return out;},
-  async write(bucket,p,bytes,mime){const h=headers();h.set("Content-Type",mime);h.set("x-upsert","false");const r=await fetch(path(bucket,p),{method:"POST",headers:h,body:new Uint8Array(bytes),redirect:"error",signal:AbortSignal.timeout(30000)});await r.body?.cancel();if(!r.ok)throw Error("Unknown object write");}
+  async write(bucket,p,bytes,mime){const h=headers();h.set("Content-Type",mime);h.set("x-upsert","false");const r=await send(path(bucket,p),{method:"POST",headers:h,body:new Uint8Array(bytes),redirect:"error",signal:AbortSignal.timeout(30000)});await r.body?.cancel();if(!r.ok)throw Error("Unknown object write");}
  };
  return async(req:Request)=>{
   const reply=(status:number,data:unknown)=>new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
@@ -87,6 +100,11 @@ export function createAgendaPublicationServer(config:{origin:string;serviceKey:s
    const reader=req.body.getReader();const buf=new Uint8Array(1024);let at=0;
    try{for(;;){const {done,value}=await reader.read();if(done)break;if(at+value.length>buf.length){await reader.cancel();return reply(400,{code:"VALIDATION"});}buf.set(value,at);at+=value.length;}}finally{reader.releaseLock();}
    let input:unknown;try{input=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(buf.subarray(0,at)));}catch{return reply(400,{code:"VALIDATION"});}
+   if(object(input)&&Object.keys(input).length===1&&"notification_limit" in input){
+    if(typeof input.notification_limit!=="number"||!Number.isInteger(input.notification_limit)||input.notification_limit<1||input.notification_limit>100)return reply(400,{code:"VALIDATION"});
+    try{return reply(200,await retryAgendaNotifications(deps.rpc,input.notification_limit));}
+    catch{return reply(503,{code:"NOTIFICATION_RECOVERY_PENDING"});}
+   }
    if(object(input)&&Object.keys(input).length===1&&"limit" in input){
     if(typeof input.limit!=="number"||!Number.isInteger(input.limit)||input.limit<1||input.limit>3)return reply(400,{code:"VALIDATION"});
     return reply(200,await publishDueAgendaAttachments(deps,input.limit));
