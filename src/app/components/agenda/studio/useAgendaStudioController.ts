@@ -320,7 +320,7 @@ export function useAgendaStudioController({
   } | null>(null);
   const latestRegistryItemsRef = useRef<readonly AgendaSubmission[]>(registry.items);
   latestRegistryItemsRef.current = registry.items;
-  const [, bumpReadbackTick] = useState(0);
+  const [readbackTick, bumpReadbackTick] = useState(0);
   const actorEpochRef = useRef(0);
   const rootSwitchEpochRef = useRef(0);
   const previewTransitionInFlightRef = useRef(false);
@@ -360,7 +360,13 @@ export function useAgendaStudioController({
     DEFAULT_FAIL_CLOSED_CAPABILITIES,
   );
 
+  const prevActorTenantRef = useRef(`${currentUser.id}::${activeTenantId}`);
+
   useEffect(() => {
+    const nextActorTenant = `${currentUser.id}::${activeTenantId}`;
+    const actorOrTenantChanged = prevActorTenantRef.current !== nextActorTenant;
+    prevActorTenantRef.current = nextActorTenant;
+
     actorEpochRef.current += 1;
     rootSwitchEpochRef.current += 1;
     composerManager.setSessionScope(currentUser.id, activeTenantId);
@@ -383,6 +389,27 @@ export function useAgendaStudioController({
     setSendCoverDirty(false);
     selectedTemplateKeyRef.current = null;
     setSelectedTemplateKey(null);
+    if (actorOrTenantChanged) {
+      bumpReadbackTick((n) => n + 1);
+      const regRoot = activeRootId
+        ? registry.items.find((a) => a.id === activeRootId) ?? null
+        : null;
+      const newActorScope = regRoot
+        ? deriveActorScopeForAgenda(regRoot, currentUser.id, currentUser.name, access)
+        : null;
+      const newActorCanStayInReview = Boolean(
+        stage === "review" &&
+          regRoot &&
+          newActorScope &&
+          (newActorScope.canViewCurrentVersion || newActorScope.permittedSnapshotVersions.length > 0),
+      );
+      if (!newActorCanStayInReview) {
+        setStage("register");
+        setActiveRootId(null);
+        setSelectedItemId("");
+        setReviewTargetContext(null);
+      }
+    }
     setDirtyMetaTick((n) => n + 1);
     setBackendCapabilities(DEFAULT_FAIL_CLOSED_CAPABILITIES);
 
@@ -416,15 +443,24 @@ export function useAgendaStudioController({
     [aiTransportOverride],
   );
 
-  const activeRoot = useMemo(
-    () => (activeRootId ? registry.items.find((a) => a.id === activeRootId) ?? null : null),
-    [activeRootId, registry.items],
-  );
+  const activeRoot = useMemo(() => {
+    if (!activeRootId) return null;
+    const fromRegistry = registry.items.find((a) => a.id === activeRootId);
+    if (fromRegistry) return fromRegistry;
+    return latestVerifiedTreeByRootRef.current.get(activeRootId)?.root ?? null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRootId, registry.items, readbackTick]);
 
-  const activeDescendants = useMemo(
-    () => (activeRoot ? collectAgendaRegisterDescendants(activeRoot.id, registry.items) : []),
-    [activeRoot, registry.items],
-  );
+  const activeDescendants = useMemo(() => {
+    if (!activeRoot) return [];
+    const fromRegistry = collectAgendaRegisterDescendants(activeRoot.id, registry.items);
+    if (fromRegistry.length > 0 || registry.items.some((a) => a.id === activeRoot.id)) {
+      return fromRegistry;
+    }
+    const verified = latestVerifiedTreeByRootRef.current.get(activeRoot.id);
+    return verified ? collectAgendaRegisterDescendants(activeRoot.id, verified.items) : [];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRoot, registry.items, readbackTick]);
 
   const persistedStudioMeta = useMemo<AgendaStudioMetadata>(
     () => readAgendaStudioMetadata(activeRoot),
@@ -2501,6 +2537,84 @@ export function useAgendaStudioController({
       setStage("builder");
     },
     [access, composerManager, composerScope, currentUser.id, currentUser.name, getCoverDraftKey, registry.items],
+  );
+
+  const openAuthoritativeDraft = useCallback(
+    async (rootId: string, versionNo?: number | null): Promise<boolean> => {
+      const cleanRootId = rootId.trim();
+      if (!cleanRootId) return false;
+      const startActorEpoch = actorEpochRef.current;
+      try {
+        const authTree = await fetchAuthoritativeAgendaTree(cleanRootId, {
+          expectedVersionNo: versionNo ?? null,
+        });
+        if (actorEpochRef.current !== startActorEpoch) return false;
+        latestVerifiedTreeByRootRef.current.set(authTree.root.id, {
+          root: authTree.root,
+          items: authTree.items,
+        });
+        bumpReadbackTick((n) => n + 1);
+        const root = authTree.root;
+        const scope = deriveActorScopeForAgenda(root, currentUser.id, currentUser.name, access);
+        rootSwitchEpochRef.current += 1;
+        if (!scope.canEditDraft) {
+          if (scope.canViewCurrentVersion || scope.permittedSnapshotVersions.length > 0) {
+            setActiveRootId(root.id);
+            setSelectedItemId(root.id);
+            setActionError(null);
+            setStage("review");
+            return true;
+          }
+          toast.error("You do not have permission to edit or view this agenda.");
+          return false;
+        }
+        const meta = readAgendaStudioMetadata(root);
+        const coverKey = getCoverDraftKey(root.id, meta.business_version);
+        const cachedCover = coverDraftsRef.current.get(coverKey);
+        const persistedSubject = meta.subject || buildDefaultAgendaSubject(root.agenda_title || "");
+        const persistedMessage = meta.message || "";
+        const nextSubject = cachedCover?.subject ?? persistedSubject;
+        const nextMessage = cachedCover?.message ?? persistedMessage;
+        const isCoverStillDirty = nextSubject !== persistedSubject || nextMessage !== persistedMessage;
+        const activeTree = authTree.items.filter(
+          (d) => d.id === root.id || (d.approval_status !== "Archived" && !d.archived_at),
+        );
+        const hasDirtyDrafts =
+          composerManager.getDirtyWriteItems(root.id, meta.business_version, activeTree, composerScope).length > 0 ||
+          composerManager.getAllPendingMetaPatches(
+            root.id,
+            meta.business_version,
+            activeTree.map((t) => t.id),
+            composerScope,
+          ).size > 0;
+        setActiveRootId(root.id);
+        setSelectedItemId(root.id);
+        setReviewTargetContext(null);
+        setSendSubject(nextSubject);
+        setSendMessage(nextMessage);
+        setSendCoverDirty(isCoverStillDirty);
+        setActionError(null);
+        setValidationFocus(null);
+        setPartialSelfApprovalRecovery(null);
+        setSaveStatusState(hasDirtyDrafts || isCoverStillDirty ? "unsaved" : "saved");
+        setStage("builder");
+        return true;
+      } catch (error) {
+        if (actorEpochRef.current !== startActorEpoch) return false;
+        toast.error(error instanceof Error ? error.message : msgCopy.serverReadbackUnavailable);
+        return false;
+      }
+    },
+    [
+      access,
+      composerManager,
+      composerScope,
+      currentUser.id,
+      currentUser.name,
+      fetchAuthoritativeAgendaTree,
+      getCoverDraftKey,
+      msgCopy.serverReadbackUnavailable,
+    ],
   );
 
   const openReviewWorkspace = useCallback(
@@ -9287,6 +9401,7 @@ export function useAgendaStudioController({
     retryCapabilitiesProbe,
     searchScopedRecipients,
     studioRpcClient,
+    explicitTenantId,
     uploaderOpen,
     setUploaderOpen,
     uploadTargetRef,
@@ -9312,6 +9427,7 @@ export function useAgendaStudioController({
     openCreateSetup,
     openEditSetup,
     openBuilder,
+    openAuthoritativeDraft,
     openReviewWorkspace,
     returnToRegister,
     persistSetup,

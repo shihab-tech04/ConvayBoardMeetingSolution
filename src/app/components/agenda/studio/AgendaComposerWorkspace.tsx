@@ -410,6 +410,11 @@ export function AgendaComposerWorkspace({
       mountedRef.current = false;
     };
   }, []);
+  const sessionMountEpochRef = useRef<string>(
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `mount-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
   const localEditSeqRef = useRef(0);
   const activeActorScopeKey = `${tenantId ?? "default"}::${userId ?? "anon"}`;
   const activeActorScopeRef = useRef(activeActorScopeKey);
@@ -417,6 +422,13 @@ export function AgendaComposerWorkspace({
   const activeItemSlotKey = `${agendaId}::v${businessVersion}::${selectedItem.id}`;
   const activeItemSlotRef = useRef(activeItemSlotKey);
   activeItemSlotRef.current = activeItemSlotKey;
+  const slotVisitGenMapRef = useRef<Map<string, number>>(new Map([[activeItemSlotKey, 1]]));
+  const prevSlotKeyForGenRef = useRef(activeItemSlotKey);
+  if (prevSlotKeyForGenRef.current !== activeItemSlotKey) {
+    prevSlotKeyForGenRef.current = activeItemSlotKey;
+    const nextGen = (slotVisitGenMapRef.current.get(activeItemSlotKey) ?? 0) + 1;
+    slotVisitGenMapRef.current.set(activeItemSlotKey, nextGen);
+  }
 
   const currentExpectedRevision =
     composerManager.getBaselineRevision(agendaId, businessVersion, selectedItem.id, composerScope) ??
@@ -434,7 +446,9 @@ export function AgendaComposerWorkspace({
       return;
     }
     const capturedActorScope = activeActorScopeRef.current;
+    const capturedMountEpoch = sessionMountEpochRef.current;
     const capturedItemSlot = activeItemSlotRef.current;
+    const capturedVisitGen = slotVisitGenMapRef.current.get(capturedItemSlot) ?? 1;
     const capturedEditSeq = localEditSeqRef.current;
     const capturedItemId = selectedItem.id;
     const capturedAgendaId = agendaId;
@@ -446,15 +460,23 @@ export function AgendaComposerWorkspace({
     const prevHtml = selectedItem.description ?? "";
     const ok = await onSaveDescription(capturedItemId, sanitized);
     if (!ok) return;
-    // Never resurrect confidential buffers into composerManager or state after unmount, logout, or account switch.
-    if (!mountedRef.current || activeActorScopeRef.current !== capturedActorScope) return;
+    // Never resurrect confidential buffers into composerManager or state after unmount, logout, same-user remount, or account switch.
+    if (
+      !mountedRef.current ||
+      activeActorScopeRef.current !== capturedActorScope ||
+      sessionMountEpochRef.current !== capturedMountEpoch
+    ) {
+      return;
+    }
     const sameItemStillActive = activeItemSlotRef.current === capturedItemSlot;
+    const slotWasRevisited =
+      (slotVisitGenMapRef.current.get(capturedItemSlot) ?? 1) !== capturedVisitGen;
     const userMadeNewerLocalEdit = localEditSeqRef.current !== capturedEditSeq;
     if (normalizeComparableHtml(prevHtml) !== normalizeComparableHtml(sanitized)) {
       composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prevHtml, capturedScope);
     }
-    // If user typed newer unsaved edits on this exact item while save was in-flight, preserve their newer buffer.
-    if (sameItemStillActive && userMadeNewerLocalEdit) return;
+    // If user left and returned (A->B->A) or typed newer edits on this item while save was in-flight, never clobber visit #2 or newer buffer.
+    if (slotWasRevisited || (sameItemStillActive && userMadeNewerLocalEdit)) return;
     composerManager.setDraft(
       { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
       sanitized,
@@ -470,7 +492,9 @@ export function AgendaComposerWorkspace({
   const handleUndoDescription = async () => {
     if (!editable) return;
     const capturedActorScope = activeActorScopeRef.current;
+    const capturedMountEpoch = sessionMountEpochRef.current;
     const capturedItemSlot = activeItemSlotRef.current;
+    const capturedVisitGen = slotVisitGenMapRef.current.get(capturedItemSlot) ?? 1;
     const capturedEditSeq = localEditSeqRef.current;
     const capturedItemId = selectedItem.id;
     const capturedAgendaId = agendaId;
@@ -482,18 +506,26 @@ export function AgendaComposerWorkspace({
     if (prev === undefined) return;
     const currentBeforeUndo = lastManualHtmlRef.current;
     const ok = await onSaveDescription(capturedItemId, prev);
-    if (!mountedRef.current || activeActorScopeRef.current !== capturedActorScope) return;
+    if (
+      !mountedRef.current ||
+      activeActorScopeRef.current !== capturedActorScope ||
+      sessionMountEpochRef.current !== capturedMountEpoch
+    ) {
+      return;
+    }
     const sameItemStillActive = activeItemSlotRef.current === capturedItemSlot;
+    const slotWasRevisited =
+      (slotVisitGenMapRef.current.get(capturedItemSlot) ?? 1) !== capturedVisitGen;
     const userMadeNewerLocalEdit = localEditSeqRef.current !== capturedEditSeq;
     if (!ok) {
       composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prev, capturedScope);
-      if (sameItemStillActive && !userMadeNewerLocalEdit) {
+      if (sameItemStillActive && !slotWasRevisited && !userMadeNewerLocalEdit) {
         setUndoRevision((r) => r + 1);
         lastManualHtmlRef.current = currentBeforeUndo;
       }
       return;
     }
-    if (sameItemStillActive && userMadeNewerLocalEdit) return;
+    if (slotWasRevisited || (sameItemStillActive && userMadeNewerLocalEdit)) return;
     composerManager.setDraft(
       { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
       prev,
@@ -586,13 +618,25 @@ export function AgendaComposerWorkspace({
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    void scopedTransport.getCapabilities(controller.signal).then((cap) => {
-      if (!active) return;
-      setAiCap(cap);
-      setAiCapLoaded(true);
-      const def = cap.models.find((m) => m.isDefault) ?? cap.models[0];
-      if (def) setSelectedModel(`${def.provider}:${def.model}`);
-    });
+    void scopedTransport
+      .getCapabilities(controller.signal)
+      .then((cap) => {
+        if (!active) return;
+        setAiCap(cap);
+        setAiCapLoaded(true);
+        const def = cap.models.find((m) => m.isDefault) ?? cap.models[0];
+        if (def) setSelectedModel(`${def.provider}:${def.model}`);
+      })
+      .catch(() => {
+        if (!active || controller.signal.aborted) return;
+        setAiCap({
+          available: false,
+          models: [],
+          attachmentAnalysisEnabled: false,
+          reason: "AI capabilities unavailable.",
+        });
+        setAiCapLoaded(true);
+      });
     return () => {
       active = false;
       controller.abort();
@@ -685,6 +729,7 @@ export function AgendaComposerWorkspace({
       contentFingerprint: baselineDigest,
       maxOutputTokens: Math.min(aiCap.maxOutputTokens ?? AGENDA_AI_MAX_OUTPUT_TOKENS, AGENDA_AI_MAX_OUTPUT_TOKENS),
       contextDisclosureConfirmed: !contextDisclosureRequired || contextDisclosureConfirmed || Boolean(opts?.consentConfirmedOverride),
+      ...(hasUnsavedWrite ? { dirtyDescriptionConsented: true } : {}),
       itemContext: {
         title: selectedItem.agenda_title ?? "",
         serial: selectedSerial,
@@ -899,7 +944,9 @@ export function AgendaComposerWorkspace({
     }
 
     const capturedActorScope = activeActorScopeRef.current;
+    const capturedMountEpoch = sessionMountEpochRef.current;
     const capturedItemSlot = activeItemSlotRef.current;
+    const capturedVisitGen = slotVisitGenMapRef.current.get(capturedItemSlot) ?? 1;
     const capturedEditSeq = localEditSeqRef.current;
     const capturedItemId = selectedItem.id;
     const capturedAgendaId = agendaId;
@@ -915,13 +962,22 @@ export function AgendaComposerWorkspace({
 
     const ok = await onSaveDescription(capturedItemId, sanitized);
     if (!ok) return;
-    // Never resurrect confidential drafts, undo entries, or chat turn statuses after unmount, logout, or account switch.
-    if (!mountedRef.current || activeActorScopeRef.current !== capturedActorScope) return;
+    // Never resurrect confidential drafts, undo entries, or chat turn statuses after unmount, logout, same-user remount, or account switch.
+    if (
+      !mountedRef.current ||
+      activeActorScopeRef.current !== capturedActorScope ||
+      sessionMountEpochRef.current !== capturedMountEpoch
+    ) {
+      return;
+    }
 
     const sameItemStillActive = activeItemSlotRef.current === capturedItemSlot;
+    const slotWasRevisited =
+      (slotVisitGenMapRef.current.get(capturedItemSlot) ?? 1) !== capturedVisitGen;
     const userMadeNewerLocalEdit =
       localEditSeqRef.current !== capturedEditSeq ||
       (sameItemStillActive &&
+        !slotWasRevisited &&
         normalizeComparableHtml(lastManualHtmlRef.current) !== capturedManualFingerprint);
 
     composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prevHtml, capturedScope);
@@ -940,8 +996,8 @@ export function AgendaComposerWorkspace({
       ),
     }));
 
-    // If user edited text on this item while save was in-flight, never overwrite their newer buffer or editor.
-    if (sameItemStillActive && userMadeNewerLocalEdit) {
+    // If user switched away & returned (A->B->A) or edited text while save was in-flight, never overwrite visit #2's buffer or editor.
+    if (slotWasRevisited || (sameItemStillActive && userMadeNewerLocalEdit)) {
       return;
     }
 
@@ -949,11 +1005,7 @@ export function AgendaComposerWorkspace({
       { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
       sanitized,
     );
-
-    // If user switched to another item or version while save was in-flight, do not clobber the newly active editor.
-    if (!sameItemStillActive) {
-      return;
-    }
+    if (!sameItemStillActive) return;
 
     setUndoRevision((r) => r + 1);
     lastManualHtmlRef.current = sanitized;
