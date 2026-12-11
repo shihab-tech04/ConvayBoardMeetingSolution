@@ -233,6 +233,10 @@ export interface AgendaSubmission {
   approval_history?: AgendaApprovalEntry[];
   /** True when the agenda is a placeholder not yet committed to a meeting. */
   is_temporary?: boolean;
+  source_session_id?: string;
+  source_interaction_id?: string;
+  source_temporary_agenda_id?: string;
+  source_meeting_id?: string;
   updated_at?: string;
   updated_by?: string;
   archived_at?: string;

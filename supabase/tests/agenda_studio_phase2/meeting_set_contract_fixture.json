@@ -1,0 +1,94 @@
+{
+  "schema": "convay-agenda-studio-contract-fixtures/v1",
+  "activation": "candidate_only",
+  "rpc": {
+    "method": "POST",
+    "path": "/rest/v1/rpc/convay_agenda_studio",
+    "authentication": "authorized Supabase bearer",
+    "body": {
+      "p_operation": "meeting_bind_approved_set",
+      "p_request": {
+        "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "request_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "expected_revision": "1",
+        "args": {
+          "meeting_id": "disposable-planning-draft",
+          "pins": [
+            {
+              "agenda_root_id": "approved-fixture-one",
+              "approved_version_no": 1,
+              "approved_content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+              "agenda_root_id": "approved-fixture-two",
+              "approved_version_no": 1,
+              "approved_content_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ]
+        }
+      }
+    },
+    "recover": {
+      "p_operation": "result",
+      "p_request": {
+        "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "request_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "args": {
+          "meeting_id": "disposable-planning-draft",
+          "lookup_request_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "expected_operation": "meeting_bind_approved_set"
+        }
+      }
+    },
+    "success": {
+      "status": "committed",
+      "committed": true,
+      "revision": "3",
+      "data": {
+        "meeting_id": "disposable-planning-draft",
+        "meeting_revision": "3",
+        "bindings": [
+          {
+            "agenda_root_id": "approved-fixture-one",
+            "bound_version_no": 1,
+            "bound_content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "meeting_revision": "2"
+          },
+          {
+            "agenda_root_id": "approved-fixture-two",
+            "bound_version_no": 1,
+            "bound_content_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "meeting_revision": "3"
+          }
+        ]
+      }
+    },
+    "preconditions": [
+      "Feature enabled for the actor's tenant",
+      "Actor owns the same-tenant draft meeting and has mtg_update",
+      "Complete ordered set of unique current approved roots and exact immutable pins",
+      "Planning draft has no existing agenda links"
+    ],
+    "scope": "Batch binding of an existing empty planning draft. Optional schedule_now is independently disabled until canonical Widget and mounted integration acceptance. No sign-off bypass.",
+    "optional_schedule": {
+      "args_extension": {
+        "schedule_now": true
+      },
+      "preconditions": [
+        "All bind preconditions",
+        "phase3_meeting_schedule_enabled and phase3_meeting_binding_enabled",
+        "Existing owned planning draft explicitly has no pre-schedule sign-off",
+        "Existing Widget actor/manager authorization, valid time window, complete canonical roster and registry triggers"
+      ],
+      "success_extension": {
+        "data": {
+          "scheduled": true,
+          "meeting_status": "Scheduled"
+        },
+        "revision": "4"
+      },
+      "recovery": "Same request ID and original exact args; result lookup unchanged. Changed schedule intent conflicts. Every pin and scheduling state roll back if any validation fails.",
+      "acceptance": "Candidate controlled dependency tests; mounted and full-source positive scheduling acceptance required before activation."
+    }
+  }
+}

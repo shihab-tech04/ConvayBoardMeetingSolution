@@ -1,0 +1,32 @@
+name: Convay Agenda Studio Phase 1 — Office byte verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/functions/_shared/agenda_studio_office_verification.ts'
+      - 'supabase/tests/agenda_studio_phase1/**'
+      - '.github/workflows/convay-agenda-studio-phase1-office-verification.yml'
+permissions:
+  contents: read
+jobs:
+  office-verification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.2.12
+      - name: Verify server-only Office package parser
+        run: |
+          set -euo pipefail
+          # Isolate server dependencies from the unrelated frontend package.json.
+          work="$(mktemp -d)"
+          mkdir -p "$work/supabase/functions/_shared" "$work/supabase/tests/agenda_studio_phase1"
+          cp supabase/functions/_shared/agenda_studio_office_verification.ts "$work/supabase/functions/_shared/"
+          cp supabase/tests/agenda_studio_phase1/{office-deno.lock,office_verification_test.ts} "$work/supabase/tests/agenda_studio_phase1/"
+          cd "$work"
+          deno check --node-modules-dir=none --frozen --lock=supabase/tests/agenda_studio_phase1/office-deno.lock supabase/functions/_shared/agenda_studio_office_verification.ts
+          deno test --node-modules-dir=none --frozen --lock=supabase/tests/agenda_studio_phase1/office-deno.lock supabase/tests/agenda_studio_phase1/office_verification_test.ts

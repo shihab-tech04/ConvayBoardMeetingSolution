@@ -1,0 +1,1258 @@
+\set ON_ERROR_STOP on
+-- Disposable fixture from the Phase 1 unit suite. No production claims.
+BEGIN;
+\ir ../../sql/agenda_studio_phase2_frozen_round.sql
+\ir ../../sql/agenda_studio_phase2_comments_history.sql
+\ir ../../migrations/20261104202552_convay_user_notification_inbox_rls.sql
+\ir ../../sql/agenda_studio_phase2_history_inbox.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111';
+ b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
+ r text:='phase2-round-fixture'; r2 text:='phase2-round-fixture-two'; item text:='phase2-item'; h text:=repeat('a',64);
+ out jsonb; cm uuid; n int:=0; k text; q jsonb;
+BEGIN
+ -- Fixture roles are explicit, never production grants.
+ UPDATE convay_private.tenant_memberships SET revoked_at=NULL,membership_state='active' WHERE tenant_id=t AND user_id IN(a,b);
+ UPDATE convay_private.tenant_memberships SET membership_role='tenant_admin' WHERE tenant_id=t AND user_id=a;
+ INSERT INTO public.convay_role_permissions VALUES(1,'agd_approve') ON CONFLICT DO NOTHING;
+ PERFORM set_config('test.actor',a::text,true);
+ FOREACH k IN ARRAY ARRAY[r,r2] LOOP
+  INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,state,created_by) VALUES(t,k,1,'Draft',a);
+  q:=jsonb_build_object('tenant_id',t,'version_no',1,'root',jsonb_build_object('id',k,'governance_body_id','body-1','confidentiality','Internal'),
+  'items',jsonb_build_array(jsonb_build_object('id',item)),'links','[]'::jsonb,'staged_attachments','[]'::jsonb);
+  INSERT INTO convay_private.studio_snapshots(tenant_id,root_id,version_no,frozen_by,content,template_key,template_revision,presentation,artifact_path,artifact_sha256,content_sha256)
+  VALUES(t,k,1,a,q,'classic_board',1,'{}','fixture/private/'||k,h,h);
+  INSERT INTO convay_private.studio_recipients VALUES(t,k,1,a,CASE WHEN k=r THEN 'to' ELSE 'cc' END,'{}'),(t,k,1,b,'to','{}');
+  UPDATE convay_private.studio_versions SET state='Pending Approval' WHERE tenant_id=t AND root_id=k AND version_no=1;
+ END LOOP;
+ PERFORM set_config('test.actor',b::text,true);
+ out:=convay_private.studio_plan_round_decision(t,r,1,'approved');
+ IF out->>'status_to'<>'Partially Approved' OR out->>'total_to'<>'2' OR out->>'approved_count'<>'1' OR out->>'final_approval'<>'false' THEN RAISE EXCEPTION 'partial plan incorrect %',out; END IF;n:=n+1;
+ out:=convay_private.studio_plan_round_decision(t,r,1,'rejected','Reason');
+ IF out->>'status_to'<>'Rejected' OR out->'closed_unvoted' IS DISTINCT FROM jsonb_build_array(a) THEN RAISE EXCEPTION 'rejection plan incorrect %',out; END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_plan_round_decision(t,r,1,'revision_requested','   '); RAISE EXCEPTION 'blank reason allowed';EXCEPTION WHEN SQLSTATE '22023' THEN NULL;END;n:=n+1;
+ INSERT INTO convay_private.studio_decisions(tenant_id,root_id,version_no,user_id,decision,capacity) VALUES(t,r,1,b,'approved','checker');
+ UPDATE convay_private.studio_versions SET state='Partially Approved' WHERE tenant_id=t AND root_id=r AND version_no=1;
+ BEGIN PERFORM convay_private.studio_plan_round_decision(t,r,1,'approved');RAISE EXCEPTION 'duplicate vote allowed';EXCEPTION WHEN unique_violation THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ out:=convay_private.studio_plan_round_decision(t,r,1,'approved');
+ IF out->>'status_to'<>'Approved' OR out->>'approved_count'<>'2' OR out->>'final_approval'<>'true' THEN RAISE EXCEPTION 'unanimous plan incorrect %',out; END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_plan_round_decision(t,r2,1,'approved');RAISE EXCEPTION 'CC vote allowed';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ BEGIN INSERT INTO convay_private.studio_decisions(tenant_id,root_id,version_no,user_id,decision,capacity) VALUES(t,r2,1,a,'approved','checker');RAISE EXCEPTION 'direct CC decision allowed';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM convay_private.studio_plan_round_decision(t,r,1,'approved');RAISE EXCEPTION 'cross tenant vote allowed';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE convay_private.tenant_memberships SET revoked_at=now() WHERE tenant_id=t AND user_id=a;
+ BEGIN PERFORM convay_private.studio_plan_round_decision(t,r,1,'approved');RAISE EXCEPTION 'revoked vote allowed';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=NULL WHERE tenant_id=t AND user_id=a;
+ BEGIN UPDATE convay_private.studio_snapshots SET content_sha256=repeat('b',64) WHERE tenant_id=t AND root_id=r;RAISE EXCEPTION 'mutable snapshot';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ BEGIN INSERT INTO convay_private.studio_recipients VALUES(t,r,1,c,'to','{}');RAISE EXCEPTION 'post freeze recipient added';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ INSERT INTO convay_private.studio_comments(tenant_id,root_id,version_no,item_id,author_id,author_capacity,body) VALUES(t,r,1,item,a,'maker','Review') RETURNING comment_id INTO cm;
+ BEGIN INSERT INTO convay_private.studio_comments(tenant_id,root_id,version_no,item_id,author_id,author_capacity,body) VALUES(t,r,1,'foreign',a,'maker','Wrong');RAISE EXCEPTION 'invalid comment anchor accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ BEGIN INSERT INTO convay_private.studio_comments(tenant_id,root_id,version_no,item_id,parent_comment_id,author_id,author_capacity,body) VALUES(t,r2,1,item,cm,a,'maker','Wrong');RAISE EXCEPTION 'cross version/root reply accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ BEGIN UPDATE convay_private.studio_comments SET body='Edited' WHERE comment_id=cm;RAISE EXCEPTION 'mutable comment';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ BEGIN INSERT INTO convay_private.studio_publications(tenant_id,upload_id,root_id,version_no,document_id,document_version_id) VALUES(t,gen_random_uuid(),r,1,'premature-doc','premature-ver');RAISE EXCEPTION 'premature publication accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ FOREACH k IN ARRAY ARRAY['studio_snapshots','studio_recipients','studio_decisions','studio_comments','studio_publications','studio_notification_outbox'] LOOP
+  IF has_table_privilege('authenticated','convay_private.'||k,'SELECT') OR has_table_privilege('anon','convay_private.'||k,'INSERT') OR has_table_privilege('service_role','convay_private.'||k,'INSERT') THEN RAISE EXCEPTION 'direct table privileges on %',k;END IF;
+ END LOOP;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_plan_round_decision(uuid,text,int,text,text,text)','EXECUTE') THEN RAISE EXCEPTION 'planner exposed';END IF;n:=n+1;
+ RAISE NOTICE 'C07_C09_PRIVATE_FROZEN_ROUND_FOUNDATION_PASS % cases',n;
+END $$;
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111';
+ b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
+ r text:='phase2-round-fixture'; r2 text:='phase2-round-fixture-two'; i text:='phase2-item'; req uuid:=gen_random_uuid(); o jsonb; reply jsonb; cm uuid; n int:=0; votes bigint;
+BEGIN
+ INSERT INTO public.convay_role_permissions VALUES(2,'gov_body_view') ON CONFLICT DO NOTHING;
+ PERFORM set_config('test.actor',b::text,true);
+ o:=convay_private.studio_read_frozen_version(t,r,1);
+ IF o->>'status'<>'Partially Approved' OR o->>'capacity'<>'to' OR o ? 'artifact_path' THEN RAISE EXCEPTION 'Frozen projection incorrect %',o; END IF;n:=n+1;
+ SELECT count(*) INTO votes FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r;
+ o:=convay_private.studio_post_comment(t,r,1,req,'"1"',i,NULL,'  Already decided, still commenting  ');
+ cm:=(o->'data'->>'comment_id')::uuid;
+ IF o->>'revision'<>'2' OR o->'data'->>'body'<>'Already decided, still commenting' OR o->>'committed'<>'true' THEN RAISE EXCEPTION 'Comment not committed %',o;END IF;n:=n+1;
+ IF convay_private.studio_post_comment(t,r,1,req,'"1"',i,NULL,'  Already decided, still commenting  ') IS DISTINCT FROM o THEN RAISE EXCEPTION 'Lost ACK duplicated';END IF;n:=n+1;
+ IF convay_private.studio_lookup_comment_receipt(t,r,1,req)->>'status'<>'committed' THEN RAISE EXCEPTION 'Receipt recovery failed';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_post_comment(t,r,1,req,'"1"',i,NULL,'Changed');RAISE EXCEPTION 'Changed retry accepted';EXCEPTION WHEN SQLSTATE '40001' THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_post_comment(t,r,1,gen_random_uuid(),'"1"',i,NULL,'Stale');RAISE EXCEPTION 'Stale revision accepted';EXCEPTION WHEN SQLSTATE '40001' THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_post_comment(t,r2,1,gen_random_uuid(),'"1"',i,cm,'Foreign reply');RAISE EXCEPTION 'Cross round reply accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_post_comment(t,r,1,gen_random_uuid(),'"2"','missing',NULL,'Wrong anchor');RAISE EXCEPTION 'Wrong anchor accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ IF (SELECT count(*) FROM convay_private.studio_notification_outbox q JOIN convay_private.studio_events e USING(event_id) WHERE e.root_id=r AND e.action='comment_post' AND q.recipient_id=a)<>1 THEN RAISE EXCEPTION 'Notification enqueue failed';END IF;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ IF convay_private.studio_lookup_comment_receipt(t,r,1,req)->>'code'<>'UNKNOWN_COMMIT' THEN RAISE EXCEPTION 'Other actor receipt exposed';END IF;n:=n+1;
+ reply:=convay_private.studio_post_comment(t,r,1,gen_random_uuid(),'"2"',i,cm,'Maker reply');
+ IF reply->'data'->>'parent_comment_id'<>cm::text OR reply->>'revision'<>'3' OR (SELECT count(*) FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r)<>votes THEN RAISE EXCEPTION 'Reply or vote isolation failed';END IF;n:=n+1;
+ IF convay_private.studio_read_comment_thread(t,r,1,i,NULL)->>'count'<>'3' THEN RAISE EXCEPTION 'Thread count incorrect';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_read_comment_thread(t,r2,1,i,cm);RAISE EXCEPTION 'Foreign cursor accepted';EXCEPTION WHEN SQLSTATE '22023' THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_versions SET state='Rejected' WHERE tenant_id=t AND root_id=r AND version_no=1;
+ IF convay_private.studio_read_frozen_version(t,r,1)->>'comments_writable'<>'false' THEN RAISE EXCEPTION 'Historical round editable';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_post_comment(t,r,1,gen_random_uuid(),'"3"',i,NULL,'Closed');RAISE EXCEPTION 'Closed comment accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ IF convay_private.studio_lookup_comment_receipt(t,r,1,req)->>'status'<>'committed' THEN RAISE EXCEPTION 'Historical recovery failed';END IF;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=now() WHERE tenant_id=t AND user_id=b;
+ BEGIN PERFORM convay_private.studio_read_frozen_version(t,r,1);RAISE EXCEPTION 'Revoked view accepted';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_lookup_comment_receipt(t,r,1,req);RAISE EXCEPTION 'Revoked receipt accepted';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM convay_private.studio_read_comment_thread(t,r,1,i,NULL);RAISE EXCEPTION 'Cross tenant thread exposed';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_post_comment(uuid,text,int,uuid,jsonb,text,uuid,text)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_read_frozen_version(uuid,text,int)','EXECUTE') THEN RAISE EXCEPTION 'Private API exposed';END IF;n:=n+1;
+ RAISE NOTICE 'C09_C11_C14_PRIVATE_COMMENT_HISTORY_PASS % cases',n;
+END $$;
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111';
+ b uuid:='22222222-2222-4222-8222-222222222222'; r text:='phase2-round-fixture'; r2 text:='phase2-round-fixture-two'; h text:=repeat('b',64); q jsonb; out jsonb; ev uuid; ev2 uuid; inbox uuid; n int:=0; dt uuid;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ -- Existing historical round is rejected; build a second *frozen fixture* with
+ -- one changed row and a third unsent draft. No production fixture.
+ INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,state,created_by,base_version) VALUES(t,r,2,'Draft',a,1);
+ q:=jsonb_build_object('tenant_id',t,'version_no',2,'root',jsonb_build_object('id',r,'agenda_title','Revised','governance_body_id','body-1','confidentiality','Internal'),'items',jsonb_build_array(jsonb_build_object('id','phase2-item','agenda_title','New title')),'links','[]'::jsonb,'staged_attachments','[]'::jsonb);
+ INSERT INTO convay_private.studio_snapshots(tenant_id,root_id,version_no,frozen_by,content,template_key,template_revision,presentation,artifact_path,artifact_sha256,content_sha256) VALUES(t,r,2,a,q,'classic_board',1,'{}','fixture/private/revised',h,h);
+ INSERT INTO convay_private.studio_recipients VALUES(t,r,2,a,'to','{}');
+ UPDATE convay_private.studio_versions SET state='Approved' WHERE tenant_id=t AND root_id=r AND version_no=2;
+ INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,state,created_by,base_version) VALUES(t,r,3,'Draft',a,2);
+ out:=convay_private.studio_list_frozen_versions(t,r,NULL);
+ IF jsonb_array_length(out->'versions')<>2 OR out->'versions'->0->>'version_no'<>'2' THEN RAISE EXCEPTION 'Frozen history list incorrect %',out;END IF;n:=n+1;
+ out:=convay_private.studio_compare_frozen_versions(t,r,1,2);
+ IF out->>'root_changed'<>'true' OR out->'item_changes'->0->>'item_id'<>'phase2-item' OR out->'item_changes'->0->>'kind'<>'changed' THEN RAISE EXCEPTION 'Stable version diff incorrect %',out;END IF;n:=n+1;
+ -- These structural fixtures deliberately lack certified canonical content.
+ -- A private diff can exercise stable IDs, but the consumer route must deny it.
+ BEGIN
+  PERFORM convay_private.studio_dispatch_frozen_read(t,'version_compare',jsonb_build_object(
+   'request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'args',jsonb_build_object('version_a',1,'version_b',2)));
+  RAISE EXCEPTION 'Invalid frozen content was returned by comparison';
+ EXCEPTION WHEN check_violation THEN NULL; END;n:=n+1;
+ IF convay_private.studio_list_frozen_versions(t,r,2)->'versions'->0->>'version_no'<>'1' THEN RAISE EXCEPTION 'Version cursor incorrect';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_read_frozen_version(t,r,3);RAISE EXCEPTION 'Unsent draft exposed as history';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ SELECT event_id INTO ev FROM convay_private.studio_events WHERE tenant_id=t AND root_id=r AND version_no=1 AND action='comment_post' AND actor_id=b;
+ SELECT event_id INTO ev2 FROM convay_private.studio_events WHERE tenant_id=t AND root_id=r AND version_no=1 AND action='comment_post' AND actor_id=a;
+ out:=convay_private.studio_read_version_timeline(t,r,1,NULL);
+ IF jsonb_array_length(out->'events')<>2 THEN RAISE EXCEPTION 'Timeline wrong count %',out;END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_read_version_timeline(t,r2,1,ev);RAISE EXCEPTION 'Cross-root timeline cursor accepted';EXCEPTION WHEN SQLSTATE '22023' THEN NULL;END;n:=n+1;
+ out:=convay_private.studio_deliver_comment_notification(ev,a);inbox:=(out->>'inbox_id')::uuid;
+ IF out->>'state'<>'sent' OR inbox IS NULL OR NOT EXISTS(SELECT 1 FROM public.convay_user_notifications WHERE id=inbox AND recipient_user_id=a AND destination->>'agenda_id'=r AND destination->>'version_no'='1' AND destination->>'item_id'='phase2-item') THEN RAISE EXCEPTION 'Inbox delivery failed %',out;END IF;n:=n+1;
+ IF convay_private.studio_deliver_comment_notification(ev,a) IS DISTINCT FROM out OR (SELECT count(*) FROM public.convay_user_notifications WHERE recipient_user_id=a)<>1 THEN RAISE EXCEPTION 'Duplicate delivery';END IF;n:=n+1;
+ IF convay_private.studio_deliver_comment_notification(ev2,b)->>'state'<>'suppressed' OR EXISTS(SELECT 1 FROM public.convay_user_notifications WHERE recipient_user_id=b) THEN RAISE EXCEPTION 'Revoked recipient delivered';END IF;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=NULL WHERE tenant_id=t AND user_id=b;
+ PERFORM set_config('test.actor',b::text,true);
+ IF jsonb_array_length(convay_private.studio_list_frozen_versions(t,r,NULL)->'versions')<>1 THEN RAISE EXCEPTION 'Unassigned newer snapshot exposed';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_compare_frozen_versions(t,r,1,2);RAISE EXCEPTION 'Unassigned comparison exposed';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ IF convay_private.studio_deliver_comment_notification(ev2,b)->>'state'<>'suppressed' THEN RAISE EXCEPTION 'Previously suppressed message revived';END IF;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_deliver_comment_notification(uuid,uuid)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_list_frozen_versions(uuid,text,int)','EXECUTE') THEN RAISE EXCEPTION 'Private worker/history exposed';END IF;n:=n+1;
+ RAISE NOTICE 'C11_C14_PRIVATE_HISTORY_INBOX_PASS % cases',n;
+END $$;
+-- C14 exact delivered target: historical v1 must not resolve to v2/v3.
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+ a uuid:='11111111-1111-4111-8111-111111111111';
+ b uuid:='22222222-2222-4222-8222-222222222222';
+ c uuid:='33333333-3333-4333-8333-333333333333';
+ r text:='phase2-round-fixture'; i text:='phase2-item'; o jsonb; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ o:=convay_private.studio_resolve_notification_target(t,r,1,1,i);
+ IF o IS DISTINCT FROM jsonb_build_object('allowed',true,'root_id',r,'version_no',1,'round_no',1,'item_id',i,'stage','review','is_historical_only',true)
+ THEN RAISE EXCEPTION 'Exact historical notification incorrect %',o;END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_resolve_notification_target(t,r,1,2,i);RAISE EXCEPTION 'Wrong round accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_resolve_notification_target(t,r,2,2,i);RAISE EXCEPTION 'Newer version substituted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_resolve_notification_target(t,r,3,3,i);RAISE EXCEPTION 'Draft substituted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_resolve_notification_target(t,r,1,1,'missing');RAISE EXCEPTION 'Wrong item accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_resolve_notification_target(t,r,1,1,NULL);RAISE EXCEPTION 'Missing anchor resolved to unrelated event';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=now() WHERE tenant_id=t AND user_id=a;
+ BEGIN PERFORM convay_private.studio_resolve_notification_target(t,r,1,1,i);RAISE EXCEPTION 'Revoked recipient resolved';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=NULL WHERE tenant_id=t AND user_id=a;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN PERFORM convay_private.studio_resolve_notification_target(t,r,1,1,i);RAISE EXCEPTION 'Other recipient notification resolved';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM convay_private.studio_resolve_notification_target(t,r,1,1,i);RAISE EXCEPTION 'Cross tenant notification resolved';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_resolve_notification_target(uuid,text,int,int,text)','EXECUTE')
+ OR has_function_privilege('anon','convay_private.studio_resolve_notification_target(uuid,text,int,int,text)','EXECUTE')
+ OR has_function_privilege('service_role','convay_private.studio_resolve_notification_target(uuid,text,int,int,text)','EXECUTE')
+ THEN RAISE EXCEPTION 'Private resolver exposed';END IF;n:=n+1;
+
+ -- Exercise the actual React request envelope, not only the private helper.
+ o:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,
+ 'tenant_id',t,'expected_revision',NULL,'args',jsonb_build_object('root_id',r,'version_no',1,'round_no',1,'item_id',i));
+ PERFORM set_config('test.actor',a::text,true);
+ IF convay_private.studio_dispatch_frozen_read(t,'notifications_resolve',o)->'data'->>'version_no'<>'1'
+ OR convay_private.studio_dispatch_frozen_read(t,'notifications_resolve',o)->>'request_id' IS DISTINCT FROM o->>'request_id'
+ THEN RAISE EXCEPTION 'C14 wire response correlation failed';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'notifications_resolve',jsonb_set(o,'{args,round_no}','2'));RAISE EXCEPTION 'Wrong wire round accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'notifications_resolve',o||'{"expected_revision":"1"}');RAISE EXCEPTION 'Write revision on read accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'notifications_resolve',o||jsonb_build_object('tenant_id',gen_random_uuid()));RAISE EXCEPTION 'Wrong tenant hint accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'notifications_resolve',o);RAISE EXCEPTION 'Wrong recipient wire read accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_dispatch_frozen_read(uuid,text,jsonb)','EXECUTE')
+ OR has_function_privilege('anon','convay_private.studio_dispatch_frozen_read(uuid,text,jsonb)','EXECUTE')
+ OR has_function_privilege('service_role','convay_private.studio_dispatch_frozen_read(uuid,text,jsonb)','EXECUTE')
+ THEN RAISE EXCEPTION 'Private wire adapter exposed';END IF;n:=n+1;
+ RAISE NOTICE 'C14_EXACT_DELIVERED_NOTIFICATION_TARGET_PASS % cases',n;
+END $$;
+\ir ../../sql/agenda_studio_phase2_submit_vote.sql
+\ir ../../sql/agenda_studio_phase2_lifecycle.sql
+\ir ../../sql/agenda_studio_phase2_revision.sql
+-- Match production order and actual audited revision behavior in the disposable fixture.
+ALTER TRIGGER test_registry_revision ON public.convay_entity_records RENAME TO convay_entity_track_fixture;
+CREATE OR REPLACE FUNCTION public.test_registry_revision() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN NEW.revision:=COALESCE(convay_private.studio_revision_intent_target(OLD,NEW),OLD.revision+1); RETURN NEW; END$$;
+\ir ../../sql/agenda_studio_phase1_tenant_activation.sql
+\ir ../../sql/agenda_studio_phase2_ai.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222';
+ d jsonb; o jsonb; q jsonb; p jsonb; r text; i text; h text; ah text; path text; bytes bytea:=convert_to('%PDF-1.4 synthetic isolated artifact bytes','UTF8');
+ up uuid; req uuid:=gen_random_uuid(); vote_id uuid:=gen_random_uuid(); rev jsonb; n int:=0; x jsonb; ev uuid; receipt jsonb; expected_count int;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ d:=convay_private.studio_create_draft(t,'Atomic submission fixture',jsonb_build_array(a,b),'[]');
+ r:=d->'root'->>'id';
+ d:=convay_private.studio_apply_hierarchy(t,r,1,d->'revisions'->r,jsonb_build_object('action','add','target_parent_id',r,'target_order',1,'title','Review item','revisions',d->'revisions'));
+ i:=d->'created_ids'->>0;
+ d:=convay_private.studio_save_batch(t,r,1,d->'revisions'->r,jsonb_build_array(
+ jsonb_build_object('item_id',r,'expected_revision',d->'revisions'->r,'field_patch',jsonb_build_object('governance_body_id','body-1','meeting_type','Regular','submitting_division','Board office','owner_user_id',a,'presenter_user_id',b)),
+ jsonb_build_object('item_id',i,'expected_revision',d->'revisions'->i,'field_patch',jsonb_build_object('description','<p>Discussion</p>','estimated_duration','15'))),'{"subject":"Board agenda","message":"Review"}');
+ ah:=encode(sha256(bytes),'hex');
+ o:=convay_private.studio_reserve_attachment(t,r,1,d->'revisions'->r,i,'fixture.pdf','application/pdf',octet_length(bytes),ah);
+ up:=(o->>'upload_id')::uuid;path:=o->>'storage_path';
+ INSERT INTO storage.objects VALUES('agenda-staging',path,'v1',jsonb_build_object('size',octet_length(bytes),'mimetype','application/pdf'));
+ o:=convay_private.studio_complete_stored_attachment(t,r,1,o->'revision',i,up,'v1',bytes);
+ o:=convay_private.studio_link_staged_attachment(t,r,1,o->'revision',i,up);
+ d:=convay_private.studio_link_staged_attachment(t,r,1,o->'revision',r,up);
+ h:=convay_private.studio_content_hash(d->'root',d->'items',d->'root'->'agenda_studio',d->'links',d->'staged_attachments');
+ d:=convay_private.studio_confirm_template(t,r,1,d->'revisions'->r,'classic_board',1,h); rev:=d->'revisions'->r;
+ q:=jsonb_build_object('to_user_ids',jsonb_build_array(a,b),'cc_user_ids','[]'::jsonb,'subject','Board agenda','message','Review','template_key','classic_board','template_revision',1,'content_sha256',h,'self_approve',false);
+ p:=jsonb_build_object('locale','en','renderer_revision','isolated-fixture-only','organization','{}'::jsonb,'assets','{}'::jsonb,'content_sha256',h,'artifact_sha256',ah);
+ path:=t::text||'/'||encode(convert_to(r,'UTF8'),'hex')||'/1/'||ah||'/print.pdf';
+ BEGIN PERFORM convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes);RAISE EXCEPTION 'Missing artifact accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ IF (SELECT state FROM convay_private.studio_versions WHERE tenant_id=t AND root_id=r AND version_no=1)<>'Draft' OR EXISTS(SELECT 1 FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r) THEN RAISE EXCEPTION 'Failed artifact froze draft';END IF;n:=n+1;
+ INSERT INTO storage.buckets VALUES('agenda-artifacts',false,15728640);
+ INSERT INTO storage.objects VALUES('agenda-artifacts',path,'v1',jsonb_build_object('size',octet_length(bytes),'mimetype','application/pdf'));
+ BEGIN PERFORM convay_private.studio_submit_review(t,r,1,req,rev,q||'{"subject":"Changed"}'::jsonb,p,path,'v1',bytes);RAISE EXCEPTION 'Changed cover submitted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ receipt:=jsonb_build_object('request_id',req,'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',rev,'args',(q-'self_approve')||jsonb_build_object('item_ids',jsonb_build_array(i),'library_link_ids','[]'::jsonb,'staged_upload_ids',jsonb_build_array(up,up),'self_approve_mode',NULL));
+ BEGIN PERFORM convay_private.studio_dispatch_submit(t,jsonb_set(receipt,'{args,staged_upload_ids}',jsonb_build_array(up)),p,path,'v1',bytes);RAISE EXCEPTION 'Missing repeated staged association accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_submit(t,jsonb_set(receipt,'{args,item_ids}','[]'),p,path,'v1',bytes);RAISE EXCEPTION 'Missing item accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_submit(t,jsonb_set(receipt,'{args,self_approve_mode}','"sole"'),p,path,'v1',bytes);RAISE EXCEPTION 'Incorrect self mode accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ x:=convay_private.studio_dispatch_submit(t,receipt,p,path,'v1',bytes);
+ IF x->>'status' IS DISTINCT FROM 'committed' OR x->'data'->>'approval_status' IS DISTINCT FROM 'Pending Approval' THEN RAISE EXCEPTION 'Submission wire mismatch %',x;END IF;n:=n+1;
+ IF convay_private.studio_dispatch_submit(t,receipt,p,path,'v1',bytes) IS DISTINCT FROM x THEN RAISE EXCEPTION 'Submission wire replay mismatch';END IF;n:=n+1;
+ IF convay_private.studio_dispatch_review_mutation(t,'result',receipt||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',req,'expected_operation','send_submit','expected_version_no',1))) IS DISTINCT FROM x THEN RAISE EXCEPTION 'Submission wire lookup mismatch';END IF;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_dispatch_submit(uuid,jsonb,jsonb,text,text,bytea)','EXECUTE') OR has_function_privilege('service_role','convay_private.studio_dispatch_submit(uuid,jsonb,jsonb,text,text,bytea)','EXECUTE') THEN RAISE EXCEPTION 'Trusted submission exposed';END IF;n:=n+1;
+ o:=convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes);
+ IF o->>'status'<>'Pending Approval' OR o->>'committed'<>'true' OR (SELECT count(*) FROM convay_private.studio_recipients WHERE tenant_id=t AND root_id=r AND kind='to')<>2 THEN RAISE EXCEPTION 'Submission incorrect %',o;END IF;n:=n+1;
+ IF convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Duplicate submission';END IF;n:=n+1;
+ x:=convay_private.studio_project_frozen_snapshot(t,r,1);
+
+ -- C11 read adapter matches exact client request and versioned response envelope.
+ receipt:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',NULL,'args',jsonb_build_object('version_no',1));
+ IF convay_private.studio_dispatch_frozen_read(t,'version_read_exact',receipt)->'data' IS DISTINCT FROM x
+ OR convay_private.studio_dispatch_frozen_read(t,'version_read_exact',receipt)->>'request_id' IS DISTINCT FROM receipt->>'request_id'
+ THEN RAISE EXCEPTION 'C11 exact wire projection mismatch';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'version_read_exact',jsonb_set(receipt,'{args,version_no}','2'));RAISE EXCEPTION 'Wrong wire version accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ IF x->>'read_only'<>'true' OR x->'snapshot'->>'approval_status'<>'Pending Approval'
+ OR x->'snapshot'->>'tenant_id'<>t::text OR x->'snapshot'->>'round_version'<>'1'
+ OR x->'snapshot'->>'content_sha256'<>h OR x->'snapshot'->>'artifact_sha256'<>ah
+ OR x->'snapshot'->>'frozen_by'<>a::text OR x->'snapshot'->'root'->>'id'<>r
+ OR x->'snapshot'->'items'->0->>'id'<>i OR jsonb_array_length(x->'snapshot'->'attachment_links')<>2
+ OR jsonb_array_length(x->'snapshot'->'recipients_to')<>2
+ OR jsonb_array_length(x->'snapshot'->'decisions')<>2
+ OR EXISTS(SELECT 1 FROM jsonb_array_elements(x->'snapshot'->'decisions') y WHERE y->>'decision'<>'pending' OR y->>'round_version'<>'1')
+ OR x->'snapshot' ? 'artifact_path'
+ THEN RAISE EXCEPTION 'C11 pending snapshot contract mismatch %',x;END IF;n:=n+1;
+ IF EXISTS(SELECT 1 FROM convay_private.studio_publications WHERE tenant_id=t AND root_id=r) OR EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.tenant_id=t AND e.payload->>'studio_root_id'=r AND e.payload->>'approval_status'<>'Pending Approval') THEN RAISE EXCEPTION 'Premature publication or divergent registry';END IF;n:=n+1;
+ BEGIN UPDATE public.convay_entity_records SET payload=payload||'{"approval_status":"Approved"}'::jsonb WHERE entity_key='bms.agenda' AND record_id=r;RAISE EXCEPTION 'Generic finalizer bypass';EXCEPTION WHEN SQLSTATE '42501' THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ d:=convay_private.studio_review_decision(t,r,1,vote_id,o->'revision','{"decision":"approved"}');
+ IF d->>'status'<>'Partially Approved' OR d->'data'->>'approved_count'<>'1' OR EXISTS(SELECT 1 FROM convay_private.studio_publications WHERE tenant_id=t AND root_id=r) THEN RAISE EXCEPTION 'Partial vote incorrect %',d;END IF;n:=n+1;
+ IF convay_private.studio_review_decision(t,r,1,vote_id,o->'revision','{"decision":"approved"}') IS DISTINCT FROM d THEN RAISE EXCEPTION 'Vote replay changed';END IF;n:=n+1;
+ x:=convay_private.studio_project_frozen_snapshot(t,r,1);
+ IF x->'snapshot'->>'approval_status'<>'Partially Approved' OR x->'snapshot'->>'content_sha256'<>h
+ OR (SELECT count(*) FROM jsonb_array_elements(x->'snapshot'->'decisions') y WHERE y->>'decision'='approved' AND y->>'user_id'=b::text)<>1
+ OR (SELECT count(*) FROM jsonb_array_elements(x->'snapshot'->'decisions') y WHERE y->>'decision'='pending' AND y->>'user_id'=a::text)<>1
+ THEN RAISE EXCEPTION 'C11 partial matrix mismatch %',x;END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_review_decision(t,r,1,gen_random_uuid(),d->'revision','{"decision":"approved"}');RAISE EXCEPTION 'Duplicate vote accepted';EXCEPTION WHEN unique_violation THEN NULL;END;n:=n+1;
+ -- Frozen round readback is the actual React tree contract, with the live
+ -- round revision, immutable content, and canonical root comment anchor.
+ receipt:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',NULL,'tenant_id',t,'expected_revision',NULL,'args','{}'::jsonb);
+ p:=convay_private.studio_dispatch_frozen_read(t,'draft_read',receipt);
+ IF p->>'revision' IS DISTINCT FROM d->>'revision' OR p->'data'->'revisions'->>r IS DISTINCT FROM d->>'revision'
+ OR p->'data'->'root'->>'approval_status' IS DISTINCT FROM 'Partially Approved'
+ OR p->'data'->'root'->'agenda_studio'->'snapshots'->0->>'content_sha256' IS DISTINCT FROM h
+ OR p->'data'->'items'->0->>'id' IS DISTINCT FROM i
+ OR NOT (p->'data'->'revisions' ? i) OR p->'data'->>'read_only' IS DISTINCT FROM 'true'
+ THEN RAISE EXCEPTION 'Frozen React readback mismatch %',p;END IF;n:=n+1;
+ q:=convay_private.studio_post_comment(t,r,1,gen_random_uuid(),d->'revision',r,NULL,'Round readback comment');
+ p:=convay_private.studio_dispatch_frozen_read(t,'draft_read',receipt);
+ IF p->'data'->'revisions'->>r IS DISTINCT FROM q->>'revision'
+ OR p->'data'->'root'->'agenda_studio'->'comments'->0->>'id' IS DISTINCT FROM q->'data'->>'comment_id'
+ OR p->'data'->'root'->'agenda_studio'->'comments'->0->>'item_id' IS NOT NULL
+ OR p->'data'->'root'->'agenda_studio'->'comments'->0->>'author_capacity' IS DISTINCT FROM 'approver'
+ OR p->'data'->'root'->'agenda_studio'->'round_decisions' IS DISTINCT FROM x->'snapshot'->'decisions'
+ THEN RAISE EXCEPTION 'Comment readback or vote preservation mismatch %',p;END IF;n:=n+1;
+ PERFORM set_config('test.actor','33333333-3333-4333-8333-333333333333',true);
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'draft_read',receipt);RAISE EXCEPTION 'Cross tenant tree read accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ IF has_function_privilege('authenticated','convay_private.studio_project_frozen_tree(uuid,text,int)','EXECUTE') THEN RAISE EXCEPTION 'Private tree projection exposed';END IF;n:=n+1;
+ receipt:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',NULL,'args',jsonb_build_object('item_id',NULL));
+ p:=convay_private.studio_dispatch_frozen_read(t,'comments_read',receipt);
+ IF p->'data'->>'count' IS DISTINCT FROM '1' OR p->'data'->'comments'->0->>'comment_id' IS DISTINCT FROM q->'data'->>'comment_id' THEN RAISE EXCEPTION 'Exact thread adapter failed';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'comments_read',jsonb_set(receipt,'{args,item_id}','"missing"'));RAISE EXCEPTION 'Wrong thread anchor accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ receipt:=receipt||jsonb_build_object('version_no',NULL,'args','{}'::jsonb);
+ p:=convay_private.studio_dispatch_frozen_read(t,'version_list',receipt);
+ IF p->>'version_no' IS NOT NULL OR jsonb_array_length(p->'data'->'versions')<>1 OR p->'data'->'versions'->0->>'version_no' IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'Authorized version list failed';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'version_compare',receipt||jsonb_build_object('version_no',1,'args','{"version_a":1,"version_b":2}'::jsonb));RAISE EXCEPTION 'Missing comparison version accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor','33333333-3333-4333-8333-333333333333',true);
+ BEGIN PERFORM convay_private.studio_dispatch_frozen_read(t,'version_list',receipt);RAISE EXCEPTION 'Unauthorized history list accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+
+
+ -- Resolve tenant from the authenticated frozen participant.
+ receipt:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',NULL,'expected_revision',NULL,'args','{}'::jsonb);
+ p:=convay_private.studio_review_entry('draft_read',receipt);
+ IF p->>'tenant_id' IS DISTINCT FROM t::text OR p->'data'->'root'->>'id' IS DISTINCT FROM r OR p->'data'->'revisions'->>r IS DISTINCT FROM q->>'revision' THEN RAISE EXCEPTION 'Checker tenant resolution failed';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_review_entry('draft_read',receipt||jsonb_build_object('tenant_id',gen_random_uuid()));RAISE EXCEPTION 'Foreign hint granted review';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=now() WHERE tenant_id=t AND user_id=b;
+ BEGIN PERFORM convay_private.studio_review_entry('draft_read',receipt);RAISE EXCEPTION 'Revoked participant routed';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=NULL WHERE tenant_id=t AND user_id=b;
+ IF has_function_privilege('authenticated','convay_private.studio_review_entry(text,jsonb)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_review_entry(text,jsonb)','EXECUTE') OR has_function_privilege('service_role','convay_private.studio_review_entry(text,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Private reviewer entry exposed';END IF;n:=n+1;
+ d:=d||jsonb_build_object('revision',q->>'revision');
+
+ PERFORM set_config('test.actor',a::text,true);
+ x:=convay_private.studio_review_decision(t,r,1,gen_random_uuid(),d->'revision','{"decision":"approved"}');
+ IF x->>'status'<>'Approved' OR x->'data'->>'approved_count'<>'2' OR x->'data'->>'publication_count'<>'1' THEN RAISE EXCEPTION 'Unanimous finalization incorrect %',x;END IF;n:=n+1;
+ IF EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.tenant_id=t AND e.payload->>'studio_root_id'=r AND (e.payload->>'approval_status'<>'Approved' OR e.payload->>'meeting_readiness'<>'Meeting Ready')) THEN RAISE EXCEPTION 'Registry descendants not final';END IF;n:=n+1;
+ IF (SELECT count(*) FROM convay_private.studio_publications WHERE tenant_id=t AND root_id=r AND upload_id=up AND state='queued')<>1 THEN RAISE EXCEPTION 'Distinct staged file publication not queued once';END IF;n:=n+1;
+ IF convay_private.studio_lookup_round_receipt(t,r,1,'send_submit',req)->>'status'<>'committed' THEN RAISE EXCEPTION 'Submission receipt lost after final vote';END IF;n:=n+1;
+ x:=convay_private.studio_project_frozen_snapshot(t,r,1);
+ IF x->'snapshot'->>'approval_status'<>'Approved' OR x->'snapshot'->'root'->>'approval_status'<>'Approved'
+ OR x->'snapshot'->>'content_sha256'<>h OR x->'snapshot'->>'artifact_sha256'<>ah
+ OR x->'snapshot'->'items'->0->>'description'<>'<p>Discussion</p>'
+ OR (SELECT count(*) FROM jsonb_array_elements(x->'snapshot'->'decisions') y WHERE y->>'decision'='approved')<>2
+ OR x->'snapshot'->>'subject'<>'Board agenda' OR x->'snapshot'->>'message'<>'Review'
+ THEN RAISE EXCEPTION 'C11 final snapshot mismatch %',x;END IF;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ IF convay_private.studio_project_frozen_snapshot(t,r,1) IS DISTINCT FROM x THEN RAISE EXCEPTION 'C11 actor changed immutable projection';END IF;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=now() WHERE tenant_id=t AND user_id=b;
+ BEGIN PERFORM convay_private.studio_project_frozen_snapshot(t,r,1);RAISE EXCEPTION 'C11 revoked read accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=NULL WHERE tenant_id=t AND user_id=b;
+ PERFORM set_config('test.actor',a::text,true);
+ BEGIN PERFORM convay_private.studio_project_frozen_snapshot(t,r,2);RAISE EXCEPTION 'C11 missing version substituted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_project_frozen_snapshot(uuid,text,int)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_project_frozen_snapshot(uuid,text,int)','EXECUTE') OR has_function_privilege('service_role','convay_private.studio_project_frozen_snapshot(uuid,text,int)','EXECUTE') THEN RAISE EXCEPTION 'C11 private projection exposed';END IF;n:=n+1;
+ IF EXISTS(SELECT 1 FROM convay_private.studio_review_write_authority) THEN RAISE EXCEPTION 'Unconsumed review authority';END IF;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_submit_review(uuid,text,int,uuid,jsonb,jsonb,jsonb,text,text,bytea)','EXECUTE') OR has_function_privilege('authenticated','convay_private.studio_review_decision(uuid,text,int,uuid,jsonb,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Private review function exposed';END IF;n:=n+1;
+ RAISE NOTICE 'C07_C08_ATOMIC_SUBMISSION_VOTE_PRIVATE_PASS % cases',n;
+ n:=0;
+ SELECT event_id INTO STRICT ev FROM convay_private.studio_events WHERE tenant_id=t AND root_id=r AND version_no=1 AND action='send_submit';
+ receipt:=convay_private.studio_deliver_round_notification(ev,b);
+ IF receipt->>'state'<>'sent' OR NOT EXISTS(SELECT 1 FROM public.convay_user_notifications WHERE id=(receipt->>'inbox_id')::uuid AND recipient_user_id=b AND destination->>'agenda_id'=r AND destination->>'version_no'='1' AND destination->>'item_id'=r) THEN RAISE EXCEPTION 'Submission notification incorrect %',receipt; END IF;n:=n+1;
+ IF convay_private.studio_deliver_round_notification(ev,b) IS DISTINCT FROM receipt THEN RAISE EXCEPTION 'Submission notification duplicated';END IF;n:=n+1;
+ SELECT event_id INTO STRICT ev FROM convay_private.studio_events WHERE tenant_id=t AND root_id=r AND version_no=1 AND action='review_decision' AND actor_id=b;
+ receipt:=convay_private.studio_deliver_round_notification(ev,a);
+ IF receipt->>'state'<>'sent' THEN RAISE EXCEPTION 'Partial decision maker notification failed';END IF;n:=n+1;
+ SELECT event_id INTO STRICT ev FROM convay_private.studio_events WHERE tenant_id=t AND root_id=r AND version_no=1 AND action='review_decision' AND actor_id=a;
+ receipt:=convay_private.studio_deliver_round_notification(ev,b);
+ IF receipt->>'state'<>'sent' OR NOT EXISTS(SELECT 1 FROM public.convay_user_notifications WHERE id=(receipt->>'inbox_id')::uuid AND recipient_user_id=b AND destination->>'agenda_id'=r AND destination->>'version_no'='1') THEN RAISE EXCEPTION 'Final decision notification failed';END IF;n:=n+1;
+ IF convay_private.studio_deliver_round_notification(ev,b) IS DISTINCT FROM receipt THEN RAISE EXCEPTION 'Final decision notification duplicated';END IF;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_deliver_round_notification(uuid,uuid)','EXECUTE') OR has_function_privilege('service_role','convay_private.studio_deliver_round_notification(uuid,uuid)','EXECUTE') THEN RAISE EXCEPTION 'Private notification worker exposed';END IF;n:=n+1;
+
+ -- Actual bounded worker processes remaining jobs exactly once.
+ receipt:=convay_private.studio_drain_round_notifications(t,r,1,1);
+ IF (receipt->>'attempted')::int>1 THEN RAISE EXCEPTION 'Worker exceeded limit';END IF;n:=n+1;
+ receipt:=convay_private.studio_drain_round_notifications(t,r,1,100);
+ IF (receipt->>'retry')::int<>0 OR EXISTS(SELECT 1 FROM convay_private.studio_notification_outbox z JOIN convay_private.studio_events e USING(event_id)
+  WHERE e.tenant_id=t AND e.root_id=r AND e.version_no=1 AND z.state<>'sent' AND z.suppressed_at IS NULL)
+ THEN RAISE EXCEPTION 'Bounded worker did not deliver eligible jobs %',receipt;END IF;n:=n+1;
+ IF convay_private.studio_drain_round_notifications(t,r,1,100)->>'attempted' IS DISTINCT FROM '0' THEN RAISE EXCEPTION 'Worker duplicated delivery';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_drain_round_notifications(t,r,1,101);RAISE EXCEPTION 'Unbounded worker limit accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_drain_round_notifications(uuid,text,int,int)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_drain_round_notifications(uuid,text,int,int)','EXECUTE') OR has_function_privilege('service_role','convay_private.studio_drain_round_notifications(uuid,text,int,int)','EXECUTE') THEN RAISE EXCEPTION 'Worker exposed';END IF;n:=n+1;
+ RAISE NOTICE 'C14_SUBMIT_DECISION_INBOX_PRIVATE_PASS % cases',n;
+END $$;
+-- Actual private mutation paths, beyond the earlier pure decision planner.
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222';
+ c uuid:='33333333-3333-4333-8333-333333333333'; d jsonb; o jsonb; q jsonb; p jsonb; r text; i text; h text; ah text; path text;
+ bytes bytea:=convert_to('%PDF-1.4 isolated terminal artifact','UTF8'); scenario text; expected text; rev jsonb; voters jsonb; req uuid; n int:=0;
+BEGIN
+ INSERT INTO public.convay_permissions VALUES('agd_review','Active') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_role_permissions VALUES(2,'agd_review');
+ FOREACH scenario IN ARRAY ARRAY['rejected','revision_requested','self_only','self_partial'] LOOP
+  PERFORM set_config('test.actor',a::text,true);
+  voters:=CASE WHEN scenario='self_only' THEN jsonb_build_array(a) ELSE jsonb_build_array(a,b) END;
+  d:=convay_private.studio_create_draft(t,'Terminal fixture '||scenario,voters,'[]');r:=d->'root'->>'id';
+  d:=convay_private.studio_apply_hierarchy(t,r,1,d->'revisions'->r,jsonb_build_object('action','add','target_parent_id',r,'target_order',1,'title','Review item','revisions',d->'revisions'));
+  i:=d->'created_ids'->>0;
+  d:=convay_private.studio_save_batch(t,r,1,d->'revisions'->r,jsonb_build_array(
+   jsonb_build_object('item_id',r,'expected_revision',d->'revisions'->r,'field_patch',jsonb_build_object('governance_body_id','body-1','meeting_type','Regular','submitting_division','Board office','owner_user_id',a,'presenter_user_id',b)),
+   jsonb_build_object('item_id',i,'expected_revision',d->'revisions'->i,'field_patch',jsonb_build_object('description','<p>Terminal round</p>','estimated_duration','15'))),'{"subject":"Terminal","message":"Review"}');
+  h:=convay_private.studio_content_hash(d->'root',d->'items',d->'root'->'agenda_studio',d->'links',d->'staged_attachments');
+  d:=convay_private.studio_confirm_template(t,r,1,d->'revisions'->r,'classic_board',1,h);rev:=d->'revisions'->r;
+  ah:=encode(sha256(bytes),'hex');path:=t::text||'/'||encode(convert_to(r,'UTF8'),'hex')||'/1/'||ah||'/print.pdf';
+  INSERT INTO storage.objects VALUES('agenda-artifacts',path,'v1',jsonb_build_object('size',octet_length(bytes),'mimetype','application/pdf'));
+  q:=jsonb_build_object('to_user_ids',voters,'cc_user_ids','[]'::jsonb,'subject','Terminal','message','Review','template_key','classic_board','template_revision',1,'content_sha256',h,'self_approve',scenario IN ('self_only','self_partial'));
+  p:=jsonb_build_object('locale','en','renderer_revision','isolated-fixture-only','organization','{}'::jsonb,'assets','{}'::jsonb,'content_sha256',h,'artifact_sha256',ah);
+  req:=gen_random_uuid();
+  IF scenario='self_only' THEN
+   UPDATE convay_private.tenant_memberships SET membership_role='member' WHERE tenant_id=t AND user_id=a;
+   BEGIN PERFORM convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes);RAISE EXCEPTION 'Non-admin self approval accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+   IF EXISTS(SELECT 1 FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r) THEN RAISE EXCEPTION 'Denied self vote leaked snapshot';END IF;n:=n+1;
+   UPDATE convay_private.tenant_memberships SET membership_role='tenant_admin' WHERE tenant_id=t AND user_id=a;
+  END IF;
+  o:=convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes);
+  expected:=CASE scenario WHEN 'self_only' THEN 'Approved' WHEN 'self_partial' THEN 'Partially Approved' ELSE 'Pending Approval' END;
+  IF o->>'status'<>expected THEN RAISE EXCEPTION 'Incorrect submission state for %: %',scenario,o;END IF;n:=n+1;
+  IF scenario IN ('rejected','revision_requested') THEN
+   PERFORM set_config('test.actor',c::text,true);
+   BEGIN PERFORM convay_private.studio_review_decision(t,r,1,gen_random_uuid(),o->'revision',jsonb_build_object('decision',scenario,'reason','Denied actor'));RAISE EXCEPTION 'Cross tenant vote accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+   PERFORM set_config('test.actor',b::text,true);
+   BEGIN PERFORM convay_private.studio_review_decision(t,r,1,gen_random_uuid(),o->'revision',jsonb_build_object('decision',scenario,'reason','  '));RAISE EXCEPTION 'Blank reason accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+   d:=convay_private.studio_review_decision(t,r,1,gen_random_uuid(),o->'revision',jsonb_build_object('decision',scenario,'reason','Required change'));
+   expected:=CASE scenario WHEN 'rejected' THEN 'Rejected' ELSE 'Revision Requested' END;
+   IF d->>'status'<>expected OR (SELECT count(*) FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r AND decision='closed_unvoted')<>1 OR EXISTS(SELECT 1 FROM convay_private.studio_publications WHERE tenant_id=t AND root_id=r) THEN RAISE EXCEPTION 'Incorrect terminal round %',d;END IF;n:=n+1;
+   PERFORM set_config('test.actor',a::text,true);
+   BEGIN PERFORM convay_private.studio_review_decision(t,r,1,gen_random_uuid(),d->'revision','{"decision":"approved"}');RAISE EXCEPTION 'Closed round accepted vote';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+  ELSE
+   IF (SELECT count(*) FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r AND user_id=a AND decision='approved')<>1 THEN RAISE EXCEPTION 'Self vote not exactly once';END IF;n:=n+1;
+   IF convay_private.studio_submit_review(t,r,1,req,rev,q,p,path,'v1',bytes) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Self vote replay changed';END IF;n:=n+1;
+   IF scenario='self_partial' THEN
+    PERFORM set_config('test.actor',b::text,true);
+    q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',o->'revision',
+     'args',jsonb_build_object('decision','approved','reason','','note','','impact','','round_version',1));
+    BEGIN PERFORM convay_private.studio_dispatch_review_mutation(t,'review_decision',jsonb_set(q,'{args,round_version}','2'));RAISE EXCEPTION 'Wrong decision round accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+    d:=convay_private.studio_dispatch_review_mutation(t,'review_decision',q);
+    IF d->>'status'<>'committed' OR d->'data'->>'approval_status'<>'Approved' OR d->'data' ? 'status' OR d->'data'->>'decision'<>'approved' THEN RAISE EXCEPTION 'Self-partial round failed wire final approval %',d;END IF;n:=n+1;
+    IF convay_private.studio_dispatch_review_mutation(t,'review_decision',q) IS DISTINCT FROM d THEN RAISE EXCEPTION 'Decision replay mismatch';END IF;n:=n+1;
+    p:=q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','review_decision','expected_version_no',1));
+    IF convay_private.studio_dispatch_review_mutation(t,'result',p) IS DISTINCT FROM d THEN RAISE EXCEPTION 'Decision recovery mismatch';END IF;n:=n+1;
+   END IF;
+  END IF;
+  IF EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.tenant_id=t AND e.payload->>'studio_root_id'=r AND e.payload->>'approval_status'<>CASE scenario WHEN 'rejected' THEN 'Rejected' WHEN 'revision_requested' THEN 'Revision Requested' ELSE 'Approved' END) THEN RAISE EXCEPTION 'Terminal registry diverged';END IF;n:=n+1;
+ END LOOP;
+
+ -- Exercise archive/restore for an actual finalized registry tree.
+ PERFORM set_config('test.actor',a::text,true);
+ SELECT to_jsonb(revision::text) INTO rev FROM convay_private.studio_versions WHERE tenant_id=t AND root_id=r AND version_no=1;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',rev,'args',jsonb_build_object('soft_archive',true,'reason','Closed business'));
+ BEGIN PERFORM convay_private.studio_dispatch_terminal_archive(t,'version_archive',q||jsonb_build_object('expected_revision','1'));RAISE EXCEPTION 'Stale archive accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM convay_private.studio_dispatch_terminal_archive(t,'version_archive',q);RAISE EXCEPTION 'Foreign archive accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ BEGIN UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('archived_at',statement_timestamp()) WHERE entity_key='bms.agenda' AND record_id=r;RAISE EXCEPTION 'Direct archive accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ d:=convay_private.studio_dispatch_terminal_archive(t,'version_archive',q);
+ IF d->>'status' IS DISTINCT FROM 'committed' OR d->'data'->>'approval_status' IS DISTINCT FROM 'Approved' OR d->'data'->>'archived_at' IS NULL THEN RAISE EXCEPTION 'Archive wire mismatch %',d;END IF;n:=n+1;
+ IF convay_private.studio_dispatch_terminal_archive(t,'version_archive',q) IS DISTINCT FROM d THEN RAISE EXCEPTION 'Archive replay mismatch';END IF;n:=n+1;
+ p:=q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','version_archive','expected_version_no',1));
+ IF convay_private.studio_dispatch_terminal_archive(t,'result',p) IS DISTINCT FROM d THEN RAISE EXCEPTION 'Archive lookup mismatch';END IF;n:=n+1;
+ IF convay_private.studio_project_frozen_tree(t,r,1)->'root'->>'archived_at' IS NULL OR EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.tenant_id=t AND e.payload->>'studio_root_id'=r AND e.payload->>'archived_at' IS NULL) THEN RAISE EXCEPTION 'Archive readback mismatch';END IF;n:=n+1;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',d->'revision','args','{"restore":true}'::jsonb);
+ o:=convay_private.studio_dispatch_terminal_archive(t,'version_restore',q);
+ IF o->>'status' IS DISTINCT FROM 'committed' OR o->'data'->>'approval_status' IS DISTINCT FROM 'Approved' OR convay_private.studio_project_frozen_tree(t,r,1)->'root'->>'archived_at' IS NOT NULL
+ OR (SELECT content_sha256 FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1) IS DISTINCT FROM h
+ OR (SELECT count(*) FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r AND decision='approved')<>2
+ THEN RAISE EXCEPTION 'Restore altered frozen content/decisions';END IF;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_dispatch_terminal_archive(uuid,text,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Private archive exposed';END IF;n:=n+1;
+ RAISE NOTICE 'C07_C08_REJECT_RETURN_SELF_APPROVAL_PRIVATE_PASS % cases',n;
+END $$;
+
+-- C09 exact current React comment/reply wire contract, with original request
+-- recovery and operation correlation, without modifying existing test cases.
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111';
+ b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
+ r text:='phase2-round-fixture-two'; q jsonb; o jsonb; w jsonb; lookup jsonb; rev text; n int:=0; votes int;
+BEGIN
+ PERFORM set_config('test.actor',b::text,true);
+ SELECT revision::text INTO STRICT rev FROM convay_private.studio_versions WHERE tenant_id=t AND root_id=r AND version_no=1;
+ SELECT count(*) INTO votes FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r AND version_no=1;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',rev,
+ 'args',jsonb_build_object('body','Root comment','item_id',NULL,'item_title',NULL,'parent_comment_id',NULL,'round_version',1));
+ o:=convay_private.studio_dispatch_review_mutation(t,'comment_post',q);
+ IF o->>'operation'<>'comment_post' OR o->>'status'<>'committed' OR o->'data'->>'item_id'<>r OR o->'data'->>'approval_status'<>'Pending Approval'
+ THEN RAISE EXCEPTION 'Root comment wire mismatch %',o;END IF;n:=n+1;
+ IF convay_private.studio_dispatch_review_mutation(t,'comment_post',q) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Comment replay mismatch';END IF;n:=n+1;
+ lookup:=q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','comment_post','expected_version_no',1));
+ IF convay_private.studio_dispatch_review_mutation(t,'result',lookup) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Comment recovery mismatch';END IF;n:=n+1;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',o->'revision',
+ 'args',jsonb_build_object('body','Root reply','item_id',NULL,'item_title',NULL,'parent_comment_id',o->'data'->>'comment_id','round_version',1));
+ BEGIN PERFORM convay_private.studio_dispatch_review_mutation(t,'comment_post',q);RAISE EXCEPTION 'Reply submitted as post';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ w:=convay_private.studio_dispatch_review_mutation(t,'comment_reply',q);
+ IF w->>'operation'<>'comment_reply' OR w->>'status'<>'committed' OR w->'data'->>'parent_comment_id' IS DISTINCT FROM o->'data'->>'comment_id'
+ THEN RAISE EXCEPTION 'Reply wire mismatch %',w;END IF;n:=n+1;
+ lookup:=q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','comment_reply','expected_version_no',1));
+ IF convay_private.studio_dispatch_review_mutation(t,'result',lookup) IS DISTINCT FROM w THEN RAISE EXCEPTION 'Reply recovery mismatch';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_review_mutation(t,'result',jsonb_set(lookup,'{args,expected_operation}','"comment_post"'));RAISE EXCEPTION 'Wrong original operation accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ IF (SELECT count(*) FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r AND version_no=1)<>votes THEN RAISE EXCEPTION 'Comment changed votes';END IF;n:=n+1;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM convay_private.studio_dispatch_review_mutation(t,'result',lookup);RAISE EXCEPTION 'Cross tenant receipt accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_dispatch_review_mutation(uuid,text,jsonb)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_dispatch_review_mutation(uuid,text,jsonb)','EXECUTE')
+ OR has_function_privilege('service_role','convay_private.studio_dispatch_review_mutation(uuid,text,jsonb)','EXECUTE')
+ THEN RAISE EXCEPTION 'Review mutation adapter exposed';END IF;n:=n+1;
+ RAISE NOTICE 'C08_C09_REVIEW_WIRE_ADAPTER_PASS % cases',n;
+END $$;
+
+-- C13 independent context and rate-limit tests, no provider or network calls.
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111';
+ b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
+ d jsonb; r text; i text; req uuid; o jsonb; rev bigint; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ d:=convay_private.studio_create_draft(t,'AI authorized fixture',jsonb_build_array(b),'[]');r:=d->'root'->>'id';
+ d:=convay_private.studio_apply_hierarchy(t,r,1,d->'revisions'->r,jsonb_build_object('action','add','target_parent_id',r,'target_order',1,'title','AI item','revisions',d->'revisions'));i:=d->'created_ids'->>0;
+ d:=convay_private.studio_save_batch(t,r,1,d->'revisions'->r,jsonb_build_array(jsonb_build_object('item_id',i,'expected_revision',d->'revisions'->i,'field_patch',jsonb_build_object('description','<p>Saved context</p>'))),NULL);
+ rev:=(d->'revisions'->>i)::bigint;req:=gen_random_uuid();
+ IF convay_private.studio_ai_models(a)<>'[]'::jsonb THEN RAISE EXCEPTION 'Default AI enabled';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_ai_begin(a,req,r,1,i,rev,'gemini','fixture','current_item',true);RAISE EXCEPTION 'Unconfigured provider accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ -- Only disposable fixture consent, never real production/provider activation.
+ UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true WHERE singleton;
+ INSERT INTO convay_private.studio_tenant_activation(tenant_id,enabled) VALUES(t,true);
+ INSERT INTO convay_private.studio_ai_processing VALUES(t,'gemini','fixture',true),(t,'openai','fixture',true);
+ IF jsonb_array_length(convay_private.studio_ai_models(a))<>2 OR convay_private.studio_ai_models(c)<>'[]'::jsonb THEN RAISE EXCEPTION 'AI capability scope mismatch';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_ai_begin(c,req,r,1,i,rev,'gemini','fixture','current_item',true);RAISE EXCEPTION 'Foreign AI context accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_ai_begin(a,req,r,1,i,rev,'gemini','fixture','full_agenda',false);RAISE EXCEPTION 'Unconsented expanded scope accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ BEGIN PERFORM convay_private.studio_ai_begin(a,req,r,1,i,rev+1,'gemini','fixture','current_item',true);RAISE EXCEPTION 'Stale revision accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ o:=convay_private.studio_ai_begin(a,req,r,1,i,rev,'gemini','fixture','current_item',true);
+ IF o->'context'->>'currentDescription' IS DISTINCT FROM '<p>Saved context</p>' OR o->'context' ? 'fullAgenda' THEN RAISE EXCEPTION 'Wrong AI context %',o;END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_ai_begin(a,gen_random_uuid(),r,1,i,rev,'openai','fixture','current_item',true);RAISE EXCEPTION 'Parallel AI request accepted';EXCEPTION WHEN raise_exception THEN IF SQLERRM='Parallel AI request accepted' THEN RAISE;END IF;END;n:=n+1;
+ IF convay_private.studio_ai_finish(a,req,true) IS DISTINCT FROM true OR convay_private.studio_ai_finish(a,req,true) IS DISTINCT FROM false THEN RAISE EXCEPTION 'AI finish mismatch';END IF;n:=n+1;
+ req:=gen_random_uuid();o:=convay_private.studio_ai_begin(a,req,r,1,i,rev,'openai','fixture','full_agenda',true);
+ IF jsonb_array_length(o->'context'->'fullAgenda')<>2 THEN RAISE EXCEPTION 'Expanded context mismatch';END IF;n:=n+1;
+ UPDATE convay_private.studio_ai_processing SET enabled=false WHERE tenant_id=t AND provider='openai';
+ IF convay_private.studio_ai_finish(a,req,true) IS DISTINCT FROM false THEN RAISE EXCEPTION 'Revoked processing returned result';END IF;n:=n+1;
+ FOR j IN 1..8 LOOP
+  req:=gen_random_uuid();PERFORM convay_private.studio_ai_begin(a,req,r,1,i,rev,'gemini','fixture','current_item',true);
+  PERFORM convay_private.studio_ai_finish(a,req,false);
+ END LOOP;
+ BEGIN PERFORM convay_private.studio_ai_begin(a,gen_random_uuid(),r,1,i,rev,'gemini','fixture','current_item',true);RAISE EXCEPTION 'Rate limit bypassed';EXCEPTION WHEN raise_exception THEN IF SQLERRM='Rate limit bypassed' THEN RAISE;END IF;END;n:=n+1;
+ IF has_function_privilege('authenticated','public.convay_agenda_ai_begin(uuid,uuid,text,int,text,text,text,text,text,boolean)','EXECUTE')
+ OR has_function_privilege('anon','public.convay_agenda_ai_models(uuid)','EXECUTE') OR NOT has_function_privilege('service_role','public.convay_agenda_ai_finish(uuid,uuid,boolean)','EXECUTE')
+ THEN RAISE EXCEPTION 'AI service ACL mismatch';END IF;n:=n+1;
+ RAISE NOTICE 'C13_AI_AUTHORIZED_CONTEXT_QUOTA_PRIVATE_PASS % cases',n;
+END $$;
+
+
+-- Actual terminal tree with two associations of one immutable staged upload
+-- and prior review comment: next draft preserves exact bytes and source snapshot.
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222';
+ r text; v convay_private.studio_versions; q jsonb; o jsonb; p jsonb; d jsonb; h text; u uuid; pin record; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ SELECT record_id INTO STRICT r FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=t AND payload->>'agenda_title'='Atomic submission fixture';
+ SELECT * INTO STRICT v FROM convay_private.studio_versions WHERE tenant_id=t AND root_id=r AND version_no=1;
+ SELECT content_sha256 INTO STRICT h FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1;
+ SELECT DISTINCT upload_id INTO STRICT u FROM convay_private.studio_attachment_link WHERE tenant_id=t AND root_id=r AND version_no=1 AND origin='staged';
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',v.revision::text,'args',jsonb_build_object('from_version',1,'from_status','Approved','target_status','Reopened'));
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN PERFORM convay_private.studio_dispatch_revision(t,'version_create',q);RAISE EXCEPTION 'Nonmaker revised';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ o:=convay_private.studio_dispatch_revision(t,'version_create',q);
+ IF o->>'status' IS DISTINCT FROM 'committed' OR o->>'version_no' IS DISTINCT FROM '1' OR o->'data'->>'version_no' IS DISTINCT FROM '2' OR (o->>'revision')::bigint<=v.revision THEN RAISE EXCEPTION 'Revision wire mismatch %',o;END IF;n:=n+1;
+ d:=convay_private.studio_read_draft(t,r,2);
+ IF d->'root'->'agenda_studio'->>'business_version' IS DISTINCT FROM '2' OR d->'root'->'agenda_studio'->>'template_confirmed' IS DISTINCT FROM 'false'
+ OR d->'root'->'agenda_studio'->'snapshots'->0->>'content_sha256' IS DISTINCT FROM h OR jsonb_array_length(d->'staged_attachments')<>2
+ OR (SELECT count(*) FROM convay_private.studio_uploads WHERE tenant_id=t AND root_id=r AND upload_id=u)<>1
+ OR (SELECT count(*) FROM convay_private.studio_attachment_link WHERE tenant_id=t AND root_id=r AND version_no=2 AND upload_id=u)<>2
+ OR (SELECT count(*) FROM convay_private.studio_decisions WHERE tenant_id=t AND root_id=r AND version_no=2)<>0 THEN RAISE EXCEPTION 'Revision preservation mismatch';END IF;n:=n+1;
+ FOR pin IN SELECT item_id,link_id FROM convay_private.studio_attachment_link WHERE tenant_id=t AND root_id=r AND version_no=2 LOOP
+  IF convay_private.studio_attachment_object(t,r,2,pin.item_id,pin.link_id)->>'storage_version' IS NULL THEN RAISE EXCEPTION 'Copied pin unavailable';END IF;
+ END LOOP;n:=n+1;
+ IF convay_private.studio_dispatch_revision(t,'version_create',q) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Revision replay mismatch';END IF;n:=n+1;
+ p:=q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','version_create','expected_version_no',1));
+ IF convay_private.studio_dispatch_revision(t,'result',p) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Revision recovery mismatch';END IF;n:=n+1;
+ BEGIN PERFORM convay_private.studio_dispatch_revision(t,'version_create',q||jsonb_build_object('request_id',gen_random_uuid()));RAISE EXCEPTION 'Duplicate working draft';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ d:=convay_private.studio_save_batch(t,r,2,d->'revisions'->r,jsonb_build_array(jsonb_build_object('item_id',r,'expected_revision',d->'revisions'->r,'field_patch',jsonb_build_object('agenda_title','Revised title'))),NULL);
+ IF d->'root'->>'agenda_title' IS DISTINCT FROM 'Revised title' OR (SELECT content_sha256 FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1) IS DISTINCT FROM h THEN RAISE EXCEPTION 'Revised save changed history';END IF;n:=n+1;
+ RAISE NOTICE 'C10_IMMUTABLE_LINEAGE_REVISION_AND_PIN_REUSE_PASS % cases',n;
+END $$;
+
+-- Exact public A09 boundary in a disposable fixture; no hosted activation.
+\ir ../../sql/agenda_studio_phase2_public_boundary.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
+ r text; q jsonb; cap jsonb; out jsonb; rev text; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ SELECT record_id INTO STRICT r FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=t AND payload->>'agenda_title'='Revised title';
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'tenant_id',t,'args','{}'::jsonb);
+ cap:=public.convay_agenda_studio('capabilities',q);
+ IF cap->'data'->>'phase2_workflow_enabled' IS DISTINCT FROM 'false' OR cap->'data'->'operations' ? 'review_decision' THEN RAISE EXCEPTION 'Premature review capability';END IF;n:=n+1;
+ q:=q||jsonb_build_object('root_id',r,'version_no',1,'args',jsonb_build_object('version_no',1));
+ BEGIN PERFORM public.convay_agenda_studio('version_read_exact',q);RAISE EXCEPTION 'Disabled review read accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase2_workflow_enabled=true WHERE singleton;
+ out:=public.convay_agenda_studio('version_read_exact',q);
+ IF out->'data'->'snapshot'->>'version_no' IS DISTINCT FROM '1' AND out->>'version_no' IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'Exact old version route mismatch';END IF;n:=n+1;
+ q:=q||jsonb_build_object('version_no',NULL,'args','{}'::jsonb);
+ out:=public.convay_agenda_studio('draft_read',q);
+ IF out->>'version_no' IS DISTINCT FROM '2' OR out->'data'->'root'->>'agenda_title' IS DISTINCT FROM 'Revised title' THEN RAISE EXCEPTION 'Current maker draft route mismatch';END IF;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('draft_read',q);RAISE EXCEPTION 'Checker read newer private draft';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ q:=q||jsonb_build_object('version_no',1,'args',jsonb_build_object('version_no',1));
+ out:=public.convay_agenda_studio('version_read_exact',q);
+ IF out->>'version_no' IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'Authorized checker old version route mismatch';END IF;n:=n+1;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('version_read_exact',q);RAISE EXCEPTION 'Foreign review read accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ r:='phase2-round-fixture-two';SELECT revision::text INTO STRICT rev FROM convay_private.studio_versions WHERE tenant_id=t AND root_id=r AND version_no=1;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',rev,'args',jsonb_build_object('body','Public RPC test','item_id',NULL,'item_title',NULL,'parent_comment_id',NULL,'round_version',1));
+ out:=public.convay_agenda_studio('comment_post',q);
+ IF out->>'status' IS DISTINCT FROM 'committed' THEN RAISE EXCEPTION 'Public comment route failed %',out;END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase2_workflow_enabled=false WHERE singleton;
+ IF public.convay_agenda_studio('result',q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','comment_post','expected_version_no',1))) IS DISTINCT FROM out THEN RAISE EXCEPTION 'Paused exact receipt recovery failed';END IF;n:=n+1;
+ IF has_function_privilege('anon','public.convay_agenda_studio(text,jsonb)','EXECUTE') OR has_function_privilege('authenticated','convay_private.studio_resolve_review_context(text,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Public route ACL mismatch';END IF;n:=n+1;
+ RAISE NOTICE 'C08_C14_AUTHENTICATED_ROUTING_CANDIDATE_PASS % cases',n;
+END $$;
+\ir ../../sql/agenda_studio_phase2_transfer_gateway.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; r text; d jsonb; u jsonb; ticket jsonb; claim jsonb; raw bytea:=convert_to('fixture','UTF8');
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ d:=convay_private.studio_create_draft(t,'Transfer gateway fixture',jsonb_build_array(b),'[]');r:=d->'root'->>'id';
+ u:=convay_private.studio_reserve_attachment(t,r,1,d->'revisions'->r,r,'fixture.txt','text/plain',octet_length(raw),encode(sha256(raw),'hex'));
+ BEGIN PERFORM public.convay_agenda_transfer_issue(r,1,r,'upload',(u->>'upload_id')::uuid,NULL,t);RAISE EXCEPTION 'Disabled issue accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;
+ UPDATE convay_private.studio_runtime_contract SET private_transfer_enabled=true WHERE singleton;
+ ticket:=public.convay_agenda_transfer_issue(r,1,r,'upload',(u->>'upload_id')::uuid,NULL,t);
+ claim:=public.convay_agenda_transfer_claim(ticket->>'token','PUT');
+ IF claim->>'storage_path' IS DISTINCT FROM u->>'storage_path' OR claim->>'actor_id' IS DISTINCT FROM a::text THEN RAISE EXCEPTION 'Claim mismatch';END IF;
+ BEGIN PERFORM public.convay_agenda_transfer_claim(ticket->>'token','PUT');RAISE EXCEPTION 'Reused claim';EXCEPTION WHEN insufficient_privilege THEN NULL;END;
+ ticket:=public.convay_agenda_transfer_issue(r,1,r,'upload',(u->>'upload_id')::uuid,NULL,t);
+ UPDATE convay_private.studio_runtime_contract SET private_transfer_enabled=false WHERE singleton;
+ BEGIN PERFORM public.convay_agenda_transfer_claim(ticket->>'token','PUT');RAISE EXCEPTION 'Disabled claim';EXCEPTION WHEN insufficient_privilege THEN NULL;END;
+ IF has_function_privilege('authenticated','public.convay_agenda_transfer_claim(text,text)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_transfer_issue(text,int,text,text,uuid,uuid,uuid)','EXECUTE') OR NOT has_function_privilege('service_role','public.convay_agenda_transfer_claim(text,text)','EXECUTE') THEN RAISE EXCEPTION 'Transfer grants wrong';END IF;
+ RAISE NOTICE 'C05_TRANSFER_GATEWAY_SQL_BOUNDARY_PASS';
+END $$;
+\ir ../../sql/agenda_studio_phase3_meeting_pin.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
+ r text; old_r text; h text; wrong_h text:=repeat('0',64); mid text:='studio-c15-meeting'; q jsonb; v bigint; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ INSERT INTO public.convay_permissions VALUES('mtg_create','Active'),('mtg_update','Active') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_role_permissions VALUES(1,'mtg_create'),(1,'mtg_update');
+ SELECT record_id INTO STRICT r FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=t AND payload->>'agenda_title'='Terminal fixture self_partial';
+ SELECT content_sha256 INTO STRICT h FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetings',mid,t,a,jsonb_build_object('id',mid,'meeting_id',mid,'approval_status','Draft','governance_body_id','body-1'));
+ q:=jsonb_build_object('id','studio-c15-link','meeting_id',mid,'agenda_id',r,'approved_version_no',1,'approved_content_sha256',h,'snapshot_sha256',h,'display_order',1);
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,a,q);RAISE EXCEPTION 'Disabled binding accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=true WHERE singleton;
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,a,q-ARRAY['approved_version_no','approved_content_sha256','snapshot_sha256']);RAISE EXCEPTION 'Unpinned Studio link accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,a,q||jsonb_build_object('approved_content_sha256',wrong_h,'snapshot_sha256',wrong_h));RAISE EXCEPTION 'Wrong hash accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,a,q||jsonb_build_object('approved_version_no',2));RAISE EXCEPTION 'Wrong version accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,b,q);RAISE EXCEPTION 'Checker without meeting grant bound agenda';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,c,q);RAISE EXCEPTION 'Foreign actor bound agenda';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('governance_body_id','wrong-body') WHERE entity_key='bms.meetings' AND record_id=mid;
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,a,q);RAISE EXCEPTION 'Wrong governance accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('governance_body_id','body-1') WHERE entity_key='bms.meetings' AND record_id=mid;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,a,q);
+ IF (SELECT payload FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND record_id='studio-c15-link') IS DISTINCT FROM q THEN RAISE EXCEPTION 'Exact pin not retained';END IF;n:=n+1;
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-duplicate',t,a,q||jsonb_build_object('id','studio-c15-duplicate'));RAISE EXCEPTION 'Duplicate binding accepted';EXCEPTION WHEN unique_violation THEN NULL;END;n:=n+1;
+ BEGIN UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('approved_content_sha256',wrong_h) WHERE entity_key='bms.meetingAgendaLinks' AND record_id='studio-c15-link';RAISE EXCEPTION 'Implicit rebind accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ SELECT revision INTO STRICT v FROM convay_private.studio_versions WHERE tenant_id=t AND root_id=r AND version_no=1;
+ BEGIN PERFORM convay_private.studio_dispatch_terminal_archive(t,'version_archive',jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',v::text,'args',jsonb_build_object('soft_archive',true,'reason','Bound')));RAISE EXCEPTION 'Bound agenda archived';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('approval_status','Approved') WHERE entity_key='bms.meetings' AND record_id=mid;
+ BEGIN DELETE FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND record_id='studio-c15-link';RAISE EXCEPTION 'Published pin removed';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('approval_status','Draft') WHERE entity_key='bms.meetings' AND record_id=mid;
+ DELETE FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND record_id='studio-c15-link';
+ IF EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND record_id='studio-c15-link') THEN RAISE EXCEPTION 'Authorized draft unlink failed';END IF;n:=n+1;
+ SELECT record_id INTO STRICT old_r FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=t AND payload->>'agenda_title'='Revised title';
+ SELECT content_sha256 INTO STRICT h FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=old_r AND version_no=1;
+ BEGIN INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetingAgendaLinks','studio-c15-link',t,a,q||jsonb_build_object('agenda_id',old_r,'approved_content_sha256',h,'snapshot_sha256',h));RAISE EXCEPTION 'Older approved version silently selected';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_validate_meeting_pin(public.convay_entity_records)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_validate_meeting_pin(public.convay_entity_records)','EXECUTE') THEN RAISE EXCEPTION 'Private pin validation exposed';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=false WHERE singleton;
+ RAISE NOTICE 'C15_EXACT_MEETING_PIN_GUARD_PASS % cases',n;
+END $$;
+\ir ../../sql/agenda_studio_phase2_c05_wire.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222';
+ r text; d jsonb; q jsonb; o jsonb; uid uuid; link uuid; raw bytea:=convert_to('Wire test','UTF8'); n int:=0; h text; path text;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ d:=convay_private.studio_create_draft(t,'C05 browser wire fixture',jsonb_build_array(b),'[]');r:=d->'root'->>'id';
+ h:=encode(sha256(raw),'hex');
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',d->'revisions'->r,'args',jsonb_build_object('item_id',r,'file_name','wire.txt','mime_type','text/plain','bytes',octet_length(raw),'sha256',h));
+ o:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_reserve',q,NULL,NULL,NULL);
+ uid:=(o->'data'->>'upload_id')::uuid;
+ SELECT storage_path INTO STRICT path FROM convay_private.studio_uploads WHERE tenant_id=t AND upload_id=uid;
+ INSERT INTO storage.objects VALUES('agenda-staging',path,'wire-v1',jsonb_build_object('size',octet_length(raw),'mimetype','text/plain'));
+ q:=q||jsonb_build_object('request_id',gen_random_uuid(),'expected_revision',o->'revision','args',(q->'args')||jsonb_build_object('upload_id',uid,'storage_path',''));
+ o:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_complete',q,'wire-v1',raw,NULL);
+ IF o->'ok' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'Wire complete failed %',o;END IF;n:=n+1;
+ q:=q||jsonb_build_object('request_id',gen_random_uuid(),'expected_revision',o->'revision','args',jsonb_build_object('item_id',r,'upload_id',uid,'invalidate_template_confirmed',true));
+ o:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_link',q,NULL,NULL,NULL);
+ IF o->'ok' IS DISTINCT FROM 'true'::jsonb OR o->'data'->>'link_id' IS NULL THEN RAISE EXCEPTION 'React staged link failed %',o;END IF;n:=n+1;
+ link:=(o->'data'->>'link_id')::uuid;
+ IF convay_private.studio_dispatch_phase1_transfer(t,'attachment_link',q,NULL,NULL,NULL) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Staged link replay diverged';END IF;n:=n+1;
+ q:=q||jsonb_build_object('request_id',gen_random_uuid(),'expected_revision',NULL,'args',jsonb_build_object('upload_id',uid));
+ d:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_read',q,NULL,NULL,NULL);
+ IF d->'data'->>'link_id' IS DISTINCT FROM link::text OR d->'data'->>'storage_version' IS DISTINCT FROM 'wire-v1' THEN RAISE EXCEPTION 'Exact upload preview failed';END IF;n:=n+1;
+ q:=q||jsonb_build_object('request_id',gen_random_uuid(),'expected_revision',o->'revision','args',jsonb_build_object('item_id',r,'upload_id',gen_random_uuid(),'link_id',link,'invalidate_template_confirmed',true));
+ d:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_unlink',q,NULL,NULL,NULL);
+ IF d->>'code' IS DISTINCT FROM 'FORBIDDEN' THEN RAISE EXCEPTION 'Wrong upload identity unlinked %',d;END IF;n:=n+1;
+ q:=q||jsonb_build_object('request_id',gen_random_uuid(),'args',jsonb_set(q->'args','{upload_id}',to_jsonb(uid)));
+ d:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_unlink',q,NULL,NULL,NULL);
+ IF d->'ok' IS DISTINCT FROM 'true'::jsonb OR EXISTS(SELECT 1 FROM convay_private.studio_attachment_link WHERE link_id=link) THEN RAISE EXCEPTION 'React staged unlink failed %',d;END IF;n:=n+1;
+ IF NOT EXISTS(SELECT 1 FROM storage.objects WHERE name=path AND bucket_id='agenda-staging') THEN RAISE EXCEPTION 'Unlink deleted source bytes';END IF;n:=n+1;
+ q:=q||jsonb_build_object('request_id',gen_random_uuid(),'expected_revision',NULL,'version_no',NULL,'args','{}'::jsonb);
+ IF convay_private.studio_resolve_tenant_context('attachment_list_library',q) IS DISTINCT FROM t THEN RAISE EXCEPTION 'Root-only catalog scope failed';END IF;n:=n+1;
+ INSERT INTO public.convay_permissions VALUES('doc_view','Active') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_role_permissions VALUES(1,'doc_view');
+ d:=convay_private.studio_dispatch_phase1_transfer(t,'attachment_list_library',q,NULL,NULL,NULL);
+ IF d->>'version_no' IS DISTINCT FROM '1' OR jsonb_typeof(d->'data'->'documents') IS DISTINCT FROM 'array' OR jsonb_typeof(d->'data'->'versions') IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'React catalog projection failed';END IF;n:=n+1;
+ RAISE NOTICE 'C05_EXACT_BROWSER_WIRE_PASS % cases',n;
+END $$;
+\ir ../../sql/agenda_studio_phase2_verified_transfer.sql
+\ir ../../sql/agenda_studio_phase2_c05_browser.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222';
+ r text; d jsonb; q jsonb; o jsonb; lookup jsonb; rec jsonb; h text; uid uuid; raw bytea:=convert_to('Browser signed transfer','UTF8'); n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ d:=convay_private.studio_create_draft(t,'C05 browser gateway fixture',jsonb_build_array(b),'[]');r:=d->'root'->>'id';
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',d->'revisions'->r,'args',jsonb_build_object('item_id',r,'file_name','browser.txt','mime_type','text/plain','bytes',octet_length(raw),'sha256',encode(sha256(raw),'hex')));
+ BEGIN PERFORM public.convay_agenda_studio('attachment_reserve',q);RAISE EXCEPTION 'Disabled C05 browser reserve accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET private_transfer_enabled=true,c05_browser_enabled=true,private_transfer_origin='https://fixture.supabase.co' WHERE singleton;
+ o:=public.convay_agenda_studio('attachment_reserve',q);
+ IF o->>'status' IS DISTINCT FROM 'committed' OR o->'data'->>'upload_url' NOT LIKE 'https://fixture.supabase.co/functions/v1/convay-agenda-transfer?ticket=%'
+ OR o->'data'->>'expires_at' IS NULL THEN RAISE EXCEPTION 'Browser reserve failed %',o;END IF;n:=n+1;
+ uid:=(o->'data'->>'upload_id')::uuid;
+ SELECT result INTO STRICT rec FROM convay_private.studio_requests WHERE tenant_id=t AND actor_id=a AND request_id=(q->>'request_id')::uuid;
+ IF rec->'data' ? 'upload_url' OR rec->'data' ? 'expires_at' THEN RAISE EXCEPTION 'Ephemeral URL persisted';END IF;n:=n+1;
+ lookup:=q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','attachment_reserve','expected_version_no',1));
+ d:=public.convay_agenda_studio('result',lookup);
+ IF d->>'status' IS DISTINCT FROM 'committed' OR d->'data'->>'upload_id' IS DISTINCT FROM uid::text OR d->'data'->>'upload_url'=o->'data'->>'upload_url'
+ OR d->>'revision' IS DISTINCT FROM o->>'revision' THEN RAISE EXCEPTION 'Reservation receipt renewal failed';END IF;n:=n+1;
+ d:=public.convay_agenda_studio('capabilities',jsonb_build_object('request_id',gen_random_uuid(),'tenant_id',t,'args','{}'::jsonb));
+ IF d->'data'->'private_upload_staging' IS DISTINCT FROM 'true'::jsonb OR NOT(d->'data'->'operations' ? 'attachment_complete') THEN RAISE EXCEPTION 'C05 capability mismatch';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_studio('attachment_complete',q||jsonb_build_object('request_id',gen_random_uuid(),'expected_revision',o->'revision','args',jsonb_build_object('item_id',r,'upload_id',uid)));RAISE EXCEPTION 'Raw complete accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','public.convay_agenda_transfer_verified_operation(uuid,text,jsonb,text,text,text,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Service evidence RPC exposed';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET private_transfer_enabled=false,c05_browser_enabled=false,private_transfer_origin=NULL WHERE singleton;
+ RAISE NOTICE 'C05_BROWSER_SIGNED_RESERVE_AND_RECEIPT_PASS % cases',n;
+END $$;
+\ir ../../sql/agenda_studio_phase2_notification_delivery.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; r text; v int; rev bigint; ev uuid; o jsonb; n int:=0;
+BEGIN
+ BEGIN PERFORM public.convay_agenda_notification_retry(1);RAISE EXCEPTION 'Disabled retry accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','public.convay_agenda_notification_retry(int)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_notification_retry(int)','EXECUTE') OR NOT has_function_privilege('service_role','public.convay_agenda_notification_retry(int)','EXECUTE') THEN RAISE EXCEPTION 'Retry authority incorrect';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase2_notification_delivery_enabled=true WHERE singleton;
+ BEGIN PERFORM public.convay_agenda_notification_retry(101);RAISE EXCEPTION 'Unbounded retry accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ o:=public.convay_agenda_notification_retry(1);
+ IF (o->>'attempted')::int>1 THEN RAISE EXCEPTION 'Retry limit ignored';END IF;n:=n+1;
+ SELECT s.root_id,s.version_no,s.revision INTO STRICT r,v,rev FROM convay_private.studio_versions s
+ WHERE s.tenant_id=t AND s.created_by=a AND s.state IN ('Pending Approval','Partially Approved') AND s.archived_at IS NULL
+ AND EXISTS(SELECT 1 FROM convay_private.studio_recipients rc WHERE rc.tenant_id=t AND rc.root_id=s.root_id AND rc.version_no=s.version_no AND rc.user_id=b AND convay_private.studio_frozen_capacity(t,s.root_id,s.version_no,b) IS NOT NULL) ORDER BY s.root_id,s.version_no LIMIT 1;
+ PERFORM set_config('test.actor',a::text,true);
+ o:=convay_private.studio_post_comment(t,r,v,gen_random_uuid(),to_jsonb(rev::text),r,NULL,'C14 synchronous delivery regression');
+ SELECT e.event_id INTO STRICT ev FROM convay_private.studio_events e WHERE e.tenant_id=t AND e.root_id=r AND e.version_no=v AND e.action='comment_post' AND e.data->>'comment_id'=o->'data'->>'comment_id';
+ IF NOT EXISTS(SELECT 1 FROM convay_private.studio_notification_outbox q JOIN public.convay_user_notifications i ON i.id=q.inbox_id AND i.recipient_user_id=b WHERE q.event_id=ev AND q.recipient_id=b AND q.state='sent' AND i.destination->>'agenda_id'=r AND i.destination->>'version_no'=v::text) THEN RAISE EXCEPTION 'New event not delivered atomically %',o;END IF;n:=n+1;
+ IF convay_private.studio_deliver_round_notification(ev,b)->>'state' IS DISTINCT FROM 'sent' THEN RAISE EXCEPTION 'Replay failed';END IF;n:=n+1;
+ RAISE NOTICE 'C14_ATOMIC_NOTIFICATION_AND_BOUNDED_RETRY_PASS % cases',n;
+END $$;
+\ir ../../sql/agenda_studio_phase2_frozen_attachment.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333'; r text; u uuid; pin jsonb; q jsonb; o jsonb; token text; claim jsonb; n int:=0;
+BEGIN
+ SELECT root_id,content->'staged_attachments'->0 INTO STRICT r,pin FROM convay_private.studio_snapshots WHERE tenant_id=t AND version_no=1 AND content->'root'->>'agenda_title'='Atomic submission fixture';
+ u:=(pin->>'upload_id')::uuid;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',NULL,'args',jsonb_build_object('upload_id',u));
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('attachment_read',q);RAISE EXCEPTION 'Disabled frozen read accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true,private_transfer_enabled=true,c05_browser_enabled=true,private_transfer_origin='https://fixture.supabase.co' WHERE singleton;
+ o:=public.convay_agenda_studio('attachment_read',q);
+ token:=split_part(o->'data'->>'download_url','ticket=',2);
+ claim:=public.convay_agenda_transfer_claim(token,'GET');
+ IF o->'ok' IS DISTINCT FROM 'true'::jsonb OR claim->>'actor_id' IS DISTINCT FROM b::text OR claim->>'sha256' IS DISTINCT FROM pin->>'sha256' OR claim->>'version_no' IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'Checker exact download failed %',o;END IF;n:=n+1;
+ IF public.convay_agenda_transfer_claim(token,'GET') IS DISTINCT FROM claim THEN RAISE EXCEPTION 'Repeated read diverged';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_transfer_claim(token,'PUT');RAISE EXCEPTION 'Read ticket wrote bytes';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('attachment_read',q);RAISE EXCEPTION 'Foreign reader admitted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('attachment_read',q||jsonb_build_object('args',jsonb_build_object('item_id','wrong','link_id',pin->>'id')));RAISE EXCEPTION 'Wrong anchor admitted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=now() WHERE tenant_id=t AND user_id=b;
+ BEGIN PERFORM public.convay_agenda_transfer_claim(token,'GET');RAISE EXCEPTION 'Revoked ticket admitted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.tenant_memberships SET revoked_at=NULL WHERE tenant_id=t AND user_id=b;
+ UPDATE storage.objects SET version='wrong-version' WHERE bucket_id=claim->>'bucket' AND name=claim->>'storage_path';
+ BEGIN PERFORM public.convay_agenda_transfer_claim(token,'GET');RAISE EXCEPTION 'Changed storage pin admitted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE storage.objects SET version=claim->>'storage_version' WHERE bucket_id=claim->>'bucket' AND name=claim->>'storage_path';
+ IF has_function_privilege('authenticated','convay_private.studio_frozen_attachment_claim(uuid,text,int,uuid,text,uuid)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_frozen_attachment_read(jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Private claim exposed';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET private_transfer_enabled=false,c05_browser_enabled=false,private_transfer_origin=NULL WHERE singleton;
+ RAISE NOTICE 'C05_FROZEN_PARTICIPANT_ATTACHMENT_PASS % cases',n;
+END $$;
+\ir ../../sql/agenda_studio_phase3_meeting_binding_rpc.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; r text; h text; mid text:='studio-c15-rpc-meeting'; q jsonb; o jsonb; rev bigint; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ SELECT record_id INTO STRICT r FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND tenant_id=t AND payload->>'agenda_title'='Terminal fixture self_partial';
+ SELECT content_sha256 INTO STRICT h FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.meetings',mid,t,a,jsonb_build_object('id',mid,'meeting_id',mid,'approval_status','Draft','governance_body_id','body-1','agenda_count','0')) RETURNING revision INTO rev;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',rev::text,'args',jsonb_build_object('meeting_id',mid,'expected_meeting_revision',rev::text,'agenda_root_id',r,'approved_version_no',1,'approved_content_sha256',h));
+ BEGIN PERFORM public.convay_agenda_studio('meeting_bind_approved',q);RAISE EXCEPTION 'Disabled C15 accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=true WHERE singleton;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('meeting_bind_approved',q);RAISE EXCEPTION 'Unauthorized C15 accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('meeting_bind_approved',q||jsonb_build_object('expected_revision','99999','args',(q->'args')||jsonb_build_object('expected_meeting_revision','99999')));RAISE EXCEPTION 'Stale meeting revision accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ o:=public.convay_agenda_studio('meeting_bind_approved',q);
+ IF o->>'status' IS DISTINCT FROM 'committed' OR o->'data'->>'meeting_revision' IS DISTINCT FROM (rev+1)::text OR o->'data'->>'bound_content_sha256' IS DISTINCT FROM h THEN RAISE EXCEPTION 'C15 binding ACK mismatch %',o;END IF;n:=n+1;
+ IF NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND record_id=o->'data'->>'binding_id' AND payload->>'approved_content_sha256'=h)
+ OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND record_id=mid AND revision=rev+1 AND payload->>'agenda_count'='1') THEN RAISE EXCEPTION 'C15 persisted readback mismatch';END IF;n:=n+1;
+ IF public.convay_agenda_studio('meeting_bind_approved',q) IS DISTINCT FROM o THEN RAISE EXCEPTION 'C15 replay diverged';END IF;n:=n+1;
+ IF public.convay_agenda_studio('result',q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','meeting_bind_approved','expected_version_no',1))) IS DISTINCT FROM o THEN RAISE EXCEPTION 'C15 result lookup diverged';END IF;n:=n+1;
+ -- Simulate a corrupted historical snapshot only inside a disposable fixture
+ -- subtransaction. Restore both its bytes and trigger state by rollback.
+ BEGIN
+  ALTER TABLE convay_private.studio_snapshots DISABLE TRIGGER studio_round_immutable;
+  UPDATE convay_private.studio_snapshots SET content=jsonb_set(content,'{root,agenda_title}',to_jsonb('C15 corrupted fixture'::text),false)
+  WHERE tenant_id=t AND root_id=q->>'root_id' AND version_no=(q->>'version_no')::int;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Single binding snapshot fixture missing'; END IF;
+  BEGIN
+   PERFORM public.convay_agenda_studio('meeting_bind_approved',q);
+   RAISE EXCEPTION 'Corrupted frozen content accepted by binding replay';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN
+   PERFORM public.convay_agenda_studio('result',q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','meeting_bind_approved','expected_version_no',1)));
+   RAISE EXCEPTION 'Corrupted frozen content accepted by binding recovery';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  RAISE EXCEPTION USING ERRCODE='P0901',MESSAGE='Rollback disposable integrity corruption fixture';
+ EXCEPTION WHEN SQLSTATE 'P0901' THEN NULL; END;
+ IF public.convay_agenda_studio('meeting_bind_approved',q) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Single receipt changed after fixture rollback'; END IF;n:=n+3;
+ IF EXISTS(SELECT 1 FROM convay_private.studio_meeting_link_intent) OR has_function_privilege('authenticated','convay_private.studio_bind_approved_meeting(text,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Binding authority leaked';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=false WHERE singleton;
+ RAISE NOTICE 'C15_EXISTING_MEETING_BINDING_RPC_PASS % cases',n;
+END $$;
+\ir ../../sql/agenda_studio_phase2_draft_archive.sql
+DO $$
+DECLARE
+ t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+ a uuid:='11111111-1111-4111-8111-111111111111';
+ b uuid:='22222222-2222-4222-8222-222222222222';
+ mid text:='studio-c15-set-meeting'; pins jsonb; q jsonb; bad jsonb; ack jsonb; lookup jsonb; rev bigint;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=true WHERE singleton;
+ SELECT jsonb_agg(jsonb_build_object('agenda_root_id',s.root_id,'approved_version_no',s.version_no,'approved_content_sha256',s.content_sha256)
+  ORDER BY s.root_id COLLATE "C" DESC) INTO pins
+ FROM convay_private.studio_snapshots s JOIN public.convay_entity_records e
+ ON e.tenant_id=s.tenant_id AND e.record_id=s.root_id AND e.entity_key='bms.agenda'
+ WHERE s.tenant_id=t AND s.version_no=1 AND e.payload->>'agenda_title' IN ('Terminal fixture self_only','Terminal fixture self_partial');
+ IF jsonb_array_length(pins) IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'Two ready fixture pins required'; END IF;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
+ VALUES('bms.meetings',mid,t,a,jsonb_build_object('id',mid,'meeting_id',mid,'approval_status','Draft','governance_body_id','body-1','agenda_count','0'))
+ RETURNING revision INTO rev;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'tenant_id',t,'expected_revision',rev::text,'args',jsonb_build_object('meeting_id',mid,'pins',pins));
+ lookup:=q-'expected_revision'||jsonb_build_object('args',jsonb_build_object('meeting_id',mid,'expected_operation','meeting_bind_approved_set','lookup_request_id',q->>'request_id'));
+ IF public.convay_agenda_studio('result',lookup)->>'code' IS DISTINCT FROM 'UNKNOWN_COMMIT' THEN RAISE EXCEPTION 'Unknown lookup misreported'; END IF;
+ bad:=jsonb_set(q,'{args,pins,1,approved_content_sha256}',to_jsonb(repeat('0',64)));
+ BEGIN
+  PERFORM public.convay_agenda_studio('meeting_bind_approved_set',bad);
+  RAISE EXCEPTION 'Wrong second pin accepted';
+ EXCEPTION WHEN serialization_failure THEN NULL; END;
+ IF EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND payload->>'meeting_id'=mid)
+ OR EXISTS(SELECT 1 FROM convay_private.studio_meeting_binding_receipts WHERE meeting_id=mid)
+ OR EXISTS(SELECT 1 FROM convay_private.studio_meeting_set_receipts WHERE meeting_id=mid)
+ OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND record_id=mid AND revision=rev AND payload->>'agenda_count'='0')
+ THEN RAISE EXCEPTION 'Partial meeting set committed'; END IF;
+ BEGIN
+  PERFORM public.convay_agenda_studio('meeting_bind_approved_set',jsonb_set(q,'{args,pins,1}',pins->0));
+  RAISE EXCEPTION 'Duplicate root accepted';
+ EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN
+  PERFORM public.convay_agenda_studio('meeting_bind_approved_set',q);
+  RAISE EXCEPTION 'Non-owner meeting set accepted';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ PERFORM set_config('test.actor',a::text,true);
+ ack:=public.convay_agenda_studio('meeting_bind_approved_set',q);
+ IF ack->>'status' IS DISTINCT FROM 'committed' OR (ack->>'revision')::bigint IS DISTINCT FROM rev+2
+ OR jsonb_array_length(ack->'data'->'bindings') IS DISTINCT FROM 2
+ OR ack#>>'{data,bindings,0,agenda_root_id}' IS DISTINCT FROM pins#>>'{0,agenda_root_id}'
+ OR ack#>>'{data,bindings,1,agenda_root_id}' IS DISTINCT FROM pins#>>'{1,agenda_root_id}'
+ THEN RAISE EXCEPTION 'Complete ordered binding ACK required'; END IF;
+ IF public.convay_agenda_studio('meeting_bind_approved_set',q) IS DISTINCT FROM ack OR public.convay_agenda_studio('result',lookup) IS DISTINCT FROM ack
+ THEN RAISE EXCEPTION 'Meeting set replay or lost response lookup diverged'; END IF;
+ -- Corrupt the second snapshot with its asserted digest unchanged. Both exact
+ -- replay and result must reject the entire set rather than report success.
+ BEGIN
+  ALTER TABLE convay_private.studio_snapshots DISABLE TRIGGER studio_round_immutable;
+  UPDATE convay_private.studio_snapshots SET content=jsonb_set(content,'{root,agenda_title}',to_jsonb('C15 second corrupted fixture'::text),false)
+  WHERE tenant_id=t AND root_id=pins#>>'{1,agenda_root_id}' AND version_no=(pins#>>'{1,approved_version_no}')::int;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Meeting set snapshot fixture missing'; END IF;
+  BEGIN
+   PERFORM public.convay_agenda_studio('meeting_bind_approved_set',q);
+   RAISE EXCEPTION 'Corrupted second snapshot accepted by set replay';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN
+   PERFORM public.convay_agenda_studio('result',lookup);
+   RAISE EXCEPTION 'Corrupted second snapshot accepted by set recovery';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  RAISE EXCEPTION USING ERRCODE='P0901',MESSAGE='Rollback disposable integrity corruption fixture';
+ EXCEPTION WHEN SQLSTATE 'P0901' THEN NULL; END;
+ IF public.convay_agenda_studio('meeting_bind_approved_set',q) IS DISTINCT FROM ack OR public.convay_agenda_studio('result',lookup) IS DISTINCT FROM ack
+ THEN RAISE EXCEPTION 'Meeting set receipt changed after fixture rollback'; END IF;
+ BEGIN
+  PERFORM public.convay_agenda_studio('meeting_bind_approved_set',bad);
+  RAISE EXCEPTION 'Changed payload reused a committed request';
+ EXCEPTION WHEN serialization_failure THEN NULL; END;
+ BEGIN
+  PERFORM public.convay_agenda_studio('meeting_bind_approved_set',jsonb_set(q,'{request_id}',to_jsonb(gen_random_uuid())));
+  RAISE EXCEPTION 'Stale competing request accepted';
+ EXCEPTION WHEN serialization_failure THEN NULL; END;
+ IF has_function_privilege('authenticated','convay_private.studio_bind_approved_meeting_set(text,jsonb)','EXECUTE')
+ OR has_table_privilege('authenticated','convay_private.studio_meeting_set_receipts','SELECT')
+ THEN RAISE EXCEPTION 'Meeting set private authority leaked'; END IF;
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=false WHERE singleton;
+ RAISE NOTICE 'C15_ATOMIC_ORDERED_MEETING_SET_PASS';
+END $$;
+
+-- C15 optional finalization: preserve the existing production Widget guards.
+-- Isolated SQL tests prove disabled/required-signoff/roster failures
+-- roll back all pins. Controlled canonical dependency doubles are created ONLY
+-- in this disposable suite, never in the candidate or full-source Auth replay.
+CREATE FUNCTION convay_private.premeeting_actor(p_tenant uuid,p_permission text) RETURNS uuid LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+BEGIN
+ IF NOT convay_private.studio_user_has_grant(p_tenant,auth.uid(),p_permission) THEN RAISE EXCEPTION 'Fixture Widget permission denied' USING ERRCODE='42501';END IF;
+ RETURN auth.uid();
+END $$;
+CREATE FUNCTION convay_private.premeeting_manager(m public.convay_entity_records) RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+BEGIN
+ IF m.created_by IS DISTINCT FROM auth.uid() THEN RAISE EXCEPTION 'Fixture manager denied' USING ERRCODE='42501';END IF;
+END $$;
+CREATE FUNCTION convay_private.meeting_window(p_day text,p_start text,p_end text,p_zone text) RETURNS tstzrange LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' AS $$
+ SELECT CASE WHEN p_day='2027-01-01' AND p_start='10:00' AND p_end='11:00' AND p_zone='Asia/Dhaka'
+ THEN tstzrange('2027-01-01T04:00:00Z'::timestamptz,'2027-01-01T05:00:00Z'::timestamptz) END
+$$;
+CREATE FUNCTION convay_private.premeeting_roster(m public.convay_entity_records) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+BEGIN
+ IF m.payload->'fixture_complete_roster' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'Fixture canonical roster incomplete' USING ERRCODE='23514';END IF;
+ RETURN jsonb_build_array(jsonb_build_object('user_id',auth.uid()));
+END $$;
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';a uuid:='11111111-1111-4111-8111-111111111111';mid text:='studio-c15-schedule-fixture';
+ pins jsonb;q jsonb;lookup jsonb;ack jsonb;rev bigint;n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=true WHERE singleton;
+ SELECT jsonb_agg(jsonb_build_object('agenda_root_id',s.root_id,'approved_version_no',s.version_no,'approved_content_sha256',s.content_sha256) ORDER BY s.root_id COLLATE "C") INTO pins
+ FROM convay_private.studio_snapshots s JOIN public.convay_entity_records e ON e.tenant_id=s.tenant_id AND e.record_id=s.root_id AND e.entity_key='bms.agenda'
+ WHERE s.tenant_id=t AND s.version_no=1 AND e.payload->>'agenda_title' IN ('Terminal fixture self_only','Terminal fixture self_partial');
+ IF jsonb_array_length(pins) IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'Two canonical fixture pins required';END IF;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
+ VALUES('bms.meetings',mid,t,a,jsonb_build_object('id',mid,'meeting_id',mid,'approval_status','Draft','status','Draft','governance_body_id','body-1','agenda_count','0',
+ 'require_pre_schedule_signoff',true,'meeting_date','2027-01-01','start_time','10:00','end_time','11:00','time_zone','Asia/Dhaka','fixture_complete_roster',false))
+ RETURNING revision INTO rev;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'tenant_id',t,'expected_revision',rev::text,'args',jsonb_build_object('meeting_id',mid,'pins',pins,'schedule_now',true));
+ BEGIN PERFORM public.convay_agenda_studio('meeting_bind_approved_set',q);RAISE EXCEPTION 'Disabled scheduling accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_schedule_enabled=true WHERE singleton;
+ BEGIN PERFORM public.convay_agenda_studio('meeting_bind_approved_set',q);RAISE EXCEPTION 'Required sign-off bypassed';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ IF EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND payload->>'meeting_id'=mid)
+ OR EXISTS(SELECT 1 FROM convay_private.studio_meeting_binding_receipts WHERE meeting_id=mid)
+ OR EXISTS(SELECT 1 FROM convay_private.studio_meeting_set_receipts WHERE meeting_id=mid)
+ OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND record_id=mid AND revision=rev AND payload->>'approval_status'='Draft')
+ THEN RAISE EXCEPTION 'Partial scheduling state after sign-off failure';END IF;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=payload||'{"require_pre_schedule_signoff":false}'::jsonb WHERE entity_key='bms.meetings' AND record_id=mid RETURNING revision INTO rev;
+ q:=q||jsonb_build_object('expected_revision',rev::text);
+ BEGIN PERFORM public.convay_agenda_studio('meeting_bind_approved_set',q);RAISE EXCEPTION 'Incomplete canonical roster accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ IF EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND payload->>'meeting_id'=mid)
+ OR EXISTS(SELECT 1 FROM convay_private.studio_meeting_binding_receipts WHERE meeting_id=mid)
+ OR EXISTS(SELECT 1 FROM convay_private.studio_meeting_set_receipts WHERE meeting_id=mid)
+ OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND record_id=mid AND revision=rev AND payload->>'approval_status'='Draft')
+ THEN RAISE EXCEPTION 'Partial scheduling state after roster failure';END IF;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=payload||'{"fixture_complete_roster":true}'::jsonb WHERE entity_key='bms.meetings' AND record_id=mid RETURNING revision INTO rev;
+ q:=q||jsonb_build_object('expected_revision',rev::text);
+ ack:=public.convay_agenda_studio('meeting_bind_approved_set',q);
+ IF ack->>'status' IS DISTINCT FROM 'committed' OR ack->'data'->'scheduled' IS DISTINCT FROM 'true'::jsonb
+ OR ack->'data'->>'meeting_status' IS DISTINCT FROM 'Scheduled' OR ack->>'revision' IS DISTINCT FROM (rev+3)::text
+ OR jsonb_array_length(ack->'data'->'bindings') IS DISTINCT FROM 2
+ OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND record_id=mid AND revision=rev+3 AND payload->>'approval_status'='Scheduled' AND payload->>'status'='Scheduled' AND payload->>'agenda_count'='2')
+ THEN RAISE EXCEPTION 'Exact scheduled state and pin receipt required %',ack;END IF;n:=n+1;
+ lookup:=q-'expected_revision'||jsonb_build_object('args',jsonb_build_object('meeting_id',mid,'expected_operation','meeting_bind_approved_set','lookup_request_id',q->>'request_id'));
+ IF public.convay_agenda_studio('meeting_bind_approved_set',q) IS DISTINCT FROM ack OR public.convay_agenda_studio('result',lookup) IS DISTINCT FROM ack
+ THEN RAISE EXCEPTION 'Scheduled receipt recovery diverged';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_studio('meeting_bind_approved_set',jsonb_set(q,'{args,schedule_now}','false'));RAISE EXCEPTION 'Changed schedule intent replayed';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_schedule_bound_draft(uuid,text,bigint)','EXECUTE') THEN RAISE EXCEPTION 'Private scheduling authority exposed';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_schedule_enabled=false,phase3_meeting_binding_enabled=false WHERE singleton;
+ RAISE NOTICE 'C15_ATOMIC_SCHEDULE_CONTROLLED_WIDGET_DEPENDENCY_PASS % cases',n;
+END $$;
+DROP FUNCTION convay_private.premeeting_actor(uuid,text),convay_private.premeeting_manager(public.convay_entity_records),convay_private.meeting_window(text,text,text,text),convay_private.premeeting_roster(public.convay_entity_records);
+
+
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; r text; d jsonb; q jsonb; o jsonb; restored jsonb; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true,phase2_workflow_enabled=true WHERE singleton;
+ d:=convay_private.studio_create_draft(t,'C12 archive working draft',jsonb_build_array(b),'[]');r:=d->'root'->>'id';
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'expected_revision',d->'revisions'->r,'args',jsonb_build_object('soft_archive',true,'reason','Unsubmitted draft retained'));
+ o:=public.convay_agenda_studio('version_archive',q);
+ IF o->>'status' IS DISTINCT FROM 'committed' OR o->'data'->>'approval_status' IS DISTINCT FROM 'Draft' OR o->'data'->>'archived_at' IS NULL THEN RAISE EXCEPTION 'Draft archive failed %',o;END IF;n:=n+1;
+ IF public.convay_agenda_studio('version_archive',q) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Archive replay failed';END IF;n:=n+1;
+ IF public.convay_agenda_studio('result',q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','version_archive','expected_version_no',1))) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Archive lookup failed';END IF;n:=n+1;
+ d:=public.convay_agenda_studio('draft_read',q||jsonb_build_object('version_no',NULL,'expected_revision',NULL,'args','{}'::jsonb));
+ IF d->'data'->'root'->>'archived_at' IS NULL OR d->'data'->>'read_only' IS DISTINCT FROM 'true' OR d->>'revision' IS DISTINCT FROM o->>'revision' THEN RAISE EXCEPTION 'Archived draft readback failed';END IF;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('draft_read',q||jsonb_build_object('version_no',NULL,'expected_revision',NULL,'args','{}'::jsonb));RAISE EXCEPTION 'Private archived draft exposed';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ BEGIN PERFORM convay_private.studio_lock_draft(t,r,1,NULL);RAISE EXCEPTION 'Archived draft became editable';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ q:=q||jsonb_build_object('request_id',gen_random_uuid(),'expected_revision',o->'revision','args','{"restore":true}'::jsonb);
+ restored:=public.convay_agenda_studio('version_restore',q);
+ IF restored->'data'->>'archived_at' IS NOT NULL OR restored->'data'->>'approval_status' IS DISTINCT FROM 'Draft' OR (restored->>'revision')::bigint<>(o->>'revision')::bigint+1 THEN RAISE EXCEPTION 'Restore failed';END IF;n:=n+1;
+ d:=convay_private.studio_read_draft(t,r,1);
+ IF d->'root'->>'agenda_title'<>'C12 archive working draft' OR d->'root'->>'archived_at' IS NOT NULL OR EXISTS(SELECT 1 FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r) THEN RAISE EXCEPTION 'Restore changed content/history';END IF;n:=n+1;
+ IF EXISTS(SELECT 1 FROM convay_private.studio_archive_write_authority) THEN RAISE EXCEPTION 'Archive authority left behind';END IF;n:=n+1;
+ RAISE NOTICE 'C12_DRAFT_ARCHIVE_RESTORE_PASS % cases',n;
+END $$;
+\ir ../../sql/agenda_studio_phase2_verified_submission.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; r text; d jsonb; q jsonb; x jsonb; o jsonb; h text; rh text; ah text; path text; bytes bytea:=convert_to('%PDF-1.4 isolated trusted submission test','UTF8'); prior jsonb; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ SELECT root_id,content INTO STRICT r,prior FROM convay_private.studio_snapshots WHERE tenant_id=t AND version_no=1 AND content->'root'->>'agenda_title'='Atomic submission fixture';
+ d:=convay_private.studio_read_draft(t,r,2);
+ h:=convay_private.studio_content_hash(d->'root',d->'items',d->'root'->'agenda_studio',d->'links',d->'staged_attachments');
+ d:=convay_private.studio_confirm_template(t,r,2,d->'revisions'->r,'classic_board',1,h);
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',r,'version_no',2,'expected_revision',d->'revisions'->r,'tenant_id',t,'args',jsonb_build_object(
+ 'to_user_ids',(SELECT jsonb_agg(el->'user_id') FROM jsonb_array_elements(d->'root'->'agenda_studio'->'recipients_to') el),'cc_user_ids','[]'::jsonb,
+ 'subject',d->'root'->'agenda_studio'->>'subject','message',d->'root'->'agenda_studio'->>'message','template_key','classic_board','template_revision',1,'content_sha256',h,
+ 'item_ids',(SELECT jsonb_agg(el->'id') FROM jsonb_array_elements(d->'items') el),'library_link_ids','[]'::jsonb,
+ 'staged_upload_ids',(SELECT jsonb_agg(el->'upload_id') FROM jsonb_array_elements(d->'staged_attachments') el),'self_approve_mode',NULL));
+ BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','resolve');RAISE EXCEPTION 'Disabled render accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase2_submission_enabled=true WHERE singleton;
+ BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','resolve');RAISE EXCEPTION 'Uncertified render accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ INSERT INTO convay_private.studio_render_certifications VALUES(t,'en','isolated-fixture-only','{}','{}',true);
+ x:=public.convay_agenda_submit_verified(a,q,'en','resolve')->'claim';rh:=x->>'render_sha256';
+ IF rh IS NULL OR x->'presentation'->>'content_sha256' IS DISTINCT FROM h OR x->'content'->'root'->>'agenda_title' IS DISTINCT FROM 'Revised title' THEN RAISE EXCEPTION 'Render claim mismatch %',x;END IF;n:=n+1;
+ IF public.convay_agenda_submit_verified(a,q,'en','resolve')->'claim' IS DISTINCT FROM x THEN RAISE EXCEPTION 'Render claim replay changed';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','commit',repeat('0',64),'v2',replace(encode(bytes,'base64'),chr(10),''));RAISE EXCEPTION 'Changed render hash accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ ah:=encode(sha256(bytes),'hex');path:=t::text||'/'||encode(convert_to(r,'UTF8'),'hex')||'/2/'||ah||'/print.pdf';
+ BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','commit',rh,'v2',replace(encode(bytes,'base64'),chr(10),''));RAISE EXCEPTION 'Missing artifact accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ IF public.convay_agenda_submit_artifact_version(a,q,'en',rh,ah,octet_length(bytes))->'storage_version' IS DISTINCT FROM 'null'::jsonb THEN RAISE EXCEPTION 'Missing artifact version fabricated';END IF;n:=n+1;
+ INSERT INTO storage.objects VALUES('agenda-artifacts',path,'v2',jsonb_build_object('size',octet_length(bytes),'mimetype','application/pdf'));
+ IF public.convay_agenda_submit_artifact_version(a,q,'en',rh,ah,octet_length(bytes))->>'storage_version' IS DISTINCT FROM 'v2' THEN RAISE EXCEPTION 'Artifact version unavailable';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_submit_artifact_version(a,q,'en',rh,ah,octet_length(bytes)+1);RAISE EXCEPTION 'Changed artifact metadata accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','public.convay_agenda_submit_artifact_version(uuid,jsonb,text,text,text,bigint)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_submit_artifact_version(uuid,jsonb,text,text,text,bigint)','EXECUTE') THEN RAISE EXCEPTION 'Artifact inspection leaked';END IF;n:=n+1;
+ o:=public.convay_agenda_submit_verified(a,q,'en','commit',rh,'v2',replace(encode(bytes,'base64'),chr(10),''))->'receipt';
+ IF o->>'status' IS DISTINCT FROM 'committed' OR o->'data'->>'approval_status' IS DISTINCT FROM 'Pending Approval' OR (SELECT content FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1) IS DISTINCT FROM prior THEN RAISE EXCEPTION 'V2 submit or V1 immutability failed %',o;END IF;n:=n+1;
+ IF public.convay_agenda_submit_verified(a,q,'en','resolve')->'receipt' IS DISTINCT FROM o THEN RAISE EXCEPTION 'Committed render recovery failed';END IF;n:=n+1;
+ IF public.convay_agenda_submit_verified(a,q,'en','commit',rh,'v2',replace(encode(bytes,'base64'),chr(10),''))->'receipt' IS DISTINCT FROM o THEN RAISE EXCEPTION 'Exact artifact commit replay failed';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','commit',rh,'changed-version',replace(encode(bytes,'base64'),chr(10),''));RAISE EXCEPTION 'Changed committed Storage version accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_submit_verified(a,q,'en','commit',rh,'v2',encode(convert_to('changed bytes','UTF8'),'base64'));RAISE EXCEPTION 'Changed committed artifact bytes accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','public.convay_agenda_submit_verified(uuid,jsonb,text,text,text,text,text)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_submit_verified(uuid,jsonb,text,text,text,text,text)','EXECUTE') THEN RAISE EXCEPTION 'Browser trusted commit exposed';END IF;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ x:=convay_private.studio_review_decision(t,r,2,gen_random_uuid(),o->'revision','{"decision":"approved"}');
+ PERFORM set_config('test.actor',a::text,true);
+ IF x->>'status'='Partially Approved' THEN x:=convay_private.studio_review_decision(t,r,2,gen_random_uuid(),x->'revision','{"decision":"approved"}');END IF;
+ IF x->>'status' IS DISTINCT FROM 'Approved' OR (SELECT content FROM convay_private.studio_snapshots WHERE tenant_id=t AND root_id=r AND version_no=1) IS DISTINCT FROM prior THEN RAISE EXCEPTION 'V2 reapproval or historical integrity failed %',x;END IF;n:=n+1;
+ x:=convay_private.studio_dispatch_frozen_read(t,'version_compare',jsonb_build_object(
+  'request_id',gen_random_uuid(),'root_id',r,'version_no',1,'tenant_id',t,'args',jsonb_build_object('version_a',1,'version_b',2)));
+ IF x->'data'->'root_changed' IS DISTINCT FROM 'true'::jsonb
+ OR x#>>'{data,before,content,root,agenda_title}' IS DISTINCT FROM 'Atomic submission fixture'
+ OR x#>>'{data,after,content,root,agenda_title}' IS DISTINCT FROM 'Revised title'
+ OR x#>>'{data,after,content_sha256}' IS DISTINCT FROM h
+ THEN RAISE EXCEPTION 'Exact two-round comparison failed'; END IF;n:=n+1;
+ RAISE NOTICE 'C11_EXACT_TWO_ROUND_COMPARISON_PASS';
+ UPDATE convay_private.studio_runtime_contract SET phase2_submission_enabled=false WHERE singleton;
+ RAISE NOTICE 'C07_C10_TRUSTED_RENDER_RESUBMIT_REAPPROVE_PASS % cases',n;
+END $$;
+\ir ../../sql/agenda_studio_phase2_publication.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333'; u uuid; cl jsonb; h text; dest text; doc text; ver text; o jsonb; bytes bytea:=convert_to('%PDF-1.4 synthetic isolated artifact bytes','UTF8'); enc text; n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ SELECT upload_id INTO STRICT u FROM convay_private.studio_publications WHERE tenant_id=t AND state='queued';
+ BEGIN PERFORM public.convay_agenda_publication_verified(t,u,'resolve');RAISE EXCEPTION 'Disabled publication accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase2_publication_enabled=true WHERE singleton;
+ BEGIN PERFORM public.convay_agenda_publication_verified(t,u,'resolve');RAISE EXCEPTION 'Uncertified policy accepted';EXCEPTION WHEN foreign_key_violation THEN NULL;END;n:=n+1;
+ INSERT INTO convay_private.studio_publication_policy VALUES(t,true,'Fixture Library category');
+ IF public.convay_agenda_publication_due(1) IS DISTINCT FROM jsonb_build_array(jsonb_build_object('tenant_id',t,'upload_id',u)) THEN RAISE EXCEPTION 'Publication due selection mismatch';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_publication_due(4);RAISE EXCEPTION 'Unbounded publication batch accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','public.convay_agenda_publication_due(int)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_publication_due(int)','EXECUTE') THEN RAISE EXCEPTION 'Publication queue leaked';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_publication_verified(t,u,'resolve');RAISE EXCEPTION 'Unprivileged Library owner accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ INSERT INTO public.convay_permissions VALUES('doc_upload','Active'),('doc_approve','Active'),('doc_share','Active') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_role_permissions VALUES(1,'doc_upload'),(1,'doc_approve'),(1,'doc_share') ON CONFLICT DO NOTHING;
+ cl:=public.convay_agenda_publication_verified(t,u,'resolve')->'claim';h:=cl->>'claim_sha256';dest:=cl->>'destination_path';doc:=cl->>'document_id';ver:=cl->>'document_version_id';enc:=replace(encode(bytes,'base64'),chr(10),'');
+ IF cl->>'owner_user_id' IS DISTINCT FROM a::text OR jsonb_array_length(cl->'pins')<>2 OR h IS NULL OR cl->>'confidentiality' IS DISTINCT FROM 'Internal' THEN RAISE EXCEPTION 'Invalid exact publication claim %',cl;END IF;n:=n+1;
+ IF public.convay_agenda_publication_verified(t,u,'resolve')->'claim' IS DISTINCT FROM cl THEN RAISE EXCEPTION 'Publication claim replay changed';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_publication_verified(t,u,'commit',h,'copy-v1',enc);RAISE EXCEPTION 'Missing destination accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ IF public.convay_agenda_publication_destination_version(t,u,h) IS NOT NULL THEN RAISE EXCEPTION 'Missing destination version fabricated';END IF;n:=n+1;
+ INSERT INTO storage.objects VALUES('convay-documents',dest,'copy-v1',jsonb_build_object('size',octet_length(bytes),'mimetype','application/pdf'));
+ IF public.convay_agenda_publication_destination_version(t,u,h) IS DISTINCT FROM 'copy-v1' THEN RAISE EXCEPTION 'Exact provider version unavailable';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_publication_destination_version(t,u,repeat('0',64));RAISE EXCEPTION 'Wrong publication claim accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','public.convay_agenda_publication_destination_version(uuid,uuid,text)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_publication_destination_version(uuid,uuid,text)','EXECUTE') THEN RAISE EXCEPTION 'Publication version authority leaked';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_publication_verified(t,u,'commit',h,'copy-v1',encode(convert_to('wrong','UTF8'),'base64'));RAISE EXCEPTION 'Changed bytes accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ o:=public.convay_agenda_publication_verified(t,u,'commit',h,'copy-v1',enc)->'receipt';
+ IF o->>'state' IS DISTINCT FROM 'registered' OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.documents' AND record_id=doc AND tenant_id=t AND payload->>'approval_status'='Approved') OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.docversions' AND record_id=ver AND tenant_id=t AND payload->>'checksum'=cl->>'sha256') OR NOT EXISTS(SELECT 1 FROM public.convay_document_content WHERE id='file:'||doc||':'||ver AND storage_path=dest) THEN RAISE EXCEPTION 'Atomic publication missing %',o;END IF;n:=n+1;
+ IF public.convay_agenda_publication_verified(t,u,'commit',h,'copy-v1',enc)->'receipt' IS DISTINCT FROM o OR public.convay_agenda_publication_verified(t,u,'resolve')->'receipt' IS DISTINCT FROM o THEN RAISE EXCEPTION 'Publication replay diverged';END IF;n:=n+1;
+ IF convay_private.studio_library_resolve(t,doc,ver)->>'sha256' IS DISTINCT FROM cl->>'sha256' OR convay_private.studio_library_actor_allowed(t,c,doc) THEN RAISE EXCEPTION 'Published Library identity or ACL wrong';END IF;n:=n+1;
+ IF EXISTS(SELECT 1 FROM convay_private.studio_publication_intent) OR has_function_privilege('authenticated','public.convay_agenda_publication_verified(uuid,uuid,text,text,text,text)','EXECUTE') THEN RAISE EXCEPTION 'Publication service authority leaked';END IF;n:=n+1;
+ IF public.convay_agenda_publication_due(1) IS DISTINCT FROM '[]'::jsonb THEN RAISE EXCEPTION 'Registered publication requeued';END IF;n:=n+1;
+ IF (SELECT count(*) FROM convay_private.studio_publications WHERE tenant_id=t AND upload_id=u)<>1 OR NOT EXISTS(SELECT 1 FROM storage.objects WHERE bucket_id='agenda-staging' AND name=cl->>'source_path') THEN RAISE EXCEPTION 'Duplicate registration or lost source';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase2_publication_enabled=false WHERE singleton;
+ RAISE NOTICE 'C07_C08_APPROVED_LIBRARY_PUBLICATION_PASS % cases',n;
+END $$;
+-- C13 text-only attachment authorization, using disposable verified storage metadata.
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222';
+ d jsonb; r text; u jsonb; o jsonb; raw bytea:=convert_to('fixture text','UTF8'); pin uuid; req uuid; rev bigint; ids jsonb;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE convay_private.studio_ai_leases SET started_at=started_at-interval '2 minutes',expires_at=expires_at-interval '2 minutes',finished_at=finished_at-interval '2 minutes' WHERE actor_id=a;
+ d:=convay_private.studio_create_draft(t,'AI attachment fixture',jsonb_build_array(b),'[]');r:=d->'root'->>'id';
+ u:=convay_private.studio_reserve_attachment(t,r,1,d->'revisions'->r,r,'fixture.txt','text/plain',octet_length(raw),encode(sha256(raw),'hex'));
+ INSERT INTO storage.objects VALUES('agenda-staging',u->>'storage_path','ai-v1',jsonb_build_object('size',octet_length(raw),'mimetype','text/plain'));
+ o:=convay_private.studio_complete_stored_attachment(t,r,1,u->'revision',r,(u->>'upload_id')::uuid,'ai-v1',raw);
+ o:=convay_private.studio_link_staged_attachment(t,r,1,o->'revision',r,(u->>'upload_id')::uuid);
+ SELECT link_id INTO STRICT pin FROM convay_private.studio_attachment_link WHERE tenant_id=t AND root_id=r AND item_id=r;
+ SELECT revision INTO STRICT rev FROM public.convay_entity_records WHERE tenant_id=t AND entity_key='bms.agenda' AND record_id=r;
+ req:=gen_random_uuid();ids:=jsonb_build_array(pin);
+ BEGIN PERFORM convay_private.studio_ai_begin(a,req,r,1,r,rev,'gemini','fixture','attachments_authorized',true);RAISE EXCEPTION 'Disabled attachment disclosure accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;
+ UPDATE convay_private.studio_ai_processing SET attachment_analysis_enabled=true WHERE tenant_id=t AND provider='gemini';
+ BEGIN PERFORM convay_private.studio_ai_begin(a,req,r,1,r,rev,'gemini','fixture','attachments_authorized',false);RAISE EXCEPTION 'Missing consent accepted';EXCEPTION WHEN invalid_parameter_value THEN NULL;END;
+ PERFORM convay_private.studio_ai_begin(a,req,r,1,r,rev,'gemini','fixture','attachments_authorized',true);
+ BEGIN PERFORM public.convay_agenda_ai_attachment_claims(a,req,jsonb_build_array(gen_random_uuid()));RAISE EXCEPTION 'Unlinked attachment accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;
+ o:=public.convay_agenda_ai_attachment_claims(a,req,ids);
+ IF o->0->>'storage_version' IS DISTINCT FROM 'ai-v1' OR public.convay_agenda_ai_attachment_claims(a,req,ids) IS DISTINCT FROM o THEN RAISE EXCEPTION 'Verified claim identity mismatch';END IF;
+ IF NOT convay_private.studio_ai_finish(a,req,true) THEN RAISE EXCEPTION 'Authorized attachment finish failed';END IF;
+ req:=gen_random_uuid();PERFORM convay_private.studio_ai_begin(a,req,r,1,r,rev,'gemini','fixture','attachments_authorized',true);
+ PERFORM public.convay_agenda_ai_attachment_claims(a,req,ids);
+ UPDATE convay_private.studio_ai_processing SET attachment_analysis_enabled=false WHERE tenant_id=t AND provider='gemini';
+ IF convay_private.studio_ai_finish(a,req,true) OR has_function_privilege('authenticated','public.convay_agenda_ai_attachment_claims(uuid,uuid,jsonb)','EXECUTE') OR has_function_privilege('anon','public.convay_agenda_ai_attachment_claims(uuid,uuid,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Attachment authority leaked';END IF;
+ RAISE NOTICE 'C13_AUTHORIZED_ATTACHMENT_TEXT_PASS';
+END $$;
+
+\ir ../../sql/agenda_studio_phase3_temporary_promotion.sql
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; c uuid:='33333333-3333-4333-8333-333333333333';
+ sid text:='studio-temp-source-fixture';mid text:='studio-temp-meeting-fixture';sess text:='studio-temp-session-fixture';inter text:='studio-temp-interaction-fixture';q jsonb;o jsonb;d jsonb;root text;source jsonb;rev bigint;n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true WHERE singleton;
+ INSERT INTO public.convay_permissions VALUES('mtg_view','Active') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_role_permissions VALUES(1,'mtg_view') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES
+ ('bms.meetings',mid,t,a,jsonb_build_object('id',mid,'meeting_id',mid,'approval_status','Completed','governance_body_id','body-1')),
+ ('bms.liveSessions',sess,t,a,jsonb_build_object('id',sess,'meeting_id',mid,'session_status','ended')),
+ ('bms.meetingInteractions',inter,t,a,jsonb_build_object('id',inter,'meeting_id',mid,'agenda_id',sid,'interaction_type','agenda_change','metadata',jsonb_build_object('is_temporary',true,'session_id',sess)));
+ source:=jsonb_build_object('id',sid,'agenda_id',sid,'agenda_title','Reviewed temporary fixture','description','<p>Reviewed source</p>','meeting_id',mid,'source_session_id',sess,'source_interaction_id',inter,'approval_status','Approved','is_temporary',true,'agenda_level',1,'confidentiality','Internal','approval_history',jsonb_build_array(jsonb_build_object('action','approve','status','Approved','actor_id',b)));
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES('bms.agenda',sid,t,a,source) RETURNING revision INTO rev;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'root_id',sid,'version_no',1,'expected_revision',rev::text,'tenant_id',t,'args',jsonb_build_object('temp_agenda_id',sid,'source_meeting_id',mid));
+ BEGIN PERFORM public.convay_agenda_studio('temp_agenda_promote',q);RAISE EXCEPTION 'Disabled C16 accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_temporary_promotion_enabled=true WHERE singleton;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('temp_agenda_promote',q);RAISE EXCEPTION 'Foreign C16 accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ BEGIN PERFORM public.convay_agenda_studio('temp_agenda_promote',jsonb_set(q,'{expected_revision}','"999"'));RAISE EXCEPTION 'Stale C16 accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{session_status}','"active"') WHERE entity_key='bms.liveSessions' AND record_id=sess;
+ BEGIN PERFORM public.convay_agenda_studio('temp_agenda_promote',q);RAISE EXCEPTION 'Active source session accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{session_status}','"ended"') WHERE entity_key='bms.liveSessions' AND record_id=sess;
+ o:=public.convay_agenda_studio('temp_agenda_promote',q);root:=o->'data'->>'promoted_agenda_id';
+ IF root IS NULL OR root=sid OR o->>'status' IS DISTINCT FROM 'committed' OR o->'data'->'source_unchanged' IS DISTINCT FROM 'true'::jsonb
+ OR o->'data'->>'source_revision' IS DISTINCT FROM rev::text OR o->'data'->>'approval_status' IS DISTINCT FROM 'Draft'
+ OR (SELECT payload FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND record_id=sid) IS DISTINCT FROM source THEN RAISE EXCEPTION 'C16 promotion/immutability failed %',o;END IF;n:=n+1;
+ IF public.convay_agenda_studio('temp_agenda_promote',q) IS DISTINCT FROM o THEN RAISE EXCEPTION 'C16 receipt replay changed';END IF;n:=n+1;
+ IF public.convay_agenda_studio('result',q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','temp_agenda_promote','expected_version_no',1))) IS DISTINCT FROM o THEN RAISE EXCEPTION 'C16 result lookup changed';END IF;n:=n+1;
+ d:=public.convay_agenda_studio('temp_agenda_promote',q||jsonb_build_object('request_id',gen_random_uuid()));
+ IF d->>'status' IS DISTINCT FROM 'no_op' OR d->'data'->>'promoted_agenda_id' IS DISTINCT FROM root OR (SELECT count(*) FROM convay_private.studio_temporary_promotions WHERE tenant_id=t AND source_id=sid)<>1 THEN RAISE EXCEPTION 'Duplicate permanent lineage';END IF;n:=n+1;
+ d:=convay_private.studio_read_draft(t,root,1);
+ IF d->'root'->>'source_temporary_agenda_id' IS DISTINCT FROM sid OR d->'root'->>'source_meeting_id' IS DISTINCT FROM mid OR d->'root'->>'approval_status' IS DISTINCT FROM 'Draft' OR d->'root'->'agenda_studio'->'recipients_to' IS DISTINCT FROM '[]'::jsonb THEN RAISE EXCEPTION 'Promoted draft readback or implied approval';END IF;n:=n+1;
+ d:=convay_private.studio_setup_update(t,root,1,d->'revisions'->root,'Reviewed temporary fixture',jsonb_build_array(b),'[]'::jsonb);
+ IF d->'root'->'agenda_studio'->'recipients_to'->0->>'user_id' IS DISTINCT FROM b::text THEN RAISE EXCEPTION 'Independent permanent draft setup failed';END IF;n:=n+1;
+ -- A separate request must never advertise an archived permanent root as
+ -- an editable Draft. The original historical receipt remains immutable.
+ UPDATE convay_private.studio_runtime_contract SET phase2_workflow_enabled=true WHERE singleton;
+ d:=public.convay_agenda_studio('version_archive',jsonb_build_object('request_id',gen_random_uuid(),'root_id',root,'version_no',1,'tenant_id',t,'expected_revision',d->'revisions'->root,'args',jsonb_build_object('soft_archive',true,'reason','C16 archived lineage fixture')));
+ BEGIN
+  PERFORM public.convay_agenda_studio('temp_agenda_promote',q||jsonb_build_object('request_id',gen_random_uuid()));
+  RAISE EXCEPTION 'Archived promotion incorrectly acknowledged as editable draft';
+ EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ IF public.convay_agenda_studio('temp_agenda_promote',q) IS DISTINCT FROM o
+  OR public.convay_agenda_studio('result',q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','temp_agenda_promote','expected_version_no',1))) IS DISTINCT FROM o
+ THEN RAISE EXCEPTION 'Historical promotion receipt changed after archive';END IF;n:=n+1;
+ d:=public.convay_agenda_studio('version_restore',jsonb_build_object('request_id',gen_random_uuid(),'root_id',root,'version_no',1,'tenant_id',t,'expected_revision',d->'revision','args','{"restore":true}'::jsonb));
+ d:=public.convay_agenda_studio('temp_agenda_promote',q||jsonb_build_object('request_id',gen_random_uuid()));
+ IF d->>'status' IS DISTINCT FROM 'no_op' OR d->'data'->>'promoted_agenda_id' IS DISTINCT FROM root
+  OR d->'data'->>'promoted_revision' IS DISTINCT FROM (SELECT revision::text FROM convay_private.studio_versions WHERE tenant_id=t AND root_id=root AND version_no=1)
+ THEN RAISE EXCEPTION 'Restored lineage failed exact no-op readback';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase2_workflow_enabled=false WHERE singleton;
+ IF has_function_privilege('authenticated','convay_private.studio_promote_temporary(text,jsonb)','EXECUTE') OR has_table_privilege('authenticated','convay_private.studio_temporary_promotions','SELECT') THEN RAISE EXCEPTION 'C16 private authority leaked';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_temporary_promotion_enabled=false WHERE singleton;
+ RAISE NOTICE 'C16_TENANT_SCOPED_PERMANENT_DRAFT_PROMOTION_PASS % cases',n;
+END $$;
+
+\ir ../../sql/agenda_studio_phase3_temporary_lifecycle.sql
+-- Exercise exact authority consumption in the disposable fixture as well as
+-- the real trigger installation in the full-source replay.
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';a uuid:='11111111-1111-4111-8111-111111111111';b uuid:='22222222-2222-4222-8222-222222222222';c uuid:='33333333-3333-4333-8333-333333333333';
+ mid text:='c16-live-meeting';sid text:='c16-live-session';aid text:='TAGD-c16-live';iid text:='IA-c16-live';p jsonb;n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true,phase3_temporary_promotion_enabled=false WHERE singleton;
+ INSERT INTO public.convay_permissions VALUES('mtg_view','Active'),('mtg_update','Active'),('mtg_join','Active') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_role_permissions VALUES(1,'mtg_view'),(1,'mtg_update'),(1,'mtg_join') ON CONFLICT DO NOTHING;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload) VALUES
+ ('bms.meetings',mid,t,a,jsonb_build_object('id',mid,'meeting_id',mid,'approval_status','In Progress','governance_body_id','body-1','chairperson_user_id',a::text,'meeting_type','Regular')),
+ ('bms.liveSessions',sid,t,a,jsonb_build_object('id',sid,'meeting_id',mid,'session_status','active'));
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.convay_entity_records'::regclass AND tgfoid='convay_private.deny_unactivated_tenant_claim()'::regprocedure AND NOT tgisinternal) THEN
+  CREATE TRIGGER convay_a0_test_ten_staging_guard BEFORE INSERT OR UPDATE ON public.convay_entity_records FOR EACH ROW EXECUTE FUNCTION convay_private.deny_unactivated_tenant_claim();
+ END IF;
+ BEGIN PERFORM public.convay_create_temporary_agenda(mid,sid,aid,iid,'Live test','Exact text');RAISE EXCEPTION 'Disabled C16 creation accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_temporary_promotion_enabled=true WHERE singleton;
+ PERFORM set_config('test.actor',c::text,true);
+ BEGIN PERFORM public.convay_create_temporary_agenda(mid,sid,aid,iid,'Live test','Exact text');RAISE EXCEPTION 'Foreign tenant creation accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ BEGIN PERFORM public.convay_create_temporary_agenda(mid,'wrong-session',aid,iid,'Live test','Exact text');RAISE EXCEPTION 'Wrong active session accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ IF public.convay_create_temporary_agenda(mid,sid,aid,iid,'Live test','Exact text')<>3 THEN RAISE EXCEPTION 'Temporary pair creation failed';END IF;n:=n+1;
+ IF public.convay_create_temporary_agenda(mid,sid,aid,iid,'Live test','Exact text')<>3 OR (SELECT count(*) FROM public.convay_entity_records WHERE record_id IN(aid,iid))<>2 THEN RAISE EXCEPTION 'Exact replay duplicated source';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_create_temporary_agenda(mid,sid,aid,iid,'Changed text','Exact text');RAISE EXCEPTION 'Changed request replay accepted';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ SELECT payload INTO STRICT p FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND record_id=aid;
+ IF p->>'approval_status' IS DISTINCT FROM 'Pending Approval' OR p->>'source_session_id' IS DISTINCT FROM sid OR p->>'source_interaction_id' IS DISTINCT FROM iid OR p->>'confidentiality' IS DISTINCT FROM 'Confidential' THEN RAISE EXCEPTION 'Source readback mismatch';END IF;n:=n+1;
+ BEGIN UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{source_session_id}','"forged"') WHERE entity_key='bms.agenda' AND record_id=aid;RAISE EXCEPTION 'Source mutation accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('approval_status','Approved','approval_history',(p->'approval_history')||jsonb_build_array(jsonb_build_object('action','approve','status','Approved','prev_status','Pending Approval'))) WHERE entity_key='bms.agenda' AND record_id=aid;RAISE EXCEPTION 'Live review accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{session_status}','"ended"') WHERE entity_key='bms.liveSessions' AND record_id=sid;
+ UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{approval_status}','"Completed"') WHERE entity_key='bms.meetings' AND record_id=mid;
+ PERFORM set_config('test.actor',b::text,true);
+ UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('approval_status','Approved','approval_history',(p->'approval_history')||jsonb_build_array(jsonb_build_object('action','approve','status','Approved','prev_status','Pending Approval'))) WHERE entity_key='bms.agenda' AND record_id=aid;
+ IF NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.agenda' AND record_id=aid AND payload->>'approval_status'='Approved' AND payload->'approval_history'->-1->>'actor_id'=b::text) THEN RAISE EXCEPTION 'Closed review or actor evidence failed';END IF;n:=n+1;
+ IF EXISTS(SELECT 1 FROM convay_private.studio_temporary_write_intent) OR has_table_privilege('authenticated','convay_private.studio_temporary_write_intent','INSERT') OR has_function_privilege('anon','public.convay_create_temporary_agenda(text,text,text,text,text,text)','EXECUTE') THEN RAISE EXCEPTION 'Temporary authority leaked';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_temporary_promotion_enabled=false WHERE singleton;
+ RAISE NOTICE 'C16_TEMPORARY_CREATION_AND_CLOSED_REVIEW_PASS % cases',n;
+END $$;
+
+-- Isolated fixture only: validate final capability readiness without ever
+-- activating a hosted tenant, renderer, provider or scheduler.
+DO $$
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';a uuid:='11111111-1111-4111-8111-111111111111';
+ q jsonb;o jsonb;h text:=repeat('a',64);n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'tenant_id',t,'args','{}'::jsonb);
+ UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true,phase2_workflow_enabled=true,phase2_submission_enabled=false,
+  phase2_publication_enabled=false,phase2_notification_delivery_enabled=false,phase3_meeting_binding_enabled=false,
+  phase3_meeting_schedule_enabled=false,phase3_temporary_promotion_enabled=false WHERE singleton;
+ o:=public.convay_agenda_studio('capabilities',q)->'data';
+ IF o->'phase2_workflow_enabled' IS DISTINCT FROM 'false'::jsonb OR o->'operations'?'send_submit' THEN RAISE EXCEPTION 'Uncertified send advertised';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase2_submission_enabled=true,phase2_publication_enabled=true,private_transfer_enabled=true,c05_browser_enabled=true,private_transfer_origin='https://fixture.supabase.co' WHERE singleton;
+ INSERT INTO convay_private.studio_render_certifications(tenant_id,locale,renderer_revision,organization,assets,enabled)
+ VALUES(t,'en','fixture-release-capabilities','{"name":"disposable fixture"}',jsonb_build_object('bundle_sha256',h,'css_sha256',h,'font_css_sha256',h,'chromium_version','fixture-only'),true)
+ ON CONFLICT(tenant_id,locale) DO UPDATE SET renderer_revision=excluded.renderer_revision,organization=excluded.organization,assets=excluded.assets,enabled=excluded.enabled;
+ DELETE FROM convay_private.studio_render_certifications WHERE tenant_id=t AND locale='bn';
+ o:=public.convay_agenda_studio('capabilities',q)->'data';
+ IF o->'phase2_workflow_enabled' IS DISTINCT FROM 'false'::jsonb OR o->'operations'?'send_submit' THEN RAISE EXCEPTION 'Single-locale certification advertised';END IF;n:=n+1;
+ INSERT INTO convay_private.studio_render_certifications(tenant_id,locale,renderer_revision,organization,assets,enabled)
+ SELECT tenant_id,'bn',renderer_revision,organization,assets,enabled FROM convay_private.studio_render_certifications WHERE tenant_id=t AND locale='en';
+ o:=public.convay_agenda_studio('capabilities',q)->'data';
+ IF o->'phase2_workflow_enabled' IS DISTINCT FROM 'true'::jsonb OR o->'atomic_self_approval' IS DISTINCT FROM 'true'::jsonb OR NOT(o->'operations'?'send_submit')
+  OR o->'operations'?'meeting_bind_approved_set' OR o->'operations'?'notifications_resolve' OR o->'operations'?'temp_agenda_promote'
+ THEN RAISE EXCEPTION 'Independent runtime capability mismatch %',o;END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase2_notification_delivery_enabled=true,phase3_meeting_binding_enabled=true,phase3_temporary_promotion_enabled=true WHERE singleton;
+ o:=public.convay_agenda_studio('capabilities',q)->'data';
+ IF NOT(o->'operations'?'notifications_resolve') OR NOT(o->'operations'?'meeting_bind_approved_set')
+  OR NOT(o->'operations'?'temp_agenda_promote') OR o->'phase3_meeting_schedule_enabled' IS DISTINCT FROM 'false'::jsonb THEN RAISE EXCEPTION 'Independent flags not respected %',o;END IF;n:=n+1;
+ UPDATE convay_private.studio_render_certifications SET assets='{}' WHERE tenant_id=t AND locale='bn';
+ o:=public.convay_agenda_studio('capabilities',q)->'data';
+ IF o->'phase2_workflow_enabled' IS DISTINCT FROM 'false'::jsonb OR o->'operations'?'send_submit' OR o->'operations'?'meeting_bind_approved_set' THEN RAISE EXCEPTION 'Revoked certification remained advertised';END IF;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_release_capabilities(uuid,uuid,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Private capability helper leaked';END IF;n:=n+1;
+ RAISE NOTICE 'C07_C14_C15_C16_FINAL_RELEASE_CAPABILITIES_PASS % cases',n;
+END $$;
+ROLLBACK;

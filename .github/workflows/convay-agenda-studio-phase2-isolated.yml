@@ -1,0 +1,67 @@
+name: Convay Agenda Studio Phase 2 — private frozen round contracts
+on:
+  pull_request:
+    branches: [main, 'sql/agenda-studio-phase1-contract-foundation']
+    paths:
+      - 'supabase/sql/agenda_studio_phase2_*.sql'
+      - 'supabase/sql/agenda_studio_phase3_*.sql'
+      - 'supabase/tests/agenda_studio_phase2/**'
+      - 'supabase/functions/convay-agenda-ai/**'
+      - 'supabase/functions/convay-agenda-submit/**'
+      - 'supabase/functions/_shared/agenda_studio_ai_*.ts'
+      - 'supabase/functions/_shared/agenda_studio_submission*.ts'
+      - '.github/workflows/convay-agenda-studio-phase2-isolated.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  frozen-round-pg17:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Replay Phase 1 fixture and execute Phase 2 constraints in disposable PostgreSQL 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_REF DATABASE_URL
+          name="convay-studio-phase2-$GITHUB_RUN_ID"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$name" -e POSTGRES_HOST_AUTH_METHOD=trust -v "$GITHUB_WORKSPACE:/repo:ro" --network none postgres:17
+          for i in $(seq 1 60); do
+            if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$name" psql -X -v ON_ERROR_STOP=1 -v persist_fixture=1 -U postgres -d postgres -f /repo/supabase/tests/agenda_studio_phase1/core_unit.psql
+          docker exec "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -f /repo/supabase/tests/agenda_studio_phase2/frozen_round.psql
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.2.12
+      - name: Check and test AI gateway without external provider calls
+        run: |
+          deno check --no-config supabase/functions/convay-agenda-ai/index.ts
+          deno test --no-config --allow-read=src/app/components/agenda/studio/agendaComposerStore.ts,supabase/functions/_shared/agenda_studio_ai_fingerprint.ts supabase/tests/agenda_studio_phase2/ai_gateway_test.ts
+
+      - name: Validate Office attachment text extraction
+        run: deno test --no-config supabase/tests/agenda_studio_phase1/office_verification_test.ts
+
+      - name: Validate PDF text extraction
+        run: deno test --no-config supabase/tests/agenda_studio_phase2/pdf_extraction_test.ts
+
+      - name: Check and test private transfer gateway
+        run: |
+          deno check --no-config supabase/functions/convay-agenda-transfer/index.ts
+          deno test --no-config supabase/tests/agenda_studio_phase2/transfer_gateway_test.ts
+
+      - name: Check and test authenticated verified-byte transfer
+        run: |
+          deno check --no-config supabase/functions/convay-agenda-verify/index.ts
+          deno test --no-config supabase/tests/agenda_studio_phase2/verified_transfer_test.ts
+
+      - name: Verify trusted submission transport and immutable artifact recovery
+        run: |
+          deno check --no-config supabase/functions/convay-agenda-submit/index.ts
+          deno test --no-config supabase/tests/agenda_studio_phase2/submission_gateway_test.ts supabase/tests/agenda_studio_phase2/submission_renderer_transport_test.ts

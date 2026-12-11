@@ -223,6 +223,8 @@ export interface AgendaStudioRpcRequest<TArgs = Record<string, unknown>> {
   /** Mandatory positive decimal string on mutations (null on create/read/capabilities/result) */
   expected_revision?: string | null;
   args: TArgs;
+  /** Client-only frozen locale, serialized outside the SQL request by C07 transport. */
+  submission_locale?: "en" | "bn";
 }
 
 export interface AgendaStudioRpcSuccess<TData = Record<string, unknown>> {
@@ -325,6 +327,8 @@ export interface AgendaStudioBackendCapabilities {
   c07SubmitAvailable: boolean;
   /** Phase 2 C07 dual-role explicit self-approval RPC availability */
   c07SelfApproveAvailable?: boolean;
+  /** Server confirms atomic self-approval is a mode of send_submit, not a separate write route. */
+  c07AtomicSelfApproveAvailable?: boolean;
   /** Phase 2 C08 review decision / self-approve authoritative RPC availability */
   c08DecideAvailable: boolean;
   /** Phase 2 C09 scoped comments/replies authoritative RPC availability */
@@ -341,6 +345,8 @@ export interface AgendaStudioBackendCapabilities {
   c15MeetingBindAvailable?: boolean;
   /** Phase 3 C15 atomic ordered-set meeting binding RPC availability */
   c15MeetingBindSetAvailable?: boolean;
+  /** Explicit backend authorization for atomic binding plus scheduling. */
+  c15MeetingScheduleAvailable?: boolean;
   /** Phase 3 C16 temporary live agenda promotion RPC availability */
   c16TempPromoteAvailable?: boolean;
   /** Exact declared operation list from server */
@@ -366,6 +372,7 @@ export const DEFAULT_FAIL_CLOSED_CAPABILITIES: AgendaStudioBackendCapabilities =
   templateHashConfirmationAvailable: false,
   c07SubmitAvailable: false,
   c07SelfApproveAvailable: false,
+  c07AtomicSelfApproveAvailable: false,
   c08DecideAvailable: false,
   c09CommentsAvailable: false,
   c10VersionCreateAvailable: false,
@@ -374,6 +381,7 @@ export const DEFAULT_FAIL_CLOSED_CAPABILITIES: AgendaStudioBackendCapabilities =
   c14NotificationsAvailable: false,
   c15MeetingBindAvailable: false,
   c15MeetingBindSetAvailable: false,
+  c15MeetingScheduleAvailable: false,
   c16TempPromoteAvailable: false,
   studioRpcOperations: [],
   trustedStorageOrigins: [],
@@ -967,7 +975,7 @@ export interface AgendaStudioRpcTransport {
   ): Promise<AgendaStudioRpcEnvelope<TData>>;
   probeCapabilities(
     scopeKey: string,
-    options?: { signal?: AbortSignal; forceRetry?: boolean },
+    options?: { signal?: AbortSignal; forceRetry?: boolean; tenantId?: string },
   ): Promise<AgendaStudioBackendCapabilities>;
   resetCapabilityCache(scopeKey?: string): void;
 }
@@ -1101,12 +1109,27 @@ export function createAgendaStudioRpcClient(
 
     let res: Response;
     try {
-      res = await convayAuth.authenticatedRequest(rpcPath, {
+      // Only evidence-bearing C05 writes use the authenticated Edge verifier.
+      // All other operations, including durable receipt recovery, retain A09.
+      // Custom injected RPC paths used by existing tests/integrations stay intact.
+      const verifiedTransfer =
+        operation === "attachment_complete" ||
+        (operation === "attachment_link" && request.args?.origin === "library");
+      const defaultRpc = rpcPath === "/rest/v1/rpc/convay_agenda_studio";
+      const trustedSubmit = defaultRpc && operation === "send_submit";
+      const { submission_locale: submissionLocale, ...wireRequest } = request;
+      if (trustedSubmit && submissionLocale !== "en" && submissionLocale !== "bn") {
+        return { ok: false, request_id: request.request_id, code: "VALIDATION", message: "Explicit frozen submission locale is required.", retryable: false, classification: "pre_dispatch_validation", authoritative_noncommit: true };
+      }
+      const endpoint = trustedSubmit ? "/functions/v1/convay-agenda-submit"
+        : verifiedTransfer && defaultRpc ? "/functions/v1/convay-agenda-verify" : rpcPath;
+      res = await convayAuth.authenticatedRequest(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           p_operation: operation,
-          p_request: request,
+          p_request: wireRequest,
+          ...(trustedSubmit ? { p_locale: submissionLocale } : {}),
         }),
         signal,
       });
@@ -1892,7 +1915,7 @@ export function createAgendaStudioRpcClient(
 
   async function probeCapabilities(
     scopeKey: string,
-    options?: { signal?: AbortSignal; forceRetry?: boolean },
+    options?: { signal?: AbortSignal; forceRetry?: boolean; tenantId?: string },
   ): Promise<AgendaStudioBackendCapabilities> {
     const forceRetry = Boolean(options?.forceRetry);
     if (!forceRetry) {
@@ -1931,7 +1954,9 @@ export function createAgendaStudioRpcClient(
           private_upload_staging?: boolean;
           template_hash_confirmation?: boolean;
           phase2_workflow_enabled?: boolean;
+          atomic_self_approval?: boolean;
           phase3_lifecycle_enabled?: boolean;
+          phase3_meeting_schedule_enabled?: boolean;
           trusted_storage_origins?: string[];
           storage_origins?: string[];
           signed_url_requires_expiry?: boolean;
@@ -1942,6 +1967,7 @@ export function createAgendaStudioRpcClient(
             request_id: reqId,
             root_id: null,
             expected_revision: null,
+            ...(options?.tenantId ? { tenant_id: options.tenantId } : {}),
             args: {},
           },
           localController.signal,
@@ -2020,7 +2046,8 @@ export function createAgendaStudioRpcClient(
 
           const hasC07 = phase2Confirmed && opSet.has("send_submit");
           const hasC08 = phase2Confirmed && hasC07 && opSet.has("review_decision");
-          const hasC07SelfApprove = hasC07 && hasC08 && opSet.has("self_approve");
+          const hasAtomicSelfApprove = hasC07 && hasC08 && res.data.atomic_self_approval === true;
+          const hasC07SelfApprove = hasC07 && hasC08 && (opSet.has("self_approve") || hasAtomicSelfApprove);
           const hasC09 =
             phase2Confirmed &&
             hasC07 &&
@@ -2055,6 +2082,7 @@ export function createAgendaStudioRpcClient(
             templateHashConfirmationAvailable: hasC06,
             c07SubmitAvailable: hasC07,
             c07SelfApproveAvailable: hasC07SelfApprove,
+            c07AtomicSelfApproveAvailable: hasAtomicSelfApprove,
             c08DecideAvailable: hasC08,
             c09CommentsAvailable: hasC09,
             c10VersionCreateAvailable: hasC10Create,
@@ -2063,6 +2091,7 @@ export function createAgendaStudioRpcClient(
             c14NotificationsAvailable: hasC14,
             c15MeetingBindAvailable: hasC15,
             c15MeetingBindSetAvailable: hasC15Set,
+            c15MeetingScheduleAvailable: hasC15Set && res.data.phase3_meeting_schedule_enabled === true,
             c16TempPromoteAvailable: hasC16,
             studioRpcOperations: ops,
             trustedStorageOrigins,
