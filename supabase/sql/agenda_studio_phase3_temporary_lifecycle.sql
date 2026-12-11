@@ -78,7 +78,7 @@ BEGIN
   n:=n+1;
   IF s.payload->>'session_status'='active' THEN active_count:=active_count+1;END IF;
   IF s.payload->>'session_status' IS DISTINCT FROM 'ended' THEN open_count:=open_count+1;END IF;
-  IF s.record_id=p_session AND s.payload->>'session_status'=CASE WHEN p_live THEN 'active' ELSE 'ended' END THEN selected_count:=selected_count+1;END IF;
+  IF s.record_id=p_session AND s.payload->>'session_status'=(CASE WHEN p_live THEN 'active' ELSE 'ended' END) THEN selected_count:=selected_count+1;END IF;
  END LOOP;
  IF p_live THEN
   IF NOT convay_private.studio_tenant_enabled(p_tenant)
@@ -131,6 +131,8 @@ BEGIN
   PERFORM convay_private.studio_temporary_source_scope(source,mid,sid,false);
  END IF;
  IF old_status IS DISTINCT FROM new_status THEN
+  IF NOT convay_private.studio_user_has_grant(source,a,CASE new_status WHEN 'Pending Approval' THEN 'agd_submit' WHEN 'Revision Requested' THEN 'agd_review' ELSE 'agd_approve' END) THEN
+   RAISE EXCEPTION 'Current tenant lifecycle permission required' USING ERRCODE='42501';END IF;
   action:=CASE new_status WHEN 'Pending Approval' THEN 'submit' WHEN 'Approved' THEN 'approve' WHEN 'Rejected' THEN 'reject'
    WHEN 'Revision Requested' THEN 'request_revision' WHEN 'Reopened' THEN 'reopen' WHEN 'Archived' THEN 'archive' WHEN 'Draft' THEN 'restore' ELSE NULL END;
   IF action IS NULL OR jsonb_typeof(old_history) IS DISTINCT FROM 'array' OR jsonb_typeof(new_history) IS DISTINCT FROM 'array'
