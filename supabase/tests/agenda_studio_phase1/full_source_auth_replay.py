@@ -213,6 +213,19 @@ assert created["version_no"]==1 and created["data"]["root"]["tenant_id"]==tenant
 assert public_studio(mt,"setup_create",new_create)==created
 create_lookup={"request_id":new_create["request_id"],"args":{"lookup_request_id":new_create["request_id"],"expected_operation":"setup_create"}}
 assert public_studio(mt,"result",create_lookup)==created
+# A fresh maker session can find the persisted draft without granting generic
+# registry access, leaking it to recipients, or using an unscoped list.
+same_query = {"query":"Authorized Studio draft","limit":1,"offset":0}
+listed = public_studio(login(maker),"draft_list",envelope(same_query))["data"]
+assert listed["total"] == 1 and len(listed["rows"]) == 1
+assert listed["rows"][0]["root_id"] == rootid and listed["rows"][0]["revision"] == created["revision"]
+next_page = public_studio(mt,"draft_list",envelope({**same_query,"offset":1}))["data"]
+assert next_page["total"] == 1 and next_page["rows"] == []
+for token in (ct,ot,rt,anon):
+    public_studio(token,"draft_list",envelope(same_query),(401,403,409))
+public_studio(mt,"draft_list",envelope({"limit":101}),(400,))
+assert sql("select not has_function_privilege('authenticated','convay_private.studio_list_active_drafts(uuid,jsonb)','EXECUTE');",tuples=True)=="t"
+print("STUDIO_SCOPED_DRAFT_REGISTER_AUTH_PASS",flush=True)
 def scoped(args,rev=None):
     return {"request_id":rid(),"root_id":rootid,"version_no":1,"expected_revision":rev,"tenant_id":tenant,"args":args}
 read=public_studio(mt,"draft_read",scoped({}))

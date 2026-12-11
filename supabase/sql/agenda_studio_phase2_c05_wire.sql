@@ -104,6 +104,7 @@ BEGIN
  WHEN 'setup_create' THEN ARRAY['title','to_user_ids','cc_user_ids']
  WHEN 'setup_update' THEN ARRAY['title','to_user_ids','cc_user_ids']
  WHEN 'draft_read' THEN ARRAY[]::text[]
+ WHEN 'draft_list' THEN ARRAY['query','limit','offset']
  WHEN 'draft_save_batch' THEN ARRAY['items','cover']
  WHEN 'item_mutate' THEN ARRAY['action','source_id','target_parent_id','target_order','title','revisions']
  WHEN 'recipients_search' THEN ARRAY['query','body_id','confidentiality','kind','cursor']
@@ -157,7 +158,7 @@ BEGIN
  END IF;
  IF op IN ('capabilities','setup_create') THEN
   IF root IS NOT NULL OR ver IS NOT NULL OR exp IS NOT NULL THEN RAISE EXCEPTION 'Unexpected create or capability scope' USING ERRCODE='22023'; END IF;
- ELSIF op IN ('recipients_search','attachment_list_library') AND root IS NULL AND ver IS NULL THEN
+ ELSIF op IN ('recipients_search','attachment_list_library','draft_list') AND root IS NULL AND ver IS NULL THEN
   IF exp IS NOT NULL THEN RAISE EXCEPTION 'Unexpected read revision' USING ERRCODE='22023'; END IF;
  ELSE
   -- The current React client uses a null version for a fresh working-draft read.
@@ -177,6 +178,7 @@ BEGIN
   CASE op
    WHEN 'capabilities' THEN d:=jsonb_build_object('enabled',false,'operations','[]'::jsonb,'reason','Candidate not activated');
    WHEN 'draft_read' THEN d:=convay_private.studio_read_draft(p_tenant,root,ver);
+   WHEN 'draft_list' THEN d:=convay_private.studio_list_active_drafts(p_tenant,a);
    WHEN 'recipients_search' THEN d:=convay_private.studio_search_recipients(p_tenant,a->>'body_id',a->>'confidentiality',a->>'kind',a->>'query',NULLIF(a->>'cursor','')::uuid);
    WHEN 'attachment_list_library' THEN d:=convay_private.studio_project_library_catalog(p_tenant,a->>'query',a->>'cursor');
    WHEN 'attachment_read' THEN
