@@ -8,6 +8,7 @@ on:
       - 'supabase/tests/agenda_studio_phase2/**'
       - 'supabase/functions/convay-agenda-ai/**'
       - 'supabase/functions/_shared/agenda_studio_ai_*.ts'
+      - 'supabase/functions/_shared/agenda_studio_submission*.ts'
       - '.github/workflows/convay-agenda-studio-phase2-isolated.yml'
   workflow_dispatch:
 permissions:
@@ -58,3 +59,6 @@ jobs:
         run: |
           deno check --no-config supabase/functions/convay-agenda-verify/index.ts
           deno test --no-config supabase/tests/agenda_studio_phase2/verified_transfer_test.ts
+
+      - name: Verify trusted submission transport and immutable artifact recovery
+        run: deno test --no-config supabase/tests/agenda_studio_phase2/submission_gateway_test.ts
