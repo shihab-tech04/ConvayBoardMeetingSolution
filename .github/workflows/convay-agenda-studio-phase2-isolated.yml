@@ -46,6 +46,9 @@ jobs:
       - name: Validate Office attachment text extraction
         run: deno test --no-config supabase/tests/agenda_studio_phase1/office_verification_test.ts
 
+      - name: Validate PDF text extraction
+        run: deno test --no-config supabase/tests/agenda_studio_phase2/pdf_extraction_test.ts
+
       - name: Check and test private transfer gateway
         run: |
           deno check --no-config supabase/functions/convay-agenda-transfer/index.ts

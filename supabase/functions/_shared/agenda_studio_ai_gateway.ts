@@ -3,7 +3,8 @@ import { computeContentDigest, normalizeComparableHtml } from "./agenda_studio_a
 import {createStudioStorageTransport,type StudioStorageClaim} from "./agenda_studio_storage_transport.ts";
 
 import {extractAgendaOfficeText} from "./agenda_studio_office_verification.ts";
-const AI_ATTACHMENT_MIMES=new Set(["text/plain","text/csv","application/csv","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.openxmlformats-officedocument.presentationml.presentation"]);
+import {extractAgendaPdfText} from "./agenda_studio_pdf_extraction.ts";
+const AI_ATTACHMENT_MIMES=new Set(["application/pdf","text/plain","text/csv","application/csv","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.openxmlformats-officedocument.presentationml.presentation"]);
 type Model = {provider:"gemini"|"openai";model:string;key:string};
 type Json = Record<string,unknown>;
 type Dependencies = {
@@ -137,9 +138,9 @@ export function createAgendaAiHandler(deps:Dependencies){
      const read=await deps.readAttachment!(async()=>{const fresh=await resolve();if(JSON.stringify(fresh)!==manifest)return fail(409,"Attachment identity changed.");return fresh[i];});
      let value:string;
      try {
-      value=claims[i].mime_type.startsWith("application/vnd.openxmlformats-")?await extractAgendaOfficeText(read.bytes,claims[i].file_name!,claims[i].mime_type):new TextDecoder("utf-8",{fatal:true}).decode(read.bytes);
+      value=claims[i].mime_type==="application/pdf"?await extractAgendaPdfText(read.bytes,abort.signal):claims[i].mime_type.startsWith("application/vnd.openxmlformats-")?await extractAgendaOfficeText(read.bytes,claims[i].file_name!,claims[i].mime_type):new TextDecoder("utf-8",{fatal:true}).decode(read.bytes);
      } catch (error) {
-      return fail(400,claims[i].mime_type.startsWith("application/vnd.openxmlformats-")?"Attachment is not a supported verified Office document.":"Attachment is not valid UTF-8 text.");
+      return fail(400,claims[i].mime_type==="application/pdf"?"Attachment is not a supported text PDF.":claims[i].mime_type.startsWith("application/vnd.openxmlformats-")?"Attachment is not a supported verified Office document.":"Attachment is not valid UTF-8 text.");
      }
      if(!value.trim()||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value))return fail(400,"Attachment contains unsupported text.");
      attachmentText.push(value);
