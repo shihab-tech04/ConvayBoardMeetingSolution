@@ -649,6 +649,16 @@ describe("Convay Agenda Studio Rev18 Closure Acceptance", () => {
           document_version_id: "VER-FIN-1",
           display_order: 1,
           is_primary: false,
+          from_studio_snapshot: true,
+        },
+        {
+          agenda_id: "AGD-REV18-1",
+          document_id: "UP-STAGED-99",
+          display_order: 2,
+          is_primary: false,
+          from_studio_snapshot: true,
+          unpublished_staged: true,
+          staged_upload_id: "UP-STAGED-99",
         },
       ]);
 
