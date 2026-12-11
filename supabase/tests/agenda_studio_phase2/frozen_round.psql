@@ -901,7 +901,79 @@ BEGIN
  THEN RAISE EXCEPTION 'Meeting set private authority leaked'; END IF;
  UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=false WHERE singleton;
  RAISE NOTICE 'C15_ATOMIC_ORDERED_MEETING_SET_PASS';
-END $$;
+END $;
+
+-- C15 optional finalization: preserve the existing production Widget guards.
+-- Isolated SQL tests first prove disabled/required-signoff/dependency failures
+-- roll back all pins. Controlled canonical dependency doubles are created ONLY
+-- in this disposable suite, never in the candidate or full-source Auth replay.
+CREATE FUNCTION convay_private.premeeting_actor(p_tenant uuid,p_permission text) RETURNS uuid LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $
+BEGIN
+ IF NOT convay_private.studio_user_has_grant(p_tenant,auth.uid(),p_permission) THEN RAISE EXCEPTION 'Fixture Widget permission denied' USING ERRCODE='42501';END IF;
+ RETURN auth.uid();
+END $;
+CREATE FUNCTION convay_private.premeeting_manager(m public.convay_entity_records) RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $
+BEGIN
+ IF m.created_by IS DISTINCT FROM auth.uid() THEN RAISE EXCEPTION 'Fixture manager denied' USING ERRCODE='42501';END IF;
+END $;
+CREATE FUNCTION convay_private.meeting_window(p_day text,p_start text,p_end text,p_zone text) RETURNS tstzrange LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' AS $
+ SELECT CASE WHEN p_day='2027-01-01' AND p_start='10:00' AND p_end='11:00' AND p_zone='Asia/Dhaka'
+ THEN tstzrange('2027-01-01T04:00:00Z'::timestamptz,'2027-01-01T05:00:00Z'::timestamptz) END
+$;
+CREATE FUNCTION convay_private.premeeting_roster(m public.convay_entity_records) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $
+BEGIN
+ IF m.payload->'fixture_complete_roster' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'Fixture canonical roster incomplete' USING ERRCODE='23514';END IF;
+ RETURN jsonb_build_array(jsonb_build_object('user_id',auth.uid()));
+END $;
+DO $
+DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';a uuid:='11111111-1111-4111-8111-111111111111';mid text:='studio-c15-schedule-fixture';
+ pins jsonb;q jsonb;lookup jsonb;ack jsonb;rev bigint;n int:=0;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_binding_enabled=true WHERE singleton;
+ SELECT jsonb_agg(jsonb_build_object('agenda_root_id',s.root_id,'approved_version_no',s.version_no,'approved_content_sha256',s.content_sha256) ORDER BY s.root_id COLLATE "C") INTO pins
+ FROM convay_private.studio_snapshots s JOIN public.convay_entity_records e ON e.tenant_id=s.tenant_id AND e.record_id=s.root_id AND e.entity_key='bms.agenda'
+ WHERE s.tenant_id=t AND s.version_no=1 AND e.payload->>'agenda_title' IN ('Terminal fixture self_only','Terminal fixture self_partial');
+ IF jsonb_array_length(pins) IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'Two canonical fixture pins required';END IF;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
+ VALUES('bms.meetings',mid,t,a,jsonb_build_object('id',mid,'meeting_id',mid,'approval_status','Draft','status','Draft','governance_body_id','body-1','agenda_count','0',
+ 'require_pre_schedule_signoff',true,'meeting_date','2027-01-01','start_time','10:00','end_time','11:00','time_zone','Asia/Dhaka','fixture_complete_roster',false))
+ RETURNING revision INTO rev;
+ q:=jsonb_build_object('request_id',gen_random_uuid(),'tenant_id',t,'expected_revision',rev::text,'args',jsonb_build_object('meeting_id',mid,'pins',pins,'schedule_now',true));
+ BEGIN PERFORM public.convay_agenda_studio('meeting_bind_approved_set',q);RAISE EXCEPTION 'Disabled scheduling accepted';EXCEPTION WHEN insufficient_privilege THEN NULL;END;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_schedule_enabled=true WHERE singleton;
+ BEGIN PERFORM public.convay_agenda_studio('meeting_bind_approved_set',q);RAISE EXCEPTION 'Required sign-off bypassed';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ IF EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND payload->>'meeting_id'=mid)
+ OR EXISTS(SELECT 1 FROM convay_private.studio_meeting_binding_receipts WHERE meeting_id=mid)
+ OR EXISTS(SELECT 1 FROM convay_private.studio_meeting_set_receipts WHERE meeting_id=mid)
+ OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND record_id=mid AND revision=rev AND payload->>'approval_status'='Draft')
+ THEN RAISE EXCEPTION 'Partial scheduling state after sign-off failure';END IF;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=payload||'{"require_pre_schedule_signoff":false}'::jsonb WHERE entity_key='bms.meetings' AND record_id=mid RETURNING revision INTO rev;
+ q:=q||jsonb_build_object('expected_revision',rev::text);
+ BEGIN PERFORM public.convay_agenda_studio('meeting_bind_approved_set',q);RAISE EXCEPTION 'Incomplete canonical roster accepted';EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ IF EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetingAgendaLinks' AND payload->>'meeting_id'=mid)
+ OR EXISTS(SELECT 1 FROM convay_private.studio_meeting_binding_receipts WHERE meeting_id=mid)
+ OR EXISTS(SELECT 1 FROM convay_private.studio_meeting_set_receipts WHERE meeting_id=mid)
+ OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND record_id=mid AND revision=rev AND payload->>'approval_status'='Draft')
+ THEN RAISE EXCEPTION 'Partial scheduling state after roster failure';END IF;n:=n+1;
+ UPDATE public.convay_entity_records SET payload=payload||'{"fixture_complete_roster":true}'::jsonb WHERE entity_key='bms.meetings' AND record_id=mid RETURNING revision INTO rev;
+ q:=q||jsonb_build_object('expected_revision',rev::text);
+ ack:=public.convay_agenda_studio('meeting_bind_approved_set',q);
+ IF ack->>'status' IS DISTINCT FROM 'committed' OR ack->'data'->'scheduled' IS DISTINCT FROM 'true'::jsonb
+ OR ack->'data'->>'meeting_status' IS DISTINCT FROM 'Scheduled' OR ack->>'revision' IS DISTINCT FROM (rev+3)::text
+ OR jsonb_array_length(ack->'data'->'bindings') IS DISTINCT FROM 2
+ OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND record_id=mid AND revision=rev+3 AND payload->>'approval_status'='Scheduled' AND payload->>'status'='Scheduled' AND payload->>'agenda_count'='2')
+ THEN RAISE EXCEPTION 'Exact scheduled state and pin receipt required %',ack;END IF;n:=n+1;
+ lookup:=q-'expected_revision'||jsonb_build_object('args',jsonb_build_object('meeting_id',mid,'expected_operation','meeting_bind_approved_set','lookup_request_id',q->>'request_id'));
+ IF public.convay_agenda_studio('meeting_bind_approved_set',q) IS DISTINCT FROM ack OR public.convay_agenda_studio('result',lookup) IS DISTINCT FROM ack
+ THEN RAISE EXCEPTION 'Scheduled receipt recovery diverged';END IF;n:=n+1;
+ BEGIN PERFORM public.convay_agenda_studio('meeting_bind_approved_set',jsonb_set(q,'{args,schedule_now}','false'));RAISE EXCEPTION 'Changed schedule intent replayed';EXCEPTION WHEN serialization_failure THEN NULL;END;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_schedule_bound_draft(uuid,text,bigint)','EXECUTE') THEN RAISE EXCEPTION 'Private scheduling authority exposed';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase3_meeting_schedule_enabled=false,phase3_meeting_binding_enabled=false WHERE singleton;
+ RAISE NOTICE 'C15_ATOMIC_SCHEDULE_CONTROLLED_WIDGET_DEPENDENCY_PASS % cases',n;
+END $;
+DROP FUNCTION convay_private.premeeting_actor(uuid,text),convay_private.premeeting_manager(public.convay_entity_records),convay_private.meeting_window(text,text,text,text),convay_private.premeeting_roster(public.convay_entity_records);
+
 
 DO $$
 DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; r text; d jsonb; q jsonb; o jsonb; restored jsonb; n int:=0;

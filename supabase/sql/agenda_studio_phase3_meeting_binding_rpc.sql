@@ -96,7 +96,52 @@ END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_bind_approved_meeting(text,jsonb) FROM PUBLIC,anon,authenticated,service_role;
 
 -- Bind the complete ordered set for an owned, empty planning draft in a single
--- RPC transaction. Publishing/scheduling the meeting is a separate contract.
+-- RPC transaction. The optional scheduling path is independently disabled
+-- until the canonical Widget authority and mounted consumer are certified.
+ALTER TABLE convay_private.studio_runtime_contract ADD COLUMN phase3_meeting_schedule_enabled boolean NOT NULL DEFAULT false;
+
+-- Reuse the existing Widget authorization, complete roster, canonical time
+-- window and registry triggers. This private helper may only update the
+-- exact owned planning row already locked by the C15 set transaction.
+-- No arbitrary meeting payload, participant creation, approval or tenant claim.
+CREATE FUNCTION convay_private.studio_schedule_bound_draft(p_tenant uuid,p_meeting text,p_revision bigint)
+RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $
+DECLARE a uuid:=auth.uid(); m public.convay_entity_records; nextrev bigint;
+BEGIN
+ IF a IS NULL OR NOT convay_private.studio_tenant_enabled(p_tenant)
+  OR NOT convay_private.studio_user_has_grant(p_tenant,a,'mtg_update')
+  OR NOT EXISTS(SELECT 1 FROM convay_private.studio_runtime_contract WHERE singleton AND phase3_meeting_binding_enabled AND phase3_meeting_schedule_enabled)
+ THEN RAISE EXCEPTION 'Authorized C15 scheduling unavailable' USING ERRCODE='42501';END IF;
+ SELECT * INTO m FROM public.convay_entity_records WHERE entity_key='bms.meetings' AND tenant_id=p_tenant AND record_id=p_meeting FOR UPDATE;
+ IF NOT FOUND OR m.created_by IS DISTINCT FROM a OR m.payload->>'meeting_id' IS DISTINCT FROM p_meeting
+  OR NULLIF(m.payload->>'archived_at','') IS NOT NULL
+ THEN RAISE EXCEPTION 'Authorized planning draft required' USING ERRCODE='42501';END IF;
+ IF m.revision IS DISTINCT FROM p_revision THEN RAISE EXCEPTION 'Meeting revision conflict' USING ERRCODE='40001';END IF;
+ IF m.payload->>'approval_status' IS DISTINCT FROM 'Draft'
+  OR (m.payload ? 'status' AND m.payload->>'status' IS DISTINCT FROM 'Draft')
+  OR lower(btrim(COALESCE(m.payload->>'require_pre_schedule_signoff',''))) NOT IN ('false','no','0','off')
+ THEN RAISE EXCEPTION 'Existing meeting sign-off workflow must be completed separately' USING ERRCODE='23514';END IF;
+ IF to_regprocedure('convay_private.premeeting_actor(uuid,text)') IS NULL
+  OR to_regprocedure('convay_private.premeeting_manager(public.convay_entity_records)') IS NULL
+  OR to_regprocedure('convay_private.premeeting_roster(public.convay_entity_records)') IS NULL
+  OR to_regprocedure('convay_private.meeting_window(text,text,text,text)') IS NULL
+ THEN RAISE EXCEPTION 'Canonical Widget scheduling authority unavailable' USING ERRCODE='23503';END IF;
+ PERFORM convay_private.premeeting_actor(p_tenant,'mtg_update');
+ PERFORM convay_private.premeeting_manager(m);
+ IF convay_private.meeting_window(m.payload->>'meeting_date',m.payload->>'start_time',m.payload->>'end_time',m.payload->>'time_zone') IS NULL
+ THEN RAISE EXCEPTION 'Valid canonical meeting window required' USING ERRCODE='23514';END IF;
+ PERFORM convay_private.premeeting_roster(m);
+ -- The ordinary registry state, scheduling, roster and link triggers remain
+ -- enabled. A deferred constraint failure rolls back all pins and this state.
+ UPDATE public.convay_entity_records SET payload=payload||jsonb_build_object('approval_status','Scheduled','status','Scheduled','updated_at',statement_timestamp())
+ WHERE entity_key='bms.meetings' AND tenant_id=p_tenant AND record_id=p_meeting AND revision=p_revision
+ RETURNING revision INTO nextrev;
+ IF nextrev IS DISTINCT FROM p_revision+1 OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.entity_key='bms.meetings'
+  AND e.tenant_id=p_tenant AND e.record_id=p_meeting AND e.revision=nextrev AND e.payload->>'approval_status'='Scheduled' AND e.payload->>'status'='Scheduled')
+ THEN RAISE EXCEPTION 'Exact scheduled meeting readback required' USING ERRCODE='40001';END IF;
+ RETURN nextrev;
+END $;
+REVOKE ALL ON FUNCTION convay_private.studio_schedule_bound_draft(uuid,text,bigint) FROM PUBLIC,anon,authenticated,service_role;
 CREATE TABLE convay_private.studio_meeting_set_receipts (
  tenant_id uuid NOT NULL, actor_id uuid NOT NULL REFERENCES auth.users(id),
  request_id uuid NOT NULL, meeting_id text NOT NULL, input_sha256 text NOT NULL,
@@ -122,7 +167,7 @@ DECLARE
  args jsonb; pins jsonb; expected_revision bigint; current_revision bigint;
  input_hash text; meeting_row public.convay_entity_records; saved convay_private.studio_meeting_set_receipts;
  pin record; child_request uuid; child_result jsonb; binding jsonb; result jsonb; frozen jsonb;
- bound_links jsonb:='[]'::jsonb; is_lookup boolean:=p_operation='result';
+ bound_links jsonb:='[]'::jsonb; is_lookup boolean:=p_operation='result'; schedule_now boolean:=false;
 BEGIN
  IF actor IS NULL THEN RAISE EXCEPTION 'Authenticated meeting owner required' USING ERRCODE='42501'; END IF;
  IF p_operation NOT IN ('meeting_bind_approved_set','result')
@@ -149,9 +194,11 @@ BEGIN
    OR EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k NOT IN ('meeting_id','lookup_request_id','expected_operation'))
   THEN RAISE EXCEPTION 'Exact meeting set lookup required' USING ERRCODE='22023'; END IF;
  ELSE
-  IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k NOT IN ('meeting_id','pins'))
+  IF EXISTS(SELECT 1 FROM jsonb_object_keys(args) k WHERE k NOT IN ('meeting_id','pins','schedule_now'))
    OR jsonb_typeof(args->'pins') IS DISTINCT FROM 'array'
+   OR (args ? 'schedule_now' AND jsonb_typeof(args->'schedule_now') IS DISTINCT FROM 'boolean')
   THEN RAISE EXCEPTION 'Ordered agenda pin array required' USING ERRCODE='22023'; END IF;
+  schedule_now:=COALESCE((args->>'schedule_now')::boolean,false);
   pins:=args->'pins';
   IF jsonb_array_length(pins)=0 THEN RAISE EXCEPTION 'Invalid number of agenda pins' USING ERRCODE='22023'; END IF;
   IF EXISTS(SELECT 1 FROM jsonb_array_elements(pins) p WHERE jsonb_typeof(p) IS DISTINCT FROM 'object')
@@ -165,7 +212,8 @@ BEGIN
    OR (SELECT count(DISTINCT p->>'agenda_root_id') FROM jsonb_array_elements(pins) p)<>jsonb_array_length(pins)
   THEN RAISE EXCEPTION 'Exact, unique agenda pins required' USING ERRCODE='22023'; END IF;
   expected_revision:=convay_private.studio_parse_revision(p_request->'expected_revision');
-  input_hash:=encode(sha256(convert_to(jsonb_build_object('meeting_id',meeting_id,'expected_revision',expected_revision::text,'pins',pins)::text,'UTF8')),'hex');
+  input_hash:=encode(sha256(convert_to((jsonb_build_object('meeting_id',meeting_id,'expected_revision',expected_revision::text,'pins',pins)
+   ||CASE WHEN schedule_now THEN '{"schedule_now":true}'::jsonb ELSE '{}'::jsonb END)::text,'UTF8')),'hex');
  END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended(tenant::text||':'||actor::text||':meeting_bind_approved_set:'||request::text,0));
  SELECT * INTO saved FROM convay_private.studio_meeting_set_receipts
@@ -212,6 +260,8 @@ BEGIN
  IF meeting_row.payload->>'approval_status' IS DISTINCT FROM 'Draft'
   OR EXISTS(SELECT 1 FROM public.convay_entity_records e WHERE e.tenant_id=tenant AND e.entity_key='bms.meetingAgendaLinks' AND e.payload->>'meeting_id'=meeting_id)
  THEN RAISE EXCEPTION 'An empty planning draft is required' USING ERRCODE='23514'; END IF;
+ IF schedule_now AND NOT EXISTS(SELECT 1 FROM convay_private.studio_runtime_contract WHERE singleton AND phase3_meeting_schedule_enabled AND phase3_meeting_binding_enabled)
+ THEN RAISE EXCEPTION 'C15 scheduling unavailable' USING ERRCODE='42501';END IF;
  -- Ordered root locks avoid conflicting lock orders across different drafts;
  -- the submitted array's order is still the persisted board-pack display order.
  PERFORM 1 FROM public.convay_entity_records e
@@ -230,9 +280,13 @@ BEGIN
   THEN RAISE EXCEPTION 'Meeting set write did not advance revision' USING ERRCODE='40001'; END IF;
   bound_links:=bound_links||jsonb_build_array(binding);
  END LOOP;
+ IF schedule_now THEN
+  current_revision:=convay_private.studio_schedule_bound_draft(tenant,meeting_id,current_revision);
+ END IF;
  result:=jsonb_build_object('ok',true,'committed',true,'outcome','committed','status','committed','operation','meeting_bind_approved_set',
   'request_id',request,'tenant_id',tenant,'actor_id',actor,'revision',current_revision::text,'server_time',statement_timestamp(),
-  'data',jsonb_build_object('meeting_id',meeting_id,'meeting_revision',current_revision::text,'bindings',bound_links));
+  'data',jsonb_build_object('meeting_id',meeting_id,'meeting_revision',current_revision::text,'bindings',bound_links)
+   ||CASE WHEN schedule_now THEN '{"scheduled":true,"meeting_status":"Scheduled"}'::jsonb ELSE '{}'::jsonb END);
  INSERT INTO convay_private.studio_meeting_set_receipts VALUES(tenant,actor,request,meeting_id,input_hash,result);
  RETURN result;
 END $$;
