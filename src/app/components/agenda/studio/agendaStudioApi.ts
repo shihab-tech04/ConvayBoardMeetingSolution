@@ -972,7 +972,7 @@ export interface AgendaStudioRpcTransport {
   ): Promise<AgendaStudioRpcEnvelope<TData>>;
   probeCapabilities(
     scopeKey: string,
-    options?: { signal?: AbortSignal; forceRetry?: boolean },
+    options?: { signal?: AbortSignal; forceRetry?: boolean; tenantId?: string },
   ): Promise<AgendaStudioBackendCapabilities>;
   resetCapabilityCache(scopeKey?: string): void;
 }
@@ -1912,7 +1912,7 @@ export function createAgendaStudioRpcClient(
 
   async function probeCapabilities(
     scopeKey: string,
-    options?: { signal?: AbortSignal; forceRetry?: boolean },
+    options?: { signal?: AbortSignal; forceRetry?: boolean; tenantId?: string },
   ): Promise<AgendaStudioBackendCapabilities> {
     const forceRetry = Boolean(options?.forceRetry);
     if (!forceRetry) {
@@ -1963,6 +1963,7 @@ export function createAgendaStudioRpcClient(
             request_id: reqId,
             root_id: null,
             expected_revision: null,
+            ...(options?.tenantId ? { tenant_id: options.tenantId } : {}),
             args: {},
           },
           localController.signal,
