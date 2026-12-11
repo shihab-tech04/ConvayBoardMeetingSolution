@@ -7,6 +7,7 @@ on:
       - 'supabase/sql/agenda_studio_phase3_*.sql'
       - 'supabase/tests/agenda_studio_phase2/**'
       - 'supabase/functions/convay-agenda-ai/**'
+      - 'supabase/functions/convay-agenda-submit/**'
       - 'supabase/functions/_shared/agenda_studio_ai_*.ts'
       - 'supabase/functions/_shared/agenda_studio_submission*.ts'
       - '.github/workflows/convay-agenda-studio-phase2-isolated.yml'
@@ -61,4 +62,6 @@ jobs:
           deno test --no-config supabase/tests/agenda_studio_phase2/verified_transfer_test.ts
 
       - name: Verify trusted submission transport and immutable artifact recovery
-        run: deno test --no-config supabase/tests/agenda_studio_phase2/submission_gateway_test.ts
+        run: |
+          deno check --no-config supabase/functions/convay-agenda-submit/index.ts
+          deno test --no-config supabase/tests/agenda_studio_phase2/submission_gateway_test.ts supabase/tests/agenda_studio_phase2/submission_renderer_transport_test.ts

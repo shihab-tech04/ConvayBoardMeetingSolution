@@ -1559,13 +1559,15 @@ export function useAgendaStudioController({
 
       let rpcRes: AgendaStudioRpcEnvelope<TData>;
       try {
+        const { submission_locale: frozenLocale, ...wireArgs } = record.immutablePayload as Record<string, unknown>;
         const rpcPayload = {
           request_id: record.requestId,
           root_id: record.rootId,
           version_no: record.versionNo,
           ...(explicitTenantId ? { tenant_id: explicitTenantId } : {}),
           expected_revision: record.expectedRevision,
-          args: record.immutablePayload,
+          args: record.operation === "send_submit" ? wireArgs : record.immutablePayload,
+          ...(record.operation === "send_submit" && (frozenLocale === "en" || frozenLocale === "bn") ? { submission_locale: frozenLocale as "en" | "bn" } : {}),
         };
         rpcRes =
           params.signal !== undefined
@@ -7080,6 +7082,7 @@ export function useAgendaStudioController({
             library_link_ids: expectedLibraryLinkIds,
             staged_upload_ids: expectedStagedUploadIds,
             self_approve_mode: null,
+            submission_locale: locale,
           },
           buildArgs: () => ({
             subject: effectiveSubject,
@@ -7093,6 +7096,7 @@ export function useAgendaStudioController({
             library_link_ids: expectedLibraryLinkIds,
             staged_upload_ids: expectedStagedUploadIds,
             self_approve_mode: null,
+            submission_locale: locale,
           }),
           verifyCapturedAck: async (ack) => (await verifySubmitAck(ack, true)).verified,
         });
@@ -7607,6 +7611,7 @@ export function useAgendaStudioController({
             library_link_ids: expectedLibraryLinkIds,
             staged_upload_ids: expectedStagedUploadIds,
             self_approve_mode: mode,
+            submission_locale: locale,
           },
           buildArgs: () => ({
             subject: effectiveSubject,
@@ -7620,6 +7625,7 @@ export function useAgendaStudioController({
             library_link_ids: expectedLibraryLinkIds,
             staged_upload_ids: expectedStagedUploadIds,
             self_approve_mode: mode,
+            submission_locale: locale,
           }),
           verifyCapturedAck: async (ack) => (await verifySelfApproveAck(ack, true)).verified,
         });

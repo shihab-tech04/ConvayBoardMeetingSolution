@@ -223,6 +223,8 @@ export interface AgendaStudioRpcRequest<TArgs = Record<string, unknown>> {
   /** Mandatory positive decimal string on mutations (null on create/read/capabilities/result) */
   expected_revision?: string | null;
   args: TArgs;
+  /** Client-only frozen locale, serialized outside the SQL request by C07 transport. */
+  submission_locale?: "en" | "bn";
 }
 
 export interface AgendaStudioRpcSuccess<TData = Record<string, unknown>> {
@@ -1110,15 +1112,21 @@ export function createAgendaStudioRpcClient(
       const verifiedTransfer =
         operation === "attachment_complete" ||
         (operation === "attachment_link" && request.args?.origin === "library");
-      const endpoint = verifiedTransfer && rpcPath === "/rest/v1/rpc/convay_agenda_studio"
-        ? "/functions/v1/convay-agenda-verify"
-        : rpcPath;
+      const defaultRpc = rpcPath === "/rest/v1/rpc/convay_agenda_studio";
+      const trustedSubmit = defaultRpc && operation === "send_submit";
+      const { submission_locale: submissionLocale, ...wireRequest } = request;
+      if (trustedSubmit && submissionLocale !== "en" && submissionLocale !== "bn") {
+        return { ok: false, request_id: request.request_id, code: "VALIDATION", message: "Explicit frozen submission locale is required.", retryable: false, classification: "pre_dispatch_validation", authoritative_noncommit: true };
+      }
+      const endpoint = trustedSubmit ? "/functions/v1/convay-agenda-submit"
+        : verifiedTransfer && defaultRpc ? "/functions/v1/convay-agenda-verify" : rpcPath;
       res = await convayAuth.authenticatedRequest(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           p_operation: operation,
-          p_request: request,
+          p_request: wireRequest,
+          ...(trustedSubmit ? { p_locale: submissionLocale } : {}),
         }),
         signal,
       });
