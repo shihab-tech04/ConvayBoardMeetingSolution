@@ -341,6 +341,8 @@ export interface AgendaStudioBackendCapabilities {
   c15MeetingBindAvailable?: boolean;
   /** Phase 3 C15 atomic ordered-set meeting binding RPC availability */
   c15MeetingBindSetAvailable?: boolean;
+  /** Explicit backend authorization for atomic binding plus scheduling. */
+  c15MeetingScheduleAvailable?: boolean;
   /** Phase 3 C16 temporary live agenda promotion RPC availability */
   c16TempPromoteAvailable?: boolean;
   /** Exact declared operation list from server */
@@ -374,6 +376,7 @@ export const DEFAULT_FAIL_CLOSED_CAPABILITIES: AgendaStudioBackendCapabilities =
   c14NotificationsAvailable: false,
   c15MeetingBindAvailable: false,
   c15MeetingBindSetAvailable: false,
+  c15MeetingScheduleAvailable: false,
   c16TempPromoteAvailable: false,
   studioRpcOperations: [],
   trustedStorageOrigins: [],
@@ -1941,6 +1944,7 @@ export function createAgendaStudioRpcClient(
           template_hash_confirmation?: boolean;
           phase2_workflow_enabled?: boolean;
           phase3_lifecycle_enabled?: boolean;
+          phase3_meeting_schedule_enabled?: boolean;
           trusted_storage_origins?: string[];
           storage_origins?: string[];
           signed_url_requires_expiry?: boolean;
@@ -2072,6 +2076,7 @@ export function createAgendaStudioRpcClient(
             c14NotificationsAvailable: hasC14,
             c15MeetingBindAvailable: hasC15,
             c15MeetingBindSetAvailable: hasC15Set,
+            c15MeetingScheduleAvailable: hasC15Set && res.data.phase3_meeting_schedule_enabled === true,
             c16TempPromoteAvailable: hasC16,
             studioRpcOperations: ops,
             trustedStorageOrigins,

@@ -1784,6 +1784,8 @@ export interface MeetingAgendaSetBindingResult {
   bindingSet?: {
     meetingId: string;
     meetingRevision: string;
+    scheduled?: true;
+    meetingStatus?: "Scheduled";
     bindings: Array<{
       agendaRootId: string;
       boundVersionNo: number;
@@ -1798,6 +1800,8 @@ interface RawMeetingBindSetResponseData {
   meeting_revision?: string | number;
   committed?: boolean;
   status?: string;
+  scheduled?: boolean;
+  meeting_status?: string;
   bindings?: Array<{
     agenda_root_id?: string;
     bound_version_no?: number;
@@ -1812,10 +1816,14 @@ function validateCommittedMeetingBindSetData(params: {
   meetingId: string;
   expectedMeetingRevision: string;
   pins: readonly ApprovedAgendaSetPin[];
+  scheduleNow: boolean;
 }): { valid: true; bindingSet: NonNullable<MeetingAgendaSetBindingResult["bindingSet"]> } | { valid: false; error: string } {
-  const { data, envelopeRevision, meetingId, expectedMeetingRevision, pins } = params;
+  const { data, envelopeRevision, meetingId, expectedMeetingRevision, pins, scheduleNow } = params;
   if (!data || data.meeting_id !== meetingId) {
     return { valid: false, error: "Server meeting set binding response omitted or mismatched meeting_id." };
+  }
+  if (scheduleNow ? data.scheduled !== true || data.meeting_status !== "Scheduled" : data.scheduled === true || data.meeting_status === "Scheduled") {
+    return { valid: false, error: "Server meeting set receipt does not match the requested scheduling intent." };
   }
   const nextMeetingRev =
     toRevisionDecimalString(data.meeting_revision) ?? toRevisionDecimalString(envelopeRevision);
@@ -1869,6 +1877,7 @@ function validateCommittedMeetingBindSetData(params: {
       meetingId,
       meetingRevision: nextMeetingRev,
       bindings: verifiedBindings,
+      ...(scheduleNow ? { scheduled: true as const, meetingStatus: "Scheduled" as const } : {}),
     },
   };
 }
@@ -1887,6 +1896,7 @@ export async function bindApprovedAgendaVersionSetToMeeting(params: {
   pins: readonly ApprovedAgendaSetPin[];
   tenantId?: string | null;
   requestId?: string;
+  scheduleNow?: boolean;
   signal?: AbortSignal;
 }): Promise<MeetingAgendaSetBindingResult> {
   const {
@@ -1897,6 +1907,7 @@ export async function bindApprovedAgendaVersionSetToMeeting(params: {
     pins,
     tenantId,
     requestId,
+    scheduleNow = false,
     signal,
   } = params;
 
@@ -1905,6 +1916,9 @@ export async function bindApprovedAgendaVersionSetToMeeting(params: {
       ok: false,
       error: "Atomic ordered-set approved agenda binding (meeting_bind_approved_set) is not enabled on this backend environment.",
     };
+  }
+  if (scheduleNow && (!capabilities.c15MeetingScheduleAvailable || !tenantId?.trim())) {
+    return { ok: false, error: "Authorized atomic C15 scheduling and explicit tenant scope are required." };
   }
   const normalizedMeetingId = meetingId.trim();
   const normalizedExpectedRev = expectedMeetingRevision.trim();
@@ -1953,6 +1967,7 @@ export async function bindApprovedAgendaVersionSetToMeeting(params: {
       args: {
         meeting_id: normalizedMeetingId,
         pins: normalizedPins,
+        ...(scheduleNow ? { schedule_now: true } : {}),
       },
     },
     signal,
@@ -1976,6 +1991,7 @@ export async function bindApprovedAgendaVersionSetToMeeting(params: {
       meetingId: normalizedMeetingId,
       expectedMeetingRevision: normalizedExpectedRev,
       pins: normalizedPins,
+      scheduleNow,
     });
     if (!validated.valid) {
       return {
@@ -2037,6 +2053,7 @@ export async function bindApprovedAgendaVersionSetToMeeting(params: {
       meetingId: normalizedMeetingId,
       expectedMeetingRevision: normalizedExpectedRev,
       pins: normalizedPins,
+      scheduleNow,
     });
     if (!validated.valid) {
       return {
