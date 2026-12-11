@@ -844,6 +844,7 @@ describe("Rev25 P0 — C01/C02 Authoritative Draft Register (draft_list)", () =>
     await waitFor(() => {
       expect(screen.getAllByText("Authoritative Q1 Treasury Draft").length).toBeGreaterThan(0);
       expect(screen.getAllByText("Approved Legacy Board Item").length).toBeGreaterThan(0);
+      expect(mockRpc.probeCapabilities).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ tenantId: "TNT-1" }));
     });
     expect(screen.queryByText("LEAKED GENERIC REGISTRY DRAFT")).toBeNull();
     expect(screen.queryByTestId("studio-draft-list-status")).toBeNull();
@@ -887,6 +888,7 @@ describe("Rev25 P0 — C01/C02 Authoritative Draft Register (draft_list)", () =>
     await waitFor(() => {
       const banner = screen.getByTestId("studio-draft-list-status");
       expect(banner.getAttribute("data-status")).toBe("forbidden");
+      expect(mockRpc.probeCapabilities).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ tenantId: "TNT-2" }));
     });
     expect(screen.queryByText("Authoritative Q1 Treasury Draft")).toBeNull();
     expect(screen.queryByText("LEAKED GENERIC REGISTRY DRAFT")).toBeNull();
