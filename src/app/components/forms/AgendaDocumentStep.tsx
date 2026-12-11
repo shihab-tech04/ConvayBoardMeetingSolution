@@ -1,4 +1,6 @@
 import { hasUnapprovedActiveAgendaDescendant, isAgendaMeetingReady } from "../../pages/return-register/meetingAgendaSelection";
+import { selectBindableApprovedAgendaVersion } from "../agenda/studio/agendaLifecycleIntegration";
+import { isStudioManagedAgendaTree } from "../agenda/studio/agendaValidationAndReadiness";
 /**
  * AgendaDocumentStep — Step 2 custom renderer.
  *
@@ -13,12 +15,20 @@ import {
 } from "lucide-react";
 import type { AgendaSubmission, AgendaDocumentLink, BoardDocument } from "../../data/boardMeetingData";
 import type { EntryFormValue } from "./EntryForm";
+import {
+  meetingAgendaOutline,
+  meetingAgendaDuration,
+  meetingAgendaRelatedIds,
+  resolveMeetingProjectedAgendaRoot,
+} from "../../pages/return-register/meetingAgendaProjection";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 export interface SelectedAgendaEntry {
   agenda_id: string;
   display_order: number;
+  approved_version_no?: number;
+  approved_content_sha256?: string;
 }
 
 export interface AdditionalDocEntry {
@@ -42,12 +52,6 @@ export interface AgendaDocumentStepProps {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function parseDurationMin(raw: string | undefined): number {
-  if (!raw) return 0;
-  const n = parseInt(String(raw).replace(/\D/g, ""), 10);
-  return isNaN(n) ? 0 : n;
-}
-
 function formatMinutes(min: number): string {
   if (min <= 0) return "—";
   const h = Math.floor(min / 60);
@@ -67,6 +71,8 @@ function isEligibleParent(
   existingLinkedIds: string[],
 ): boolean {
   const aid = agenda.agenda_id ?? agenda.id;
+  // Temporary source records belong to their original meeting, never a new schedule.
+  if (agenda.is_temporary) return false;
   // Must be an L1 parent
   if (agenda.parent_agenda_id != null) return false;
   // Not archived
@@ -80,8 +86,31 @@ function isEligibleParent(
 function agendaReadinessLabel(agenda: AgendaSubmission, allAgendas: AgendaSubmission[]): {
   label: string; color: string; schedulingBlocked: boolean;
 } {
-  const aid = agenda.agenda_id ?? agenda.id;
   const status = agenda.approval_status ?? "Draft";
+  // Match the same policy used by Meeting Review and save validation.
+  if (isStudioManagedAgendaTree(agenda, allAgendas)) {
+    const bindCheck = selectBindableApprovedAgendaVersion(agenda);
+    if (!bindCheck.eligible || !bindCheck.candidate) {
+      return {
+        label: status !== "Approved" ? status : "Approved — Snapshot unverified",
+        color: "amber",
+        schedulingBlocked: true,
+      };
+    }
+    if (!isAgendaMeetingReady(agenda, allAgendas)) {
+      const mr = (agenda as { meeting_readiness?: string }).meeting_readiness;
+      return {
+        label: `Approved — ${mr && mr !== "Meeting Ready" ? mr : "Child approval required"}`,
+        color: "amber",
+        schedulingBlocked: true,
+      };
+    }
+    return {
+      label: `Approved v${bindCheck.candidate.approvedVersionNo} ✓ Meeting Ready`,
+      color: "emerald",
+      schedulingBlocked: false,
+    };
+  }
   if (status !== "Approved") {
     return { label: status, color: "amber", schedulingBlocked: true };
   }
@@ -89,10 +118,13 @@ function agendaReadinessLabel(agenda: AgendaSubmission, allAgendas: AgendaSubmis
   if (hasUnapprovedActiveAgendaDescendant(agenda, allAgendas)) {
     return { label: "Partially Approved", color: "amber", schedulingBlocked: true };
   }
-  // Match the same policy used by Meeting Review and save validation.
   const mr = (agenda as { meeting_readiness?: string }).meeting_readiness;
   if (!isAgendaMeetingReady(agenda, allAgendas)) {
-    return { label: `Approved — ${mr || "Child approval required"}`, color: "amber", schedulingBlocked: true };
+    return {
+      label: `Approved — ${mr && mr !== "Meeting Ready" ? mr : "Child approval required"}`,
+      color: "amber",
+      schedulingBlocked: true,
+    };
   }
   return { label: "Approved ✓ Meeting Ready", color: "emerald", schedulingBlocked: false };
 }
@@ -147,9 +179,9 @@ interface AgendaCardProps {
 }
 function AgendaCard({ agenda, allAgendas, checked, onToggle, disabled }: AgendaCardProps) {
   const aid = agenda.agenda_id ?? agenda.id;
-  const children = allAgendas.filter(a => a.parent_agenda_id === aid && !a.archived_at);
-  const totalMin = children.reduce((s, c) => s + parseDurationMin(c.estimated_duration), 0)
-    + parseDurationMin(agenda.estimated_duration);
+  const projected = resolveMeetingProjectedAgendaRoot(agenda, allAgendas);
+  const children = meetingAgendaOutline(agenda, allAgendas);
+  const totalMin = meetingAgendaDuration(agenda, allAgendas);
   const { label: statusLabel, color, schedulingBlocked } = agendaReadinessLabel(agenda, allAgendas);
 
   return (
@@ -165,7 +197,7 @@ function AgendaCard({ agenda, allAgendas, checked, onToggle, disabled }: AgendaC
       />
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="text-xs font-semibold text-[var(--foreground)] truncate">{agenda.agenda_title}</span>
+          <span className="text-xs font-semibold text-[var(--foreground)] truncate">{projected.agenda_title}</span>
           <span className={`text-[10px] px-2 py-0.5 rounded-full shrink-0 font-medium
             ${color === "emerald"
               ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400"
@@ -181,8 +213,8 @@ function AgendaCard({ agenda, allAgendas, checked, onToggle, disabled }: AgendaC
         <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-0.5 text-[10px] text-[var(--muted-foreground)]">
           {children.length > 0 && <span>{children.length} child{children.length !== 1 ? "ren" : ""}</span>}
           {totalMin > 0 && <span><Clock size={9} className="inline mr-0.5" />{formatMinutes(totalMin)}</span>}
-          {agenda.purpose && <span>{agenda.purpose}</span>}
-          {agenda.confidentiality && <span>{agenda.confidentiality}</span>}
+          {projected.purpose && <span>{projected.purpose}</span>}
+          {projected.confidentiality && <span>{projected.confidentiality}</span>}
         </div>
       </div>
     </label>
@@ -204,9 +236,16 @@ interface SelectedRowProps {
 function SelectedRow({ entry, agenda, allAgendas, onMoveUp, onMoveDown, onRemove, onPreview, isFirst, isLast, canEdit }: SelectedRowProps) {
   if (!agenda) return null;
   const aid = agenda.agenda_id ?? agenda.id;
-  const children = allAgendas.filter(a => a.parent_agenda_id === aid && !a.archived_at);
-  const totalMin = children.reduce((s, c) => s + parseDurationMin(c.estimated_duration), 0)
-    + parseDurationMin(agenda.estimated_duration);
+  const pinOpts =
+    entry.approved_version_no !== undefined || entry.approved_content_sha256 !== undefined
+      ? {
+          pinnedVersionNo: entry.approved_version_no,
+          pinnedContentSha256: entry.approved_content_sha256,
+        }
+      : undefined;
+  const projected = resolveMeetingProjectedAgendaRoot(agenda, allAgendas, pinOpts);
+  const children = meetingAgendaOutline(agenda, allAgendas, pinOpts);
+  const totalMin = meetingAgendaDuration(agenda, allAgendas, pinOpts);
 
   return (
     <div className="flex items-center gap-3 px-3 py-2.5 border border-[var(--border)] rounded-xl bg-[var(--surface)] hover:shadow-sm transition-shadow">
@@ -214,9 +253,13 @@ function SelectedRow({ entry, agenda, allAgendas, onMoveUp, onMoveDown, onRemove
         {entry.display_order}
       </span>
       <div className="flex-1 min-w-0">
-        <div className="text-xs font-semibold text-[var(--foreground)] truncate">{agenda.agenda_title}</div>
+        <div className="text-xs font-semibold text-[var(--foreground)] truncate">{projected.agenda_title}</div>
         <div className="text-[10px] text-[var(--muted-foreground)] mt-0.5">
-          {[children.length > 0 && `${children.length} children`, totalMin > 0 && formatMinutes(totalMin)].filter(Boolean).join(" · ")}
+          {[
+            entry.approved_version_no !== undefined && `Pinned v${entry.approved_version_no}`,
+            children.length > 0 && `${children.length} children`,
+            totalMin > 0 && formatMinutes(totalMin),
+          ].filter(Boolean).join(" · ")}
         </div>
       </div>
       <div className="flex items-center gap-0.5 shrink-0">
@@ -308,9 +351,14 @@ export function AgendaDocumentStep({
     return selectedEntries.reduce((sum, entry) => {
       const parent = allAgendas.find(a => (a.agenda_id ?? a.id) === entry.agenda_id);
       if (!parent) return sum;
-      const children = allAgendas.filter(a => a.parent_agenda_id === entry.agenda_id && !a.archived_at);
-      const childMin = children.reduce((s, c) => s + parseDurationMin(c.estimated_duration), 0);
-      return sum + parseDurationMin(parent.estimated_duration) + childMin;
+      const pinOpts =
+        entry.approved_version_no !== undefined || entry.approved_content_sha256 !== undefined
+          ? {
+              pinnedVersionNo: entry.approved_version_no,
+              pinnedContentSha256: entry.approved_content_sha256,
+            }
+          : undefined;
+      return sum + meetingAgendaDuration(parent, allAgendas, pinOpts);
     }, 0);
   }, [selectedEntries, allAgendas]);
 
@@ -325,21 +373,46 @@ export function AgendaDocumentStep({
 
   // ── Agenda documents (auto-derived) ──────────────────────────────────────
   const relevantAgendaIds = useMemo(() => {
-    const ids = new Set<string>(selectedEntries.map(e => e.agenda_id));
-    // Add children of each selected parent
-    selectedEntries.forEach(e => {
-      allAgendas.filter(a => a.parent_agenda_id === e.agenda_id && !a.archived_at)
-        .forEach(c => ids.add(c.agenda_id ?? c.id));
-    });
+    const nonStudioIds = selectedEntries
+      .map(e => e.agenda_id)
+      .filter(id => {
+        const root = allAgendas.find(a => (a.agenda_id ?? a.id) === id);
+        return !root || !isStudioManagedAgendaTree(root, allAgendas);
+      });
+    return meetingAgendaRelatedIds(nonStudioIds, allAgendas);
+  }, [selectedEntries, allAgendas]);
+
+  const studioSnapshotDocIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const entry of selectedEntries) {
+      const root = allAgendas.find(a => (a.agenda_id ?? a.id) === entry.agenda_id);
+      if (!root || !isStudioManagedAgendaTree(root, allAgendas)) continue;
+      const pinOpts =
+        entry.approved_version_no !== undefined || entry.approved_content_sha256 !== undefined
+          ? {
+              pinnedVersionNo: entry.approved_version_no,
+              pinnedContentSha256: entry.approved_content_sha256,
+            }
+          : undefined;
+      const bindCheck = selectBindableApprovedAgendaVersion(root, undefined, pinOpts);
+      if (!bindCheck.eligible || !bindCheck.candidate) continue;
+      for (const link of bindCheck.candidate.approvedSnapshot.attachment_links ?? []) {
+        const docId = typeof link.document_id === "string" ? link.document_id.trim() : "";
+        if ((link as { origin?: string }).origin !== "staged" && docId) {
+          ids.add(docId);
+        }
+      }
+    }
     return ids;
   }, [selectedEntries, allAgendas]);
 
   const agendaDocs = useMemo(() => {
-    // Documents linked via AgendaDocumentLink registry
-    const linkedDocIds = new Set(
-      agendaDocLinks.filter(l => relevantAgendaIds.has(l.agenda_id)).map(l => l.document_id),
-    );
-    // Also pick up documents with related_agenda set to a selected agenda
+    // Documents linked via AgendaDocumentLink registry (for non-Studio agendas) + Studio frozen snapshot links
+    const linkedDocIds = new Set([
+      ...agendaDocLinks.filter(l => relevantAgendaIds.has(l.agenda_id)).map(l => l.document_id),
+      ...studioSnapshotDocIds,
+    ]);
+    // Also pick up documents with related_agenda set to a selected non-Studio agenda
     const docsByRelated = allDocuments.filter(d => d.related_agenda && relevantAgendaIds.has(d.related_agenda));
     const byLink = allDocuments.filter(d => linkedDocIds.has(d.id) || linkedDocIds.has(d.doc_id));
     // Merge, dedup by id
@@ -350,7 +423,7 @@ export function AgendaDocumentStep({
       seen.add(key);
       return true;
     });
-  }, [agendaDocLinks, allDocuments, relevantAgendaIds]);
+  }, [agendaDocLinks, allDocuments, relevantAgendaIds, studioSnapshotDocIds]);
 
   // ── Additional document picker ────────────────────────────────────────────
   const additionalDocIds = useMemo(
@@ -375,11 +448,22 @@ export function AgendaDocumentStep({
   function addPending() {
     if (!canManage || pendingIds.size === 0) return;
     const nextOrder = selectedEntries.length;
-    const toAdd = eligibleAgendas.filter(a => pendingIds.has(a.agenda_id ?? a.id));
-    const added = toAdd.map((a, i) => ({
-      agenda_id: a.agenda_id ?? a.id,
-      display_order: nextOrder + i + 1,
-    }));
+    const toAdd = eligibleAgendas.filter(a => pendingIds.has(a.agenda_id ?? a.id) && isAgendaMeetingReady(a, allAgendas));
+    const added: SelectedAgendaEntry[] = toAdd.map((a, i) => {
+      const studioBind = isStudioManagedAgendaTree(a, allAgendas)
+        ? selectBindableApprovedAgendaVersion(a)
+        : null;
+      return {
+        agenda_id: a.agenda_id ?? a.id,
+        display_order: nextOrder + i + 1,
+        ...(studioBind?.eligible && studioBind.candidate
+          ? {
+              approved_version_no: studioBind.candidate.approvedVersionNo,
+              approved_content_sha256: studioBind.candidate.approvedContentSha256,
+            }
+          : {}),
+      };
+    });
     updateEntries([...selectedEntries, ...added]);
     setPendingIds(new Set());
   }
@@ -422,9 +506,21 @@ export function AgendaDocumentStep({
   }
 
   // ── Preview panel ─────────────────────────────────────────────────────────
-  const previewAgenda = previewId ? allAgendas.find(a => (a.agenda_id ?? a.id) === previewId) : null;
-  const previewChildren = previewAgenda
-    ? allAgendas.filter(a => a.parent_agenda_id === (previewAgenda.agenda_id ?? previewAgenda.id) && !a.archived_at)
+  const previewEntry = previewId ? selectedEntries.find(e => e.agenda_id === previewId) : undefined;
+  const previewPinOpts =
+    previewEntry &&
+    (previewEntry.approved_version_no !== undefined || previewEntry.approved_content_sha256 !== undefined)
+      ? {
+          pinnedVersionNo: previewEntry.approved_version_no,
+          pinnedContentSha256: previewEntry.approved_content_sha256,
+        }
+      : undefined;
+  const previewAgendaRaw = previewId ? allAgendas.find(a => (a.agenda_id ?? a.id) === previewId) : null;
+  const previewAgenda = previewAgendaRaw
+    ? resolveMeetingProjectedAgendaRoot(previewAgendaRaw, allAgendas, previewPinOpts)
+    : null;
+  const previewChildren = previewAgendaRaw
+    ? meetingAgendaOutline(previewAgendaRaw, allAgendas, previewPinOpts)
     : [];
 
   // ── Purpose options ───────────────────────────────────────────────────────
@@ -459,10 +555,10 @@ export function AgendaDocumentStep({
             <div>
               <div className="text-[10px] font-medium text-[var(--muted-foreground)] mb-1">Child Agendas ({previewChildren.length})</div>
               <div className="space-y-0.5 pl-2 border-l-2 border-[var(--border)]">
-                {previewChildren.map(c => (
-                  <div key={c.id} className="flex items-center gap-1.5 text-[10px] text-[var(--foreground)]">
+                {previewChildren.map(({ item: c, outline, level }) => (
+                  <div key={c.id} aria-label={`Agenda ${outline}: ${c.agenda_title}`} style={{ paddingInlineStart: Math.max(0, level - 2) * 12 }} className="flex items-center gap-1.5 text-[10px] text-[var(--foreground)]">
                     <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${c.approval_status === "Approved" ? "bg-emerald-500" : "bg-amber-500"}`} />
-                    <span>{c.agenda_title}</span>
+                    <span>{outline} {c.agenda_title}</span>
                     <span className="text-[var(--muted-foreground)]">{c.estimated_duration}</span>
                   </div>
                 ))}

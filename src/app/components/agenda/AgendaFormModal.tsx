@@ -17,11 +17,15 @@ import {
   useGovernanceRegistry,
   MEETING_TYPES,
   AGENDA_CATEGORIES,
+  PRIORITIES,
   useDocumentRegistry,
   useAgendaDocumentLinkRegistry,
   generateId,
   type AgendaSubmission,
   type AgendaDocumentLink,
+  type BoardDocument,
+  type DocumentVersion,
+  useDocumentVersionRegistry,
 } from "../../data/boardMeetingData";
 import { useBmsUserRegistry } from "../../data/bmsUsers";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
@@ -29,13 +33,19 @@ import { AppModal } from "../modals/AppModal";
 import { AppTextField } from "../forms/AppTextField";
 import { AppSelectField } from "../forms/AppSelectField";
 import { AppTextArea } from "../forms/AppTextArea";
+import { AppDateField } from "../forms/AppDateField";
+import { readAgendaDecisionContext, agendaDecisionContextPayload, validatePreferredAgendaDate, type AgendaDecisionContext } from "./agendaDecisionContext";
 import { Button } from "../buttons/Button";
 import { StatusBadge } from "../badges/StatusBadge";
 import { UnifiedDocumentViewer } from "../documents/UnifiedDocumentViewer";
 import { DocumentComposerModal } from "../documents/DocumentComposerModal";
 import { agendaReference, validateCompleteAgenda } from "./agendaCreationFields";
+import { agendaDurationInput, validateAgendaDuration, agendaDurationPayload } from "./agendaSchedulingFields";
 import { saveAgendaChildWithAck } from "./agendaChildPersistence";
+import { agendaBuilderPath, agendaBuilderOutline, agendaBuilderSiblings, agendaBuilderCanEdit, agendaBuilderHasChildren } from "./agendaBuilderHierarchy";
 import { requireAgendaDocumentLinkAck } from "./agendaDocumentLinkConfirmation";
+import { resolveAgendaAttachmentVersion, resolvePinnedAgendaPreview, legacyAgendaAttachmentAllowed } from "./agendaAttachmentVersions";
+import { documentContentStore } from "../../services/repositories/documentContentStore";
 import { convayAuth } from "../../services/supabase/convayAuth";
 import { readAccessSnapshot } from "../../services/supabase/convayAccess";
 import { finalizeOwnSuperAdminContent } from "../../services/supabase/convaySuperAdminAutoApproval";
@@ -245,28 +255,34 @@ function DocPickerPanel({ linkedIds, onToggle, onPreview, docReg }: {
 
 // ── Form state types ──────────────────────────────────────────────────────────
 
-interface ParentForm {
+interface ParentForm extends AgendaDecisionContext {
   title: string; purpose: string; summary: string;
   reference: string; committee: string; meeting_type: string;
   agenda_category: string; submitting_division: string;
   submitted_by: string; presenter_user_id: string;
   owner_user_id: string; confidentiality: string;
+  priority: string; voting_required: string; duration_mins: string;
 }
 
-interface ChildForm {
+interface ChildForm extends AgendaDecisionContext {
   id: string | null;   // null = new child (not yet persisted)
   title: string; details: string; purpose: string;
   presenter_user_id: string; duration_mins: string;
+  priority: string; voting_required: string;
 }
 
 const EMPTY_PARENT: ParentForm = {
+  ...readAgendaDecisionContext(),
   title: "", purpose: "For Information", summary: "", owner_user_id: "", confidentiality: "Internal",
   reference: "", committee: "", meeting_type: "", agenda_category: "Governance",
   submitting_division: "", submitted_by: "", presenter_user_id: "",
+  priority: "Normal", voting_required: "No", duration_mins: "",
 };
 
 const EMPTY_CHILD: ChildForm = {
+  ...readAgendaDecisionContext(),
   id: null, title: "", details: "", purpose: "For Information", presenter_user_id: "", duration_mins: "",
+  priority: "Normal", voting_required: "No",
 };
 
 // ── Props ─────────────────────────────────────────────────────────────────────
@@ -287,6 +303,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   const agendaReg   = useAgendaRegistry();
   const govReg      = useGovernanceRegistry();
   const docReg      = useDocumentRegistry();
+  const versionReg  = useDocumentVersionRegistry();
   const linkReg     = useAgendaDocumentLinkRegistry();
   const userReg     = useBmsUserRegistry();
   const currentUser = useCurrentUser();
@@ -308,16 +325,19 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   const [cf,         setCf]         = useState<ChildForm>({ ...EMPTY_CHILD });
   const [cDirty,     setCDirty]     = useState(false);
   const [cErr,       setCErr]       = useState<Partial<Record<string, string>>>({});
+  const [childParentId, setChildParentId] = useState<string | null>(null);
   const [childMode,  setChildMode]  = useState(false); // true = child form visible
   const [saving,     setSaving]     = useState(false);
   // Locks the entire child save/auto-draft journey until the SQL registry ACK.
   const childWriteInFlight = useRef(false);
   const [documentLinkBusy, setDocumentLinkBusy] = useState(false);
+  const documentLinkInFlight = useRef(false);
 
   // Document picker / uploader
   const [pickerOpen,   setPickerOpen]   = useState(false);
   const [uploaderOpen, setUploaderOpen] = useState(false);
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
+  const [previewVersionId, setPreviewVersionId] = useState<string | undefined>();
 
   // Child context menu
   const [menuChildId, setMenuChildId] = useState<string | null>(null);
@@ -342,6 +362,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   // Ref used to pass the just-saved child ID into the uploader's onCreated callback
   // without relying on React state (which updates asynchronously)
   const pendingChildIdRef = useRef<string | null>(null);
+  const uploadTargetRef = useRef<string | null>(null);
 
   // ── User helpers ──────────────────────────────────────────────────────────
 
@@ -376,6 +397,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
       const existing = agendaReg.items.find(a => a.id === agendaId);
       const r = existing as unknown as Record<string, string> | undefined;
       setPf({
+        ...readAgendaDecisionContext(existing),
         title:           existing?.agenda_title ?? "",
         reference:       existing?.agenda_reference ?? "",
         committee:       existing?.committee ?? "",
@@ -388,20 +410,28 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
         summary:         existing?.description ?? "",
         owner_user_id:   existing?.owner_user_id ?? r?.owner_user_id ?? "",
         confidentiality: existing?.confidentiality ?? "Internal",
+        priority: existing?.priority || "Normal",
+        voting_required: existing?.voting_required || "No",
+        duration_mins: agendaDurationInput(existing?.estimated_duration),
       });
       setParentId(agendaId);
+      setChildParentId(agendaId);
       setStage("builder");
       if (initialChildId) {
         const child = agendaReg.items.find(a => a.id === initialChildId);
-        if (child) {
+        if (child && agendaBuilderPath(child.id, agendaReg.items)?.[0]?.id === agendaId && child.id !== agendaId) {
+          setChildParentId(child.parent_agenda_id ?? agendaId);
           const cr = child as unknown as Record<string, string>;
           setCf({
+            ...readAgendaDecisionContext(child),
             id:                initialChildId,
             title:             child.agenda_title ?? "",
             details:           child.description ?? "",
             purpose:           child.purpose ?? "For Information",
             presenter_user_id: cr.presenter_user_id ?? "",
-            duration_mins:     String(parseDurMin(child.estimated_duration) || ""),
+            duration_mins:     agendaDurationInput(child.estimated_duration),
+            priority: child.priority || "Normal",
+            voting_required: child.voting_required || "No",
           });
           setChildMode(true);
         } else {
@@ -415,13 +445,14 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     } else {
       setPf({ ...EMPTY_PARENT, submitted_by: currentUser.name ?? "" });
       setParentId(null);
+      setChildParentId(null);
       setStage("parent");
       setCf({ ...EMPTY_CHILD });
       setChildMode(false);
     }
     setPDirty(false); setPErr({});
     setCDirty(false); setCErr({});
-    setPickerOpen(false); setSaving(false);
+    setPickerOpen(false); setSaving(false); pendingChildIdRef.current = null; uploadTargetRef.current = null;
     setPendingFn(null); setMenuChildId(null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, agendaId]);
@@ -436,20 +467,25 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   const parentNum   = savedParent ? parentItems.indexOf(savedParent) + 1 : parentItems.length + 1;
   const parentTitle = pf.title.trim() || savedParent?.agenda_title || "New Agenda";
 
-  const children = parentId
-    ? agendaReg.items
-        .filter(a => a.parent_agenda_id === parentId && (a.agenda_level ?? 2) <= 2)
-        .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0))
-    : [];
+  const outlineRows = parentId ? agendaBuilderOutline(parentId, String(parentNum), agendaReg.items) : [];
+  const children = outlineRows.map(row => row.item);
+  const targetParent = childParentId ?? parentId;
+  const targetPath = targetParent ? agendaBuilderPath(targetParent, agendaReg.items) : null;
+  const isSubChild = targetPath?.length === 2;
 
-  const linkedDocIds = cf.id
-    ? linkReg.items.filter(l => l.agenda_id === cf.id).map(l => l.document_id)
+  const attachmentAgendaId = stage === "parent" ? parentId : childMode ? cf.id : null;
+  const linkedDocIds = attachmentAgendaId
+    ? linkReg.items.filter(l => l.agenda_id === attachmentAgendaId).map(l => l.document_id)
     : [];
 
   // ── Validation ────────────────────────────────────────────────────────────
 
   function validateParentFull(): boolean {
-    const errs = validateCompleteAgenda(pf);
+    const errs: Partial<Record<keyof ParentForm, string>> = validateCompleteAgenda(pf);
+    const durationError = validateAgendaDuration(pf.duration_mins, false);
+    if (durationError) errs.duration_mins = durationError;
+    const preferredDateError = validatePreferredAgendaDate(pf.preferred_meeting_date);
+    if (preferredDateError) errs.preferred_meeting_date = preferredDateError;
     if (pf.presenter_user_id && !activeUsers.some(u => u.id === pf.presenter_user_id)) {
       errs.presenter_user_id = "Select an active presenter.";
     }
@@ -464,9 +500,14 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   }
 
   function validateParentTitle(): boolean {
-    if (!pf.title.trim()) { setPErr({ title: "Agenda title is required." }); return false; }
-    setPErr({});
-    return true;
+    const errors: Partial<Record<keyof ParentForm, string>> = {};
+    if (!pf.title.trim()) errors.title = "Agenda title is required.";
+    const durationError = validateAgendaDuration(pf.duration_mins, false);
+    if (durationError) errors.duration_mins = durationError;
+    const preferredDateError = validatePreferredAgendaDate(pf.preferred_meeting_date);
+    if (preferredDateError) errors.preferred_meeting_date = preferredDateError;
+    setPErr(errors);
+    return Object.keys(errors).length === 0;
   }
 
   function validateChild(): boolean {
@@ -474,8 +515,10 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     if (!cf.title.trim()) errs.title = "Title is required.";
     const bare = cf.details.replace(/<[^>]*>/g, "").trim();
     if (!bare)            errs.details = "Discussion details are required.";
-    const dur = parseInt(cf.duration_mins, 10);
-    if (!cf.duration_mins || isNaN(dur) || dur <= 0) errs.duration = "A valid duration in minutes is required.";
+    const durationError = validateAgendaDuration(cf.duration_mins, true);
+    if (durationError) errs.duration = durationError;
+    const preferredDateError = validatePreferredAgendaDate(cf.preferred_meeting_date);
+    if (preferredDateError) errs.preferred_meeting_date = preferredDateError;
     if (!cf.purpose)      errs.purpose = "Purpose is required.";
     setCErr(errs);
     return Object.keys(errs).length === 0;
@@ -495,6 +538,9 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
       presenter_user_id: pf.presenter_user_id,
       description: pf.summary, purpose: pf.purpose,
       owner_user_id: pf.owner_user_id, confidentiality: pf.confidentiality,
+      priority: pf.priority, voting_required: pf.voting_required,
+      estimated_duration: agendaDurationPayload(pf.duration_mins),
+      ...agendaDecisionContextPayload(pf),
     };
   }
 
@@ -511,8 +557,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
       ? await agendaReg.update(id, { ...metadata, approval_status: existing.approval_status, updated_at: now } as never)
       : await agendaReg.add({
           id, agenda_id: id, ...metadata,
-          meeting_id: "", meeting_title: "", proposed_decision: "", priority: "Normal",
-          estimated_duration: "", voting_required: "No", financial_impact: "",
+          meeting_id: "", meeting_title: "",
           submission_date: now.slice(0, 10), approval_status: status,
           created_at: now, agenda_level: 1, display_order: parentItems.length + 1,
         } as never);
@@ -530,6 +575,21 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
 
   async function persistChild(pid: string): Promise<string | null> {
     if (saving || childWriteInFlight.current) return null;
+    const destination = childParentId ?? pid;
+    const parentPath = agendaBuilderPath(destination, agendaReg.items);
+    if (!parentPath || parentPath[0]?.id !== pid || parentPath.length > 2 ||
+        !agendaBuilderCanEdit(parentPath)) {
+      toast.error("Select an editable parent within this agenda. Only three levels are supported.");
+      return null;
+    }
+    if (cf.id) {
+      const existingPath = agendaBuilderPath(cf.id, agendaReg.items);
+      if (!existingPath || existingPath[0]?.id !== pid ||
+          existingPath[existingPath.length - 2]?.id !== parentPath[parentPath.length - 1]?.id) {
+        toast.error("Agenda hierarchy changed. Reopen this item before saving.");
+        return null;
+      }
+    }
     if (savedParent && !EDITABLE_STATUSES.has(savedParent.approval_status)) {
       toast.error("Reopen the parent agenda before editing children."); return null;
     }
@@ -540,7 +600,8 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     setSaving(true);
     try {
       const now = new Date().toISOString();
-      const dur = `${parseInt(cf.duration_mins, 10)} min`;
+      const dur = agendaDurationPayload(cf.duration_mins);
+      const decisionContext = agendaDecisionContextPayload(cf);
       if (cf.id) {
         // Never silently create a new child if an edit points at a stale/missing row.
         if (!agendaReg.items.some(a => a.id === cf.id)) {
@@ -548,10 +609,14 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
         }
         return await saveAgendaChildWithAck(cf.id, () => agendaReg.update(cf.id!, {
           agenda_title: cf.title.trim(), description: cf.details, purpose: cf.purpose,
-          presenter_user_id: cf.presenter_user_id, estimated_duration: dur, updated_at: now,
+          presenter_user_id: cf.presenter_user_id, estimated_duration: dur,
+          priority: cf.priority, voting_required: cf.voting_required, updated_at: now,
+          ...decisionContext,
         } as never));
       }
-      const sibs = agendaReg.items.filter(a => a.parent_agenda_id === pid);
+      const parent = parentPath[parentPath.length - 1];
+      const sibs = agendaBuilderSiblings(parent.id, agendaReg.items);
+      const nextOrder = Math.max(0, ...sibs.map(a => a.display_order ?? 0)) + 1;
       const id = generateId("AGD", agendaReg.items.map(a => a.agenda_id));
       return await saveAgendaChildWithAck(id, () => agendaReg.add({
         id, agenda_id: id, agenda_title: cf.title.trim(), agenda_reference: id,
@@ -560,11 +625,12 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
         agenda_category: "Governance", submitted_by: currentUser.name,
         owner_user_id: savedParent?.owner_user_id ?? "",
         presenter_user_id: cf.presenter_user_id,
-        submitting_division: "", purpose: cf.purpose, proposed_decision: "", priority: "Normal",
+        submitting_division: "", purpose: cf.purpose, priority: cf.priority,
         confidentiality: savedParent?.confidentiality ?? "Internal",
-        estimated_duration: dur, voting_required: "No", financial_impact: "",
+        estimated_duration: dur, voting_required: cf.voting_required,
+        ...decisionContext,
         submission_date: now.slice(0, 10), approval_status: "Draft", created_at: now,
-        parent_agenda_id: pid, agenda_level: 2, display_order: sibs.length + 1,
+        parent_agenda_id: parent.id, agenda_level: parentPath.length + 1, display_order: nextOrder,
       } as never));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to save agenda item. Retry.");
@@ -579,31 +645,71 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
 
   async function linkDoc(docId: string, childAgendaId: string, reportError = true): Promise<boolean> {
     if (linkReg.items.some(l => l.agenda_id === childAgendaId && l.document_id === docId)) return true;
-    if (documentLinkBusy) return false;
+    if (documentLinkInFlight.current) return false;
+    const target = agendaBuilderPath(childAgendaId, agendaReg.items);
+    if (!target || !agendaBuilderCanEdit(target)) {
+      if (reportError) toast.error("Reopen the agenda before attaching documents.");
+      return false;
+    }
+    documentLinkInFlight.current = true;
     const existing = linkReg.items.filter(l => l.agenda_id === childAgendaId);
     const lid = generateId("ADL", linkReg.items.map(l => l.id));
     setDocumentLinkBusy(true);
     try {
+      // Read fresh version metadata from the same authorized registry used by the library.
+      const [docs, versions] = await Promise.all([
+        convayAuth.registry<BoardDocument>("bms.documents", "list"),
+        convayAuth.registry<DocumentVersion>("bms.docversions", "list"),
+      ]);
+      const documents = docs.records.map(r => r.payload);
+      const savedVersions = versions.records.map(r => r.payload);
+      // Keep the previous library attachment workflow for pre-existing
+      // unversioned content. Never represent it as an immutable version.
+      // The new composer path must always prove the exact initial content.
+      const requirePin = !reportError;
+      let versionId: string | undefined;
+      let pin: ReturnType<typeof resolveAgendaAttachmentVersion<BoardDocument, DocumentVersion>> | undefined;
+      try {
+        pin = resolveAgendaAttachmentVersion(docId, documents, savedVersions);
+      } catch (error) {
+        if (requirePin || !legacyAgendaAttachmentAllowed(docId, documents, savedVersions)) throw error;
+      }
+      if (pin) {
+        const content = pin.document.content_type === "editor"
+          ? await documentContentStore.getEditorContent(pin.document.id, pin.versionId)
+          : await documentContentStore.getOriginalFile(pin.document.id, pin.versionId);
+        if (content !== null) versionId = pin.versionId;
+        else if (requirePin || !legacyAgendaAttachmentAllowed(docId, documents, savedVersions)) {
+          throw new Error("This version has no saved immutable content. Save a document version in the library before attaching it.");
+        }
+      }
       const saved = await linkReg.add({
         id: lid, agenda_id: childAgendaId, document_id: docId,
+        ...(versionId ? { document_version_id: versionId } : {}),
         linked_at: new Date().toISOString(), linked_by: currentUser.name,
         is_primary: existing.length === 0, display_order: existing.length + 1,
       } as AgendaDocumentLink);
       if (saved !== true) throw new Error("Document link was not saved in SQL.");
       await linkReg.refresh?.();
-      toast.success("Document linked.");
+      await versionReg.refresh?.();
+      await docReg.refresh?.();
+      if (versionId) toast.success("Document linked.");
+      else toast.info("Document linked without a version pin (legacy library content).");
       return true;
     } catch (error) {
       if (reportError) toast.error(error instanceof Error ? error.message : "Unable to link document.");
       await linkReg.refresh?.().catch(() => undefined);
       return false;
-    } finally { setDocumentLinkBusy(false); }
+    } finally { documentLinkInFlight.current = false; setDocumentLinkBusy(false); }
   }
 
   async function unlinkDoc(docId: string, childAgendaId: string) {
-    if (documentLinkBusy) return;
+    if (documentLinkInFlight.current) return;
+    const target = agendaBuilderPath(childAgendaId, agendaReg.items);
+    if (!target || !agendaBuilderCanEdit(target)) { toast.error("Reopen the agenda before unlinking documents."); return; }
     const link = linkReg.items.find(x => x.agenda_id === childAgendaId && x.document_id === docId);
     if (!link) return;
+    documentLinkInFlight.current = true;
     setDocumentLinkBusy(true);
     try {
       const removed = await linkReg.remove(link.id);
@@ -613,12 +719,12 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to unlink document.");
       await linkReg.refresh?.().catch(() => undefined);
-    } finally { setDocumentLinkBusy(false); }
+    } finally { documentLinkInFlight.current = false; setDocumentLinkBusy(false); }
   }
 
   function toggleDocLink(docId: string) {
-    const cid = cf.id ?? pendingChildIdRef.current;
-    if (!cid || documentLinkBusy) return;
+    const cid = attachmentAgendaId;
+    if (!cid || documentLinkInFlight.current) return;
     if (linkReg.items.some(l => l.agenda_id === cid && l.document_id === docId))
       void unlinkDoc(docId, cid);
     else
@@ -629,10 +735,12 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
 
   async function moveChild(id: string, dir: "up" | "down") {
     if (saving) return;
-    const sibs = [...children];
+    const path = agendaBuilderPath(id, agendaReg.items);
+    if (!path || path[0]?.id !== parentId || path.length < 2 || !agendaBuilderCanEdit(path)) return;
+    const sibs = agendaBuilderSiblings(path[path.length - 2].id, agendaReg.items);
     const idx = sibs.findIndex(c => c.id === id);
     const swi = dir === "up" ? idx - 1 : idx + 1;
-    if (swi < 0 || swi >= sibs.length) return;
+    if (idx < 0 || swi < 0 || swi >= sibs.length || !agendaBuilderCanEdit([sibs[swi]])) return;
     setSaving(true);
     try {
       const firstRevision = agendaReg.getRevision?.(id);
@@ -657,10 +765,14 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   async function removeChild(id: string) {
     if (saving) return;
     const child = agendaReg.items.find(a => a.id === id);
-    if (!child || !EDITABLE_STATUSES.has(child.approval_status)
+    const path = agendaBuilderPath(id, agendaReg.items);
+    if (!child || !path || path[0]?.id !== parentId || path.length < 2 || !agendaBuilderCanEdit(path)
       || (savedParent && !EDITABLE_STATUSES.has(savedParent.approval_status))) {
       toast.error("Only editable draft/reopened child agendas may be removed.");
       return;
+    }
+    if (agendaBuilderHasChildren(id, agendaReg.items)) {
+      toast.error("Remove nested descendants before removing this agenda."); return;
     }
     setSaving(true);
     try {
@@ -693,7 +805,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   // ── Guard child dirty ─────────────────────────────────────────────────────
 
   function withGuard(action: () => void) {
-    if (saving || childWriteInFlight.current) return;
+    if (saving || childWriteInFlight.current || documentLinkInFlight.current || uploaderOpen) return;
     if (cDirty) setPendingFn(() => action);
     else        action();
   }
@@ -724,34 +836,72 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     return cid;
   }
 
+  // The parent and child panels share one acknowledged attachment journey.
+  // Never use a child ID left behind by an earlier editor for a parent upload.
+  async function ensureAttachmentDraft(): Promise<string | null> {
+    if (saving || documentLinkInFlight.current || uploaderOpen) return null;
+    if (stage !== "parent") return ensureChildDraft();
+    if (parentId) {
+      const row = agendaReg.getById(parentId);
+      if (!row || !agendaBuilderCanEdit([row])) {
+        toast.error("Reopen the parent agenda before attaching documents."); return null;
+      }
+      return parentId;
+    }
+    if (!validateParentTitle()) return null;
+    setSaving(true);
+    try {
+      const id = await persistParent("Draft");
+      if (id) setPDirty(false);
+      return id;
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Agenda draft could not be saved.");
+      return null;
+    } finally { setSaving(false); }
+  }
+
   async function handleOpenUploader() {
-    const cid = await ensureChildDraft();
+    const cid = await ensureAttachmentDraft();
     if (!cid) return;
-    pendingChildIdRef.current = cid;
+    uploadTargetRef.current = cid;
     setUploaderOpen(true);
   }
 
   async function handleOpenPicker() {
-    const cid = await ensureChildDraft();
+    if (pickerOpen) { setPickerOpen(false); return; }
+    const cid = await ensureAttachmentDraft();
     if (!cid) return;
-    pendingChildIdRef.current = cid;
-    setPickerOpen(p => !p);
+    setPickerOpen(true);
   }
 
   // ── Open child form ───────────────────────────────────────────────────────
 
-  function openChildForm(child: AgendaSubmission | null) {
+  function openChildForm(child: AgendaSubmission | null, underId?: string) {
+    const destination = child?.parent_agenda_id ?? underId ?? parentId;
+    if (!destination || !parentId) return;
+    const path = agendaBuilderPath(destination, agendaReg.items);
+    if (!path || path[0]?.id !== parentId || path.length > 2 || !agendaBuilderCanEdit(path)) {
+      toast.error("Reopen the parent agenda before changing its children."); return;
+    }
+    if (child && !agendaBuilderCanEdit([child])) {
+      toast.error("Reopen this agenda before editing."); return;
+    }
+    setChildParentId(destination);
+    pendingChildIdRef.current = null;
     if (!child) {
       setCf({ ...EMPTY_CHILD }); setCDirty(false); setCErr({});
     } else {
       const r = child as unknown as Record<string, string>;
       setCf({
+        ...readAgendaDecisionContext(child),
         id:                child.id,
         title:             child.agenda_title ?? "",
         details:           child.description ?? "",
         purpose:           child.purpose ?? "For Information",
         presenter_user_id: r.presenter_user_id ?? "",
-        duration_mins:     String(parseDurMin(child.estimated_duration) || ""),
+        duration_mins:     agendaDurationInput(child.estimated_duration),
+            priority: child.priority || "Normal",
+            voting_required: child.voting_required || "No",
       });
       setCDirty(false); setCErr({});
     }
@@ -775,7 +925,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     try {
       if (await persistParent("Draft")) {
         setPDirty(false);
-        setStage("builder");
+        setStage("builder"); setPickerOpen(false);
       }
     } finally { setSaving(false); }
   }
@@ -834,11 +984,11 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     if (savedParent && !EDITABLE_STATUSES.has(savedParent.approval_status)) {
       toast.error("Reopen this agenda before changing submitted or approved content."); return;
     }
-    if (children.length === 0) {
+    if (children.filter(c => !c.archived_at).length === 0) {
       toast.error("Add at least one child agenda before saving.");
       return;
     }
-    const incomplete = children.filter(c => {
+    const incomplete = children.filter(c => !c.archived_at).filter(c => {
       const bare = (c.description ?? "").replace(/<[^>]*>/g, "").trim();
       return !c.agenda_title?.trim() || !bare || !parseDurMin(c.estimated_duration);
     });
@@ -885,7 +1035,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
   // ── Close guard ───────────────────────────────────────────────────────────
 
   function handleClose() {
-    if (saving) return; // Do not dismiss a pending server write as if it had completed.
+    if (saving || documentLinkInFlight.current || uploaderOpen) return; // Do not dismiss a pending server write as if it had completed.
     if (pDirty || cDirty) { setShowCloseGuard(true); return; }
     onClose();
   }
@@ -925,8 +1075,85 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
 
   // ── Derived display ───────────────────────────────────────────────────────
 
-  const previewDoc = previewDocId ? docReg.items.find(d => d.id === previewDocId) : null;
+  const previewDoc = previewDocId ? docReg.items.find(d => d.id === previewDocId || d.doc_id === previewDocId) : null;
+  const previewVersion = previewDoc && previewVersionId
+    ? resolvePinnedAgendaPreview(previewDoc, previewVersionId, versionReg.items) : undefined;
+  function openAttachmentPreview(docId: string) {
+    const link = linkReg.items.find(l => l.agenda_id === attachmentAgendaId && l.document_id === docId);
+    const doc = docReg.items.find(d => d.id === docId || d.doc_id === docId);
+    if (!doc) { toast.error("Document is unavailable. Refresh and retry."); return; }
+    if (link?.document_version_id && !resolvePinnedAgendaPreview(doc, link.document_version_id, versionReg.items)) {
+      toast.error("The attached version is unavailable. Refresh the document library before retrying."); return;
+    }
+    setPreviewVersionId(link?.document_version_id || undefined);
+    setPreviewDocId(doc.id);
+  }
   const isChildMode = childMode;
+
+  function renderDocumentAttachments() {
+    return (
+    <div style={{ borderTop: "1px solid var(--color-border)", paddingTop: "1.25rem" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
+        <span style={{ fontSize: "0.85rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
+          Documents {linkedDocIds.length > 0 && <span style={{ fontWeight: 400, color: "var(--color-text-secondary)" }}>({linkedDocIds.length})</span>}
+        </span>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button type="button" onClick={handleOpenUploader} disabled={saving || documentLinkBusy || uploaderOpen}
+            style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 12px", borderRadius: 6, border: "1px solid var(--color-border)", background: "var(--color-card)", cursor: "pointer", fontSize: "0.78rem", fontWeight: 500, color: "var(--color-foreground)" }}>
+            <Upload size={12} /> Upload
+          </button>
+          <button type="button" onClick={handleOpenPicker} disabled={saving || documentLinkBusy || uploaderOpen}
+            style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 12px", borderRadius: 6, border: `1px solid ${pickerOpen ? "var(--color-primary)" : "var(--color-border)"}`, background: pickerOpen ? "color-mix(in srgb, var(--color-primary) 6%, var(--color-card))" : "var(--color-card)", cursor: "pointer", fontSize: "0.78rem", fontWeight: 500, color: pickerOpen ? "var(--color-primary)" : "var(--color-foreground)" }}>
+            <BookOpen size={12} /> Library
+          </button>
+        </div>
+      </div>
+       {pickerOpen && (
+        <DocPickerPanel
+          linkedIds={linkedDocIds}
+          onToggle={toggleDocLink}
+          onPreview={openAttachmentPreview}
+          docReg={docReg}
+        />
+      )}
+       {linkedDocIds.length > 0 ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: pickerOpen ? 10 : 0 }}>
+          {linkedDocIds.map(docId => {
+            const doc = docReg.items.find(d => d.id === docId || d.doc_id === docId);
+            const link = linkReg.items.find(l => l.agenda_id === attachmentAgendaId && l.document_id === docId);
+            const pinned = doc && link?.document_version_id ? resolvePinnedAgendaPreview(doc, link.document_version_id, versionReg.items) : undefined;
+            return (
+              <div key={docId} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", border: "1px solid var(--color-border)", borderRadius: 8, background: "var(--color-surface)" }}>
+                <FileText size={14} style={{ color: "var(--color-text-secondary)", flexShrink: 0 }} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: "0.83rem", fontWeight: 500, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {doc?.doc_name ?? doc?.file_name ?? docId}
+                  </div>
+                  <div style={{ fontSize: "0.7rem", color: "var(--color-text-secondary)", marginTop: 1 }}>
+                    {[doc?.doc_type, doc?.file_format, link?.document_version_id ? (pinned ? `v${pinned.version_number}` : "Attached version unavailable") : "Legacy unpinned attachment", doc?.approval_status].filter(Boolean).join(" · ")}
+                  </div>
+                </div>
+                <button type="button" onClick={() => openAttachmentPreview(docId)} title="Preview"
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: "4px", color: "var(--color-text-secondary)", borderRadius: 4, display: "flex" }}>
+                  <Eye size={13} />
+                </button>
+                <button type="button" onClick={() => { const cid = attachmentAgendaId; if (cid) void unlinkDoc(docId, cid); }} title="Unlink"
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: "4px", color: "var(--color-text-secondary)", borderRadius: 4, display: "flex" }}>
+                  <X size={13} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : !pickerOpen && (
+        <p style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)", margin: 0, padding: "8px 0" }}>
+          No documents attached yet.
+        </p>
+      )}
+    </div>
+
+    );
+  }
 
   // ── Render ────────────────────────────────────────────────────────────────
 
@@ -1014,6 +1241,31 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                 {pErr.purpose && <p style={{ color: "#ef4444", fontSize: "0.73rem", margin: "3px 0 0" }}>{pErr.purpose}</p>}
               </div>
 
+              <AppSelectField id="afm-priority" label="Priority"
+                value={pf.priority} options={Array.from(new Set([...PRIORITIES, pf.priority]))}
+                onChange={v => { setPf(p => ({ ...p, priority: v })); setPDirty(true); }} />
+              <AppSelectField id="afm-voting" label="Voting Required"
+                value={pf.voting_required} options={Array.from(new Set(["Yes", "No", pf.voting_required]))}
+                onChange={v => { setPf(p => ({ ...p, voting_required: v })); setPDirty(true); }} />
+              <AppTextField id="afm-parent-duration" label="Estimated Duration (minutes)"
+                value={pf.duration_mins} inputMode="numeric"
+                helper="Optional — time for this agenda itself, excluding child agendas."
+                error={pErr.duration_mins}
+                onChange={v => { setPf(p => ({ ...p, duration_mins: v })); setPDirty(true); setPErr(e => ({...e, duration_mins: undefined})); }} />
+
+              <AppDateField id="afm-preferred-meeting-date" label="Preferred meeting date"
+                value={pf.preferred_meeting_date} error={pErr.preferred_meeting_date}
+                helper="Optional preference only — does not schedule a meeting."
+                onChange={v => { setPf(p => ({ ...p, preferred_meeting_date: v })); setPDirty(true); setPErr(e => ({ ...e, preferred_meeting_date: undefined })); }} />
+              <AppTextArea id="afm-proposed-decision" label="Proposed decision"
+                value={pf.proposed_decision} rows={2}
+                helper="Optional — the decision being requested from the board."
+                onChange={v => { setPf(p => ({ ...p, proposed_decision: v })); setPDirty(true); }} />
+              <AppTextArea id="afm-financial-impact" label="Financial impact"
+                value={pf.financial_impact} rows={2}
+                helper="Optional context only — no accounting transaction is created."
+                onChange={v => { setPf(p => ({ ...p, financial_impact: v })); setPDirty(true); }} />
+
               {/* Background/Summary */}
               <AppTextArea
                 id="afm-summary"
@@ -1047,6 +1299,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                 />
                 {pErr.confidentiality && <p style={{ color: "#ef4444", fontSize: "0.73rem", margin: "3px 0 0" }}>{pErr.confidentiality}</p>}
               </div>
+              {renderDocumentAttachments()}
             </div>
           </div>
         </div>
@@ -1077,7 +1330,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                 {savedParent && <StatusBadge value={savedParent.approval_status} />}
                 {pDirty && <span style={{ fontSize: "0.65rem", fontWeight: 700, color: "#f59e0b", display: "flex", alignItems: "center", gap: 3 }}>● unsaved</span>}
               </div>
-              <Button variant="ghost" size="sm" onClick={() => withGuard(() => setStage("parent"))}>
+              <Button variant="ghost" size="sm" onClick={() => withGuard(() => { setStage("parent"); setPickerOpen(false); })}>
                 Edit Parent Details
               </Button>
               {children.length > 0 && (
@@ -1096,14 +1349,19 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                   <span style={{ fontSize: "0.72rem" }}>Click the button below to add one.</span>
                 </p>
               )}
-              {children.map((child, i) => {
+              {outlineRows.map(({ item: child, outline, level }) => {
+                const path = agendaBuilderPath(child.id, agendaReg.items);
+                const sibs = path && path.length > 1 ? agendaBuilderSiblings(path[path.length - 2].id, agendaReg.items) : [];
+                const i = sibs.findIndex(c => c.id === child.id);
+                const editable = !!path && agendaBuilderCanEdit(path);
+                const canMoveUp = editable && i > 0 && agendaBuilderCanEdit([sibs[i - 1]]);
+                const canMoveDown = editable && i >= 0 && i < sibs.length - 1 && agendaBuilderCanEdit([sibs[i + 1]]);
                 const isSelected = cf.id === child.id && isChildMode;
-                const isNew      = !cf.id && isChildMode && i === -1; // never true, just guard
                 const docCt      = linkReg.items.filter(l => l.agenda_id === child.id).length;
                 const durMin     = parseDurMin(child.estimated_duration);
                 const isMenuOpen = menuChildId === child.id;
                 return (
-                  <div key={child.id} data-cmenu={child.id} style={{ position: "relative", marginBottom: 4 }}>
+                  <div key={child.id} data-cmenu={child.id} style={{ position: "relative", marginBottom: 4, marginInlineStart: level > 2 ? 12 : 0 }}>
                     <div
                       onClick={() => withGuard(() => openChildForm(child))}
                       style={{
@@ -1118,17 +1376,17 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                       {/* Number + title row */}
                       <div style={{ display: "flex", alignItems: "flex-start", gap: 6, marginBottom: 5 }}>
                         <div style={{ display: "flex", flexDirection: "column", gap: 1, flexShrink: 0, marginTop: 1 }} onClick={e => e.stopPropagation()}>
-                          <button disabled={i === 0} onClick={() => moveChild(child.id, "up")} aria-label="Move up"
+                          <button disabled={!canMoveUp || saving} onClick={() => moveChild(child.id, "up")} aria-label="Move up"
                             style={{ background: "none", border: "none", cursor: i === 0 ? "default" : "pointer", padding: "1px", color: i === 0 ? "var(--color-border)" : "var(--color-text-secondary)", display: "flex", borderRadius: 3 }}>
                             <ChevronUp size={10} />
                           </button>
-                          <button disabled={i === children.length - 1} onClick={() => moveChild(child.id, "down")} aria-label="Move down"
+                          <button disabled={!canMoveDown || saving} onClick={() => moveChild(child.id, "down")} aria-label="Move down"
                             style={{ background: "none", border: "none", cursor: i === children.length - 1 ? "default" : "pointer", padding: "1px", color: i === children.length - 1 ? "var(--color-border)" : "var(--color-text-secondary)", display: "flex", borderRadius: 3 }}>
                             <ChevronDown size={10} />
                           </button>
                         </div>
                         <span style={{ fontSize: "0.68rem", fontWeight: 700, color: isSelected ? "var(--color-primary)" : "var(--color-text-secondary)", flexShrink: 0, paddingTop: 2, minWidth: 24 }}>
-                          {parentNum}.{i + 1}
+                          {outline}
                         </span>
                         <span style={{ flex: 1, fontSize: "0.82rem", fontWeight: 600, color: "var(--color-text-primary)", lineHeight: 1.3, wordBreak: "break-word", minWidth: 0 }}>
                           {child.agenda_title || <span style={{ color: "var(--color-text-secondary)", fontStyle: "italic", fontWeight: 400 }}>Untitled</span>}
@@ -1162,10 +1420,11 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                         onClick={e => e.stopPropagation()}
                       >
                         {[
-                          { label: "Edit",      action: () => { withGuard(() => openChildForm(child)); setMenuChildId(null); } },
-                          { label: "Move Up",   action: () => { moveChild(child.id, "up");   setMenuChildId(null); }, disabled: i === 0 },
-                          { label: "Move Down", action: () => { moveChild(child.id, "down"); setMenuChildId(null); }, disabled: i === children.length - 1 },
-                          { label: "Remove",    action: () => { setRemoveTargetId(child.id); setMenuChildId(null); }, danger: true },
+                          { label: "Edit",      action: () => { withGuard(() => openChildForm(child)); setMenuChildId(null); }, disabled: !editable },
+                          ...(level === 2 ? [{ label: "Add Sub-child Agenda", action: () => { withGuard(() => openChildForm(null, child.id)); setMenuChildId(null); }, disabled: !editable }] : []),
+                          { label: "Move Up",   action: () => { moveChild(child.id, "up");   setMenuChildId(null); }, disabled: !canMoveUp },
+                          { label: "Move Down", action: () => { moveChild(child.id, "down"); setMenuChildId(null); }, disabled: !canMoveDown },
+                          { label: "Remove",    action: () => { setRemoveTargetId(child.id); setMenuChildId(null); }, danger: true, disabled: !editable || agendaBuilderHasChildren(child.id, agendaReg.items) },
                         ].map(item => (
                           <button key={item.label} onClick={item.action} disabled={item.disabled}
                             style={{ display: "block", width: "100%", textAlign: "left", background: "none", border: "none",
@@ -1248,9 +1507,10 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                   <span style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)", maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {parentTitle}
                   </span>
+                  {isSubChild && <><span aria-hidden="true">›</span><span style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>{targetPath?.[1]?.agenda_title}</span></>}
                   <span style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>›</span>
                   <span style={{ fontSize: "0.72rem", fontWeight: 600, color: "var(--color-primary)" }}>
-                    {!cf.id ? "New Child Agenda" : "Edit Child Agenda"}
+                    {!cf.id ? (isSubChild ? "New Sub-child Agenda" : "New Child Agenda") : (isSubChild ? "Edit Sub-child Agenda" : "Edit Child Agenda")}
                   </span>
                   {!cf.id && (
                     <span style={{ marginLeft: "auto", fontSize: "0.7rem", color: "var(--color-text-secondary)", background: "var(--color-muted)", padding: "2px 8px", borderRadius: 4 }}>
@@ -1322,6 +1582,25 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                         />
                       </div>
 
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+                        <AppSelectField id="afm-child-priority" label="Priority"
+                          value={cf.priority} options={Array.from(new Set([...PRIORITIES, cf.priority]))}
+                          onChange={v => { setCf(p => ({ ...p, priority: v })); setCDirty(true); }} />
+                        <AppSelectField id="afm-child-voting" label="Voting Required"
+                          value={cf.voting_required} options={Array.from(new Set(["Yes", "No", cf.voting_required]))}
+                          onChange={v => { setCf(p => ({ ...p, voting_required: v })); setCDirty(true); }} />
+                      </div>
+                      <AppDateField id="afm-child-preferred-meeting-date" label="Preferred meeting date"
+                        value={cf.preferred_meeting_date} error={cErr.preferred_meeting_date}
+                        helper="Optional preference only — does not schedule a meeting."
+                        onChange={v => { setCf(p => ({ ...p, preferred_meeting_date: v })); setCDirty(true); setCErr(e => ({ ...e, preferred_meeting_date: undefined })); }} />
+                      <AppTextArea id="afm-child-proposed-decision" label="Proposed decision"
+                        value={cf.proposed_decision} rows={2}
+                        onChange={v => { setCf(p => ({ ...p, proposed_decision: v })); setCDirty(true); }} />
+                      <AppTextArea id="afm-child-financial-impact" label="Financial impact"
+                        value={cf.financial_impact} rows={2}
+                        helper="Optional context only — no accounting transaction is created."
+                        onChange={v => { setCf(p => ({ ...p, financial_impact: v })); setCDirty(true); }} />
                       {/* Duration */}
                       <div>
                         <label style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--color-foreground)", display: "block", marginBottom: 5 }}>
@@ -1351,68 +1630,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                         {cErr.duration && <p style={{ color: "#ef4444", fontSize: "0.73rem", margin: "4px 0 0" }}>{cErr.duration}</p>}
                       </div>
 
-                      {/* Document Attachments — always visible; auto-drafts child on first attach */}
-                      <div style={{ borderTop: "1px solid var(--color-border)", paddingTop: "1.25rem" }}>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
-                          <span style={{ fontSize: "0.85rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
-                            Documents {linkedDocIds.length > 0 && <span style={{ fontWeight: 400, color: "var(--color-text-secondary)" }}>({linkedDocIds.length})</span>}
-                          </span>
-                          <div style={{ display: "flex", gap: 6 }}>
-                            <button type="button" onClick={handleOpenUploader} disabled={saving}
-                              style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 12px", borderRadius: 6, border: "1px solid var(--color-border)", background: "var(--color-card)", cursor: "pointer", fontSize: "0.78rem", fontWeight: 500, color: "var(--color-foreground)" }}>
-                              <Upload size={12} /> Upload
-                            </button>
-                            <button type="button" onClick={handleOpenPicker} disabled={saving}
-                              style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 12px", borderRadius: 6, border: `1px solid ${pickerOpen ? "var(--color-primary)" : "var(--color-border)"}`, background: pickerOpen ? "color-mix(in srgb, var(--color-primary) 6%, var(--color-card))" : "var(--color-card)", cursor: "pointer", fontSize: "0.78rem", fontWeight: 500, color: pickerOpen ? "var(--color-primary)" : "var(--color-foreground)" }}>
-                              <BookOpen size={12} /> Library
-                            </button>
-                          </div>
-                        </div>
-
-                        {pickerOpen && (
-                          <DocPickerPanel
-                            linkedIds={linkedDocIds}
-                            onToggle={toggleDocLink}
-                            onPreview={id => setPreviewDocId(id)}
-                            docReg={docReg}
-                          />
-                        )}
-
-                        {linkedDocIds.length > 0 ? (
-                          <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: pickerOpen ? 10 : 0 }}>
-                            {linkedDocIds.map(docId => {
-                              const doc = docReg.items.find(d => d.id === docId);
-                              if (!doc) return null;
-                              return (
-                                <div key={docId} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", border: "1px solid var(--color-border)", borderRadius: 8, background: "var(--color-surface)" }}>
-                                  <FileText size={14} style={{ color: "var(--color-text-secondary)", flexShrink: 0 }} />
-                                  <div style={{ flex: 1, minWidth: 0 }}>
-                                    <div style={{ fontSize: "0.83rem", fontWeight: 500, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                      {doc.doc_name ?? doc.file_name ?? docId}
-                                    </div>
-                                    <div style={{ fontSize: "0.7rem", color: "var(--color-text-secondary)", marginTop: 1 }}>
-                                      {[doc.doc_type, doc.file_format, doc.version ? `v${doc.version}` : null, doc.approval_status].filter(Boolean).join(" · ")}
-                                    </div>
-                                  </div>
-                                  <button type="button" onClick={() => setPreviewDocId(docId)} title="Preview"
-                                    style={{ background: "none", border: "none", cursor: "pointer", padding: "4px", color: "var(--color-text-secondary)", borderRadius: 4, display: "flex" }}>
-                                    <Eye size={13} />
-                                  </button>
-                                  <button type="button" onClick={() => { const cid = cf.id ?? pendingChildIdRef.current; if (cid) unlinkDoc(docId, cid); }} title="Unlink"
-                                    style={{ background: "none", border: "none", cursor: "pointer", padding: "4px", color: "var(--color-text-secondary)", borderRadius: 4, display: "flex" }}>
-                                    <X size={13} />
-                                  </button>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        ) : !pickerOpen && (
-                          <p style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)", margin: 0, padding: "8px 0" }}>
-                            No documents attached yet.
-                          </p>
-                        )}
-                      </div>
-
+                      {renderDocumentAttachments()}
                     </div>
                   </div>
                 </div>
@@ -1425,34 +1643,34 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
     </AppModal>
 
     {/* Document preview */}
-    {previewDocId && (
+    {previewDocId && (!previewVersionId || previewVersion) && (
       <UnifiedDocumentViewer
-        source={{ kind: "stored", documentId: previewDocId }}
+        source={{ kind: "stored", documentId: previewDocId, versionId: previewVersionId }}
         title={previewDoc?.doc_name ?? previewDoc?.file_name ?? previewDocId}
-        version={previewDoc?.version}
+        version={previewVersionId ? previewVersion?.version_number : previewDoc?.version}
         documentId={previewDocId}
         mimeType={previewDoc?.mime_type}
         fileName={previewDoc?.file_name}
-        onClose={() => setPreviewDocId(null)}
+        onClose={() => { setPreviewDocId(null); setPreviewVersionId(undefined); }}
       />
     )}
 
     {/* Upload new document */}
     <DocumentComposerModal
       open={uploaderOpen}
-      onClose={() => setUploaderOpen(false)}
+      onClose={() => { setUploaderOpen(false); uploadTargetRef.current = null; }}
       initialSource="upload"
       sourceModule="agenda"
-      initialAgendaId={cf.id ?? null}
+      initialAgendaId={uploadTargetRef.current ?? attachmentAgendaId ?? null}
       onCreated={async docId => {
         try {
-          const cid = cf.id ?? pendingChildIdRef.current;
+          const cid = uploadTargetRef.current;
           await requireAgendaDocumentLinkAck(docId, cid, (documentId, agendaId) =>
             linkDoc(documentId, agendaId, false));
         } finally {
           // A successfully saved document stays in the library even if linking
           // fails; closing the composer exposes the existing retry picker.
-          setUploaderOpen(false);
+          setUploaderOpen(false); uploadTargetRef.current = null;
         }
       }}
     />

@@ -238,6 +238,8 @@ export interface AgendaSubmission {
   archived_at?: string;
   archived_by?: string;
   submission_status?: string;
+  /** Author preference, never the authoritative scheduled date. */
+  preferred_meeting_date?: string;
   meeting_date?: string;
 }
 
@@ -2733,6 +2735,8 @@ export interface MeetingAgendaLink extends EntityRecord {
   display_order: number;
   added_at: string;
   added_by: string;
+  approved_version_no?: number;
+  approved_content_sha256?: string;
 }
 
 const SEED_MEETING_AGENDA_LINKS: MeetingAgendaLink[] = [

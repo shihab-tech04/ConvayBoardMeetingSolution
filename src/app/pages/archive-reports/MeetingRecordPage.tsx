@@ -1,5 +1,6 @@
+import { legacyNamedArchiveVotes, recordedVoteCount } from "./legacyArchiveVoteView";
 import React from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { recordListState } from "./recordListState";
 import { normalizeRecordedQuorum } from "./recordedQuorumStatus";
 import {
@@ -15,6 +16,18 @@ import { SavedMeetingTemplatePanel } from "../meetings/templateEngine/SavedMeeti
 import { buildPhaseLinkedOptions } from "../meetings/templateEngine/phaseAnswerFields";
 import { hasSavedTemplateMetadata, mayViewSavedTemplate, type SavedMeetingTemplateRecord } from "../meetings/templateEngine/savedMeetingTemplate";
 import { useBmsUserRegistry } from "../../data/bmsUsers";
+import {
+  promoteTemporaryAgendaToStudio,
+  selectBindableApprovedAgendaVersion,
+  validateTemporaryAgendaForPromotion,
+  type TemporaryAgendaWithProvenance,
+} from "../../components/agenda/studio/agendaLifecycleIntegration";
+import {
+  createAgendaStudioRpcClient,
+  createStudioRequestId,
+} from "../../components/agenda/studio/agendaStudioApi";
+import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
+import { resolveMeetingProjectedAgendaRoot } from "../return-register/meetingAgendaProjection";
 import {
   ArrowLeft, Users, Calendar, FileText, Mic, Video,
   MessageSquare, Vote, CheckSquare, BookOpen, Clock,
@@ -170,9 +183,11 @@ export function MeetingRecordPage() {
   const [revisionMinutesId, setRevisionMinutesId] = useState<string | null>(null);
   const [revisionInstructions, setRevisionInstructions] = useState("");
   const access = useAccessSnapshot();
+  const currentUser = useCurrentUser();
   const canApproveMinutes = access.loaded && (access.is_super_admin || access.effective_permissions.includes("min_approve"));
   const canEditMinutes = access.loaded && (access.is_super_admin || access.effective_permissions.includes("min_create"));
   const [tempAgendaParent, setTempAgendaParent] = useState<Record<string, string>>({});
+  const tempPromoReqIdsRef = useRef<Record<string, string>>({});
 
   const meetingReg     = useMeetingRegistry();
   const participantReg = useParticipantRegistry();
@@ -434,15 +449,96 @@ export function MeetingRecordPage() {
     <>
       {meetingAgendas.length === 0 ? (
         <EmptyState icon={BookOpen} message="No agendas linked to this meeting." />
-      ) : meetingAgendas.map(a => {
-        const docIds = agendaDocLinks.items.filter(l => l.agenda_id === a.id).map(l => l.document_id);
-        const docs = documentReg.items.filter(d => docIds.includes(d.id));
+      ) : meetingAgendas.map(rawAgenda => {
+        const isStudio = isStudioManagedAgendaTree(rawAgenda, agendaReg.items);
+        const linkRow = agendaLinks.items.find(
+          l => l.meeting_id === mid && (l.agenda_id === rawAgenda.id || l.agenda_id === rawAgenda.agenda_id),
+        );
+        const linkPinnedVer = linkRow?.approved_version_no;
+        const linkPinnedSha =
+          linkRow?.approved_content_sha256 ??
+          (linkRow as { snapshot_sha256?: string } | undefined)?.snapshot_sha256;
+        const pinOpts =
+          linkPinnedVer !== undefined || linkPinnedSha !== undefined
+            ? {
+                pinnedVersionNo: linkPinnedVer,
+                pinnedContentSha256: linkPinnedSha,
+              }
+            : undefined;
+        const hasValidStudioPins =
+          !isStudio ||
+          (linkPinnedVer !== undefined &&
+            Number.isInteger(linkPinnedVer) &&
+            linkPinnedVer >= 1 &&
+            typeof linkPinnedSha === "string" &&
+            /^[0-9a-f]{64}$/i.test(linkPinnedSha));
+        const studioBind =
+          isStudio && hasValidStudioPins
+            ? selectBindableApprovedAgendaVersion(rawAgenda, undefined, pinOpts)
+            : null;
+        if (isStudio && (!hasValidStudioPins || !studioBind?.eligible || !studioBind.candidate)) {
+          return (
+            <SectionCard key={rawAgenda.id} title={`Agenda ${rawAgenda.agenda_id || rawAgenda.id} — Snapshot Unverified`}>
+              <p style={{ fontSize: "0.82rem", color: "var(--color-destructive, #dc2626)", margin: 0 }}>
+                {!hasValidStudioPins
+                  ? "This Studio-managed meeting agenda link is missing its required approved_version_no or approved_content_sha256 pin. Mutable working draft data is blocked."
+                  : studioBind && !studioBind.eligible
+                    ? studioBind.reason
+                    : "Approved version snapshot could not be verified."}
+              </p>
+            </SectionCard>
+          );
+        }
+        const a = resolveMeetingProjectedAgendaRoot(rawAgenda, agendaReg.items, pinOpts);
+        const pinnedVer =
+          linkPinnedVer ??
+          (studioBind?.eligible && studioBind.candidate ? studioBind.candidate.approvedVersionNo : undefined);
+        const pinnedDocBadges: Array<{ key: string; label: string }> =
+          studioBind?.eligible && studioBind.candidate
+            ? (studioBind.candidate.approvedSnapshot.attachment_links ?? [])
+                .filter(
+                  l =>
+                    (l as { origin?: string }).origin !== "staged" &&
+                    typeof l.document_id === "string" &&
+                    Boolean(l.document_id),
+                )
+                .map((l, idx) => {
+                  const docId = String(l.document_id);
+                  const pinnedVerId = String(
+                    l.document_version_id ?? (l as { version_id?: string }).version_id ?? "",
+                  );
+                  const matchedDoc = documentReg.items.find(
+                    d => d.id === docId || (d.doc_id && d.doc_id === docId),
+                  );
+                  const baseTitle =
+                    matchedDoc?.document_title ?? matchedDoc?.doc_name ?? matchedDoc?.file_name ?? docId;
+                  return {
+                    key: `${docId}-${pinnedVerId || idx}`,
+                    label: pinnedVerId ? `${baseTitle} (${pinnedVerId})` : baseTitle,
+                  };
+                })
+            : agendaDocLinks.items
+                .filter(l => l.agenda_id === a.id)
+                .map(l => {
+                  const matchedDoc = documentReg.items.find(
+                    d => d.id === l.document_id || (d.doc_id && d.doc_id === l.document_id),
+                  );
+                  const baseTitle =
+                    matchedDoc?.document_title ??
+                    matchedDoc?.doc_name ??
+                    matchedDoc?.file_name ??
+                    l.document_id;
+                  return {
+                    key: l.id || l.document_id,
+                    label: l.document_version_id ? `${baseTitle} (${l.document_version_id})` : baseTitle,
+                  };
+                });
         return (
           <SectionCard key={a.id} title={a.agenda_title}>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem", marginBottom: "0.75rem" }}>
               <div>
                 <KV label="Agenda ID"    value={a.agenda_id} />
-                <KV label="Status"       value={a.approval_status} />
+                <KV label="Status"       value={pinnedVer !== undefined ? `${a.approval_status} (v${pinnedVer})` : a.approval_status} />
                 <KV label="Category"     value={a.agenda_category} />
                 <KV label="Purpose"      value={a.purpose} />
               </div>
@@ -453,13 +549,13 @@ export function MeetingRecordPage() {
                 <KV label="Priority"     value={a.priority} />
               </div>
             </div>
-            {docs.length > 0 && (
+            {pinnedDocBadges.length > 0 && (
               <div>
                 <p style={{ fontSize: "0.72rem", fontWeight: 700, color: "var(--color-muted-foreground)", marginBottom: "0.4rem", textTransform: "uppercase", letterSpacing: "0.05em" }}>Attached Documents</p>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
-                  {docs.map(d => (
-                    <span key={d.id} style={{ fontSize: "0.75rem", padding: "2px 10px", borderRadius: 6, background: "var(--color-muted)", border: "1px solid var(--color-border)" }}>
-                      {d.document_title ?? d.file_name ?? d.id}
+                  {pinnedDocBadges.map(b => (
+                    <span key={b.key} style={{ fontSize: "0.75rem", padding: "2px 10px", borderRadius: 6, background: "var(--color-muted)", border: "1px solid var(--color-border)" }}>
+                      {b.label}
                     </span>
                   ))}
                 </div>
@@ -557,6 +653,8 @@ export function MeetingRecordPage() {
   };
 
   const renderMotions = () => {
+    if (motionReg.error || voteReg.error) return <EmptyState icon={Vote} message="Motion and vote history unavailable. Refresh before continuing." />;
+    if (motionReg.loading || voteReg.loading) return <EmptyState icon={Vote} message="Loading motion and vote history…" />;
     if (meetingMotions.length === 0 && meetingVotes.length === 0) {
       return <EmptyState icon={Vote} message="No motions recorded for this meeting." />;
     }
@@ -565,11 +663,12 @@ export function MeetingRecordPage() {
         {meetingMotions.length === 0 ? (
           <EmptyState icon={Vote} message="No motions recorded for this meeting." />
         ) : meetingMotions.map(motion => {
-          const votes = votesByMotion[motion.id] ?? [];
-          const forCount     = parseInt(motion.votes_for)    || votes.filter(v => v.vote === "For").length;
-          const againstCount = parseInt(motion.votes_against) || votes.filter(v => v.vote === "Against").length;
-          const abstainCount = parseInt(motion.abstentions)  || votes.filter(v => v.vote === "Abstain" || v.vote === "Abstained").length;
-          const total        = forCount + againstCount + abstainCount || 1;
+          const votes = legacyNamedArchiveVotes(votesByMotion[motion.id] ?? []);
+          const forCount = recordedVoteCount(motion.votes_for);
+          const againstCount = recordedVoteCount(motion.votes_against);
+          const abstainCount = recordedVoteCount(motion.abstentions);
+          const totalsKnown = forCount !== null && againstCount !== null && abstainCount !== null;
+          const total = (forCount ?? 0) + (againstCount ?? 0) + (abstainCount ?? 0);
           const passed = motion.status === "Passed";
           const rejected = motion.status === "Rejected" || motion.status === "Failed";
 
@@ -597,14 +696,14 @@ export function MeetingRecordPage() {
               {/* Vote progress */}
               <div style={{ background: "var(--color-muted)", borderRadius: 8, padding: "0.85rem 1rem", marginBottom: votes.length > 0 ? "0.85rem" : 0 }}>
                 <p style={{ margin: "0 0 0.65rem", fontSize: "0.7rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--color-muted-foreground)" }}>
-                  Vote Results — {forCount + againstCount + abstainCount} vote{forCount + againstCount + abstainCount !== 1 ? "s" : ""} cast
+                  Vote Results — {totalsKnown ? `${total} vote${total !== 1 ? "s" : ""} cast` : "Recorded totals unavailable"}
                 </p>
-                {[
+                {totalsKnown && [
                   { label: "For",     count: forCount,     color: "#22c55e" },
                   { label: "Against", count: againstCount, color: "#ef4444" },
                   { label: "Abstain", count: abstainCount, color: "#94a3b8" },
                 ].map(({ label, count, color }) => {
-                  const pct = total > 0 ? (count / total) * 100 : 0;
+                  const pct = total > 0 ? ((count ?? 0) / total) * 100 : 0;
                   return (
                     <div key={label} style={{ display: "flex", alignItems: "center", gap: "0.65rem", marginBottom: "0.4rem" }}>
                       <span style={{ minWidth: 52, fontSize: "0.75rem", fontWeight: 600, color }}>{label}</span>
@@ -955,13 +1054,111 @@ export function MeetingRecordPage() {
                         <button
                           style={{ marginLeft: "0.5rem", padding: "0.3rem 0.75rem", borderRadius: 6, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.78rem", fontWeight: 600 }}
                           onClick={async () => {
-                            const parentId = tempAgendaParent[a.id];
-                            const saved = await agendaReg.update(a.id, {
-                              is_temporary: false,
-                              parent_agenda_id: parentId || undefined,
-                              approval_status: "Approved",
-                            } as never);
-                            if (saved !== false) toast.success("Temporary agenda promoted to permanent.");
+                            const tempCandidate: TemporaryAgendaWithProvenance = {
+                              ...(a as TemporaryAgendaWithProvenance),
+                              source_meeting_id:
+                                (a as TemporaryAgendaWithProvenance).source_meeting_id ??
+                                a.meeting_id ??
+                                meeting?.meeting_id ??
+                                meeting?.id ??
+                                meetingId ??
+                                null,
+                            };
+                            const validation = validateTemporaryAgendaForPromotion(
+                              tempCandidate,
+                              agendaReg.items as TemporaryAgendaWithProvenance[],
+                            );
+                            if (!validation.valid) {
+                              toast.error(validation.reason);
+                              return;
+                            }
+                            const promoTenantId =
+                              (a as { tenant_id?: string | null }).tenant_id ??
+                              (meeting as { tenant_id?: string | null } | undefined)?.tenant_id ??
+                              null;
+                            const promoScopeKey = `${promoTenantId ?? "default"}::${currentUser.id ?? "anon"}`;
+                            const rpcClient = createAgendaStudioRpcClient();
+                            const capabilities = await rpcClient.probeCapabilities(promoScopeKey);
+                            if (!capabilities.rpcAvailable || !capabilities.c16TempPromoteAvailable) {
+                              toast.error(
+                                "Temporary agenda promotion requires the Agenda Studio C16 backend service. Direct approval bypass is disabled.",
+                              );
+                              return;
+                            }
+                            const rawRev =
+                              (a as { revision?: string | number; row_revision?: string | number }).revision ??
+                              (a as { row_revision?: string | number }).row_revision;
+                            const expectedRevision =
+                              typeof rawRev === "number" && Number.isSafeInteger(rawRev) && rawRev >= 0
+                                ? String(rawRev)
+                                : typeof rawRev === "string" && /^\d+$/.test(rawRev.trim())
+                                  ? rawRev.trim()
+                                  : null;
+                            if (!expectedRevision) {
+                              toast.error(
+                                "Authoritative source revision is missing; reload the meeting record before promoting.",
+                              );
+                              return;
+                            }
+                            const stableReqId =
+                              (tempPromoReqIdsRef.current[a.id] ??= createStudioRequestId());
+                            const result = await promoteTemporaryAgendaToStudio({
+                              rpcClient,
+                              capabilities,
+                              tempAgenda: tempCandidate,
+                              allAgendas: agendaReg.items as TemporaryAgendaWithProvenance[],
+                              expectedRevision,
+                              tenantId: promoTenantId,
+                              requestId: stableReqId,
+                            });
+                            if (!result.ok) {
+                              toast.error(result.error);
+                              return;
+                            }
+                            // Verify persisted readback of BOTH original temp record and promoted Studio Draft before clearing requestId.
+                            let readbackVerified = false;
+                            try {
+                              const persistedRes = await convayAuth.registry<TemporaryAgendaWithProvenance>(
+                                "bms.agendas",
+                                "list",
+                              );
+                              const persistedItems = persistedRes.records.map((r) => r.payload);
+                              const persistedSource = persistedItems.find(
+                                (item) => item.id === a.id || item.agenda_id === a.id,
+                              );
+                              const persistedPromoted = persistedItems.find(
+                                (item) =>
+                                  item.id === result.promotedAgendaId ||
+                                  item.agenda_id === result.promotedAgendaId,
+                              );
+                              const sourceMeetingPersisted = (
+                                persistedSource?.source_meeting_id ??
+                                persistedSource?.meeting_id ??
+                                ""
+                              ).trim();
+                              const promotedStatus = (persistedPromoted?.approval_status ?? "").trim();
+                              readbackVerified = Boolean(
+                                persistedSource &&
+                                  persistedSource.is_temporary === true &&
+                                  sourceMeetingPersisted === result.sourceMeetingId &&
+                                  persistedPromoted &&
+                                  persistedPromoted.is_temporary !== true &&
+                                  (promotedStatus === "Draft" || promotedStatus === "Incomplete"),
+                              );
+                            } catch {
+                              readbackVerified = false;
+                            }
+                            if (!readbackVerified) {
+                              toast.error(
+                                "Promotion response could not be verified in persisted records. Retry safely to confirm.",
+                              );
+                              return;
+                            }
+                            delete tempPromoReqIdsRef.current[a.id];
+                            await agendaReg.refresh?.();
+                            toast.success(
+                              `Temporary agenda promoted to formal Agenda Studio draft (${result.promotedAgendaId}). Original meeting record preserved.`,
+                            );
                           }}
                         >
                           Make Permanent
@@ -969,22 +1166,45 @@ export function MeetingRecordPage() {
                       </div>
                     )}
                   </div>
-                  {canAct && (
+                  {canAct &&
+                    !(a as TemporaryAgendaWithProvenance).promoted_agenda_id &&
+                    !isStudioManagedAgendaTree(a, agendaReg.items) && (
                     <div style={{ display: "flex", gap: "0.4rem", flexShrink: 0 }}>
                       <button
-                        onClick={async () => { const saved = await agendaReg.update(a.id, { approval_status: "Approved" } as never); if (saved !== false) toast.success("Temporary agenda approved."); }}
+                        onClick={async () => {
+                          if ((a as TemporaryAgendaWithProvenance).promoted_agenda_id || isStudioManagedAgendaTree(a, agendaReg.items)) {
+                            toast.error("Promoted or Studio-managed agendas must use the formal Agenda Studio workflow.");
+                            return;
+                          }
+                          const saved = await agendaReg.update(a.id, { approval_status: "Approved" } as never);
+                          if (saved !== false) toast.success("Temporary agenda approved.");
+                        }}
                         style={{ padding: "0.3rem 0.65rem", borderRadius: 6, background: "#22c55e22", color: "#22c55e", border: "1px solid #22c55e44", cursor: "pointer", fontSize: "0.75rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}
                       >
                         <CheckCircle size={12} /> Approve
                       </button>
                       <button
-                        onClick={async () => { const saved = await agendaReg.update(a.id, { approval_status: "Revision Requested" } as never); if (saved !== false) toast.info("Revision requested."); }}
+                        onClick={async () => {
+                          if ((a as TemporaryAgendaWithProvenance).promoted_agenda_id || isStudioManagedAgendaTree(a, agendaReg.items)) {
+                            toast.error("Promoted or Studio-managed agendas must use the formal Agenda Studio workflow.");
+                            return;
+                          }
+                          const saved = await agendaReg.update(a.id, { approval_status: "Revision Requested" } as never);
+                          if (saved !== false) toast.info("Revision requested.");
+                        }}
                         style={{ padding: "0.3rem 0.65rem", borderRadius: 6, background: "#f59e0b22", color: "#f59e0b", border: "1px solid #f59e0b44", cursor: "pointer", fontSize: "0.75rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}
                       >
                         <RefreshCw size={12} /> Revise
                       </button>
                       <button
-                        onClick={async () => { const saved = await agendaReg.update(a.id, { approval_status: "Rejected" } as never); if (saved !== false) toast.info("Temporary agenda rejected."); }}
+                        onClick={async () => {
+                          if ((a as TemporaryAgendaWithProvenance).promoted_agenda_id || isStudioManagedAgendaTree(a, agendaReg.items)) {
+                            toast.error("Promoted or Studio-managed agendas must use the formal Agenda Studio workflow.");
+                            return;
+                          }
+                          const saved = await agendaReg.update(a.id, { approval_status: "Rejected" } as never);
+                          if (saved !== false) toast.info("Temporary agenda rejected.");
+                        }}
                         style={{ padding: "0.3rem 0.65rem", borderRadius: 6, background: "#ef444422", color: "#ef4444", border: "1px solid #ef444444", cursor: "pointer", fontSize: "0.75rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}
                       >
                         <AlertCircle size={12} /> Reject
