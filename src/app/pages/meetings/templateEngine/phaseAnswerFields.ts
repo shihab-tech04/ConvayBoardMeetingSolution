@@ -438,6 +438,9 @@ export function phaseEditorFields(step: TemplateBuilderStep): FormField[] | null
     min: f.validation?.min,
     max: f.validation?.max,
     integer: f.validation?.integer,
+    minLength: f.validation?.minLength,
+    maxLength: f.validation?.maxLength,
+    pattern: f.validation?.pattern,
     visibleWhen: f.condition
       ? (values) => projectVisibleFields(fields, values).visible.get(f.key) === true
       : undefined,
@@ -482,6 +485,9 @@ export function resolvePhaseEditorFields(
       min: f.validation?.min,
       max: f.validation?.max,
       integer: f.validation?.integer,
+      minLength: f.validation?.minLength,
+      maxLength: f.validation?.maxLength,
+      pattern: f.validation?.pattern,
       visibleWhen: f.condition
         ? (values) =>
             projectVisibleFields(fields, values, {

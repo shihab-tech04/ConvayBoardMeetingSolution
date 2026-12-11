@@ -169,7 +169,7 @@ export function AddStepModal({
       {customConfigOpen ? (
         <div style={{ display: "grid", gap: 14, padding: 4 }}>
           {customError && (
-            <p role="alert" style={{ color: "#b91c1c", fontSize: 13, background: "#fef2f2", padding: "8px 12px", borderRadius: 8 }}>
+            <p role="alert" style={{ color: "var(--color-error)", fontSize: 13, background: "var(--color-error-bg)", padding: "8px 12px", borderRadius: 8 }}>
               {customError}
             </p>
           )}
@@ -327,17 +327,17 @@ export function AddStepModal({
                             · {PHASE_LABELS[option.phase]}
                           </span>
                           {alreadyAdded && option.catalogId !== "MT-41" && (
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 11, fontWeight: 600, color: "#047857", background: "#ecfdf5", padding: "2px 7px", borderRadius: 4 }}>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 11, fontWeight: 600, color: "var(--color-success)", background: "var(--color-success-bg)", padding: "2px 7px", borderRadius: 4 }}>
                               <CheckCircle2 size={11} /> Added
                             </span>
                           )}
                           {isPartial && (
-                            <span style={{ fontSize: 11, fontWeight: 600, color: "#b45309", background: "#fffbeb", padding: "2px 7px", borderRadius: 4 }}>
+                            <span style={{ fontSize: 11, fontWeight: 600, color: "var(--color-warning)", background: "var(--color-warning-bg)", padding: "2px 7px", borderRadius: 4 }}>
                               Planning config
                             </span>
                           )}
                           {isBackendRequired && (
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 11, fontWeight: 600, color: "#b91c1c", background: "#fef2f2", padding: "2px 7px", borderRadius: 4 }}>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 11, fontWeight: 600, color: "var(--color-error)", background: "var(--color-error-bg)", padding: "2px 7px", borderRadius: 4 }}>
                               <Lock size={11} /> Backend integration required
                             </span>
                           )}
@@ -346,7 +346,7 @@ export function AddStepModal({
                           {option.description}
                         </p>
                         {!availability.allowed && availability.reason && (
-                          <p style={{ margin: "6px 0 0", fontSize: 11.5, color: isBackendRequired ? "#b91c1c" : "var(--muted-foreground)", display: "flex", alignItems: "center", gap: 4 }}>
+                          <p style={{ margin: "6px 0 0", fontSize: 11.5, color: isBackendRequired ? "var(--color-error)" : "var(--muted-foreground)", display: "flex", alignItems: "center", gap: 4 }}>
                             <AlertCircle size={12} aria-hidden="true" />
                             <span>{availability.reason}</span>
                           </p>

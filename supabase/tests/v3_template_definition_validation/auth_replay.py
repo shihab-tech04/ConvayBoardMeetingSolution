@@ -1,11 +1,13 @@
 """Real local GoTrue/Auth + PostgREST test, never a hosted database.
 The only bootstrap substitution is the first migration's existing identity binding,
-using the new disposable Auth root. All other checked-in migrations run unchanged.
+using the new disposable Auth root. The deployed template migration also uses
+an explicitly verified disposable-only ACL parity fixture. Source SQL remains unchanged.
 This is a source replay, not a native backup of production data or a release.
 """
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import json
+import runpy
 import io
 import zipfile
 import re
@@ -116,6 +118,7 @@ CREATE EVENT TRIGGER ensure_rls ON ddl_command_end
  WHEN TAG IN ('CREATE TABLE','CREATE TABLE AS','SELECT INTO')
  EXECUTE FUNCTION public.rls_auto_enable();
 """)
+hosted_template = runpy.run_path(str(ROOT / "supabase/tests/v3_template_hosted_replay.py"))
 migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))
 assert migrations and migrations[0].name == "20261103170409_bootstrap_single_super_admin_profile.sql"
 for index, file in enumerate(migrations):
@@ -124,9 +127,14 @@ for index, file in enumerate(migrations):
         pattern = r"where id = '[0-9a-f-]{36}'::uuid\s+and lower\(email\) = '[^']+'"
         source, n = re.subn(pattern, "where id = '" + root["id"] + "'::uuid\n    and lower(email) = '" + root["email"] + "'", source)
         assert n == 1, "Bootstrap binding changed; do not weaken original identity verification"
+    hosted_template["prepare"](file, sql)
     print("Applying local source migration", file.name, flush=True)
     sql(source)
 print("SOURCE_MIGRATION_REPLAY_PASS", len(migrations), flush=True)
+hosted_runtime_present = hosted_template["verify_runtime"](migrations, sql)
+hosted_batch_present = hosted_template["verify_batch"](migrations, sql)
+hosted_phase_present = hosted_template["verify_phase"](migrations, sql)
+hosted_lifecycle_present = hosted_template["verify_lifecycle"](migrations, sql)
 
 
 
@@ -136,7 +144,7 @@ definition_validation_sql=(ROOT/"supabase/sql/convay_template_definition_validat
 sql(definition_validation_sql)
 # Candidate scripts are intended to be rerunnable on the isolated database.
 sql(definition_validation_sql)
-sql((ROOT/"supabase/sql/convay_template_version_metadata.sql").read_text())
+hosted_template["apply_or_verify"](migrations, sql, ROOT)
 sql("NOTIFY pgrst,'reload schema';")
 rt=login(root)
 def create(definition,expected=(200,)):
@@ -168,6 +176,11 @@ print("SQL03_DEFINITION_PROJECTION_AND_DEPENDENCY_PASS",flush=True)
 # Runtime: real provisioning-only tenant, exact immutable published snapshot.
 # Reproduce a partial additive deployment: the nullable column exists but its
 # format constraint was never installed. IF NOT EXISTS must not skip the guard.
+if hosted_runtime_present:
+    # The exact hosted constraint was verified above. Reproduce the original
+    # partial-install regression only in this disposable local database.
+    assert sql("select count(*) from convay_private.company_meeting_draft_staging;",tuples=True)=="0"
+    sql("ALTER TABLE convay_private.company_meeting_draft_staging DROP CONSTRAINT company_meeting_draft_staging_wizard_step_id_format_ck;")
 sql("ALTER TABLE convay_private.company_meeting_draft_staging ADD COLUMN IF NOT EXISTS wizard_step_id text;")
 runtime_validation_sql=(ROOT/"supabase/sql/convay_template_runtime_validation.sql").read_text()
 sql(runtime_validation_sql)
@@ -695,7 +708,7 @@ print("SQL04_ROSTER_PROVENANCE_LEADERSHIP_PROXY_AVAILABILITY_PASS",flush=True)
 
 # SQL-01 is independent of template metadata; install it only after SQL-03
 # staged-draft checks finish, then verify the RPC against the same local database.
-sql((ROOT/"supabase/sql/convay_meeting_submission_recovery.sql").read_text())
+hosted_template["submission_apply_or_verify"](migrations, sql, ROOT)
 sql("NOTIFY pgrst,'reload schema';")
 for attempt in range(30):
     if "/rpc/convay_apply_meeting_submission" in call("/rest/v1/",rt).get("paths",{}):
@@ -756,7 +769,7 @@ print("SQL01_SQL02_SQL03_COMPOSED_AUTH_REST_PASS",flush=True)
 
 # Batch A/B: canonical meeting/links/participant/RSVP created using real Auth/REST
 # and the preserved SQL01 exact-batch path. Tenant activation remains OFF.
-sql((ROOT/"supabase/sql/convay_premeeting_batch.sql").read_text())
+hosted_template["batch_apply_or_verify"](migrations, sql, ROOT, "convay_premeeting_batch")
 sql("NOTIFY pgrst,'reload schema';")
 for attempt in range(30):
     if "/rpc/convay_premeeting_manage" in call("/rest/v1/",rt).get("paths",{}): break
@@ -985,7 +998,7 @@ print("BATCH_B_SQL07_EXISTING_TENANT_FINALIZATION_AUTH_REST_PASS",flush=True)
 
 # SQL08: existing active-tenant approved material and pack snapshot only;
 # actual authenticated HTTP Storage reupload, not a claimed provider delivery.
-sql((ROOT/"supabase/sql/convay_board_pack_batch.sql").read_text())
+hosted_template["batch_apply_or_verify"](migrations, sql, ROOT, "convay_board_pack_batch")
 sql("NOTIFY pgrst,'reload schema';")
 for attempt in range(30):
     if "/rpc/convay_manage_meeting_pack" in call("/rest/v1/",rt).get("paths",{}): break

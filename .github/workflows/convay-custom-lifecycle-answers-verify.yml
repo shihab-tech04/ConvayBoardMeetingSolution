@@ -3,8 +3,11 @@ on:
   push:
     branches: [fix/meeting-widget-catalog-a11y-20261201]
   pull_request:
-    branches: [sql/v3-template-definition-validation]
+    branches: [sql/v3-template-definition-validation, main]
     paths:
+      - 'supabase/migrations/20261209041330_convay_widget_sql02_sql03_template_metadata_definition_validation.sql'
+      - 'supabase/tests/v3_template_hosted_replay.py'
+      - 'supabase/tests/v3_template_definition_validation/auth_replay.py'
       - 'supabase/sql/convay_custom_lifecycle_answers_candidate.sql'
       - 'supabase/tests/v3_template_definition_validation/phase_answers_replay.py'
       - 'supabase/tests/v3_template_definition_validation/phase_answer_client_lane.ts'
