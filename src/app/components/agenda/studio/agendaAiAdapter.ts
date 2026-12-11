@@ -22,12 +22,57 @@ export const AGENDA_AI_MAX_OUTPUT_TOKENS = 4096;
 export const AGENDA_AI_RATE_LIMIT_PER_MIN = 10;
 export const AGENDA_AI_TIMEOUT_MS = 60_000;
 
+export const KNOWN_AGENDA_AI_PROVIDERS: ReadonlySet<AgendaAiProvider> = new Set([
+  "gemini",
+  "openai",
+]);
+
+export const KNOWN_AGENDA_AI_ACTIONS: ReadonlySet<AgendaAiAction> = new Set([
+  "draft_description",
+  "improve_writing",
+  "formalize",
+  "summarize",
+  "expand",
+  "shorten",
+  "fix_grammar",
+  "translate_en",
+  "translate_bn",
+  "ask",
+]);
+
+export const KNOWN_AGENDA_AI_CONTEXT_SCOPES: ReadonlySet<AgendaAiContextScope> = new Set([
+  "current_item",
+  "full_agenda",
+  "attachments_authorized",
+]);
+
 export function countUnicodeCodePoints(value: string): number {
   let count = 0;
   for (const _cp of value) {
     count += 1;
   }
   return count;
+}
+
+/**
+ * Detects unpaired UTF-16 high/low surrogates (invalid UTF-8 sequences) before dispatch.
+ */
+export function hasLoneUtf16Surrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      return true;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export interface AgendaAiModelOption {
@@ -67,6 +112,8 @@ export interface AgendaAiRequest {
   contentFingerprint?: string;
   maxOutputTokens?: number;
   contextDisclosureConfirmed?: boolean;
+  /** Explicit user consent when sending unsaved/dirty manual description text to AI */
+  dirtyDescriptionConsented?: boolean;
   itemContext: {
     title: string;
     serial: string;
@@ -143,35 +190,363 @@ export function measureAgendaAiContextChars(itemContext: AgendaAiRequest["itemCo
   return parts.reduce((acc, s) => acc + countUnicodeCodePoints(s), 0);
 }
 
+export interface EffectiveAgendaAiCapabilities {
+  available: boolean;
+  reason?: string;
+  models: AgendaAiModelOption[];
+  permittedActions: AgendaAiAction[];
+  permittedContextScopes: AgendaAiContextScope[];
+  attachmentAnalysisEnabled: boolean;
+  canAsk: boolean;
+  canInvokeAny: boolean;
+  explicitlyEmptyActions: boolean;
+  explicitlyEmptyContextScopes: boolean;
+  maxInstructionChars?: number;
+  maxContextChars?: number;
+  maxOutputTokens?: number;
+  rateLimitPerMin?: number;
+  timeoutMs?: number;
+}
+
+export function failClosedAiCapability(reason: string): AgendaAiCapabilityStatus {
+  return {
+    available: false,
+    reason,
+    models: [],
+    attachmentAnalysisEnabled: false,
+    allowedActions: [],
+    allowedContextScopes: [],
+  };
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseOptionalPositiveLimit(
+  rawValue: unknown,
+  fieldName: string,
+): { ok: true; value?: number } | { ok: false; reason: string } {
+  if (rawValue === undefined) {
+    return { ok: true, value: undefined };
+  }
+  if (typeof rawValue !== "number" || !Number.isFinite(rawValue) || rawValue <= 0) {
+    return {
+      ok: false,
+      reason: `AI capabilities contain an invalid "${fieldName}" limit. AI assistance has been disabled.`,
+    };
+  }
+  return { ok: true, value: rawValue };
+}
+
 /**
- * Rev11 Batch 2A: Pre-flight validation enforcing frozen §47/A10 limits and server-advertised policy.
+ * Rev26 P0 §5.1: Parses and validates an AI capability status payload fail-closed.
+ * Distinguishes:
+ * - Omitted optional permission arrays under genuinely supported legacy contracts (`undefined`)
+ * - Explicitly empty permission arrays (`[]`) -> preserves `[]` so those operations are denied
+ * - Malformed fields/arrays or unknown/unsupported actions, contexts, or providers -> fails closed (`available: false`)
+ */
+export function parseAgendaAiCapabilitiesResponse(raw: unknown): AgendaAiCapabilityStatus {
+  if (!isPlainRecord(raw)) {
+    return failClosedAiCapability(
+      "Malformed AI capabilities payload received. AI assistance has been disabled.",
+    );
+  }
+  if (typeof raw.available !== "boolean") {
+    return failClosedAiCapability(
+      "Malformed AI availability status received. AI assistance has been disabled.",
+    );
+  }
+  if (raw.reason !== undefined && typeof raw.reason !== "string") {
+    return failClosedAiCapability(
+      "Malformed AI capability reason field received. AI assistance has been disabled.",
+    );
+  }
+  const cleanReason =
+    typeof raw.reason === "string" && raw.reason.trim().length > 0 ? raw.reason.trim() : undefined;
+
+  if (raw.attachmentAnalysisEnabled !== undefined && typeof raw.attachmentAnalysisEnabled !== "boolean") {
+    return failClosedAiCapability(
+      "Malformed AI attachment capability flag received. AI assistance has been disabled.",
+    );
+  }
+
+  const maxInstr = parseOptionalPositiveLimit(raw.maxInstructionChars, "maxInstructionChars");
+  if (!maxInstr.ok) return failClosedAiCapability(maxInstr.reason);
+  const maxCtx = parseOptionalPositiveLimit(raw.maxContextChars, "maxContextChars");
+  if (!maxCtx.ok) return failClosedAiCapability(maxCtx.reason);
+  const maxOut = parseOptionalPositiveLimit(raw.maxOutputTokens, "maxOutputTokens");
+  if (!maxOut.ok) return failClosedAiCapability(maxOut.reason);
+  const rateLimit = parseOptionalPositiveLimit(raw.rateLimitPerMin, "rateLimitPerMin");
+  if (!rateLimit.ok) return failClosedAiCapability(rateLimit.reason);
+  const timeoutLimit = parseOptionalPositiveLimit(raw.timeoutMs, "timeoutMs");
+  if (!timeoutLimit.ok) return failClosedAiCapability(timeoutLimit.reason);
+
+  if (!raw.available) {
+    return failClosedAiCapability(
+      cleanReason || "AI assistant is unavailable for this workspace. Continue editing manually.",
+    );
+  }
+
+  if (!Array.isArray(raw.models)) {
+    return failClosedAiCapability(
+      "Malformed AI model capabilities list received. AI assistance has been disabled.",
+    );
+  }
+  const parsedModels: AgendaAiModelOption[] = [];
+  for (const entry of raw.models) {
+    if (!isPlainRecord(entry)) {
+      return failClosedAiCapability(
+        "Malformed AI model option received. AI assistance has been disabled.",
+      );
+    }
+    if (
+      typeof entry.provider !== "string" ||
+      !KNOWN_AGENDA_AI_PROVIDERS.has(entry.provider as AgendaAiProvider)
+    ) {
+      return failClosedAiCapability(
+        "AI capabilities advertised an unsupported or unknown provider. AI assistance has been disabled.",
+      );
+    }
+    if (typeof entry.model !== "string" || entry.model.trim().length === 0) {
+      return failClosedAiCapability(
+        "AI capabilities advertised an invalid model identifier. AI assistance has been disabled.",
+      );
+    }
+    if (entry.label !== undefined && (typeof entry.label !== "string" || entry.label.trim().length === 0)) {
+      return failClosedAiCapability(
+        "AI capabilities advertised an invalid model label. AI assistance has been disabled.",
+      );
+    }
+    if (entry.isDefault !== undefined && typeof entry.isDefault !== "boolean") {
+      return failClosedAiCapability(
+        "Malformed AI model default flag received. AI assistance has been disabled.",
+      );
+    }
+    const cleanModel = entry.model.trim();
+    const cleanLabel = typeof entry.label === "string" ? entry.label.trim() : cleanModel;
+    parsedModels.push({
+      provider: entry.provider as AgendaAiProvider,
+      model: cleanModel,
+      label: cleanLabel,
+      ...(entry.isDefault !== undefined ? { isDefault: entry.isDefault } : {}),
+    });
+  }
+
+  let parsedAllowedActions: AgendaAiAction[] | undefined;
+  if (raw.allowedActions !== undefined) {
+    if (!Array.isArray(raw.allowedActions)) {
+      return failClosedAiCapability(
+        "Malformed AI allowedActions capability list received. AI assistance has been disabled.",
+      );
+    }
+    const dedupedActions: AgendaAiAction[] = [];
+    for (const entry of raw.allowedActions) {
+      if (typeof entry !== "string" || !KNOWN_AGENDA_AI_ACTIONS.has(entry as AgendaAiAction)) {
+        return failClosedAiCapability(
+          "AI capabilities included an unknown or malformed action permission. AI assistance has been disabled.",
+        );
+      }
+      const typed = entry as AgendaAiAction;
+      if (!dedupedActions.includes(typed)) {
+        dedupedActions.push(typed);
+      }
+    }
+    parsedAllowedActions = dedupedActions;
+  }
+
+  let parsedAllowedScopes: AgendaAiContextScope[] | undefined;
+  if (raw.allowedContextScopes !== undefined) {
+    if (!Array.isArray(raw.allowedContextScopes)) {
+      return failClosedAiCapability(
+        "Malformed AI allowedContextScopes capability list received. AI assistance has been disabled.",
+      );
+    }
+    const dedupedScopes: AgendaAiContextScope[] = [];
+    for (const entry of raw.allowedContextScopes) {
+      if (
+        typeof entry !== "string" ||
+        !KNOWN_AGENDA_AI_CONTEXT_SCOPES.has(entry as AgendaAiContextScope)
+      ) {
+        return failClosedAiCapability(
+          "AI capabilities included an unknown or malformed context scope permission. AI assistance has been disabled.",
+        );
+      }
+      const typed = entry as AgendaAiContextScope;
+      if (!dedupedScopes.includes(typed)) {
+        dedupedScopes.push(typed);
+      }
+    }
+    parsedAllowedScopes = dedupedScopes;
+  }
+
+  if (parsedModels.length === 0) {
+    return {
+      available: false,
+      reason:
+        cleanReason ||
+        "AI assistant is unavailable because no workspace models are advertised. Continue editing manually.",
+      models: [],
+      attachmentAnalysisEnabled: false,
+      ...(parsedAllowedActions !== undefined ? { allowedActions: parsedAllowedActions } : {}),
+      ...(parsedAllowedScopes !== undefined ? { allowedContextScopes: parsedAllowedScopes } : {}),
+    };
+  }
+
+  const effectiveAttachmentAnalysis =
+    raw.attachmentAnalysisEnabled === true &&
+    (parsedAllowedScopes === undefined || parsedAllowedScopes.includes("attachments_authorized"));
+
+  return {
+    available: true,
+    ...(cleanReason ? { reason: cleanReason } : {}),
+    models: parsedModels,
+    attachmentAnalysisEnabled: effectiveAttachmentAnalysis,
+    ...(parsedAllowedActions !== undefined ? { allowedActions: parsedAllowedActions } : {}),
+    ...(parsedAllowedScopes !== undefined ? { allowedContextScopes: parsedAllowedScopes } : {}),
+    ...(maxInstr.value !== undefined ? { maxInstructionChars: maxInstr.value } : {}),
+    ...(maxCtx.value !== undefined ? { maxContextChars: maxCtx.value } : {}),
+    ...(maxOut.value !== undefined ? { maxOutputTokens: maxOut.value } : {}),
+    ...(rateLimit.value !== undefined ? { rateLimitPerMin: rateLimit.value } : {}),
+    ...(timeoutLimit.value !== undefined ? { timeoutMs: timeoutLimit.value } : {}),
+  };
+}
+
+/**
+ * Computes effective runtime permissions for UI controls, request validation, model selection,
+ * context scopes, and attachment analysis under identical fail-closed rules.
+ */
+export function resolveEffectiveAiCapabilities(
+  capabilities?: AgendaAiCapabilityStatus | null,
+): EffectiveAgendaAiCapabilities {
+  const normalized = parseAgendaAiCapabilitiesResponse(capabilities);
+  const allLegacyActions: AgendaAiAction[] = [
+    ...AGENDA_AI_QUICK_ACTIONS.map((qa) => qa.action),
+    "ask",
+  ];
+  const allLegacyScopes: AgendaAiContextScope[] = normalized.attachmentAnalysisEnabled
+    ? ["current_item", "full_agenda", "attachments_authorized"]
+    : ["current_item", "full_agenda"];
+
+  if (!normalized.available || normalized.models.length === 0) {
+    return {
+      available: false,
+      reason: normalized.reason,
+      models: [],
+      permittedActions: [],
+      permittedContextScopes: [],
+      attachmentAnalysisEnabled: false,
+      canAsk: false,
+      canInvokeAny: false,
+      explicitlyEmptyActions:
+        Array.isArray(normalized.allowedActions) && normalized.allowedActions.length === 0,
+      explicitlyEmptyContextScopes:
+        Array.isArray(normalized.allowedContextScopes) &&
+        normalized.allowedContextScopes.length === 0,
+    };
+  }
+
+  const explicitlyEmptyActions =
+    normalized.allowedActions !== undefined && normalized.allowedActions.length === 0;
+  const explicitlyEmptyContextScopes =
+    normalized.allowedContextScopes !== undefined && normalized.allowedContextScopes.length === 0;
+
+  const permittedActions =
+    normalized.allowedActions !== undefined ? [...normalized.allowedActions] : allLegacyActions;
+
+  const rawScopes =
+    normalized.allowedContextScopes !== undefined
+      ? normalized.allowedContextScopes
+      : allLegacyScopes;
+
+  const permittedContextScopes = rawScopes.filter(
+    (scope) => scope !== "attachments_authorized" || normalized.attachmentAnalysisEnabled,
+  );
+  const attachmentAnalysisEnabled =
+    normalized.attachmentAnalysisEnabled &&
+    permittedContextScopes.includes("attachments_authorized");
+
+  const canInvokeAny =
+    permittedActions.length > 0 &&
+    permittedContextScopes.length > 0 &&
+    normalized.models.length > 0;
+  const canAsk = canInvokeAny && permittedActions.includes("ask");
+
+  let reason = normalized.reason;
+  if (!reason && (explicitlyEmptyActions || explicitlyEmptyContextScopes || !canInvokeAny)) {
+    reason =
+      "AI drafting actions or context scopes are disabled by your workspace permissions. Continue editing manually.";
+  }
+
+  return {
+    available: true,
+    reason,
+    models: normalized.models,
+    permittedActions,
+    permittedContextScopes,
+    attachmentAnalysisEnabled,
+    canAsk,
+    canInvokeAny,
+    explicitlyEmptyActions,
+    explicitlyEmptyContextScopes,
+    maxInstructionChars: normalized.maxInstructionChars,
+    maxContextChars: normalized.maxContextChars,
+    maxOutputTokens: normalized.maxOutputTokens,
+    rateLimitPerMin: normalized.rateLimitPerMin,
+    timeoutMs: normalized.timeoutMs,
+  };
+}
+
+/**
+ * Pre-flight validation enforcing frozen §47/A10 limits and fail-closed server-advertised policy.
  */
 export function validateAgendaAiRequestLimits(
   request: AgendaAiRequest,
   capabilities?: AgendaAiCapabilityStatus | null,
 ): string | null {
+  const normalizedCap =
+    capabilities !== undefined && capabilities !== null
+      ? parseAgendaAiCapabilitiesResponse(capabilities)
+      : null;
+
   const maxInstr = Math.min(
     AGENDA_AI_MAX_INSTRUCTION_CHARS,
-    capabilities?.maxInstructionChars && capabilities.maxInstructionChars > 0
-      ? capabilities.maxInstructionChars
+    normalizedCap?.maxInstructionChars && normalizedCap.maxInstructionChars > 0
+      ? normalizedCap.maxInstructionChars
       : AGENDA_AI_MAX_INSTRUCTION_CHARS,
   );
   const maxCtx = Math.min(
     AGENDA_AI_MAX_CONTEXT_CHARS,
-    capabilities?.maxContextChars && capabilities.maxContextChars > 0
-      ? capabilities.maxContextChars
+    normalizedCap?.maxContextChars && normalizedCap.maxContextChars > 0
+      ? normalizedCap.maxContextChars
       : AGENDA_AI_MAX_CONTEXT_CHARS,
   );
   const maxTokens = Math.min(
     AGENDA_AI_MAX_OUTPUT_TOKENS,
-    capabilities?.maxOutputTokens && capabilities.maxOutputTokens > 0
-      ? capabilities.maxOutputTokens
+    normalizedCap?.maxOutputTokens && normalizedCap.maxOutputTokens > 0
+      ? normalizedCap.maxOutputTokens
       : AGENDA_AI_MAX_OUTPUT_TOKENS,
   );
 
   const trimmed = (request.message ?? "").trim();
   if (!trimmed) {
     return "Enter an AI instruction before sending.";
+  }
+  const fieldsToCheck: Array<string | undefined> = [
+    request.message,
+    request.itemContext?.title,
+    request.itemContext?.serial,
+    request.itemContext?.purpose,
+    request.itemContext?.priority,
+    request.itemContext?.confidentiality,
+    request.itemContext?.proposedDecision,
+    request.itemContext?.financialImpact,
+    request.itemContext?.currentDescription,
+    request.itemContext?.fullAgendaOutlineText,
+    ...(request.itemContext?.authorizedAttachmentIds ?? []),
+  ];
+  if (fieldsToCheck.some((f) => typeof f === "string" && hasLoneUtf16Surrogate(f))) {
+    return "AI request contains invalid Unicode characters (unpaired UTF-16 surrogate) and cannot be sent.";
   }
   const instrLen = countUnicodeCodePoints(trimmed);
   if (instrLen > maxInstr) {
@@ -190,33 +565,70 @@ export function validateAgendaAiRequestLimits(
     return `Requested output tokens must be between 1 and ${maxTokens}.`;
   }
 
-  if (
-    capabilities?.allowedActions &&
-    capabilities.allowedActions.length > 0 &&
-    !capabilities.allowedActions.includes(request.action)
-  ) {
-    return `AI action "${request.action}" is not permitted by this workspace's server policy.`;
-  }
-
-  if (
-    capabilities?.allowedContextScopes &&
-    capabilities.allowedContextScopes.length > 0 &&
-    !capabilities.allowedContextScopes.includes(request.contextScope)
-  ) {
-    return `AI context scope "${request.contextScope}" is not permitted by this workspace's server policy.`;
+  if (normalizedCap) {
+    if (!normalizedCap.available) {
+      return (
+        normalizedCap.reason ||
+        "AI assistant is unavailable for this workspace. Continue editing manually."
+      );
+    }
+    if (!Array.isArray(normalizedCap.models) || normalizedCap.models.length === 0) {
+      return (
+        normalizedCap.reason ||
+        "AI assistant is unavailable because no workspace models are advertised. Continue editing manually."
+      );
+    }
+    if (
+      !normalizedCap.models.some(
+        (m) => m.provider === request.provider && m.model === request.model,
+      )
+    ) {
+      return `Selected AI model "${request.provider}/${request.model}" is not advertised by this workspace's server capabilities.`;
+    }
+    if (
+      normalizedCap.allowedActions !== undefined &&
+      !normalizedCap.allowedActions.includes(request.action)
+    ) {
+      return `AI action "${request.action}" is not permitted by this workspace's server policy.`;
+    }
+    if (
+      normalizedCap.allowedContextScopes !== undefined &&
+      !normalizedCap.allowedContextScopes.includes(request.contextScope)
+    ) {
+      return `AI context scope "${request.contextScope}" is not permitted by this workspace's server policy.`;
+    }
+  } else {
+    // Even without a capabilities object, reject unknown actions/contexts/providers
+    if (!KNOWN_AGENDA_AI_PROVIDERS.has(request.provider)) {
+      return `AI provider "${String(request.provider)}" is not supported.`;
+    }
+    if (!KNOWN_AGENDA_AI_ACTIONS.has(request.action)) {
+      return `AI action "${String(request.action)}" is not supported.`;
+    }
+    if (!KNOWN_AGENDA_AI_CONTEXT_SCOPES.has(request.contextScope)) {
+      return `AI context scope "${String(request.contextScope)}" is not supported.`;
+    }
   }
 
   if (
     request.contextScope === "attachments_authorized" &&
-    capabilities &&
-    !capabilities.attachmentAnalysisEnabled
+    normalizedCap &&
+    !normalizedCap.attachmentAnalysisEnabled
   ) {
     return "Authorized attachment analysis is not enabled by the server.";
   }
 
   if (
+    request.contextScope === "attachments_authorized" &&
+    (!Array.isArray(request.itemContext.authorizedAttachmentIds) ||
+      request.itemContext.authorizedAttachmentIds.filter((id) => typeof id === "string" && id.trim().length > 0).length === 0)
+  ) {
+    return "Link at least one authorized document before using attachment AI context.";
+  }
+
+  if (
     (request.contextScope === "full_agenda" || request.contextScope === "attachments_authorized") &&
-    request.contextDisclosureConfirmed === false
+    request.contextDisclosureConfirmed !== true
   ) {
     return "Confirm expanded context disclosure before sending this AI request.";
   }
@@ -292,7 +704,7 @@ export function createSessionScopedAiTransport(
   const limiter = new AgendaAiRateLimiter();
 
   return {
-    getCapabilities(signal?: AbortSignal): Promise<AgendaAiCapabilityStatus> {
+    async getCapabilities(signal?: AbortSignal): Promise<AgendaAiCapabilityStatus> {
       if (cachedScope !== scopeKey) {
         cachedScope = scopeKey;
         cachedPromise = null;
@@ -300,14 +712,15 @@ export function createSessionScopedAiTransport(
         limiter.clearScope();
       }
       if (cachedResult) {
-        return Promise.resolve(cachedResult);
+        return cachedResult;
       }
       if (!cachedPromise) {
         cachedPromise = inner
           .getCapabilities(signal)
           .then((res) => {
-            cachedResult = res;
-            return res;
+            const normalized = parseAgendaAiCapabilitiesResponse(res);
+            cachedResult = normalized;
+            return normalized;
           })
           .catch((err) => {
             cachedPromise = null;
@@ -317,14 +730,21 @@ export function createSessionScopedAiTransport(
       return cachedPromise;
     },
     async generate(request, options): Promise<AgendaAiResponse> {
-      const limitErr = validateAgendaAiRequestLimits(request, cachedResult);
+      if (cachedScope !== scopeKey) {
+        cachedScope = scopeKey;
+        cachedPromise = null;
+        cachedResult = null;
+        limiter.clearScope();
+      }
+      const cap = cachedResult ?? (await this.getCapabilities(options.signal));
+      const limitErr = validateAgendaAiRequestLimits(request, cap);
       if (limitErr) {
         throw new AgendaAiTransportError("BAD_REQUEST", limitErr, false);
       }
       const gate = limiter.acquire(
         cachedScope,
         request.requestId,
-        cachedResult?.rateLimitPerMin ?? AGENDA_AI_RATE_LIMIT_PER_MIN,
+        cap.rateLimitPerMin ?? AGENDA_AI_RATE_LIMIT_PER_MIN,
       );
       if (!gate.ok) {
         throw new AgendaAiTransportError("QUOTA_EXCEEDED", gate.reason, true);
@@ -333,7 +753,7 @@ export function createSessionScopedAiTransport(
         ...request,
         maxOutputTokens: Math.min(
           request.maxOutputTokens ?? AGENDA_AI_MAX_OUTPUT_TOKENS,
-          cachedResult?.maxOutputTokens ?? AGENDA_AI_MAX_OUTPUT_TOKENS,
+          cap.maxOutputTokens ?? AGENDA_AI_MAX_OUTPUT_TOKENS,
           AGENDA_AI_MAX_OUTPUT_TOKENS,
         ),
       };
@@ -350,8 +770,8 @@ export function createSessionScopedAiTransport(
  * Default runtime frontend adapter for Convay Agenda AI.
  * - Never stores API keys or hits Gemini/OpenAI browser endpoints directly.
  * - Reads advertised capabilities from the authenticated backend Edge Function if configured.
- * - Fails closed on missing capability, truncated streams without [DONE], malformed SSE chunks,
- *   mismatched requestId chunks, or 60s request deadline expiry.
+ * - Fails closed on missing capability, malformed/unknown permissions, truncated streams without [DONE],
+ *   malformed SSE chunks, mismatched requestId chunks, or 60s request deadline expiry.
  */
 export function createAuthenticatedAgendaAiTransport(
   endpointPath = "/functions/v1/convay-agenda-ai",
@@ -361,6 +781,7 @@ export function createAuthenticatedAgendaAiTransport(
     AGENDA_AI_TIMEOUT_MS,
     options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : AGENDA_AI_TIMEOUT_MS,
   );
+  let lastCapabilities: AgendaAiCapabilityStatus | null = null;
 
   return {
     async getCapabilities(signal?: AbortSignal): Promise<AgendaAiCapabilityStatus> {
@@ -370,88 +791,45 @@ export function createAuthenticatedAgendaAiTransport(
           signal,
         });
         if (res.status === 404 || res.status === 501) {
-          return {
-            available: false,
-            reason: "Live AI assistant backend is not configured yet. Manual rich-text writing works normally.",
-            models: [],
-            attachmentAnalysisEnabled: false,
-          };
+          lastCapabilities = failClosedAiCapability(
+            "Live AI assistant backend is not configured yet. Manual rich-text writing works normally.",
+          );
+          return lastCapabilities;
         }
         if (res.status === 401 || res.status === 403) {
-          return {
-            available: false,
-            reason: "Your account is not authorized to use AI drafting for this workspace.",
-            models: [],
-            attachmentAnalysisEnabled: false,
-          };
+          lastCapabilities = failClosedAiCapability(
+            "Your account is not authorized to use AI drafting for this workspace.",
+          );
+          return lastCapabilities;
         }
         if (!res.ok) {
-          return {
-            available: false,
-            reason: "AI assistant service is temporarily unavailable. Manual writing remains available.",
-            models: [],
-            attachmentAnalysisEnabled: false,
-          };
+          lastCapabilities = failClosedAiCapability(
+            "AI assistant service is temporarily unavailable. Manual writing remains available.",
+          );
+          return lastCapabilities;
         }
-        const data = (await res.json()) as Partial<AgendaAiCapabilityStatus>;
-        const models = Array.isArray(data.models)
-          ? data.models.filter(
-              (m): m is AgendaAiModelOption =>
-                Boolean(m) &&
-                (m.provider === "gemini" || m.provider === "openai") &&
-                typeof m.model === "string" &&
-                m.model.trim().length > 0 &&
-                typeof m.label === "string",
-            )
-          : [];
-        const allowedActions = Array.isArray(data.allowedActions)
-          ? data.allowedActions.filter((a): a is AgendaAiAction => typeof a === "string")
-          : undefined;
-        const allowedContextScopes = Array.isArray(data.allowedContextScopes)
-          ? data.allowedContextScopes.filter((s): s is AgendaAiContextScope => typeof s === "string")
-          : undefined;
-        return {
-          available: Boolean(data.available) && models.length > 0,
-          reason: data.reason,
-          models,
-          attachmentAnalysisEnabled: Boolean(data.attachmentAnalysisEnabled),
-          ...(allowedActions && allowedActions.length > 0 ? { allowedActions } : {}),
-          ...(allowedContextScopes && allowedContextScopes.length > 0 ? { allowedContextScopes } : {}),
-          maxInstructionChars:
-            typeof data.maxInstructionChars === "number" && data.maxInstructionChars > 0
-              ? Math.min(data.maxInstructionChars, AGENDA_AI_MAX_INSTRUCTION_CHARS)
-              : AGENDA_AI_MAX_INSTRUCTION_CHARS,
-          maxContextChars:
-            typeof data.maxContextChars === "number" && data.maxContextChars > 0
-              ? Math.min(data.maxContextChars, AGENDA_AI_MAX_CONTEXT_CHARS)
-              : AGENDA_AI_MAX_CONTEXT_CHARS,
-          maxOutputTokens:
-            typeof data.maxOutputTokens === "number" && data.maxOutputTokens > 0
-              ? Math.min(data.maxOutputTokens, AGENDA_AI_MAX_OUTPUT_TOKENS)
-              : AGENDA_AI_MAX_OUTPUT_TOKENS,
-          rateLimitPerMin:
-            typeof data.rateLimitPerMin === "number" && data.rateLimitPerMin > 0
-              ? Math.min(data.rateLimitPerMin, AGENDA_AI_RATE_LIMIT_PER_MIN)
-              : AGENDA_AI_RATE_LIMIT_PER_MIN,
-          timeoutMs:
-            typeof data.timeoutMs === "number" && data.timeoutMs > 0
-              ? Math.min(data.timeoutMs, AGENDA_AI_TIMEOUT_MS)
-              : AGENDA_AI_TIMEOUT_MS,
-        };
+        let rawJson: unknown;
+        try {
+          rawJson = await res.json();
+        } catch {
+          lastCapabilities = failClosedAiCapability(
+            "Malformed JSON in AI capabilities response.",
+          );
+          return lastCapabilities;
+        }
+        lastCapabilities = parseAgendaAiCapabilitiesResponse(rawJson);
+        return lastCapabilities;
       } catch (error) {
         if (signal?.aborted) {
           throw new AgendaAiTransportError("ABORTED", "Request cancelled.", true);
         }
         void resolveConvaySupabaseUrl();
-        return {
-          available: false,
-          reason:
-            error instanceof Error && /session has expired/i.test(error.message)
-              ? error.message
-              : "Live AI assistant backend is not yet connected. Continue writing manually or retry once configured.",
-          models: [],
-          attachmentAnalysisEnabled: false,
-        };
+        lastCapabilities = failClosedAiCapability(
+          error instanceof Error && /session has expired/i.test(error.message)
+            ? error.message
+            : "Live AI assistant backend is not yet connected. Continue writing manually or retry once configured.",
+        );
+        return lastCapabilities;
       }
     },
 
@@ -459,7 +837,7 @@ export function createAuthenticatedAgendaAiTransport(
       request: AgendaAiRequest,
       { signal, onChunk },
     ): Promise<AgendaAiResponse> {
-      const limitErr = validateAgendaAiRequestLimits(request);
+      const limitErr = validateAgendaAiRequestLimits(request, lastCapabilities);
       if (limitErr) {
         throw new AgendaAiTransportError("BAD_REQUEST", limitErr, false);
       }

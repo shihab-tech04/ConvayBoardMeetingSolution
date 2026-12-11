@@ -33,7 +33,9 @@ import {
   AgendaAiTransportError,
   countUnicodeCodePoints,
   createSessionScopedAiTransport,
+  failClosedAiCapability,
   plainTextToSafeParagraphHtml,
+  resolveEffectiveAiCapabilities,
   validateAgendaAiRequestLimits,
   type AgendaAiAction,
   type AgendaAiCapabilityStatus,
@@ -79,6 +81,8 @@ export interface AgendaComposerWorkspaceProps {
   backendCapabilities?: AgendaStudioBackendCapabilities;
   validationFocus?: { itemId: string; fieldKey?: string; message?: string; nonce: number } | null;
   composerScope?: { userId?: string; tenantId?: string };
+  /** Optional explicit capability scope key (e.g. role/permission revision) to invalidate cached probes */
+  capabilityScopeKey?: string;
   composerManager: ScopedComposerStateManager;
   aiTransport: AgendaAiTransport;
   onEditRecipients?: () => void;
@@ -116,6 +120,7 @@ export function AgendaComposerWorkspace({
   backendCapabilities,
   validationFocus,
   composerScope,
+  capabilityScopeKey,
   composerManager,
   aiTransport,
   onEditRecipients,
@@ -135,9 +140,12 @@ export function AgendaComposerWorkspace({
   const userId = composerScope?.userId;
   const tenantId = composerScope?.tenantId;
 
+  const effectiveTransportScopeKey =
+    capabilityScopeKey ?? `${tenantId ?? "default"}::${userId ?? "anon"}`;
+
   const scopedTransport = useMemo(
-    () => createSessionScopedAiTransport(aiTransport, `${tenantId ?? "default"}::${userId ?? "anon"}`),
-    [aiTransport, userId, tenantId],
+    () => createSessionScopedAiTransport(aiTransport, effectiveTransportScopeKey),
+    [aiTransport, effectiveTransportScopeKey],
   );
 
   // ── Single Persistent Unified Composer State (B03 Protected Buffer) ────────
@@ -286,6 +294,7 @@ export function AgendaComposerWorkspace({
       }
 
       // Normal manual rich-text edit: update manual buffer, scoped write draft, and live preview
+      localEditSeqRef.current += 1;
       lastManualHtmlRef.current = nextHtml;
       capturedSelectionRef.current = {
         from: ed.state.selection.from,
@@ -338,6 +347,13 @@ export function AgendaComposerWorkspace({
    */
   const enterAiInstructionMode = () => {
     if (!editable || !editor) return;
+    if (!effectiveCap.canAsk) {
+      toast.info(
+        effectiveCap.reason ||
+          "Ask AI is not permitted by this workspace's current AI policy. Manual rich-text writing remains available.",
+      );
+      return;
+    }
     const currentManualHtml = instructionMode ? effectiveManualHtml : editor.getHTML();
     const sel = { from: editor.state.selection.from, to: editor.state.selection.to };
     lastManualHtmlRef.current = currentManualHtml;
@@ -402,6 +418,38 @@ export function AgendaComposerWorkspace({
     }
   };
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const sessionMountEpochRef = useRef<string>(
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `mount-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
+  const localEditSeqRef = useRef(0);
+  const activeActorScopeKey = `${tenantId ?? "default"}::${userId ?? "anon"}`;
+  const activeActorScopeRef = useRef(activeActorScopeKey);
+  activeActorScopeRef.current = activeActorScopeKey;
+  const activeItemSlotKey = `${agendaId}::v${businessVersion}::${selectedItem.id}`;
+  const activeItemSlotRef = useRef(activeItemSlotKey);
+  activeItemSlotRef.current = activeItemSlotKey;
+  const slotVisitGenMapRef = useRef<Map<string, number>>(new Map([[activeItemSlotKey, 1]]));
+  const prevSlotKeyForGenRef = useRef(activeItemSlotKey);
+  if (prevSlotKeyForGenRef.current !== activeItemSlotKey) {
+    prevSlotKeyForGenRef.current = activeItemSlotKey;
+    const nextGen = (slotVisitGenMapRef.current.get(activeItemSlotKey) ?? 0) + 1;
+    slotVisitGenMapRef.current.set(activeItemSlotKey, nextGen);
+  }
+
+  const currentExpectedRevision =
+    composerManager.getBaselineRevision(agendaId, businessVersion, selectedItem.id, composerScope) ??
+    selectedItem.updated_at ??
+    null;
+
   const handleSaveWriteDescription = async () => {
     if (!editable) return;
     if (isAiCommand) {
@@ -412,35 +460,94 @@ export function AgendaComposerWorkspace({
       await sendAiPrompt("ask", aiCommandPrompt, { restoreProtectedOnDone: true });
       return;
     }
+    const capturedActorScope = activeActorScopeRef.current;
+    const capturedMountEpoch = sessionMountEpochRef.current;
+    const capturedItemSlot = activeItemSlotRef.current;
+    const capturedVisitGen = slotVisitGenMapRef.current.get(capturedItemSlot) ?? 1;
+    const capturedEditSeq = localEditSeqRef.current;
+    const capturedItemId = selectedItem.id;
+    const capturedAgendaId = agendaId;
+    const capturedVersion = businessVersion;
+    const capturedScope = composerScope;
+    const capturedUserId = userId;
+    const capturedTenantId = tenantId;
     const sanitized = sanitizeAgendaHtml(writeHtml);
     const prevHtml = selectedItem.description ?? "";
+    const ok = await onSaveDescription(capturedItemId, sanitized);
+    if (!ok) return;
+    // Never resurrect confidential buffers into composerManager or state after unmount, logout, same-user remount, or account switch.
+    if (
+      !mountedRef.current ||
+      activeActorScopeRef.current !== capturedActorScope ||
+      sessionMountEpochRef.current !== capturedMountEpoch
+    ) {
+      return;
+    }
+    const sameItemStillActive = activeItemSlotRef.current === capturedItemSlot;
+    const slotWasRevisited =
+      (slotVisitGenMapRef.current.get(capturedItemSlot) ?? 1) !== capturedVisitGen;
+    const userMadeNewerLocalEdit = localEditSeqRef.current !== capturedEditSeq;
     if (normalizeComparableHtml(prevHtml) !== normalizeComparableHtml(sanitized)) {
-      composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prevHtml, composerScope);
-      setUndoRevision((r) => r + 1);
+      composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prevHtml, capturedScope);
     }
-    const ok = await onSaveDescription(selectedItem.id, sanitized);
-    if (ok) {
-      lastManualHtmlRef.current = sanitized;
-      composerManager.setDraft(
-        { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
-        sanitized,
-      );
-      setWriteHtml(sanitized);
-      setEditorText(htmlToPlainCommandText(sanitized));
-      onLiveDescriptionChange?.(selectedItem.id, sanitized);
-    }
+    // If user left and returned (A->B->A) or typed newer edits on this item while save was in-flight, never clobber visit #2 or newer buffer.
+    if (slotWasRevisited || (sameItemStillActive && userMadeNewerLocalEdit)) return;
+    composerManager.setDraft(
+      { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
+      sanitized,
+    );
+    if (!sameItemStillActive) return;
+    setUndoRevision((r) => r + 1);
+    lastManualHtmlRef.current = sanitized;
+    setWriteHtml(sanitized);
+    setEditorText(htmlToPlainCommandText(sanitized));
+    onLiveDescriptionChange?.(capturedItemId, sanitized);
   };
 
   const handleUndoDescription = async () => {
     if (!editable) return;
-    const prev = composerManager.popUndoSnapshot(agendaId, businessVersion, selectedItem.id, composerScope);
+    const capturedActorScope = activeActorScopeRef.current;
+    const capturedMountEpoch = sessionMountEpochRef.current;
+    const capturedItemSlot = activeItemSlotRef.current;
+    const capturedVisitGen = slotVisitGenMapRef.current.get(capturedItemSlot) ?? 1;
+    const capturedEditSeq = localEditSeqRef.current;
+    const capturedItemId = selectedItem.id;
+    const capturedAgendaId = agendaId;
+    const capturedVersion = businessVersion;
+    const capturedScope = composerScope;
+    const capturedUserId = userId;
+    const capturedTenantId = tenantId;
+    const prev = composerManager.popUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, capturedScope);
     if (prev === undefined) return;
-    setUndoRevision((r) => r + 1);
-    lastManualHtmlRef.current = prev;
+    const currentBeforeUndo = lastManualHtmlRef.current;
+    const ok = await onSaveDescription(capturedItemId, prev);
+    if (
+      !mountedRef.current ||
+      activeActorScopeRef.current !== capturedActorScope ||
+      sessionMountEpochRef.current !== capturedMountEpoch
+    ) {
+      return;
+    }
+    const sameItemStillActive = activeItemSlotRef.current === capturedItemSlot;
+    const slotWasRevisited =
+      (slotVisitGenMapRef.current.get(capturedItemSlot) ?? 1) !== capturedVisitGen;
+    const userMadeNewerLocalEdit = localEditSeqRef.current !== capturedEditSeq;
+    if (!ok) {
+      composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prev, capturedScope);
+      if (sameItemStillActive && !slotWasRevisited && !userMadeNewerLocalEdit) {
+        setUndoRevision((r) => r + 1);
+        lastManualHtmlRef.current = currentBeforeUndo;
+      }
+      return;
+    }
+    if (slotWasRevisited || (sameItemStillActive && userMadeNewerLocalEdit)) return;
     composerManager.setDraft(
-      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
+      { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
       prev,
     );
+    if (!sameItemStillActive) return;
+    setUndoRevision((r) => r + 1);
+    lastManualHtmlRef.current = prev;
     setInstructionMode(false);
     setInstructionText("");
     setWriteHtml(prev);
@@ -450,17 +557,14 @@ export function AgendaComposerWorkspace({
       editor.commands.setContent(prev || "");
       isProgrammaticSyncRef.current = false;
     }
-    onLiveDescriptionChange?.(selectedItem.id, prev);
-    await onSaveDescription(selectedItem.id, prev);
+    onLiveDescriptionChange?.(capturedItemId, prev);
     toast.info("Reverted previous description edit.");
   };
 
   // ── AI Chat State & Capabilities ────────────────────────────────────────────
-  const [aiCap, setAiCap] = useState<AgendaAiCapabilityStatus>({
-    available: false,
-    models: [],
-    attachmentAnalysisEnabled: false,
-  });
+  const [aiCap, setAiCap] = useState<AgendaAiCapabilityStatus>(() =>
+    failClosedAiCapability("Loading AI capabilities..."),
+  );
   const [aiCapLoaded, setAiCapLoaded] = useState(false);
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [contextScope, setContextScope] = useState<AgendaAiContextScope>("current_item");
@@ -475,16 +579,24 @@ export function AgendaComposerWorkspace({
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeRequestIdRef = useRef<string | null>(null);
 
+  const effectiveCap = useMemo(() => resolveEffectiveAiCapabilities(aiCap), [aiCap]);
+
   const threadKey = `${tenantId ?? "default"}::${userId ?? "anon"}::${agendaId}::v${businessVersion}::${selectedItem.id}`;
   const messages = threadsByKey[threadKey] ?? [];
-  const currentExpectedRevision =
-    composerManager.getBaselineRevision(agendaId, businessVersion, selectedItem.id, composerScope) ??
-    selectedItem.updated_at ??
-    null;
 
   const contextDisclosureRequired =
     contextScope === "full_agenda" || contextScope === "attachments_authorized";
-  const currentConsentKey = `${threadKey}::${contextScope}`;
+  const scopeContentFingerprint = useMemo(() => {
+    if (contextScope === "full_agenda") {
+      return `outline:${computeContentDigest(allOutlineText)}`;
+    }
+    if (contextScope === "attachments_authorized") {
+      const sortedIds = [...linkedDocIds].map((id) => id.trim()).filter(Boolean).sort();
+      return `docs:${computeContentDigest(sortedIds.join(","))}`;
+    }
+    return "item";
+  }, [allOutlineText, contextScope, linkedDocIds]);
+  const currentConsentKey = `${threadKey}::${contextScope}::${scopeContentFingerprint}`;
   const contextDisclosureConfirmed =
     !contextDisclosureRequired || consentedScopeKey === currentConsentKey;
 
@@ -516,18 +628,37 @@ export function AgendaComposerWorkspace({
 
   useEffect(() => {
     setPendingConsentPrompt(null);
-  }, [contextScope, threadKey]);
+  }, [currentConsentKey]);
 
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    void scopedTransport.getCapabilities(controller.signal).then((cap) => {
-      if (!active) return;
-      setAiCap(cap);
-      setAiCapLoaded(true);
-      const def = cap.models.find((m) => m.isDefault) ?? cap.models[0];
-      if (def) setSelectedModel(`${def.provider}:${def.model}`);
-    });
+    setAiCap(failClosedAiCapability("Loading AI capabilities..."));
+    setAiCapLoaded(false);
+    setSelectedModel("");
+    void scopedTransport
+      .getCapabilities(controller.signal)
+      .then((cap) => {
+        if (!active) return;
+        const resolved = resolveEffectiveAiCapabilities(cap);
+        setAiCap(cap);
+        setAiCapLoaded(true);
+        const def = resolved.models.find((m) => m.isDefault) ?? resolved.models[0];
+        setSelectedModel(def ? `${def.provider}:${def.model}` : "");
+        if (resolved.permittedContextScopes.length > 0) {
+          setContextScope((prev) =>
+            resolved.permittedContextScopes.includes(prev)
+              ? prev
+              : resolved.permittedContextScopes[0],
+          );
+        }
+      })
+      .catch(() => {
+        if (!active || controller.signal.aborted) return;
+        setAiCap(failClosedAiCapability("AI capabilities unavailable."));
+        setAiCapLoaded(true);
+        setSelectedModel("");
+      });
     return () => {
       active = false;
       controller.abort();
@@ -567,15 +698,55 @@ export function AgendaComposerWorkspace({
   ) => {
     const cleanMsg = messageText.trim();
     if (!cleanMsg || streaming) return;
-    if (!aiCap.available || aiCap.models.length === 0) {
-      toast.error(aiCap.reason || "Live AI assistant backend is not configured.");
+    if (!effectiveCap.available || effectiveCap.models.length === 0) {
+      toast.error(effectiveCap.reason || "Live AI assistant backend is not configured.");
+      if (opts?.restoreProtectedOnDone || instructionMode) {
+        exitAiInstructionModeAndRestore();
+      }
+      return;
+    }
+    if (!effectiveCap.canInvokeAny) {
+      toast.error(
+        effectiveCap.reason ||
+          "AI actions or context scopes are not permitted by this workspace's server policy.",
+      );
+      if (opts?.restoreProtectedOnDone || instructionMode) {
+        exitAiInstructionModeAndRestore();
+      }
+      return;
+    }
+    if (!effectiveCap.permittedActions.includes(action)) {
+      toast.error(`AI action "${action}" is not permitted by this workspace's server policy.`);
       if (opts?.restoreProtectedOnDone || instructionMode) {
         exitAiInstructionModeAndRestore();
       }
       return;
     }
 
-    if (contextDisclosureRequired && !contextDisclosureConfirmed && !opts?.consentConfirmedOverride) {
+    const activeScope = effectiveCap.permittedContextScopes.includes(contextScope)
+      ? contextScope
+      : effectiveCap.permittedContextScopes[0];
+    if (!activeScope || !effectiveCap.permittedContextScopes.includes(activeScope)) {
+      toast.error("No AI context scope is permitted by this workspace's server policy.");
+      if (opts?.restoreProtectedOnDone || instructionMode) {
+        exitAiInstructionModeAndRestore();
+      }
+      return;
+    }
+    if (activeScope !== contextScope) {
+      setContextScope(activeScope);
+    }
+
+    const scopeRequiresConsent =
+      activeScope === "full_agenda" || activeScope === "attachments_authorized";
+    const activeConsentKey = `${threadKey}::${activeScope}::${
+      activeScope === "full_agenda"
+        ? `outline:${computeContentDigest(allOutlineText)}`
+        : `docs:${computeContentDigest([...linkedDocIds].map((id) => id.trim()).filter(Boolean).sort().join(","))}`
+    }`;
+    const isScopeConsented = !scopeRequiresConsent || consentedScopeKey === activeConsentKey;
+
+    if (scopeRequiresConsent && !isScopeConsented && !opts?.consentConfirmedOverride) {
       setPendingConsentPrompt({ action, messageText: cleanMsg, opts });
       toast.info(
         locale === "bn"
@@ -585,9 +756,17 @@ export function AgendaComposerWorkspace({
       return;
     }
 
-    const [provRaw, modelRaw] = (selectedModel || "").split(":");
     const chosenModel =
-      aiCap.models.find((m) => m.provider === provRaw && m.model === modelRaw) ?? aiCap.models[0];
+      effectiveCap.models.find((m) => `${m.provider}:${m.model}` === selectedModel) ??
+      effectiveCap.models.find((m) => m.isDefault) ??
+      effectiveCap.models[0];
+    if (!chosenModel) {
+      toast.error("No permitted AI model is available.");
+      if (opts?.restoreProtectedOnDone || instructionMode) {
+        exitAiInstructionModeAndRestore();
+      }
+      return;
+    }
 
     const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -613,13 +792,14 @@ export function AgendaComposerWorkspace({
       itemId: targetItemId,
       action,
       message: cleanMsg,
-      contextScope,
+      contextScope: activeScope,
       provider: chosenModel.provider,
       model: chosenModel.model,
       expectedRevision: targetExpectedRevision,
       contentFingerprint: baselineDigest,
-      maxOutputTokens: Math.min(aiCap.maxOutputTokens ?? AGENDA_AI_MAX_OUTPUT_TOKENS, AGENDA_AI_MAX_OUTPUT_TOKENS),
-      contextDisclosureConfirmed: !contextDisclosureRequired || contextDisclosureConfirmed || Boolean(opts?.consentConfirmedOverride),
+      maxOutputTokens: Math.min(effectiveCap.maxOutputTokens ?? AGENDA_AI_MAX_OUTPUT_TOKENS, AGENDA_AI_MAX_OUTPUT_TOKENS),
+      contextDisclosureConfirmed: !scopeRequiresConsent || isScopeConsented || Boolean(opts?.consentConfirmedOverride),
+      ...(hasUnsavedWrite ? { dirtyDescriptionConsented: true } : {}),
       itemContext: {
         title: selectedItem.agenda_title ?? "",
         serial: selectedSerial,
@@ -629,9 +809,11 @@ export function AgendaComposerWorkspace({
         proposedDecision: selectedItem.proposed_decision,
         financialImpact: selectedItem.financial_impact,
         currentDescription: baselineHtmlSnapshot,
-        fullAgendaOutlineText: contextScope === "full_agenda" ? allOutlineText : undefined,
+        fullAgendaOutlineText: activeScope === "full_agenda" ? allOutlineText : undefined,
         authorizedAttachmentIds:
-          contextScope === "attachments_authorized" && aiCap.attachmentAnalysisEnabled
+          activeScope === "attachments_authorized" &&
+          effectiveCap.attachmentAnalysisEnabled &&
+          effectiveCap.permittedContextScopes.includes("attachments_authorized")
             ? linkedDocIds
             : undefined,
       },
@@ -833,31 +1015,47 @@ export function AgendaComposerWorkspace({
       nextHtml = appendHtmlParagraphs(currentManual, sug.contentHtml);
     }
 
+    const capturedActorScope = activeActorScopeRef.current;
+    const capturedMountEpoch = sessionMountEpochRef.current;
+    const capturedItemSlot = activeItemSlotRef.current;
+    const capturedVisitGen = slotVisitGenMapRef.current.get(capturedItemSlot) ?? 1;
+    const capturedEditSeq = localEditSeqRef.current;
+    const capturedItemId = selectedItem.id;
+    const capturedAgendaId = agendaId;
+    const capturedVersion = businessVersion;
+    const capturedScope = composerScope;
+    const capturedThreadKey = threadKey;
+    const capturedUserId = userId;
+    const capturedTenantId = tenantId;
+    const capturedManualFingerprint = normalizeComparableHtml(lastManualHtmlRef.current);
+
     const sanitized = sanitizeAgendaHtml(nextHtml);
     const prevHtml = selectedItem.description ?? "";
 
-    composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prevHtml, composerScope);
-    setUndoRevision((r) => r + 1);
-    const ok = await onSaveDescription(selectedItem.id, sanitized);
+    const ok = await onSaveDescription(capturedItemId, sanitized);
     if (!ok) return;
-
-    lastManualHtmlRef.current = sanitized;
-    composerManager.setDraft(
-      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
-      sanitized,
-    );
-    setWriteHtml(sanitized);
-    setEditorText(htmlToPlainCommandText(sanitized));
-    onLiveDescriptionChange?.(selectedItem.id, sanitized);
-    if (editor) {
-      isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(sanitized || "");
-      isProgrammaticSyncRef.current = false;
+    // Never resurrect confidential drafts, undo entries, or chat turn statuses after unmount, logout, same-user remount, or account switch.
+    if (
+      !mountedRef.current ||
+      activeActorScopeRef.current !== capturedActorScope ||
+      sessionMountEpochRef.current !== capturedMountEpoch
+    ) {
+      return;
     }
 
+    const sameItemStillActive = activeItemSlotRef.current === capturedItemSlot;
+    const slotWasRevisited =
+      (slotVisitGenMapRef.current.get(capturedItemSlot) ?? 1) !== capturedVisitGen;
+    const userMadeNewerLocalEdit =
+      localEditSeqRef.current !== capturedEditSeq ||
+      (sameItemStillActive &&
+        !slotWasRevisited &&
+        normalizeComparableHtml(lastManualHtmlRef.current) !== capturedManualFingerprint);
+
+    composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prevHtml, capturedScope);
     setThreadsByKey((prev) => ({
       ...prev,
-      [threadKey]: (prev[threadKey] ?? []).map((t) =>
+      [capturedThreadKey]: (prev[capturedThreadKey] ?? []).map((t) =>
         t.id === turn.id && t.suggestion
           ? {
               ...t,
@@ -869,6 +1067,28 @@ export function AgendaComposerWorkspace({
           : t,
       ),
     }));
+
+    // If user switched away & returned (A->B->A) or edited text while save was in-flight, never overwrite visit #2's buffer or editor.
+    if (slotWasRevisited || (sameItemStillActive && userMadeNewerLocalEdit)) {
+      return;
+    }
+
+    composerManager.setDraft(
+      { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
+      sanitized,
+    );
+    if (!sameItemStillActive) return;
+
+    setUndoRevision((r) => r + 1);
+    lastManualHtmlRef.current = sanitized;
+    setWriteHtml(sanitized);
+    setEditorText(htmlToPlainCommandText(sanitized));
+    onLiveDescriptionChange?.(capturedItemId, sanitized);
+    if (editor) {
+      isProgrammaticSyncRef.current = true;
+      editor.commands.setContent(sanitized || "");
+      isProgrammaticSyncRef.current = false;
+    }
     toast.success(behavior === "replace" ? "Suggestion applied to description." : "Suggestion inserted.");
   };
 
@@ -1048,14 +1268,23 @@ export function AgendaComposerWorkspace({
                 <button
                   type="button"
                   data-testid="composer-ask-ai-trigger"
+                  disabled={!effectiveCap.canAsk}
                   onClick={() => {
-                    if (!aiCap.available) {
-                      toast.info(aiCap.reason || "Live AI assistant backend is not configured yet. Manual rich-text writing works normally.");
+                    if (!effectiveCap.available) {
+                      toast.info(effectiveCap.reason || "Live AI assistant backend is not configured yet. Manual rich-text writing works normally.");
+                      return;
+                    }
+                    if (!effectiveCap.canAsk) {
+                      toast.info(effectiveCap.reason || "Ask AI is not permitted by this workspace's AI policy.");
                       return;
                     }
                     enterAiInstructionMode();
                   }}
-                  style={smallActionBtnStyle}
+                  style={{
+                    ...smallActionBtnStyle,
+                    opacity: effectiveCap.canAsk ? 1 : 0.5,
+                    cursor: effectiveCap.canAsk ? "pointer" : "not-allowed",
+                  }}
                   title={copy.askAiMode}
                 >
                   <Sparkles size={11} />
@@ -1172,7 +1401,7 @@ export function AgendaComposerWorkspace({
                   variant="primary"
                   size="sm"
                   leadingIcon={Send}
-                  disabled={!aiCap.available || !aiCommandPrompt || !editable || saving}
+                  disabled={!effectiveCap.canAsk || !aiCommandPrompt || !editable || saving}
                   onClick={() => void sendAiPrompt("ask", aiCommandPrompt, { restoreProtectedOnDone: true })}
                 >
                   {copy.askAiMode}

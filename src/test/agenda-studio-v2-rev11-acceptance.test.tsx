@@ -193,7 +193,7 @@ function makeStudioRoot(
   const meta = createDefaultStudioMetadata({
     business_version: 1,
     round_version: 1,
-    template_key: "corporate_executive",
+    template_key: "classic_board",
     template_revision: 1,
     template_confirmed: true,
     template_confirmed_sha256: "abc123sha",
@@ -276,13 +276,14 @@ function makeFrozenSnapshot(
   children: AgendaSubmission[],
   versionNo = 1,
   status = "Approved",
+  contentSha256 = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
 ): AgendaVersionSnapshot {
   return {
     version_number: versionNo,
     frozen_at: "2026-06-02T10:00:00Z",
     frozen_by: "Farhan Maker",
     approval_status: status,
-    template_key: "corporate_executive",
+    template_key: "classic_board",
     template_revision: 1,
     recipients_to: [
       { user_id: "USR-CHK-1", name: "Tariq Approver", email: "tariq@convay.test" },
@@ -294,13 +295,31 @@ function makeFrozenSnapshot(
     subject: "Q4 Board Capital Plan",
     message: "Please review before Friday.",
     decisions: [
-      { user_id: "USR-CHK-1", name: "Tariq Approver", decision: "pending", round_version: 1 },
-      { user_id: "USR-CHK-2", name: "Nadia Director", decision: "pending", round_version: 1 },
+      {
+        user_id: "USR-CHK-1",
+        name: "Tariq Approver",
+        decision:
+          status === "Approved"
+            ? "approved"
+            : status === "Rejected"
+              ? "rejected"
+              : status === "Revision Requested"
+                ? "revision_requested"
+                : "pending",
+        round_version: versionNo,
+      },
+      {
+        user_id: "USR-CHK-2",
+        name: "Nadia Director",
+        decision: status === "Approved" ? "approved" : "pending",
+        round_version: versionNo,
+      },
     ],
     root: { ...root } as unknown as Record<string, unknown>,
     items: children.map((c) => ({ ...c } as unknown as Record<string, unknown>)),
     attachment_links: [],
-  };
+    content_sha256: contentSha256,
+  } as AgendaVersionSnapshot;
 }
 
 function makeFullPhase2And3Caps(
@@ -987,9 +1006,11 @@ describe("Rev11 Batch 2B: Capability gating, coordinated C07/C08/C09/C10 flows, 
               operations: [
                 "setup_create",
                 "setup_update",
+                "recipients_search",
                 "draft_read",
                 "draft_save_batch",
                 "item_mutate",
+                "template_confirm",
                 "result",
                 "send_submit",
                 "self_approve",
@@ -1085,7 +1106,7 @@ describe("Rev11 Batch 2B: Capability gating, coordinated C07/C08/C09/C10 flows, 
               { user_id: "USR-CHK-1", name: "Tariq Approver", decision: "pending", round_version: 1 },
               { user_id: "USR-CHK-2", name: "Nadia Director", decision: "pending", round_version: 1 },
             ],
-            snapshots: [makeFrozenSnapshot(serverRoot, [serverChild], 1, "Pending Approval")],
+            snapshots: [makeFrozenSnapshot(serverRoot, [serverChild], 1, "Pending Approval", initialSha)],
           });
           serverRoot = {
             ...serverRoot,
@@ -1155,7 +1176,7 @@ describe("Rev11 Batch 2B: Capability gating, coordinated C07/C08/C09/C10 flows, 
                 ? { ...d, decision, note: args.note, decided_at: "2026-06-02T12:00:00Z" }
                 : d,
             ),
-            snapshots: [makeFrozenSnapshot(serverRoot, [serverChild], 1, nextStatus)],
+            snapshots: [makeFrozenSnapshot(serverRoot, [serverChild], 1, nextStatus, initialSha)],
           });
           serverRoot = {
             ...serverRoot,
@@ -1631,18 +1652,18 @@ describe("Rev11 Batch 3: C11/C12 History Integrity, C14 Deep-Links, C15 Meeting 
       probeCapabilities: vi.fn(),
       lookupOperationResult: vi.fn(),
       resetCapabilityCache: vi.fn(),
-      invoke: vi.fn().mockResolvedValue({
+      invoke: vi.fn(async (_op, req) => ({
         ok: true,
-        request_id: createStudioRequestId(),
+        request_id: req.request_id,
         revision: "8",
         data: {
           meeting_id: "MTG-500",
           agenda_root_id: "AGD-100",
           bound_version_no: 1,
-          bound_content_sha256: "abc123sha",
+          bound_content_sha256: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
           meeting_revision: "8",
         },
-      }),
+      })),
     };
     const bindRes = await bindApprovedAgendaVersionToMeeting({
       rpcClient,
@@ -1678,16 +1699,18 @@ describe("Rev11 Batch 3: C11/C12 History Integrity, C14 Deep-Links, C15 Meeting 
       probeCapabilities: vi.fn(),
       lookupOperationResult: vi.fn(),
       resetCapabilityCache: vi.fn(),
-      invoke: vi.fn().mockResolvedValue({
+      invoke: vi.fn(async (_op, req) => ({
         ok: true,
-        request_id: createStudioRequestId(),
+        request_id: req.request_id,
         revision: "2",
         data: {
           promoted_agenda_id: "AGD-FORMAL-99",
           source_temp_agenda_id: "TEMP-LIVE-1",
           source_meeting_id: "MTG-900",
+          approval_status: "Draft",
+          source_revision: "2",
         },
-      }),
+      })),
     };
     const promoRes = await promoteTemporaryAgendaToStudio({
       rpcClient,

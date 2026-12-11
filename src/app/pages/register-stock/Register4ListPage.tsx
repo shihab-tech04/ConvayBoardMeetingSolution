@@ -1,6 +1,7 @@
 import React from "react";
 import { useState, useEffect, useMemo, useRef, useContext, type CSSProperties, type ReactNode } from "react";
 import { ReactReduxContext } from "react-redux";
+import { UNSAFE_LocationContext } from "react-router";
 import { toast } from "sonner";
 import {
   Plus, Eye, CheckCircle, XCircle, RefreshCw, Edit2, Send,
@@ -46,6 +47,12 @@ import {
   type AgendaGovernanceBodyOption,
 } from "../../components/agenda/studio/agendaStudioTypes";
 import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
+import {
+  fetchAuthoritativeDraftList,
+  validateTemporaryAgendaForPromotion,
+  type AuthoritativeDraftListRow,
+  type TemporaryAgendaWithProvenance,
+} from "../../components/agenda/studio/agendaLifecycleIntegration";
 import type { AgendaAiTransport } from "../../components/agenda/studio/agendaAiAdapter";
 import {
   toRevisionDecimalString,
@@ -267,29 +274,48 @@ export function Register4ListPage({
   const userPrefBn =
     prefLang?.toLowerCase().startsWith("bn") ||
     prefLang?.toLowerCase() === "bengali";
+  const initialStoreIsDesktop =
+    (reduxCtx?.store?.getState() as RootState | undefined)?.ui?.isDesktop ?? true;
   const [storeLocale, setStoreLocale] = useState<AgendaUiLocale>(
     initialStoreLang === "bn" ? "bn" : initialStoreLang === "en" ? "en" : userPrefBn ? "bn" : "en",
   );
+  const [isDesktop, setIsDesktop] = useState<boolean>(initialStoreIsDesktop);
 
   useEffect(() => {
     const store = reduxCtx?.store;
     if (!store) {
       setStoreLocale(userPrefBn ? "bn" : "en");
+      setIsDesktop(true);
       return;
     }
     const sync = () => {
-      const lang = (store.getState() as RootState).settings?.language;
+      const state = store.getState() as RootState;
+      const lang = state.settings?.language;
       setStoreLocale(lang === "bn" ? "bn" : "en");
+      setIsDesktop(state.ui?.isDesktop ?? true);
     };
     sync();
     return store.subscribe(sync);
   }, [reduxCtx, userPrefBn]);
 
   const locale: AgendaUiLocale = storeLocale;
+  const locationCtx = useContext(UNSAFE_LocationContext);
+  const [windowSearch, setWindowSearch] = useState<string>(() =>
+    typeof window !== "undefined" ? window.location.search : "",
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncSearch = () => setWindowSearch(window.location.search);
+    window.addEventListener("popstate", syncSearch);
+    return () => window.removeEventListener("popstate", syncSearch);
+  }, []);
+  const activeSearch = locationCtx?.location?.search ?? windowSearch;
 
   // ── View state ────────────────────────────────────────────────────────────
   const [activeView, setActiveView] = useState<View>("all");
   const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null);
+  const [pendingPromotedAgendaId, setPendingPromotedAgendaId] = useState<string | null>(null);
+  const handledDeepLinkKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!openRowMenuId) return;
@@ -445,10 +471,133 @@ export function Register4ListPage({
     studioRpcClientOverride,
   });
 
+  const studioRef = useRef(studio);
+  studioRef.current = studio;
+
+  const [authoritativeDraftState, setAuthoritativeDraftState] = useState<{
+    status: "idle" | "loading" | "ready" | "unavailable" | "forbidden" | "error";
+    rows: AuthoritativeDraftListRow[];
+    total: number;
+    limit: number;
+    offset: number;
+    error?: string;
+    scopeKey: string;
+  }>({
+    status: "idle",
+    rows: [],
+    total: 0,
+    limit: PER_PAGE,
+    offset: 0,
+    scopeKey: "",
+  });
+  const [draftListReloadTick, setDraftListReloadTick] = useState(0);
+  const draftListSeqRef = useRef(0);
+  const draftListScopeKey = `${currentUser.id}::${studio.explicitTenantId ?? "default"}::${access.loaded ? "1" : "0"}::${access.error ?? ""}::${hasPermission("create") ? "1" : "0"}::${hasPermission("view_history") ? "1" : "0"}`;
+  const draftListEnabled = Boolean(
+    studio.backendCapabilities.probed &&
+      studio.backendCapabilities.rpcAvailable &&
+      studio.backendCapabilities.draftListAvailable &&
+      access.loaded &&
+      !access.error &&
+      Boolean(currentUser.id),
+  );
+  const rawDraftListQuery = (activeView === "mine" ? approvalSearch : allSearch).trim().slice(0, 180);
+  const activeDraftListPage = activeView === "mine" ? approvalPage : allPage;
+
+  useEffect(() => {
+    draftListSeqRef.current += 1;
+    setDrawerOpen(false);
+    setDrawerParentId(null);
+    setDrawerChildId(null);
+    setAuthoritativeDraftState({
+      status: "idle",
+      rows: [],
+      total: 0,
+      limit: PER_PAGE,
+      offset: 0,
+      scopeKey: draftListScopeKey,
+    });
+  }, [draftListScopeKey]);
+
+  useEffect(() => {
+    if (!draftListEnabled) return;
+    if (activeView !== "all" && activeView !== "mine") return;
+    const seq = ++draftListSeqRef.current;
+    const controller = new AbortController();
+    const offset = Math.max(0, (activeDraftListPage - 1) * PER_PAGE);
+    const runFetch = () => {
+      setAuthoritativeDraftState((prev) =>
+        prev.scopeKey === draftListScopeKey
+          ? { ...prev, status: "loading", error: undefined }
+          : {
+              status: "loading",
+              rows: [],
+              total: 0,
+              limit: PER_PAGE,
+              offset,
+              scopeKey: draftListScopeKey,
+            },
+      );
+      void fetchAuthoritativeDraftList({
+        rpcClient: studioRef.current.studioRpcClient,
+        capabilities: studioRef.current.backendCapabilities,
+        tenantId: studioRef.current.explicitTenantId ?? null,
+        query: rawDraftListQuery,
+        limit: PER_PAGE,
+        offset,
+        signal: controller.signal,
+      }).then((result) => {
+        if (controller.signal.aborted || draftListSeqRef.current !== seq) return;
+        if (result.ok) {
+          setAuthoritativeDraftState({
+            status: "ready",
+            rows: result.rows,
+            total: result.total,
+            limit: result.limit,
+            offset: result.offset,
+            scopeKey: draftListScopeKey,
+          });
+        } else {
+          setAuthoritativeDraftState({
+            status: result.kind,
+            rows: [],
+            total: 0,
+            limit: PER_PAGE,
+            offset,
+            error: result.error,
+            scopeKey: draftListScopeKey,
+          });
+        }
+      });
+    };
+    const debounceMs = rawDraftListQuery.length > 0 ? 180 : 0;
+    if (debounceMs === 0) {
+      runFetch();
+      return () => {
+        controller.abort();
+      };
+    }
+    const timer = window.setTimeout(runFetch, debounceMs);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    activeDraftListPage,
+    activeView,
+    draftListEnabled,
+    draftListReloadTick,
+    draftListScopeKey,
+    rawDraftListQuery,
+  ]);
+
   useEffect(() => {
     const prev = prevStudioStageRef.current;
     prevStudioStageRef.current = studio.stage;
     if (prev !== "register" && studio.stage === "register") {
+      if (draftListEnabled) {
+        setDraftListReloadTick((n) => n + 1);
+      }
       if (typeof window !== "undefined") {
         window.scrollTo({ top: registerScrollYRef.current });
       }
@@ -456,7 +605,89 @@ export function Register4ListPage({
         registerTriggerElRef.current.focus();
       }
     }
-  }, [studio.stage]);
+  }, [draftListEnabled, studio.stage]);
+
+  useEffect(() => {
+    if (!pendingPromotedAgendaId) return;
+    const promoted = registry.items.find((a) => a.id === pendingPromotedAgendaId);
+    if (!promoted) return;
+    setPendingPromotedAgendaId(null);
+    setActiveView("all");
+    studioRef.current.openBuilder(promoted.id);
+  }, [pendingPromotedAgendaId, registry.items]);
+
+  useEffect(() => {
+    const searchStr = activeSearch.trim();
+    if (!searchStr) return;
+    const params = new URLSearchParams(searchStr);
+    if (!params.has("agendaRoot")) return;
+    if (!access.loaded || registry.loading || !studio.backendCapabilities.probed) return;
+    const deepLinkKey = `${currentUser.id}::${searchStr}`;
+    if (handledDeepLinkKeyRef.current === deepLinkKey) return;
+    handledDeepLinkKeyRef.current = deepLinkKey;
+
+    if (access.error || registry.error) {
+      toast.error(access.error || registry.error || AGENDA_STUDIO_COPY[locale].messages.c14NotificationBlocked);
+      return;
+    }
+
+    const rootId = (params.get("agendaRoot") ?? "").trim();
+    const rawVersion = (params.get("version") ?? "").trim();
+    const rawRound = params.get("round")?.trim();
+    const itemId = params.get("item")?.trim() || null;
+    const tenantId = params.get("tenantId")?.trim() || null;
+    const versionNo = /^\d+$/.test(rawVersion) ? Number.parseInt(rawVersion, 10) : 0;
+    const roundNo =
+      rawRound === undefined || rawRound === ""
+        ? null
+        : /^\d+$/.test(rawRound)
+          ? Number.parseInt(rawRound, 10)
+          : 0;
+
+    let cancelled = false;
+    let completed = false;
+    void studioRef.current
+      .resolveNotificationTarget({
+        rootId,
+        versionNo,
+        roundNo,
+        itemId,
+        tenantId,
+      })
+      .then((res) => {
+        completed = true;
+        if (cancelled) return;
+        if (!res.allowed || !res.rootId) {
+          toast.error(res.error || AGENDA_STUDIO_COPY[locale].messages.c14NotificationBlocked);
+          return;
+        }
+        if (res.stage === "builder") {
+          studioRef.current.openBuilder(res.itemId || res.rootId);
+        } else {
+          studioRef.current.openReviewWorkspace(res.itemId || res.rootId, {
+            versionNo: res.versionNo ?? null,
+            roundNo: res.roundNo ?? null,
+            itemId: res.itemId ?? res.rootId,
+            isHistoricalOnly: Boolean(res.isHistoricalOnly),
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+      if (!completed && handledDeepLinkKeyRef.current === deepLinkKey) {
+        handledDeepLinkKeyRef.current = null;
+      }
+    };
+  }, [
+    access.error,
+    access.loaded,
+    activeSearch,
+    currentUser.id,
+    locale,
+    registry.error,
+    registry.loading,
+    studio.backendCapabilities.probed,
+  ]);
 
   function captureRegisterContext() {
     if (typeof window !== "undefined") {
@@ -485,6 +716,12 @@ export function Register4ListPage({
     setEditAgendaId(agendaId); setInitialChildId(childId ?? null); setModalOpen(true);
   }
   function openEdit(agendaId: string, childId?: string | null) {
+    const authDraft = authoritativeDraftByRootId.get(agendaId);
+    if (authDraft && !childId) {
+      captureRegisterContext();
+      void studio.openAuthoritativeDraft(authDraft.root_id, authDraft.version_no);
+      return;
+    }
     const item = registry.items.find(a => a.id === agendaId);
     if (!item) return;
     if (item.is_temporary) {
@@ -496,6 +733,10 @@ export function Register4ListPage({
     const rootItem = item.parent_agenda_id ? (agendaBuilderPath(agendaId, registry.items)?.[0] ?? item) : item;
     const rootStatus = rootItem.approval_status ?? "Draft";
     if (["Draft", "Incomplete", "Reopened", "Revision Requested"].includes(rootStatus)) {
+      if (draftListEnabled && !childId && isStudioManagedAgendaTree(rootItem, allItems)) {
+        void studio.openAuthoritativeDraft(rootItem.id);
+        return;
+      }
       studio.openBuilder(childId ?? agendaId);
       return;
     }
@@ -729,17 +970,46 @@ export function Register4ListPage({
 
   function archiveAgenda(id: string) {
     const item = registry.items.find(a => a.id === id);
-    if (!item || !hasPermission("archive") || !localReviewContext(item).ready) {
-      toast.error("You cannot archive this agenda.");
+    if (!item) {
+      toast.error(copy.messages.c10UnauthorizedLifecycle);
       return;
     }
     if (isStudioManagedAgendaTree(item, registry.items)) {
       const rootItem = item.parent_agenda_id ? (agendaBuilderPath(item.id, registry.items)?.[0] ?? item) : item;
       const sc = deriveActorScopeForAgenda(rootItem, currentUser.id, currentUser.name, access);
-      if (!sc.isMaker && !access.is_super_admin) {
-        toast.error("Only the authorized agenda maker or Super Admin may archive this Studio agenda.");
+      if (!studio.backendCapabilities.rpcAvailable || !studio.backendCapabilities.c10LifecycleAvailable) {
+        toast.error(copy.messages.c10LifecycleUnavailable);
         return;
       }
+      if (["Pending Approval", "Partially Approved"].includes(rootItem.approval_status || "")) {
+        toast.error(copy.messages.c10ActiveRoundBlocked);
+        return;
+      }
+      if (rootItem.meeting_id && rootItem.meeting_id.trim().length > 0) {
+        toast.error(copy.messages.c10BoundArchiveBlocked);
+        return;
+      }
+      if (!sc.isMaker && !hasPermission("archive")) {
+        toast.error(copy.messages.c10UnauthorizedLifecycle);
+        return;
+      }
+      setConfirmDialog({
+        title: copy.review.archiveAgenda,
+        message: `Archive "${rootItem.agenda_title}"? Approval and version history will be preserved read-only.`,
+        confirmLabel: copy.review.archiveAgenda,
+        danger: true,
+        onConfirm: () => {
+          setConfirmDialog(null);
+          void studio.handleArchiveAgenda("", rootItem).then((ok) => {
+            if (ok) closeDrawer();
+          });
+        },
+      });
+      return;
+    }
+    if (!hasPermission("archive") || !localReviewContext(item).ready) {
+      toast.error("You cannot archive this agenda.");
+      return;
     }
     const descendants = getDescendants(id, registry.items);
     setConfirmDialog({
@@ -783,17 +1053,38 @@ export function Register4ListPage({
 
   function restoreAgenda(id: string) {
     const item = registry.items.find(a => a.id === id);
-    if (!item || item.approval_status !== "Archived" || !hasPermission("restore")) {
+    if (!item || (item.approval_status !== "Archived" && !item.archived_at)) {
       toast.error("Only an authorized approver may restore an archived agenda.");
       return;
     }
     if (isStudioManagedAgendaTree(item, registry.items)) {
       const rootItem = item.parent_agenda_id ? (agendaBuilderPath(item.id, registry.items)?.[0] ?? item) : item;
       const sc = deriveActorScopeForAgenda(rootItem, currentUser.id, currentUser.name, access);
-      if (!sc.isMaker && !access.is_super_admin) {
-        toast.error("Only the authorized agenda maker or Super Admin may restore this Studio agenda.");
+      if (!studio.backendCapabilities.rpcAvailable || !studio.backendCapabilities.c10LifecycleAvailable) {
+        toast.error(copy.messages.c10LifecycleUnavailable);
         return;
       }
+      if (!sc.isMaker && !hasPermission("restore") && !hasPermission("archive")) {
+        toast.error(copy.messages.c10UnauthorizedLifecycle);
+        return;
+      }
+      setConfirmDialog({
+        title: copy.review.restoreAgenda,
+        message: `Restore "${rootItem.agenda_title}"? Restored agendas return to a non-archived workflow state with existing history preserved.`,
+        confirmLabel: copy.review.restoreAgenda,
+        danger: false,
+        onConfirm: () => {
+          setConfirmDialog(null);
+          void studio.handleRestoreAgenda(rootItem).then((ok) => {
+            if (ok) closeDrawer();
+          });
+        },
+      });
+      return;
+    }
+    if (!hasPermission("restore")) {
+      toast.error("Only an authorized approver may restore an archived agenda.");
+      return;
     }
     const members = [item, ...getDescendants(id, registry.items)]
       .filter(row => row.approval_status === "Archived");
@@ -828,6 +1119,44 @@ export function Register4ListPage({
             await registry.refresh?.().catch(() => undefined);
           }
         })();
+      },
+    });
+  }
+
+  function handlePromoteTempAgenda(tempId: string) {
+    const tempItem = allItems.find((a) => a.id === tempId) as TemporaryAgendaWithProvenance | undefined;
+    if (!tempItem) {
+      toast.error("Temporary agenda item could not be found.");
+      return;
+    }
+    const check = validateTemporaryAgendaForPromotion(
+      tempItem,
+      allItems as TemporaryAgendaWithProvenance[],
+    );
+    if (!check.valid) {
+      toast.error(check.reason);
+      return;
+    }
+    if (!studio.backendCapabilities.rpcAvailable || !studio.backendCapabilities.c16TempPromoteAvailable) {
+      toast.error("Temporary live agenda promotion (C16) is not enabled on this backend environment.");
+      return;
+    }
+    captureRegisterContext();
+    setConfirmDialog({
+      title: copy.messages.c16PromoteToStudio,
+      message:
+        locale === "bn"
+          ? `"${tempItem.agenda_title}"-কে মূল মিটিংয়ের উৎস তথ্যসহ এজেন্ডা স্টুডিও ড্রাফটে রূপান্তর করবেন? এটি সরাসরি অনুমোদিত হবে না।`
+          : `Promote "${tempItem.agenda_title}" into a formal Agenda Studio Draft preserving source meeting provenance (${check.sourceMeetingId})?`,
+      confirmLabel: copy.messages.c16PromoteToStudio,
+      danger: false,
+      onConfirm: () => {
+        setConfirmDialog(null);
+        void studio.promoteTemporaryAgenda(tempItem).then((res) => {
+          if (res.ok && res.promotedAgendaId) {
+            setPendingPromotedAgendaId(res.promotedAgendaId);
+          }
+        });
       },
     });
   }
@@ -952,15 +1281,95 @@ export function Register4ListPage({
     };
   }
 
-  const parentRows = useMemo(() =>
-    authorizedParentEntries.map(buildParentRowFromEntry),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [authorizedParentEntries, linkReg.items, bmsUserReg.items, currentUser.id, access],
+  const authoritativeDraftByRootId = useMemo(
+    () =>
+      draftListEnabled &&
+      authoritativeDraftState.status === "ready" &&
+      authoritativeDraftState.scopeKey === draftListScopeKey
+        ? new Map(authoritativeDraftState.rows.map((r) => [r.root_id, r]))
+        : new Map<string, AuthoritativeDraftListRow>(),
+    [authoritativeDraftState.rows, authoritativeDraftState.scopeKey, authoritativeDraftState.status, draftListEnabled, draftListScopeKey],
   );
 
-  const myParentEntries = useMemo(() =>
-    authorizedParentEntries.filter((entry) => entry.scope.isMaker),
-    [authorizedParentEntries],
+  const authoritativeDraftTableRows = useMemo<TableRow[]>(() => {
+    if (
+      !draftListEnabled ||
+      authoritativeDraftState.status !== "ready" ||
+      authoritativeDraftState.scopeKey !== draftListScopeKey
+    ) {
+      return [];
+    }
+    const seenKeys = new Set<string>();
+    const out: TableRow[] = [];
+    for (const row of authoritativeDraftState.rows) {
+      const dedupeKey = `${row.root_id}::v${row.version_no}`;
+      if (seenKeys.has(dedupeKey) || seenKeys.has(row.root_id)) continue;
+      seenKeys.add(dedupeKey);
+      seenKeys.add(row.root_id);
+      const makerName = resolveUserName(currentUser.id);
+      const existingRegEntry = authorizedEntryById.get(row.root_id);
+      const childCount = existingRegEntry ? existingRegEntry.proj.displayedItems.length : 0;
+      const confidentiality = existingRegEntry?.proj.displayedRoot.confidentiality ?? "";
+      out.push({
+        id: row.root_id,
+        agenda_title: row.title,
+        agenda_reference: row.reference,
+        version_display: `v${row.version_no}`,
+        approval_progress_display: "—",
+        next_action_display: "Continue Draft",
+        child_count: childCount,
+        child_count_display: `${childCount} child${childCount !== 1 ? " agendas" : " agenda"}`,
+        owner_name: makerName,
+        total_duration: "—",
+        doc_count: 0,
+        doc_count_display: "—",
+        approval_status: "Draft",
+        confidentiality,
+        purpose_filter: "",
+        _purpose_values: [],
+        updated_at_display: formatDate(row.updated_at),
+        has_children: childCount > 0 ? "Yes" : "No",
+        _search: `${row.title} ${row.reference} ${makerName}`.toLowerCase(),
+        _authoritative_draft: true,
+        _draft_version_no: row.version_no,
+      });
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    authoritativeDraftState.rows,
+    authoritativeDraftState.scopeKey,
+    authoritativeDraftState.status,
+    bmsUserReg.items,
+    currentUser.id,
+    draftListEnabled,
+    draftListScopeKey,
+  ]);
+
+  // When authoritative draft_list is active, Studio Drafts are sourced strictly from draft_list
+  // (never silently falling back to generic registry rows on forbidden/error).
+  const nonAuthoritativeRegistryParentEntries = useMemo(() => {
+    if (!draftListEnabled) return authorizedParentEntries;
+    return authorizedParentEntries.filter((entry) => {
+      if (
+        entry.proj.displayedStatus === "Draft" &&
+        isStudioManagedAgendaTree(entry.rawParent, allItems)
+      ) {
+        return false;
+      }
+      return !authoritativeDraftByRootId.has(entry.rawParent.id);
+    });
+  }, [allItems, authoritativeDraftByRootId, authorizedParentEntries, draftListEnabled]);
+
+  const parentRows = useMemo(
+    () => nonAuthoritativeRegistryParentEntries.map(buildParentRowFromEntry),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [nonAuthoritativeRegistryParentEntries, linkReg.items, bmsUserReg.items, currentUser.id, access],
+  );
+
+  const myParentEntries = useMemo(
+    () => nonAuthoritativeRegistryParentEntries.filter((entry) => entry.scope.isMaker),
+    [nonAuthoritativeRegistryParentEntries],
   );
 
   const pendingMineParentEntries = useMemo(() =>
@@ -1026,7 +1435,7 @@ export function Register4ListPage({
 
   // ── Client-side filter + search for All view ──────────────────────────────
 
-  const filteredParentRows = useMemo(() => {
+  const filteredRegistryParentRows = useMemo(() => {
     let rows = parentRows;
     const q = allSearch.trim().toLowerCase();
     if (q) rows = rows.filter(r => String(r._search ?? "").includes(q) || String(r.agenda_title ?? "").toLowerCase().includes(q));
@@ -1038,10 +1447,86 @@ export function Register4ListPage({
     return rows;
   }, [parentRows, allSearch, allApplied]);
 
+  const filteredAuthoritativeDraftRows = useMemo(() => {
+    let rows = authoritativeDraftTableRows;
+    if (allApplied.approval_status)  rows = rows.filter(r => r.approval_status === allApplied.approval_status);
+    if (allApplied.owner_name)        rows = rows.filter(r => String(r.owner_name ?? "").toLowerCase().includes(allApplied.owner_name.toLowerCase()));
+    if (allApplied.purpose_filter)    rows = rows.filter(r => agendaPurposeMatches(r._purpose_values ?? [], allApplied.purpose_filter));
+    if (allApplied.confidentiality)   rows = rows.filter(r => r.confidentiality === allApplied.confidentiality);
+    if (allApplied.has_children)      rows = rows.filter(r => r.has_children === allApplied.has_children);
+    return rows;
+  }, [authoritativeDraftTableRows, allApplied]);
+
+  const hasClientFiltersOnAll = Boolean(
+    allApplied.approval_status ||
+      allApplied.owner_name ||
+      allApplied.purpose_filter ||
+      allApplied.confidentiality ||
+      allApplied.has_children,
+  );
+
+  const allTableTotalCount = useMemo(() => {
+    if (!draftListEnabled || authoritativeDraftState.status !== "ready") {
+      return filteredRegistryParentRows.length;
+    }
+    const draftTotal = hasClientFiltersOnAll
+      ? filteredAuthoritativeDraftRows.length
+      : authoritativeDraftState.total;
+    return draftTotal + filteredRegistryParentRows.length;
+  }, [
+    authoritativeDraftState.status,
+    authoritativeDraftState.total,
+    draftListEnabled,
+    filteredAuthoritativeDraftRows.length,
+    filteredRegistryParentRows.length,
+    hasClientFiltersOnAll,
+  ]);
+
   const paginatedAllRows = useMemo(() => {
     const start = (allPage - 1) * PER_PAGE;
-    return filteredParentRows.slice(start, start + PER_PAGE);
-  }, [filteredParentRows, allPage]);
+    if (!draftListEnabled || authoritativeDraftState.status !== "ready") {
+      return filteredRegistryParentRows.slice(start, start + PER_PAGE);
+    }
+    if (filteredRegistryParentRows.length === 0) {
+      return filteredAuthoritativeDraftRows;
+    }
+    const seen = new Set<string>();
+    const merged: TableRow[] = [];
+    for (const r of filteredAuthoritativeDraftRows) {
+      const id = String(r.id ?? "");
+      if (seen.has(id)) continue;
+      seen.add(id);
+      merged.push(r);
+    }
+    if (authoritativeDraftState.offset === 0) {
+      for (const r of filteredRegistryParentRows) {
+        const id = String(r.id ?? "");
+        if (seen.has(id)) continue;
+        seen.add(id);
+        merged.push(r);
+      }
+      return merged.slice(start, start + PER_PAGE);
+    }
+    const remainingSlots = Math.max(0, PER_PAGE - merged.length);
+    if (remainingSlots > 0) {
+      const regOffset = Math.max(0, start - authoritativeDraftState.total);
+      for (const r of filteredRegistryParentRows.slice(regOffset, regOffset + remainingSlots)) {
+        const id = String(r.id ?? "");
+        if (seen.has(id)) continue;
+        seen.add(id);
+        merged.push(r);
+      }
+    }
+    return merged;
+  }, [
+    allPage,
+    authoritativeDraftState.offset,
+    authoritativeDraftState.status,
+    authoritativeDraftState.total,
+    draftListEnabled,
+    filteredAuthoritativeDraftRows,
+    filteredRegistryParentRows,
+  ]);
 
   // ── Client-side search for scoped secondary views ─────────────────────────
 
@@ -1066,10 +1551,59 @@ export function Register4ListPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeView, myRows, approvalRows, ccRows, archivedRows, approvalSearch]);
 
+  const activeScopedTotalCount = useMemo(() => {
+    if (activeView === "mine" && draftListEnabled && authoritativeDraftState.status === "ready") {
+      return authoritativeDraftState.total + activeScopedRows.length;
+    }
+    return activeScopedRows.length;
+  }, [activeScopedRows.length, activeView, authoritativeDraftState.status, authoritativeDraftState.total, draftListEnabled]);
+
   const paginatedScopedRows = useMemo(() => {
     const start = (approvalPage - 1) * PER_PAGE;
-    return activeScopedRows.slice(start, start + PER_PAGE);
-  }, [activeScopedRows, approvalPage]);
+    if (activeView !== "mine" || !draftListEnabled || authoritativeDraftState.status !== "ready") {
+      return activeScopedRows.slice(start, start + PER_PAGE);
+    }
+    if (activeScopedRows.length === 0) {
+      return authoritativeDraftTableRows;
+    }
+    const seen = new Set<string>();
+    const merged: TableRow[] = [];
+    for (const r of authoritativeDraftTableRows) {
+      const id = String(r.id ?? "");
+      if (seen.has(id)) continue;
+      seen.add(id);
+      merged.push(r);
+    }
+    if (authoritativeDraftState.offset === 0) {
+      for (const r of activeScopedRows) {
+        const id = String(r.id ?? "");
+        if (seen.has(id)) continue;
+        seen.add(id);
+        merged.push(r);
+      }
+      return merged.slice(start, start + PER_PAGE);
+    }
+    const remainingSlots = Math.max(0, PER_PAGE - merged.length);
+    if (remainingSlots > 0) {
+      const regOffset = Math.max(0, start - authoritativeDraftState.total);
+      for (const r of activeScopedRows.slice(regOffset, regOffset + remainingSlots)) {
+        const id = String(r.id ?? "");
+        if (seen.has(id)) continue;
+        seen.add(id);
+        merged.push(r);
+      }
+    }
+    return merged;
+  }, [
+    activeScopedRows,
+    activeView,
+    approvalPage,
+    authoritativeDraftState.offset,
+    authoritativeDraftState.status,
+    authoritativeDraftState.total,
+    authoritativeDraftTableRows,
+    draftListEnabled,
+  ]);
 
   // ── KPIs (derived strictly from authorized rows) ──────────────────────────
 
@@ -1791,8 +2325,36 @@ export function Register4ListPage({
       );
     }
 
+    const tempItem = drawerItem.is_temporary
+      ? (drawerItem as unknown as TemporaryAgendaWithProvenance)
+      : undefined;
+    const tempPromoCheck = tempItem
+      ? validateTemporaryAgendaForPromotion(
+          tempItem,
+          allItems as TemporaryAgendaWithProvenance[],
+        )
+      : null;
+    const c16Ready =
+      studio.backendCapabilities.rpcAvailable &&
+      studio.backendCapabilities.c16TempPromoteAvailable;
+
     return (
-      <div style={{ display: "flex", gap: 8 }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {tempItem && !tempItem.promoted_agenda_id && (
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            disabled={studio.saving || !tempPromoCheck?.valid || !c16Ready}
+            aria-label={`${copy.messages.c16PromoteToStudio} (Drawer): ${drawerItem.agenda_title || drawerItem.id}`}
+            onClick={() => {
+              closeDrawer();
+              handlePromoteTempAgenda(drawerItem.id);
+            }}
+          >
+            {copy.messages.c16PromoteToStudio}
+          </Button>
+        )}
         {canEdit && (
           <Button variant="primary" size="sm" leadingIcon={Edit2}
             onClick={() => { closeDrawer(); openEdit(drawerItem.id, null); }}>
@@ -1843,9 +2405,12 @@ export function Register4ListPage({
     return items.length > 0 ? items : undefined;
   })();
 
+  const authoritativeDraftTabAdd =
+    draftListEnabled && authoritativeDraftState.status === "ready" ? authoritativeDraftState.total : 0;
+
   const tabs = [
-    { id: "all",          label: copy.tabs.all,               count: authorizedParentEntries.length },
-    { id: "mine",         label: copy.tabs.mine,              count: myParentEntries.length },
+    { id: "all",          label: copy.tabs.all,               count: nonAuthoritativeRegistryParentEntries.length + authoritativeDraftTabAdd },
+    { id: "mine",         label: copy.tabs.mine,              count: myParentEntries.length + authoritativeDraftTabAdd },
     { id: "pending_mine", label: copy.tabs.pendingMyApproval, count: approvalParentEntries.length },
     { id: "cc",           label: copy.tabs.ccShared,          count: ccParentEntries.length },
     { id: "temp",         label: copy.tabs.temp,              count: tempRows.length },
@@ -1898,6 +2463,47 @@ export function Register4ListPage({
           </div>
         )}
 
+        {draftListEnabled &&
+          (activeView === "all" || activeView === "mine") &&
+          (authoritativeDraftState.status === "forbidden" ||
+            authoritativeDraftState.status === "error" ||
+            authoritativeDraftState.status === "unavailable") && (
+            <div
+              role="alert"
+              data-testid="studio-draft-list-status"
+              data-status={authoritativeDraftState.status}
+              style={{
+                margin: "12px 24px 0",
+                padding: "12px 14px",
+                border: "1px solid var(--color-border)",
+                borderRadius: 8,
+                background: "var(--color-surface)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                flexWrap: "wrap",
+              }}
+            >
+              <span style={{ color: "var(--color-text-primary)", fontSize: 13 }}>
+                {authoritativeDraftState.error ||
+                  (authoritativeDraftState.status === "forbidden"
+                    ? "You are not authorized to load Studio drafts."
+                    : authoritativeDraftState.status === "unavailable"
+                      ? "Authoritative Studio draft register is unavailable on this backend."
+                      : "Authoritative Studio drafts could not be loaded.")}
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setDraftListReloadTick((n) => n + 1)}
+              >
+                Retry loading drafts
+              </Button>
+            </div>
+          )}
+
         {/* ── KPI row — always visible ───────────────────────────────── */}
         <div style={{ padding: "16px 24px 0" }}>
           <KpiRow kpis={kpis} />
@@ -1909,7 +2515,7 @@ export function Register4ListPage({
             <UnifiedDataTable
               title={copy.tabs.all}
               countLabel="parent agendas"
-              totalCount={filteredParentRows.length}
+              totalCount={allTableTotalCount}
               cols={PARENT_COLS}
               rows={paginatedAllRows}
               actions={PRIMARY_TABLE_ACTIONS}
@@ -1954,7 +2560,7 @@ export function Register4ListPage({
                       : copy.tabs.archived
               }
               countLabel="agendas"
-              totalCount={activeScopedRows.length}
+              totalCount={activeScopedTotalCount}
               cols={PARENT_COLS}
               rows={paginatedScopedRows}
               actions={PRIMARY_TABLE_ACTIONS}
@@ -1986,9 +2592,55 @@ export function Register4ListPage({
               title={copy.tabs.temp}
               countLabel="agendas"
               totalCount={tempRows.length}
-              cols={[...SHARED_COLS, fc("source_meeting_display","Source Meeting"), fc("review_availability","Review Availability")]}
+              cols={[
+                ...SHARED_COLS,
+                fc("source_meeting_display", "Source Meeting"),
+                fc("review_availability", "Review Availability"),
+                fc("_temp_promote", copy.messages.c16PromoteToStudio, {
+                  truncate: "compact",
+                  renderCell: (_val, row) => {
+                    const rowId = String(row.id ?? "");
+                    const tempItem = allItems.find((a) => a.id === rowId) as
+                      | TemporaryAgendaWithProvenance
+                      | undefined;
+                    if (tempItem?.promoted_agenda_id) {
+                      return (
+                        <span
+                          data-testid={`temp-promoted-badge-${rowId}`}
+                          style={{ fontSize: "0.76rem", fontWeight: 600, color: "var(--color-text-secondary)" }}
+                        >
+                          {copy.messages.c16AlreadyPromoted}
+                        </span>
+                      );
+                    }
+                    const check = validateTemporaryAgendaForPromotion(
+                      tempItem,
+                      allItems as TemporaryAgendaWithProvenance[],
+                    );
+                    const c16Ready =
+                      studio.backendCapabilities.rpcAvailable &&
+                      studio.backendCapabilities.c16TempPromoteAvailable;
+                    return (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={studio.saving || !check.valid || !c16Ready}
+                        aria-label={`${copy.messages.c16PromoteToStudio}: ${String(row.agenda_title ?? rowId)}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handlePromoteTempAgenda(rowId);
+                        }}
+                      >
+                        {copy.messages.c16PromoteToStudio}
+                      </Button>
+                    );
+                  },
+                }),
+              ]}
               rows={tempRows}
               actions={TABLE_ACTIONS}
+              onRowClick={(row) => openParentDrawer(String(row.id ?? ""))}
               onActionClick={handleTableAction}
               emptyLabel="No temporary review agendas."
               mobileCardMapping={SHARED_MOBILE}
@@ -1996,6 +2648,76 @@ export function Register4ListPage({
               activeTab={activeView}
               onTabChange={(id) => setActiveView(id as View)}
             />
+            {!isDesktop && tempRows.length > 0 && (
+              <div
+                data-testid="temp-mobile-promote-actions"
+                style={{
+                  marginTop: 12,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                }}
+              >
+                {tempRows.map((row) => {
+                  const rowId = String(row.id ?? "");
+                  const tempItem = allItems.find((a) => a.id === rowId) as
+                    | TemporaryAgendaWithProvenance
+                    | undefined;
+                  const check = validateTemporaryAgendaForPromotion(
+                    tempItem,
+                    allItems as TemporaryAgendaWithProvenance[],
+                  );
+                  const c16Ready =
+                    studio.backendCapabilities.rpcAvailable &&
+                    studio.backendCapabilities.c16TempPromoteAvailable;
+                  return (
+                    <div
+                      key={rowId}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 12,
+                        padding: "12px 14px",
+                        borderRadius: "var(--radius-md)",
+                        border: "1px solid var(--color-border)",
+                        background: "var(--color-surface)",
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: "1 1 180px" }}>
+                        <div style={{ fontSize: "0.86rem", fontWeight: 600, color: "var(--color-text-primary)" }}>
+                          {String(row.agenda_title ?? rowId)}
+                        </div>
+                        <div style={{ fontSize: "0.75rem", color: "var(--color-text-secondary)", marginTop: 2 }}>
+                          {String(row.source_meeting_display ?? "")}
+                        </div>
+                      </div>
+                      {tempItem?.promoted_agenda_id ? (
+                        <span
+                          data-testid={`temp-mobile-promoted-badge-${rowId}`}
+                          style={{ fontSize: "0.76rem", fontWeight: 600, color: "var(--color-text-secondary)" }}
+                        >
+                          {copy.messages.c16AlreadyPromoted}
+                        </span>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          data-testid={`temp-mobile-promote-btn-${rowId}`}
+                          disabled={studio.saving || !check.valid || !c16Ready}
+                          aria-label={`${copy.messages.c16PromoteToStudio}: ${String(row.agenda_title ?? rowId)}`}
+                          onClick={() => handlePromoteTempAgenda(rowId)}
+                        >
+                          {copy.messages.c16PromoteToStudio}
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -2208,6 +2930,14 @@ export function Register4ListPage({
             busy={studio.saving}
             errorMessage={studio.actionError}
             partialRecovery={studio.partialSelfApprovalRecovery}
+            publicationStatus={studio.publicationStatus}
+            canLifecycleManage={Boolean(
+              studio.backendCapabilities.rpcAvailable &&
+                studio.backendCapabilities.c10LifecycleAvailable,
+            )}
+            requestedVersionNumber={studio.reviewTargetContext?.versionNo ?? null}
+            requestedRoundNumber={studio.reviewTargetContext?.roundNo ?? null}
+            focusedItemId={studio.reviewTargetContext?.itemId ?? studio.selectedItemId ?? null}
             resolveUserName={resolveUserName}
             onBackToRegister={studio.returnToRegister}
             onEditDraft={() => studio.openBuilder(studio.activeRoot!.id)}
@@ -2218,6 +2948,12 @@ export function Register4ListPage({
             onReject={(reason, impact) => studio.handleReviewDecision("rejected", reason, "", impact)}
             onPostComment={(input) => studio.handlePostComment(input)}
             onPreviewDocument={(docId, versionId) => studio.handlePreviewDoc(docId, versionId)}
+            onReopenAgenda={() => studio.handleReopenAgenda()}
+            onArchiveAgenda={() => studio.handleArchiveAgenda()}
+            onRestoreAgenda={() => studio.handleRestoreAgenda()}
+            onFetchExactHistoricalSnapshot={(vNo) =>
+              studio.fetchHistoricalVersionSnapshot(studio.activeRoot!.id, vNo)
+            }
             onCloseModal={studio.returnToRegister}
           />
         )}
