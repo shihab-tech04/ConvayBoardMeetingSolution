@@ -266,15 +266,20 @@ export function readDocumentReadiness(meetingId: string, agendas: readonly Agend
     const key = JSON.stringify([docId, versionId || version?.version_id || version?.id || resolvedLabel, versionNumber || resolvedLabel, inSnapshot]);
     if (seen.has(key)) return;
     seen.add(key);
-    // Current document-level bytes may ONLY satisfy legacy unpinned links (never Studio or versionId-pinned links).
+    // Current document-level bytes/ref may satisfy ONLY non-Studio links pointing to the
+    // unique matching current version (including canonical row/version aliases) or legacy unpinned docs
+    // without a current pointer. Strict Studio frozen links NEVER borrow mutable root content.
+    const uniqueCurrentPointer = Boolean(
+      currentPointer && docVersions.filter(v => matchesId(v, currentPointer)).length === 1,
+    );
     const current = Boolean(
-      !isStrictPinned &&
+      !fromStudioSnapshot &&
       doc &&
       !tenantUnauthorized &&
       !invalidVersion &&
       (version
         ? version.version_number === doc.version &&
-          (currentPointer ? matchesId(version, currentPointer) : !versionId)
+          (currentPointer ? uniqueCurrentPointer && matchesId(version, currentPointer) : !versionId)
         : !currentPointer && !versionId && claimsCurrent),
     );
     const versionBody =
@@ -295,7 +300,7 @@ export function readDocumentReadiness(meetingId: string, agendas: readonly Agend
     let status: ReadinessMaterial["status"];
     if (!doc || tenantUnauthorized) status = "unavailable_document";
     else if (invalidVersion) status = "unavailable_version";
-    else if (hasVersionContentRef || (current && (nonempty(doc.original_file_ref) || nonempty(doc.content_body)))) status = "reference_present";
+    else if (hasVersionContentRef || (current && (hasSafeRef(doc.original_file_ref) || nonempty(doc.content_body)))) status = "reference_present";
     else status = "missing_content";
     const safeTitle =
       tenantUnauthorized || (fromStudioSnapshot && (status === "unavailable_document" || status === "unavailable_version"))

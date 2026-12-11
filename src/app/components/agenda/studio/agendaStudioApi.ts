@@ -16,6 +16,7 @@ export type AgendaStudioRpcOperation =
   | "result"
   | "setup_create"
   | "setup_update"
+  | "draft_list"
   | "draft_read"
   | "draft_save_batch"
   | "item_mutate"
@@ -42,6 +43,7 @@ export type AgendaStudioRpcOperation =
   | "version_compare"
   | "notifications_resolve"
   | "meeting_bind_approved"
+  | "meeting_bind_approved_set"
   | "temp_agenda_promote";
 
 export type AgendaStudioErrorCode =
@@ -89,7 +91,12 @@ const MUTATION_OPERATIONS = new Set<AgendaStudioRpcOperation>([
   "version_archive",
   "version_restore",
   "meeting_bind_approved",
+  "meeting_bind_approved_set",
   "temp_agenda_promote",
+]);
+
+const MEETING_SCOPED_SET_OPERATIONS = new Set<string>([
+  "meeting_bind_approved_set",
 ]);
 
 const REQUIRED_C01_C02_OPERATIONS = [
@@ -306,6 +313,8 @@ export interface AgendaStudioBackendCapabilities {
   contractRevision?: string | null;
   /** C01/C02 authoritative create/read/save RPC availability */
   authoritativeWriteReadAvailable: boolean;
+  /** C01 authoritative maker-scoped draft_list read availability */
+  draftListAvailable?: boolean;
   /** C04 scoped server-side recipient search availability */
   scopedRecipientsAvailable: boolean;
   /** C05 private staged upload bucket + ALL required sub-ops (reserve/complete/link/unlink/read/list_library) */
@@ -330,6 +339,8 @@ export interface AgendaStudioBackendCapabilities {
   c14NotificationsAvailable?: boolean;
   /** Phase 3 C15 approved-version meeting binding RPC availability */
   c15MeetingBindAvailable?: boolean;
+  /** Phase 3 C15 atomic ordered-set meeting binding RPC availability */
+  c15MeetingBindSetAvailable?: boolean;
   /** Phase 3 C16 temporary live agenda promotion RPC availability */
   c16TempPromoteAvailable?: boolean;
   /** Exact declared operation list from server */
@@ -349,6 +360,7 @@ export const DEFAULT_FAIL_CLOSED_CAPABILITIES: AgendaStudioBackendCapabilities =
   rpcAvailable: false,
   contractRevision: null,
   authoritativeWriteReadAvailable: false,
+  draftListAvailable: false,
   scopedRecipientsAvailable: false,
   privateUploadStagingAvailable: false,
   templateHashConfirmationAvailable: false,
@@ -361,6 +373,7 @@ export const DEFAULT_FAIL_CLOSED_CAPABILITIES: AgendaStudioBackendCapabilities =
   c11HistoryAvailable: false,
   c14NotificationsAvailable: false,
   c15MeetingBindAvailable: false,
+  c15MeetingBindSetAvailable: false,
   c16TempPromoteAvailable: false,
   studioRpcOperations: [],
   trustedStorageOrigins: [],
@@ -1579,36 +1592,57 @@ export function createAgendaStudioRpcClient(
           authoritative_noncommit: false,
         };
       }
-      if (
-        typeof body.root_id !== "string" ||
-        !body.root_id.trim() ||
-        (request.root_id && body.root_id !== request.root_id)
-      ) {
-        return {
-          ok: false,
-          request_id: body.request_id,
-          code: "UNKNOWN_COMMIT",
-          message: "Mutation response omitted or mismatched root_id.",
-          retryable: false,
-          classification: "ambiguous_outcome",
-          authoritative_noncommit: false,
-        };
-      }
-      if (
-        typeof body.version_no !== "number" ||
-        !Number.isInteger(body.version_no) ||
-        body.version_no < 1 ||
-        (request.version_no !== undefined && request.version_no !== null && body.version_no !== request.version_no)
-      ) {
-        return {
-          ok: false,
-          request_id: body.request_id,
-          code: "UNKNOWN_COMMIT",
-          message: "Mutation response omitted or mismatched version_no.",
-          retryable: false,
-          classification: "ambiguous_outcome",
-          authoritative_noncommit: false,
-        };
+      const isMeetingSetMutation = MEETING_SCOPED_SET_OPERATIONS.has(operation);
+      if (isMeetingSetMutation) {
+        const expectedMeetingId =
+          typeof (request.args as { meeting_id?: unknown } | undefined)?.meeting_id === "string"
+            ? String((request.args as { meeting_id?: unknown }).meeting_id).trim()
+            : "";
+        const returnedMeetingId =
+          typeof body.data.meeting_id === "string" ? body.data.meeting_id.trim() : "";
+        if (!expectedMeetingId || returnedMeetingId !== expectedMeetingId) {
+          return {
+            ok: false,
+            request_id: body.request_id,
+            code: "UNKNOWN_COMMIT",
+            message: "Meeting set binding response omitted or mismatched meeting_id.",
+            retryable: false,
+            classification: "ambiguous_outcome",
+            authoritative_noncommit: false,
+          };
+        }
+      } else {
+        if (
+          typeof body.root_id !== "string" ||
+          !body.root_id.trim() ||
+          (request.root_id && body.root_id !== request.root_id)
+        ) {
+          return {
+            ok: false,
+            request_id: body.request_id,
+            code: "UNKNOWN_COMMIT",
+            message: "Mutation response omitted or mismatched root_id.",
+            retryable: false,
+            classification: "ambiguous_outcome",
+            authoritative_noncommit: false,
+          };
+        }
+        if (
+          typeof body.version_no !== "number" ||
+          !Number.isInteger(body.version_no) ||
+          body.version_no < 1 ||
+          (request.version_no !== undefined && request.version_no !== null && body.version_no !== request.version_no)
+        ) {
+          return {
+            ok: false,
+            request_id: body.request_id,
+            code: "UNKNOWN_COMMIT",
+            message: "Mutation response omitted or mismatched version_no.",
+            retryable: false,
+            classification: "ambiguous_outcome",
+            authoritative_noncommit: false,
+          };
+        }
       }
       if (!isValidRevisionDecimalString(returnedRevision)) {
         return {
@@ -1689,36 +1723,57 @@ export function createAgendaStudioRpcClient(
           authoritative_noncommit: false,
         };
       }
-      if (
-        typeof body.root_id !== "string" ||
-        !body.root_id.trim() ||
-        (request.root_id && body.root_id !== request.root_id)
-      ) {
-        return {
-          ok: false,
-          request_id: body.request_id,
-          code: "UNKNOWN_COMMIT",
-          message: "Operation lookup omitted or mismatched root_id.",
-          retryable: true,
-          classification: "lookup_failure",
-          authoritative_noncommit: false,
-        };
-      }
-      if (
-        typeof body.version_no !== "number" ||
-        !Number.isInteger(body.version_no) ||
-        body.version_no < 1 ||
-        (requiredVer !== undefined && requiredVer !== null && body.version_no !== requiredVer)
-      ) {
-        return {
-          ok: false,
-          request_id: body.request_id,
-          code: "UNKNOWN_COMMIT",
-          message: "Operation lookup omitted or mismatched version_no.",
-          retryable: true,
-          classification: "lookup_failure",
-          authoritative_noncommit: false,
-        };
+      const isMeetingSetLookup = MEETING_SCOPED_SET_OPERATIONS.has(effectiveTargetOp);
+      if (isMeetingSetLookup) {
+        const expectedMeetingId =
+          typeof (request.args as { meeting_id?: unknown } | undefined)?.meeting_id === "string"
+            ? String((request.args as { meeting_id?: unknown }).meeting_id).trim()
+            : "";
+        const returnedMeetingId =
+          typeof body.data.meeting_id === "string" ? body.data.meeting_id.trim() : "";
+        if (!expectedMeetingId || returnedMeetingId !== expectedMeetingId) {
+          return {
+            ok: false,
+            request_id: body.request_id,
+            code: "UNKNOWN_COMMIT",
+            message: "Operation lookup omitted or mismatched meeting_id for meeting_bind_approved_set.",
+            retryable: true,
+            classification: "lookup_failure",
+            authoritative_noncommit: false,
+          };
+        }
+      } else {
+        if (
+          typeof body.root_id !== "string" ||
+          !body.root_id.trim() ||
+          (request.root_id && body.root_id !== request.root_id)
+        ) {
+          return {
+            ok: false,
+            request_id: body.request_id,
+            code: "UNKNOWN_COMMIT",
+            message: "Operation lookup omitted or mismatched root_id.",
+            retryable: true,
+            classification: "lookup_failure",
+            authoritative_noncommit: false,
+          };
+        }
+        if (
+          typeof body.version_no !== "number" ||
+          !Number.isInteger(body.version_no) ||
+          body.version_no < 1 ||
+          (requiredVer !== undefined && requiredVer !== null && body.version_no !== requiredVer)
+        ) {
+          return {
+            ok: false,
+            request_id: body.request_id,
+            code: "UNKNOWN_COMMIT",
+            message: "Operation lookup omitted or mismatched version_no.",
+            retryable: true,
+            classification: "lookup_failure",
+            authoritative_noncommit: false,
+          };
+        }
       }
       if (!isValidRevisionDecimalString(returnedRevision)) {
         return {
@@ -1948,6 +2003,7 @@ export function createAgendaStudioRpcClient(
           const hasC01C02 =
             contractValid &&
             REQUIRED_C01_C02_OPERATIONS.every((op) => opSet.has(op));
+          const hasDraftList = contractValid && opSet.has("draft_list");
           const hasC04 = contractValid && opSet.has("recipients_search");
 
           // Rev12 Batch 2B/3: Phase 2/3 capabilities fail closed UNLESS full C01-C06 prerequisites,
@@ -1985,6 +2041,7 @@ export function createAgendaStudioRpcClient(
             opSet.has("version_compare");
           const hasC14 = phase3Confirmed && opSet.has("notifications_resolve");
           const hasC15 = phase3Confirmed && opSet.has("meeting_bind_approved");
+          const hasC15Set = phase3Confirmed && opSet.has("meeting_bind_approved_set");
           const hasC16 = phase3Confirmed && opSet.has("temp_agenda_promote");
 
           result = {
@@ -1992,6 +2049,7 @@ export function createAgendaStudioRpcClient(
             rpcAvailable: contractValid,
             contractRevision: rawContractRev || null,
             authoritativeWriteReadAvailable: hasC01C02,
+            draftListAvailable: hasDraftList,
             scopedRecipientsAvailable: hasC04,
             privateUploadStagingAvailable: hasAllC05Ops,
             templateHashConfirmationAvailable: hasC06,
@@ -2004,6 +2062,7 @@ export function createAgendaStudioRpcClient(
             c11HistoryAvailable: hasC11,
             c14NotificationsAvailable: hasC14,
             c15MeetingBindAvailable: hasC15,
+            c15MeetingBindSetAvailable: hasC15Set,
             c16TempPromoteAvailable: hasC16,
             studioRpcOperations: ops,
             trustedStorageOrigins,

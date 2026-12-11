@@ -30,6 +30,27 @@ export function countUnicodeCodePoints(value: string): number {
   return count;
 }
 
+/**
+ * Detects unpaired UTF-16 high/low surrogates (invalid UTF-8 sequences) before dispatch.
+ */
+export function hasLoneUtf16Surrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      return true;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export interface AgendaAiModelOption {
   provider: AgendaAiProvider;
   model: string;
@@ -67,6 +88,8 @@ export interface AgendaAiRequest {
   contentFingerprint?: string;
   maxOutputTokens?: number;
   contextDisclosureConfirmed?: boolean;
+  /** Explicit user consent when sending unsaved/dirty manual description text to AI */
+  dirtyDescriptionConsented?: boolean;
   itemContext: {
     title: string;
     serial: string;
@@ -172,6 +195,22 @@ export function validateAgendaAiRequestLimits(
   const trimmed = (request.message ?? "").trim();
   if (!trimmed) {
     return "Enter an AI instruction before sending.";
+  }
+  const fieldsToCheck: Array<string | undefined> = [
+    request.message,
+    request.itemContext?.title,
+    request.itemContext?.serial,
+    request.itemContext?.purpose,
+    request.itemContext?.priority,
+    request.itemContext?.confidentiality,
+    request.itemContext?.proposedDecision,
+    request.itemContext?.financialImpact,
+    request.itemContext?.currentDescription,
+    request.itemContext?.fullAgendaOutlineText,
+    ...(request.itemContext?.authorizedAttachmentIds ?? []),
+  ];
+  if (fieldsToCheck.some((f) => typeof f === "string" && hasLoneUtf16Surrogate(f))) {
+    return "AI request contains invalid Unicode characters (unpaired UTF-16 surrogate) and cannot be sent.";
   }
   const instrLen = countUnicodeCodePoints(trimmed);
   if (instrLen > maxInstr) {
