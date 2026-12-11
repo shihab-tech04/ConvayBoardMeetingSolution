@@ -32,7 +32,8 @@ import {
 } from "../../../services/meetings/meetingLifecycleService";
 import {
   meetingRef, Field, Input, Select, Textarea, StatusBadge,
-  EmptyState, ErrorAlert, refreshRegistries, useIdempotentModalAction,
+  EmptyState, ErrorAlert, RegistryLookupNotice, formatParticipantOptionLabel,
+  refreshRegistries, useIdempotentModalAction,
 } from "./modalShared";
 
 // ─── 1. Manage Participants ────────────────────────────────────────────────────
@@ -343,7 +344,11 @@ export function ManageRSVPModal({ meeting, onClose }: { meeting: TableRow; onClo
       return;
     }
     const matchingParticipant = participantReg.items.find(
-      (p) => p.meeting_id === meetingId && (p.participant_id === record.participant_id || p.name === record.participant_name),
+      (p) =>
+        p.meeting_id === meetingId &&
+        (record.participant_id
+          ? p.participant_id === record.participant_id
+          : p.name === record.participant_name),
     );
     const matchingLink = matchingParticipant?.user_id
       ? linkReg.items.find((l) => l.meeting_id === meetingId && l.user_id === matchingParticipant.user_id)
@@ -543,10 +548,14 @@ export function AssignAlternateModal({ meeting, onClose }: { meeting: TableRow; 
 
   const handleSave = useCallback(async () => {
     if (!altName.trim()) { action.setError("Alternate name is required."); toast.error("Alternate name is required."); return; }
-    const original = participantReg.items.find((p) => p.participant_id === forPart);
+    const original = local.find((p) => p.participant_id === forPart);
     if (!original) { action.setError("Select an existing participant."); return; }
     const matchingRsvp = rsvpReg.items.find(
-      (r) => r.meeting_id === meetingId && (r.participant_id === original.participant_id || r.participant_name === original.name),
+      (r) =>
+        r.meeting_id === meetingId &&
+        (r.participant_id
+          ? r.participant_id === original.participant_id
+          : r.participant_name === original.name),
     );
     await action.run(
       async (requestId) => {
@@ -588,12 +597,26 @@ export function AssignAlternateModal({ meeting, onClose }: { meeting: TableRow; 
       }
     >
       {local.length === 0 ? (
-        <EmptyState icon={Users} message="No participants found for this meeting." />
+        participantReg.loading || participantReg.error ? (
+          <RegistryLookupNotice
+            loading={participantReg.loading}
+            error={participantReg.error}
+            emptyMessage="No participants found for this meeting."
+            onRetry={participantReg.refresh ? () => { void participantReg.refresh?.(); } : undefined}
+            disabled={action.saving}
+          />
+        ) : (
+          <EmptyState icon={Users} message="No participants found for this meeting." />
+        )
       ) : (
         <div className="mcm-stack">
           <Field label="Assign Alternate For">
             <select className="entry-form__select" disabled={action.saving} value={forPart} onChange={(e) => setForPart(e.target.value)}>
-              {local.map((p) => <option key={p.participant_id} value={p.participant_id}>{p.name} ({p.role})</option>)}
+              {local.map((p) => (
+                <option key={p.participant_id} value={p.participant_id}>
+                  {formatParticipantOptionLabel(p, local)}
+                </option>
+              ))}
             </select>
           </Field>
           <Field label="Alternate Name *"><Input disabled={action.saving} value={altName} onChange={(e) => setAltName(e.target.value)} placeholder="Full name of the alternate" /></Field>

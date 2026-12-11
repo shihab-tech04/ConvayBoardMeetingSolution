@@ -16,9 +16,11 @@ import {
   setFont,
   setFontSize,
   setAssessmentYear,
+  setLanguage,
   resetSettings,
+  type SettingsState,
+  type UiLanguage,
 } from "../store/settingsSlice";
-import type { SettingsState } from "../store/settingsSlice";
 import type { ThemeId } from "../data/themes";
 import type { FontId, FontSizeId } from "../data/fonts";
 
@@ -46,6 +48,7 @@ export function useSettingsActions() {
     setFont: (id: FontId) => dispatch(setFont(id)),
     setFontSize: (id: FontSizeId) => dispatch(setFontSize(id)),
     setAssessmentYear: (year: string) => dispatch(setAssessmentYear(year)),
+    setLanguage: (lang: UiLanguage) => dispatch(setLanguage(lang)),
     resetSettings: () => dispatch(resetSettings()),
   };
 }

@@ -39,6 +39,10 @@ export interface AppModalProps {
   subtitle?: string;
   /** Short visible labels for each step (same order as steps). When provided, displayed in the card; full steps[] names are used as aria-labels. */
   stepShortLabels?: string[];
+  /** Hide default modal header when child renders its own compact workspace header (keeps accessible sr-only title). */
+  hideHeader?: boolean;
+  /** Remove default body padding/scroll wrapper for custom multi-pane flex layouts. */
+  flushBody?: boolean;
 }
 
 const SIZE_CLASS: Record<string, string> = {
@@ -54,6 +58,30 @@ function isTopAppModal(panel: HTMLDivElement | null): boolean {
   const panels = Array.from(document.querySelectorAll<HTMLDivElement>(".app-modal-panel"));
   const topLayer = panels.filter((candidate) => candidate.parentElement?.classList.contains("app-modal-backdrop--top"));
   return panel === (topLayer.at(-1) ?? panels.at(-1));
+}
+
+let activeScrollLockCount = 0;
+let savedBodyOverflow = "";
+let savedBodyPaddingRight = "";
+
+function acquireBodyScrollLock() {
+  if (activeScrollLockCount === 0) {
+    savedBodyOverflow = document.body.style.overflow;
+    savedBodyPaddingRight = document.body.style.paddingRight;
+    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
+    document.body.style.overflow = "hidden";
+    if (scrollbarWidth > 0) document.body.style.paddingRight = `${scrollbarWidth}px`;
+  }
+  activeScrollLockCount += 1;
+}
+
+function releaseBodyScrollLock() {
+  if (activeScrollLockCount <= 0) return;
+  activeScrollLockCount -= 1;
+  if (activeScrollLockCount === 0) {
+    document.body.style.overflow = savedBodyOverflow;
+    document.body.style.paddingRight = savedBodyPaddingRight;
+  }
 }
 
 export function AppModal({
@@ -75,6 +103,8 @@ export function AppModal({
   stepIcons,
   stepErrors,
   stepShortLabels,
+  hideHeader = false,
+  flushBody = false,
 }: AppModalProps) {
   const titleId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -103,39 +133,38 @@ export function AppModal({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, hasUnsavedChanges, onClose]);
 
-  // Auto-focus close button
+  // Auto-focus close button (or panel when header is custom)
   useEffect(() => {
     if (open) {
       const t = setTimeout(() => {
-        if (isTopAppModal(panelRef.current)) closeRef.current?.focus();
+        if (isTopAppModal(panelRef.current)) {
+          (closeRef.current ?? panelRef.current)?.focus();
+        }
       }, 60);
       return () => clearTimeout(t);
     }
-  }, [open]);
+  }, [open, hideHeader]);
 
-  // Body scroll lock
+  // Body scroll lock (ref-counted for nested/stacked modals)
   useEffect(() => {
     if (!open) return;
-    const originalOverflow = document.body.style.overflow;
-    const originalPaddingRight = document.body.style.paddingRight;
-    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
-    document.body.style.overflow = "hidden";
-    if (scrollbarWidth > 0) document.body.style.paddingRight = `${scrollbarWidth}px`;
+    acquireBodyScrollLock();
     return () => {
-      document.body.style.overflow = originalOverflow;
-      document.body.style.paddingRight = originalPaddingRight;
+      releaseBodyScrollLock();
     };
   }, [open]);
 
   if (!open) return null;
 
   const panelClass = [
-    "app-modal-panel modal-enter",
+    "app-modal-panel",
+    !fullPage ? "modal-enter" : "",
     fullPage ? "app-modal-panel--fullpage" : SIZE_CLASS[size],
   ].filter(Boolean).join(" ");
 
   const backdropClass = [
-    "app-modal-backdrop overlay-enter",
+    "app-modal-backdrop",
+    !fullPage ? "overlay-enter" : "",
     layer === "top" ? "app-modal-backdrop--top" : "",
     fullPage ? "app-modal-backdrop--fullpage" : "",
   ].filter(Boolean).join(" ");
@@ -152,28 +181,33 @@ export function AppModal({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={describedBy}
+        tabIndex={-1}
         className={panelClass}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="app-modal-header">
-          <div className="app-modal-header__leading">
-            {icon && <span className="app-modal-header__icon" aria-hidden="true">{icon}</span>}
-            <div className="app-modal-header__title-group">
-              <h2 id={titleId} className="app-modal-header__title">{title}</h2>
-              {subtitle && <p className="app-modal-header__subtitle">{subtitle}</p>}
+        {hideHeader ? (
+          <h2 id={titleId} className="sr-only">{title}</h2>
+        ) : (
+          <div className="app-modal-header">
+            <div className="app-modal-header__leading">
+              {icon && <span className="app-modal-header__icon" aria-hidden="true">{icon}</span>}
+              <div className="app-modal-header__title-group">
+                <h2 id={titleId} className="app-modal-header__title">{title}</h2>
+                {subtitle && <p className="app-modal-header__subtitle">{subtitle}</p>}
+              </div>
             </div>
+            <button
+              ref={closeRef}
+              onClick={handleClose}
+              className="app-modal-close"
+              type="button"
+              aria-label="Close modal"
+            >
+              <X size={16} strokeWidth={2} aria-hidden="true" />
+            </button>
           </div>
-          <button
-            ref={closeRef}
-            onClick={handleClose}
-            className="app-modal-close"
-            type="button"
-            aria-label="Close modal"
-          >
-            <X size={16} strokeWidth={2} aria-hidden="true" />
-          </button>
-        </div>
+        )}
 
         {/* Card-based stepper */}
         {steps && steps.length > 1 && (
@@ -244,7 +278,7 @@ export function AppModal({
         )}
 
         {/* Body */}
-        <div className="app-modal-body">{children}</div>
+        <div className={flushBody ? "app-modal-body app-modal-body--flush" : "app-modal-body"}>{children}</div>
 
         {/* Footer */}
         {footer && <div className="app-modal-footer">{footer}</div>}

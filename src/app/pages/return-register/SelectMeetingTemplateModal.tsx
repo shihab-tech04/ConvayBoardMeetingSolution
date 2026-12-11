@@ -33,6 +33,7 @@ export function SelectMeetingTemplateModal({
 }: SelectMeetingTemplateModalProps) {
   const access = useAccessSnapshot();
   const [templates, setTemplates] = useState<MeetingTemplateDirectoryEntry[]>([]);
+  const [directoryCapReached, setDirectoryCapReached] = useState(false);
   const [hydratedSteps, setHydratedSteps] = useState<Record<string, string[]>>({});
   const [loading, setLoading] = useState(false);
   const [selectingId, setSelectingId] = useState<string | null>(null);
@@ -76,9 +77,13 @@ export function SelectMeetingTemplateModal({
       const seenIds = new Set<string>();
       let rejectedCount = 0;
       let firstError = "";
+      let anyScopeHitCap = false;
 
       for (const res of settled) {
         if (res.status === "fulfilled") {
+          if (res.value.length >= 100) {
+            anyScopeHitCap = true;
+          }
           for (const entry of res.value) {
             if (entry.published_revision !== null && !seenIds.has(entry.id)) {
               seenIds.add(entry.id);
@@ -98,11 +103,13 @@ export function SelectMeetingTemplateModal({
 
       if (rejectedCount > 0 && allEntries.length === 0) {
         setTemplates([]);
+        setDirectoryCapReached(false);
         setHydratedSteps({});
         throw new Error(firstError || "Unable to load meeting templates.");
       }
 
       setTemplates(allEntries);
+      setDirectoryCapReached(anyScopeHitCap || allEntries.length >= 100);
       if (rejectedCount > 0) {
         setError(
           firstError
@@ -145,6 +152,7 @@ export function SelectMeetingTemplateModal({
     if (!open) {
       loadEpoch.current += 1;
       setTemplates([]);
+      setDirectoryCapReached(false);
       setHydratedSteps({});
       setError("");
       setSelectingId(null);
@@ -221,8 +229,8 @@ export function SelectMeetingTemplateModal({
               gap: 10,
               padding: "10px 12px",
               borderRadius: 8,
-              background: "#fef2f2",
-              color: "#b91c1c",
+              background: "var(--color-error-bg)",
+              color: "var(--color-error)",
               fontSize: 13,
             }}
           >
@@ -287,6 +295,22 @@ export function SelectMeetingTemplateModal({
                 value={search}
                 onChange={setSearch}
               />
+            )}
+            {directoryCapReached && (
+              <div
+                role="status"
+                aria-live="polite"
+                style={{
+                  padding: "8px 12px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  background: "var(--surface)",
+                  color: "var(--muted-foreground)",
+                  fontSize: 12,
+                }}
+              >
+                Showing the latest workspace list returned by the API (100-template directory limit reached; {templates.length} published templates shown). Use the filter above to narrow loaded templates; server-side pagination is tracked for backend API expansion.
+              </div>
             )}
             <div style={{ display: "grid", gap: 10, maxHeight: "55vh", overflowY: "auto", paddingRight: 2 }}>
               {filteredTemplates.map((entry) => {

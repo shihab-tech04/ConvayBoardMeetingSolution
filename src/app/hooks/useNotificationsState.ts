@@ -10,6 +10,8 @@ import {
   listPersonalNotifications, persistNotificationRead, persistAllNotificationsRead,
 } from "../services/supabase/convayNotifications";
 
+const EMPTY_NOTIFICATIONS: Notification[] = [];
+
 // A read receipt invalidates outstanding inbox hydrations. Otherwise an older
 // server response can put unread items back into Redux after a successful write.
 const notificationMutationVersions = new Map<string, number>();
@@ -28,7 +30,7 @@ export function useNotificationsState() {
   const items = useSelector((state: RootState) =>
     import.meta.env.MODE === "test" || (isAuthenticated && state.notifications.ownerId === userId)
       ? state.notifications.items
-      : [],
+      : EMPTY_NOTIFICATIONS,
   );
   const requestVersion = useRef(0);
   const activeOwnerRef = useRef<string | null>(isAuthenticated && userId ? userId : null);
