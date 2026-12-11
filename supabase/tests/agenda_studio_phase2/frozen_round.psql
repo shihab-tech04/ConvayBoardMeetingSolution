@@ -1083,6 +1083,23 @@ BEGIN
  IF d->'root'->>'source_temporary_agenda_id' IS DISTINCT FROM sid OR d->'root'->>'source_meeting_id' IS DISTINCT FROM mid OR d->'root'->>'approval_status' IS DISTINCT FROM 'Draft' OR d->'root'->'agenda_studio'->'recipients_to' IS DISTINCT FROM '[]'::jsonb THEN RAISE EXCEPTION 'Promoted draft readback or implied approval';END IF;n:=n+1;
  d:=convay_private.studio_setup_update(t,root,1,d->'revisions'->root,'Reviewed temporary fixture',jsonb_build_array(b),'[]'::jsonb);
  IF d->'root'->'agenda_studio'->'recipients_to'->0->>'user_id' IS DISTINCT FROM b::text THEN RAISE EXCEPTION 'Independent permanent draft setup failed';END IF;n:=n+1;
+ -- A separate request must never advertise an archived permanent root as
+ -- an editable Draft. The original historical receipt remains immutable.
+ UPDATE convay_private.studio_runtime_contract SET phase2_workflow_enabled=true WHERE singleton;
+ d:=public.convay_agenda_studio('version_archive',jsonb_build_object('request_id',gen_random_uuid(),'root_id',root,'version_no',1,'tenant_id',t,'expected_revision',d->'revisions'->root,'args',jsonb_build_object('soft_archive',true,'reason','C16 archived lineage fixture')));
+ BEGIN
+  PERFORM public.convay_agenda_studio('temp_agenda_promote',q||jsonb_build_object('request_id',gen_random_uuid()));
+  RAISE EXCEPTION 'Archived promotion incorrectly acknowledged as editable draft';
+ EXCEPTION WHEN check_violation THEN NULL;END;n:=n+1;
+ IF public.convay_agenda_studio('temp_agenda_promote',q) IS DISTINCT FROM o
+  OR public.convay_agenda_studio('result',q||jsonb_build_object('expected_revision',NULL,'args',jsonb_build_object('lookup_request_id',q->>'request_id','expected_operation','temp_agenda_promote','expected_version_no',1))) IS DISTINCT FROM o
+ THEN RAISE EXCEPTION 'Historical promotion receipt changed after archive';END IF;n:=n+1;
+ d:=public.convay_agenda_studio('version_restore',jsonb_build_object('request_id',gen_random_uuid(),'root_id',root,'version_no',1,'tenant_id',t,'expected_revision',d->'revision','args','{"restore":true}'::jsonb));
+ d:=public.convay_agenda_studio('temp_agenda_promote',q||jsonb_build_object('request_id',gen_random_uuid()));
+ IF d->>'status' IS DISTINCT FROM 'no_op' OR d->'data'->>'promoted_agenda_id' IS DISTINCT FROM root
+  OR d->'data'->>'promoted_revision' IS DISTINCT FROM (SELECT revision::text FROM convay_private.studio_versions WHERE tenant_id=t AND root_id=root AND version_no=1)
+ THEN RAISE EXCEPTION 'Restored lineage failed exact no-op readback';END IF;n:=n+1;
+ UPDATE convay_private.studio_runtime_contract SET phase2_workflow_enabled=false WHERE singleton;
  IF has_function_privilege('authenticated','convay_private.studio_promote_temporary(text,jsonb)','EXECUTE') OR has_table_privilege('authenticated','convay_private.studio_temporary_promotions','SELECT') THEN RAISE EXCEPTION 'C16 private authority leaked';END IF;n:=n+1;
  UPDATE convay_private.studio_runtime_contract SET phase3_temporary_promotion_enabled=false WHERE singleton;
  RAISE NOTICE 'C16_TENANT_SCOPED_PERMANENT_DRAFT_PROMOTION_PASS % cases',n;

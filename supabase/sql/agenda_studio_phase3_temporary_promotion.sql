@@ -119,6 +119,16 @@ BEGIN
   INSERT INTO convay_private.studio_temporary_promotions(tenant_id,source_id,source_meeting_id,source_revision,source_sha256,promoted_root_id,actor_id) VALUES(t,sid,mid,src.revision,source_hash,rid,a);
  ELSE
   rid:=prom.promoted_root_id;
+  -- A new request is not recovery of the original historical receipt.
+  -- Only the same current editable v1 can be acknowledged as an existing
+  -- Draft. Do not relabel a submitted, archived or superseded agenda as Draft.
+  -- Read through the existing maker-only current-draft authority, with the
+  -- same root -> version lock order as C02/C12. No new grants or mutation.
+  IF NOT EXISTS(SELECT 1 FROM convay_private.studio_versions v WHERE v.tenant_id=t AND v.root_id=rid
+   AND v.version_no=1 AND v.created_by=a AND v.state='Draft' AND v.archived_at IS NULL
+   AND NOT EXISTS(SELECT 1 FROM convay_private.studio_versions newer WHERE newer.tenant_id=t AND newer.root_id=rid AND newer.version_no>1))
+  THEN RAISE EXCEPTION 'Existing permanent lineage is not an editable initial draft; open its authorized history' USING ERRCODE='23514';END IF;
+  PERFORM convay_private.studio_lock_tree(t,rid,1,NULL);
   SELECT revision INTO STRICT rev FROM convay_private.studio_versions WHERE tenant_id=t AND root_id=rid AND version_no=1;
  END IF;
  result:=jsonb_build_object('ok',true,'committed',true,'outcome','committed','status',CASE WHEN prom.source_id IS NULL THEN 'committed' ELSE 'no_op' END,'operation','temp_agenda_promote','request_id',req,'tenant_id',t,'actor_id',a,'root_id',sid,'version_no',1,'revision',src.revision::text,'server_time',statement_timestamp(),
