@@ -195,7 +195,7 @@ function targetPart(source: string, target: string): string {
   if (!validName(path)) deny("Unsafe relationship target");
   return path;
 }
-export async function verifyAgendaOfficePackage(bytes: Uint8Array, fileName: string, mime: string) {
+async function inspectAgendaOfficePackage(bytes: Uint8Array, fileName: string, mime: string) {
   if (!Object.hasOwn(FORMATS, mime)) deny("Unsupported Office MIME");
   const fmt = FORMATS[mime as Format];
   if (typeof fileName !== "string" || !fileName.toLowerCase().endsWith("." + fmt.ext) || /[\x00-\x1f\x7f\\/]/.test(fileName)) deny("File name/MIME mismatch");
@@ -259,5 +259,84 @@ export async function verifyAgendaOfficePackage(bytes: Uint8Array, fileName: str
   }
   if (officeLinks !== 1) deny("Missing or duplicate Office main relationship");
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes)));
-  return { format: fmt.ext, bytes: bytes.length, sha256: Array.from(digest, b => b.toString(16).padStart(2, "0")).join(""), verifier: "convay-ooxml-v1" };
+  return { files, proof: { format: fmt.ext, bytes: bytes.length, sha256: Array.from(digest, b => b.toString(16).padStart(2, "0")).join(""), verifier: "convay-ooxml-v1" } };
+}
+
+export async function verifyAgendaOfficePackage(bytes: Uint8Array, fileName: string, mime: string) {
+ return (await inspectAgendaOfficePackage(bytes,fileName,mime)).proof;
+}
+
+// C13: semantic text extraction only after the same complete package validation.
+// Do not evaluate formulae, follow links, render active content or send archives.
+// Reject oversized/unsupported text rather than silently truncating it.
+const officeNs=(kind:string)=>new Set(["http://schemas.openxmlformats.org/"+kind+"/2006/main","http://purl.oclc.org/ooxml/"+kind+"/main"]);
+const relationshipNs=new Set(["http://schemas.openxmlformats.org/officeDocument/2006/relationships","http://purl.oclc.org/ooxml/officeDocument/relationships"]);
+function scanText(bytes:Uint8Array, handlers:{open?:(tag:XmlTag,stack:XmlTag[])=>void;text?:(value:string,stack:XmlTag[])=>void;close?:(tag:XmlTag,stack:XmlTag[])=>void}){
+ let decoded:string;
+ if(bytes[0]===0xff&&bytes[1]===0xfe)decoded=new TextDecoder("utf-16le",{fatal:true}).decode(bytes);
+ else if(bytes[0]===0xfe&&bytes[1]===0xff)decoded=new TextDecoder("utf-16be",{fatal:true}).decode(bytes);
+ else decoded=utf8.decode(bytes);
+ const parser=new SaxesParser({xmlns:true});const stack:XmlTag[]=[];let count=0;
+ parser.on("error",()=>deny("Invalid extractable XML"));
+ parser.on("doctype",()=>deny("DTD is prohibited"));
+ parser.on("opentag",raw=>{if(++count>1_000_000||stack.length>=128)deny("XML complexity exceeds validation limit");const tag=raw as XmlTag;stack.push(tag);handlers.open?.(tag,stack);});
+ parser.on("text",v=>handlers.text?.(v,stack));
+ parser.on("cdata",v=>handlers.text?.(v,stack));
+ parser.on("closetag",()=>{const tag=stack[stack.length-1];handlers.close?.(tag,stack);stack.pop();});
+ parser.write(decoded).close();
+}
+function required(files:Map<string,Uint8Array>,name:string){const v=files.get(name);if(!v)deny("Missing extractable package part");return v!;}
+function relations(files:Map<string,Uint8Array>,source:string,suffix:string){
+ const slash=source.lastIndexOf("/"), rel=source.slice(0,slash+1)+"_rels/"+source.slice(slash+1)+".rels", result=new Map<string,string>();
+ scanText(required(files,rel),{open(tag){if(tag.uri!==RELS||tag.local!=="Relationship")return;
+  const kind=attr(tag,"Type"),key=attr(tag,"Id"),target=attr(tag,"Target");
+  if(kind?.endsWith("/"+suffix)&&attr(tag,"TargetMode")!=="External"&&key&&target)result.set(key,targetPart(source,target));
+ }});return result;
+}
+function relationId(tag:XmlTag){return Object.values(tag.attributes).find(a=>a.local==="id"&&relationshipNs.has(a.uri))?.value;}
+function textSink(limit=24000){let size=0;const parts:string[]=[];return {add(s:string){size+=Array.from(s).length;if(size>limit)deny("Extracted text exceeds approved limit");parts.push(s);},value(){return parts.join("");}};}
+function paragraphText(bytes:Uint8Array,ns:Set<string>,word=false){
+ const out=textSink();
+ const hidden=(stack:XmlTag[])=>word&&stack.some(t=>ns.has(t.uri)&&["del","moveFrom","instrText"].includes(t.local));
+ scanText(bytes,{text(v,stack){const t=stack[stack.length-1];if(t&&ns.has(t.uri)&&t.local==="t"&&!hidden(stack))out.add(v);},
+ open(t,stack){if(ns.has(t.uri)&&!hidden(stack)){if(t.local==="tab")out.add("\t");if(t.local==="br")out.add("\n");}},
+ close(t,stack){if(ns.has(t.uri)&&t.local==="p"&&!hidden(stack))out.add("\n");}});
+ return out.value().trim();
+}
+export async function extractAgendaOfficeText(bytes:Uint8Array,fileName:string,mime:string):Promise<string>{
+ const {files,proof}=await inspectAgendaOfficePackage(bytes,fileName,mime);
+ const out=textSink();
+ if(proof.format==="docx"){
+  out.add(paragraphText(required(files,"word/document.xml"),officeNs("wordprocessingml"),true));
+ }else if(proof.format==="pptx"){
+  const ns=officeNs("presentationml"), rel=relations(files,"ppt/presentation.xml","slide"), ids:string[]=[];
+  scanText(required(files,"ppt/presentation.xml"),{open(t){if(ns.has(t.uri)&&t.local==="sldId"){const id=relationId(t);if(!id||ids.includes(id))deny("Ambiguous slide identity");ids.push(id!);}}});
+  for(let i=0;i<ids.length;i++){
+   const path=rel.get(ids[i]);if(!path||!/^ppt\/slides\/[^/]+\.xml$/.test(path))deny("Unresolved slide identity");
+   const slide=required(files,path!);let hidden=false;scanText(slide,{open(t,stack){if(stack.length===1&&attr(t,"show")==="0")hidden=true;}});
+   if(!hidden)out.add("Slide "+(i+1)+"\n"+paragraphText(slide,officeNs("drawingml"))+"\n");
+  }
+ }else{
+  const ns=officeNs("spreadsheetml"), rel=relations(files,"xl/workbook.xml","worksheet"), sheets:{name:string;id:string}[]=[];
+  scanText(required(files,"xl/workbook.xml"),{open(t){if(ns.has(t.uri)&&t.local==="sheet"&&(!attr(t,"state")||attr(t,"state")==="visible")){const id=relationId(t),name=attr(t,"name");if(!id||!name||sheets.some(s=>s.id===id))deny("Ambiguous worksheet identity");sheets.push({id:id!,name:name!});}}});
+  const shared:string[]=[];let sharedPart:string|undefined;
+  // The shared-string relationship is not necessarily named sharedStrings.xml.
+  const strings=relations(files,"xl/workbook.xml","sharedStrings");if(strings.size>1)deny("Ambiguous shared strings");for(const p of strings.values())sharedPart=p;
+  if(sharedPart){let item:ReturnType<typeof textSink>|null=null;let total=0;
+   scanText(required(files,sharedPart),{open(t){if(ns.has(t.uri)&&t.local==="si")item=textSink();},text(v,stack){const t=stack[stack.length-1];if(item&&t&&ns.has(t.uri)&&t.local==="t"&&!stack.some(a=>a.local==="rPh"))item.add(v);},close(t){if(ns.has(t.uri)&&t.local==="si"&&item){const v=item.value();total+=v.length;if(total>240000||shared.length>=100000)deny("Shared strings exceed extraction limits");shared.push(v);item=null;}}});
+  }
+  for(const sheet of sheets){
+   const path=rel.get(sheet.id);if(!path||!/^xl\/worksheets\/[^/]+\.xml$/.test(path))deny("Unresolved worksheet identity");
+   out.add("Sheet: "+sheet.name+"\n");
+   let cell:{address:string;type:string;raw:ReturnType<typeof textSink>;inline:ReturnType<typeof textSink>}|null=null;
+   scanText(required(files,path!),{open(t,stack){if(ns.has(t.uri)&&t.local==="c"&&stack.some(x=>ns.has(x.uri)&&x.local==="sheetData")){const address=attr(t,"r")??"";if(!/^[A-Z]{1,3}[1-9][0-9]{0,6}$/.test(address))deny("Unresolved cell identity");cell={address,type:attr(t,"t")??"n",raw:textSink(),inline:textSink()};}},
+    text(v,stack){const t=stack[stack.length-1];if(!cell||!t||!ns.has(t.uri))return;if(t.local==="v")cell.raw.add(v);else if(t.local==="t"&&stack.some(a=>ns.has(a.uri)&&a.local==="is")&&!stack.some(a=>a.local==="rPh"))cell.inline.add(v);},
+    close(t){if(!cell||!ns.has(t.uri)||t.local!=="c")return;let v=cell.raw.value();if(cell.type==="s"){if(!/^\d+$/.test(v)||!Number.isSafeInteger(Number(v))||Number(v)>=shared.length)deny("Unresolved shared-string cell");v=shared[Number(v)];}else if(cell.type==="inlineStr")v=cell.inline.value();else if(!["n","str","b","e","d"].includes(cell.type))deny("Unsupported cell value type");
+     if(v.trim())out.add(cell.address+": "+v+"\n");cell=null;}});
+  }
+ }
+ const value=out.value().trim();
+ // Headings alone are not evidence of extractable content.
+ if(!value||!value.split("\n").some(s=>s.trim()&&!/^Slide \d+$|^Sheet: /.test(s)))deny("No extractable attachment text");
+ return value;
 }

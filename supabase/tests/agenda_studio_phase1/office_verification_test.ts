@@ -1,5 +1,5 @@
 import { deflateRawSync } from "node:zlib";
-import { verifyAgendaOfficePackage } from "../../functions/_shared/agenda_studio_office_verification.ts";
+import { verifyAgendaOfficePackage,extractAgendaOfficeText } from "../../functions/_shared/agenda_studio_office_verification.ts";
 const enc=new TextEncoder();
 const ns="http://schemas.openxmlformats.org/";
 const mime={docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation"} as const;
@@ -62,3 +62,19 @@ Deno.test("reject oversized expansion before inflate and non-ZIP signatures",asy
 });
 
 Deno.test("reject trailing bytes after a valid deflate stream",async()=>{await reject(zip(parts("docx"),true,0,true));});
+
+Deno.test("C13 DOCX extracts main text only, denies deletion/field instruction and invalid archive",async()=>{
+ const p=parts("docx");p[2][1]='<w:document xmlns:w="'+ns+'wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Board agenda বাংলা</w:t></w:r><w:del><w:r><w:t>deleted</w:t></w:r></w:del><w:r><w:instrText>hidden field</w:instrText></w:r></w:p><w:p><w:r><w:t>Next item</w:t></w:r></w:p></w:body></w:document>';
+ const result=await extractAgendaOfficeText(zip(p,true),"board.docx",mime.docx);check(result==="Board agenda বাংলা\nNext item","Unexpected DOCX extraction: "+result);
+ let denied=false;try{await extractAgendaOfficeText(zip([...p,["word/vbaProject.bin","x"]]),"board.docx",mime.docx);}catch{denied=true;}check(denied,"Unsafe archive extracted");
+});
+Deno.test("C13 XLSX extracts visible sheets and cached values in workbook order",async()=>{
+ const p=parts("xlsx");p[2][1]='<workbook xmlns="'+ns+'spreadsheetml/2006/main" xmlns:r="'+ns+'officeDocument/2006/relationships"><sheets><sheet name="Plan" sheetId="1" r:id="r2"/></sheets></workbook>';
+ p.push(["xl/_rels/workbook.xml.rels",'<Relationships xmlns="'+ns+'package/2006/relationships"><Relationship Id="r2" Type="'+ns+'officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="r3" Type="'+ns+'officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>'],["xl/worksheets/sheet1.xml",'<worksheet xmlns="'+ns+'spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><f>2+3</f><v>5</v></c></row></sheetData></worksheet>'],["xl/sharedStrings.xml",'<sst xmlns="'+ns+'spreadsheetml/2006/main"><si><t>Approved budget</t></si></sst>']);
+ const result=await extractAgendaOfficeText(zip(p,true),"board.xlsx",mime.xlsx);check(result==="Sheet: Plan\nA1: Approved budget\nB1: 5","Unexpected XLSX extraction: "+result);
+});
+Deno.test("C13 PPTX extracts ordered visible slide text",async()=>{
+ const p=parts("pptx");p[2][1]='<p:presentation xmlns:p="'+ns+'presentationml/2006/main" xmlns:r="'+ns+'officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="r2"/></p:sldIdLst></p:presentation>';
+ p.push(["ppt/_rels/presentation.xml.rels",'<Relationships xmlns="'+ns+'package/2006/relationships"><Relationship Id="r2" Type="'+ns+'officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>'],["ppt/slides/slide1.xml",'<p:sld xmlns:p="'+ns+'presentationml/2006/main" xmlns:a="'+ns+'drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Board resolution</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>']);
+ const result=await extractAgendaOfficeText(zip(p,true),"board.pptx",mime.pptx);check(result==="Slide 1\nBoard resolution","Unexpected PPTX extraction: "+result);
+});

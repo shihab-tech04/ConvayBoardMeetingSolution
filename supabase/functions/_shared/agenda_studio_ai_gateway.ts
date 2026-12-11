@@ -2,6 +2,8 @@ import { computeContentDigest, normalizeComparableHtml } from "./agenda_studio_a
 
 import {createStudioStorageTransport,type StudioStorageClaim} from "./agenda_studio_storage_transport.ts";
 
+import {extractAgendaOfficeText} from "./agenda_studio_office_verification.ts";
+const AI_ATTACHMENT_MIMES=new Set(["text/plain","text/csv","application/csv","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.openxmlformats-officedocument.presentationml.presentation"]);
 type Model = {provider:"gemini"|"openai";model:string;key:string};
 type Json = Record<string,unknown>;
 type Dependencies = {
@@ -127,18 +129,17 @@ export function createAgendaAiHandler(deps:Dependencies){
    if(p.contextScope==="attachments_authorized"){
     const args={p_actor:actor,p_request:lease,p_ids:p.attachmentIds};
     const resolve=async()=>{const x=await deps.rpc("convay_agenda_ai_attachment_claims",args,abort.signal);
-     if(!Array.isArray(x)||x.length!==p.attachmentIds.length||x.some(c=>!object(c)||c.actor_id!==actor||c.root_id!==p.agendaId||c.version_no!==p.versionNumber||c.item_id!==p.itemId||!["text/plain","text/csv","application/csv"].includes(String(c.mime_type))||!Number.isSafeInteger(c.bytes)||Number(c.bytes)<1))return fail(403,"Attachment authorization unavailable.");
-     if(x.reduce((n,c)=>n+Number(c.bytes),0)>24000)return fail(400,"Attachment context exceeds the approved limit.");
+     if(!Array.isArray(x)||x.length!==p.attachmentIds.length||x.some(c=>!object(c)||c.actor_id!==actor||c.root_id!==p.agendaId||c.version_no!==p.versionNumber||c.item_id!==p.itemId||!AI_ATTACHMENT_MIMES.has(String(c.mime_type))||!Number.isSafeInteger(c.bytes)||Number(c.bytes)<1))return fail(403,"Attachment authorization unavailable.");
+     if(x.reduce((n,c)=>n+Number(c.bytes),0)>15728640)return fail(400,"Attachment byte budget exceeds the approved limit.");
      return x as StudioStorageClaim[];};
     const claims=await resolve();const manifest=JSON.stringify(claims);const attachmentText:string[]=[];
     for(let i=0;i<claims.length;i++){
      const read=await deps.readAttachment!(async()=>{const fresh=await resolve();if(JSON.stringify(fresh)!==manifest)return fail(409,"Attachment identity changed.");return fresh[i];});
      let value:string;
      try {
-      value=new TextDecoder("utf-8",{fatal:true}).decode(read.bytes);
+      value=claims[i].mime_type.startsWith("application/vnd.openxmlformats-")?await extractAgendaOfficeText(read.bytes,claims[i].file_name!,claims[i].mime_type):new TextDecoder("utf-8",{fatal:true}).decode(read.bytes);
      } catch (error) {
-      if (!(error instanceof TypeError)) throw error;
-      return fail(400,"Attachment is not valid UTF-8 text.");
+      return fail(400,"Attachment is not valid extractable text or a supported verified Office document.");
      }
      if(!value.trim()||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value))return fail(400,"Attachment contains unsupported text.");
      attachmentText.push(value);
