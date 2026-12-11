@@ -11,6 +11,7 @@ import { PrimaryButton } from "../../components/buttons/PrimaryButton";
 import { SecondaryButton } from "../../components/buttons/SecondaryButton";
 import { Button } from "../../components/buttons/Button";
 import { createActionRequestId, stableRecordId } from "../../services/meetings/durableActionRecovery";
+import type { LiveResolvedDocumentEntry } from "../return-register/meetingAgendaProjection";
 
 export interface LiveMotionItem {
   id: string;
@@ -454,32 +455,82 @@ export function LiveDecisionsOutcomes({
 // ─── Meeting Documents Tab ────────────────────────────────────────────────────
 
 export function LiveDocumentsTabPanel({
-  docs, onOpenDoc,
+  docs,
+  resolvedEntries,
+  onOpenDoc,
+  onOpenResolvedDoc,
 }: {
   docs: BoardDocument[];
+  resolvedEntries?: LiveResolvedDocumentEntry[];
   onOpenDoc: (doc: BoardDocument) => void;
+  onOpenResolvedDoc?: (entry: LiveResolvedDocumentEntry) => void;
 }) {
+  const usingResolved = resolvedEntries !== undefined;
+  const count = usingResolved ? resolvedEntries.length : docs.length;
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", flexShrink: 0 }}>
       <p className="clw-section-title" style={{ margin: "0 0 0.25rem" }}>
-        Meeting Documents {docs.length > 0 ? `(${docs.length})` : ""}
+        Meeting Documents {count > 0 ? `(${count})` : ""}
       </p>
-      {docs.length === 0 && (
+      {count === 0 && (
         <p style={{ fontSize: "0.73rem", color: "#64748b" }}>No documents linked to this meeting&apos;s agendas yet.</p>
       )}
-      {docs.map(doc => {
-        const docName = doc.doc_name ?? doc.file_name ?? doc.id;
-        return (
-          <div key={doc.id} className="clw-card" style={{ padding: "0.6rem 0.75rem", display: "flex", alignItems: "center", gap: "0.5rem" }}>
-            <FileText size={14} style={{ color: "#64748b", flexShrink: 0 }} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <p style={{ margin: 0, fontSize: "0.78rem", fontWeight: 600, color: "#f1f5f9", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{docName}</p>
-              <p style={{ margin: 0, fontSize: "0.68rem", color: "#64748b" }}>{doc.doc_type ?? "Document"} · v{doc.version ?? "1.0"} · {doc.confidentiality ?? "Confidential"}</p>
+      {usingResolved
+        ? resolvedEntries.map(entry => (
+            <div
+              key={entry.key}
+              className="clw-card"
+              data-testid={entry.available ? "live-doc-row-available" : "live-doc-row-unavailable"}
+              style={{
+                padding: "0.6rem 0.75rem",
+                display: "flex",
+                alignItems: "center",
+                gap: "0.5rem",
+                opacity: entry.available ? 1 : 0.82,
+              }}
+            >
+              <FileText size={14} style={{ color: entry.available ? "#64748b" : "#f59e0b", flexShrink: 0 }} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <p style={{ margin: 0, fontSize: "0.78rem", fontWeight: 600, color: "#f1f5f9", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {entry.title}
+                </p>
+                <p style={{ margin: 0, fontSize: "0.68rem", color: "#64748b" }}>
+                  {entry.docType} · v{entry.versionLabel} · {entry.confidentiality}
+                </p>
+                {!entry.available && entry.unavailableReason && (
+                  <p style={{ margin: "0.15rem 0 0", fontSize: "0.65rem", color: "#fbbf24" }}>
+                    {entry.unavailableReason}
+                  </p>
+                )}
+              </div>
+              {entry.available && entry.doc ? (
+                <button
+                  onClick={() => (onOpenResolvedDoc ? onOpenResolvedDoc(entry) : onOpenDoc(entry.doc!))}
+                  style={{ padding: "0.2rem 0.5rem", borderRadius: 4, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.68rem", fontWeight: 600, flexShrink: 0 }}
+                >
+                  Open
+                </button>
+              ) : (
+                <span style={{ fontSize: "0.62rem", padding: "0.15rem 0.45rem", borderRadius: 4, background: "rgba(245,158,11,0.16)", color: "#fbbf24", fontWeight: 700, flexShrink: 0 }}>
+                  Unavailable
+                </span>
+              )}
             </div>
-            <button onClick={() => onOpenDoc(doc)} style={{ padding: "0.2rem 0.5rem", borderRadius: 4, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.68rem", fontWeight: 600, flexShrink: 0 }}>Open</button>
-          </div>
-        );
-      })}
+          ))
+        : docs.map(doc => {
+            const docName = doc.doc_name ?? doc.file_name ?? doc.id;
+            return (
+              <div key={doc.id} className="clw-card" style={{ padding: "0.6rem 0.75rem", display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                <FileText size={14} style={{ color: "#64748b", flexShrink: 0 }} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <p style={{ margin: 0, fontSize: "0.78rem", fontWeight: 600, color: "#f1f5f9", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{docName}</p>
+                  <p style={{ margin: 0, fontSize: "0.68rem", color: "#64748b" }}>{doc.doc_type ?? "Document"} · v{doc.version ?? "1.0"} · {doc.confidentiality ?? "Confidential"}</p>
+                </div>
+                <button onClick={() => onOpenDoc(doc)} style={{ padding: "0.2rem 0.5rem", borderRadius: 4, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.68rem", fontWeight: 600, flexShrink: 0 }}>Open</button>
+              </div>
+            );
+          })}
     </div>
   );
 }

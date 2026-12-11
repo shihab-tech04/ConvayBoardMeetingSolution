@@ -18,6 +18,8 @@
 
 .app-modal-backdrop--fullpage {
   padding: 0;
+  z-index: 80;
+  background: var(--color-background);
 }
 
 .app-modal-panel,
@@ -45,6 +47,8 @@
   height: 100dvh;
   border-radius: 0;
   border: none;
+  background: var(--color-surface);
+  opacity: 1;
 }
 
 .app-modal-header,
@@ -130,6 +134,14 @@
   flex: 1 1 auto;
   overflow-y: auto;
   padding: 20px 24px;
+}
+
+.app-modal-body--flush {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .app-modal-footer,

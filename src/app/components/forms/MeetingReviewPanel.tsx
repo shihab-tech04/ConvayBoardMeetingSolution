@@ -29,7 +29,12 @@ import { resolveMeetingLeadership, meetingLeadershipLabel } from "../../pages/re
 import { validateLeadershipRoster } from "../../pages/return-register/leadershipRoster";
 import { readAttendanceRequirement, hasInvalidAttendanceRequirement } from "../../pages/return-register/attendanceRequirement";
 import { meetingAccessBlockers, meetingWizardAccess } from "../../pages/return-register/meetingAccess";
-import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "../../pages/return-register/meetingAgendaSelection";
+import {
+  isAgendaMeetingReady,
+  parseOptionalMeetingAgendas,
+  validateOptionalMeetingAgendas,
+} from "../../pages/return-register/meetingAgendaSelection";
+import { meetingAgendaDuration } from "../../pages/return-register/meetingAgendaProjection";
 import {
   resolveReviewStepMapping,
   resolveVisibleTemplateFieldKeys,
@@ -319,22 +324,31 @@ export function MeetingReviewPanel({
     const parentIds = agendaEntries.map(e => e.agenda_id);
     const includedIds = new Set(documentPlan.agendas.map(a=>a.id));
     const children = documentPlan.agendas.filter(a=>a.depth>0);
-    const totalDuration = allAgendas
-      .filter(a => includedIds.has(a.agenda_id ?? a.id))
-      .reduce((sum, a) => sum + (parseInt(String((a as {estimated_duration?: string}).estimated_duration ?? "0"), 10) || 0), 0);
+    const totalDuration = agendaEntries.reduce((sum, entry) => {
+      const root = allAgendas.find(a => (a.agenda_id ?? a.id) === entry.agenda_id);
+      if (!root) return sum;
+      const pinOpts =
+        entry.approved_version_no !== undefined || entry.approved_content_sha256 !== undefined
+          ? {
+              pinnedVersionNo: entry.approved_version_no,
+              pinnedContentSha256: entry.approved_content_sha256,
+            }
+          : undefined;
+      return sum + meetingAgendaDuration(root, allAgendas, pinOpts);
+    }, 0);
     const votingCount = allAgendas.filter(a =>
       includedIds.has(a.agenda_id ?? a.id) &&
       ((a as {voting_required?: string}).voting_required === "Yes" || (a as {agenda_category?: string}).agenda_category === "For Decision"),
     ).length;
     const allApproved = agendaEntries.length > 0 && !documentPlan.errors.some(e=>e.startsWith("Selected agenda")) &&
-      documentPlan.agendas.every(e=>allAgendas.find(a=>(a.agenda_id??a.id)===e.id)?.approval_status==="Approved");
-    const allMeetingReady = agendaEntries.length > 0 && agendaEntries.every(e => {
-      const agenda = allAgendas.find(a => (a.agenda_id ?? a.id) === e.agenda_id);
-      return agenda?.approval_status === "Approved" && (agenda as {meeting_readiness?: string}).meeting_readiness === "Meeting Ready";
-    });
+      agendaEntries.every(e => {
+        const ag = allAgendas.find(a => (a.agenda_id ?? a.id) === e.agenda_id);
+        return Boolean(ag && isAgendaMeetingReady(ag, allAgendas));
+      });
+    const allMeetingReady = allApproved;
     const draftAgendas = agendaEntries.filter(e => {
       const ag = allAgendas.find(a => (a.agenda_id ?? a.id) === e.agenda_id);
-      return ag && ag.approval_status !== "Approved";
+      return Boolean(ag && !isAgendaMeetingReady(ag, allAgendas));
     });
     return { parentCount: parentIds.length, childCount: children.length, totalDuration, votingCount, allApproved, allMeetingReady, draftAgendas };
   }, [agendaEntries, allAgendas, documentPlan]);

@@ -77,23 +77,33 @@ export function CreateAvailabilityPollModal({ meeting, onClose }: { meeting: Tab
       <div className="mcm-stack">
         <Field label="Poll Title *"><Input disabled={action.saving} value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
         <Field label="Response Deadline"><Input type="date" disabled={action.saving} value={deadline} onChange={(e) => setDeadline(e.target.value)} /></Field>
-        <div>
-          <label className="entry-form__label">Proposed Dates</label>
+        <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
+          <legend className="entry-form__label" style={{ padding: 0, marginBottom: "0.35rem" }}>
+            Proposed Dates *
+          </legend>
           {dates.map((d, i) => (
             <div key={i} style={{ display: "flex", gap: "0.5rem", marginBottom: "0.5rem", alignItems: "center" }}>
               <Input
                 type="date"
+                aria-label={`Proposed Date ${i + 1}`}
                 disabled={action.saving}
                 value={d}
                 onChange={(e) => setDates((prev) => prev.map((v, j) => (j === i ? e.target.value : v)))}
                 style={{ flex: 1 }}
               />
               {i === dates.length - 1 && dates.length < 6 && (
-                <button type="button" className="mcm-add-btn" onClick={() => setDates((prev) => [...prev, ""])}>+ Add</button>
+                <button
+                  type="button"
+                  className="mcm-add-btn"
+                  disabled={action.saving}
+                  onClick={() => setDates((prev) => [...prev, ""])}
+                >
+                  + Add
+                </button>
               )}
             </div>
           ))}
-        </div>
+        </fieldset>
         <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
       </div>
     </AppModal>

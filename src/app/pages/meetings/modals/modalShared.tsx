@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useRef, useState } from "react";
+import React, { useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import { ReactReduxContext } from "react-redux";
 import { toast } from "sonner";
 import type { TableRow } from "../../modulePageUtils";
@@ -31,15 +31,6 @@ export const matchesSource = (sourceMeeting: unknown, meetingId: string, meeting
   sourceMeeting === meetingTitle ||
   String(sourceMeeting ?? "").includes(meetingId);
 
-export function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="entry-form__field">
-      <label className="entry-form__label">{label}</label>
-      {children}
-    </div>
-  );
-}
-
 export const Input = (props: React.InputHTMLAttributes<HTMLInputElement>) => (
   <input
     {...props}
@@ -63,6 +54,200 @@ export const Select = ({
 export const Textarea = (props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) => (
   <textarea {...props} className="entry-form__textarea" rows={props.rows ?? 3} />
 );
+
+function isLabelableControl(
+  node: React.ReactNode,
+): node is React.ReactElement<{ id?: string }> {
+  if (!React.isValidElement(node)) return false;
+  return (
+    node.type === "input" ||
+    node.type === "select" ||
+    node.type === "textarea" ||
+    node.type === Input ||
+    node.type === Select ||
+    node.type === Textarea
+  );
+}
+
+export function Field({
+  label,
+  htmlFor,
+  children,
+}: {
+  label: string;
+  htmlFor?: string;
+  children: React.ReactNode;
+}) {
+  const generatedId = useId();
+  if (isLabelableControl(children)) {
+    const controlId = htmlFor ?? children.props.id ?? generatedId;
+    return (
+      <div className="entry-form__field">
+        <label className="entry-form__label" htmlFor={controlId}>
+          {label}
+        </label>
+        {React.cloneElement(children, { id: controlId })}
+      </div>
+    );
+  }
+  if (htmlFor) {
+    return (
+      <div className="entry-form__field">
+        <label className="entry-form__label" htmlFor={htmlFor}>
+          {label}
+        </label>
+        {children}
+      </div>
+    );
+  }
+  return (
+    <div className="entry-form__field">
+      <span className="entry-form__label">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+export interface ParticipantOptionLike {
+  participant_id: string;
+  name: string;
+  role?: string;
+  designation?: string;
+  email?: string;
+}
+
+/**
+ * Formats a participant option label with disambiguating role/designation/email/ID
+ * whenever two or more participants in the same meeting share a display name.
+ */
+export function formatParticipantOptionLabel(
+  participant: ParticipantOptionLike,
+  allParticipants: readonly ParticipantOptionLike[],
+): string {
+  const normName = participant.name.trim().toLowerCase();
+  const hasDuplicateName =
+    allParticipants.filter((p) => p.name.trim().toLowerCase() === normName).length > 1;
+  const roleOrDesignation = (participant.designation || participant.role || "").trim();
+  if (!hasDuplicateName) {
+    return roleOrDesignation ? `${participant.name} (${roleOrDesignation})` : participant.name;
+  }
+  const detailParts = [
+    roleOrDesignation,
+    (participant.email || "").trim(),
+    participant.participant_id,
+  ].filter(Boolean);
+  return `${participant.name} — ${detailParts.join(" · ")}`;
+}
+
+export interface AgendaOptionLike {
+  agenda_id?: string;
+  id?: string;
+  agenda_title: string;
+  item_number?: string | number;
+}
+
+/**
+ * Formats an agenda option label with item number or agenda_id disambiguation
+ * whenever two or more agenda items share a title.
+ */
+export function formatAgendaOptionLabel(
+  agenda: AgendaOptionLike,
+  allAgendas: readonly AgendaOptionLike[],
+): string {
+  const normTitle = agenda.agenda_title.trim().toLowerCase();
+  const hasDuplicateTitle =
+    allAgendas.filter((a) => a.agenda_title.trim().toLowerCase() === normTitle).length > 1;
+  if (!hasDuplicateTitle) return agenda.agenda_title;
+  const suffix = agenda.item_number
+    ? `Item ${agenda.item_number}`
+    : agenda.agenda_id || agenda.id || "";
+  return suffix ? `${agenda.agenda_title} (${suffix})` : agenda.agenda_title;
+}
+
+export function RegistryLookupNotice({
+  loading,
+  error,
+  emptyMessage,
+  onRetry,
+  disabled,
+}: {
+  loading?: boolean;
+  error?: string | null;
+  emptyMessage: string;
+  onRetry?: () => void;
+  disabled?: boolean;
+}) {
+  if (loading) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="mcm-box"
+        style={{ fontSize: "0.813rem", color: "var(--color-text-secondary)" }}
+      >
+        Loading meeting roster…
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div
+        role="alert"
+        className="mcm-box"
+        style={{
+          fontSize: "0.813rem",
+          color: "var(--color-error)",
+          background: "var(--color-error-bg)",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: "0.5rem",
+          flexWrap: "wrap",
+        }}
+      >
+        <span>Could not load roster: {error}</span>
+        {onRetry && (
+          <button
+            type="button"
+            className="mcm-add-btn"
+            disabled={disabled}
+            onClick={onRetry}
+          >
+            Retry
+          </button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="mcm-box"
+      style={{
+        fontSize: "0.813rem",
+        color: "var(--color-text-secondary)",
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        gap: "0.5rem",
+        flexWrap: "wrap",
+      }}
+    >
+      <span>{emptyMessage}</span>
+      {onRetry && (
+        <button
+          type="button"
+          className="mcm-add-btn"
+          disabled={disabled}
+          onClick={onRetry}
+        >
+          Refresh
+        </button>
+      )}
+    </div>
+  );
+}
 
 export function StatusBadge({ value }: { value: string }) {
   const tone =
@@ -113,7 +298,7 @@ export function ErrorAlert({
         <p
           role="status"
           style={{
-            color: "var(--color-warning, #b45309)",
+            color: "var(--color-warning)",
             fontSize: "0.78rem",
             margin: 0,
           }}
@@ -124,7 +309,7 @@ export function ErrorAlert({
       {message && (
         <p
           role="alert"
-          style={{ color: "var(--color-danger, #dc2626)", fontSize: "0.813rem", margin: 0 }}
+          style={{ color: "var(--color-error)", fontSize: "0.813rem", margin: 0 }}
         >
           {message}
         </p>

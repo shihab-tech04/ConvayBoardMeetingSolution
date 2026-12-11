@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect, useMemo } from "react";
 import {
   Scale, FileCheck2, ClipboardList, ListChecks,
   MessageSquare, Archive, CheckCircle2, XCircle,
@@ -24,7 +24,8 @@ import {
 } from "../../../services/meetings/meetingLifecycleService";
 import {
   meetingRef, matchesSource, Field, Input, Select, Textarea,
-  EmptyState, ErrorAlert, refreshRegistries, useIdempotentModalAction,
+  EmptyState, ErrorAlert, RegistryLookupNotice, formatParticipantOptionLabel,
+  refreshRegistries, useIdempotentModalAction,
 } from "./modalShared";
 
 // ─── 1-3. View Decisions / Resolutions / Actions ──────────────────────────────
@@ -107,7 +108,7 @@ export function ViewActionsModal({ meeting, onClose }: { meeting: TableRow; onCl
 export function AssignActionItemModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
   const currentUser = useCurrentUser();
   const actionReg = useActionItemRegistry();
-  const { items: participants } = useParticipantRegistry();
+  const participantReg = useParticipantRegistry();
   const { recordId, meetingId, meetingTitle, tenantId } = meetingRef(meeting);
   const action = useIdempotentModalAction({
     actionKey: "assign_action_item",
@@ -115,19 +116,50 @@ export function AssignActionItemModal({ meeting, onClose }: { meeting: TableRow;
     tenantId,
     actorUserId: currentUser?.id,
   });
-  const localParticipants = participants.filter((p) => p.meeting_id === meetingId);
+  const localParticipants = useMemo(
+    () => participantReg.items.filter((p) => p.meeting_id === meetingId),
+    [participantReg.items, meetingId],
+  );
 
   const defaultDueDays = Number(meeting.action_default_due_days) || 14;
   const defaultDueDate = new Date(Date.now() + defaultDueDays * 86_400_000).toISOString().slice(0, 10);
 
   const [title, setTitle] = useState("");
-  const [owner, setOwner] = useState(localParticipants[0]?.name ?? "");
+  const [selectedParticipantId, setSelectedParticipantId] = useState(
+    localParticipants[0]?.participant_id ?? "",
+  );
+  const [useExternalOwner, setUseExternalOwner] = useState(false);
+  const [externalOwner, setExternalOwner] = useState("");
   const [priority, setPriority] = useState("High");
   const [dueDate, setDueDate] = useState(defaultDueDate);
 
+  useEffect(() => {
+    if (localParticipants.length === 0) {
+      if (selectedParticipantId !== "") setSelectedParticipantId("");
+      return;
+    }
+    if (!localParticipants.some((p) => p.participant_id === selectedParticipantId)) {
+      setSelectedParticipantId(localParticipants[0].participant_id);
+    }
+  }, [localParticipants, selectedParticipantId]);
+
+  const selectedParticipant = localParticipants.find((p) => p.participant_id === selectedParticipantId);
+  const resolvedOwnerName = useExternalOwner
+    ? externalOwner.trim()
+    : (selectedParticipant?.name ?? "").trim();
+
   const handleAssign = useCallback(async () => {
     if (!title.trim()) { action.setError("Action title is required."); return; }
-    if (!owner.trim()) { action.setError("Assigned owner is required."); return; }
+    if (!resolvedOwnerName) {
+      action.setError(
+        useExternalOwner
+          ? "Enter the external responsible officer's name."
+          : participantReg.loading
+            ? "Wait for the meeting participant roster to finish loading."
+            : "Select a meeting participant or enable external officer assignment.",
+      );
+      return;
+    }
     if (!dueDate) { action.setError("Due date is required."); return; }
 
     await action.run(async (requestId) => {
@@ -136,7 +168,7 @@ export function AssignActionItemModal({ meeting, onClose }: { meeting: TableRow;
       const ok = await actionReg.add({
         id: actId, action_id: actId, action_title: title.trim(),
         source_meeting: meetingId, meeting_id: meetingId, source_decision: "",
-        assigned_to: owner.trim(), action_owner: owner.trim(), priority,
+        assigned_to: resolvedOwnerName, action_owner: resolvedOwnerName, priority,
         due_date: dueDate, completion_date: "", progress: "0%",
         implementation_status: "Open", action_status: "Open",
         completion_status: "Open", approval_status: "Open",
@@ -144,10 +176,10 @@ export function AssignActionItemModal({ meeting, onClose }: { meeting: TableRow;
       } as never);
       if (ok !== true) throw new Error("Action item could not be persisted to SQL.");
       await refreshRegistries(actionReg);
-      toast.success(`Action item ${actId} assigned to ${owner.trim()}.`);
+      toast.success(`Action item ${actId} assigned to ${resolvedOwnerName}.`);
       onClose();
     }, "Could not assign action item.");
-  }, [title, owner, priority, dueDate, actionReg, meetingId, action, onClose]);
+  }, [title, resolvedOwnerName, useExternalOwner, participantReg.loading, priority, dueDate, actionReg, meetingId, action, onClose]);
 
   return (
     <AppModal
@@ -172,12 +204,51 @@ export function AssignActionItemModal({ meeting, onClose }: { meeting: TableRow;
         </Field>
         <div className="mcm-grid2">
           <Field label="Assigned Owner *">
-            <Input aria-label="Assigned Owner" disabled={action.saving} value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="Responsible officer" />
+            {useExternalOwner ? (
+              <Input
+                aria-label="Assigned Owner"
+                disabled={action.saving}
+                value={externalOwner}
+                onChange={(e) => setExternalOwner(e.target.value)}
+                placeholder="External responsible officer"
+              />
+            ) : localParticipants.length > 0 ? (
+              <select
+                aria-label="Assigned Owner"
+                className="entry-form__select"
+                disabled={action.saving}
+                value={selectedParticipantId}
+                onChange={(e) => setSelectedParticipantId(e.target.value)}
+              >
+                {localParticipants.map((p) => (
+                  <option key={p.participant_id} value={p.participant_id}>
+                    {formatParticipantOptionLabel(p, localParticipants)}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <RegistryLookupNotice
+                loading={participantReg.loading}
+                error={participantReg.error}
+                emptyMessage="No meeting participants loaded. Refresh the roster or assign an external officer below."
+                onRetry={participantReg.refresh ? () => { void participantReg.refresh?.(); } : undefined}
+                disabled={action.saving}
+              />
+            )}
           </Field>
           <Field label="Priority">
             <Select disabled={action.saving} value={priority} onChange={(e) => setPriority(e.target.value)} options={["Critical", "High", "Medium", "Low"]} />
           </Field>
         </div>
+        <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: "0.813rem", color: "var(--color-text-secondary)" }}>
+          <input
+            type="checkbox"
+            disabled={action.saving}
+            checked={useExternalOwner}
+            onChange={(e) => setUseExternalOwner(e.target.checked)}
+          />
+          Assign to external or unlisted responsible officer
+        </label>
         <Field label="Due Date *">
           <Input aria-label="Due Date" type="date" disabled={action.saving} value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
         </Field>

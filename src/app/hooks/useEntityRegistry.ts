@@ -14,6 +14,8 @@ export interface EntityRegistry<T extends { id: string }> {
   getById: (id: string) => T | undefined;
   /** SQL revision from the authoritative registry, for multi-record transaction checks. */
   getRevision?: (id: string) => number | undefined;
+  /** Lossless decimal-string or numeric revision for Studio C01-C06 big-integer revision contracts. */
+  getRevisionDecimal?: (id: string) => string | number | undefined;
   loading?: boolean;
   error?: string | null;
   refresh?: () => Promise<void>;
@@ -22,6 +24,7 @@ export interface EntityRegistry<T extends { id: string }> {
 interface Cache<T extends { id: string }> {
   items: T[];
   versions: Map<string, number>;
+  decimalVersions: Map<string, string | number>;
   loaded: boolean;
   pending: Promise<void> | null;
   queue: Promise<void>;
@@ -38,7 +41,7 @@ function store<T extends { id: string }>(key: string): Cache<T> {
   let item = caches.get(key);
   if (!item) {
     item = {
-      items: [], versions: new Map(), loaded: false,
+      items: [], versions: new Map(), decimalVersions: new Map(), loaded: false,
       pending: null, queue: Promise.resolve(), error: null,
     };
     caches.set(key, item);
@@ -50,8 +53,8 @@ function signal(eventName: string) {
 }
 export function clearEntityRegistryCache() {
   registrySessionEpoch += 1;
-  for (const [key, state] of caches) {
-    state.items = []; state.versions.clear(); state.loaded = false;
+  for (const [, state] of caches) {
+    state.items = []; state.versions.clear(); state.decimalVersions.clear(); state.loaded = false;
     state.error = null;
   }
   caches.clear();
@@ -120,8 +123,20 @@ export function createEntityRegistry<T extends { id: string }>(
         return true;
       }, []);
       const getById = useCallback((id: string) => merge(read()).find(x => x.id === id), []);
-      return { items: merge(custom), add, update, remove, getById,
-        getRevision: id => merge(read()).some(x => x.id === id) ? 1 : undefined };
+      const getRevision = useCallback((id: string) => {
+        const found = merge(read()).find(x => x.id === id) as (T & { revision?: number | string }) | undefined;
+        if (!found) return undefined;
+        if (typeof found.revision === "number" && Number.isSafeInteger(found.revision)) return found.revision;
+        return 1;
+      }, []);
+      const getRevisionDecimal = useCallback((id: string) => {
+        const found = merge(read()).find(x => x.id === id) as (T & { revision?: number | string }) | undefined;
+        if (!found) return undefined;
+        if (typeof found.revision === "string" && found.revision.trim()) return found.revision.trim();
+        if (typeof found.revision === "number" && Number.isSafeInteger(found.revision)) return String(found.revision);
+        return "1";
+      }, []);
+      return { items: merge(custom), add, update, remove, getById, getRevision, getRevisionDecimal };
     };
   }
 
@@ -133,6 +148,7 @@ export function createEntityRegistry<T extends { id: string }>(
       state.loaded = true;
       state.items = [];
       state.versions.clear();
+      state.decimalVersions.clear();
       signal(eventName);
       return;
     }
@@ -159,7 +175,15 @@ export function createEntityRegistry<T extends { id: string }>(
             typeof x.record_id === "string" && x.record_id.trim()
               ? x.record_id.trim()
               : x.payload.id,
-            x.revision,
+            typeof x.revision === "number" ? x.revision : Number(x.revision),
+          ]),
+        );
+        state.decimalVersions = new Map(
+          result.records.map((x) => [
+            typeof x.record_id === "string" && x.record_id.trim()
+              ? x.record_id.trim()
+              : x.payload.id,
+            x.revision as string | number,
           ]),
         );
         state.loaded = true;
@@ -207,10 +231,12 @@ export function createEntityRegistry<T extends { id: string }>(
       if (action === "delete") {
         state.items = state.items.filter(x => x.id !== item.id);
         state.versions.delete(item.id);
+        state.decimalVersions.delete(item.id);
       } else {
         state.items = action === "create"
           ? [full, ...state.items] : state.items.map(x => x.id === item.id ? full : x);
-        state.versions.set(item.id, result.revision!);
+        state.versions.set(item.id, typeof result.revision === "number" ? result.revision : Number(result.revision));
+        state.decimalVersions.set(item.id, result.revision as string | number);
       }
       state.error = null;
       signal(eventName);
@@ -258,8 +284,9 @@ export function createEntityRegistry<T extends { id: string }>(
       store<T>(storageKey).items.find(x => x.id === id), []);
     const refresh = useCallback(() => load(true), []);
     const getRevision = useCallback((id: string) => store<T>(storageKey).versions.get(id), []);
+    const getRevisionDecimal = useCallback((id: string) => store<T>(storageKey).decimalVersions.get(id), []);
     return {
-      items: state.items, add, update, remove, getById, getRevision, refresh,
+      items: state.items, add, update, remove, getById, getRevision, refresh, getRevisionDecimal,
       loading: !state.loaded && !NO_LEGACY_RECORDS.has(storageKey),
       error: state.error,
     };

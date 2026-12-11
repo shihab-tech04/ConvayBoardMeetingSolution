@@ -412,7 +412,7 @@ export function EditFieldModal({
     >
       <div style={{ display: "grid", gap: 12, padding: 4 }}>
         {error && (
-          <p role="alert" style={{ color: "#b91c1c", fontSize: 12.5, background: "#fef2f2", padding: "8px 10px", borderRadius: 8 }}>
+          <p role="alert" style={{ color: "var(--color-error)", fontSize: 12.5, background: "var(--color-error-bg)", padding: "8px 10px", borderRadius: 8 }}>
             {error}
           </p>
         )}

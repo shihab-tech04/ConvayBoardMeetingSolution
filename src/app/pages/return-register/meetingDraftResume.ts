@@ -103,7 +103,17 @@ export function restoreMeetingDraftRow(snapshot: DraftSnapshot, users: readonly 
   const raw = {
     participant_links_json: JSON.stringify(roster),
     selected_agenda_ids_json: JSON.stringify([...agendas].sort((a,b) => a.display_order-b.display_order)
-      .map(link => ({ agenda_id: link.agenda_id, display_order: link.display_order }))),
+      .map(link => {
+        const pinnedSha =
+          link.approved_content_sha256 ??
+          (link as MeetingAgendaLink & { snapshot_sha256?: string }).snapshot_sha256;
+        return {
+          agenda_id: link.agenda_id,
+          display_order: link.display_order,
+          ...(link.approved_version_no !== undefined ? { approved_version_no: link.approved_version_no } : {}),
+          ...(pinnedSha !== undefined ? { approved_content_sha256: pinnedSha } : {}),
+        };
+      })),
     additional_doc_ids_json: JSON.stringify(links.filter(link => link.source === "additional").sort((a,b) => a.display_order-b.display_order)
       .map(link => ({ doc_id: link.document_id, version: link.version, source_label: documents.find(doc => (doc.doc_id ?? doc.id) === link.document_id)?.doc_name ?? link.document_id }))),
   };
