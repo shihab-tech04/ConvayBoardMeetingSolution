@@ -297,6 +297,9 @@ export interface LiveResolvedDocumentEntry {
   inlineBody?: string;
   contentRef?: string;
   isCurrentVersion: boolean;
+  /** Distinguishes metadata-only version record from verified inline/referenced version bytes. */
+  hasVersionMetadata: boolean;
+  contentProofState: "inline_verified" | "ref_present_unverified" | "unavailable";
 }
 
 /**
@@ -543,12 +546,32 @@ export function projectLiveMeetingAgendasAndDocs(params: {
   return { agendaItems, docLinks, unavailableStudioAgendaIds };
 }
 
+function isSafeVersionContentRef(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith("javascript:") ||
+    lower.startsWith("data:") ||
+    lower.startsWith("vbscript:") ||
+    lower.startsWith("blob:") ||
+    trimmed.includes("..")
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Resolves live-meeting document links strictly to their pinned exact document+version identity.
  * - Dedupes by exact (documentId, resolvedVersionKey) so multiple versions of the same document stay distinct.
- * - Never substitutes mutable current/latest content_body when a pinned older version lacks verified bytes.
+ * - Requires authoritative tenant and ACL scope for Studio/version-pinned documents (fails closed with zero title leak).
+ * - Never substitutes mutable root doc.content_body or doc.original_file_ref for ANY version-pinned link,
+ *   even when the pin matches the latest/current version or when current_version_id is missing.
+ * - Separates metadata-only version presence from verified retrievable version content proof.
  * - Fails closed with explicit unavailable state for missing doc, missing/ambiguous version pin,
- *   unpublished staged attachment, or tenant mismatch.
+ *   unpublished staged attachment, invalid ref, denied access, or missing/mismatched tenant.
  */
 export function resolveLiveMeetingDocumentSnapshots(params: {
   docLinks: readonly LiveProjectedDocLink[];
@@ -556,8 +579,18 @@ export function resolveLiveMeetingDocumentSnapshots(params: {
   allVersions: readonly DocumentVersion[];
   activeTenantId?: string | null;
   filterAgendaKey?: string;
+  authorizedAccess?: boolean;
+  authorizedDocumentIds?: ReadonlySet<string>;
 }): LiveResolvedDocumentEntry[] {
-  const { docLinks, allDocuments, allVersions, activeTenantId, filterAgendaKey } = params;
+  const {
+    docLinks,
+    allDocuments,
+    allVersions,
+    activeTenantId,
+    filterAgendaKey,
+    authorizedAccess = true,
+    authorizedDocumentIds,
+  } = params;
   const normalizedTenant = activeTenantId?.trim() || null;
   const filtered = (filterAgendaKey
     ? docLinks.filter((l) => l.agenda_id === filterAgendaKey)
@@ -585,6 +618,8 @@ export function resolveLiveMeetingDocumentSnapshots(params: {
         unavailableReason: "Staged attachment has not been published to the Document Library.",
         doc: null,
         isCurrentVersion: false,
+        hasVersionMetadata: false,
+        contentProofState: "unavailable",
       });
       continue;
     }
@@ -595,17 +630,26 @@ export function resolveLiveMeetingDocumentSnapshots(params: {
     const doc = docMatches.length === 1 ? docMatches[0] : undefined;
     const docTenant =
       doc && typeof (doc as { tenant_id?: unknown }).tenant_id === "string"
-        ? String((doc as { tenant_id?: unknown }).tenant_id).trim()
+        ? String((doc as { tenant_id?: unknown }).tenant_id).trim() || null
         : null;
-    const tenantMismatch = Boolean(normalizedTenant && docTenant && docTenant !== normalizedTenant);
 
     const pinnedVersionId = link.document_version_id?.trim() || undefined;
+    const isStrictPinnedLink = Boolean(link.from_studio_snapshot || pinnedVersionId);
     const canonicalDocId = doc?.doc_id || doc?.id || link.document_id;
     const dedupKey = JSON.stringify([canonicalDocId, pinnedVersionId || doc?.current_version_id || doc?.version || "unpinned"]);
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
 
-    if (!doc || tenantMismatch) {
+    const missingAuthoritativeTenant = isStrictPinnedLink && (!normalizedTenant || !docTenant);
+    const tenantMismatch = Boolean(normalizedTenant && docTenant && docTenant !== normalizedTenant);
+    const accessDenied =
+      !authorizedAccess ||
+      Boolean(
+        authorizedDocumentIds &&
+          (!doc || (!authorizedDocumentIds.has(canonicalDocId) && !authorizedDocumentIds.has(doc.id))),
+      );
+
+    if (!doc || accessDenied || missingAuthoritativeTenant || tenantMismatch) {
       resolved.push({
         key: dedupKey,
         agendaId: link.agenda_id,
@@ -617,11 +661,17 @@ export function resolveLiveMeetingDocumentSnapshots(params: {
         confidentiality: "Restricted",
         isPrimary: Boolean(link.is_primary),
         available: false,
-        unavailableReason: tenantMismatch
-          ? "Document belongs to another tenant and cannot be displayed."
-          : "Document unavailable to this account.",
+        unavailableReason: accessDenied
+          ? "Document access is not authorized for this account."
+          : tenantMismatch
+            ? "Document belongs to another tenant and cannot be displayed."
+            : missingAuthoritativeTenant
+              ? "Authoritative tenant scope is missing for this pinned document."
+              : "Document unavailable to this account.",
         doc: null,
         isCurrentVersion: false,
+        hasVersionMetadata: false,
+        contentProofState: "unavailable",
       });
       continue;
     }
@@ -630,22 +680,25 @@ export function resolveLiveMeetingDocumentSnapshots(params: {
     const docType = doc.doc_type ?? "Document";
     const confidentiality = doc.confidentiality ?? "Confidential";
 
-    // Studio snapshot links ALWAYS require an exact resolvable version pin
-    if (link.from_studio_snapshot || pinnedVersionId) {
+    // Studio snapshot links & any version-pinned links ALWAYS require an exact resolvable version pin
+    // and version-specific content proof (never substituting mutable root body even for latest version).
+    if (isStrictPinnedLink) {
       if (!pinnedVersionId) {
         resolved.push({
           key: dedupKey,
           agendaId: link.agenda_id,
           documentId: canonicalDocId,
           versionLabel: "Unpinned",
-          title: docName,
-          docType,
-          confidentiality,
+          title: "Document unavailable",
+          docType: "Document",
+          confidentiality: "Restricted",
           isPrimary: Boolean(link.is_primary),
           available: false,
           unavailableReason: "Pinned document version ID is missing from the frozen agenda snapshot.",
           doc: null,
           isCurrentVersion: false,
+          hasVersionMetadata: false,
+          contentProofState: "unavailable",
         });
         continue;
       }
@@ -658,39 +711,79 @@ export function resolveLiveMeetingDocumentSnapshots(params: {
           documentId: canonicalDocId,
           versionId: pinnedVersionId,
           versionLabel: pinnedVersionId,
-          title: docName,
-          docType,
-          confidentiality,
+          title: "Document unavailable",
+          docType: "Document",
+          confidentiality: "Restricted",
           isPrimary: Boolean(link.is_primary),
           available: false,
           unavailableReason: "Selected document version is unavailable to this account.",
           doc: null,
           isCurrentVersion: false,
+          hasVersionMetadata: false,
+          contentProofState: "unavailable",
+        });
+        continue;
+      }
+
+      const versionTenant =
+        typeof (matchedVersion as { tenant_id?: unknown }).tenant_id === "string"
+          ? String((matchedVersion as { tenant_id?: unknown }).tenant_id).trim() || null
+          : null;
+      if (normalizedTenant && versionTenant && versionTenant !== normalizedTenant) {
+        resolved.push({
+          key: dedupKey,
+          agendaId: link.agenda_id,
+          documentId: canonicalDocId,
+          versionId: pinnedVersionId,
+          versionLabel: "Unavailable",
+          title: "Document unavailable",
+          docType: "Document",
+          confidentiality: "Restricted",
+          isPrimary: Boolean(link.is_primary),
+          available: false,
+          unavailableReason: "Document version belongs to another tenant and cannot be displayed.",
+          doc: null,
+          isCurrentVersion: false,
+          hasVersionMetadata: false,
+          contentProofState: "unavailable",
         });
         continue;
       }
 
       const resolvedVersionId = matchedVersion.version_id || matchedVersion.id;
+      const hasExplicitCurrentPointer = Boolean(
+        typeof doc.current_version_id === "string" && doc.current_version_id.trim().length > 0,
+      );
       const isCurrentVersion = Boolean(
-        matchedVersion.version_number === doc.version &&
-          (!doc.current_version_id ||
-            doc.current_version_id === matchedVersion.id ||
+        hasExplicitCurrentPointer &&
+          matchedVersion.version_number === doc.version &&
+          (doc.current_version_id === matchedVersion.id ||
             doc.current_version_id === matchedVersion.version_id),
       );
-      const versionBody = (matchedVersion as DocumentVersion & { content_body?: string }).content_body;
-      const versionRef = matchedVersion.content_ref || matchedVersion.original_file_ref;
-      // Never substitute mutable current doc.content_body for an older pinned version!
-      const inlineBody = versionBody || (isCurrentVersion ? doc.content_body : undefined);
-      const contentRef = versionRef || (isCurrentVersion ? (doc.original_file_ref || doc.content_body) : undefined);
-      const hasVerifiedContent = Boolean(
-        (inlineBody && inlineBody.trim().length > 0) || (contentRef && contentRef.trim().length > 0),
-      );
+
+      const rawVersionBody = (matchedVersion as DocumentVersion & { content_body?: unknown }).content_body;
+      const versionBody =
+        typeof rawVersionBody === "string" && rawVersionBody.trim().length > 0
+          ? rawVersionBody
+          : undefined;
+      const rawVersionRef = matchedVersion.content_ref || matchedVersion.original_file_ref;
+      const hasRawRef = typeof rawVersionRef === "string" && rawVersionRef.trim().length > 0;
+      const versionRef = isSafeVersionContentRef(rawVersionRef) ? rawVersionRef.trim() : undefined;
+
+      // Never substitute mutable root doc.content_body or doc.original_file_ref for ANY pinned version,
+      // even when the pin matches the latest/current version or when current_version_id is missing.
+      const contentProofState: LiveResolvedDocumentEntry["contentProofState"] = versionBody
+        ? "inline_verified"
+        : versionRef
+          ? "ref_present_unverified"
+          : "unavailable";
+      const hasVerifiedVersionProof = contentProofState !== "unavailable";
 
       const pinnedDocProjection: BoardDocument = {
         ...doc,
         version: matchedVersion.version_number,
-        content_body: inlineBody ?? "",
-        original_file_ref: matchedVersion.original_file_ref || (isCurrentVersion ? doc.original_file_ref : undefined),
+        content_body: versionBody ?? "",
+        original_file_ref: versionRef,
       };
 
       resolved.push({
@@ -703,14 +796,18 @@ export function resolveLiveMeetingDocumentSnapshots(params: {
         docType,
         confidentiality,
         isPrimary: Boolean(link.is_primary),
-        available: hasVerifiedContent,
-        unavailableReason: hasVerifiedContent
+        available: hasVerifiedVersionProof,
+        unavailableReason: hasVerifiedVersionProof
           ? undefined
-          : "Pinned version content reference is unavailable; current document version is not substituted.",
-        doc: hasVerifiedContent ? pinnedDocProjection : null,
-        inlineBody,
-        contentRef,
+          : hasRawRef
+            ? "Pinned document version reference is invalid or unsafe."
+            : "Pinned version lacks verified immutable content; mutable document body is never substituted.",
+        doc: hasVerifiedVersionProof ? pinnedDocProjection : null,
+        inlineBody: versionBody,
+        contentRef: versionRef,
         isCurrentVersion,
+        hasVersionMetadata: true,
+        contentProofState,
       });
       continue;
     }
@@ -719,12 +816,20 @@ export function resolveLiveMeetingDocumentSnapshots(params: {
     const matchedCurrent = doc.current_version_id
       ? resolvePinnedAgendaPreview(doc, doc.current_version_id, allVersions)
       : undefined;
-    const inlineBody = doc.content_body;
-    const contentRef =
+    const rawCurrentRef =
       matchedCurrent?.content_ref ||
       matchedCurrent?.original_file_ref ||
-      doc.original_file_ref ||
-      doc.content_body;
+      doc.original_file_ref;
+    const safeCurrentRef = isSafeVersionContentRef(rawCurrentRef) ? rawCurrentRef.trim() : undefined;
+    const inlineBody =
+      typeof doc.content_body === "string" && doc.content_body.trim().length > 0
+        ? doc.content_body
+        : undefined;
+    const contentProofState: LiveResolvedDocumentEntry["contentProofState"] = inlineBody
+      ? "inline_verified"
+      : safeCurrentRef
+        ? "ref_present_unverified"
+        : "unavailable";
     resolved.push({
       key: dedupKey,
       agendaId: link.agenda_id,
@@ -738,8 +843,10 @@ export function resolveLiveMeetingDocumentSnapshots(params: {
       available: true,
       doc,
       inlineBody,
-      contentRef,
+      contentRef: safeCurrentRef ?? inlineBody,
       isCurrentVersion: true,
+      hasVersionMetadata: Boolean(matchedCurrent),
+      contentProofState,
     });
   }
 

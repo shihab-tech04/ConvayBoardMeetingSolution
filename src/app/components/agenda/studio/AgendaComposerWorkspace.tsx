@@ -286,6 +286,7 @@ export function AgendaComposerWorkspace({
       }
 
       // Normal manual rich-text edit: update manual buffer, scoped write draft, and live preview
+      localEditSeqRef.current += 1;
       lastManualHtmlRef.current = nextHtml;
       capturedSelectionRef.current = {
         from: ed.state.selection.from,
@@ -402,13 +403,25 @@ export function AgendaComposerWorkspace({
     }
   };
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const localEditSeqRef = useRef(0);
+  const activeActorScopeKey = `${tenantId ?? "default"}::${userId ?? "anon"}`;
+  const activeActorScopeRef = useRef(activeActorScopeKey);
+  activeActorScopeRef.current = activeActorScopeKey;
+  const activeItemSlotKey = `${agendaId}::v${businessVersion}::${selectedItem.id}`;
+  const activeItemSlotRef = useRef(activeItemSlotKey);
+  activeItemSlotRef.current = activeItemSlotKey;
+
   const currentExpectedRevision =
     composerManager.getBaselineRevision(agendaId, businessVersion, selectedItem.id, composerScope) ??
     selectedItem.updated_at ??
     null;
-  const activeComposerContextKey = `${tenantId ?? "default"}::${userId ?? "anon"}::${agendaId}::v${businessVersion}::${selectedItem.id}::${currentExpectedRevision ?? ""}`;
-  const activeComposerContextKeyRef = useRef(activeComposerContextKey);
-  activeComposerContextKeyRef.current = activeComposerContextKey;
 
   const handleSaveWriteDescription = async () => {
     if (!editable) return;
@@ -420,7 +433,9 @@ export function AgendaComposerWorkspace({
       await sendAiPrompt("ask", aiCommandPrompt, { restoreProtectedOnDone: true });
       return;
     }
-    const capturedContextKey = activeComposerContextKeyRef.current;
+    const capturedActorScope = activeActorScopeRef.current;
+    const capturedItemSlot = activeItemSlotRef.current;
+    const capturedEditSeq = localEditSeqRef.current;
     const capturedItemId = selectedItem.id;
     const capturedAgendaId = agendaId;
     const capturedVersion = businessVersion;
@@ -431,14 +446,20 @@ export function AgendaComposerWorkspace({
     const prevHtml = selectedItem.description ?? "";
     const ok = await onSaveDescription(capturedItemId, sanitized);
     if (!ok) return;
+    // Never resurrect confidential buffers into composerManager or state after unmount, logout, or account switch.
+    if (!mountedRef.current || activeActorScopeRef.current !== capturedActorScope) return;
+    const sameItemStillActive = activeItemSlotRef.current === capturedItemSlot;
+    const userMadeNewerLocalEdit = localEditSeqRef.current !== capturedEditSeq;
     if (normalizeComparableHtml(prevHtml) !== normalizeComparableHtml(sanitized)) {
       composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prevHtml, capturedScope);
     }
+    // If user typed newer unsaved edits on this exact item while save was in-flight, preserve their newer buffer.
+    if (sameItemStillActive && userMadeNewerLocalEdit) return;
     composerManager.setDraft(
       { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
       sanitized,
     );
-    if (activeComposerContextKeyRef.current !== capturedContextKey) return;
+    if (!sameItemStillActive) return;
     setUndoRevision((r) => r + 1);
     lastManualHtmlRef.current = sanitized;
     setWriteHtml(sanitized);
@@ -448,7 +469,9 @@ export function AgendaComposerWorkspace({
 
   const handleUndoDescription = async () => {
     if (!editable) return;
-    const capturedContextKey = activeComposerContextKeyRef.current;
+    const capturedActorScope = activeActorScopeRef.current;
+    const capturedItemSlot = activeItemSlotRef.current;
+    const capturedEditSeq = localEditSeqRef.current;
     const capturedItemId = selectedItem.id;
     const capturedAgendaId = agendaId;
     const capturedVersion = businessVersion;
@@ -459,19 +482,23 @@ export function AgendaComposerWorkspace({
     if (prev === undefined) return;
     const currentBeforeUndo = lastManualHtmlRef.current;
     const ok = await onSaveDescription(capturedItemId, prev);
+    if (!mountedRef.current || activeActorScopeRef.current !== capturedActorScope) return;
+    const sameItemStillActive = activeItemSlotRef.current === capturedItemSlot;
+    const userMadeNewerLocalEdit = localEditSeqRef.current !== capturedEditSeq;
     if (!ok) {
       composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prev, capturedScope);
-      if (activeComposerContextKeyRef.current === capturedContextKey) {
+      if (sameItemStillActive && !userMadeNewerLocalEdit) {
         setUndoRevision((r) => r + 1);
         lastManualHtmlRef.current = currentBeforeUndo;
       }
       return;
     }
+    if (sameItemStillActive && userMadeNewerLocalEdit) return;
     composerManager.setDraft(
       { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
       prev,
     );
-    if (activeComposerContextKeyRef.current !== capturedContextKey) return;
+    if (!sameItemStillActive) return;
     setUndoRevision((r) => r + 1);
     lastManualHtmlRef.current = prev;
     setInstructionMode(false);
@@ -871,7 +898,9 @@ export function AgendaComposerWorkspace({
       nextHtml = appendHtmlParagraphs(currentManual, sug.contentHtml);
     }
 
-    const capturedContextKey = activeComposerContextKeyRef.current;
+    const capturedActorScope = activeActorScopeRef.current;
+    const capturedItemSlot = activeItemSlotRef.current;
+    const capturedEditSeq = localEditSeqRef.current;
     const capturedItemId = selectedItem.id;
     const capturedAgendaId = agendaId;
     const capturedVersion = businessVersion;
@@ -886,12 +915,16 @@ export function AgendaComposerWorkspace({
 
     const ok = await onSaveDescription(capturedItemId, sanitized);
     if (!ok) return;
+    // Never resurrect confidential drafts, undo entries, or chat turn statuses after unmount, logout, or account switch.
+    if (!mountedRef.current || activeActorScopeRef.current !== capturedActorScope) return;
+
+    const sameItemStillActive = activeItemSlotRef.current === capturedItemSlot;
+    const userMadeNewerLocalEdit =
+      localEditSeqRef.current !== capturedEditSeq ||
+      (sameItemStillActive &&
+        normalizeComparableHtml(lastManualHtmlRef.current) !== capturedManualFingerprint);
 
     composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prevHtml, capturedScope);
-    composerManager.setDraft(
-      { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
-      sanitized,
-    );
     setThreadsByKey((prev) => ({
       ...prev,
       [capturedThreadKey]: (prev[capturedThreadKey] ?? []).map((t) =>
@@ -907,12 +940,18 @@ export function AgendaComposerWorkspace({
       ),
     }));
 
-    // If user switched item, version, account, revision, or edited text while save was in-flight,
-    // never overwrite the newly active editor state.
-    if (
-      activeComposerContextKeyRef.current !== capturedContextKey ||
-      normalizeComparableHtml(lastManualHtmlRef.current) !== capturedManualFingerprint
-    ) {
+    // If user edited text on this item while save was in-flight, never overwrite their newer buffer or editor.
+    if (sameItemStillActive && userMadeNewerLocalEdit) {
+      return;
+    }
+
+    composerManager.setDraft(
+      { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
+      sanitized,
+    );
+
+    // If user switched to another item or version while save was in-flight, do not clobber the newly active editor.
+    if (!sameItemStillActive) {
       return;
     }
 

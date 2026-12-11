@@ -95,6 +95,7 @@ import {
   resolveSnapshotContentSha256,
   validateHistoricalSnapshotIntegrity,
   validateTemporaryAgendaForPromotion,
+  verifyFrozenSnapshotIdentityPreserved,
   type AgendaNotificationDeepLinkInput,
   type ResolvedAgendaNotificationTarget,
   type TemporaryAgendaWithProvenance,
@@ -7829,12 +7830,13 @@ export function useAgendaStudioController({
             return { verified: false, value: null as string | null };
           }
           if (preDecisionSnap && preDecisionSnapHash) {
-            const verifiedSnapHash = resolveSnapshotContentSha256(verifiedSnap);
+            const identityCheck = verifyFrozenSnapshotIdentityPreserved(
+              preDecisionSnap,
+              verifiedSnap,
+            );
             if (
-              verifiedSnapHash !== preDecisionSnapHash ||
-              verifiedSnap.recipients_to.length !== preDecisionSnap.recipients_to.length ||
-              verifiedSnap.attachment_links.length !== preDecisionSnap.attachment_links.length ||
-              verifiedSnap.items.length !== preDecisionSnap.items.length
+              !identityCheck.preserved ||
+              resolveSnapshotContentSha256(verifiedSnap) !== preDecisionSnapHash
             ) {
               return { verified: false, value: null as string | null };
             }
@@ -8387,11 +8389,17 @@ export function useAgendaStudioController({
             !preRevisionSnapHash ||
             (Boolean(priorSnap) && resolveSnapshotContentSha256(priorSnap!) === preRevisionSnapHash);
           const priorCountsPreserved =
-            !preRevisionSnap ||
-            (Boolean(priorSnap) &&
-              priorSnap!.recipients_to.length === preRevisionSnap.recipients_to.length &&
-              priorSnap!.attachment_links.length === preRevisionSnap.attachment_links.length &&
-              priorSnap!.items.length === preRevisionSnap.items.length);
+            (!preRevisionSnap ||
+              (Boolean(priorSnap) &&
+                verifyFrozenSnapshotIdentityPreserved(preRevisionSnap, priorSnap!).preserved)) &&
+            preRevisionMeta.snapshots.every((oldSnap) => {
+              const matched = verifiedMeta.snapshots.find(
+                (s) => s.version_number === oldSnap.version_number,
+              );
+              return Boolean(
+                matched && verifyFrozenSnapshotIdentityPreserved(oldSnap, matched).preserved,
+              );
+            });
           const templateReset = verifiedMeta.template_confirmed === false;
           const rootDraftStatus = (verifyTree.root.approval_status || "").trim();
           const validDraftStatus =

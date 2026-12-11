@@ -500,8 +500,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
       }),
     [meetingId, meetingAgendaLinks, allAgendaItems, agendaDocLinks, activeTenantId],
   );
+  const hasUnavailableStudioSnapshots = liveAgendaProjection.unavailableStudioAgendaIds.length > 0;
   const agendaItems: LiveAgendaItem[] = liveAgendaProjection.agendaItems;
   const projectedAgendaDocLinks = liveAgendaProjection.docLinks;
+  const liveDocsAuthorized = !access.error;
   const meetingResolvedDocs = useMemo(
     () =>
       resolveLiveMeetingDocumentSnapshots({
@@ -509,8 +511,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
         allDocuments,
         allVersions: allDocVersions,
         activeTenantId,
+        authorizedAccess: liveDocsAuthorized,
       }),
-    [projectedAgendaDocLinks, allDocuments, allDocVersions, activeTenantId],
+    [projectedAgendaDocLinks, allDocuments, allDocVersions, activeTenantId, liveDocsAuthorized],
   );
 
   // ── Governance quorum ──────────────────────────────────────────────────────
@@ -838,6 +841,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     unavailableReason?: string;
   } | null>(null);
   const presentingDocLoadSeqRef = useRef(0);
+  const liveDocEpochKey = `${activeTenantId ?? ""}::${currentUser.id ?? ""}::${meetingId ?? ""}::${confirmedMinutesSession?.id ?? ""}`;
+  const liveDocEpochRef = useRef(liveDocEpochKey);
+  liveDocEpochRef.current = liveDocEpochKey;
 
   const clearPresentingDoc = useCallback(() => {
     presentingDocLoadSeqRef.current += 1;
@@ -845,6 +851,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     setPresentingDocEntry(null);
     setPresentingDocVersionState(null);
   }, []);
+
+  useEffect(() => {
+    clearPresentingDoc();
+  }, [liveDocEpochKey, clearPresentingDoc]);
 
   const openResolvedDoc = useCallback(
     (entry: LiveResolvedDocumentEntry, recordInteraction = false) => {
@@ -871,6 +881,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
         } as never);
       }
       const seq = ++presentingDocLoadSeqRef.current;
+      const capturedEpoch = liveDocEpochRef.current;
       setPresentingDoc(entry.doc);
       setPresentingDocEntry(entry);
       setViewMode("document");
@@ -883,7 +894,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
         void documentContentStore
           .getEditorContent(entry.documentId, entry.versionId)
           .then((stored) => {
-            if (presentingDocLoadSeqRef.current !== seq) return;
+            if (presentingDocLoadSeqRef.current !== seq || liveDocEpochRef.current !== capturedEpoch) return;
             if (typeof stored === "string" && stored.trim().length > 0) {
               setPresentingDocVersionState({ key: entry.key, body: stored, loading: false });
             } else {
@@ -892,14 +903,12 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                 body: null,
                 loading: false,
                 unavailableReason:
-                  entry.isCurrentVersion
-                    ? "This document type cannot be rendered inline."
-                    : "Pinned version content could not be rendered inline; current version is not substituted.",
+                  "Pinned version content could not be rendered inline; mutable document body is not substituted.",
               });
             }
           })
           .catch(() => {
-            if (presentingDocLoadSeqRef.current !== seq) return;
+            if (presentingDocLoadSeqRef.current !== seq || liveDocEpochRef.current !== capturedEpoch) return;
             setPresentingDocVersionState({
               key: entry.key,
               body: null,
@@ -911,11 +920,11 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
       }
       setPresentingDocVersionState({
         key: entry.key,
-        body: entry.isCurrentVersion ? (entry.doc.content_body || null) : null,
+        body: entry.isCurrentVersion && entry.contentProofState === "inline_verified" ? (entry.doc.content_body || null) : null,
         loading: false,
-        unavailableReason: entry.isCurrentVersion
+        unavailableReason: entry.isCurrentVersion && entry.contentProofState === "inline_verified"
           ? undefined
-          : "Pinned version content is unavailable; current version is not substituted.",
+          : "Pinned version content is unavailable; mutable document body is not substituted.",
       });
     },
     [activeIdx, addInteraction, agendaItems, currentUser.id, meetingId],
@@ -1360,6 +1369,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   // ── Vote lifecycle ─────────────────────────────────────────────────────────
 
   const openVoteForMotion = (motion: LiveMotion, voteType: string, threshold: string) => {
+    if (hasUnavailableStudioSnapshots) {
+      toast.error("Unavailable bound Studio agenda snapshot blocks opening a formal vote until verified.");
+      return;
+    }
     if (!canManageVotes) { toast.error("Voting management permission required."); return; }
     if (activeVote?.status === "Open") { toast.error("A vote is already open. Close it first."); return; }
     const thresholdPct = calcThresholdPct(threshold);
@@ -1381,6 +1394,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   };
 
   const castVote = useCallback((participantId: string, choice: "For" | "Against" | "Abstain") => {
+    if (hasUnavailableStudioSnapshots) {
+      toast.error("Unavailable bound Studio agenda snapshot blocks casting ballots until verified.");
+      return;
+    }
     if (!activeVote || activeVote.status !== "Open") return;
     // A ballot must identify a real eligible meeting participant and be
     // recorded only by that member or an authorized Chair/Secretary.
@@ -1400,12 +1417,16 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
       updated.abstentions   = Object.values(updated.castVotes).filter(v => v === "Abstain").length;
       return updated;
     });
-  }, [activeVote, isVotingEligible, currentUser.id, canCastOwnBallot, canManageVotes]);
+  }, [hasUnavailableStudioSnapshots, activeVote, isVotingEligible, currentUser.id, canCastOwnBallot, canManageVotes]);
 
   // A vote becomes official only when every ballot and summary record commit together.
   const closingVoteRequest = useRef(false);
   const [closingVoteBusy, setClosingVoteBusy] = useState(false);
   const closeVote = useCallback(async () => {
+    if (hasUnavailableStudioSnapshots) {
+      toast.error("Unavailable bound Studio agenda snapshot blocks finalizing votes until verified.");
+      return;
+    }
     if (!activeVote || activeVote.status !== "Open" || closingVoteRequest.current) return;
     if (!meetingId) { toast.error("Meeting unavailable. Refresh before closing this vote."); return; }
     if (!quorumMet) { toast.error("Quorum is not met. Voting cannot be finalized."); return; }
@@ -1723,6 +1744,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
   const toggleMinutesCapture = async () => {
     if (!meetingId || minutesRequestPending.current) return;
+    if (hasUnavailableStudioSnapshots) {
+      toast.error("Unavailable bound Studio agenda snapshot blocks formal minutes capture until verified.");
+      return;
+    }
     if (!canRecordMeeting || !canDraftMinutes || !hasGrant("mtg_join")) {
       toast.error("You do not have permission to change minutes capture.");
       return;
@@ -2223,15 +2248,34 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                       </div>
                       {/* Comments sidebar */}
                       {(() => {
-                        const threads = docCommentThreads.filter(t => t.document_id === presentingDoc.id);
+                        const activeDocVersionId = presentingDocEntry?.versionId;
+                        const activeDocVersionKey = activeDocVersionId ?? presentingDocEntry?.versionLabel ?? presentingDoc.version ?? "1.0";
+                        const docCommentInputKey = `doc-${presentingDoc.id}-${activeDocVersionKey}`;
+                        const threads = docCommentThreads.filter(t => {
+                          if (t.document_id !== presentingDoc.id) return false;
+                          const threadVerId = (t as DocumentCommentThread & { document_version_id?: string }).document_version_id;
+                          if (!activeDocVersionId) return true;
+                          return !threadVerId || threadVerId === activeDocVersionId;
+                        });
                         const [newBody, setNewBody] = [
-                          agendaCommentInputs[`doc-${presentingDoc.id}`] ?? "",
-                          (v: string) => setAgendaCommentInputs(p => ({ ...p, [`doc-${presentingDoc.id}`]: v })),
+                          agendaCommentInputs[docCommentInputKey] ?? "",
+                          (v: string) => setAgendaCommentInputs(p => ({ ...p, [docCommentInputKey]: v })),
                         ];
                         const submitThread = () => {
                           if (!newBody.trim()) return;
-                          const id = stableRecordId("DCT", presentingDoc.id, createActionRequestId());
-                          addDocThread({ id, thread_id: id, document_id: presentingDoc.id, body: newBody.trim(), status: "open", created_by: currentUser.name, created_at: new Date().toISOString(), mentions: [], replies: [] });
+                          const id = stableRecordId("DCT", `${presentingDoc.id}-${activeDocVersionKey}`, createActionRequestId());
+                          addDocThread({
+                            id,
+                            thread_id: id,
+                            document_id: presentingDoc.id,
+                            ...(activeDocVersionId ? { document_version_id: activeDocVersionId } : {}),
+                            body: newBody.trim(),
+                            status: "open",
+                            created_by: currentUser.name,
+                            created_at: new Date().toISOString(),
+                            mentions: [],
+                            replies: [],
+                          } as DocumentCommentThread);
                           setNewBody("");
                         };
                         const addReply = (threadId: string, replyBody: string) => {
@@ -2350,6 +2394,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                 allDocuments,
                 allVersions: allDocVersions,
                 activeTenantId,
+                authorizedAccess: liveDocsAuthorized,
                 filterAgendaKey: presentedItem.key,
               });
               const purposeColor: Record<string, string> = {
@@ -2757,6 +2802,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                     allDocuments,
                     allVersions: allDocVersions,
                     activeTenantId,
+                    authorizedAccess: liveDocsAuthorized,
                     filterAgendaKey: detailItem.key,
                   });
 
@@ -3520,8 +3566,20 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   decisionItems={decisionItems}
                   resolutionItems={resolutionItems}
                   actionItems={actionItems}
-                  onOpenDecision={() => setDecisionOpen(true)}
-                  onOpenResolution={() => setResolutionOpen(true)}
+                  onOpenDecision={() => {
+                    if (hasUnavailableStudioSnapshots) {
+                      toast.error("Unavailable bound Studio agenda snapshot blocks recording formal decisions until verified.");
+                      return;
+                    }
+                    setDecisionOpen(true);
+                  }}
+                  onOpenResolution={() => {
+                    if (hasUnavailableStudioSnapshots) {
+                      toast.error("Unavailable bound Studio agenda snapshot blocks recording formal resolutions until verified.");
+                      return;
+                    }
+                    setResolutionOpen(true);
+                  }}
                   onOpenAction={() => setActionOpen(true)}
                 />
               )}

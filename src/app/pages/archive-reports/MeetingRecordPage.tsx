@@ -1085,11 +1085,21 @@ export function MeetingRecordPage() {
                               );
                               return;
                             }
-                            const rawRev = (a as { revision?: string | number }).revision;
+                            const rawRev =
+                              (a as { revision?: string | number; row_revision?: string | number }).revision ??
+                              (a as { row_revision?: string | number }).row_revision;
                             const expectedRevision =
-                              typeof rawRev === "number" || (typeof rawRev === "string" && /^\d+$/.test(rawRev.trim()))
-                                ? String(rawRev).trim()
-                                : "1";
+                              typeof rawRev === "number" && Number.isSafeInteger(rawRev) && rawRev >= 0
+                                ? String(rawRev)
+                                : typeof rawRev === "string" && /^\d+$/.test(rawRev.trim())
+                                  ? rawRev.trim()
+                                  : null;
+                            if (!expectedRevision) {
+                              toast.error(
+                                "Authoritative source revision is missing; reload the meeting record before promoting.",
+                              );
+                              return;
+                            }
                             const stableReqId =
                               (tempPromoReqIdsRef.current[a.id] ??= createStudioRequestId());
                             const result = await promoteTemporaryAgendaToStudio({
@@ -1105,6 +1115,45 @@ export function MeetingRecordPage() {
                               toast.error(result.error);
                               return;
                             }
+                            // Verify persisted readback of BOTH original temp record and promoted Studio Draft before clearing requestId.
+                            let readbackVerified = false;
+                            try {
+                              const persistedRes = await convayAuth.registry<TemporaryAgendaWithProvenance>(
+                                "bms.agendas",
+                                "list",
+                              );
+                              const persistedItems = persistedRes.records.map((r) => r.payload);
+                              const persistedSource = persistedItems.find(
+                                (item) => item.id === a.id || item.agenda_id === a.id,
+                              );
+                              const persistedPromoted = persistedItems.find(
+                                (item) =>
+                                  item.id === result.promotedAgendaId ||
+                                  item.agenda_id === result.promotedAgendaId,
+                              );
+                              const sourceMeetingPersisted = (
+                                persistedSource?.source_meeting_id ??
+                                persistedSource?.meeting_id ??
+                                ""
+                              ).trim();
+                              const promotedStatus = (persistedPromoted?.approval_status ?? "").trim();
+                              readbackVerified = Boolean(
+                                persistedSource &&
+                                  persistedSource.is_temporary === true &&
+                                  sourceMeetingPersisted === result.sourceMeetingId &&
+                                  persistedPromoted &&
+                                  persistedPromoted.is_temporary !== true &&
+                                  (promotedStatus === "Draft" || promotedStatus === "Incomplete"),
+                              );
+                            } catch {
+                              readbackVerified = false;
+                            }
+                            if (!readbackVerified) {
+                              toast.error(
+                                "Promotion response could not be verified in persisted records. Retry safely to confirm.",
+                              );
+                              return;
+                            }
                             delete tempPromoReqIdsRef.current[a.id];
                             await agendaReg.refresh?.();
                             toast.success(
@@ -1117,22 +1166,45 @@ export function MeetingRecordPage() {
                       </div>
                     )}
                   </div>
-                  {canAct && (
+                  {canAct &&
+                    !(a as TemporaryAgendaWithProvenance).promoted_agenda_id &&
+                    !isStudioManagedAgendaTree(a, agendaReg.items) && (
                     <div style={{ display: "flex", gap: "0.4rem", flexShrink: 0 }}>
                       <button
-                        onClick={async () => { const saved = await agendaReg.update(a.id, { approval_status: "Approved" } as never); if (saved !== false) toast.success("Temporary agenda approved."); }}
+                        onClick={async () => {
+                          if ((a as TemporaryAgendaWithProvenance).promoted_agenda_id || isStudioManagedAgendaTree(a, agendaReg.items)) {
+                            toast.error("Promoted or Studio-managed agendas must use the formal Agenda Studio workflow.");
+                            return;
+                          }
+                          const saved = await agendaReg.update(a.id, { approval_status: "Approved" } as never);
+                          if (saved !== false) toast.success("Temporary agenda approved.");
+                        }}
                         style={{ padding: "0.3rem 0.65rem", borderRadius: 6, background: "#22c55e22", color: "#22c55e", border: "1px solid #22c55e44", cursor: "pointer", fontSize: "0.75rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}
                       >
                         <CheckCircle size={12} /> Approve
                       </button>
                       <button
-                        onClick={async () => { const saved = await agendaReg.update(a.id, { approval_status: "Revision Requested" } as never); if (saved !== false) toast.info("Revision requested."); }}
+                        onClick={async () => {
+                          if ((a as TemporaryAgendaWithProvenance).promoted_agenda_id || isStudioManagedAgendaTree(a, agendaReg.items)) {
+                            toast.error("Promoted or Studio-managed agendas must use the formal Agenda Studio workflow.");
+                            return;
+                          }
+                          const saved = await agendaReg.update(a.id, { approval_status: "Revision Requested" } as never);
+                          if (saved !== false) toast.info("Revision requested.");
+                        }}
                         style={{ padding: "0.3rem 0.65rem", borderRadius: 6, background: "#f59e0b22", color: "#f59e0b", border: "1px solid #f59e0b44", cursor: "pointer", fontSize: "0.75rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}
                       >
                         <RefreshCw size={12} /> Revise
                       </button>
                       <button
-                        onClick={async () => { const saved = await agendaReg.update(a.id, { approval_status: "Rejected" } as never); if (saved !== false) toast.info("Temporary agenda rejected."); }}
+                        onClick={async () => {
+                          if ((a as TemporaryAgendaWithProvenance).promoted_agenda_id || isStudioManagedAgendaTree(a, agendaReg.items)) {
+                            toast.error("Promoted or Studio-managed agendas must use the formal Agenda Studio workflow.");
+                            return;
+                          }
+                          const saved = await agendaReg.update(a.id, { approval_status: "Rejected" } as never);
+                          if (saved !== false) toast.info("Temporary agenda rejected.");
+                        }}
                         style={{ padding: "0.3rem 0.65rem", borderRadius: 6, background: "#ef444422", color: "#ef4444", border: "1px solid #ef444444", cursor: "pointer", fontSize: "0.75rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}
                       >
                         <AlertCircle size={12} /> Reject
