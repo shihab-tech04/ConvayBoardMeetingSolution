@@ -13,6 +13,7 @@ import {
 import { Button } from "../../buttons/Button";
 import {
   AGENDA_AI_QUICK_ACTIONS,
+  resolveEffectiveAiCapabilities,
   type AgendaAiAction,
   type AgendaAiCapabilityStatus,
   type AgendaAiContextScope,
@@ -127,20 +128,23 @@ export function AgendaAiConversationPanel({
     };
   }, [moreActionsOpen]);
 
-  const permittedActions =
-    aiCap.allowedActions && aiCap.allowedActions.length > 0
-      ? AGENDA_AI_QUICK_ACTIONS.filter((qa) => aiCap.allowedActions!.includes(qa.action))
-      : AGENDA_AI_QUICK_ACTIONS;
+  const effectiveCap = resolveEffectiveAiCapabilities(aiCap);
+  const permittedActions = AGENDA_AI_QUICK_ACTIONS.filter((qa) =>
+    effectiveCap.permittedActions.includes(qa.action),
+  );
   const primaryActions = permittedActions.slice(0, 2);
   const overflowActions = permittedActions.slice(2);
-  const allowedScopes =
-    aiCap.allowedContextScopes && aiCap.allowedContextScopes.length > 0
-      ? aiCap.allowedContextScopes
-      : null;
-  const canUseFullAgenda = !allowedScopes || allowedScopes.includes("full_agenda");
+  const canUseCurrentItem = effectiveCap.permittedContextScopes.includes("current_item");
+  const canUseFullAgenda = effectiveCap.permittedContextScopes.includes("full_agenda");
   const canUseAttachments =
-    aiCap.attachmentAnalysisEnabled &&
-    (!allowedScopes || allowedScopes.includes("attachments_authorized"));
+    effectiveCap.attachmentAnalysisEnabled &&
+    effectiveCap.permittedContextScopes.includes("attachments_authorized");
+  const canInvokeQuickActions = effectiveCap.canInvokeAny && permittedActions.length > 0;
+  const activeContextScopeValue = effectiveCap.permittedContextScopes.includes(contextScope)
+    ? contextScope
+    : effectiveCap.permittedContextScopes[0];
+  const isSelectedContextPermitted =
+    effectiveCap.permittedContextScopes.includes(contextScope);
 
   const shouldExpandConversation = messages.length > 0 || streaming;
   return (
@@ -156,7 +160,7 @@ export function AgendaAiConversationPanel({
       }}
     >
       {/* Compact 1-Line AI Context & Capability Strip — only shown when AI is available or user is inspecting AI mode */}
-      {(aiCap.available || mode === "ai") && (
+      {(effectiveCap.available || mode === "ai") && (
         <div
           style={{
             display: "flex",
@@ -175,37 +179,41 @@ export function AgendaAiConversationPanel({
             <Sparkles size={13} style={{ color: "var(--color-primary)" }} aria-hidden="true" />
             <span>{locale === "bn" ? "এজেন্ডা রচনা সহায়ক" : "Agenda Writing Assistant"}</span>
           </span>
-          {aiCap.available && (
+          {effectiveCap.available && (
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-              <select
-                aria-label="AI context scope"
-                value={contextScope}
-                onChange={(e) => onChangeContextScope(e.target.value as AgendaAiContextScope)}
-                style={{
-                  border: "1px solid var(--color-border)",
-                  borderRadius: 5,
-                  padding: "2px 6px",
-                  fontSize: "0.72rem",
-                  backgroundColor: "var(--color-surface)",
-                  color: "var(--color-text-primary)",
-                }}
-              >
-                <option value="current_item">
-                  {locale === "bn" ? "প্রেক্ষাপট: বর্তমান আইটেম" : "Context: Current item"}
-                </option>
-                {canUseFullAgenda && (
-                  <option value="full_agenda">
-                    {locale === "bn" ? "প্রেক্ষাপট: সম্পূর্ণ এজেন্ডা" : "Context: Full agenda outline"}
-                  </option>
-                )}
-                {canUseAttachments && (
-                  <option value="attachments_authorized">
-                    {locale === "bn" ? "প্রেক্ষাপট: অনুমোদিত সংযুক্তি" : "Context: Authorized attachments"}
-                  </option>
-                )}
-              </select>
+              {effectiveCap.permittedContextScopes.length > 0 && activeContextScopeValue ? (
+                <select
+                  aria-label="AI context scope"
+                  value={activeContextScopeValue}
+                  onChange={(e) => onChangeContextScope(e.target.value as AgendaAiContextScope)}
+                  style={{
+                    border: "1px solid var(--color-border)",
+                    borderRadius: 5,
+                    padding: "2px 6px",
+                    fontSize: "0.72rem",
+                    backgroundColor: "var(--color-surface)",
+                    color: "var(--color-text-primary)",
+                  }}
+                >
+                  {canUseCurrentItem && (
+                    <option value="current_item">
+                      {locale === "bn" ? "প্রেক্ষাপট: বর্তমান আইটেম" : "Context: Current item"}
+                    </option>
+                  )}
+                  {canUseFullAgenda && (
+                    <option value="full_agenda">
+                      {locale === "bn" ? "প্রেক্ষাপট: সম্পূর্ণ এজেন্ডা" : "Context: Full agenda outline"}
+                    </option>
+                  )}
+                  {canUseAttachments && (
+                    <option value="attachments_authorized">
+                      {locale === "bn" ? "প্রেক্ষাপট: অনুমোদিত সংযুক্তি" : "Context: Authorized attachments"}
+                    </option>
+                  )}
+                </select>
+              ) : null}
 
-              {aiCap.models.length > 0 && (
+              {effectiveCap.models.length > 0 && (
                 <select
                   aria-label="AI model"
                   value={selectedModel}
@@ -219,7 +227,7 @@ export function AgendaAiConversationPanel({
                     color: "var(--color-text-primary)",
                   }}
                 >
-                  {aiCap.models.map((m) => (
+                  {effectiveCap.models.map((m) => (
                     <option key={`${m.provider}:${m.model}`} value={`${m.provider}:${m.model}`}>
                       {m.label}
                     </option>
@@ -232,7 +240,7 @@ export function AgendaAiConversationPanel({
       )}
 
       {/* Explicit expanded context disclosure preview & consent before transmitting full_agenda / attachments */}
-      {aiCap.available && contextDisclosureRequired && !contextDisclosureConfirmed && (
+      {effectiveCap.canInvokeAny && isSelectedContextPermitted && contextDisclosureRequired && !contextDisclosureConfirmed && (
         <div
           role="region"
           data-testid="ai-context-consent-banner"
@@ -269,10 +277,11 @@ export function AgendaAiConversationPanel({
         </div>
       )}
 
-      {/* When AI backend is unconfigured: single compact status notice without redundant instructional box */}
-      {aiCapLoaded && !aiCap.available ? (
+      {/* When AI backend is unconfigured or permission policy denies all AI invocations */}
+      {aiCapLoaded && !effectiveCap.available ? (
         <div
           role="status"
+          data-testid="ai-unavailable-notice"
           style={{
             padding: "7px 10px",
             borderRadius: 6,
@@ -282,11 +291,28 @@ export function AgendaAiConversationPanel({
             color: "var(--color-text-secondary)",
           }}
         >
-          {locale === "bn" && (!aiCap.reason || aiCap.reason.startsWith("Live AI"))
+          {locale === "bn" && (!effectiveCap.reason || effectiveCap.reason.startsWith("Live AI"))
             ? "লাইভ AI সহকারী ব্যাকএন্ড এখনো সংযুক্ত নয়। নিচের ইউনিফাইড কম্পোজারে সরাসরি বিবরণ লিখুন।"
-            : aiCap.reason || "Live AI drafting backend is not configured yet. Author rich text directly in the unified composer below (or type /ai <prompt> once AI is enabled)."}
+            : effectiveCap.reason || "Live AI drafting backend is not configured yet. Author rich text directly in the unified composer below (or type /ai <prompt> once AI is enabled)."}
         </div>
-      ) : aiCap.available ? (
+      ) : aiCapLoaded && !effectiveCap.canInvokeAny ? (
+        <div
+          role="status"
+          data-testid="ai-permissions-denied-notice"
+          style={{
+            padding: "7px 10px",
+            borderRadius: 6,
+            border: "1px solid var(--color-border)",
+            backgroundColor: "var(--color-background-subtle)",
+            fontSize: "0.74rem",
+            color: "var(--color-text-secondary)",
+          }}
+        >
+          {locale === "bn"
+            ? "আপনার ওয়ার্কস্পেস অনুমতি অনুসারে AI খসড়া বা প্রেক্ষাপট ব্যবহারের অধিকার সীমিত। নিচের কম্পোজারে ম্যানুয়ালি লিখুন।"
+            : effectiveCap.reason || "AI drafting actions or context scopes are disabled by your workspace permissions. Author rich text directly below."}
+        </div>
+      ) : canInvokeQuickActions ? (
         /* Economical AI quick actions: 2 visible + More AI actions menu (§2B) filtered by server allowedActions */
         <div ref={moreMenuRef} style={{ position: "relative", display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
           {primaryActions.map((qa) => (
@@ -416,7 +442,11 @@ export function AgendaAiConversationPanel({
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600 }}>
                     <AlertTriangle size={13} /> {turn.error}
                   </span>
-                  {turn.requestPayload && (
+                  {turn.requestPayload &&
+                    editable &&
+                    effectiveCap.canInvokeAny &&
+                    effectiveCap.permittedActions.includes(turn.requestPayload.action) &&
+                    effectiveCap.permittedContextScopes.includes(turn.requestPayload.contextScope) && (
                     <div>
                       <Button
                         variant="secondary"
@@ -514,7 +544,11 @@ export function AgendaAiConversationPanel({
                   >
                     <Copy size={11} /> {copy.copySuggestion}
                   </button>
-                  {turn.requestPayload && aiCap.available && (
+                  {turn.requestPayload &&
+                    editable &&
+                    effectiveCap.canInvokeAny &&
+                    effectiveCap.permittedActions.includes(turn.requestPayload.action) &&
+                    effectiveCap.permittedContextScopes.includes(turn.requestPayload.contextScope) && (
                     <button
                       type="button"
                       onClick={() => onRetryRequest(turn.requestPayload!.action, turn.requestPayload!.message)}

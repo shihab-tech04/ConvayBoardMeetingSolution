@@ -8,11 +8,18 @@ export type DraftRosterEntry = {
   is_required: boolean; attendance_requirement?: "Mandatory" | "Optional" | "By Invitation";
   voting_eligible: boolean; quorum_eligible: boolean; allow_proxy?: boolean; selection_sources: SelectionSource[];
 };
-export type DraftAgendaEntry = { agenda_id: string; display_order: number };
+export type DraftAgendaEntry = {
+  agenda_id: string;
+  display_order: number;
+  approved_version_no?: number;
+  approved_content_sha256?: string;
+  snapshot_sha256?: string;
+};
 export type DraftDocumentEntry = { doc_id: string; version: string; source_label: string };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown): value is string => typeof value === "string";
 const identity = (value: unknown): value is string => text(value) && value.length > 0 && value.trim() === value;
+const sha256Hex = (value: unknown): value is string => text(value) && /^[0-9a-f]{64}$/i.test(value);
 const roles = new Set(["Chairperson", "Meeting Secretary", "Member", "Presenter", "Invitee", "Observer", "Organizer"]);
 const invalid = (section: string): never => { throw new Error(`Saved ${section} selection is invalid. Reopen that step and retry; no links were changed.`); };
 function array(raw: unknown, section: string, newDraft: boolean): unknown[] {
@@ -62,9 +69,31 @@ export function normalizeDraftRelationships(values: Record<string, unknown>, new
   const byAgenda = new Map<string,DraftAgendaEntry>();
   for (const row of array(values.selected_agenda_ids_json,"agenda",newDraft)) {
     if (!object(row) || !identity(row.agenda_id) || !Number.isSafeInteger(row.display_order) || Number(row.display_order)<1) return invalid("agenda");
+    if (row.approved_version_no !== undefined && (!Number.isSafeInteger(row.approved_version_no) || Number(row.approved_version_no) < 1)) return invalid("agenda");
+    if (row.approved_content_sha256 !== undefined && !sha256Hex(row.approved_content_sha256)) return invalid("agenda");
+    if (row.snapshot_sha256 !== undefined && !sha256Hex(row.snapshot_sha256)) return invalid("agenda");
+    if (
+      row.approved_content_sha256 !== undefined &&
+      row.snapshot_sha256 !== undefined &&
+      String(row.approved_content_sha256).toLowerCase() !== String(row.snapshot_sha256).toLowerCase()
+    ) return invalid("agenda");
+    const approvedVersionNo = row.approved_version_no !== undefined ? Number(row.approved_version_no) : undefined;
+    const rawSha = row.approved_content_sha256 ?? row.snapshot_sha256;
+    const approvedContentSha256 = rawSha !== undefined ? String(rawSha) : undefined;
+    if ((approvedVersionNo !== undefined) !== (approvedContentSha256 !== undefined)) return invalid("agenda");
     const previous=byAgenda.get(row.agenda_id);
-    if (previous && previous.display_order!==row.display_order) return invalid("agenda ordering");
-    byAgenda.set(row.agenda_id,{agenda_id:row.agenda_id,display_order:Number(row.display_order)});
+    if (
+      previous &&
+      (previous.display_order !== row.display_order ||
+        previous.approved_version_no !== approvedVersionNo ||
+        previous.approved_content_sha256 !== approvedContentSha256)
+    ) return invalid("agenda ordering");
+    byAgenda.set(row.agenda_id,{
+      agenda_id:row.agenda_id,
+      display_order:Number(row.display_order),
+      ...(approvedVersionNo !== undefined ? { approved_version_no: approvedVersionNo } : {}),
+      ...(approvedContentSha256 !== undefined ? { approved_content_sha256: approvedContentSha256 } : {}),
+    });
   }
   const agendas=[...byAgenda.values()].sort((a,b)=>a.display_order-b.display_order);
   if (new Set(agendas.map(row=>row.display_order)).size!==agendas.length) return invalid("agenda ordering");

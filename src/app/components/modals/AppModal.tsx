@@ -157,12 +157,14 @@ export function AppModal({
   if (!open) return null;
 
   const panelClass = [
-    "app-modal-panel modal-enter",
+    "app-modal-panel",
+    !fullPage ? "modal-enter" : "",
     fullPage ? "app-modal-panel--fullpage" : SIZE_CLASS[size],
   ].filter(Boolean).join(" ");
 
   const backdropClass = [
-    "app-modal-backdrop overlay-enter",
+    "app-modal-backdrop",
+    !fullPage ? "overlay-enter" : "",
     layer === "top" ? "app-modal-backdrop--top" : "",
     fullPage ? "app-modal-backdrop--fullpage" : "",
   ].filter(Boolean).join(" ");
