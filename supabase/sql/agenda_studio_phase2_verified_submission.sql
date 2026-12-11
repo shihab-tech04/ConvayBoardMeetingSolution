@@ -91,10 +91,22 @@ BEGIN
  -- Use the same recipient metadata and exact pin metadata as the frozen snapshot.
  meta:=meta||jsonb_build_object('recipients_to',rec->'recipients_to','recipients_cc',rec->'recipients_cc','snapshots','[]'::jsonb,'comments','[]'::jsonb,'timeline','[]'::jsonb);
  d:=jsonb_set(d,'{root,agenda_studio}',meta,true);
- d:=jsonb_set(d,'{links}',COALESCE((SELECT jsonb_agg(x||jsonb_build_object('sha256',l.sha256,'file_name',l.file_name,'mime_type',l.mime_type,'bytes',l.bytes) ORDER BY l.item_id,l.display_order,l.link_id)
+ d:=jsonb_set(d,'{links}',COALESCE((SELECT jsonb_agg(x||jsonb_build_object('sha256',l.sha256,'file_name',l.file_name,'mime_type',l.mime_type,'bytes',l.bytes,
+ 'version_label',(SELECT 'v'||NULLIF(e.payload->>'version_number','') FROM public.convay_entity_records e WHERE e.entity_key='bms.docversions' AND e.record_id=l.document_version_id AND e.tenant_id=p_tenant)) ORDER BY l.item_id,l.display_order,l.link_id)
  FROM jsonb_array_elements(d->'links') x JOIN convay_private.studio_attachment_link l ON l.link_id::text=x->>'id' AND l.tenant_id=p_tenant AND l.root_id=r AND l.version_no=ver),'[]'),true);
+ -- Resolve immutable display identities only for referenced, currently scoped
+ -- users; never fetch live names in the private rendering browser.
+ SELECT COALESCE(jsonb_object_agg(u.user_id::text,u.display_name),'{}'::jsonb) INTO names
+ FROM public.user_profiles u JOIN convay_private.tenant_memberships m ON m.user_id=u.user_id AND m.tenant_id=p_tenant
+ WHERE u.account_status='active' AND m.membership_state='active' AND m.revoked_at IS NULL
+ AND u.user_id::text IN (SELECT x->>'owner_user_id' FROM (SELECT d->'root' x UNION ALL SELECT value FROM jsonb_array_elements(d->'items')) q
+ UNION SELECT x->>'presenter_user_id' FROM (SELECT d->'root' x UNION ALL SELECT value FROM jsonb_array_elements(d->'items')) q);
+ IF EXISTS(SELECT 1 FROM (SELECT d->'root' x UNION ALL SELECT value FROM jsonb_array_elements(d->'items')) q
+ CROSS JOIN LATERAL (VALUES(x->>'owner_user_id'),(x->>'presenter_user_id')) ids(id)
+ WHERE NULLIF(ids.id,'') IS NOT NULL AND NULLIF(names->>ids.id,'') IS NULL)
+ THEN RAISE EXCEPTION 'Exact scoped render display identity unavailable' USING ERRCODE='23503';END IF;
  RETURN jsonb_build_object('tenant_id',p_tenant,'actor_id',a,'root_id',r,'version_no',ver,'revision',v.revision::text,'content',d,
- 'presentation',jsonb_build_object('locale',p_locale,'renderer_revision',config.renderer_revision,'organization',config.organization,'assets',config.assets,'content_sha256',actual));
+ 'presentation',jsonb_build_object('locale',p_locale,'renderer_revision',config.renderer_revision,'organization',config.organization,'assets',config.assets,'content_sha256',actual,'resolved_user_names',names));
 END $$;
 REVOKE ALL ON FUNCTION convay_private.studio_prepare_render(uuid,jsonb,text) FROM PUBLIC,anon,authenticated,service_role;
 

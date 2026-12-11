@@ -37,6 +37,16 @@ jobs:
         run: pnpm exec tsc --noEmit --project tsconfig.release.json
       - name: Run application tests
         run: pnpm test
+      - name: Verify trusted renderer with all four templates and EN/BN
+        run: |
+          npm install --prefix "$RUNNER_TEMP/convay-browser" --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/convay-browser/node_modules/.bin/playwright" install chromium
+          # Local fixture fonts only; this is not a production font certification.
+          fontfile=$(fc-match -f '%{file}' sans-serif)
+          test -s "$fontfile"
+          printf '@font-face { font-family: "Fixture Print"; src: url(data:font/ttf;base64,%s); } :root { --font-family-base: "Fixture Print", sans-serif; }\n' "$(base64 -w0 "$fontfile")" > "$RUNNER_TEMP/convay-fixture-font.css"
+          node scripts/agenda-renderer/build.mjs "$RUNNER_TEMP/convay-private-renderer"
+          NODE_PATH="$RUNNER_TEMP/convay-browser/node_modules" node scripts/agenda-renderer/renderer.test.mjs "$RUNNER_TEMP/convay-private-renderer" "$RUNNER_TEMP/convay-fixture-font.css"
       - name: Verify router under GitHub Pages base path
         run: pnpm exec vitest run src/test/pages-router-basename.test.ts --config vite.pages.test.config.ts
       - name: Build for repository-subpath deployment
