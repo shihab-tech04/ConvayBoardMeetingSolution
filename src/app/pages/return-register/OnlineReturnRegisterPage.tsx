@@ -10,7 +10,14 @@ import { normalizeMeetingIdentity, validateMeetingIdentity } from "./meetingIden
 import { normalizeMeetingSchedule, validateMeetingSchedule } from "./meetingSchedule";
 import { meetingAccessBlockers, meetingUpdateAccessBlockers, meetingWizardAccess } from "./meetingAccess";
 import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "./meetingAgendaSelection";
-import { selectBindableApprovedAgendaVersion } from "../../components/agenda/studio/agendaLifecycleIntegration";
+import {
+  bindApprovedAgendaVersionToMeeting,
+  selectBindableApprovedAgendaVersion,
+} from "../../components/agenda/studio/agendaLifecycleIntegration";
+import {
+  createAgendaStudioRpcClient,
+  createStudioRequestId,
+} from "../../components/agenda/studio/agendaStudioApi";
 import { isStudioManagedAgendaTree } from "../../components/agenda/studio/agendaValidationAndReadiness";
 import { resolveMeetingDraftTarget } from "./meetingDraftTarget";
 import { readMeetingDraftSnapshot, restoreMeetingDraftRow, assertResumedDraftRevision, assertDraftRelationshipReadback } from "./meetingDraftResume";
@@ -1829,12 +1836,17 @@ export function OnlineReturnRegisterPage() {
         string,
         { agendaId: string; displayOrder: number; versionNo?: number; sha256?: string }
       >();
+      const studioAgendaBindings: Array<{
+        agendaId: string;
+        root: (typeof agendaRegistry.items)[number];
+        versionNo: number;
+        sha256: string;
+        displayOrder: number;
+      }> = [];
       for (let idx = 0; idx < agendaEntries.length; idx += 1) {
         const entry = agendaEntries[idx];
         if (seenAgendaIds.has(entry.agenda_id)) continue;
         seenAgendaIds.add(entry.agenda_id);
-        const linkId = `${newId}-MAL${String(idx + 1).padStart(2, "0")}`;
-        deterministicChildIds.agendaLinkIds.push(linkId);
         const pinnedVersionNo = entry.approved_version_no;
         const contentSha =
           typeof entry.approved_content_sha256 === "string"
@@ -1849,11 +1861,51 @@ export function OnlineReturnRegisterPage() {
           return false;
         }
         const pinnedSha256 = contentSha || snapshotSha || undefined;
+        const matchedRoot = agendaRegistry.items.find(
+          (a) => a.id === entry.agenda_id || a.agenda_id === entry.agenda_id,
+        );
+        const isStudioAgenda = Boolean(
+          pinnedVersionNo !== undefined ||
+            pinnedSha256 !== undefined ||
+            (matchedRoot && isStudioManagedAgendaTree(matchedRoot, agendaRegistry.items)),
+        );
+        if (isStudioAgenda) {
+          if (!matchedRoot) {
+            toast.error(`Studio agenda (${entry.agenda_id}) is unavailable. Refresh agendas before scheduling.`);
+            return false;
+          }
+          const hasPinInput =
+            pinnedVersionNo !== undefined || Boolean(contentSha) || Boolean(snapshotSha);
+          const bindSelection = selectBindableApprovedAgendaVersion(
+            matchedRoot,
+            undefined,
+            hasPinInput
+              ? {
+                  pinnedVersionNo,
+                  pinnedContentSha256: contentSha || undefined,
+                  pinnedSnapshotSha256: snapshotSha || undefined,
+                  requireBoundPin: true,
+                }
+              : undefined,
+          );
+          if (!bindSelection.eligible) {
+            toast.error(bindSelection.reason);
+            return false;
+          }
+          studioAgendaBindings.push({
+            agendaId: bindSelection.candidate.rootId,
+            root: matchedRoot,
+            versionNo: bindSelection.candidate.approvedVersionNo,
+            sha256: bindSelection.candidate.approvedContentSha256,
+            displayOrder: entry.display_order,
+          });
+          continue;
+        }
+        const linkId = `${newId}-MAL${String(idx + 1).padStart(2, "0")}`;
+        deterministicChildIds.agendaLinkIds.push(linkId);
         expectedAgendaLinksById.set(linkId, {
           agendaId: entry.agenda_id,
           displayOrder: entry.display_order,
-          versionNo: pinnedVersionNo,
-          sha256: pinnedSha256 ? pinnedSha256.toLowerCase() : undefined,
         });
         batch.push({ entity_key: "bms.meetingAgendaLinks", action: "create", payload: {
           id: linkId,
@@ -1862,13 +1914,6 @@ export function OnlineReturnRegisterPage() {
           display_order: entry.display_order,
           added_at: now,
           added_by: organizerName || "Current User",
-          ...(pinnedVersionNo !== undefined ? { approved_version_no: pinnedVersionNo } : {}),
-          ...(pinnedSha256 !== undefined
-            ? {
-                approved_content_sha256: pinnedSha256,
-                snapshot_sha256: pinnedSha256,
-              }
-            : {}),
         } as never });
       }
 
@@ -1908,6 +1953,22 @@ export function OnlineReturnRegisterPage() {
           : typeof tplCtxObj?.tenant_id === "string" && tplCtxObj.tenant_id.trim()
             ? tplCtxObj.tenant_id.trim()
             : null;
+
+      // Fail closed BEFORE any meeting/child write if Studio agendas require C15 RPC binding that is unavailable.
+      let studioRpcClient: ReturnType<typeof createAgendaStudioRpcClient> | null = null;
+      let studioCapabilities: Awaited<ReturnType<ReturnType<typeof createAgendaStudioRpcClient>["probeCapabilities"]>> | null = null;
+      if (studioAgendaBindings.length > 0) {
+        studioRpcClient = createAgendaStudioRpcClient();
+        studioCapabilities = await studioRpcClient.probeCapabilities(
+          `${explicitTenantId ?? "default"}::${actorUserId}`,
+        );
+        if (!studioCapabilities.rpcAvailable || !studioCapabilities.c15MeetingBindAvailable) {
+          toast.error(
+            "Approved Studio agenda meeting binding (C15) is unavailable on this backend environment. Direct link bypass is disabled.",
+          );
+          return false;
+        }
+      }
 
       const intent = prepareSubmissionIntent({
         meetingId: newId,
@@ -1965,31 +2026,6 @@ export function OnlineReturnRegisterPage() {
             ) {
               return false;
             }
-            const persistedContentSha =
-              typeof persistedLink.approved_content_sha256 === "string"
-                ? persistedLink.approved_content_sha256.trim()
-                : "";
-            const persistedSnapshotSha =
-              typeof (persistedLink as { snapshot_sha256?: string }).snapshot_sha256 === "string"
-                ? (persistedLink as { snapshot_sha256?: string }).snapshot_sha256!.trim()
-                : "";
-            if (
-              persistedContentSha &&
-              persistedSnapshotSha &&
-              persistedContentSha.toLowerCase() !== persistedSnapshotSha.toLowerCase()
-            ) {
-              return false;
-            }
-            if (expectedAgenda.versionNo !== undefined || expectedAgenda.sha256 !== undefined) {
-              const persistedSha = (persistedContentSha || persistedSnapshotSha).toLowerCase();
-              if (
-                persistedLink.approved_version_no !== expectedAgenda.versionNo ||
-                !expectedAgenda.sha256 ||
-                persistedSha !== expectedAgenda.sha256
-              ) {
-                return false;
-              }
-            }
           }
 
           for (const [docLinkId, expectedDoc] of expectedDocLinksById.entries()) {
@@ -2044,6 +2080,57 @@ export function OnlineReturnRegisterPage() {
           return true;
         },
       });
+
+      // Bind approved Studio agenda snapshots via C15 RPC using advancing authoritative meeting revision
+      // and verify full persisted readback of every pinned (agenda_id, approved_version_no, sha256).
+      if (studioAgendaBindings.length > 0 && studioRpcClient && studioCapabilities) {
+        const preBindSnap = await readCurrentDraft(newId, newId, false);
+        let currentMeetingRevision = String(preBindSnap.revision);
+        for (const item of studioAgendaBindings) {
+          const bindResult = await bindApprovedAgendaVersionToMeeting({
+            rpcClient: studioRpcClient,
+            capabilities: studioCapabilities,
+            root: item.root,
+            meetingId: newId,
+            expectedMeetingRevision: currentMeetingRevision,
+            tenantId: explicitTenantId ?? preBindSnap.tenantId,
+            requestId: createStudioRequestId(),
+          });
+          if (!bindResult.ok || !bindResult.binding) {
+            toast.error(bindResult.error || `Failed to bind approved Studio agenda (${item.agendaId}) to meeting.`);
+            return false;
+          }
+          currentMeetingRevision = bindResult.binding.meetingRevision;
+        }
+        const postBindSnap = await readCurrentDraft(newId, newId, false);
+        for (const item of studioAgendaBindings) {
+          const persistedLink = postBindSnap.agendas.find(
+            (l) => l.meeting_id === newId && l.agenda_id === item.agendaId,
+          );
+          const persistedContentSha =
+            typeof persistedLink?.approved_content_sha256 === "string"
+              ? persistedLink.approved_content_sha256.trim().toLowerCase()
+              : "";
+          const persistedSnapshotSha =
+            typeof (persistedLink as { snapshot_sha256?: string } | undefined)?.snapshot_sha256 === "string"
+              ? (persistedLink as { snapshot_sha256?: string }).snapshot_sha256!.trim().toLowerCase()
+              : "";
+          const persistedSha = persistedContentSha || persistedSnapshotSha;
+          if (
+            !persistedLink ||
+            persistedLink.approved_version_no !== item.versionNo ||
+            !persistedSha ||
+            (persistedContentSha && persistedSnapshotSha && persistedContentSha !== persistedSnapshotSha) ||
+            persistedSha !== item.sha256.toLowerCase()
+          ) {
+            toast.error(
+              `Bound Studio agenda (${item.agendaId} v${item.versionNo}) could not be verified in persisted meeting links.`,
+            );
+            return false;
+          }
+        }
+        await agendaLinkRegistry.refresh?.();
+      }
 
       if (!draftTarget) {
         clearPendingNewMeetingIdentity(explicitTenantId, actorUserId, {

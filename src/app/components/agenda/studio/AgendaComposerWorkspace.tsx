@@ -286,6 +286,7 @@ export function AgendaComposerWorkspace({
       }
 
       // Normal manual rich-text edit: update manual buffer, scoped write draft, and live preview
+      localEditSeqRef.current += 1;
       lastManualHtmlRef.current = nextHtml;
       capturedSelectionRef.current = {
         from: ed.state.selection.from,
@@ -402,6 +403,26 @@ export function AgendaComposerWorkspace({
     }
   };
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const localEditSeqRef = useRef(0);
+  const activeActorScopeKey = `${tenantId ?? "default"}::${userId ?? "anon"}`;
+  const activeActorScopeRef = useRef(activeActorScopeKey);
+  activeActorScopeRef.current = activeActorScopeKey;
+  const activeItemSlotKey = `${agendaId}::v${businessVersion}::${selectedItem.id}`;
+  const activeItemSlotRef = useRef(activeItemSlotKey);
+  activeItemSlotRef.current = activeItemSlotKey;
+
+  const currentExpectedRevision =
+    composerManager.getBaselineRevision(agendaId, businessVersion, selectedItem.id, composerScope) ??
+    selectedItem.updated_at ??
+    null;
+
   const handleSaveWriteDescription = async () => {
     if (!editable) return;
     if (isAiCommand) {
@@ -412,43 +433,74 @@ export function AgendaComposerWorkspace({
       await sendAiPrompt("ask", aiCommandPrompt, { restoreProtectedOnDone: true });
       return;
     }
+    const capturedActorScope = activeActorScopeRef.current;
+    const capturedItemSlot = activeItemSlotRef.current;
+    const capturedEditSeq = localEditSeqRef.current;
+    const capturedItemId = selectedItem.id;
+    const capturedAgendaId = agendaId;
+    const capturedVersion = businessVersion;
+    const capturedScope = composerScope;
+    const capturedUserId = userId;
+    const capturedTenantId = tenantId;
     const sanitized = sanitizeAgendaHtml(writeHtml);
     const prevHtml = selectedItem.description ?? "";
+    const ok = await onSaveDescription(capturedItemId, sanitized);
+    if (!ok) return;
+    // Never resurrect confidential buffers into composerManager or state after unmount, logout, or account switch.
+    if (!mountedRef.current || activeActorScopeRef.current !== capturedActorScope) return;
+    const sameItemStillActive = activeItemSlotRef.current === capturedItemSlot;
+    const userMadeNewerLocalEdit = localEditSeqRef.current !== capturedEditSeq;
     if (normalizeComparableHtml(prevHtml) !== normalizeComparableHtml(sanitized)) {
-      composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prevHtml, composerScope);
-      setUndoRevision((r) => r + 1);
+      composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prevHtml, capturedScope);
     }
-    const ok = await onSaveDescription(selectedItem.id, sanitized);
-    if (ok) {
-      lastManualHtmlRef.current = sanitized;
-      composerManager.setDraft(
-        { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
-        sanitized,
-      );
-      setWriteHtml(sanitized);
-      setEditorText(htmlToPlainCommandText(sanitized));
-      onLiveDescriptionChange?.(selectedItem.id, sanitized);
-    }
+    // If user typed newer unsaved edits on this exact item while save was in-flight, preserve their newer buffer.
+    if (sameItemStillActive && userMadeNewerLocalEdit) return;
+    composerManager.setDraft(
+      { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
+      sanitized,
+    );
+    if (!sameItemStillActive) return;
+    setUndoRevision((r) => r + 1);
+    lastManualHtmlRef.current = sanitized;
+    setWriteHtml(sanitized);
+    setEditorText(htmlToPlainCommandText(sanitized));
+    onLiveDescriptionChange?.(capturedItemId, sanitized);
   };
 
   const handleUndoDescription = async () => {
     if (!editable) return;
-    const prev = composerManager.popUndoSnapshot(agendaId, businessVersion, selectedItem.id, composerScope);
+    const capturedActorScope = activeActorScopeRef.current;
+    const capturedItemSlot = activeItemSlotRef.current;
+    const capturedEditSeq = localEditSeqRef.current;
+    const capturedItemId = selectedItem.id;
+    const capturedAgendaId = agendaId;
+    const capturedVersion = businessVersion;
+    const capturedScope = composerScope;
+    const capturedUserId = userId;
+    const capturedTenantId = tenantId;
+    const prev = composerManager.popUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, capturedScope);
     if (prev === undefined) return;
     const currentBeforeUndo = lastManualHtmlRef.current;
-    const ok = await onSaveDescription(selectedItem.id, prev);
+    const ok = await onSaveDescription(capturedItemId, prev);
+    if (!mountedRef.current || activeActorScopeRef.current !== capturedActorScope) return;
+    const sameItemStillActive = activeItemSlotRef.current === capturedItemSlot;
+    const userMadeNewerLocalEdit = localEditSeqRef.current !== capturedEditSeq;
     if (!ok) {
-      composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prev, composerScope);
-      setUndoRevision((r) => r + 1);
-      lastManualHtmlRef.current = currentBeforeUndo;
+      composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prev, capturedScope);
+      if (sameItemStillActive && !userMadeNewerLocalEdit) {
+        setUndoRevision((r) => r + 1);
+        lastManualHtmlRef.current = currentBeforeUndo;
+      }
       return;
     }
-    setUndoRevision((r) => r + 1);
-    lastManualHtmlRef.current = prev;
+    if (sameItemStillActive && userMadeNewerLocalEdit) return;
     composerManager.setDraft(
-      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
+      { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
       prev,
     );
+    if (!sameItemStillActive) return;
+    setUndoRevision((r) => r + 1);
+    lastManualHtmlRef.current = prev;
     setInstructionMode(false);
     setInstructionText("");
     setWriteHtml(prev);
@@ -458,7 +510,7 @@ export function AgendaComposerWorkspace({
       editor.commands.setContent(prev || "");
       isProgrammaticSyncRef.current = false;
     }
-    onLiveDescriptionChange?.(selectedItem.id, prev);
+    onLiveDescriptionChange?.(capturedItemId, prev);
     toast.info("Reverted previous description edit.");
   };
 
@@ -484,10 +536,6 @@ export function AgendaComposerWorkspace({
 
   const threadKey = `${tenantId ?? "default"}::${userId ?? "anon"}::${agendaId}::v${businessVersion}::${selectedItem.id}`;
   const messages = threadsByKey[threadKey] ?? [];
-  const currentExpectedRevision =
-    composerManager.getBaselineRevision(agendaId, businessVersion, selectedItem.id, composerScope) ??
-    selectedItem.updated_at ??
-    null;
 
   const contextDisclosureRequired =
     contextScope === "full_agenda" || contextScope === "attachments_authorized";
@@ -850,32 +898,36 @@ export function AgendaComposerWorkspace({
       nextHtml = appendHtmlParagraphs(currentManual, sug.contentHtml);
     }
 
+    const capturedActorScope = activeActorScopeRef.current;
+    const capturedItemSlot = activeItemSlotRef.current;
+    const capturedEditSeq = localEditSeqRef.current;
+    const capturedItemId = selectedItem.id;
+    const capturedAgendaId = agendaId;
+    const capturedVersion = businessVersion;
+    const capturedScope = composerScope;
+    const capturedThreadKey = threadKey;
+    const capturedUserId = userId;
+    const capturedTenantId = tenantId;
+    const capturedManualFingerprint = normalizeComparableHtml(lastManualHtmlRef.current);
+
     const sanitized = sanitizeAgendaHtml(nextHtml);
     const prevHtml = selectedItem.description ?? "";
 
-    const ok = await onSaveDescription(selectedItem.id, sanitized);
+    const ok = await onSaveDescription(capturedItemId, sanitized);
     if (!ok) return;
+    // Never resurrect confidential drafts, undo entries, or chat turn statuses after unmount, logout, or account switch.
+    if (!mountedRef.current || activeActorScopeRef.current !== capturedActorScope) return;
 
-    composerManager.pushUndoSnapshot(agendaId, businessVersion, selectedItem.id, prevHtml, composerScope);
-    setUndoRevision((r) => r + 1);
+    const sameItemStillActive = activeItemSlotRef.current === capturedItemSlot;
+    const userMadeNewerLocalEdit =
+      localEditSeqRef.current !== capturedEditSeq ||
+      (sameItemStillActive &&
+        normalizeComparableHtml(lastManualHtmlRef.current) !== capturedManualFingerprint);
 
-    lastManualHtmlRef.current = sanitized;
-    composerManager.setDraft(
-      { agendaId, versionNumber: businessVersion, itemId: selectedItem.id, mode: "write", userId, tenantId },
-      sanitized,
-    );
-    setWriteHtml(sanitized);
-    setEditorText(htmlToPlainCommandText(sanitized));
-    onLiveDescriptionChange?.(selectedItem.id, sanitized);
-    if (editor) {
-      isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(sanitized || "");
-      isProgrammaticSyncRef.current = false;
-    }
-
+    composerManager.pushUndoSnapshot(capturedAgendaId, capturedVersion, capturedItemId, prevHtml, capturedScope);
     setThreadsByKey((prev) => ({
       ...prev,
-      [threadKey]: (prev[threadKey] ?? []).map((t) =>
+      [capturedThreadKey]: (prev[capturedThreadKey] ?? []).map((t) =>
         t.id === turn.id && t.suggestion
           ? {
               ...t,
@@ -887,6 +939,32 @@ export function AgendaComposerWorkspace({
           : t,
       ),
     }));
+
+    // If user edited text on this item while save was in-flight, never overwrite their newer buffer or editor.
+    if (sameItemStillActive && userMadeNewerLocalEdit) {
+      return;
+    }
+
+    composerManager.setDraft(
+      { agendaId: capturedAgendaId, versionNumber: capturedVersion, itemId: capturedItemId, mode: "write", userId: capturedUserId, tenantId: capturedTenantId },
+      sanitized,
+    );
+
+    // If user switched to another item or version while save was in-flight, do not clobber the newly active editor.
+    if (!sameItemStillActive) {
+      return;
+    }
+
+    setUndoRevision((r) => r + 1);
+    lastManualHtmlRef.current = sanitized;
+    setWriteHtml(sanitized);
+    setEditorText(htmlToPlainCommandText(sanitized));
+    onLiveDescriptionChange?.(capturedItemId, sanitized);
+    if (editor) {
+      isProgrammaticSyncRef.current = true;
+      editor.commands.setContent(sanitized || "");
+      isProgrammaticSyncRef.current = false;
+    }
     toast.success(behavior === "replace" ? "Suggestion applied to description." : "Suggestion inserted.");
   };
 

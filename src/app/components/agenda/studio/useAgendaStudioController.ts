@@ -95,6 +95,7 @@ import {
   resolveSnapshotContentSha256,
   validateHistoricalSnapshotIntegrity,
   validateTemporaryAgendaForPromotion,
+  verifyFrozenSnapshotIdentityPreserved,
   type AgendaNotificationDeepLinkInput,
   type ResolvedAgendaNotificationTarget,
   type TemporaryAgendaWithProvenance,
@@ -7774,6 +7775,14 @@ export function useAgendaStudioController({
           throw new Error(msgCopy.serverReadbackUnavailable);
         }
 
+        const preDecisionMeta = readAgendaStudioMetadata(authTree.root);
+        const preDecisionSnap = preDecisionMeta.snapshots.find(
+          (s) => s.version_number === targetVersion,
+        );
+        const preDecisionSnapHash = preDecisionSnap
+          ? resolveSnapshotContentSha256(preDecisionSnap)
+          : null;
+
         const combinedReason = trimmedReason + (trimmedImpact ? ` | Impact: ${trimmedImpact}` : "");
         const verifyDecisionAck = async (
           ackEnvelope: AgendaStudioRpcSuccess<{
@@ -7820,6 +7829,18 @@ export function useAgendaStudioController({
           if (!snapCheck.valid || !verifiedSnap) {
             return { verified: false, value: null as string | null };
           }
+          if (preDecisionSnap && preDecisionSnapHash) {
+            const identityCheck = verifyFrozenSnapshotIdentityPreserved(
+              preDecisionSnap,
+              verifiedSnap,
+            );
+            if (
+              !identityCheck.preserved ||
+              resolveSnapshotContentSha256(verifiedSnap) !== preDecisionSnapHash
+            ) {
+              return { verified: false, value: null as string | null };
+            }
+          }
           const snapActorDec = verifiedSnap.decisions.find(
             (d) => d.round_version === targetRound && d.user_id === currentUser.id,
           );
@@ -7836,6 +7857,15 @@ export function useAgendaStudioController({
             ackEnvelope.data.approval_status.trim() !== rootStatus
           ) {
             return { verified: false, value: null as string | null };
+          }
+          const rawAckPub = ackEnvelope.data?.publication_status as string | undefined;
+          if (rawAckPub !== undefined) {
+            if (rawAckPub !== "published" && rawAckPub !== "queued" && rawAckPub !== "failed") {
+              return { verified: false, value: null as string | null };
+            }
+            if (rawAckPub === "published" && rootStatus !== "Approved") {
+              return { verified: false, value: null as string | null };
+            }
           }
           if (
             rootStatus === "Approved" &&
@@ -8314,6 +8344,14 @@ export function useAgendaStudioController({
           throw new Error(msgCopy.serverReadbackUnavailable);
         }
 
+        const preRevisionMeta = readAgendaStudioMetadata(authTree.root);
+        const preRevisionSnap = preRevisionMeta.snapshots.find(
+          (s) => s.version_number === prevVersion,
+        );
+        const preRevisionSnapHash = preRevisionSnap
+          ? resolveSnapshotContentSha256(preRevisionSnap)
+          : null;
+
         const verifyVersionCreateAck = async (
           ackEnvelope: AgendaStudioRpcSuccess<{
             version_no?: number;
@@ -8333,6 +8371,9 @@ export function useAgendaStudioController({
             return { verified: false, value: null as number | null };
           }
           const versionAdvanced = verifiedMeta.business_version === prevVersion + 1;
+          const ackVersionMatches =
+            ackEnvelope.data?.version_no === undefined ||
+            ackEnvelope.data.version_no === prevVersion + 1;
           const priorSnap = verifiedMeta.snapshots.find(
             (s) => s.version_number === prevVersion,
           );
@@ -8344,12 +8385,29 @@ export function useAgendaStudioController({
             capturedRoot.id,
             { expectedTenantId, requireHash: true },
           );
+          const priorHashPreserved =
+            !preRevisionSnapHash ||
+            (Boolean(priorSnap) && resolveSnapshotContentSha256(priorSnap!) === preRevisionSnapHash);
+          const priorCountsPreserved =
+            (!preRevisionSnap ||
+              (Boolean(priorSnap) &&
+                verifyFrozenSnapshotIdentityPreserved(preRevisionSnap, priorSnap!).preserved)) &&
+            preRevisionMeta.snapshots.every((oldSnap) => {
+              const matched = verifiedMeta.snapshots.find(
+                (s) => s.version_number === oldSnap.version_number,
+              );
+              return Boolean(
+                matched && verifyFrozenSnapshotIdentityPreserved(oldSnap, matched).preserved,
+              );
+            });
           const templateReset = verifiedMeta.template_confirmed === false;
           const rootDraftStatus = (verifyTree.root.approval_status || "").trim();
           const validDraftStatus =
             rootDraftStatus === "Draft" ||
             rootDraftStatus === "Reopened" ||
             rootDraftStatus === "Revision Requested";
+          const validRoundVersion =
+            Number.isInteger(verifiedMeta.round_version) && verifiedMeta.round_version >= 1;
           const currentRoundDecisions = verifiedMeta.round_decisions.filter(
             (d) => d.round_version === verifiedMeta.round_version,
           );
@@ -8358,9 +8416,13 @@ export function useAgendaStudioController({
           );
           if (
             !versionAdvanced ||
+            !ackVersionMatches ||
             !priorIntegrity.valid ||
+            !priorHashPreserved ||
+            !priorCountsPreserved ||
             !templateReset ||
             !validDraftStatus ||
+            !validRoundVersion ||
             hasCarriedOverVotes
           ) {
             return { verified: false, value: null as number | null };

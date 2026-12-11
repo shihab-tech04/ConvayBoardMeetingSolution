@@ -112,16 +112,23 @@ export function isStudioManagedAgendaTree(
         // Cycle in partial/corrupted tree — fail closed as Studio-managed
         return true;
       }
-      const parent = allItems.find((a) => a.id === cur!.parent_agenda_id);
-      if (!parent) {
-        // Unresolved ancestor on partial readback — fail closed so missing root metadata
+      const parentMatches = allItems.filter(
+        (a) =>
+          a.id === cur!.parent_agenda_id ||
+          (typeof a.agenda_id === "string" && a.agenda_id === cur!.parent_agenda_id),
+      );
+      if (parentMatches.length !== 1) {
+        // Unresolved or ambiguous ancestor on partial readback — fail closed so missing root metadata
         // never downgrades a Studio child into generic legacy mutation authority.
         return true;
       }
+      const parent = parentMatches[0];
       if (parent.is_temporary) return false;
       const parentStudio = (parent as AgendaExtendedSubmission)?.agenda_studio;
       if (parentStudio && typeof parentStudio === "object") return true;
+      if (visited.has(parent.id)) return true;
       visited.add(parent.id);
+      if (parent.agenda_id) visited.add(parent.agenda_id);
       root = parent;
       cur = parent;
     }

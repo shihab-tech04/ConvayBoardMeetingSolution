@@ -399,6 +399,16 @@ export function validateHistoricalSnapshotIntegrity(
         error: `Historical snapshot for v${expectedVersionNo} contains an unrecognized decision value ("${decVal}").`,
       };
     }
+    if (decVal === "rejected" || decVal === "revision_requested") {
+      const trimmedReason = typeof rawDec.reason === "string" ? rawDec.reason.trim() : "";
+      const reasonCodePoints = [...trimmedReason].length;
+      if (!trimmedReason || reasonCodePoints > 4000) {
+        return {
+          valid: false,
+          error: `Historical snapshot for v${expectedVersionNo} has a ${decVal} decision from (${decUid}) without a valid trimmed reason (1..4000 characters).`,
+        };
+      }
+    }
     if (decVal === "approved") approvedCount += 1;
     else if (decVal === "pending") pendingCount += 1;
     else if (decVal === "rejected") rejectedCount += 1;
@@ -464,28 +474,28 @@ export function validateHistoricalSnapshotIntegrity(
     if (
       snapshot.decisions.length !== toIds.size ||
       seenDecisionUsers.size !== toIds.size ||
-      rejectedCount < 1 ||
+      rejectedCount !== 1 ||
       pendingCount > 0 ||
       revisionRequestedCount > 0 ||
       rejectedCount + approvedCount + closedUnvotedCount !== toIds.size
     ) {
       return {
         valid: false,
-        error: `Historical snapshot for v${expectedVersionNo} is marked Rejected without a valid terminal rejection decision matrix.`,
+        error: `Historical snapshot for v${expectedVersionNo} is marked Rejected without a coherent single terminal rejection decision matrix.`,
       };
     }
   } else if (normalizedSnapStatus === "Revision Requested") {
     if (
       snapshot.decisions.length !== toIds.size ||
       seenDecisionUsers.size !== toIds.size ||
-      revisionRequestedCount < 1 ||
+      revisionRequestedCount !== 1 ||
       pendingCount > 0 ||
       rejectedCount > 0 ||
       revisionRequestedCount + approvedCount + closedUnvotedCount !== toIds.size
     ) {
       return {
         valid: false,
-        error: `Historical snapshot for v${expectedVersionNo} is marked Revision Requested without a valid terminal revision-request decision matrix.`,
+        error: `Historical snapshot for v${expectedVersionNo} is marked Revision Requested without a coherent single terminal revision-request decision matrix.`,
       };
     }
   } else {
@@ -662,6 +672,109 @@ export function validateHistoricalSnapshotIntegrity(
   }
 
   return { valid: true };
+}
+
+function canonicalizeFrozenAttachmentPin(rawLink: unknown): string {
+  if (!rawLink || typeof rawLink !== "object") return "corrupt";
+  const rec = rawLink as Record<string, unknown>;
+  const agendaId = typeof rec.agenda_id === "string" ? rec.agenda_id.trim() : "";
+  if (rec.origin === "staged") {
+    const uploadId = typeof rec.upload_id === "string" ? rec.upload_id.trim() : "";
+    const sha = typeof rec.sha256 === "string" ? rec.sha256.trim().toLowerCase() : "";
+    return `staged|${agendaId}|${uploadId}|${sha}`;
+  }
+  const docId = typeof rec.document_id === "string" ? rec.document_id.trim() : "";
+  const verId =
+    typeof rec.document_version_id === "string" && rec.document_version_id.trim()
+      ? rec.document_version_id.trim()
+      : typeof rec.version_id === "string" && rec.version_id.trim()
+        ? rec.version_id.trim()
+        : "";
+  return `library|${agendaId}|${docId}|${verId}`;
+}
+
+function sortedStringSetEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const sa = [...a].sort();
+  const sb = [...b].sort();
+  for (let i = 0; i < sa.length; i += 1) {
+    if (sa[i] !== sb[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Verifies exact frozen snapshot identity preservation across decision and version-create ACK readbacks.
+ * Compares content_sha256, exact sorted To/CC recipient user IDs, item IDs, canonical attachment pin tuples,
+ * template_key / template_revision, and artifact_sha256 (never length-only equality).
+ */
+export function verifyFrozenSnapshotIdentityPreserved(
+  beforeSnap: AgendaVersionSnapshot | null | undefined,
+  afterSnap: AgendaVersionSnapshot | null | undefined,
+): { preserved: boolean; reason?: string } {
+  if (!beforeSnap || !afterSnap) {
+    return { preserved: false, reason: "Missing before or after frozen snapshot for identity verification." };
+  }
+  if (beforeSnap.version_number !== afterSnap.version_number) {
+    return { preserved: false, reason: "Frozen snapshot version_number drifted." };
+  }
+  const beforeHash = resolveSnapshotContentSha256(beforeSnap);
+  const afterHash = resolveSnapshotContentSha256(afterSnap);
+  if (!beforeHash || !afterHash || beforeHash !== afterHash) {
+    return { preserved: false, reason: "Frozen snapshot content_sha256 drifted or is missing." };
+  }
+
+  const beforeTo = beforeSnap.recipients_to.map((r) => (r.user_id ?? "").trim());
+  const afterTo = afterSnap.recipients_to.map((r) => (r.user_id ?? "").trim());
+  if (!sortedStringSetEqual(beforeTo, afterTo)) {
+    return { preserved: false, reason: "Frozen snapshot To recipient identities drifted." };
+  }
+
+  const beforeCc = (beforeSnap.recipients_cc ?? []).map((r) => (r.user_id ?? "").trim());
+  const afterCc = (afterSnap.recipients_cc ?? []).map((r) => (r.user_id ?? "").trim());
+  if (!sortedStringSetEqual(beforeCc, afterCc)) {
+    return { preserved: false, reason: "Frozen snapshot CC recipient identities drifted." };
+  }
+
+  const beforeItems = beforeSnap.items.map((it) => (typeof it.id === "string" ? it.id.trim() : ""));
+  const afterItems = afterSnap.items.map((it) => (typeof it.id === "string" ? it.id.trim() : ""));
+  if (!sortedStringSetEqual(beforeItems, afterItems)) {
+    return { preserved: false, reason: "Frozen snapshot item identities drifted." };
+  }
+
+  const beforePins = beforeSnap.attachment_links.map(canonicalizeFrozenAttachmentPin);
+  const afterPins = afterSnap.attachment_links.map(canonicalizeFrozenAttachmentPin);
+  if (!sortedStringSetEqual(beforePins, afterPins)) {
+    return { preserved: false, reason: "Frozen snapshot attachment pin identities drifted." };
+  }
+
+  const beforeExt = beforeSnap as unknown as Record<string, unknown>;
+  const afterExt = afterSnap as unknown as Record<string, unknown>;
+  const beforeTplKey = typeof beforeExt.template_key === "string" ? beforeExt.template_key.trim() : "";
+  const afterTplKey = typeof afterExt.template_key === "string" ? afterExt.template_key.trim() : "";
+  if ((beforeTplKey || afterTplKey) && beforeTplKey !== afterTplKey) {
+    return { preserved: false, reason: "Frozen snapshot template_key drifted." };
+  }
+  const beforeTplRev =
+    beforeExt.template_revision !== undefined && beforeExt.template_revision !== null
+      ? String(beforeExt.template_revision).trim()
+      : "";
+  const afterTplRev =
+    afterExt.template_revision !== undefined && afterExt.template_revision !== null
+      ? String(afterExt.template_revision).trim()
+      : "";
+  if ((beforeTplRev || afterTplRev) && beforeTplRev !== afterTplRev) {
+    return { preserved: false, reason: "Frozen snapshot template_revision drifted." };
+  }
+  const beforeArtifact =
+    typeof beforeExt.artifact_sha256 === "string" ? beforeExt.artifact_sha256.trim().toLowerCase() : "";
+  const afterArtifact =
+    typeof afterExt.artifact_sha256 === "string" ? afterExt.artifact_sha256.trim().toLowerCase() : "";
+  if ((beforeArtifact || afterArtifact) && beforeArtifact !== afterArtifact) {
+    return { preserved: false, reason: "Frozen snapshot artifact_sha256 drifted." };
+  }
+
+  return { preserved: true };
 }
 
 export async function fetchExactHistoricalVersionSnapshot(params: {

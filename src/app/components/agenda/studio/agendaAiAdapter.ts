@@ -190,30 +190,36 @@ export function validateAgendaAiRequestLimits(
     return `Requested output tokens must be between 1 and ${maxTokens}.`;
   }
 
-  if (
-    capabilities?.allowedActions &&
-    capabilities.allowedActions.length > 0 &&
-    !capabilities.allowedActions.includes(request.action)
-  ) {
-    return `AI action "${request.action}" is not permitted by this workspace's server policy.`;
-  }
-
-  if (
-    capabilities?.allowedContextScopes &&
-    capabilities.allowedContextScopes.length > 0 &&
-    !capabilities.allowedContextScopes.includes(request.contextScope)
-  ) {
-    return `AI context scope "${request.contextScope}" is not permitted by this workspace's server policy.`;
-  }
-
-  if (
-    capabilities?.models &&
-    capabilities.models.length > 0 &&
-    !capabilities.models.some(
-      (m) => m.provider === request.provider && m.model === request.model,
-    )
-  ) {
-    return `Selected AI model "${request.provider}/${request.model}" is not advertised by this workspace's server capabilities.`;
+  if (capabilities) {
+    if (capabilities.available === false) {
+      return capabilities.reason || "AI assistant is unavailable for this workspace. Continue editing manually.";
+    }
+    if (!Array.isArray(capabilities.models) || capabilities.models.length === 0) {
+      return capabilities.reason || "AI assistant is unavailable because no workspace models are advertised. Continue editing manually.";
+    }
+    if (
+      !capabilities.models.some(
+        (m) => m.provider === request.provider && m.model === request.model,
+      )
+    ) {
+      return `Selected AI model "${request.provider}/${request.model}" is not advertised by this workspace's server capabilities.`;
+    }
+    if (
+      capabilities.allowedActions !== undefined &&
+      (!Array.isArray(capabilities.allowedActions) ||
+        capabilities.allowedActions.length === 0 ||
+        !capabilities.allowedActions.includes(request.action))
+    ) {
+      return `AI action "${request.action}" is not permitted by this workspace's server policy.`;
+    }
+    if (
+      capabilities.allowedContextScopes !== undefined &&
+      (!Array.isArray(capabilities.allowedContextScopes) ||
+        capabilities.allowedContextScopes.length === 0 ||
+        !capabilities.allowedContextScopes.includes(request.contextScope))
+    ) {
+      return `AI context scope "${request.contextScope}" is not permitted by this workspace's server policy.`;
+    }
   }
 
   if (
