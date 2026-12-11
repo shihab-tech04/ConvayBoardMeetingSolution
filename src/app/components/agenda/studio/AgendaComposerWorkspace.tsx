@@ -33,7 +33,9 @@ import {
   AgendaAiTransportError,
   countUnicodeCodePoints,
   createSessionScopedAiTransport,
+  failClosedAiCapability,
   plainTextToSafeParagraphHtml,
+  resolveEffectiveAiCapabilities,
   validateAgendaAiRequestLimits,
   type AgendaAiAction,
   type AgendaAiCapabilityStatus,
@@ -79,6 +81,8 @@ export interface AgendaComposerWorkspaceProps {
   backendCapabilities?: AgendaStudioBackendCapabilities;
   validationFocus?: { itemId: string; fieldKey?: string; message?: string; nonce: number } | null;
   composerScope?: { userId?: string; tenantId?: string };
+  /** Optional explicit capability scope key (e.g. role/permission revision) to invalidate cached probes */
+  capabilityScopeKey?: string;
   composerManager: ScopedComposerStateManager;
   aiTransport: AgendaAiTransport;
   onEditRecipients?: () => void;
@@ -116,6 +120,7 @@ export function AgendaComposerWorkspace({
   backendCapabilities,
   validationFocus,
   composerScope,
+  capabilityScopeKey,
   composerManager,
   aiTransport,
   onEditRecipients,
@@ -135,9 +140,12 @@ export function AgendaComposerWorkspace({
   const userId = composerScope?.userId;
   const tenantId = composerScope?.tenantId;
 
+  const effectiveTransportScopeKey =
+    capabilityScopeKey ?? `${tenantId ?? "default"}::${userId ?? "anon"}`;
+
   const scopedTransport = useMemo(
-    () => createSessionScopedAiTransport(aiTransport, `${tenantId ?? "default"}::${userId ?? "anon"}`),
-    [aiTransport, userId, tenantId],
+    () => createSessionScopedAiTransport(aiTransport, effectiveTransportScopeKey),
+    [aiTransport, effectiveTransportScopeKey],
   );
 
   // ── Single Persistent Unified Composer State (B03 Protected Buffer) ────────
@@ -339,6 +347,13 @@ export function AgendaComposerWorkspace({
    */
   const enterAiInstructionMode = () => {
     if (!editable || !editor) return;
+    if (!effectiveCap.canAsk) {
+      toast.info(
+        effectiveCap.reason ||
+          "Ask AI is not permitted by this workspace's current AI policy. Manual rich-text writing remains available.",
+      );
+      return;
+    }
     const currentManualHtml = instructionMode ? effectiveManualHtml : editor.getHTML();
     const sel = { from: editor.state.selection.from, to: editor.state.selection.to };
     lastManualHtmlRef.current = currentManualHtml;
@@ -547,11 +562,9 @@ export function AgendaComposerWorkspace({
   };
 
   // ── AI Chat State & Capabilities ────────────────────────────────────────────
-  const [aiCap, setAiCap] = useState<AgendaAiCapabilityStatus>({
-    available: false,
-    models: [],
-    attachmentAnalysisEnabled: false,
-  });
+  const [aiCap, setAiCap] = useState<AgendaAiCapabilityStatus>(() =>
+    failClosedAiCapability("Loading AI capabilities..."),
+  );
   const [aiCapLoaded, setAiCapLoaded] = useState(false);
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [contextScope, setContextScope] = useState<AgendaAiContextScope>("current_item");
@@ -565,6 +578,8 @@ export function AgendaComposerWorkspace({
   const [streaming, setStreaming] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeRequestIdRef = useRef<string | null>(null);
+
+  const effectiveCap = useMemo(() => resolveEffectiveAiCapabilities(aiCap), [aiCap]);
 
   const threadKey = `${tenantId ?? "default"}::${userId ?? "anon"}::${agendaId}::v${businessVersion}::${selectedItem.id}`;
   const messages = threadsByKey[threadKey] ?? [];
@@ -618,24 +633,31 @@ export function AgendaComposerWorkspace({
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
+    setAiCap(failClosedAiCapability("Loading AI capabilities..."));
+    setAiCapLoaded(false);
+    setSelectedModel("");
     void scopedTransport
       .getCapabilities(controller.signal)
       .then((cap) => {
         if (!active) return;
+        const resolved = resolveEffectiveAiCapabilities(cap);
         setAiCap(cap);
         setAiCapLoaded(true);
-        const def = cap.models.find((m) => m.isDefault) ?? cap.models[0];
-        if (def) setSelectedModel(`${def.provider}:${def.model}`);
+        const def = resolved.models.find((m) => m.isDefault) ?? resolved.models[0];
+        setSelectedModel(def ? `${def.provider}:${def.model}` : "");
+        if (resolved.permittedContextScopes.length > 0) {
+          setContextScope((prev) =>
+            resolved.permittedContextScopes.includes(prev)
+              ? prev
+              : resolved.permittedContextScopes[0],
+          );
+        }
       })
       .catch(() => {
         if (!active || controller.signal.aborted) return;
-        setAiCap({
-          available: false,
-          models: [],
-          attachmentAnalysisEnabled: false,
-          reason: "AI capabilities unavailable.",
-        });
+        setAiCap(failClosedAiCapability("AI capabilities unavailable."));
         setAiCapLoaded(true);
+        setSelectedModel("");
       });
     return () => {
       active = false;
@@ -676,15 +698,55 @@ export function AgendaComposerWorkspace({
   ) => {
     const cleanMsg = messageText.trim();
     if (!cleanMsg || streaming) return;
-    if (!aiCap.available || aiCap.models.length === 0) {
-      toast.error(aiCap.reason || "Live AI assistant backend is not configured.");
+    if (!effectiveCap.available || effectiveCap.models.length === 0) {
+      toast.error(effectiveCap.reason || "Live AI assistant backend is not configured.");
+      if (opts?.restoreProtectedOnDone || instructionMode) {
+        exitAiInstructionModeAndRestore();
+      }
+      return;
+    }
+    if (!effectiveCap.canInvokeAny) {
+      toast.error(
+        effectiveCap.reason ||
+          "AI actions or context scopes are not permitted by this workspace's server policy.",
+      );
+      if (opts?.restoreProtectedOnDone || instructionMode) {
+        exitAiInstructionModeAndRestore();
+      }
+      return;
+    }
+    if (!effectiveCap.permittedActions.includes(action)) {
+      toast.error(`AI action "${action}" is not permitted by this workspace's server policy.`);
       if (opts?.restoreProtectedOnDone || instructionMode) {
         exitAiInstructionModeAndRestore();
       }
       return;
     }
 
-    if (contextDisclosureRequired && !contextDisclosureConfirmed && !opts?.consentConfirmedOverride) {
+    const activeScope = effectiveCap.permittedContextScopes.includes(contextScope)
+      ? contextScope
+      : effectiveCap.permittedContextScopes[0];
+    if (!activeScope || !effectiveCap.permittedContextScopes.includes(activeScope)) {
+      toast.error("No AI context scope is permitted by this workspace's server policy.");
+      if (opts?.restoreProtectedOnDone || instructionMode) {
+        exitAiInstructionModeAndRestore();
+      }
+      return;
+    }
+    if (activeScope !== contextScope) {
+      setContextScope(activeScope);
+    }
+
+    const scopeRequiresConsent =
+      activeScope === "full_agenda" || activeScope === "attachments_authorized";
+    const activeConsentKey = `${threadKey}::${activeScope}::${
+      activeScope === "full_agenda"
+        ? `outline:${computeContentDigest(allOutlineText)}`
+        : `docs:${computeContentDigest([...linkedDocIds].map((id) => id.trim()).filter(Boolean).sort().join(","))}`
+    }`;
+    const isScopeConsented = !scopeRequiresConsent || consentedScopeKey === activeConsentKey;
+
+    if (scopeRequiresConsent && !isScopeConsented && !opts?.consentConfirmedOverride) {
       setPendingConsentPrompt({ action, messageText: cleanMsg, opts });
       toast.info(
         locale === "bn"
@@ -694,9 +756,17 @@ export function AgendaComposerWorkspace({
       return;
     }
 
-    const [provRaw, modelRaw] = (selectedModel || "").split(":");
     const chosenModel =
-      aiCap.models.find((m) => m.provider === provRaw && m.model === modelRaw) ?? aiCap.models[0];
+      effectiveCap.models.find((m) => `${m.provider}:${m.model}` === selectedModel) ??
+      effectiveCap.models.find((m) => m.isDefault) ??
+      effectiveCap.models[0];
+    if (!chosenModel) {
+      toast.error("No permitted AI model is available.");
+      if (opts?.restoreProtectedOnDone || instructionMode) {
+        exitAiInstructionModeAndRestore();
+      }
+      return;
+    }
 
     const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -722,13 +792,13 @@ export function AgendaComposerWorkspace({
       itemId: targetItemId,
       action,
       message: cleanMsg,
-      contextScope,
+      contextScope: activeScope,
       provider: chosenModel.provider,
       model: chosenModel.model,
       expectedRevision: targetExpectedRevision,
       contentFingerprint: baselineDigest,
-      maxOutputTokens: Math.min(aiCap.maxOutputTokens ?? AGENDA_AI_MAX_OUTPUT_TOKENS, AGENDA_AI_MAX_OUTPUT_TOKENS),
-      contextDisclosureConfirmed: !contextDisclosureRequired || contextDisclosureConfirmed || Boolean(opts?.consentConfirmedOverride),
+      maxOutputTokens: Math.min(effectiveCap.maxOutputTokens ?? AGENDA_AI_MAX_OUTPUT_TOKENS, AGENDA_AI_MAX_OUTPUT_TOKENS),
+      contextDisclosureConfirmed: !scopeRequiresConsent || isScopeConsented || Boolean(opts?.consentConfirmedOverride),
       ...(hasUnsavedWrite ? { dirtyDescriptionConsented: true } : {}),
       itemContext: {
         title: selectedItem.agenda_title ?? "",
@@ -739,9 +809,11 @@ export function AgendaComposerWorkspace({
         proposedDecision: selectedItem.proposed_decision,
         financialImpact: selectedItem.financial_impact,
         currentDescription: baselineHtmlSnapshot,
-        fullAgendaOutlineText: contextScope === "full_agenda" ? allOutlineText : undefined,
+        fullAgendaOutlineText: activeScope === "full_agenda" ? allOutlineText : undefined,
         authorizedAttachmentIds:
-          contextScope === "attachments_authorized" && aiCap.attachmentAnalysisEnabled
+          activeScope === "attachments_authorized" &&
+          effectiveCap.attachmentAnalysisEnabled &&
+          effectiveCap.permittedContextScopes.includes("attachments_authorized")
             ? linkedDocIds
             : undefined,
       },
@@ -1196,14 +1268,23 @@ export function AgendaComposerWorkspace({
                 <button
                   type="button"
                   data-testid="composer-ask-ai-trigger"
+                  disabled={!effectiveCap.canAsk}
                   onClick={() => {
-                    if (!aiCap.available) {
-                      toast.info(aiCap.reason || "Live AI assistant backend is not configured yet. Manual rich-text writing works normally.");
+                    if (!effectiveCap.available) {
+                      toast.info(effectiveCap.reason || "Live AI assistant backend is not configured yet. Manual rich-text writing works normally.");
+                      return;
+                    }
+                    if (!effectiveCap.canAsk) {
+                      toast.info(effectiveCap.reason || "Ask AI is not permitted by this workspace's AI policy.");
                       return;
                     }
                     enterAiInstructionMode();
                   }}
-                  style={smallActionBtnStyle}
+                  style={{
+                    ...smallActionBtnStyle,
+                    opacity: effectiveCap.canAsk ? 1 : 0.5,
+                    cursor: effectiveCap.canAsk ? "pointer" : "not-allowed",
+                  }}
                   title={copy.askAiMode}
                 >
                   <Sparkles size={11} />
@@ -1320,7 +1401,7 @@ export function AgendaComposerWorkspace({
                   variant="primary"
                   size="sm"
                   leadingIcon={Send}
-                  disabled={!aiCap.available || !aiCommandPrompt || !editable || saving}
+                  disabled={!effectiveCap.canAsk || !aiCommandPrompt || !editable || saving}
                   onClick={() => void sendAiPrompt("ask", aiCommandPrompt, { restoreProtectedOnDone: true })}
                 >
                   {copy.askAiMode}
