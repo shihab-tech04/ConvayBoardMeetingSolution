@@ -302,9 +302,12 @@ BEGIN
    cap:=cap||jsonb_build_object('private_upload_staging',true,'trusted_storage_origins',jsonb_build_array(convay_private.studio_transfer_origin()),
     'operations',(cap->'operations')||'["attachment_reserve","attachment_complete","attachment_link","attachment_unlink","attachment_read","attachment_list_library"]'::jsonb);
   END IF;
-  -- These phase flags remain false until the missing certified send/storage and
-  -- consumer integration exists. Operation names never confer action authority.
-  cap:=cap||jsonb_build_object('phase2_workflow_enabled',false,'phase3_lifecycle_enabled',false);
+  -- The final release capability helper is installed after all dependent
+  -- contracts. Partial installations stay fail-closed.
+  cap:=cap||jsonb_build_object('phase2_workflow_enabled',false,'phase3_lifecycle_enabled',false,'phase3_meeting_schedule_enabled',false,'atomic_self_approval',false);
+  IF to_regprocedure('convay_private.studio_release_capabilities(uuid,uuid,jsonb)') IS NOT NULL THEN
+   cap:=convay_private.studio_release_capabilities(t,a,cap);
+  END IF;
   RETURN jsonb_build_object('ok',true,'tenant_id',t,'actor_id',a,'request_id',req,'operation','capabilities','root_id',NULL,'version_no',NULL,'revision',NULL,'status',NULL,'server_time',statement_timestamp(),'data',cap);
  END IF;
  IF op IN ('version_archive','version_restore') AND EXISTS(SELECT 1 FROM convay_private.studio_versions v WHERE v.root_id=p_request->>'root_id' AND v.version_no::text=p_request->>'version_no' AND v.state='Draft' AND v.created_by=a) THEN

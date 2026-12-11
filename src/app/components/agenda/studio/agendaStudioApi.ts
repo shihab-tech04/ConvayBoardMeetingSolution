@@ -327,6 +327,8 @@ export interface AgendaStudioBackendCapabilities {
   c07SubmitAvailable: boolean;
   /** Phase 2 C07 dual-role explicit self-approval RPC availability */
   c07SelfApproveAvailable?: boolean;
+  /** Server confirms atomic self-approval is a mode of send_submit, not a separate write route. */
+  c07AtomicSelfApproveAvailable?: boolean;
   /** Phase 2 C08 review decision / self-approve authoritative RPC availability */
   c08DecideAvailable: boolean;
   /** Phase 2 C09 scoped comments/replies authoritative RPC availability */
@@ -370,6 +372,7 @@ export const DEFAULT_FAIL_CLOSED_CAPABILITIES: AgendaStudioBackendCapabilities =
   templateHashConfirmationAvailable: false,
   c07SubmitAvailable: false,
   c07SelfApproveAvailable: false,
+  c07AtomicSelfApproveAvailable: false,
   c08DecideAvailable: false,
   c09CommentsAvailable: false,
   c10VersionCreateAvailable: false,
@@ -1951,6 +1954,7 @@ export function createAgendaStudioRpcClient(
           private_upload_staging?: boolean;
           template_hash_confirmation?: boolean;
           phase2_workflow_enabled?: boolean;
+          atomic_self_approval?: boolean;
           phase3_lifecycle_enabled?: boolean;
           phase3_meeting_schedule_enabled?: boolean;
           trusted_storage_origins?: string[];
@@ -2042,7 +2046,8 @@ export function createAgendaStudioRpcClient(
 
           const hasC07 = phase2Confirmed && opSet.has("send_submit");
           const hasC08 = phase2Confirmed && hasC07 && opSet.has("review_decision");
-          const hasC07SelfApprove = hasC07 && hasC08 && opSet.has("self_approve");
+          const hasAtomicSelfApprove = hasC07 && hasC08 && res.data.atomic_self_approval === true;
+          const hasC07SelfApprove = hasC07 && hasC08 && (opSet.has("self_approve") || hasAtomicSelfApprove);
           const hasC09 =
             phase2Confirmed &&
             hasC07 &&
@@ -2077,6 +2082,7 @@ export function createAgendaStudioRpcClient(
             templateHashConfirmationAvailable: hasC06,
             c07SubmitAvailable: hasC07,
             c07SelfApproveAvailable: hasC07SelfApprove,
+            c07AtomicSelfApproveAvailable: hasAtomicSelfApprove,
             c08DecideAvailable: hasC08,
             c09CommentsAvailable: hasC09,
             c10VersionCreateAvailable: hasC10Create,

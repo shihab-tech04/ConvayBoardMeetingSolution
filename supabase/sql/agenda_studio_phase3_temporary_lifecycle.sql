@@ -211,3 +211,49 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.convay_create_temporary_agenda(text,text,text,text,text,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.convay_create_temporary_agenda(text,text,text,text,text,text) TO authenticated;
+
+-- Final release capability projection. This creates no activation records,
+-- does not flip runtime flags, and grants no write authority. Operations are
+-- advertised only when the existing authorized tenant/configuration and
+-- certified artifact prerequisites have all been independently enabled.
+CREATE FUNCTION convay_private.studio_release_capabilities(p_tenant uuid,p_actor uuid,p_cap jsonb) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $$
+DECLARE c convay_private.studio_runtime_contract; ready boolean:=false; binding boolean:=false; scheduling boolean:=false;
+ promotion boolean:=false; notifications boolean:=false; ops jsonb;
+BEGIN
+ IF p_actor IS NULL OR p_actor IS DISTINCT FROM auth.uid() OR NOT convay_private.studio_user_has_grant(p_tenant,p_actor,'agd_view')
+ THEN RAISE EXCEPTION 'Exact authorized capability actor required' USING ERRCODE='42501';END IF;
+ SELECT * INTO STRICT c FROM convay_private.studio_runtime_contract WHERE singleton;
+ ops:=COALESCE(p_cap->'operations','[]'::jsonb)-'notifications_resolve';
+ IF convay_private.studio_tenant_enabled(p_tenant) AND c.phase2_workflow_enabled AND c.phase2_submission_enabled
+  AND c.phase2_publication_enabled AND convay_private.studio_c05_browser_enabled(p_tenant)
+  AND (SELECT count(*) FROM convay_private.studio_render_certifications r WHERE r.tenant_id=p_tenant AND r.enabled
+   AND r.organization<>'{}'::jsonb
+   AND COALESCE(r.assets->>'bundle_sha256','')~'^[0-9a-f]{64}$'
+   AND COALESCE(r.assets->>'css_sha256','')~'^[0-9a-f]{64}$'
+   AND COALESCE(r.assets->>'font_css_sha256','')~'^[0-9a-f]{64}$'
+   AND NULLIF(btrim(r.assets->>'chromium_version'),'') IS NOT NULL)=2
+ THEN
+  ready:=true;
+  ops:=ops||'["send_submit"]'::jsonb;
+  notifications:=c.phase2_notification_delivery_enabled;
+  IF notifications THEN ops:=ops||'["notifications_resolve"]'::jsonb;END IF;
+  binding:=c.phase3_meeting_binding_enabled AND convay_private.studio_user_has_grant(p_tenant,p_actor,'mtg_update');
+  IF binding THEN
+   ops:=ops||'["meeting_bind_approved","meeting_bind_approved_set"]'::jsonb;
+   scheduling:=c.phase3_meeting_schedule_enabled
+    AND to_regprocedure('convay_private.premeeting_actor(uuid,text)') IS NOT NULL
+    AND to_regprocedure('convay_private.premeeting_manager(public.convay_entity_records)') IS NOT NULL
+    AND to_regprocedure('convay_private.premeeting_roster(public.convay_entity_records)') IS NOT NULL
+    AND to_regprocedure('convay_private.meeting_window(text,text,text,text)') IS NOT NULL;
+  END IF;
+  promotion:=c.phase3_temporary_promotion_enabled
+    AND convay_private.studio_user_has_grant(p_tenant,p_actor,'agd_submit')
+    AND convay_private.studio_user_has_grant(p_tenant,p_actor,'agd_approve')
+    AND convay_private.studio_user_has_grant(p_tenant,p_actor,'mtg_view');
+  IF promotion THEN ops:=ops||'["temp_agenda_promote"]'::jsonb;END IF;
+ END IF;
+ RETURN p_cap||jsonb_build_object('operations',ops,'phase2_workflow_enabled',ready,'phase3_lifecycle_enabled',ready,
+  'phase3_meeting_schedule_enabled',scheduling,'atomic_self_approval',ready);
+END $$;
+REVOKE ALL ON FUNCTION convay_private.studio_release_capabilities(uuid,uuid,jsonb) FROM PUBLIC,anon,authenticated,service_role;

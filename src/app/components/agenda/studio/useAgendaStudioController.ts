@@ -6758,7 +6758,7 @@ export function useAgendaStudioController({
     canUseStudioC07 &&
       backendCapabilities.c08DecideAvailable &&
       backendCapabilities.c07SelfApproveAvailable &&
-      backendCapabilities.studioRpcOperations.includes("self_approve"),
+      (backendCapabilities.studioRpcOperations.includes("self_approve") || backendCapabilities.c07AtomicSelfApproveAvailable === true),
   );
   const canUseStudioC08 = Boolean(
     backendCapabilities.rpcAvailable &&
