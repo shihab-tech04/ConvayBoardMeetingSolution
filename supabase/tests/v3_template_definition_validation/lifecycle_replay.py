@@ -42,6 +42,7 @@ fixture_insert([
   "approval_status":"In Progress","mode":"Physical","organizer_user_id":root["id"]}),
  ("bms.liveSessions",session,{"id":session,"meeting_id":physical,"session_status":"active"}),
  ("bms.attendance",attendance,{"id":attendance,"meeting_id":physical,"check_out_time":"","signed":"No"})],"NULL")
+hosted_template["assert_pending_live_scope_refuses_active"](migrations,sql,ROOT)
 req=rid()
 end_intent={"seal_attendance":True,"note":"Meeting closed"}
 closed=lifecycle("adjourn",physical,req,1,end_intent)
@@ -169,7 +170,7 @@ print("SQL09_MINUTES_PROVIDER_SERVICE_CONTRACT_FIXTURE_PASS",flush=True)
 
 if hosted_lifecycle_present:
     print("HOSTED_ADDITIVE_ORIGINAL_LEGACY_LIFECYCLE_AND_WORKER_PASS",flush=True)
-    hosted_template["apply_pending_live_scope_fixture"](migrations,sql,ROOT)
+    hosted_template["apply_pending_live_scope_fixture"](migrations,sql,ROOT,pending_live_scope_upgraded)
 # Trusted worker cannot cross the existing company/legacy boundary, even when
 # the local gate is enabled. Company insertion/activation remains prohibited.
 scope_mid="sql09-tenant-online-"+rid()
