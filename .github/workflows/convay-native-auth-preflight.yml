@@ -42,7 +42,22 @@ jobs:
             test "$(cat "$tmp/result")" = t
             echo 'Native authenticated PostgreSQL 17, verified TLS, read-only session: PASS.'
           else
-            echo 'Native authentication/query failed; credential and database output suppressed.'
+            if grep -Eqi 'password authentication failed|invalid password|SASL authentication failed' "$tmp/error"; then
+              echo 'DIAG: database authentication rejected; verify stored username and password.'
+            elif grep -Eqi 'tenant or user not found|role .* does not exist|user not found' "$tmp/error"; then
+              echo 'DIAG: pooler account or project mapping rejected.'
+            elif grep -Eqi 'certificate|SSL error|TLS error|SSL connection' "$tmp/error"; then
+              echo 'DIAG: verified TLS connection failed.'
+            elif grep -Eqi 'timeout|timed out|could not connect|could not translate host|network is unreachable|connection refused' "$tmp/error"; then
+              echo 'DIAG: network, DNS or pooler connectivity failure.'
+            elif grep -Eqi 'permission denied|insufficient privilege' "$tmp/error"; then
+              echo 'DIAG: database query permission rejected.'
+            elif grep -Eqi 'ERROR:|syntax error' "$tmp/error"; then
+              echo 'DIAG: authenticated SQL query error.'
+            else
+              echo 'DIAG: unclassified connection or query failure.'
+            fi
+            echo 'Raw credential and database output remain suppressed.'
             exit 1
           fi
           echo 'No production write, export, artifact or provider invocation performed.'
