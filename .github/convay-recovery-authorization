@@ -1,0 +1,1 @@
+2026-12-12: Owner configured restricted convay-recovery environment. Request existing read-only PostgreSQL authentication preflight only. Required environment reviewer must approve. No export, production mutation, or secret disclosure authorized by this marker.
