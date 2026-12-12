@@ -16,7 +16,24 @@ source = bootstrap.read_text()
 marker = "definition_validation_sql=(ROOT/"
 assert source.count(marker) == 1
 ns = {"__file__": str(bootstrap), "__name__": "__main__"}
-exec(compile(source[:source.index(marker)], str(bootstrap), "exec"), ns)
+# Historical clean-install replay excludes only exact Studio release migrations
+# already present on Main. Their checksummed SQL is replayed separately below.
+studio_release_files = {
+    "20261211125103_convay_agenda_studio_phase1_disabled_foundation.sql": "7f54d978ebd64ccecaa89d8591d1cda21d6451c802df9f46c597ae2346a17b1c",
+    "20261211125336_convay_agenda_studio_phase2_3_disabled_foundation.sql": "6335721afb71ecbe904b1eea3d0bcb9e88626b3a413edb3a812821bb26a505ce",
+    "20261211125623_convay_agenda_studio_private_buckets.sql": "45462e8243775e70de0e33ecc9afbc28a645aec9e0bc830c53b62a3fd73876bd",
+}
+present = {name for name in studio_release_files if (base_root / "supabase/migrations" / name).exists()}
+assert not present or present == set(studio_release_files), "Partial installed Studio foundation"
+for name in present:
+    assert hashlib.sha256((base_root / "supabase/migrations" / name).read_bytes()).hexdigest() == studio_release_files[name], name
+historical = source[:source.index(marker)]
+migration_line = 'migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))'
+assert historical.count(migration_line) == 1
+ns["studio_release_files"] = studio_release_files
+historical = historical.replace(migration_line, migration_line + "\n" + "migrations = [p for p in migrations if p.name not in studio_release_files]")
+exec(compile(historical, str(bootstrap), "exec"), ns)
+print("STUDIO_HISTORICAL_BASELINE_REPLAY_PASS", flush=True)
 sql = ns["sql"]
 principal = ns["principal"]
 login = ns["login"]
@@ -85,6 +102,28 @@ DO $installed$ BEGIN
  THEN RAISE EXCEPTION 'Production disabled install mismatch';END IF;
 END $installed$;
 """
+# Verify the installed-foundation path independently from the historical
+# candidate install. Use exact Main bytes if present, never substitute fixtures.
+if present:
+    installed_sql = [(base_root / "supabase/migrations" / name).read_text() for name, _ in production_migrations]
+    assert installed_sql == production_sql
+    installed_acl = """
+DO $acl$ BEGIN
+ IF to_regprocedure('public.convay_agenda_studio(text,jsonb)') IS NULL
+ OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname='convay_private' AND p.proname LIKE 'studio_%'
+ AND (has_function_privilege('anon',p.oid,'EXECUTE') OR
+ (p.proname<>'studio_authenticated_entry' AND has_function_privilege('authenticated',p.oid,'EXECUTE'))))
+ OR EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname='convay_private' AND c.relkind='r' AND c.relname LIKE 'studio_%'
+ AND (NOT c.relrowsecurity OR has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE')
+ OR has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE')))
+ THEN RAISE EXCEPTION 'Installed foundation ACL mismatch'; END IF;
+END $acl$;
+"""
+    sql("BEGIN;\n"+"\n".join(installed_sql)+"\n"+production_gate+"\n"+installed_acl+"\nROLLBACK;")
+    assert sql(inventory, tuples=True)==before, "Installed foundation rollback changed historical baseline"
+    print("STUDIO_INSTALLED_MAIN_FOUNDATION_CATALOG_ACL_ROLLBACK_PASS", flush=True)
 sql("BEGIN;\n"+"\n".join(production_sql)+"\n"+production_gate+"\nROLLBACK;")
 assert sql(inventory, tuples=True)==before,"Versioned production migrations changed baseline on rollback"
 assert sql("select count(*) from storage.buckets where id in ('agenda-staging','agenda-artifacts');",tuples=True)=="0"
