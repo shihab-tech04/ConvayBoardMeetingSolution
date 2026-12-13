@@ -3730,7 +3730,8 @@ export function useAgendaStudioController({
         const actualCcIds = readbackMeta.recipients_cc.map((r) => `${r.user_id}:${r.kind}`).join(",");
         const createdRev = readback.revisions.get(targetCreatedRootId);
         // Server-assigned drafts use database defaults for non-setup fields.
-        const expectedCreatedFields: Record<string, unknown> = targetCreatedRootId !== id ? {
+        const serverManaged = readbackRec.studio_root_id === targetCreatedRootId && readbackRec.studio_version_no === 1;
+        const expectedCreatedFields: Record<string, unknown> = serverManaged ? {
           agenda_title: trimmedTitle, agenda_reference: targetCreatedRootId, owner_user_id: currentUser.id,
         } : {
           agenda_title: trimmedTitle,
