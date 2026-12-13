@@ -3779,6 +3779,13 @@ export function useAgendaStudioController({
           return { verified: true, value: false };
         }
 
+        // Studio drafts can be absent from the general registry. Hand the
+        // verified SQL tree to the builder just as an authoritative reopen does.
+        latestVerifiedTreeByRootRef.current.set(targetCreatedRootId, {
+          root: readback.root,
+          items: readback.items,
+        });
+        bumpReadbackTick((n) => n + 1);
         pendingCreateDraftIdRef.current = null;
         setupCreateReqIdRef.current = null;
         setActiveRootId(targetCreatedRootId);
