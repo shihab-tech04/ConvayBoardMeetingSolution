@@ -255,6 +255,7 @@ export interface AgendaStudioRpcFailure {
   field?: string;
   item_id?: string;
   retryable: boolean;
+  cause?: "session" | "permission" | "input" | "network" | "server";
   classification?: AgendaStudioFailureClassification;
   authoritative_noncommit?: boolean;
 }
@@ -1047,6 +1048,16 @@ export function createAgendaStudioRpcClient(
     request: AgendaStudioRpcRequest,
     signal?: AbortSignal,
   ): Promise<AgendaStudioRpcEnvelope<TData>> {
+    // Temporary IDs belong to the local coordinator only. PostgreSQL assigns
+    // the root and version and accepts only title and recipient IDs.
+    const setup = operation === "setup_create" && isPlainObject(request.args.agenda) ? request.args.agenda : null;
+    if (setup && isPlainObject(setup.agenda_studio)) {
+      const meta = setup.agenda_studio;
+      const ids = (rows: unknown) => Array.isArray(rows) ? rows.map(row => row?.user_id) : null;
+      request = { ...request, root_id: null, version_no: null, args: {
+        title: setup.agenda_title, to_user_ids: ids(meta.recipients_to), cc_user_ids: ids(meta.recipients_cc),
+      }};
+    }
     // R2-02: Enforce RFC 4122 UUID request_id
     if (!isValidUuid(request.request_id)) {
       return {
@@ -1139,6 +1150,7 @@ export function createAgendaStudioRpcClient(
       return {
         ok: false,
         code: isMutationOrResult ? "UNKNOWN_COMMIT" : "NETWORK",
+        ...(setup ? { cause: "network" as const } : {}),
         message: aborted
           ? isMutationOrResult
             ? "Request was aborted after dispatch; commit outcome is unknown."
@@ -1180,12 +1192,25 @@ export function createAgendaStudioRpcClient(
                     ? `Server error (${res.status}) calling Agenda Studio RPC; commit status is uncertain.`
                     : `Agenda Studio RPC failed (${res.status}).`;
 
+      // A structured PostgREST rejection is different from a bare proxy error.
+      // No echoed UUID is invented. The coordinator retains uncertain requests.
+      if (setup && typeof errObj.message === "string" && !("committed" in errObj) && !("data" in errObj) &&
+          !("request_id" in errObj) && !("ok" in errObj)) {
+        const cause = res.status === 401 && ["PGRST301","PGRST303","42501"].includes(String(errObj.code)) ? "session"
+          : res.status === 403 && errObj.code === "42501" ? "permission"
+          : res.status === 400 && ["22023","22P02"].includes(String(errObj.code)) ? "input" : null;
+        if (cause) return { ok: false, code: cause === "input" ? "VALIDATION" : "FORBIDDEN", cause,
+          message: cause === "session" ? "Sign in again." : cause === "permission" ? "Agenda creation denied." : "Check agenda details.",
+          retryable: false, classification: "authoritative_definitive_noncommit", authoritative_noncommit: true };
+      }
+
       // Rev08 A2: Bare non-2xx HTTP responses on mutations (including HTTP 409 {code:"40001"} or HTTP 400 {})
       // NEVER prove non-commit and NEVER fabricate server request_id. Always fail closed as UNKNOWN_COMMIT!
       if (isMutation) {
         return {
           ok: false,
           ...(echoedServerRequestId ? { request_id: echoedServerRequestId } : {}),
+          ...(setup && res.status >= 500 ? { cause: "server" as const } : {}),
           code: "UNKNOWN_COMMIT",
           message:
             typeof errObj.message === "string" && errObj.message.trim()
@@ -1892,6 +1917,11 @@ export function createAgendaStudioRpcClient(
     expectedVersionNo?: number | null,
     tenantId?: string | null,
   ): Promise<AgendaStudioRpcEnvelope<TData>> {
+    if (expectedOperation === "setup_create") {
+      // Recover by the immutable actor-scoped receipt even before root assignment.
+      rootId = null;
+      expectedVersionNo = null;
+    }
     const normalizedTenant = typeof tenantId === "string" && tenantId.trim() ? tenantId.trim() : undefined;
     return invoke<TData>(
       "result",
