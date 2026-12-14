@@ -1,0 +1,208 @@
+"""Real local GoTrue/Auth + PostgREST voting authority test, never a hosted database.
+The only bootstrap substitution is the first migration's existing identity binding,
+using the new disposable Auth root. Exact hosted ACL parity is prepared only
+in the disposable local database via the shared Widget replay helper.
+All checked-in migrations run unchanged.
+This is a source replay, not a native backup of production data or a release.
+"""
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+import json
+import runpy
+import io
+import zipfile
+import re
+import secrets
+import shlex
+import subprocess
+import sys
+import time
+import uuid
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+ROOT = Path(__file__).resolve().parents[3]
+env = {}
+for line in Path(sys.argv[1]).read_text().splitlines():
+    if re.fullmatch(r'[A-Z_][A-Z0-9_]*=.*', line):
+        k, v = line.split("=", 1)
+        values = shlex.split(v)
+        if len(values) == 1:
+            env[k] = values[0]
+base = env.get("API_URL", "").rstrip("/")
+parsed = urlparse(base)
+assert parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost") and parsed.port == 54321 and not parsed.username and not parsed.path, "Nonlocal API refused"
+anon = env.get("ANON_KEY") or env.get("PUBLISHABLE_KEY")
+service = env.get("SERVICE_ROLE_KEY") or env.get("SECRET_KEY")
+assert anon and service, "Missing disposable local credentials"
+db = "supabase_db_convay-voting-auth"
+subprocess.run(["docker", "inspect", db], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def sql(source, dbname="postgres", tuples=False, local_restore_admin=False):
+    assert dbname in ("postgres", "convay_native_fixture")
+    # Use the existing administrator only in the disposable local container.
+    # Do not grant memberships, alter roles or use this for hosted databases.
+    role = "supabase_admin" if local_restore_admin else "postgres"
+    args = ["docker", "exec", "-i", db, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", role, "-d", dbname]
+    if tuples:
+        args += ["-A", "-t"]
+    p = subprocess.run(args, input=source, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode:
+        raise RuntimeError("Local SQL failed: " + p.stderr[-1600:])
+    return p.stdout.strip()
+
+def call(path, token, data=None, method=None, expected=(200, 201, 204), service_call=False):
+    assert path.startswith("/") and not path.startswith("//")
+    headers = {"apikey": service if service_call else anon, "Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    if method in ("POST","PATCH","DELETE") and path.startswith("/rest/v1/") and "/rpc/" not in path:
+        headers["Prefer"] = "return=representation"
+    req = Request(base + path, json.dumps(data).encode() if data is not None else None, headers, method=method)
+    try:
+        with urlopen(req, timeout=30) as response:
+            status, raw = response.status, response.read()
+    except HTTPError as e:
+        status, raw = e.code, e.read()
+    if status not in expected:
+        # Never emit passwords, credentials, session tokens or Auth responses.
+        code = ""
+        try:
+            code = str(json.loads(raw).get("code", ""))
+        except Exception:
+            pass
+        raise AssertionError(f"{method or 'GET'} {path.split('?')[0]}: unexpected HTTP {status} / {code}")
+    return json.loads(raw) if raw else None
+
+def principal(label):
+    email = f"convay-local-{label}@example.com"
+    password = secrets.token_urlsafe(24) + "aA1!"
+    user = call("/auth/v1/admin/users", service, {"email":email,"password":password,"email_confirm":True}, service_call=True)
+    uid = str(uuid.UUID(user["id"]))
+    return {"id":uid, "email":email, "password":password}
+
+def login(user):
+    r = call("/auth/v1/token?grant_type=password", anon, {"email":user["email"],"password":user["password"]})
+    assert r["user"]["id"] == user["id"]
+    token = r["access_token"]
+    assert call("/auth/v1/user", token)["id"] == user["id"]
+    return token
+
+def rpc(name, token, data, expected=(200,)):
+    return call("/rest/v1/rpc/" + name, token, data, expected=expected)
+def rid():
+    return str(uuid.uuid4())
+root = principal("root")
+a = principal("company-a")
+b = principal("company-b")
+legacy = principal("legacy")
+
+# Supabase dashboard-created projects may have a platform RLS event trigger
+# before application migrations. If missing, reproduce the same local-only
+# behavior (public table creation enables RLS), not a no-op bypass.
+if sql("SELECT to_regprocedure('public.rls_auto_enable()') IS NOT NULL;", tuples=True) == "f":
+    sql("""
+CREATE FUNCTION public.rls_auto_enable() RETURNS event_trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path='pg_catalog' AS $$
+DECLARE cmd record; tbl name;
+BEGIN
+ FOR cmd IN SELECT * FROM pg_event_trigger_ddl_commands()
+  WHERE command_tag IN ('CREATE TABLE','CREATE TABLE AS','SELECT INTO')
+    AND object_type IN ('table','partitioned table')
+ LOOP
+  IF cmd.schema_name='public' THEN
+   SELECT relname INTO tbl FROM pg_class WHERE oid=cmd.objid;
+   EXECUTE format('ALTER TABLE IF EXISTS %I.%I ENABLE ROW LEVEL SECURITY',cmd.schema_name,tbl);
+  END IF;
+ END LOOP;
+END $$;
+CREATE EVENT TRIGGER ensure_rls ON ddl_command_end
+ WHEN TAG IN ('CREATE TABLE','CREATE TABLE AS','SELECT INTO')
+ EXECUTE FUNCTION public.rls_auto_enable();
+""")
+hosted_template = runpy.run_path(str(ROOT / "supabase/tests/v3_template_hosted_replay.py"))
+migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))
+assert migrations and migrations[0].name == "20261103170409_bootstrap_single_super_admin_profile.sql"
+for index, file in enumerate(migrations):
+    source = file.read_text()
+    if index == 0:
+        pattern = r"where id = '[0-9a-f-]{36}'::uuid\s+and lower\(email\) = '[^']+'"
+        source, n = re.subn(pattern, "where id = '" + root["id"] + "'::uuid\n    and lower(email) = '" + root["email"] + "'", source)
+        assert n == 1, "Bootstrap binding changed; do not weaken original identity verification"
+    hosted_template["prepare"](file, sql)
+    print("Applying local source migration", file.name, flush=True)
+    sql(source)
+print("SOURCE_MIGRATION_REPLAY_PASS", len(migrations), flush=True)
+# The current source must include the exact installed Widget SQL10 stack.
+# Verify actual catalog definitions, grants, tables, triggers and source hashes
+# before proceeding with this owner-specific Auth/REST acceptance.
+assert hosted_template["verify_runtime"](migrations, sql)
+assert hosted_template["verify_batch"](migrations, sql)
+assert hosted_template["verify_phase"](migrations, sql)
+assert hosted_template["verify_lifecycle"](migrations, sql)
+
+
+
+# Install staged voting files only in this isolated full-schema replay.
+# No synthetic replacement of Auth, registry, tenant, permission, or RLS functions.
+for name in ("attendance_dependency_fixture.sql","candidate.sql","release_guard.sql","projections.sql","gateway.sql"):
+    sql((ROOT/"supabase/tests/live_voting_transaction"/name).read_text())
+sql("NOTIFY pgrst,'reload schema';")
+rt=login(root)
+at=login(a)
+def session_id(token):
+    import base64
+    claims=token.split(".")[1]
+    return str(uuid.UUID(json.loads(base64.urlsafe_b64decode(claims+"="*(-len(claims)%4)))["session_id"]))
+hs,vs=session_id(rt),session_id(at)
+assert sql(f"select count(*) from auth.sessions where (id='{hs}' and user_id='{root['id']}') or (id='{vs}' and user_id='{a['id']}');",tuples=True)=="2"
+path="/rest/v1/rpc/convay_vote_command_scoped"
+tenant=rid();round_id=rid()
+args={"p_actor_id":root["id"],"p_auth_session_id":hs,"p_tenant_id":tenant,"p_meeting_id":"LOCAL-MEETING","p_session_id":"LOCAL-SESSION","p_command":{"action":"cast","roundId":round_id,"choice":"For","requestId":"local_real_auth_000001"}}
+def svc(body,expected=(200,)):
+    return call(path,service,body,expected=expected,service_call=True)
+def deny(body,message):
+    e=svc(body,(403,))
+    assert e.get("code")=="42501" and message in e.get("message",""), "Expected specific authorization gate"
+for attempt in range(30):
+    try:
+        schema=call("/rest/v1/",service,service_call=True)
+        if path.removeprefix("/rest/v1") in schema.get("paths",{}): break
+    except AssertionError: pass
+    if attempt==29: raise AssertionError("Disposable RPC schema cache unavailable")
+    time.sleep(1)
+# Real signed JWTs cannot invoke the service-only command or read private tables.
+for token in (rt,at,anon):
+    e=call(path,token,args,expected=(401,403,404))
+    assert e.get("code") in ("42501","PGRST202"), "Direct browser command unexpectedly exposed"
+for table in ("vote_participation","vote_named_ballots","vote_rounds"):
+    assert sql(f"select has_table_privilege('authenticated','convay_private.{table}','SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('service_role','convay_private.{table}','SELECT,INSERT,UPDATE,DELETE');",tuples=True)=="f"
+deny({**args,"p_auth_session_id":vs},"Authenticated session unavailable")
+deny(args,"Transactional voting not activated")
+# A read uses the real persisted Auth identity and the actual tenant membership
+# function, not the simplified bootstrap's replacement. Missing tenant denies.
+read={**args,"p_command":{"action":"archive"}}
+deny(read,"Archive access denied")
+# Local-only test switch, not a production authorization. The SQL guard must
+# fail independently of the Edge-side privacy preflight.
+sql("update convay_private.transactional_voting_gate set enabled=true where singleton;")
+# Use actual service role plus unsafe transaction-local
+# logging config to test the SQL execution boundary deterministically.
+# No user-controlled custom GUC can activate a vote: the caller must first pass
+# the service-only RPC, verified Auth session and default-off gate.
+probe=sql(f"""
+BEGIN;
+SET LOCAL log_parameter_max_length_on_error=-1;
+SET LOCAL ROLE service_role;
+DO $probe$ BEGIN
+ PERFORM public.convay_vote_command_scoped('{root["id"]}','{hs}','{tenant}','LOCAL-MEETING','LOCAL-SESSION','{{"action":"cast","roundId":"{round_id}","choice":"For","requestId":"local_real_auth_000001"}}'::jsonb);
+ RAISE EXCEPTION 'Unsafe logging accepted';
+EXCEPTION WHEN insufficient_privilege THEN
+ IF SQLERRM <> 'Voting privacy verification is unavailable' THEN RAISE; END IF;
+END $probe$;
+ROLLBACK;
+""")
+# Revocation is checked against the actual Auth session row, even if a previously
+# verified actor/session receipt is replayed. No hosted users are touched.
+sql(f"delete from auth.sessions where id='{hs}' and user_id='{root['id']}';",local_restore_admin=True)
+deny(args,"Authenticated session unavailable")
+assert sql("select (select count(*) from convay_private.vote_participation)+(select count(*) from convay_private.vote_named_ballots)+(select count(*) from convay_private.vote_rounds);",tuples=True)=="0"
+print("VT_EXACT_SCHEMA_REAL_AUTH_BOUNDARY_PASS: source migration replay, genuine sessions, browser denial, default-off, tenant denial, direct SQL logging guard, session revocation, zero writes",flush=True)
