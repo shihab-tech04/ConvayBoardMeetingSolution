@@ -1020,6 +1020,92 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return Boolean(v && typeof v === "object" && !Array.isArray(v));
 }
 
+type DraftSaveBatchNormalization =
+  | { ok: true; args: Record<string, unknown> }
+  | { ok: false; message: string };
+
+/**
+ * The composer builds the same registry-operation envelope used by the legacy
+ * batch writer. The Agenda Studio SQL RPC deliberately accepts only its
+ * narrower `items`/`cover` contract. Translate at the transport boundary so
+ * neither the UI nor the database has to accept the other's private shape.
+ */
+function normalizeDraftSaveBatchArgs(
+  args: Record<string, unknown>,
+  rootId: string | null | undefined,
+): DraftSaveBatchNormalization {
+  if (!("operations" in args)) return { ok: true, args };
+  if ("items" in args || "cover" in args) {
+    return { ok: false, message: "Draft save cannot mix composer operations with SQL item patches." };
+  }
+  if (Object.keys(args).some((key) => key !== "operations")) {
+    return { ok: false, message: "Draft save contains unsupported composer arguments." };
+  }
+
+  const operations = args.operations;
+  if (!Array.isArray(operations) || operations.length === 0) {
+    return { ok: false, message: "Draft save requires at least one agenda item operation." };
+  }
+
+  const seenIds = new Set<string>();
+  const items: Array<{ item_id: string; expected_revision: string; field_patch: Record<string, unknown> }> = [];
+  let cover: Record<string, string> | undefined;
+
+  for (const operation of operations) {
+    if (
+      !isPlainObject(operation) ||
+      Object.keys(operation).some((key) => !["entity_key", "action", "record_id", "expected_revision", "payload"].includes(key)) ||
+      operation.entity_key !== "bms.agenda" ||
+      operation.action !== "update" ||
+      typeof operation.record_id !== "string" ||
+      operation.record_id.trim() === "" ||
+      !isValidRevisionDecimalString(operation.expected_revision) ||
+      !isPlainObject(operation.payload)
+    ) {
+      return { ok: false, message: "Draft save contains an invalid agenda item operation." };
+    }
+
+    const itemId = operation.record_id;
+    if (seenIds.has(itemId)) {
+      return { ok: false, message: "Draft save contains duplicate agenda item operations." };
+    }
+    seenIds.add(itemId);
+
+    const payload = operation.payload;
+    const { updated_at: _clientTimestamp, agenda_studio: studioMetadata, ...fieldPatch } = payload;
+    if (studioMetadata !== undefined) {
+      if (itemId !== rootId || !isPlainObject(studioMetadata)) {
+        return { ok: false, message: "Only the agenda root may include Studio cover metadata." };
+      }
+      const nextCover: Record<string, string> = {};
+      for (const key of ["subject", "message"] as const) {
+        const value = studioMetadata[key];
+        if (value !== undefined) {
+          if (typeof value !== "string") {
+            return { ok: false, message: `Draft cover ${key} must be text.` };
+          }
+          nextCover[key] = value;
+        }
+      }
+      if (Object.keys(nextCover).length > 0) cover = nextCover;
+    }
+
+    items.push({
+      item_id: itemId,
+      expected_revision: operation.expected_revision,
+      field_patch: fieldPatch,
+    });
+  }
+
+  return {
+    ok: true,
+    args: {
+      items,
+      ...(cover ? { cover } : {}),
+    },
+  };
+}
+
 const COMMITTED_LOOKUP_STATUSES = new Set(["committed", "completed", "no_op", "unchanged"]);
 const DEFINITIVE_NONCOMMIT_LOOKUP_STATUSES = new Set([
   "rejected",
@@ -1048,6 +1134,22 @@ export function createAgendaStudioRpcClient(
     request: AgendaStudioRpcRequest,
     signal?: AbortSignal,
   ): Promise<AgendaStudioRpcEnvelope<TData>> {
+    if (operation === "draft_save_batch" && isPlainObject(request.args)) {
+      const normalized = normalizeDraftSaveBatchArgs(request.args, request.root_id);
+      if (!normalized.ok) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "VALIDATION",
+          message: normalized.message,
+          retryable: false,
+          classification: "pre_dispatch_validation",
+          authoritative_noncommit: true,
+        };
+      }
+      if (normalized.args !== request.args) request = { ...request, args: normalized.args };
+    }
+
     // Temporary IDs belong to the local coordinator only. PostgreSQL assigns
     // the root and version and accepts only title and recipient IDs.
     const setup = operation === "setup_create" && isPlainObject(request.args.agenda) ? request.args.agenda : null;
