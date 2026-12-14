@@ -255,6 +255,7 @@ export interface AgendaStudioRpcFailure {
   field?: string;
   item_id?: string;
   retryable: boolean;
+  cause?: "session" | "permission" | "input" | "network" | "server";
   classification?: AgendaStudioFailureClassification;
   authoritative_noncommit?: boolean;
 }
@@ -1019,6 +1020,92 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return Boolean(v && typeof v === "object" && !Array.isArray(v));
 }
 
+type DraftSaveBatchNormalization =
+  | { ok: true; args: Record<string, unknown> }
+  | { ok: false; message: string };
+
+/**
+ * The composer builds the same registry-operation envelope used by the legacy
+ * batch writer. The Agenda Studio SQL RPC deliberately accepts only its
+ * narrower `items`/`cover` contract. Translate at the transport boundary so
+ * neither the UI nor the database has to accept the other's private shape.
+ */
+function normalizeDraftSaveBatchArgs(
+  args: Record<string, unknown>,
+  rootId: string | null | undefined,
+): DraftSaveBatchNormalization {
+  if (!("operations" in args)) return { ok: true, args };
+  if ("items" in args || "cover" in args) {
+    return { ok: false, message: "Draft save cannot mix composer operations with SQL item patches." };
+  }
+  if (Object.keys(args).some((key) => key !== "operations")) {
+    return { ok: false, message: "Draft save contains unsupported composer arguments." };
+  }
+
+  const operations = args.operations;
+  if (!Array.isArray(operations) || operations.length === 0) {
+    return { ok: false, message: "Draft save requires at least one agenda item operation." };
+  }
+
+  const seenIds = new Set<string>();
+  const items: Array<{ item_id: string; expected_revision: string; field_patch: Record<string, unknown> }> = [];
+  let cover: Record<string, string> | undefined;
+
+  for (const operation of operations) {
+    if (
+      !isPlainObject(operation) ||
+      Object.keys(operation).some((key) => !["entity_key", "action", "record_id", "expected_revision", "payload"].includes(key)) ||
+      operation.entity_key !== "bms.agenda" ||
+      operation.action !== "update" ||
+      typeof operation.record_id !== "string" ||
+      operation.record_id.trim() === "" ||
+      !isValidRevisionDecimalString(operation.expected_revision) ||
+      !isPlainObject(operation.payload)
+    ) {
+      return { ok: false, message: "Draft save contains an invalid agenda item operation." };
+    }
+
+    const itemId = operation.record_id;
+    if (seenIds.has(itemId)) {
+      return { ok: false, message: "Draft save contains duplicate agenda item operations." };
+    }
+    seenIds.add(itemId);
+
+    const payload = operation.payload;
+    const { updated_at: _clientTimestamp, agenda_studio: studioMetadata, ...fieldPatch } = payload;
+    if (studioMetadata !== undefined) {
+      if (itemId !== rootId || !isPlainObject(studioMetadata)) {
+        return { ok: false, message: "Only the agenda root may include Studio cover metadata." };
+      }
+      const nextCover: Record<string, string> = {};
+      for (const key of ["subject", "message"] as const) {
+        const value = studioMetadata[key];
+        if (value !== undefined) {
+          if (typeof value !== "string") {
+            return { ok: false, message: `Draft cover ${key} must be text.` };
+          }
+          nextCover[key] = value;
+        }
+      }
+      if (Object.keys(nextCover).length > 0) cover = nextCover;
+    }
+
+    items.push({
+      item_id: itemId,
+      expected_revision: operation.expected_revision,
+      field_patch: fieldPatch,
+    });
+  }
+
+  return {
+    ok: true,
+    args: {
+      items,
+      ...(cover ? { cover } : {}),
+    },
+  };
+}
+
 const COMMITTED_LOOKUP_STATUSES = new Set(["committed", "completed", "no_op", "unchanged"]);
 const DEFINITIVE_NONCOMMIT_LOOKUP_STATUSES = new Set([
   "rejected",
@@ -1047,6 +1134,32 @@ export function createAgendaStudioRpcClient(
     request: AgendaStudioRpcRequest,
     signal?: AbortSignal,
   ): Promise<AgendaStudioRpcEnvelope<TData>> {
+    if (operation === "draft_save_batch" && isPlainObject(request.args)) {
+      const normalized = normalizeDraftSaveBatchArgs(request.args, request.root_id);
+      if (!normalized.ok) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "VALIDATION",
+          message: normalized.message,
+          retryable: false,
+          classification: "pre_dispatch_validation",
+          authoritative_noncommit: true,
+        };
+      }
+      if (normalized.args !== request.args) request = { ...request, args: normalized.args };
+    }
+
+    // Temporary IDs belong to the local coordinator only. PostgreSQL assigns
+    // the root and version and accepts only title and recipient IDs.
+    const setup = operation === "setup_create" && isPlainObject(request.args.agenda) ? request.args.agenda : null;
+    if (setup && isPlainObject(setup.agenda_studio)) {
+      const meta = setup.agenda_studio;
+      const ids = (rows: unknown) => Array.isArray(rows) ? rows.map(row => row?.user_id) : null;
+      request = { ...request, root_id: null, version_no: null, args: {
+        title: setup.agenda_title, to_user_ids: ids(meta.recipients_to), cc_user_ids: ids(meta.recipients_cc),
+      }};
+    }
     // R2-02: Enforce RFC 4122 UUID request_id
     if (!isValidUuid(request.request_id)) {
       return {
@@ -1139,6 +1252,7 @@ export function createAgendaStudioRpcClient(
       return {
         ok: false,
         code: isMutationOrResult ? "UNKNOWN_COMMIT" : "NETWORK",
+        ...(setup ? { cause: "network" as const } : {}),
         message: aborted
           ? isMutationOrResult
             ? "Request was aborted after dispatch; commit outcome is unknown."
@@ -1180,12 +1294,25 @@ export function createAgendaStudioRpcClient(
                     ? `Server error (${res.status}) calling Agenda Studio RPC; commit status is uncertain.`
                     : `Agenda Studio RPC failed (${res.status}).`;
 
+      // A structured PostgREST rejection is different from a bare proxy error.
+      // No echoed UUID is invented. The coordinator retains uncertain requests.
+      if (setup && typeof errObj.message === "string" && !("committed" in errObj) && !("data" in errObj) &&
+          !("request_id" in errObj) && !("ok" in errObj)) {
+        const cause = res.status === 401 && ["PGRST301","PGRST303","42501"].includes(String(errObj.code)) ? "session"
+          : res.status === 403 && errObj.code === "42501" ? "permission"
+          : res.status === 400 && ["22023","22P02"].includes(String(errObj.code)) ? "input" : null;
+        if (cause) return { ok: false, code: cause === "input" ? "VALIDATION" : "FORBIDDEN", cause,
+          message: cause === "session" ? "Sign in again." : cause === "permission" ? "Agenda creation denied." : "Check agenda details.",
+          retryable: false, classification: "authoritative_definitive_noncommit", authoritative_noncommit: true };
+      }
+
       // Rev08 A2: Bare non-2xx HTTP responses on mutations (including HTTP 409 {code:"40001"} or HTTP 400 {})
       // NEVER prove non-commit and NEVER fabricate server request_id. Always fail closed as UNKNOWN_COMMIT!
       if (isMutation) {
         return {
           ok: false,
           ...(echoedServerRequestId ? { request_id: echoedServerRequestId } : {}),
+          ...(setup && res.status >= 500 ? { cause: "server" as const } : {}),
           code: "UNKNOWN_COMMIT",
           message:
             typeof errObj.message === "string" && errObj.message.trim()
@@ -1892,6 +2019,11 @@ export function createAgendaStudioRpcClient(
     expectedVersionNo?: number | null,
     tenantId?: string | null,
   ): Promise<AgendaStudioRpcEnvelope<TData>> {
+    if (expectedOperation === "setup_create") {
+      // Recover by the immutable actor-scoped receipt even before root assignment.
+      rootId = null;
+      expectedVersionNo = null;
+    }
     const normalizedTenant = typeof tenantId === "string" && tenantId.trim() ? tenantId.trim() : undefined;
     return invoke<TData>(
       "result",

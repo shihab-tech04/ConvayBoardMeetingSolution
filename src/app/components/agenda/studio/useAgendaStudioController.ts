@@ -539,16 +539,13 @@ export function useAgendaStudioController({
 
   const getDecimalRevision = useCallback(
     (id: string): string | null => {
-      const extDec = readExternalDecimalRevision(id);
-      if (extDec === null) {
-        return null;
-      }
       const authDec = authoritativeDecimalRevisionsRef.current.get(id);
-      if (authDec) {
-        const lastObservedExt = lastObservedExternalRevisionsRef.current.get(id);
-        if (!lastObservedExt || extDec === lastObservedExt) {
-          return authDec;
-        }
+      const extDec = readExternalDecimalRevision(id);
+      if (!authDec) return extDec;
+      if (!extDec) return authDec;
+      const lastObservedExt = lastObservedExternalRevisionsRef.current.get(id);
+      if (!lastObservedExt || extDec === lastObservedExt) {
+        return authDec;
       }
       return extDec;
     },
@@ -788,12 +785,15 @@ export function useAgendaStudioController({
           throw new Error(msgCopy.serverReadbackUnavailable);
         }
 
+        // Super admins can have no explicit directory hint. Use only the
+        // authenticated RPC envelope as the fallback, never a row's tenant.
+        const readTenant = explicitTenantId ?? res.tenant_id ?? activeTenantId;
         const hasTenantPropOnRoot = Object.prototype.hasOwnProperty.call(root, "tenant_id");
         const rootTenant = (root as { tenant_id?: string | null }).tenant_id;
-        if (hasTenantPropOnRoot && (!rootTenant || typeof rootTenant !== "string" || rootTenant !== activeTenantId)) {
+        if (hasTenantPropOnRoot && (!rootTenant || typeof rootTenant !== "string" || rootTenant !== readTenant)) {
           throw new Error(msgCopy.serverReadbackUnavailable);
         }
-        if (rootTenant && rootTenant !== activeTenantId) {
+        if (rootTenant && rootTenant !== readTenant) {
           throw new Error(msgCopy.serverReadbackUnavailable);
         }
 
@@ -820,13 +820,13 @@ export function useAgendaStudioController({
           }
           const hasItemTenantProp = Object.prototype.hasOwnProperty.call(item, "tenant_id");
           const itemTenant = (item as { tenant_id?: string | null }).tenant_id;
-          if (hasItemTenantProp && (!itemTenant || typeof itemTenant !== "string" || itemTenant !== activeTenantId)) {
+          if (hasItemTenantProp && (!itemTenant || typeof itemTenant !== "string" || itemTenant !== readTenant)) {
             throw new Error(msgCopy.serverReadbackUnavailable);
           }
           if (rootTenant && itemTenant !== rootTenant) {
             throw new Error(msgCopy.serverReadbackUnavailable);
           }
-          if (itemTenant && itemTenant !== activeTenantId) {
+          if (itemTenant && itemTenant !== readTenant) {
             throw new Error(msgCopy.serverReadbackUnavailable);
           }
 
@@ -1624,7 +1624,9 @@ export function useAgendaStudioController({
         return makeHandle(rpcRes, false);
       }
 
-      if (isAuthoritativeDefinitiveNoncommit(rpcRes, record.requestId, { isLookup: false })) {
+      if (isAuthoritativeDefinitiveNoncommit(rpcRes, record.requestId, { isLookup: false }) ||
+          (record.operation === "setup_create" && rpcRes.authoritative_noncommit &&
+            (rpcRes.cause === "session" || rpcRes.cause === "permission" || rpcRes.cause === "input"))) {
         coordinator.markDefinitiveRejectionAndClear(scopeKey, record.requestId);
       } else {
         coordinator.markUnknownCommit(scopeKey, record.requestId);
@@ -3724,7 +3726,11 @@ export function useAgendaStudioController({
         const expectedCcIds = setupCc.map((r) => `${r.user_id}:${r.kind}`).join(",");
         const actualCcIds = readbackMeta.recipients_cc.map((r) => `${r.user_id}:${r.kind}`).join(",");
         const createdRev = readback.revisions.get(targetCreatedRootId);
-        const expectedCreatedFields: Record<string, unknown> = {
+        // Server-assigned drafts use database defaults for non-setup fields.
+        const serverManaged = readbackRec.studio_root_id === targetCreatedRootId && readbackRec.studio_version_no === 1;
+        const expectedCreatedFields: Record<string, unknown> = serverManaged ? {
+          agenda_title: trimmedTitle, agenda_reference: targetCreatedRootId, owner_user_id: currentUser.id,
+        } : {
           agenda_title: trimmedTitle,
           agenda_reference: expectedReference,
           governance_body_id: setupValues.governance_body_id || "",
@@ -3750,6 +3756,7 @@ export function useAgendaStudioController({
         );
 
         if (
+          (ackEnv.tenant_id && (readback.root as {tenant_id?: string}).tenant_id !== ackEnv.tenant_id) ||
           readback.root.id !== targetCreatedRootId ||
           readbackMaker !== currentUser.id ||
           readback.root.approval_status !== "Draft" ||
@@ -3769,6 +3776,13 @@ export function useAgendaStudioController({
           return { verified: true, value: false };
         }
 
+        // Studio drafts can be absent from the general registry. Hand the
+        // verified SQL tree to the builder just as an authoritative reopen does.
+        latestVerifiedTreeByRootRef.current.set(targetCreatedRootId, {
+          root: readback.root,
+          items: readback.items,
+        });
+        bumpReadbackTick((n) => n + 1);
         pendingCreateDraftIdRef.current = null;
         setupCreateReqIdRef.current = null;
         setActiveRootId(targetCreatedRootId);
@@ -3798,6 +3812,16 @@ export function useAgendaStudioController({
       });
       setupCreateReqIdRef.current = coordinated.requestId;
       if (!coordinated.envelope.ok) {
+        const failure = coordinated.envelope;
+        if (failure.authoritative_noncommit) setupCreateReqIdRef.current = null;
+        const bn = locale === "bn";
+        if (failure.cause === "session") throw new Error(bn ? "আবার সাইন ইন করুন।" : "Please sign in again.");
+        if (failure.code === "FORBIDDEN") throw new Error(bn ? "এই প্রতিষ্ঠানে এজেন্ডা তৈরির অনুমতি নেই।" : "You do not have permission to create this agenda in this company.");
+        if (failure.code === "VALIDATION") throw new Error(bn ? "নাম, অনুমোদনকারী ও সিসি যাচাই করুন।" : "Check the agenda name, approvers and CC recipients.");
+        if (failure.cause === "server" || failure.cause === "network") {
+          const reason = failure.cause === "server" ? (bn ? "সার্ভার ত্রুটি।" : "Server error.") : (bn ? "সংযোগ বিচ্ছিন্ন।" : "Network error.");
+          throw new Error(reason + " " + msgCopy.saveUnknownCommit);
+        }
         // Rev08 A1 / Rev09 A: Never clear UNKNOWN_COMMIT or invent rejection; invokeCoordinatedRpc already
         // preserved unknown_commit or cleared authoritative definitive noncommit.
         throw new Error(
@@ -4929,6 +4953,10 @@ export function useAgendaStudioController({
       capturedRootId && Object.prototype.hasOwnProperty.call(patch, "description")
         ? composerManager.getWriteGeneration(capturedRootId, businessVer, itemId, composerScope)
         : 0;
+    const verifiedTree = capturedRootId
+      ? latestVerifiedTreeByRootRef.current.get(capturedRootId)
+      : undefined;
+    const scopedRows = verifiedTree?.root.id === capturedRootId ? verifiedTree.items : registry.items;
 
     if (capturedRoot && capturedRootId) {
       const actorScope = deriveActorScopeForAgenda(
@@ -4938,7 +4966,7 @@ export function useAgendaStudioController({
         access,
         capturedMeta,
       );
-      const path = agendaBuilderPath(itemId, registry.items);
+      const path = agendaBuilderPath(itemId, scopedRows);
       if (!actorScope.canEditDraft || !EDITABLE_STATUSES.has(capturedRoot.approval_status) || !path || path[0]?.id !== capturedRootId) {
         toast.error(msgCopy.saveConflictOrStale);
         return false;
@@ -4949,10 +4977,10 @@ export function useAgendaStudioController({
     setSaving(true);
     setSaveStatusState("saving");
     try {
-      const targetRow = registry.items.find((r) => r.id === itemId);
+      const targetRow = scopedRows.find((r) => r.id === itemId);
       const isStudioTree = Boolean(
-        (capturedRoot && isStudioManagedAgendaTree(capturedRoot, registry.items)) ||
-          (targetRow && isStudioManagedAgendaTree(targetRow, registry.items)),
+        (capturedRoot && isStudioManagedAgendaTree(capturedRoot, scopedRows)) ||
+          (targetRow && isStudioManagedAgendaTree(targetRow, scopedRows)),
       );
       if (!backendCapabilities.authoritativeWriteReadAvailable && isStudioTree) {
         throw new Error(msgCopy.studioWriteUnavailable);
