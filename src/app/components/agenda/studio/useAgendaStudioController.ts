@@ -3879,7 +3879,12 @@ export function useAgendaStudioController({
     const capturedRootId = activeRoot.id;
     const capturedRoot = activeRoot;
     const capturedMeta = persistedStudioMeta;
-    const path = agendaBuilderPath(targetParentId, registry.items);
+    const currentRootRows = () => {
+      const verifiedTree = latestVerifiedTreeByRootRef.current.get(capturedRootId);
+      return verifiedTree?.root.id === capturedRootId ? verifiedTree.items : registry.items;
+    };
+    const initialRows = currentRootRows();
+    const path = agendaBuilderPath(targetParentId, initialRows);
     const actorScope = deriveActorScopeForAgenda(
       capturedRoot,
       currentUser.id,
@@ -3895,7 +3900,7 @@ export function useAgendaStudioController({
     writeInFlight.current = true;
     setSaving(true);
     try {
-      const isStudioTree = isStudioManagedAgendaTree(capturedRoot, registry.items);
+      const isStudioTree = isStudioManagedAgendaTree(capturedRoot, currentRootRows());
       if (!backendCapabilities.authoritativeWriteReadAvailable && isStudioTree) {
         throw new Error(msgCopy.studioWriteUnavailable);
       }
@@ -3906,13 +3911,24 @@ export function useAgendaStudioController({
         }
       }
 
-      const sibs = agendaBuilderSiblings(targetParentId, registry.items);
+      const currentRows = currentRootRows();
+      const currentPath = agendaBuilderPath(targetParentId, currentRows);
+      if (
+        !currentPath ||
+        currentPath[0]?.id !== capturedRootId ||
+        currentPath.length > 2 ||
+        !agendaBuilderCanEdit(currentPath)
+      ) {
+        throw new Error(msgCopy.saveConflictOrStale);
+      }
+
+      const sibs = agendaBuilderSiblings(targetParentId, currentRows);
       const priorSiblingIds = sibs.map((s) => s.id);
       const nextOrder = Math.max(0, ...sibs.map((s) => s.display_order ?? 0)) + 1;
-      const newId = generateId("AGD", registry.items.map((a) => a.agenda_id));
-      const newTitle = path.length === 1 ? `Topic ${nextOrder}` : `Sub-item ${nextOrder}`;
+      const newId = generateId("AGD", currentRows.map((a) => a.agenda_id));
+      const newTitle = currentPath.length === 1 ? `Topic ${nextOrder}` : `Sub-item ${nextOrder}`;
       const expectedOwnerId = capturedRoot.owner_user_id ?? currentUser.id;
-      const expectedLevel = path.length + 1;
+      const expectedLevel = currentPath.length + 1;
       const expectedConf = normalizeConfidentialityForWrite(capturedRoot.confidentiality ?? "Internal");
       const prevRootRevStr = requireDecimalRevision(capturedRootId);
 
