@@ -275,6 +275,7 @@ added=public_studio(mt,"item_mutate",add)
 assert added["ok"] is True and added["committed"] is True and added["status"]=="committed" and added["draft_status"]=="Draft" and len(added["data"]["items"])==1,added
 itemid=added["data"]["items"][0]["id"]
 assert added["data"]["items"][0]["parent_agenda_id"]==rootid
+assert added["data"]["items"][0]["owner_user_id"] == maker["id"], added
 save=scoped({"items":[{"item_id":itemid,"expected_revision":added["data"]["revisions"][itemid],"field_patch":{"description":"<p>Verified local content</p>","estimated_duration":"25"}}],"cover":{"subject":"Verified local cover","message":"Review"}},added["revision"])
 saved=public_studio(mt,"draft_save_batch",save)
 assert saved["ok"] is True and saved["committed"] is True and saved["status"]=="committed" and saved["draft_status"]=="Draft" and saved["data"]["items"][0]["estimated_duration"]=="25 min", saved
