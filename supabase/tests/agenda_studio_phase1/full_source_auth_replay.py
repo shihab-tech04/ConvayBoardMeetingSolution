@@ -30,15 +30,14 @@ migration_scan = 'migrations = sorted((ROOT / "supabase/migrations").glob("*.sql
 assert source.count(migration_scan) == 1, "Base migration replay changed; review the scoped exclusion"
 source = source.replace(
     migration_scan,
-    "all_source_migrations = sorted((ROOT / \"supabase/migrations\").glob(\"*.sql\"))\\n"
-    "excluded_phase1_foundations = {"
-    + ",".join(repr(name) for name, _ in phase1_disabled_migrations) + "}\\n"
-    "assert excluded_phase1_foundations <= {path.name for path in all_source_migrations}\\n"
+    'all_source_migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))\n'
+    "excluded_phase1_foundations = {" + ",".join(repr(name) for name, _ in phase1_disabled_migrations) + "}\n"
+    "assert excluded_phase1_foundations <= {path.name for path in all_source_migrations}\n"
     "migrations = [path for path in all_source_migrations if path.name not in excluded_phase1_foundations]",
     1,
 )
-    1,
-)
+ns = {"__file__": str(bootstrap), "__name__": "__main__"}
+exec(compile(source[:source.index(marker)], str(bootstrap), "exec"), ns)
 sql = ns["sql"]
 principal = ns["principal"]
 login = ns["login"]
