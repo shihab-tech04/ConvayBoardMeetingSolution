@@ -187,6 +187,88 @@ for token in (mt,ct,ot,rt,anon):
     ns["rpc"]("convay_create_temporary_agenda",token,temp_create,(400,401,403,404))
 print("C16_FULL_SOURCE_TEMPORARY_CREATE_AUTH_DENIAL_PASS",flush=True)
 
+
+# B02: candidate-only adoption rehearsal against the actual installed trigger
+# chain. All records, people, manifests and recovery digest are LOCAL fixtures.
+# Do not include this operator candidate in the exported disabled SQL package.
+adoption_sql = (candidate / "supabase/sql/agenda_studio_phase2_legacy_adoption.sql").read_text()
+prior_adoption_catalog = sql(inventory, tuples=True)
+sql("BEGIN;\n" + adoption_sql + "\nROLLBACK;")
+assert sql(inventory, tuples=True) == prior_adoption_catalog
+sql("BEGIN;\n" + adoption_sql + "\nCOMMIT;")
+assert sql("""select not exists (
+ select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+ where n.nspname='convay_private' and p.proname in ('studio_adopt_legacy_drafts','studio_legacy_adoption_allowed')
+ and (has_function_privilege('anon',p.oid,'EXECUTE') or has_function_privilege('authenticated',p.oid,'EXECUTE') or has_function_privilege('service_role',p.oid,'EXECUTE'))
+ ) and not has_table_privilege('authenticated','convay_private.studio_legacy_adoption_authority','SELECT,INSERT,UPDATE,DELETE');""", tuples=True) == "t"
+
+# Create an unscoped legacy tree as the original local Super Admin via Auth/REST;
+# the restrictive tenant RLS explicitly denies unscoped writes by ordinary makers.
+legacy_owner = ns["root"]["id"]
+# no triggers disabled and no fake auth claims. Clone only the local draft shape.
+legacy_root, legacy_child = "legacy-local-" + rid(), "legacy-local-" + rid()
+legacy_payload = json.loads(sql(f"select payload::text from public.convay_entity_records where entity_key='bms.agenda' and record_id='{rootid}';", tuples=True))
+for field in ("studio_root_id", "studio_version_no"):
+    legacy_payload.pop(field, None)
+legacy_payload.update(id=legacy_root, agenda_id=legacy_root, agenda_reference=legacy_root,
+                      agenda_title="Local recovery fixture", parent_agenda_id=None, agenda_level=1,
+                      display_order=1, approval_status="Draft", owner_user_id=legacy_owner)
+child_payload = {**legacy_payload, "id":legacy_child,"agenda_id":legacy_child,
+                 "agenda_reference":legacy_child,"agenda_title":"Local recovery child",
+                 "parent_agenda_id":legacy_root,"agenda_level":2,"display_order":1}
+child_payload.pop("agenda_studio", None)
+for rec, payload in ((legacy_root,legacy_payload),(legacy_child,child_payload)):
+    ns["rpc"]("convay_apply_entity_batch",rt,{"p_ops":[{"entity_key":"bms.agenda","action":"create","record_id":rec,"payload":payload}]})
+sql(f"insert into convay_private.tenant_memberships(tenant_id,user_id,membership_role,membership_state) values('{tenant}','{legacy_owner}','tenant_admin','active');")
+manifest=json.loads(sql(f"""select jsonb_agg(jsonb_build_object('record_id',record_id,'root_id','{legacy_root}','revision',revision::text,'payload_sha256',encode(sha256(convert_to(payload::text,'UTF8')),'hex')) order by record_id)::text
+from public.convay_entity_records where entity_key='bms.agenda' and record_id in ('{legacy_root}','{legacy_child}') and tenant_id is null and created_by='{legacy_owner}';""",tuples=True))
+assert len(manifest)==2, manifest
+req_id=rid()
+recovery_hash=hashlib.sha256(b"disposable local fixture only").hexdigest()
+def adopt_call(entries, request_id=req_id, owner=legacy_owner, company=tenant):
+    encoded=json.dumps(entries).replace("'","''")
+    return f"select convay_private.studio_adopt_legacy_drafts('{company}','{owner}','{encoded}'::jsonb,'{request_id}','{recovery_hash}')::text;"
+def expect_adoption_denied(statement):
+    try:
+        sql(statement)
+    except RuntimeError:
+        return
+    raise AssertionError("Invalid legacy adoption unexpectedly succeeded")
+def legacy_state():
+    return sql(f"select jsonb_agg(to_jsonb(r) order by record_id)::text from public.convay_entity_records r where entity_key='bms.agenda' and record_id in ('{legacy_root}','{legacy_child}');",tuples=True)
+original_state=legacy_state()
+expect_adoption_denied(adopt_call([row for row in manifest if row["record_id"]==legacy_root],rid()))
+expect_adoption_denied(adopt_call([{**manifest[0],"payload_sha256":"0"*64},manifest[1]],rid()))
+expect_adoption_denied(adopt_call(manifest,rid(),checker_id))
+expect_adoption_denied(adopt_call(manifest,rid(),company=foreign))
+assert legacy_state()==original_state
+assert sql(f"select count(*) from convay_private.studio_versions where root_id='{legacy_root}';",tuples=True)=="0"
+sql("BEGIN;\n"+adopt_call(manifest)+"\nROLLBACK;")
+assert legacy_state()==original_state
+assert sql(f"select count(*) from convay_private.studio_versions where root_id='{legacy_root}';",tuples=True)=="0"
+adopted=json.loads(sql(adopt_call(manifest),tuples=True))
+assert adopted["rows"]==2 and adopted["roots"]==1 and adopted["replayed"] is False, adopted
+assert json.loads(sql(adopt_call(manifest),tuples=True))["replayed"] is True
+expect_adoption_denied(adopt_call(list(reversed(manifest))))
+assert sql("select count(*) from convay_private.studio_legacy_adoption_authority;",tuples=True)=="0"
+before_rows={row["record_id"]:row for row in json.loads(original_state)}
+after_rows={row["record_id"]:row for row in json.loads(legacy_state())}
+for record_id,before_row in before_rows.items():
+    after_row=after_rows[record_id]
+    assert after_row["tenant_id"]==tenant and after_row["created_by"]==before_row["created_by"]
+    assert after_row["created_at"]==before_row["created_at"] and after_row["revision"]==before_row["revision"]+1
+    for field,value in before_row["payload"].items():
+        if field!="agenda_studio":
+            assert after_row["payload"][field]==value, (record_id,field)
+    assert after_row["payload"]["studio_root_id"]==legacy_root and after_row["payload"]["studio_version_no"]==1
+adopted_scope={"request_id":rid(),"root_id":legacy_root,"version_no":1,"expected_revision":None,"tenant_id":tenant,"args":{}}
+adopted_read=public_studio(ns["login"](ns["root"]),"draft_read",adopted_scope)
+assert adopted_read["data"]["root"]["id"]==legacy_root
+assert any(item["id"]==legacy_child for item in adopted_read["data"]["items"])
+for token in (ct,ot,mt,anon):
+    public_studio(token,"draft_read",adopted_scope,(401,403))
+print("B02_LEGACY_ADOPTION_REAL_AUTH_ROLLBACK_REPLAY_AND_OWNER_PRESERVATION_PASS",flush=True)
+
 # Only the exact rehearsed, disabled SQL is exported. No fixture IDs, auth secrets
 # or local data are part of the release artifacts.
 if len(sys.argv) > 4:
