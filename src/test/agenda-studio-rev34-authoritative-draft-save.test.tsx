@@ -157,12 +157,33 @@ describe("Rev34 authoritative draft save guard", () => {
       lookupOperationResult: vi.fn(),
       resetCapabilityCache: vi.fn(),
       invoke: vi.fn(async (operation, request) => {
+        let createdIds: string[] = [];
         if (operation === "item_mutate") {
-          const args = request.args as { item?: AgendaSubmission };
-          if (!args.item) {
-            return { ok: false, code: "VALIDATION", message: "Missing item", retryable: false } as const;
+          const args = request.args as {
+            action?: string;
+            target_parent_id?: string;
+            target_order?: number;
+            title?: string;
+          };
+          if (args.action !== "add") {
+            return { ok: false, code: "VALIDATION", message: "Expected hierarchy add", retryable: false } as const;
           }
-          storedItems = [...storedItems, args.item];
+          const id = "AGD-CHILD-1";
+          storedItems = [{
+            id,
+            agenda_id: id,
+            agenda_reference: id,
+            agenda_title: String(args.title ?? "New Item"),
+            description: "",
+            parent_agenda_id: String(args.target_parent_id ?? ROOT_ID),
+            agenda_level: 2,
+            display_order: Number(args.target_order ?? 1),
+            approval_status: "Draft",
+            purpose: "For Discussion",
+            owner_user_id: MAKER_ID,
+            created_by: MAKER_ID,
+          } as AgendaSubmission];
+          createdIds = [id];
           revision = "6";
         }
 
@@ -182,7 +203,7 @@ describe("Rev34 authoritative draft save guard", () => {
           tenant_id: TENANT_ID,
           revision,
           status: operation === "draft_read" ? "Draft" : "committed",
-          data: { root: storedRoot, items: storedItems, revisions, links: [] },
+          data: { root: storedRoot, items: storedItems, revisions, links: [], ...(createdIds.length ? { created_ids: createdIds } : {}) },
         } as const;
       }),
     };
