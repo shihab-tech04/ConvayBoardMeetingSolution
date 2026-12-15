@@ -780,9 +780,28 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
             data: { revision: nextRev },
           };
         }
-        if (op === "item_mutate" && req.args?.sub_action === "add") {
+        if (op === "item_mutate" && req.args?.action === "add") {
           addItemDispatches += 1;
-          const payload = { ...(req.args.item as AgendaSubmission), tenant_id: "T-CORP-1" } as AgendaSubmission;
+          const newId = "AGD-C" + String(addItemDispatches + 1);
+          const parentId = String(req.args.target_parent_id ?? "AGD-R1");
+          const parent = serverItems.find((x) => x.id === parentId) ?? serverItems[0];
+          const base = serverItems.find((x) => x.id !== "AGD-R1") ?? serverItems[0];
+          const payload = {
+            ...base,
+            id: newId,
+            agenda_id: newId,
+            agenda_reference: newId,
+            agenda_title: String(req.args.title ?? "New Item"),
+            parent_agenda_id: parentId,
+            agenda_level: Number(parent.agenda_level ?? 1) + 1,
+            display_order: Number(req.args.target_order ?? 1),
+            description: "",
+            created_by: "USR-MKR",
+            owner_user_id: "USR-MKR",
+            purpose: "For Discussion",
+            approval_status: "Draft",
+            tenant_id: "T-CORP-1",
+          } as AgendaSubmission;
           const nextRev = String(BigInt(revMap.get("AGD-R1") ?? "10") + 1n);
           serverItems = [...serverItems, payload];
           revMap.set(payload.id, "1");
@@ -796,7 +815,7 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
             tenant_id: "T-CORP-1",
             revision: nextRev,
             status: "committed",
-            data: { item_id: payload.id, revision: nextRev },
+            data: { created_ids: [payload.id], revision: nextRev },
           };
         }
         if (op === "item_mutate" && req.args?.sub_action === "rename") {
@@ -1459,8 +1478,27 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
             data: { revision: nextRev },
           };
         }
-        if (op === "item_mutate" && req.args?.sub_action === "add") {
-          const payload = { ...(req.args.item as AgendaSubmission), tenant_id: "T-CORP-1" } as AgendaSubmission;
+        if (op === "item_mutate" && req.args?.action === "add") {
+          const newId = "AGD-C2";
+          const parentId = String(req.args.target_parent_id ?? "AGD-R1");
+          const parent = serverItems.find((x) => x.id === parentId) ?? serverItems[0];
+          const base = serverItems.find((x) => x.id !== "AGD-R1") ?? serverItems[0];
+          const payload = {
+            ...base,
+            id: newId,
+            agenda_id: newId,
+            agenda_reference: newId,
+            agenda_title: String(req.args.title ?? "New Item"),
+            parent_agenda_id: parentId,
+            agenda_level: Number(parent.agenda_level ?? 1) + 1,
+            display_order: Number(req.args.target_order ?? 1),
+            description: "",
+            created_by: "USR-MKR",
+            owner_user_id: "USR-MKR",
+            purpose: "For Discussion",
+            approval_status: "Draft",
+            tenant_id: "T-CORP-1",
+          } as AgendaSubmission;
           const nextRev = String(BigInt(revMap.get("AGD-R1") ?? "10") + 1n);
           serverItems = [...serverItems, payload];
           revMap.set(payload.id, "1");
@@ -1474,7 +1512,7 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
             tenant_id: "T-CORP-1",
             revision: nextRev,
             status: "committed",
-            data: { item_id: payload.id, revision: nextRev },
+            data: { created_ids: [payload.id], revision: nextRev },
           };
         }
         if (op === "item_mutate" && req.args?.sub_action === "rename") {
