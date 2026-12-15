@@ -22,7 +22,7 @@ export function buildAgendaStudioHierarchyMutationArgs(
   );
 
   if (Object.keys(revisions).length === 0 ||
-      Object.entries(revisions).some(([id, revision]) => !id.trim() || !/^[1-9]\\d*$/.test(revision))) {
+      Object.entries(revisions).some(([id, revision]) => !id.trim() || !/^[1-9]\d*$/.test(revision))) {
     throw new Error("An authoritative revision is required for every draft hierarchy row.");
   }
   if (action !== "add" && (!sourceId || !sourceId.trim())) {
