@@ -400,6 +400,11 @@ export function AgendaItemContextPanel({
     const dateErr = validatePreferredAgendaDate(metaDraft.preferred_meeting_date);
     if (dateErr) errs.preferred_meeting_date = dateErr;
     if (!metaDraft.purpose) errs.purpose = copy.purposeRequired;
+    if (isRootSelected && metaDraft.owner_user_id && metaDraft.owner_user_id === metaDraft.presenter_user_id) {
+      errs.presenter_user_id = locale === "bn"
+        ? "স্বত্বাধিকারী ও উপস্থাপক আলাদা হতে হবে।"
+        : "Select a presenter different from the owner.";
+    }
     if (Object.keys(errs).length > 0) {
       setFieldErrors(errs);
       return;
