@@ -756,6 +756,33 @@ describe("Rev26 Final — Batch 02 & 03 J01–J06 & C01–C16 Consumer Verificat
     });
   });
 
+  it("validates authoritative draft child counts and tolerates older servers", async () => {
+    const caps: AgendaStudioBackendCapabilities = {
+      ...DEFAULT_FAIL_CLOSED_CAPABILITIES, rpcAvailable: true, draftListAvailable: true,
+    };
+    for (const childCount of [0, 2, null, undefined, -1, 1.5, "2"]) {
+      const rpc: AgendaStudioRpcTransport = {
+        async invoke(_op, req) {
+          return {
+            ok: true, request_id: req.request_id, tenant_id: "TNT-1",
+            data: {
+              total: 1, limit: 20, offset: 0,
+              rows: [{ root_id: "R", version_no: 1, revision: "1", title: "Draft",
+                reference: "R", updated_at: "2027-01-10T09:00:00Z", status: "Draft", child_count: childCount }],
+            },
+          };
+        },
+      };
+      const result = await fetchAuthoritativeDraftList({ rpcClient: rpc, capabilities: caps, tenantId: "TNT-1" });
+      if (typeof childCount === "number" && Number.isSafeInteger(childCount) && childCount >= 0 || childCount == null) {
+        expect(result.ok).toBe(true);
+        if (result.ok) expect(result.rows[0].child_count).toBe(childCount ?? null);
+      } else {
+        expect(result.ok).toBe(false);
+      }
+    }
+  });
+
   it("J03 / J04: Eligible Admin self-approval matrix, unanimous vs partial approval, revision cycle, and immutable snapshot identity verification", () => {
     const recipientsTo = [
       { user_id: "USR-DUAL", name: "Kamrul Dual Admin", email: "kamrul@convay.test", kind: "to" as const },

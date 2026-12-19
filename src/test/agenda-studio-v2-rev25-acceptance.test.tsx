@@ -756,6 +756,7 @@ describe("Rev25 P0 — C01/C02 Authoritative Draft Register (draft_list)", () =>
             {
               root_id: "AGD-AUTH-1",
               version_no: 1,
+              child_count: 2,
               title: "Authoritative Q1 Treasury Draft",
               reference: "TR-2026-01",
               status: "Draft",
@@ -846,6 +847,7 @@ describe("Rev25 P0 — C01/C02 Authoritative Draft Register (draft_list)", () =>
       expect(screen.getAllByText("Approved Legacy Board Item").length).toBeGreaterThan(0);
       expect(mockRpc.probeCapabilities).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ tenantId: "TNT-1" }));
     });
+    expect(screen.getAllByText(/2 child agendas/).length).toBeGreaterThan(0);
     expect(screen.queryByText("LEAKED GENERIC REGISTRY DRAFT")).toBeNull();
     expect(screen.queryByTestId("studio-draft-list-status")).toBeNull();
 

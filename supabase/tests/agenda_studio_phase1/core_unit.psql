@@ -331,6 +331,7 @@ CREATE FUNCTION convay_private.document_scope_authorized(p_doc text,p_action tex
 \ir ../../sql/agenda_studio_phase1_transfer_tickets.sql
 \ir ../../sql/agenda_studio_phase1_template.sql
 \ir ../../sql/agenda_studio_phase1_dispatch.sql
+\ir ../../migrations/20261219151000_convay_agenda_draft_list_child_count.sql
 \ir ../../sql/agenda_studio_phase1_public_boundary.sql
 DO $$
 DECLARE a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -534,6 +535,40 @@ BEGIN
 END $$;
 
 \ir transfer_tickets.psql
+
+-- The draft register uses its scoped SQL projection, including nested items.
+SAVEPOINT draft_count_test;
+DO $$
+DECLARE
+ a uuid:='11111111-1111-4111-8111-111111111111';
+ b uuid:='22222222-2222-4222-8222-222222222222';
+ t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+ o jsonb; q jsonb; r text; item text;
+BEGIN
+ PERFORM set_config('test.actor',a::text,true);
+ o:=convay_private.studio_create_draft(t,'Draft count verification',jsonb_build_array(b),'[]');
+ r:=o->'root'->>'id';
+ q:=convay_private.studio_list_active_drafts(t,'{"query":"Draft count verification"}');
+ IF jsonb_array_length(q->'rows')<>1 OR q->'rows'->0->>'child_count'<>'0' THEN RAISE EXCEPTION 'empty draft count failed %',q; END IF;
+ o:=convay_private.studio_apply_hierarchy(t,r,1,o->'revisions'->r,jsonb_build_object('action','add','title','Item','target_parent_id',r,'revisions',o->'revisions'));
+ item:=o->'created_ids'->>0;
+ o:=convay_private.studio_apply_hierarchy(t,r,1,o->'revisions'->r,jsonb_build_object('action','add','title','Nested','target_parent_id',item,'revisions',o->'revisions'));
+ q:=convay_private.studio_list_active_drafts(t,'{"query":"Draft count verification"}');
+ IF q->'rows'->0->>'root_id'<>r OR q->'rows'->0->>'child_count'<>'2' THEN RAISE EXCEPTION 'nested draft count failed %',q; END IF;
+ o:=convay_private.studio_apply_hierarchy(t,r,1,o->'revisions'->r,jsonb_build_object('action','remove','source_id',item,'revisions',o->'revisions'));
+ q:=convay_private.studio_list_active_drafts(t,'{"query":"Draft count verification"}');
+ IF q->'rows'->0->>'child_count'<>'0' THEN RAISE EXCEPTION 'removed subtree still counted %',q; END IF;
+ PERFORM set_config('test.actor',b::text,true);
+ BEGIN
+  PERFORM convay_private.studio_list_active_drafts(t,'{}');
+  RAISE EXCEPTION 'checker was allowed to list maker drafts';
+ EXCEPTION WHEN SQLSTATE '42501' THEN NULL;
+ END;
+ RAISE NOTICE 'DRAFT_LIST_CHILD_COUNT_PASS';
+END $$;
+ROLLBACK TO SAVEPOINT draft_count_test;
+RELEASE SAVEPOINT draft_count_test;
+
 
 \if :{?persist_fixture}
 COMMIT;
