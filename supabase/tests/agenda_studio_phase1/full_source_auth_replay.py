@@ -34,6 +34,9 @@ studio_migration_names.add(gemini_migrations[0].name)
 governance_migrations = list((candidate / "supabase/migrations").glob("*_convay_agenda_governance_setup.sql"))
 assert len(governance_migrations) == 1
 studio_migration_names.add(governance_migrations[0].name)
+setup_migrations = list((candidate / "supabase/migrations").glob("*_convay_agenda_setup_details.sql"))
+assert len(setup_migrations) == 1
+studio_migration_names.add(setup_migrations[0].name)
 migration_selector = 'migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))'
 assert source.count(migration_selector) == 1, "Bootstrap migration selection changed"
 source = source.replace(
