@@ -2836,6 +2836,7 @@ export function Register4ListPage({
                 ? AGENDA_STUDIO_COPY[locale].builder.unsavedChanges
                 : studio.saveStatusText
             }
+            errorMessage={studio.actionError}
             validationFocus={studio.validationFocus}
             composerScope={studio.composerScope}
             composerManager={studio.composerManager}
