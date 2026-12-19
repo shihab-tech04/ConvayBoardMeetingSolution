@@ -47,6 +47,7 @@ export interface AgendaThreeColumnBuilderProps {
   saving: boolean;
   docBusy: boolean;
   saveStatusText: string;
+  errorMessage?: string | null;
   backendCapabilities?: AgendaStudioBackendCapabilities;
   validationFocus?: { itemId: string; fieldKey?: string; message?: string; nonce: number } | null;
   composerScope?: { userId?: string; tenantId?: string };
@@ -94,6 +95,7 @@ export function AgendaThreeColumnBuilder({
   saving,
   docBusy,
   saveStatusText,
+  errorMessage,
   backendCapabilities,
   validationFocus,
   composerScope,
@@ -484,6 +486,23 @@ export function AgendaThreeColumnBuilder({
           </button>
         </div>
       </header>
+
+      {errorMessage && (
+        <div
+          role="alert"
+          data-testid="agenda-builder-error"
+          style={{
+            padding: "8px 16px",
+            borderBottom: "1px solid var(--color-error)",
+            backgroundColor: "var(--color-error-alpha-8)",
+            color: "var(--color-error)",
+            fontSize: "0.875rem",
+            flexShrink: 0,
+          }}
+        >
+          {errorMessage}
+        </div>
+      )}
 
       {/* ── Mobile / Tablet View Switcher (<1024px): Outline | Writing & AI | Preview ── */}
       {isMobile && (
