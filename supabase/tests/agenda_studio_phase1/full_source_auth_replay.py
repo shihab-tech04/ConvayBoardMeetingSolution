@@ -15,6 +15,27 @@ bootstrap = base_root / "supabase/tests/v3_template_definition_validation/auth_r
 source = bootstrap.read_text()
 marker = "definition_validation_sql=(ROOT/"
 assert source.count(marker) == 1
+# Keep the exact Main schema replay while excluding only the three disabled
+# Agenda Studio foundation migrations; they are checksum-verified and replayed
+# transactionally below, once, against this clean application baseline.
+phase1_disabled_migrations = [
+ ("20261211125103_convay_agenda_studio_phase1_disabled_foundation.sql","7f54d978ebd64ccecaa89d8591d1cda21d6451c802df9f46c597ae2346a17b1c"),
+ ("20261211125336_convay_agenda_studio_phase2_3_disabled_foundation.sql","6335721afb71ecbe904b1eea3d0bcb9e88626b3a413edb3a812821bb26a505ce"),
+ ("20261211125623_convay_agenda_studio_private_buckets.sql","45462e8243775e70de0e33ecc9afbc28a645aec9e0bc830c53b62a3fd73876bd"),
+]
+for filename, expected in phase1_disabled_migrations:
+    raw = (base_root / "supabase/migrations" / filename).read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == expected, filename
+migration_scan = 'migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))'
+assert source.count(migration_scan) == 1, "Base migration replay changed; review the scoped exclusion"
+source = source.replace(
+    migration_scan,
+    'all_source_migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))\n'
+    "excluded_phase1_foundations = {" + ",".join(repr(name) for name, _ in phase1_disabled_migrations) + "}\n"
+    "assert excluded_phase1_foundations <= {path.name for path in all_source_migrations}\n"
+    "migrations = [path for path in all_source_migrations if path.name not in excluded_phase1_foundations]",
+    1,
+)
 ns = {"__file__": str(bootstrap), "__name__": "__main__"}
 exec(compile(source[:source.index(marker)], str(bootstrap), "exec"), ns)
 sql = ns["sql"]
@@ -67,11 +88,7 @@ print("STUDIO_PHASE1_RELEASE_SQL_ROLLBACK_PASS", flush=True)
 
 # Replay the exact versioned disabled production migrations before local tenant
 # fixtures exist. Do not replace the original per-contract tests below.
-production_migrations = [
- ("20261211125103_convay_agenda_studio_phase1_disabled_foundation.sql","7f54d978ebd64ccecaa89d8591d1cda21d6451c802df9f46c597ae2346a17b1c"),
- ("20261211125336_convay_agenda_studio_phase2_3_disabled_foundation.sql","6335721afb71ecbe904b1eea3d0bcb9e88626b3a413edb3a812821bb26a505ce"),
- ("20261211125623_convay_agenda_studio_private_buckets.sql","45462e8243775e70de0e33ecc9afbc28a645aec9e0bc830c53b62a3fd73876bd"),
-]
+production_migrations = phase1_disabled_migrations
 production_sql = []
 for filename, expected in production_migrations:
     raw=(candidate/"supabase/migrations"/filename).read_bytes()
@@ -275,6 +292,7 @@ added=public_studio(mt,"item_mutate",add)
 assert added["ok"] is True and added["committed"] is True and added["status"]=="committed" and added["draft_status"]=="Draft" and len(added["data"]["items"])==1,added
 itemid=added["data"]["items"][0]["id"]
 assert added["data"]["items"][0]["parent_agenda_id"]==rootid
+assert added["data"]["items"][0]["owner_user_id"] == maker["id"], added
 save=scoped({"items":[{"item_id":itemid,"expected_revision":added["data"]["revisions"][itemid],"field_patch":{"description":"<p>Verified local content</p>","estimated_duration":"25"}}],"cover":{"subject":"Verified local cover","message":"Review"}},added["revision"])
 saved=public_studio(mt,"draft_save_batch",save)
 assert saved["ok"] is True and saved["committed"] is True and saved["status"]=="committed" and saved["draft_status"]=="Draft" and saved["data"]["items"][0]["estimated_duration"]=="25 min", saved
