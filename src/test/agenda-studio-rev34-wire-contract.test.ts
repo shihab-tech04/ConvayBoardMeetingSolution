@@ -10,6 +10,43 @@ afterEach(() => {
 });
 
 describe("Rev34 Agenda Studio draft-save wire contract", () => {
+  it("sends the root governance identity without its server-derived label", async () => {
+    const send = vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValue(
+      Response.json({
+        ok: true, committed: true, outcome: "committed", request_id: requestId,
+        operation: "draft_save_batch", root_id: rootId, version_no: 1,
+        tenant_id: "tenant-1", revision: "9", status: "committed", data: { root: {}, items: [] },
+      }),
+    );
+    const payload = { committee: "Board", governance_body_id: "body-1", meeting_type: "Regular" };
+    const result = await createAgendaStudioRpcClient().invoke("draft_save_batch", {
+      request_id: requestId, root_id: rootId, version_no: 1, tenant_id: "tenant-1",
+      expected_revision: "8",
+      args: { operations: [
+        { entity_key: "bms.agenda", action: "update", record_id: rootId, expected_revision: "8", payload },
+      ] },
+    });
+    expect(result.ok).toBe(true);
+    const body = JSON.parse(String(send.mock.calls[0][1]?.body));
+    expect(body.p_request.args.items[0].field_patch).toEqual({
+      governance_body_id: "body-1", meeting_type: "Regular",
+    });
+    expect(payload.committee).toBe("Board");
+  });
+
+  it("rejects a governance label without a root body identity", async () => {
+    const send = vi.spyOn(convayAuth, "authenticatedRequest");
+    const result = await createAgendaStudioRpcClient().invoke("draft_save_batch", {
+      request_id: requestId, root_id: rootId, version_no: 1, tenant_id: "tenant-1",
+      expected_revision: "8",
+      args: { operations: [
+        { entity_key: "bms.agenda", action: "update", record_id: rootId, expected_revision: "8", payload: { committee: "Board" } },
+      ] },
+    });
+    expect(result).toMatchObject({ ok: false, code: "VALIDATION", authoritative_noncommit: true });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("translates composer operations to the SQL items and cover contract", async () => {
     const send = vi.spyOn(convayAuth, "authenticatedRequest").mockResolvedValue(
       Response.json({

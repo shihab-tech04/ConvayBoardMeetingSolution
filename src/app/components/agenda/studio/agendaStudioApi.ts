@@ -1073,6 +1073,14 @@ function normalizeDraftSaveBatchArgs(
 
     const payload = operation.payload;
     const { updated_at: _clientTimestamp, agenda_studio: studioMetadata, ...fieldPatch } = payload;
+    // The governance label is a display value. SQL derives it from the
+    // authorized body ID, and rejects it as a client-writable field.
+    if ("committee" in fieldPatch) {
+      if (itemId !== rootId || !("governance_body_id" in fieldPatch)) {
+        return { ok: false, message: "A governance label requires the root governance body ID." };
+      }
+      delete fieldPatch.committee;
+    }
     if (studioMetadata !== undefined) {
       if (itemId !== rootId || !isPlainObject(studioMetadata)) {
         return { ok: false, message: "Only the agenda root may include Studio cover metadata." };
