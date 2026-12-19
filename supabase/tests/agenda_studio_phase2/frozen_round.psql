@@ -1261,7 +1261,7 @@ SAVEPOINT c05_activation_test;
 UPDATE convay_private.studio_runtime_contract
  SET phase1_enabled=true,private_transfer_enabled=false,c05_browser_enabled=false,
      private_transfer_origin='https://fixture.supabase.co' WHERE singleton;
-\ir ../../migrations/20261219153000_convay_agenda_c05_browser_activation.sql
+\ir ../../migrations/20261219153932_convay_agenda_c05_browser_activation.sql
 DO $$
 BEGIN
  IF NOT convay_private.studio_c05_browser_enabled('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') THEN
