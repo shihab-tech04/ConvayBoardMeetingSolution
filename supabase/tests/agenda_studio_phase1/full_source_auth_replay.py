@@ -22,7 +22,7 @@ studio_migration_names = {
     "20261211125103_convay_agenda_studio_phase1_disabled_foundation.sql",
     "20261211125336_convay_agenda_studio_phase2_3_disabled_foundation.sql",
     "20261211125623_convay_agenda_studio_private_buckets.sql",
-    "20261219151000_convay_agenda_draft_list_child_count.sql",
+    "20261219151821_convay_agenda_draft_list_child_count.sql",
 }
 migration_selector = 'migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))'
 assert source.count(migration_selector) == 1, "Bootstrap migration selection changed"
@@ -86,7 +86,7 @@ production_migrations = [
  ("20261211125103_convay_agenda_studio_phase1_disabled_foundation.sql","7f54d978ebd64ccecaa89d8591d1cda21d6451c802df9f46c597ae2346a17b1c"),
  ("20261211125336_convay_agenda_studio_phase2_3_disabled_foundation.sql","6335721afb71ecbe904b1eea3d0bcb9e88626b3a413edb3a812821bb26a505ce"),
  ("20261211125623_convay_agenda_studio_private_buckets.sql","45462e8243775e70de0e33ecc9afbc28a645aec9e0bc830c53b62a3fd73876bd"),
- ("20261219151000_convay_agenda_draft_list_child_count.sql","aaf25db496c51ec058e108047244b351260b5f64d454a3775609c42eec67314b"),
+ ("20261219151821_convay_agenda_draft_list_child_count.sql","aaf25db496c51ec058e108047244b351260b5f64d454a3775609c42eec67314b"),
 ]
 production_sql = []
 for filename, expected in production_migrations:
