@@ -63,6 +63,28 @@ ROLLBACK;
 assert sql("select count(*) from convay_private.studio_publication_policy;",tuples=True)=="0"
 print("STUDIO_LIBRARY_POLICY_REPLAY_AND_ROLLBACK_PASS", flush=True)
 
+# The selected model policy grants text generation only. No credentials or
+# workflow/publication activation are implied by this migration.
+gemini_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_gemini_policy.sql"))
+assert len(gemini_files) == 1
+gemini_sql = gemini_files[0].read_text()
+sql(f"""
+BEGIN;
+UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true WHERE singleton;
+UPDATE convay_private.studio_tenant_activation SET enabled=true WHERE tenant_id='{tenant}';
+{gemini_sql}
+{gemini_sql}
+DO $test$ BEGIN
+ IF (SELECT count(*) FROM convay_private.studio_ai_processing WHERE tenant_id='{tenant}'
+  AND provider='gemini' AND model='gemini-3.8-flash' AND enabled AND NOT attachment_analysis_enabled)<>1
+ OR EXISTS(SELECT 1 FROM convay_private.studio_runtime_contract WHERE phase2_workflow_enabled OR phase2_publication_enabled)
+ THEN RAISE EXCEPTION 'Gemini policy or workflow gates changed unexpectedly'; END IF;
+END $test$;
+ROLLBACK;
+""")
+assert sql("select count(*) from convay_private.studio_ai_processing;",tuples=True)=="0"
+print("STUDIO_GEMINI_POLICY_REPLAY_AND_ROLLBACK_PASS", flush=True)
+
 req = {"request_id":rid(), "root_id":None,"version_no":None,"expected_revision":None,"tenant_id":tenant,"args":{}}
 for token in (mt,ct):
     cap=public_studio(token,"capabilities",req)["data"]
