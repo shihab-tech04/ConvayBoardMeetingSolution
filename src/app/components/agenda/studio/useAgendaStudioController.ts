@@ -3745,17 +3745,15 @@ export function useAgendaStudioController({
         const createdRev = readback.revisions.get(targetCreatedRootId);
         // Server-assigned drafts use database defaults for non-setup fields.
         const serverManaged = readbackRec.studio_root_id === targetCreatedRootId && readbackRec.studio_version_no === 1;
-        const expectedCreatedFields: Record<string, unknown> = serverManaged ? {
-          agenda_title: trimmedTitle, agenda_reference: targetCreatedRootId, owner_user_id: currentUser.id,
-        } : {
+        const expectedCreatedFields: Record<string, unknown> = {
           agenda_title: trimmedTitle,
-          agenda_reference: expectedReference,
+          agenda_reference: serverManaged ? (setupValues.reference.trim() || targetCreatedRootId) : expectedReference,
           governance_body_id: setupValues.governance_body_id || "",
           committee: setupValues.committee,
           meeting_type: setupValues.meeting_type,
           agenda_category: setupValues.agenda_category,
           submitting_division: setupValues.submitting_division.trim(),
-          submitted_by: currentUser.name,
+          ...(serverManaged ? {} : { submitted_by: currentUser.name }),
           owner_user_id: expectedOwnerId,
           presenter_user_id: setupValues.presenter_user_id,
           background_summary: setupValues.summary.trim(),

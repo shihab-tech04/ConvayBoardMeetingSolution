@@ -1114,6 +1114,30 @@ function normalizeDraftSaveBatchArgs(
   };
 }
 
+const SETUP_FIELD_KEYS = [
+  "governance_body_id", "meeting_type", "agenda_category", "submitting_division",
+  "owner_user_id", "presenter_user_id", "purpose", "priority", "confidentiality",
+  "voting_required", "estimated_duration", "preferred_meeting_date", "proposed_decision",
+  "financial_impact", "background_summary",
+] as const;
+
+/** Translate the editor's setup into the server's atomic field and recipient contract. */
+export function normalizeAgendaSetupArgs(setup: Record<string, unknown>, creating: boolean): Record<string, unknown> {
+  const meta = isPlainObject(setup.agenda_studio) ? setup.agenda_studio : {};
+  const ids = (rows: unknown) => Array.isArray(rows) ? rows.map(row => row?.user_id) : null;
+  const fields: Record<string, unknown> = {};
+  for (const key of SETUP_FIELD_KEYS) if (key in setup) fields[key] = setup[key];
+  const reference = creating && setup.agenda_reference === setup.id ? "" : setup.agenda_reference;
+  return {
+    title: setup.agenda_title,
+    to_user_ids: ids(meta.recipients_to),
+    cc_user_ids: ids(meta.recipients_cc),
+    ...(Object.keys(fields).length || "agenda_reference" in setup
+      ? { fields, reference: typeof reference === "string" ? reference : "" }
+      : {}),
+  };
+}
+
 const COMMITTED_LOOKUP_STATUSES = new Set(["committed", "completed", "no_op", "unchanged"]);
 const DEFINITIVE_NONCOMMIT_LOOKUP_STATUSES = new Set([
   "rejected",
@@ -1158,15 +1182,14 @@ export function createAgendaStudioRpcClient(
       if (normalized.args !== request.args) request = { ...request, args: normalized.args };
     }
 
-    // Temporary IDs belong to the local coordinator only. PostgreSQL assigns
-    // the root and version and accepts only title and recipient IDs.
-    const setup = operation === "setup_create" && isPlainObject(request.args.agenda) ? request.args.agenda : null;
+    // The database assigns root identity. Setup fields and recipients are saved together.
+    const setup = operation === "setup_create" && isPlainObject(request.args.agenda) ? request.args.agenda
+      : operation === "setup_update" && isPlainObject(request.args.updates) ? request.args.updates : null;
     if (setup && isPlainObject(setup.agenda_studio)) {
-      const meta = setup.agenda_studio;
-      const ids = (rows: unknown) => Array.isArray(rows) ? rows.map(row => row?.user_id) : null;
-      request = { ...request, root_id: null, version_no: null, args: {
-        title: setup.agenda_title, to_user_ids: ids(meta.recipients_to), cc_user_ids: ids(meta.recipients_cc),
-      }};
+      request = { ...request,
+        ...(operation === "setup_create" ? { root_id: null, version_no: null } : {}),
+        args: normalizeAgendaSetupArgs(setup, operation === "setup_create"),
+      };
     }
     // R2-02: Enforce RFC 4122 UUID request_id
     if (!isValidUuid(request.request_id)) {

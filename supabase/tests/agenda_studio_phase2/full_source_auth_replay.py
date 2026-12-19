@@ -85,6 +85,112 @@ ROLLBACK;
 assert sql("select count(*) from convay_private.studio_ai_processing;",tuples=True)=="0"
 print("STUDIO_GEMINI_POLICY_REPLAY_AND_ROLLBACK_PASS", flush=True)
 
+# Exercise the exact governance setup with the actual tenant guard and existing
+# grants. All fixture writes and the migration itself are rolled back.
+governance_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_governance_setup.sql"))
+assert len(governance_files) == 1
+governance_sql = governance_files[0].read_text()
+setup_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_setup_details.sql"))
+assert len(setup_files) == 1
+setup_sql = setup_files[0].read_text()
+maker_id, checker_id, outsider_id = (ns[k]["id"] for k in ("maker", "checker", "outsider"))
+maker_role, checker_role = ns["maker_role"], ns["checker_role"]
+sql(f"""
+BEGIN;
+{governance_sql}
+{setup_sql}
+UPDATE convay_private.tenant_memberships SET membership_role='tenant_admin'
+ WHERE tenant_id='{tenant}' AND user_id='{maker_id}';
+INSERT INTO public.convay_role_permissions(role_id,permission_id)
+ VALUES ('{maker_role}','gov_body_view'),('{maker_role}','gov_body_manage'),('{maker_role}','agd_approve'),
+        ('{checker_role}','gov_body_view') ON CONFLICT DO NOTHING;
+UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true WHERE singleton;
+UPDATE convay_private.studio_tenant_activation SET enabled=true WHERE tenant_id='{tenant}';
+SELECT set_config('request.jwt.claim.sub','{maker_id}',true);
+SET LOCAL ROLE authenticated;
+DO $test$
+DECLARE result jsonb; body_id text; second_body text; req jsonb; draft jsonb; draft_id text; rev text;
+BEGIN
+ result:=public.convay_agenda_governance('{tenant}','list');
+ IF NOT (result->>'can_manage')::boolean OR jsonb_array_length(result->'bodies')<>0 THEN
+  RAISE EXCEPTION 'Initial scoped catalog is invalid'; END IF;
+ result:=public.convay_agenda_governance('{tenant}','create_body',NULL,'QA Board','Board');
+ body_id:=result->>'changed_body_id';
+ IF body_id IS NULL OR jsonb_array_length(result->'bodies')<>0 OR jsonb_array_length(result->'managed_bodies')<>1 THEN
+  RAISE EXCEPTION 'Created body visibility is invalid'; END IF;
+ result:=public.convay_agenda_governance('{tenant}','add_member',body_id,NULL,NULL,'{maker_id}','member');
+ IF jsonb_array_length(result->'bodies')<>1 THEN RAISE EXCEPTION 'Maker body membership missing'; END IF;
+ result:=public.convay_agenda_governance('{tenant}','add_member',body_id,NULL,NULL,'{checker_id}','member');
+ -- Create and update setup fields and recipients as one authoritative operation.
+ req:=jsonb_build_object('request_id',gen_random_uuid(),'tenant_id','{tenant}','root_id',NULL,
+  'version_no',NULL,'expected_revision',NULL,'args',jsonb_build_object('title','Scoped setup test',
+  'to_user_ids',jsonb_build_array('{checker_id}'),'cc_user_ids','[]'::jsonb,
+  'reference','QA-SETUP-1','fields',jsonb_build_object('governance_body_id',body_id,
+   'owner_user_id','{maker_id}','meeting_type','Regular','purpose','For Review','confidentiality','Internal')));
+ draft:=public.convay_agenda_studio('setup_create',req);
+ IF draft->>'ok' IS DISTINCT FROM 'true' OR draft->'data'->'root'->>'governance_body_id' IS DISTINCT FROM body_id
+  OR draft->'data'->'root'->>'committee' IS DISTINCT FROM 'QA Board'
+  OR draft->'data'->'root'->>'agenda_reference' IS DISTINCT FROM 'QA-SETUP-1'
+  OR draft->'data'->'root'->>'meeting_type' IS DISTINCT FROM 'Regular' THEN
+  RAISE EXCEPTION 'Atomic setup create failed: %',draft; END IF;
+ draft_id:=draft->>'root_id';rev:=draft->>'revision';
+ result:=public.convay_agenda_governance('{tenant}','create_body',NULL,'Second QA Board','Board');
+ second_body:=result->>'changed_body_id';
+ PERFORM public.convay_agenda_governance('{tenant}','add_member',second_body,NULL,NULL,'{maker_id}','member');
+ req:=jsonb_build_object('request_id',gen_random_uuid(),'tenant_id','{tenant}','root_id',draft_id,
+  'version_no',1,'expected_revision',rev,'args',jsonb_build_object('title','Updated setup',
+  'to_user_ids',jsonb_build_array('{maker_id}'),'cc_user_ids','[]'::jsonb,'reference','QA-SETUP-2',
+  'fields',jsonb_build_object('governance_body_id',second_body,'owner_user_id','{maker_id}','meeting_type','Special')));
+ draft:=public.convay_agenda_studio('setup_update',req);
+ IF draft->>'ok' IS DISTINCT FROM 'true' OR draft->'data'->'root'->>'governance_body_id' IS DISTINCT FROM second_body
+  OR draft->'data'->'root'->>'agenda_reference' IS DISTINCT FROM 'QA-SETUP-2'
+  OR draft->'data'->'root'->'agenda_studio'->'recipients_to'->0->>'user_id' IS DISTINCT FROM '{maker_id}' THEN
+  RAISE EXCEPTION 'Atomic setup update failed: %',draft; END IF;
+ BEGIN
+  PERFORM public.convay_agenda_governance('{tenant}','add_member',body_id,NULL,NULL,'{checker_id}','member');
+  RAISE EXCEPTION 'Duplicate membership was accepted';
+ EXCEPTION WHEN unique_violation THEN NULL; END;
+ BEGIN
+  PERFORM public.convay_agenda_governance('{tenant}','add_member',body_id,NULL,NULL,'{outsider_id}','member');
+  RAISE EXCEPTION 'Foreign member was accepted';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ PERFORM set_config('request.jwt.claim.sub','{checker_id}',true);
+ result:=public.convay_agenda_governance('{tenant}','list');
+ IF (result->>'can_manage')::boolean OR jsonb_array_length(result->'bodies')<>1
+  OR jsonb_array_length(result->'members')<>0 THEN RAISE EXCEPTION 'Checker catalog scope invalid'; END IF;
+ BEGIN
+  PERFORM public.convay_agenda_governance('{tenant}','create_body',NULL,'Forbidden','Board');
+  RAISE EXCEPTION 'Unprivileged management was accepted';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN
+  PERFORM public.convay_agenda_governance('{foreign}','list');
+  RAISE EXCEPTION 'Foreign tenant was accepted';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $test$;
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub','{maker_id}',true);
+DO $test$
+DECLARE body_id text;
+BEGIN
+ SELECT record_id INTO STRICT body_id FROM public.convay_entity_records
+  WHERE entity_key='bms.govbodies' AND tenant_id='{tenant}' AND payload->>'body_name'='QA Board';
+ IF NOT convay_private.studio_recipient_eligible('{tenant}','{maker_id}','{checker_id}',body_id,'Internal','to') THEN
+  RAISE EXCEPTION 'Canonical checker eligibility failed'; END IF;
+ BEGIN
+  INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
+   VALUES('bms.govbodies','GB-forged','{tenant}','{maker_id}','{{"id":"GB-forged"}}');
+  RAISE EXCEPTION 'Direct scoped insert was accepted';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ IF has_function_privilege('authenticated','convay_private.studio_write_governance_record(uuid,uuid,text,text,jsonb)','EXECUTE')
+  OR has_function_privilege('anon','public.convay_agenda_governance(uuid,text,text,text,text,uuid,text)','EXECUTE') THEN
+  RAISE EXCEPTION 'Governance write ACL is too broad'; END IF;
+END $test$;
+ROLLBACK;
+""")
+assert sql("select count(*) from public.convay_entity_records where entity_key='bms.govbodies' and tenant_id='"+tenant+"';",tuples=True) == "0"
+print("STUDIO_GOVERNANCE_SETUP_AUTH_AND_ROLLBACK_PASS", flush=True)
+
+
 req = {"request_id":rid(), "root_id":None,"version_no":None,"expected_revision":None,"tenant_id":tenant,"args":{}}
 for token in (mt,ct):
     cap=public_studio(token,"capabilities",req)["data"]

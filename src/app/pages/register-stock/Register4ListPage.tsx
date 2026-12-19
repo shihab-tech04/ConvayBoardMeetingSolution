@@ -16,7 +16,6 @@ import {
   useAgendaDocumentLinkRegistry,
   useDocumentRegistry,
   useDocumentVersionRegistry,
-  useGovernanceRegistry,
   useMeetingRegistry,
   useLiveMeetingSessionRegistry,
   type Meeting,
@@ -31,6 +30,8 @@ import { AgendaReviewDocuments } from "../../components/agenda/AgendaReviewDocum
 import { UnifiedDocumentViewer } from "../../components/documents/UnifiedDocumentViewer";
 import { AgendaStudioErrorBoundary } from "../../components/agenda/studio/AgendaStudioErrorBoundary";
 import { AgendaSetupView } from "../../components/agenda/studio/AgendaSetupView";
+import { AgendaGovernanceManager } from "../../components/agenda/studio/AgendaGovernanceManager";
+import { useAgendaGovernanceCatalog } from "../../components/agenda/studio/useAgendaGovernanceCatalog";
 import { AgendaThreeColumnBuilder } from "../../components/agenda/studio/AgendaThreeColumnBuilder";
 import { AgendaTemplateGalleryView } from "../../components/agenda/studio/AgendaTemplateGalleryView";
 import { AgendaFinalPreviewView } from "../../components/agenda/studio/AgendaFinalPreviewView";
@@ -262,12 +263,15 @@ export function Register4ListPage({
   const linkReg     = useAgendaDocumentLinkRegistry();
   const docReg      = useDocumentRegistry();
   const versionReg  = useDocumentVersionRegistry();
-  const govReg      = useGovernanceRegistry();
   const meetingReg  = useMeetingRegistry();
   const sessionReg  = useLiveMeetingSessionRegistry();
   const bmsUserReg  = useBmsUserRegistry();
   const access = useAccessSnapshot();
   const currentUser = useCurrentUser();
+  const governance = useAgendaGovernanceCatalog(
+    access.loaded && !access.error && hasAccess("gov_body_view", access) ? currentUser.id : "",
+  );
+  const [governanceManagerOpen, setGovernanceManagerOpen] = useState(false);
   const reduxCtx = useContext(ReactReduxContext);
   const initialStoreLang = (reduxCtx?.store?.getState() as RootState | undefined)?.settings?.language;
   const prefLang = (currentUser as { preferred_language?: string }).preferred_language;
@@ -436,11 +440,8 @@ export function Register4ListPage({
   }
 
   const governanceBodies = useMemo<AgendaGovernanceBodyOption[]>(
-    () =>
-      govReg.items
-        .filter((b) => !["archived", "inactive", "deactivated"].includes(b.status?.toLowerCase() ?? ""))
-        .map((b) => ({ id: b.id, name: b.body_name })),
-    [govReg.items],
+    () => governance.catalog?.bodies ?? [],
+    [governance.catalog],
   );
   const governanceBodyOptions = useMemo(
     () => governanceBodies.map((b) => b.name),
@@ -2453,6 +2454,12 @@ export function Register4ListPage({
               <p className="table-page__desc">{copy.pageSubtitle}</p>
             </div>
             <div className="table-page__actions" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              {activeView === "all" && governance.catalog?.can_manage && (
+                <Button type="button" variant="secondary" size="lg"
+                  onClick={() => setGovernanceManagerOpen(true)}>
+                  {locale === "bn" ? "পর্ষদ পরিচালনা" : "Manage governance"}
+                </Button>
+              )}
               {activeView === "all" && hasPermission("create") && !registry.error && (
                 <Button
                   type="button"
@@ -2482,6 +2489,19 @@ export function Register4ListPage({
             )}
         </div>
 
+        {activeView === "all" && governance.error && hasPermission("create") && (
+          <div role="alert" style={{ margin: "12px 24px 0" }}>
+            {locale === "bn" ? "পর্ষদের তথ্য লোড করা যায়নি।" : "Governance catalog could not be loaded."}
+            {" "}<Button type="button" variant="ghost" size="sm"
+              onClick={() => void governance.request().catch(() => undefined)}>
+              {locale === "bn" ? "আবার চেষ্টা" : "Retry"}
+            </Button>
+          </div>
+        )}
+        {governanceManagerOpen && (
+          <AgendaGovernanceManager open onClose={() => setGovernanceManagerOpen(false)}
+            catalog={governance.catalog} onRequest={governance.request} locale={locale} />
+        )}
         {registry.error && (
           <div role="alert" style={{ margin: "12px 24px 0", padding: "12px 14px", border: "1px solid var(--color-border)", borderRadius: 8, background: "var(--color-surface)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
             <span style={{ color: "var(--color-text-primary)", fontSize: 13 }}>
@@ -2797,7 +2817,14 @@ export function Register4ListPage({
           currentUserId={currentUser.id}
           errors={studio.setupErrors}
           saving={studio.saving}
-          onChangeValues={studio.setSetupValues}
+          onChangeValues={(patch) => {
+            if ("committee" in patch) {
+              const matches = governanceBodies.filter((body) => body.name === patch.committee);
+              studio.setSetupValues({ ...patch, governance_body_id: matches.length === 1 ? matches[0].id : "" });
+            } else {
+              studio.setSetupValues(patch);
+            }
+          }}
           onChangeRecipientsTo={studio.setSetupTo}
           onChangeRecipientsCc={studio.setSetupCc}
           onBack={studio.returnToRegister}
