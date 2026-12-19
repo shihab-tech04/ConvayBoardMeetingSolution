@@ -1132,8 +1132,9 @@ export function normalizeAgendaSetupArgs(setup: Record<string, unknown>, creatin
     title: setup.agenda_title,
     to_user_ids: ids(meta.recipients_to),
     cc_user_ids: ids(meta.recipients_cc),
-    fields,
-    reference: typeof reference === "string" ? reference : "",
+    ...(Object.keys(fields).length || "agenda_reference" in setup
+      ? { fields, reference: typeof reference === "string" ? reference : "" }
+      : {}),
   };
 }
 
