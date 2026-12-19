@@ -1255,4 +1255,23 @@ BEGIN
  IF has_function_privilege('authenticated','convay_private.studio_release_capabilities(uuid,uuid,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'Private capability helper leaked';END IF;n:=n+1;
  RAISE NOTICE 'C07_C14_C15_C16_FINAL_RELEASE_CAPABILITIES_PASS % cases',n;
 END $$;
+
+-- Exercise the same activation migration against a disposable private bucket.
+SAVEPOINT c05_activation_test;
+UPDATE convay_private.studio_runtime_contract
+ SET phase1_enabled=true,private_transfer_enabled=false,c05_browser_enabled=false,
+     private_transfer_origin='https://fixture.supabase.co' WHERE singleton;
+\ir ../../migrations/20261219153932_convay_agenda_c05_browser_activation.sql
+DO $$
+BEGIN
+ IF NOT convay_private.studio_c05_browser_enabled('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') THEN
+  RAISE EXCEPTION 'C05 activation failed in the enabled fixture tenant';
+ END IF;
+ IF convay_private.studio_c05_browser_enabled('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') THEN
+  RAISE EXCEPTION 'C05 activated for an unregistered tenant';
+ END IF;
+ RAISE NOTICE 'C05_BROWSER_ACTIVATION_PASS';
+END $$;
+ROLLBACK TO SAVEPOINT c05_activation_test;
+RELEASE SAVEPOINT c05_activation_test;
 ROLLBACK;
