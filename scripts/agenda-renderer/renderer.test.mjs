@@ -32,6 +32,15 @@ for(const locale of ["en","bn"])for(const template_key of ["classic_board","mode
   assert.equal(digest(Buffer.from(await response.arrayBuffer())),digest(first.bytes));
   assert.equal((await call(claim,"wrong")).status,401);
   assert.equal((await call({...claim,tenant_id:owner})).status,403);
+  if(process.env.CONVAY_RENDER_TEST_ORIGIN){
+   const origin=process.env.CONVAY_RENDER_TEST_ORIGIN;
+   const remote=await fetch(origin+"/render-agenda",{method:"POST",headers:{Authorization:"Bearer "+serviceToken,"Content-Type":"application/json"},body:JSON.stringify(claim)});
+   assert.equal(remote.status,200);
+   assert.equal(remote.headers.get("x-convay-render-sha256"),hash);
+   assert.equal(digest(Buffer.from(await remote.arrayBuffer())),digest(first.bytes));
+   const denied=await fetch(origin+"/render-agenda",{method:"POST",headers:{Authorization:"Bearer "+serviceToken,"Content-Type":"application/json"},body:JSON.stringify({...claim,tenant_id:owner})});
+   assert.equal(denied.status,403);
+  }
   console.log("C07_PRIVATE_RENDER_SERVICE_PASS",locale);
  }
  const pdf=await PDFDocument.load(first.bytes);
