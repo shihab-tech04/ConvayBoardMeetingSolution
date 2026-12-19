@@ -810,6 +810,7 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
         if (op === "item_mutate") {
           const args = req.args as Record<string, unknown>;
           const subAction = String(args.sub_action ?? "");
+          const action = String(args.action ?? "");
           serverRootRev = bumpDecimal(serverRootRev);
           itemRevs.set("AGD-R1", serverRootRev);
           const rIdx = serverItems.findIndex((x) => x.id === "AGD-R1");
@@ -825,22 +826,27 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
               },
             } as unknown as AgendaSubmission;
           }
-          if (subAction === "add") {
-            const payload = (args.item ?? args) as Record<string, unknown>;
-            const newId = String(payload.id ?? "AGD-C2");
+          if (action === "add") {
+            const newId = "AGD-C2";
+            const parentId = String(args.target_parent_id ?? "AGD-R1");
+            const parent = serverItems.find((x) => x.id === parentId) ?? serverItems[0];
             const newItem: AgendaSubmission = {
               ...child1,
-              ...(payload as Partial<AgendaSubmission>),
               id: newId,
               agenda_id: newId,
-              agenda_title: String(payload.agenda_title ?? "New Item"),
-              parent_agenda_id: String(payload.parent_agenda_id ?? "AGD-R1"),
-              agenda_level: Number(payload.agenda_level ?? 2),
-              display_order: Number(payload.display_order ?? 2),
-              description: String(payload.description ?? ""),
+              agenda_reference: newId,
+              agenda_title: String(args.title ?? "New Item"),
+              parent_agenda_id: parentId,
+              agenda_level: Number(parent.agenda_level ?? 1) + 1,
+              display_order: Number(args.target_order ?? 1),
+              description: "",
+              created_by: "USR-MKR",
+              owner_user_id: "USR-MKR",
+              purpose: "For Discussion",
+              approval_status: "Draft",
             };
             serverItems.push(newItem);
-            itemRevs.set(newId, serverRootRev);
+            itemRevs.set(newId, "1");
             return {
               ok: true,
               request_id: req.request_id,
@@ -850,7 +856,7 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
               tenant_id: "T-1",
               revision: serverRootRev,
               status: "committed",
-              data: { item_id: newId, revision: serverRootRev },
+              data: { created_ids: [newId], revision: serverRootRev },
             };
           }
           if (subAction === "rename") {

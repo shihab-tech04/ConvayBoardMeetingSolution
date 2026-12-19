@@ -30,6 +30,7 @@ import {
   ScopedComposerStateManager,
 } from "./agendaComposerStore";
 import { validateAndPlanHierarchyMove, type DropPlacement } from "./agendaHierarchyEngine";
+import { buildAgendaStudioHierarchyMutationArgs } from "./agendaHierarchyRpc";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 import {
   applyParallelApprovalDecision,
@@ -3931,6 +3932,12 @@ export function useAgendaStudioController({
       const expectedLevel = currentPath.length + 1;
       const expectedConf = normalizeConfidentialityForWrite(capturedRoot.confidentiality ?? "Internal");
       const prevRootRevStr = requireDecimalRevision(capturedRootId);
+      const hierarchyRevisions = Object.fromEntries([
+        [capturedRootId, prevRootRevStr],
+        ...currentRows
+          .filter((row) => row.id !== capturedRootId)
+          .map((row) => [row.id, requireDecimalRevision(row.id)] as const),
+      ]);
 
       const buildItemPayload = (nowIso: string) => ({
         id: newId,
@@ -3962,8 +3969,18 @@ export function useAgendaStudioController({
         display_order: nextOrder,
       });
 
+      type AddItemRpcData = {
+        created_ids?: string[];
+      };
+      type AddItemRpcAck = {
+        ok: true;
+        status?: string | null;
+        revision?: string | null;
+        data?: AddItemRpcData;
+      };
+
       const verifyAddItem = async (
-        ackEnv: { ok: true; status?: string | null; revision?: string | null } | undefined,
+        ackEnv: AddItemRpcAck | undefined,
         capturedRev: string,
         isBackgroundReconcile: boolean,
       ): Promise<{ verified: boolean; value: undefined }> => {
@@ -3980,7 +3997,15 @@ export function useAgendaStudioController({
         }
 
         assertRevisionAdvancedOrCorrelatedNoop(capturedRev, authTree.revisions.get(capturedRootId), ackEnv);
-        const createdRow = authTree.items.find((r) => r.id === newId);
+        const createdIds = ackEnv?.data?.created_ids;
+        if (
+          ackEnv &&
+          (!Array.isArray(createdIds) || createdIds.length !== 1 || typeof createdIds[0] !== "string" || !createdIds[0].trim())
+        ) {
+          throw new Error(msgCopy.saveConflictOrStale);
+        }
+        const verifiedNewId = createdIds?.[0]?.trim() || newId;
+        const createdRow = authTree.items.find((r) => r.id === verifiedNewId);
         const activeAtParent = authTree.items.filter(
           (r) => r.parent_agenda_id === targetParentId && r.approval_status !== "Archived" && !r.archived_at,
         );
@@ -4012,33 +4037,34 @@ export function useAgendaStudioController({
           return { verified: true, value: undefined };
         }
         if (!isBackgroundReconcile) {
-          setSelectedItemId(newId);
+          setSelectedItemId(verifiedNewId);
           setSaveStatusState("saved");
         }
         return { verified: true, value: undefined };
       };
 
-      let rpcAckEnvelope: { ok: true; status?: string | null; revision?: string | null } | undefined;
-      let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc<{ item?: AgendaSubmission }>>> | undefined;
+      let rpcAckEnvelope: AddItemRpcAck | undefined;
+      let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc<AddItemRpcData>>> | undefined;
       if (backendCapabilities.authoritativeWriteReadAvailable) {
-        const coordinated = await invokeCoordinatedRpc<{ item?: AgendaSubmission }>({
+        const coordinated = await invokeCoordinatedRpc<AddItemRpcData>({
           operation: "item_mutate",
           rootId: capturedRootId,
           versionNo: capturedMeta.business_version,
           targetId: newId,
           expectedRevision: prevRootRevStr,
           logicalInput: {
-            sub_action: "add",
+            action: "add",
             targetParentId,
-            newId,
-            newTitle,
-            expectedOrder: nextOrder,
-            expectedLevel,
+            clientIntentId: newId,
+            title: newTitle,
+            targetOrder: nextOrder,
           },
-          buildArgs: (nowIso) => ({
-            sub_action: "add",
-            item: buildItemPayload(nowIso),
-            invalidate_template_confirmed: true,
+          buildArgs: () => buildAgendaStudioHierarchyMutationArgs({
+            action: "add",
+            targetParentId,
+            targetOrder: nextOrder,
+            title: newTitle,
+            revisions: hierarchyRevisions,
           }),
           verifyCapturedAck: async (ack) => (await verifyAddItem(ack, prevRootRevStr, true)).verified,
         });
