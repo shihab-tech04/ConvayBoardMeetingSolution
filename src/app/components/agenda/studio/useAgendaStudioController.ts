@@ -3873,8 +3873,8 @@ export function useAgendaStudioController({
     ];
   };
 
-  const handleAddItem = async (targetParentId: string) => {
-    if (!activeRoot || saving || writeInFlight.current) return;
+  const handleAddItem = async (targetParentId: string): Promise<boolean> => {
+    if (!activeRoot || saving || writeInFlight.current) return false;
     const startActorEpoch = actorEpochRef.current;
     const startRootEpoch = rootSwitchEpochRef.current;
     const capturedRootId = activeRoot.id;
@@ -3894,12 +3894,16 @@ export function useAgendaStudioController({
       capturedMeta,
     );
     if (!actorScope.canEditDraft || !path || path[0]?.id !== capturedRootId || path.length > 2 || !agendaBuilderCanEdit(path)) {
-      toast.error("Only editable Level 1 or Level 2 parents can hold new items (max 3 levels).");
-      return;
+      const message = "Only editable Level 1 or Level 2 parents can hold new items (max 3 levels).";
+      setActionError(message);
+      toast.error(message);
+      return false;
     }
 
     writeInFlight.current = true;
     setSaving(true);
+    setSaveStatusState("saving");
+    setActionError(null);
     try {
       const isStudioTree = isStudioManagedAgendaTree(capturedRoot, currentRootRows());
       if (!backendCapabilities.authoritativeWriteReadAvailable && isStudioTree) {
@@ -3908,7 +3912,7 @@ export function useAgendaStudioController({
       if (backendCapabilities.authoritativeWriteReadAvailable) {
         await reconcilePendingRootOperations(capturedRootId, capturedMeta.business_version);
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return;
+          return false;
         }
       }
 
@@ -3983,9 +3987,9 @@ export function useAgendaStudioController({
         ackEnv: AddItemRpcAck | undefined,
         capturedRev: string,
         isBackgroundReconcile: boolean,
-      ): Promise<{ verified: boolean; value: undefined }> => {
+      ): Promise<{ verified: boolean; value: boolean }> => {
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return { verified: false, value: undefined };
+          return { verified: false, value: false };
         }
 
         const authTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
@@ -3993,7 +3997,7 @@ export function useAgendaStudioController({
           deferRevisionRecord: true,
         });
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return { verified: false, value: undefined };
+          return { verified: false, value: false };
         }
 
         assertRevisionAdvancedOrCorrelatedNoop(capturedRev, authTree.revisions.get(capturedRootId), ackEnv);
@@ -4034,13 +4038,13 @@ export function useAgendaStudioController({
         invalidateTemplateConfirmationLocally(capturedRootId, capturedMeta.business_version);
         await registry.refresh?.();
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return { verified: true, value: undefined };
+          return { verified: true, value: false };
         }
         if (!isBackgroundReconcile) {
           setSelectedItemId(verifiedNewId);
           setSaveStatusState("saved");
         }
-        return { verified: true, value: undefined };
+        return { verified: true, value: true };
       };
 
       let rpcAckEnvelope: AddItemRpcAck | undefined;
@@ -4088,13 +4092,17 @@ export function useAgendaStudioController({
         }
       }
 
-      await runWithCoordinatedAck(coordinatedHandle, () =>
+      return await runWithCoordinatedAck(coordinatedHandle, () =>
         verifyAddItem(rpcAckEnvelope, coordinatedHandle?.capturedExpectedRevision ?? prevRootRevStr, false),
       );
     } catch (error) {
       if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
-        toast.error(error instanceof Error ? error.message : "Could not add agenda item.");
+        const message = error instanceof Error ? error.message : "Could not add agenda item.";
+        setSaveStatusState("failed");
+        setActionError(message);
+        toast.error(message);
       }
+      return false;
     } finally {
       writeInFlight.current = false;
       setSaving(false);
