@@ -23,6 +23,7 @@ studio_migration_names = {
     "20261211125336_convay_agenda_studio_phase2_3_disabled_foundation.sql",
     "20261211125623_convay_agenda_studio_private_buckets.sql",
     "20261219151821_convay_agenda_draft_list_child_count.sql",
+    "20261219153000_convay_agenda_c05_browser_activation.sql",
 }
 migration_selector = 'migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))'
 assert source.count(migration_selector) == 1, "Bootstrap migration selection changed"
