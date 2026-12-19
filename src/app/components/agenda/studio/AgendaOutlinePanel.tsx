@@ -23,7 +23,7 @@ export interface AgendaOutlinePanelProps {
   busy: boolean;
   onCollapsePanel?: () => void;
   onSelectItem: (itemId: string) => void;
-  onAddItem: (parentId: string) => void;
+  onAddItem: (parentId: string) => Promise<boolean>;
   onRenameItem: (itemId: string, nextTitle: string) => void;
   onDuplicateItem: (itemId: string) => void;
   onMoveDrop: (sourceId: string, targetId: string, placement: DropPlacement) => void;
@@ -158,8 +158,9 @@ export function AgendaOutlinePanel({
               type="button"
               aria-label={copy.addItem}
               onClick={() => {
-                onAddItem(rootId);
-                setLiveAnnouncement("Added new agenda item");
+                void Promise.resolve(onAddItem(rootId)).then((saved) => {
+                  if (saved) setLiveAnnouncement("Added new agenda item");
+                });
               }}
               disabled={busy}
               style={{
@@ -464,8 +465,9 @@ export function AgendaOutlinePanel({
                       type="button"
                       role="menuitem"
                       onClick={() => {
-                        onAddItem(node.item.id);
-                        setLiveAnnouncement(`Added item under ${node.item.agenda_title}`);
+                        void Promise.resolve(onAddItem(node.item.id)).then((saved) => {
+                          if (saved) setLiveAnnouncement(`Added item under ${node.item.agenda_title}`);
+                        });
                         setMenuOpenId(null);
                       }}
                       style={menuBtnStyle()}
