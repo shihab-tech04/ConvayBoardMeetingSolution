@@ -25,6 +25,9 @@ studio_migration_names = {
     "20261219151821_convay_agenda_draft_list_child_count.sql",
     "20261219153932_convay_agenda_c05_browser_activation.sql",
 }
+policy_migrations = list((candidate / "supabase/migrations").glob("*_convay_agenda_supporting_document_policy.sql"))
+assert len(policy_migrations) == 1
+studio_migration_names.add(policy_migrations[0].name)
 migration_selector = 'migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))'
 assert source.count(migration_selector) == 1, "Bootstrap migration selection changed"
 source = source.replace(
