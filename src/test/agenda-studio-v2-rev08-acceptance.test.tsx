@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { applyFixtureHierarchyMutation } from "./helpers/agendaStudioHierarchyFixture";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import type {
@@ -809,7 +810,6 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
         }
         if (op === "item_mutate") {
           const args = req.args as Record<string, unknown>;
-          const subAction = String(args.sub_action ?? "");
           const action = String(args.action ?? "");
           serverRootRev = bumpDecimal(serverRootRev);
           itemRevs.set("AGD-R1", serverRootRev);
@@ -859,103 +859,15 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
               data: { created_ids: [newId], revision: serverRootRev },
             };
           }
-          if (subAction === "rename") {
-            const id = String(args.item_id ?? "");
-            const nextTitle = String(args.agenda_title ?? "");
-            const idx = serverItems.findIndex((x) => x.id === id);
-            if (idx >= 0) {
-              serverItems[idx] = { ...serverItems[idx], agenda_title: nextTitle };
-              itemRevs.set(id, serverRootRev);
-            }
-            return {
-              ok: true,
-              request_id: req.request_id,
-              operation: op,
-              root_id: "AGD-R1",
-              version_no: 1,
-              tenant_id: "T-1",
-              revision: serverRootRev,
-              status: "committed",
-              data: { item_id: id, revision: serverRootRev },
-            };
-          }
-          if (subAction === "duplicate") {
-            const ops = (args.operations as Array<{ action?: string; record_id?: string; payload?: Record<string, unknown> }>) ?? [];
-            let firstId = "AGD-C3";
-            for (const opItem of ops) {
-              const p = (opItem.payload ?? {}) as Record<string, unknown>;
-              if (opItem.action === "insert" || opItem.action === "create") {
-                const dupId = String(opItem.record_id ?? p.id ?? firstId);
-                if (firstId === "AGD-C3") firstId = dupId;
-                serverItems.push({
-                  ...child1,
-                  ...(p as Partial<AgendaSubmission>),
-                  id: dupId,
-                  agenda_id: dupId,
-                });
-                itemRevs.set(dupId, serverRootRev);
-              } else if (opItem.action === "update" && opItem.record_id) {
-                const idx = serverItems.findIndex((x) => x.id === opItem.record_id);
-                if (idx >= 0) {
-                  serverItems[idx] = { ...serverItems[idx], ...(p as Partial<AgendaSubmission>) };
-                  itemRevs.set(opItem.record_id, serverRootRev);
-                }
-              }
-            }
-            return {
-              ok: true,
-              request_id: req.request_id,
-              operation: op,
-              root_id: "AGD-R1",
-              version_no: 1,
-              tenant_id: "T-1",
-              revision: serverRootRev,
-              status: "committed",
-              data: { item_id: firstId, revision: serverRootRev },
-            };
-          }
-          if (subAction === "reorder") {
-            const updates = (args.updates as Array<{ id: string; parent_agenda_id?: string | null; agenda_level?: number; display_order: number }>) ?? [];
-            for (const u of updates) {
-              const idx = serverItems.findIndex((x) => x.id === u.id);
-              if (idx >= 0) {
-                serverItems[idx] = {
-                  ...serverItems[idx],
-                  ...(u.parent_agenda_id !== undefined ? { parent_agenda_id: u.parent_agenda_id ?? undefined } : {}),
-                  ...(u.agenda_level !== undefined ? { agenda_level: u.agenda_level } : {}),
-                  display_order: u.display_order,
-                };
-                itemRevs.set(u.id, serverRootRev);
-              }
-            }
-            return {
-              ok: true,
-              request_id: req.request_id,
-              operation: op,
-              root_id: "AGD-R1",
-              version_no: 1,
-              tenant_id: "T-1",
-              revision: serverRootRev,
-              status: "committed",
-              data: { revision: serverRootRev },
-            };
-          }
-          if (subAction === "remove") {
-            const targetId = String(args.item_id ?? "");
-            serverItems = serverItems.filter((x) => x.id !== targetId && x.parent_agenda_id !== targetId);
-            itemRevs.delete(targetId);
-            return {
-              ok: true,
-              request_id: req.request_id,
-              operation: op,
-              root_id: "AGD-R1",
-              version_no: 1,
-              tenant_id: "T-1",
-              revision: serverRootRev,
-              status: "committed",
-              data: { revision: serverRootRev },
-            };
-          }
+          const mutation = applyFixtureHierarchyMutation(serverItems, args);
+          serverItems = mutation.items;
+          for (const item of serverItems) itemRevs.set(item.id, serverRootRev);
+          for (const id of mutation.deletedIds) itemRevs.delete(id);
+          return {
+            ok: true, request_id: req.request_id, operation: op, root_id: "AGD-R1",
+            version_no: 1, tenant_id: "T-1", revision: serverRootRev, status: "committed",
+            data: { created_ids: mutation.createdIds, copy_map: mutation.copyMap, deleted_ids: mutation.deletedIds },
+          };
         }
         if (op === "template_confirm") {
           serverRootRev = bumpDecimal(serverRootRev);

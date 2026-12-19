@@ -2848,7 +2848,7 @@ export function Register4ListPage({
             onBackToRegister={studio.returnToRegister}
             onSaveDraft={() => void studio.handleHeaderSaveDraft()}
             onGoToTemplates={() => void studio.goToTemplates()}
-            onAddItem={(pid) => void studio.handleAddItem(pid)}
+            onAddItem={(pid) => studio.handleAddItem(pid)}
             onRenameItem={(id, title) => void studio.handleRenameItem(id, title)}
             onDuplicateItem={(id) => void studio.handleDuplicateItem(id)}
             onMoveDrop={studio.handleMoveDrop}

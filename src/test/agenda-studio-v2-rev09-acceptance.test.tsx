@@ -818,9 +818,9 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
             data: { created_ids: [payload.id], revision: nextRev },
           };
         }
-        if (op === "item_mutate" && req.args?.sub_action === "rename") {
-          const itemId = String(req.args.item_id ?? "");
-          const title = String(req.args.agenda_title ?? "");
+        if (op === "item_mutate" && req.args?.action === "rename") {
+          const itemId = String(req.args.source_id ?? "");
+          const title = String(req.args.title ?? "");
           const nextRev = String(BigInt(revMap.get("AGD-R1") ?? "10") + 1n);
           serverItems = serverItems.map((it) => (it.id === itemId ? { ...it, agenda_title: title } : it));
           revMap.set(itemId, nextRev);
@@ -1515,9 +1515,9 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
             data: { created_ids: [payload.id], revision: nextRev },
           };
         }
-        if (op === "item_mutate" && req.args?.sub_action === "rename") {
-          const itemId = String(req.args.item_id ?? "");
-          const title = String(req.args.agenda_title ?? "");
+        if (op === "item_mutate" && req.args?.action === "rename") {
+          const itemId = String(req.args.source_id ?? "");
+          const title = String(req.args.title ?? "");
           const nextRev = String(BigInt(revMap.get("AGD-R1") ?? "10") + 1n);
           serverItems = serverItems.map((it) => (it.id === itemId ? { ...it, agenda_title: title } : it));
           revMap.set(itemId, nextRev);
@@ -1652,7 +1652,7 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
               onBackToRegister={studio.returnToRegister}
               onSaveDraft={() => void studio.handleHeaderSaveDraft()}
               onGoToTemplates={() => void studio.goToTemplates()}
-              onAddItem={(pid) => void studio.handleAddItem(pid)}
+              onAddItem={(pid) => studio.handleAddItem(pid)}
               onRenameItem={(id, title) => void studio.handleRenameItem(id, title)}
               onDuplicateItem={(id) => void studio.handleDuplicateItem(id)}
               onMoveDrop={studio.handleMoveDrop}
