@@ -102,7 +102,7 @@ BEGIN;
 UPDATE convay_private.tenant_memberships SET membership_role='tenant_admin'
  WHERE tenant_id='{tenant}' AND user_id='{maker_id}';
 INSERT INTO public.convay_role_permissions(role_id,permission_id)
- VALUES ('{maker_role}','gov_body_view'),('{maker_role}','gov_body_manage'),
+ VALUES ('{maker_role}','gov_body_view'),('{maker_role}','gov_body_manage'),('{maker_role}','agd_approve'),
         ('{checker_role}','gov_body_view') ON CONFLICT DO NOTHING;
 UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true WHERE singleton;
 UPDATE convay_private.studio_tenant_activation SET enabled=true WHERE tenant_id='{tenant}';
