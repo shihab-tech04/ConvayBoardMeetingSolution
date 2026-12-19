@@ -878,6 +878,7 @@ export interface AuthoritativeDraftListRow {
   reference: string;
   updated_at: string;
   status: "Draft";
+  child_count: number | null;
 }
 
 export type AuthoritativeDraftListResult =
@@ -1032,6 +1033,7 @@ export async function fetchAuthoritativeDraftList(params: {
     const reference = typeof rec.reference === "string" ? rec.reference : "";
     const updatedAt = typeof rec.updated_at === "string" ? rec.updated_at.trim() : "";
     const status = typeof rec.status === "string" ? rec.status.trim() : "";
+    const childCount = rec.child_count == null ? null : rec.child_count;
     if (
       !rootId ||
       typeof verNo !== "number" ||
@@ -1039,7 +1041,8 @@ export async function fetchAuthoritativeDraftList(params: {
       verNo < 1 ||
       !revStr ||
       !updatedAt ||
-      status !== "Draft"
+      status !== "Draft" ||
+      (childCount !== null && (typeof childCount !== "number" || !Number.isSafeInteger(childCount) || childCount < 0))
     ) {
       return {
         ok: false,
@@ -1064,6 +1067,7 @@ export async function fetchAuthoritativeDraftList(params: {
       reference,
       updated_at: updatedAt,
       status: "Draft",
+      child_count: childCount as number | null,
     });
   }
 

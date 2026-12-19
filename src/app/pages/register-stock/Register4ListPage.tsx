@@ -1316,7 +1316,7 @@ export function Register4ListPage({
       seenKeys.add(row.root_id);
       const makerName = resolveUserName(currentUser.id);
       const existingRegEntry = authorizedEntryById.get(row.root_id);
-      const childCount = existingRegEntry ? existingRegEntry.proj.displayedItems.length : 0;
+      const childCount = row.child_count;
       const confidentiality = existingRegEntry?.proj.displayedRoot.confidentiality ?? "";
       out.push({
         id: row.root_id,
@@ -1326,7 +1326,7 @@ export function Register4ListPage({
         approval_progress_display: "—",
         next_action_display: "Continue Draft",
         child_count: childCount,
-        child_count_display: `${childCount} child${childCount !== 1 ? " agendas" : " agenda"}`,
+        child_count_display: childCount === null ? "" : `${childCount} child${childCount !== 1 ? " agendas" : " agenda"}`,
         owner_name: makerName,
         total_duration: "—",
         doc_count: 0,
@@ -1336,7 +1336,7 @@ export function Register4ListPage({
         purpose_filter: "",
         _purpose_values: [],
         updated_at_display: formatDate(row.updated_at),
-        has_children: childCount > 0 ? "Yes" : "No",
+        has_children: childCount === null ? "" : childCount > 0 ? "Yes" : "No",
         _search: `${row.title} ${row.reference} ${makerName}`.toLowerCase(),
         _authoritative_draft: true,
         _draft_version_no: row.version_no,
