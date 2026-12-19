@@ -37,6 +37,32 @@ sql("NOTIFY pgrst,'reload schema';")
 time.sleep(2)
 print("STUDIO_PHASE2_FULL_SOURCE_INSTALL_ROLLBACK_AND_ACL_PASS", flush=True)
 
+# Rehearse the exact Library type policy against a disposable active tenant.
+# The migration must be repeatable and leave all runtime activation flags alone.
+policy_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_supporting_document_policy.sql"))
+assert len(policy_files) == 1
+policy_sql = policy_files[0].read_text()
+sql(f"""
+BEGIN;
+INSERT INTO storage.buckets(id,name,public,file_size_limit)
+ VALUES('convay-documents','convay-documents',false,15728640)
+ ON CONFLICT(id) DO UPDATE SET public=false;
+UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true WHERE singleton;
+UPDATE convay_private.studio_tenant_activation SET enabled=true WHERE tenant_id='{tenant}';
+{policy_sql}
+{policy_sql}
+DO $test$ BEGIN
+ IF (SELECT count(*) FROM convay_private.studio_publication_policy
+     WHERE tenant_id='{tenant}' AND enabled AND doc_type='Supporting Document')<>1
+ OR EXISTS (SELECT 1 FROM convay_private.studio_runtime_contract
+     WHERE phase2_workflow_enabled OR phase2_publication_enabled OR phase2_notification_delivery_enabled)
+ THEN RAISE EXCEPTION 'Library policy changed runtime gates or type'; END IF;
+END $test$;
+ROLLBACK;
+""")
+assert sql("select count(*) from convay_private.studio_publication_policy;",tuples=True)=="0"
+print("STUDIO_LIBRARY_POLICY_REPLAY_AND_ROLLBACK_PASS", flush=True)
+
 req = {"request_id":rid(), "root_id":None,"version_no":None,"expected_revision":None,"tenant_id":tenant,"args":{}}
 for token in (mt,ct):
     cap=public_studio(token,"capabilities",req)["data"]
