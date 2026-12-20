@@ -229,7 +229,7 @@ END $test$;
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub','{maker_id}',true);
 DO $test$
-DECLARE body_id text; draft_id text; draft jsonb; ctx jsonb; item_rev bigint;
+DECLARE body_id text; draft_id text; draft jsonb; ctx jsonb; item_rev bigint; child_id text; applied jsonb;
 BEGIN
  SELECT record_id INTO STRICT draft_id FROM public.convay_entity_records
   WHERE entity_key='bms.agenda' AND tenant_id='{tenant}' AND payload->>'agenda_title'='Preparation without governance';
@@ -256,6 +256,32 @@ BEGIN
   PERFORM convay_private.studio_ai_context('{maker_id}',draft_id,1,draft_id,item_rev+1,'gemini','gemini-3.8-flash','current_item');
   RAISE EXCEPTION 'Stale item revision was allowed AI context';
  EXCEPTION WHEN serialization_failure THEN NULL; END;
+ -- Build and save a real child row, then verify AI receives the selected child
+ -- fields rather than accidentally reusing root metadata.
+ applied:=convay_private.studio_apply_hierarchy('{tenant}',draft_id,1,
+  to_jsonb(draft->'revisions'->>draft_id),
+  jsonb_build_object('action','add','title','QA child context','target_parent_id',draft_id,
+   'revisions',draft->'revisions'));
+ child_id:=applied->'created_ids'->>0;
+ IF child_id IS NULL THEN RAISE EXCEPTION 'Child context fixture creation failed'; END IF;
+ applied:=convay_private.studio_save_batch('{tenant}',draft_id,1,
+  to_jsonb(applied->'revisions'->>draft_id),
+  jsonb_build_array(jsonb_build_object('item_id',child_id,'expected_revision',applied->'revisions'->child_id,
+   'field_patch',jsonb_build_object('agenda_category','Operations','background_summary','Child-only background',
+    'estimated_duration','15 min'))),NULL);
+ SELECT revision INTO STRICT item_rev FROM public.convay_entity_records
+  WHERE entity_key='bms.agenda' AND tenant_id='{tenant}' AND record_id=child_id;
+ ctx:=convay_private.studio_ai_context('{maker_id}',draft_id,1,child_id,item_rev,'gemini','gemini-3.8-flash','current_item')->'context';
+ IF ctx->>'title' IS DISTINCT FROM 'QA child context'
+  OR ctx->>'backgroundSummary' IS DISTINCT FROM 'Child-only background'
+  OR ctx->>'category' IS DISTINCT FROM 'Operations'
+  OR ctx->>'duration' IS DISTINCT FROM '15 min' THEN
+  RAISE EXCEPTION 'Selected child AI context mismatch: %',ctx; END IF;
+ ctx:=convay_private.studio_ai_context('{maker_id}',draft_id,1,child_id,item_rev,'gemini','gemini-3.8-flash','full_agenda')->'context';
+ IF ctx->>'title' IS DISTINCT FROM 'QA child context'
+  OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(ctx->'fullAgenda') x WHERE x->>'title'='QA child context')
+  OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(ctx->'fullAgenda') x WHERE x->>'title'='Updated setup') THEN
+  RAISE EXCEPTION 'Authorized full-agenda context mismatch: %',ctx; END IF;
  draft:=jsonb_set(draft,'{{items}}',jsonb_build_array(jsonb_build_object('id','qa-child',
   'agenda_title','QA topic','purpose','For Discussion','confidentiality','Internal',
   'voting_required','No','estimated_duration','10 min','description','QA description')));
