@@ -1,6 +1,7 @@
 // C07 transport; deployment requires the independently certified renderer.
 // No browser PDF, user-selected storage URL, or client-supplied actor.
 import {submitCertifiedAgenda} from "./agenda_studio_submission.ts";
+import {AgendaRendererError} from "./agenda_studio_submission_renderer_transport.ts";
 type Json=Record<string,unknown>;
 type Deps=Parameters<typeof submitCertifiedAgenda>[0];
 type Config={origin:string;serviceKey:string;allowedOrigin:string;render:Deps["render"];fetcher?:typeof fetch};
@@ -62,6 +63,6 @@ export function createAgendaSubmissionServer(config:Config):(request:Request)=>P
   if(!object(input)||Object.keys(input).some(k=>!["p_operation","p_request","p_locale"].includes(k))||input.p_operation!=="send_submit"||!object(input.p_request)||!(input.p_locale==="en"||input.p_locale==="bn")||Object.keys(input.p_request).some(k=>!["request_id","root_id","version_no","expected_revision","tenant_id","args"].includes(k)))return reply(400,{ok:false,code:"INVALID_REQUEST"});
   let stage="request_validation";
   try{return reply(200,await submitCertifiedAgenda(deps,actor,input.p_request,input.p_locale,s=>{stage=s;}));}
-  catch{console.error(JSON.stringify({event:"convay_agenda_submit_failure",stage}));return reply(409,{ok:false,code:"SUBMISSION_NOT_CONFIRMED",retryable:true});}
+  catch(e){console.error(JSON.stringify({event:"convay_agenda_submit_failure",stage,...(e instanceof AgendaRendererError?{renderer:e.category}:{})}));return reply(409,{ok:false,code:"SUBMISSION_NOT_CONFIRMED",retryable:true});}
  };
 }

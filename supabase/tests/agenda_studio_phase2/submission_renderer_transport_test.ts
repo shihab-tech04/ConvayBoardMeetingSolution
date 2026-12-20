@@ -1,4 +1,4 @@
-import {createRemoteAgendaRenderer} from "../../functions/_shared/agenda_studio_submission_renderer_transport.ts";
+import {AgendaRendererError,createRemoteAgendaRenderer} from "../../functions/_shared/agenda_studio_submission_renderer_transport.ts";
 const h="a".repeat(64),claim={render_sha256:h,presentation:{renderer_revision:"fixture"}};
 const bytes=new TextEncoder().encode("%PDF-1.7\nfixture\n%%EOF");
 const token="fixture-token-00000000000000000000000";
@@ -20,5 +20,16 @@ for(const mode of ["exact","wrong-hash","wrong-revision","wrong-type","failure",
 Deno.test("C07 refuses untrusted origin and absent secret",()=>{
  for(const config of [{origin:"http://renderer.example",token},{origin:"https://renderer.example/path",token},{origin:"https://renderer.example",token:"short"}]){
   let rejected=false;try{createRemoteAgendaRenderer(config);}catch{rejected=true;}assert(rejected,"unsafe configuration accepted");
+ }
+});
+Deno.test("C07 reports only safe renderer failure categories",async()=>{
+ for(const [expected,fetcher] of [
+  ["network",async()=>{throw Error("private upstream detail");}],
+  ["http_503",async()=>new Response("private upstream detail",{status:503})],
+  ["headers",async()=>new Response(bytes,{headers:{"Content-Type":"text/plain"}})]
+ ] as [string,typeof fetch][]){
+  const render=createRemoteAgendaRenderer({origin:"https://renderer.example",token,fetcher});
+  let category="";try{await render(claim);}catch(e){if(e instanceof AgendaRendererError)category=e.category;}
+  assert(category===expected,"unsafe or incorrect diagnostic");
  }
 });
