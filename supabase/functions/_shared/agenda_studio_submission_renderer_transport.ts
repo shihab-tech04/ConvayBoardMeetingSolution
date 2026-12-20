@@ -7,10 +7,31 @@ export class AgendaRendererError extends Error {
  constructor(readonly category:string){super("Certified render unavailable");}
 }
 const transient = new Set(["network","timeout","body","http_502","http_503","http_504"]);
-export function createRemoteAgendaRenderer(config:{origin:string;token:string;fetcher?:typeof fetch}){
+export function createRemoteAgendaRenderer(config:{origin:string;token:string;fetcher?:typeof fetch;now?:()=>number;sleep?:(ms:number)=>Promise<void>}){
  const url=new URL(config.origin);
  if(url.protocol!=="https:"||url.origin!==config.origin||url.username||url.password||config.token.length<32||/[\r\n]/.test(config.token))throw Error("Uncertified renderer configuration");
  const send=config.fetcher??fetch;
+ const now=config.now??Date.now;
+ const sleep=config.sleep??((ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms)));
+ // The hosting instance can wake before its synthetic certification finishes.
+ // Probe the fixed readiness endpoint without sending a credential or agenda.
+ const waitUntilReady=async(deadline:number)=>{
+  let delay=1500;
+  while(now()<deadline){
+   try{
+    const r=await send(url.origin+"/readyz",{method:"GET",redirect:"error",signal:AbortSignal.timeout(Math.max(1,Math.min(5000,deadline-now())))});
+    if(r.headers.get("content-type")?.includes("application/json")){
+     const state=await r.json();
+     if(r.ok&&state?.status==="ready")return;
+     if(state?.status==="certification_failed"||state?.status==="configuration_required")throw new AgendaRendererError("configuration");
+    }else{await r.body?.cancel();}
+   }catch(e){if(e instanceof AgendaRendererError)throw e;}
+   const remaining=deadline-now();
+   if(remaining<=0)break;
+   await sleep(Math.min(delay,remaining));delay=Math.min(delay+1500,8000);
+  }
+  throw new AgendaRendererError("renderer_starting");
+ };
  const renderOnce=async(claim:Json,timeoutMs:number)=>{
   const p=claim.presentation as Json|undefined;
   if(!p||typeof claim.render_sha256!=="string"||!hash.test(claim.render_sha256)||typeof p.renderer_revision!=="string"||!p.renderer_revision||p.renderer_revision.length>180)throw Error("Invalid render claim");
@@ -32,12 +53,23 @@ export function createRemoteAgendaRenderer(config:{origin:string;token:string;fe
  // Rendering is read-only and precedes every artifact or submission write.
  // Retry only transient transport failures, within the Edge wall-clock budget.
  return async(claim:Json)=>{
-  const deadline=Date.now()+115000;
-  try{return await renderOnce(claim,Math.min(65000,deadline-Date.now()));}
+  const deadline=now()+120000;
+  try{return await renderOnce(claim,Math.min(65000,deadline-now()));}
   catch(e){
    if(!(e instanceof AgendaRendererError)||!transient.has(e.category))throw e;
-   await new Promise<void>(resolve=>setTimeout(resolve,500));
-   const remaining=deadline-Date.now();
+   if(e.category==="http_503"){
+    for(let attempt=0;attempt<3;attempt++){
+     await waitUntilReady(deadline);
+     const remaining=deadline-now();if(remaining<=0)throw new AgendaRendererError("renderer_starting");
+     try{return await renderOnce(claim,Math.min(65000,remaining));}
+     catch(next){
+      if(!(next instanceof AgendaRendererError)||next.category!=="http_503"||attempt===2)throw next;
+      await sleep(Math.min(1000,Math.max(1,deadline-now())));
+     }
+    }
+   }
+   await sleep(500);
+   const remaining=deadline-now();
    if(remaining<=0)throw e;
    return await renderOnce(claim,Math.min(65000,remaining));
   }

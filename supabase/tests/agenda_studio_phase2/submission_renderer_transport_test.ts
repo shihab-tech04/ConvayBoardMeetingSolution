@@ -37,7 +37,8 @@ Deno.test("C07 retries transient rendering once before any artifact write",async
  const headers={"Content-Type":"application/pdf","x-convay-render-sha256":h,"x-convay-renderer-revision":"fixture"};
  for(const failure of ["network","http"]){
   let called=0;
-  const fetcher:typeof fetch=async()=>{
+  const fetcher:typeof fetch=async(url)=>{
+   if(String(url).endsWith("/readyz"))return Response.json({status:"ready"});
    called++;
    if(called===1){if(failure==="network")throw Error("upstream unavailable");return new Response(null,{status:503});}
    return new Response(bytes,{headers});
@@ -50,4 +51,29 @@ Deno.test("C07 retries transient rendering once before any artifact write",async
  try{await createRemoteAgendaRenderer({origin:"https://renderer.example",token,fetcher})(claim);}
  catch(e){if(e instanceof AgendaRendererError)category=e.category;}
  assert(called===2&&category==="http_502","retry must stop after two attempts");
+});
+Deno.test("C07 waits for cold renderer certification without sending credentials",async()=>{
+ const headers={"Content-Type":"application/pdf","x-convay-render-sha256":h,"x-convay-renderer-revision":"fixture"};
+ let clock=0,posts=0,probes=0;
+ const fetcher:typeof fetch=async(url,init)=>{
+  if(String(url)==="https://renderer.example/readyz"){
+   probes++;assert(!new Headers(init?.headers).has("authorization")&&!init?.body,"private data in readiness probe");
+   return Response.json({status:probes<4?"checking":"ready"},{status:probes<4?503:200});
+  }
+  posts++;return posts===1?new Response(null,{status:503}):new Response(bytes,{headers});
+ };
+ const result=await createRemoteAgendaRenderer({origin:"https://renderer.example",token,fetcher,now:()=>clock,sleep:async(ms)=>{clock+=ms;}})(claim);
+ assert(posts===2&&probes===4&&clock>0&&result.bytes.length===bytes.length,"cold start did not recover");
+});
+Deno.test("C07 stops cold-start polling at the deadline and on failed certification",async()=>{
+ for(const state of ["checking","certification_failed"]){
+  let clock=0,posts=0,category="";
+  const fetcher:typeof fetch=async(url)=>{
+   if(String(url).endsWith("/readyz"))return Response.json({status:state},{status:503});
+   posts++;return new Response(null,{status:503});
+  };
+  try{await createRemoteAgendaRenderer({origin:"https://renderer.example",token,fetcher,now:()=>clock,sleep:async(ms)=>{clock+=ms;}})(claim);}
+  catch(e){if(e instanceof AgendaRendererError)category=e.category;}
+  assert(posts===1&&category===(state==="checking"?"renderer_starting":"configuration"),"unsafe or unbounded cold-start retry");
+ }
 });
