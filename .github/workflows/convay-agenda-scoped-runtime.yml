@@ -1,0 +1,31 @@
+name: Convay Agenda scoped runtime
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  scoped-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verify scoped runtime and worker boundaries
+        run: node --import tsx --test scripts/agenda-renderer/scoped-runtime.test.ts
+      - name: Check renderer startup source
+        run: |
+          node --check services/agenda-renderer/container-entry.mjs
+          node --check services/agenda-renderer/production-verifier.mjs
+          node --test scripts/agenda-renderer/deployed-certification.test.mjs

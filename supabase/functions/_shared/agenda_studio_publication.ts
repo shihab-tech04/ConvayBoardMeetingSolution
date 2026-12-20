@@ -92,9 +92,15 @@ export function createAgendaPublicationServer(config:{origin:string;serviceKey:s
   const reply=(status:number,data:unknown)=>new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
   if(req.method!=="POST")return reply(405,{code:"METHOD_NOT_ALLOWED"});
   const bearer=req.headers.get("authorization")?.match(/^Bearer ([^\s]+)$/i)?.[1]??"";
-  // Compare fixed-size digests, never accept a user JWT or caller-supplied path.
+  // The scheduler has a scoped credential. It may drain bounded queues only.
   const x=await digest(new TextEncoder().encode(bearer)),y=await digest(new TextEncoder().encode(key));let diff=0;for(let i=0;i<x.length;i++)diff|=x.charCodeAt(i)^y.charCodeAt(i);
-  if(diff!==0)return reply(403,{code:"FORBIDDEN"});
+  let scoped=false;
+  if(diff!==0){
+   if(!/^[a-f0-9]{64}$/.test(bearer))return reply(403,{code:"FORBIDDEN"});
+   try{scoped=(await deps.rpc("convay_agenda_worker_authorized_v1",{p_token:bearer}))===true;}
+   catch{return reply(403,{code:"FORBIDDEN"});}
+   if(!scoped)return reply(403,{code:"FORBIDDEN"});
+  }
   try{
    if(!req.body)return reply(400,{code:"VALIDATION"});
    const reader=req.body.getReader();const buf=new Uint8Array(1024);let at=0;
@@ -109,6 +115,7 @@ export function createAgendaPublicationServer(config:{origin:string;serviceKey:s
     if(typeof input.limit!=="number"||!Number.isInteger(input.limit)||input.limit<1||input.limit>3)return reply(400,{code:"VALIDATION"});
     return reply(200,await publishDueAgendaAttachments(deps,input.limit));
    }
+   if(scoped)return reply(403,{code:"FORBIDDEN"});
    if(!object(input)||Object.keys(input).length!==2||typeof input.tenant_id!=="string"||!uuid.test(input.tenant_id)||typeof input.upload_id!=="string"||!uuid.test(input.upload_id))return reply(400,{code:"VALIDATION"});
    return reply(200,await publishAgendaAttachment(deps,input.tenant_id,input.upload_id));
   }catch{return reply(503,{code:"PUBLICATION_PENDING"});}
