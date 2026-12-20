@@ -23,6 +23,7 @@ studio_migration_names = {
     "20261211125336_convay_agenda_studio_phase2_3_disabled_foundation.sql",
     "20261211125623_convay_agenda_studio_private_buckets.sql",
     "20261219151821_convay_agenda_draft_list_child_count.sql",
+  ("20261220170000_convay_agenda_hierarchy_owner_stamp.sql","c124602360b8691ab402ffc78684072022cca5c3a5c8e1c50c62e65778626b3a"),
     "20261219153932_convay_agenda_c05_browser_activation.sql",
 }
 policy_migrations = list((candidate / "supabase/migrations").glob("*_convay_agenda_supporting_document_policy.sql"))
@@ -46,7 +47,7 @@ lite_migrations = list((candidate / "supabase/migrations").glob("*_convay_agenda
 assert len(lite_migrations) == 1
 studio_migration_names.add(lite_migrations[0].name)
 for pattern in ("*_convay_agenda_scoped_runtime.sql", "*_convay_agenda_owner_presenter.sql",
-                "*_convay_agenda_ai_item_context.sql"):
+                "*_convay_agenda_ai_item_context.sql", "*_convay_agenda_hierarchy_owner_stamp.sql"):
     studio_migration_names.update(p.name for p in (candidate / "supabase/migrations").glob(pattern))
     studio_migration_names.update(p.name for p in (base_root / "supabase/migrations").glob(pattern))
 # A PR may align the filename with the hosted migration version. Exclude the
