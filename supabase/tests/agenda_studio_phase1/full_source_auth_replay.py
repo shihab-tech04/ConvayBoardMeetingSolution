@@ -42,6 +42,9 @@ studio_migration_names.add(setup_migrations[0].name)
 scheduler_migrations = list((candidate / "supabase/migrations").glob("*_convay_agenda_delivery_schedule.sql"))
 assert len(scheduler_migrations) == 1
 studio_migration_names.add(scheduler_migrations[0].name)
+lite_migrations = list((candidate / "supabase/migrations").glob("*_convay_agenda_gemini_lite_policy.sql"))
+assert len(lite_migrations) == 1
+studio_migration_names.add(lite_migrations[0].name)
 migration_selector = 'migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))'
 assert source.count(migration_selector) == 1, "Bootstrap migration selection changed"
 source = source.replace(

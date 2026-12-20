@@ -6,6 +6,16 @@ import {extractAgendaOfficeText} from "./agenda_studio_office_verification.ts";
 import {extractAgendaPdfText} from "./agenda_studio_pdf_extraction.ts";
 const AI_ATTACHMENT_MIMES=new Set(["application/pdf","text/plain","text/csv","application/csv","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.openxmlformats-officedocument.presentationml.presentation"]);
 type Model = {provider:"gemini"|"openai";model:string;key:string};
+
+// Policy still decides which models an actor can use. Prefer the fast drafting
+// model when the configured Gemini key also supports the existing model.
+export function configuredGeminiModels(model:string,key:string):Model[]{
+ if(!model||!key)return [];
+ return [
+  ...(model==="gemini-3.8-flash"?[{provider:"gemini" as const,model:"gemini-3.5-flash-lite",key}]:[]),
+  {provider:"gemini",model,key},
+ ];
+}
 type Json = Record<string,unknown>;
 type Dependencies = {
   models:Model[];
@@ -73,7 +83,7 @@ async function generate(fetcher:typeof fetch,m:Model,action:string,message:strin
    body:JSON.stringify({model:m.model,messages:[{role:"system",content:instruction},{role:"user",content:input}],max_completion_tokens:max,store:false,stream:false}),signal,redirect:"error"});
  }else{
   response=await fetcher("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(m.model)+":generateContent",{method:"POST",headers:{"x-goog-api-key":m.key,"Content-Type":"application/json"},
-   body:JSON.stringify({systemInstruction:{parts:[{text:instruction}]},contents:[{role:"user",parts:[{text:input}]}],generationConfig:{maxOutputTokens:max,...(m.model==="gemini-3.8-flash"?{thinkingConfig:{thinkingLevel:"LOW"}}:{})}}),signal,redirect:"error"});
+   body:JSON.stringify({systemInstruction:{parts:[{text:instruction}]},contents:[{role:"user",parts:[{text:input}]}],generationConfig:{maxOutputTokens:max,...(m.model==="gemini-3.8-flash"?{thinkingConfig:{thinkingLevel:"LOW"}}:m.model==="gemini-3.5-flash-lite"?{thinkingConfig:{thinkingLevel:"MINIMAL"}}:{})}}),signal,redirect:"error"});
  }
  if(!response.ok){await response.body?.cancel();return fail(response.status===429?429:503,response.status===429?"AI quota exceeded.":"AI provider unavailable. Manual writing remains available.");}
  const body=JSON.parse(await bounded(response));

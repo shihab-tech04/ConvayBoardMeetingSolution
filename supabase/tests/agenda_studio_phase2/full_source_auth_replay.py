@@ -85,6 +85,30 @@ ROLLBACK;
 assert sql("select count(*) from convay_private.studio_ai_processing;",tuples=True)=="0"
 print("STUDIO_GEMINI_POLICY_REPLAY_AND_ROLLBACK_PASS", flush=True)
 
+# Flash-Lite may be added only to the existing authorized Gemini tenant.
+lite_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_gemini_lite_policy.sql"))
+assert len(lite_files) == 1
+lite_sql = lite_files[0].read_text()
+sql(f"""
+BEGIN;
+UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true WHERE singleton;
+UPDATE convay_private.studio_tenant_activation SET enabled=true WHERE tenant_id='{tenant}';
+{gemini_sql}
+{lite_sql}
+{lite_sql}
+DO $test$ BEGIN
+ IF (SELECT count(*) FROM convay_private.studio_ai_processing WHERE tenant_id='{tenant}'
+  AND provider='gemini' AND model IN ('gemini-3.8-flash','gemini-3.5-flash-lite')
+  AND enabled AND NOT attachment_analysis_enabled)<>2
+ OR EXISTS(SELECT 1 FROM convay_private.studio_ai_processing WHERE tenant_id<>'{tenant}')
+ OR EXISTS(SELECT 1 FROM convay_private.studio_runtime_contract WHERE phase2_workflow_enabled OR phase2_publication_enabled)
+ THEN RAISE EXCEPTION 'Flash-Lite policy changed an unrelated grant or workflow'; END IF;
+END $test$;
+ROLLBACK;
+""")
+assert sql("select count(*) from convay_private.studio_ai_processing;",tuples=True)=="0"
+print("STUDIO_GEMINI_LITE_POLICY_REPLAY_AND_ROLLBACK_PASS",flush=True)
+
 # Exercise the exact governance setup with the actual tenant guard and existing
 # grants. All fixture writes and the migration itself are rolled back.
 governance_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_governance_setup.sql"))

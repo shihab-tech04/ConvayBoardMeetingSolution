@@ -1,9 +1,23 @@
-import { createAgendaAiHandler } from "../../functions/_shared/agenda_studio_ai_gateway.ts";
+import { createAgendaAiHandler, configuredGeminiModels } from "../../functions/_shared/agenda_studio_ai_gateway.ts";
 import { computeContentDigest } from "../../functions/_shared/agenda_studio_ai_fingerprint.ts";
 function assert(x:unknown,message="assertion failed"):asserts x{if(!x)throw new Error(message);}
 const actor="11111111-1111-4111-8111-111111111111";
 const saved="<p>Saved content</p>";
 const payload={requestId:"req-123-abc",agendaId:"root",versionNumber:1,itemId:"item",action:"improve_writing",message:"Improve",contextScope:"current_item",provider:"gemini",model:"fixture",expectedRevision:"2",contentFingerprint:computeContentDigest(saved),itemContext:{currentDescription:saved,title:"UNTRUSTED TITLE"},maxOutputTokens:100};
+
+Deno.test("Flash-Lite is preferred only with configured Gemini credentials and uses minimal thinking",async()=>{
+ assert(configuredGeminiModels("gemini-3.8-flash","").length===0);
+ const models=configuredGeminiModels("gemini-3.8-flash","test");
+ assert(models.length===2&&models[0].model==="gemini-3.5-flash-lite"&&models[1].model==="gemini-3.8-flash");
+ let called=false;
+ const handler=createAgendaAiHandler({models,authenticate:async()=>actor,
+  rpc:async(name)=>name==="convay_agenda_ai_models"?[{provider:"gemini",model:"gemini-3.5-flash-lite"}]:name==="convay_agenda_ai_begin"?{item_revision:"2",context:{currentDescription:saved}}:true,
+  providerFetch:async(url,options)=>{called=true;const body=JSON.parse(String(options?.body));
+   assert(String(url).includes("gemini-3.5-flash-lite"));assert(body.generationConfig.thinkingConfig.thinkingLevel==="MINIMAL");
+   return Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:"Suggestion"}]}}]});}});
+ const response=await handler(new Request("https://local/ai",{method:"POST",headers:{authorization:"Bearer test"},body:JSON.stringify({...payload,model:"gemini-3.5-flash-lite"})}));
+ assert(response.status===200&&called);
+});
 
 Deno.test("Gemini 3.8 uses the supported low thinking level and requested output limit",async()=>{
  let called=false;
