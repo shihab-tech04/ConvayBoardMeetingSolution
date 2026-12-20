@@ -245,6 +245,7 @@ export function AgendaComposerWorkspace({
   const instructionModeRef = useRef(instructionMode);
   instructionModeRef.current = instructionMode;
   const lastLoadedItemRef = useRef<string>(`${agendaId}:${businessVersion}:${selectedItem.id}`);
+  const lastSyncedWriteHtmlRef = useRef<string>(writeHtml || "");
   const isProgrammaticSyncRef = useRef(false);
 
   const editor = useEditor({
@@ -256,8 +257,9 @@ export function AgendaComposerWorkspace({
     ],
     editable,
     content: writeHtml || "",
-    onUpdate: ({ editor: ed }) => {
+    onUpdate: ({ editor: ed, transaction }) => {
       if (isProgrammaticSyncRef.current) return;
+      if (transaction && !transaction.docChanged) return;
       const binding = currentItemBindingRef.current;
       const activeKey = `${binding.agendaId}:${binding.businessVersion}:${binding.itemId}`;
       if (lastLoadedItemRef.current !== activeKey) return;
@@ -299,6 +301,7 @@ export function AgendaComposerWorkspace({
       // Normal manual rich-text edit: update manual buffer, scoped write draft, and live preview
       localEditSeqRef.current += 1;
       lastManualHtmlRef.current = nextHtml;
+      lastSyncedWriteHtmlRef.current = nextHtml;
       capturedSelectionRef.current = {
         from: ed.state.selection.from,
         to: ed.state.selection.to,
@@ -321,17 +324,19 @@ export function AgendaComposerWorkspace({
 
   useEffect(() => {
     if (!editor) return;
-    editor.setEditable(editable);
+    editor.setEditable(editable, false);
   }, [editor, editable]);
 
   useEffect(() => {
     if (!editor) return;
     if (instructionMode) return;
     const key = `${agendaId}:${businessVersion}:${selectedItem.id}`;
-    if (lastLoadedItemRef.current !== key || editor.getHTML() !== writeHtml) {
+    const nextTarget = writeHtml || "";
+    if (lastLoadedItemRef.current !== key || lastSyncedWriteHtmlRef.current !== nextTarget) {
       lastLoadedItemRef.current = key;
+      lastSyncedWriteHtmlRef.current = nextTarget;
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(writeHtml || "");
+      editor.commands.setContent(nextTarget, { emitUpdate: false });
       isProgrammaticSyncRef.current = false;
     }
   }, [editor, agendaId, businessVersion, selectedItem.id, writeHtml, instructionMode]);
@@ -372,7 +377,7 @@ export function AgendaComposerWorkspace({
     setInstructionText("/ai ");
     setEditorText("/ai ");
     isProgrammaticSyncRef.current = true;
-    editor.commands.setContent("<p>/ai </p>");
+    editor.commands.setContent("<p>/ai </p>", { emitUpdate: false });
     isProgrammaticSyncRef.current = false;
     editor.chain().focus("end", { scrollIntoView: false }).run();
   };
@@ -405,8 +410,9 @@ export function AgendaComposerWorkspace({
     );
     onLiveDescriptionChange?.(selectedItem.id, restoredHtml);
     if (editor) {
+      lastSyncedWriteHtmlRef.current = restoredHtml || "";
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(restoredHtml || "");
+      editor.commands.setContent(restoredHtml || "", { emitUpdate: false });
       isProgrammaticSyncRef.current = false;
       if (restoredSel) {
         const docSize = editor.state.doc.content.size;
@@ -557,8 +563,9 @@ export function AgendaComposerWorkspace({
     setWriteHtml(prev);
     setEditorText(htmlToPlainCommandText(prev));
     if (editor) {
+      lastSyncedWriteHtmlRef.current = prev || "";
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(prev || "");
+      editor.commands.setContent(prev || "", { emitUpdate: false });
       isProgrammaticSyncRef.current = false;
     }
     onLiveDescriptionChange?.(capturedItemId, prev);
@@ -1013,7 +1020,7 @@ export function AgendaComposerWorkspace({
     ) {
       // Selection-aware insertion inside the TipTap document at the captured range
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(currentManual);
+      editor.commands.setContent(currentManual, { emitUpdate: false });
       const docSize = editor.state.doc.content.size;
       const from = Math.max(0, Math.min(sug.capturedSelection.from, docSize));
       const to = Math.max(from, Math.min(sug.capturedSelection.to, docSize));
@@ -1094,8 +1101,9 @@ export function AgendaComposerWorkspace({
     setEditorText(htmlToPlainCommandText(sanitized));
     onLiveDescriptionChange?.(capturedItemId, sanitized);
     if (editor) {
+      lastSyncedWriteHtmlRef.current = sanitized || "";
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(sanitized || "");
+      editor.commands.setContent(sanitized || "", { emitUpdate: false });
       isProgrammaticSyncRef.current = false;
     }
     toast.success(behavior === "replace" ? "Suggestion applied to description." : "Suggestion inserted.");
@@ -1383,8 +1391,9 @@ export function AgendaComposerWorkspace({
                       );
                       onLiveDescriptionChange?.(selectedItem.id, current);
                       if (editor) {
+                        lastSyncedWriteHtmlRef.current = current || "";
                         isProgrammaticSyncRef.current = true;
-                        editor.commands.setContent(current || "");
+                        editor.commands.setContent(current || "", { emitUpdate: false });
                         isProgrammaticSyncRef.current = false;
                       }
                     }}

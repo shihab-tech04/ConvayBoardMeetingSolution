@@ -928,7 +928,21 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
   }, [rows, entryFields, cfg, entityName]);
 
   const handleExtraBtnSubmit = useCallback((btn: NonNullable<PageCfg["extraBtns"]>[number], fields: FormField[]) =>
-    (values: Record<string, EntryFormValue>) => {
+    async (values: Record<string, EntryFormValue>) => {
+      if (btn.onSubmit) {
+        try {
+          const result = await btn.onSubmit(values as Record<string, unknown>);
+          if (result === false) {
+            throw new Error("Unable to save record. Check your permissions and try again.");
+          }
+          setPage(1);
+          setModal(null);
+          toast.success(btn.successMessage ?? `${btn.label} saved.`);
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : "Unable to save record");
+        }
+        return;
+      }
       if (import.meta.env.MODE !== "test") {
         toast.error("This legacy form is not connected to SQL.");
         return;
@@ -953,7 +967,7 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
         setModal(null);
         toast.success(`${entityName} created.`);
       }
-    }, [rows]);
+    }, [rows, entityName]);
 
   return (
     <div className="table-page">

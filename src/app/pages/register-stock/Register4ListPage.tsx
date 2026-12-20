@@ -385,10 +385,18 @@ export function Register4ListPage({
   );
 
   // Ownership must use stable account identifiers, never a non-unique display name.
- 
+  const UUID_V4_LIKE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
   function resolveUserName(userId: string): string {
     if (!userId) return "";
-    return bmsUserReg.items.find(u => u.id === userId)?.name ?? userId;
+    const fromRegistry = bmsUserReg.items.find(u => u.id === userId)?.name;
+    if (fromRegistry) return fromRegistry;
+    if (userId === currentUser.id && currentUser.name && !UUID_V4_LIKE_RE.test(currentUser.name)) {
+      return currentUser.name;
+    }
+    const fromGovernance = governance.catalog?.members.find(m => m.id === userId)?.name;
+    if (fromGovernance) return fromGovernance;
+    return userId;
   }
 
   // ── Centralized permission check (replaces designation string-matching) ───
@@ -1266,6 +1274,11 @@ export function Register4ListPage({
     const makerId = studioManaged
       ? ((parent as { created_by?: string }).created_by ?? "")
       : ((parent as { created_by?: string }).created_by || parent.owner_user_id || "");
+    const resolvedMaker = resolveUserName(makerId);
+    const makerDisplay =
+      resolvedMaker && (!UUID_V4_LIKE_RE.test(resolvedMaker) || !parent.submitted_by)
+        ? resolvedMaker
+        : (parent.submitted_by ?? resolvedMaker);
     return {
       id: rawParent.id,
       agenda_title:   parent.agenda_title ?? "",
@@ -1275,7 +1288,7 @@ export function Register4ListPage({
       next_action_display: scope.nextActionText,
       child_count:    children.length,
       child_count_display: `${children.length} child${children.length !== 1 ? " agendas" : " agenda"}`,
-      owner_name:     resolveUserName(makerId),
+      owner_name:     makerDisplay,
       total_duration: formatMinutes(totalMin),
       doc_count:      docs,
       doc_count_display: docs > 0 ? String(docs) : "—",
@@ -1286,7 +1299,7 @@ export function Register4ListPage({
       updated_at_display: formatDate(parent.updated_at ?? parent.created_at),
       has_children:   children.length > 0 ? "Yes" : "No",
       // Combined search text (searched client-side — strictly isolated to authorized projection)
-      _search:        `${parent.agenda_title ?? ""} ${parent.agenda_reference ?? ""} ${resolveUserName(makerId)} ${childSearchText}`.toLowerCase(),
+      _search:        `${parent.agenda_title ?? ""} ${parent.agenda_reference ?? ""} ${makerDisplay} ${childSearchText}`.toLowerCase(),
     };
   }
 

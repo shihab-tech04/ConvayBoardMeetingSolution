@@ -50,15 +50,22 @@ export function PSREditRequestPage() {
     filters:      BASE_FILTERS,
     actions:      ROW_VIEW,
     drawerActions: EDIT,
+    approvalPermission: "res_approve",
+    approvalStatusField: "approval_status",
+    rejectionPermission: "res_approve",
+    rejectionStatusField: "approval_status",
     drawerTitle: "Resolution Details",
     drawerCols: RESOLUTION_DRAWER_COLS,
     rows,
-    kpis,
+    dataLoading: Boolean(registry.loading),
+    dataError: registry.error ?? null,
+    onDataRetry: registry.refresh,
+    kpis: registry.loading || registry.error ? undefined : kpis,
     entryBtn:      "Add Resolution",
     formFields:    dynamicFields,
     onRowCreate(values) {
       const resId = generateId("RES", registry.items.map(r => r.resolution_id));
-      registry.add({
+      return registry.add({
         id:               resId,
         resolution_id:    resId,
         resolution_title: String(values.resolution_title ?? ""),
@@ -69,13 +76,40 @@ export function PSREditRequestPage() {
         proposed_by:      String(values.proposed_by ?? ""),
         seconded_by:      String(values.seconded_by ?? ""),
         vote_result:      "",
-        votes_for:        "0",
-        votes_against:    "0",
-        abstentions:      "0",
+        votes_for:        String(values.votes_for ?? "0"),
+        votes_against:    String(values.votes_against ?? "0"),
+        abstentions:      String(values.abstentions ?? "0"),
         effective_date:   String(values.effective_date ?? ""),
         approval_status:  "Draft",
         created_at:       new Date().toISOString(),
       });
+    },
+    onRowUpdate(id, values) {
+      return registry.update(id, {
+        resolution_title: values.resolution_title != null ? String(values.resolution_title) : undefined,
+        resolution_type:  values.resolution_type != null ? String(values.resolution_type) : undefined,
+        source_meeting:   values.source_meeting != null ? String(values.source_meeting) : undefined,
+        source_decision:  values.source_decision != null ? String(values.source_decision) : undefined,
+        resolution_text:  values.resolution_text != null ? String(values.resolution_text) : undefined,
+        proposed_by:      values.proposed_by != null ? String(values.proposed_by) : undefined,
+        seconded_by:      values.seconded_by != null ? String(values.seconded_by) : undefined,
+        votes_for:        values.votes_for != null ? String(values.votes_for) : undefined,
+        votes_against:    values.votes_against != null ? String(values.votes_against) : undefined,
+        abstentions:      values.abstentions != null ? String(values.abstentions) : undefined,
+        effective_date:   values.effective_date != null ? String(values.effective_date) : undefined,
+      });
+    },
+    onApproveRecord(id, values) {
+      return registry.update(id, {
+        approval_status: String(values.approval_status ?? "Approved"),
+        approval_remark: String(values.approval_remark ?? ""),
+      } as never);
+    },
+    onRejectRecord(id, values) {
+      return registry.update(id, {
+        approval_status: String(values.approval_status ?? "Rejected"),
+        rejection_reason: String(values.rejection_reason ?? ""),
+      } as never);
     },
   };
   return <GenPage cfg={cfg} />;

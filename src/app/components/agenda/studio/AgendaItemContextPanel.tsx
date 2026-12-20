@@ -923,7 +923,11 @@ export function AgendaItemContextPanel({
             />
             <MiniSelect
               fieldKey="presenter_user_id"
-              label={locale === "bn" ? "উপস্থাপক" : "Presenter"}
+              label={
+                isRootSelected
+                  ? locale === "bn" ? "উপস্থাপক *" : "Presenter *"
+                  : locale === "bn" ? "উপস্থাপক" : "Presenter"
+              }
               value={uLabel(metaDraft.presenter_user_id)}
               options={userNameOpts}
               error={fieldErrors.presenter_user_id}

@@ -107,13 +107,12 @@ export function ReportPage({ reportId, showCreateReport }: ReportPageProps) {
     );
   }
   const drawerFields = REPORT_DRAWER_FIELDS[reportId ?? ""] ?? [
-    { label: "Committee", key: "circle" },
-    { label: "Department", key: "tax_circle" },
-    { label: "Reference No.", key: "tin" },
-    { label: "Member Name", key: "taxpayer_name" },
+    { label: "Committee", key: "committee" },
+    { label: "Reference No.", key: "reference_id" },
+    { label: "Member Name", key: "member_name" },
     { label: "Category", key: "category" },
-    { label: "Meeting Year", key: "ay" },
-    { label: "Status", key: "payment_status" },
+    { label: "Meeting Year", key: "meeting_year" },
+    { label: "Status", key: "status" },
   ];
   const kpis: KpiDef[] = buildReportKpis(reportId, cfg.rows);
 

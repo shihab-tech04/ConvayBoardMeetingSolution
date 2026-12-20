@@ -1303,3 +1303,59 @@
   }
 }
 
+/* ── Agenda Studio rich-text typography (restores list/link formatting under Tailwind Preflight) ── */
+[data-unified-composer="true"] .ProseMirror ul,
+[data-testid="agenda-document-renderer"] ul {
+  list-style-type: disc;
+  padding-left: 1.4em;
+  margin: 0.35em 0;
+}
+
+[data-unified-composer="true"] .ProseMirror ul ul,
+[data-testid="agenda-document-renderer"] ul ul {
+  list-style-type: circle;
+}
+
+[data-unified-composer="true"] .ProseMirror ol,
+[data-testid="agenda-document-renderer"] ol {
+  list-style-type: decimal;
+  padding-left: 1.5em;
+  margin: 0.35em 0;
+}
+
+[data-unified-composer="true"] .ProseMirror li,
+[data-testid="agenda-document-renderer"] li {
+  margin: 0.15em 0;
+}
+
+[data-unified-composer="true"] .ProseMirror li > p,
+[data-testid="agenda-document-renderer"] li > p {
+  margin: 0;
+}
+
+[data-unified-composer="true"] .ProseMirror p,
+[data-testid="agenda-document-renderer"] p {
+  margin: 0 0 0.45em;
+}
+
+[data-unified-composer="true"] .ProseMirror p:last-child,
+[data-testid="agenda-document-renderer"] p:last-child {
+  margin-bottom: 0;
+}
+
+[data-unified-composer="true"] .ProseMirror a,
+[data-testid="agenda-document-renderer"] a {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+[data-unified-composer="true"] .ProseMirror blockquote,
+[data-testid="agenda-document-renderer"] blockquote {
+  border-left: 3px solid var(--color-border);
+  padding-left: 0.85em;
+  margin: 0.45em 0;
+  color: var(--color-text-secondary);
+}
+
+

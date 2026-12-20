@@ -926,7 +926,9 @@ describe("Rev11 Batch 2A: AI limits, rate limiter, strict SSE parser, and unifie
     fireEvent.click(screen.getByTestId("ai-drift-acknowledge-btn"));
     expect((screen.getByRole("button", { name: /^Apply$/i }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: /^Apply$/i }));
-    expect(onLiveDescriptionChange).toHaveBeenCalled();
+    await waitFor(() => {
+      expect(onLiveDescriptionChange).toHaveBeenCalled();
+    });
 
     // Stop/Cancel mid-stream via a hanging prompt leaves manual draft untouched and discards partial suggestion
     (mockTransport.generate as ReturnType<typeof vi.fn>).mockImplementationOnce((req, opts) => {

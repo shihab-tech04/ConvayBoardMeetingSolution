@@ -57,7 +57,10 @@ export function TimeExtensionPage() {
     drawerTitle: "Extension Request Details",
     drawerCols: RETENTION_RULE_DRAWER_COLS,
     rows,
-    kpis,
+    dataLoading: Boolean(registry.loading),
+    dataError: registry.error ?? null,
+    onDataRetry: registry.refresh,
+    kpis: registry.loading || registry.error ? undefined : kpis,
     entryBtn: "Add Extension Request",
     formFields: RETENTION_FORM_FIELDS,
     extraBtns: [
@@ -72,25 +75,27 @@ export function TimeExtensionPage() {
     ],
     onRowCreate(values) {
       const rId = generateId("EXT", registry.items.map(r => r.request_id));
-      registry.add({
+      return registry.add({
         id: rId, request_id: rId,
         action_id:          String(values.action_id           ?? rId),
-        action_title:       String(values.action_title        ?? values.meeting_title ?? ""),
+        action_title:       String(values.action_title        ?? values.policy_name ?? values.meeting_title ?? ""),
         original_due_date:  String(values.original_due_date   ?? ""),
-        requested_due_date: String(values.requested_due_date  ?? values.new_date ?? ""),
-        extension_reason:   String(values.extension_reason    ?? values.reschedule_type ?? ""),
+        requested_due_date: String(values.requested_due_date  ?? values.effective_date ?? values.new_date ?? ""),
+        extension_reason:   String(values.extension_reason    ?? values.legal_basis ?? values.reschedule_type ?? ""),
         approved_by:        String(values.approved_by         ?? ""),
         approval_status:    "Pending",
         created_at:         new Date().toISOString(),
       } as never);
     },
     onRowUpdate(id, values) {
-      registry.update(id, {
-        action_title:       values.action_title       != null ? String(values.action_title)       : undefined,
-        extension_reason:   values.extension_reason   != null ? String(values.extension_reason)   : undefined,
-        requested_due_date: values.requested_due_date != null ? String(values.requested_due_date) : undefined,
-        approved_by:        values.approved_by        != null ? String(values.approved_by)        : undefined,
-        approval_status:    values.approval_status    != null ? String(values.approval_status)    : undefined,
+      const nextTitle = values.action_title ?? values.policy_name;
+      const nextReason = values.extension_reason ?? values.legal_basis;
+      const nextDate = values.requested_due_date ?? values.effective_date;
+      return registry.update(id, {
+        action_title:       nextTitle != null ? String(nextTitle) : undefined,
+        extension_reason:   nextReason != null ? String(nextReason) : undefined,
+        requested_due_date: nextDate != null ? String(nextDate) : undefined,
+        approved_by:        values.approved_by != null ? String(values.approved_by) : undefined,
       } as never);
     },
     onApproveRecord(id, values) {

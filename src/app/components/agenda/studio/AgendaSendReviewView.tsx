@@ -101,19 +101,21 @@ export function AgendaSendReviewView({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 10,
-          padding: "10px 20px",
+          gap: 8,
+          padding: "10px clamp(10px, 2vw, 20px)",
           backgroundColor: "var(--color-surface)",
           borderBottom: "1px solid var(--color-border)",
           flexShrink: 0,
-          flexWrap: "wrap",
+          flexWrap: "nowrap",
         }}
       >
-        <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBack} disabled={busy}>
-          {copy.backToFinalPreview}
-        </Button>
+        <div style={{ flexShrink: 0 }}>
+          <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBack} disabled={busy}>
+            {copy.backToFinalPreview}
+          </Button>
+        </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8, minWidth: 0, flex: "1 1 auto", flexWrap: "wrap" }}>
           <Button
             variant="secondary"
             size="sm"
@@ -157,8 +159,10 @@ export function AgendaSendReviewView({
               {copy.sendAndApprovePart}
             </Button>
           )}
+        </div>
 
-          {onCloseModal && (
+        {onCloseModal && (
+          <div style={{ flexShrink: 0 }}>
             <button
               type="button"
               onClick={onCloseModal}
@@ -168,12 +172,12 @@ export function AgendaSendReviewView({
             >
               <X size={16} strokeWidth={2} aria-hidden="true" />
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </header>
 
       <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
-        <div style={{ maxWidth: 1120, margin: "0 auto", padding: "20px 24px 56px" }}>
+        <div style={{ maxWidth: 1120, margin: "0 auto", padding: "20px clamp(12px, 2.5vw, 24px) 56px" }}>
 
       {hasRecovery && partialRecovery && (
         <div

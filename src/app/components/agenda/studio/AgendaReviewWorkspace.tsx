@@ -371,24 +371,26 @@ export function AgendaReviewWorkspace({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 10,
-          padding: "10px 20px",
+          gap: 8,
+          padding: "10px clamp(10px, 2vw, 20px)",
           backgroundColor: "var(--color-surface)",
           borderBottom: "1px solid var(--color-border)",
           flexShrink: 0,
-          flexWrap: "wrap",
+          flexWrap: "nowrap",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexWrap: "wrap" }}>
-          <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBackToRegister}>
-            {locale === "bn" ? "তালিকায় ফিরুন" : "Back to Register"}
-          </Button>
-          <span style={{ fontSize: "0.88rem", fontWeight: 700, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 320 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: "1 1 auto", overflow: "hidden" }}>
+          <div style={{ flexShrink: 0 }}>
+            <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBackToRegister}>
+              {locale === "bn" ? "তালিকায় ফিরুন" : "Back to Register"}
+            </Button>
+          </div>
+          <span style={{ fontSize: "0.88rem", fontWeight: 700, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, flex: "1 1 auto" }}>
             {displayRoot.agenda_title || "Untitled Agenda"}
           </span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0, flexWrap: "nowrap" }}>
           {scope.canEditDraft && (
             <Button variant="secondary" size="sm" leadingIcon={Edit2} onClick={onEditDraft} disabled={busy}>
               {locale === "bn" ? "বিল্ডারে সম্পাদনা" : "Edit in Builder"}
@@ -888,10 +890,12 @@ export function AgendaReviewWorkspace({
         aria-label="Agenda review sections"
         style={{
           display: "flex",
-          gap: "2px 4px",
+          gap: 4,
           borderBottom: "1px solid var(--color-border)",
           marginBottom: 14,
-          flexWrap: "wrap",
+          flexWrap: "nowrap",
+          overflowX: "auto",
+          scrollbarWidth: "none",
         }}
       >
         {(
@@ -923,6 +927,7 @@ export function AgendaReviewWorkspace({
                 alignItems: "center",
                 gap: 5,
                 whiteSpace: "nowrap",
+                flexShrink: 0,
               }}
             >
               <span>{label}</span>
