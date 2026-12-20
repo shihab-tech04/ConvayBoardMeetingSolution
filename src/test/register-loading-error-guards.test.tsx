@@ -150,9 +150,9 @@ describe("Register loading, error, retry, and KPI suppression guards", () => {
     expect(state.refresh).toHaveBeenCalledTimes(1);
   });
 
-  it("reconciles PR #399 SQL owner-stamp and AI item-context migrations with controller expectations", () => {
-    const aiCtx = readFileSync("supabase/migrations/20261220160000_convay_agenda_ai_item_context.sql", "utf8");
-    const ownerStamp = readFileSync("supabase/migrations/20261220170000_convay_agenda_hierarchy_owner_stamp.sql", "utf8");
+  it("reconciles hosted SQL owner-stamp and AI item-context migrations with controller expectations", () => {
+    const aiCtx = readFileSync("supabase/migrations/20261220165819_convay_agenda_ai_item_context.sql", "utf8");
+    const ownerStamp = readFileSync("supabase/migrations/20261220170011_convay_agenda_hierarchy_owner_stamp.sql", "utf8");
     const coreSql = readFileSync("supabase/sql/agenda_studio_phase1_draft_core.sql", "utf8");
     const controller = readFileSync("src/app/components/agenda/studio/useAgendaStudioController.ts", "utf8");
 
