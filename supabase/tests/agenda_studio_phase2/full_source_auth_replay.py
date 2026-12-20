@@ -377,7 +377,8 @@ DO $test$ DECLARE result jsonb; BEGIN
  THEN RAISE EXCEPTION 'Disabled scheduler sent a request'; END IF;
  IF NOT EXISTS (SELECT 1 FROM vault.secrets WHERE name='convay_agenda_worker_service_role') THEN
   UPDATE convay_private.studio_runtime_contract
-  SET phase2_workflow_enabled=true,phase2_publication_enabled=true WHERE singleton;
+  SET phase2_workflow_enabled=true,phase2_publication_enabled=true,
+      private_transfer_origin='https://abcdefghijklmnopqrst.supabase.co' WHERE singleton;
   result:=convay_private.studio_schedule_delivery_tick();
   IF result->>'state'<>'secret_unavailable' OR result->>'submitted'<>'0'
   THEN RAISE EXCEPTION 'Missing credential did not prevent dispatch'; END IF;
