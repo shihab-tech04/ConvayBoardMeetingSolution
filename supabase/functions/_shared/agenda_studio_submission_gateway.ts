@@ -60,7 +60,8 @@ export function createAgendaSubmissionServer(config:Config):(request:Request)=>P
   let input:unknown;
   try{input=await json(req,262144);}catch{return reply(400,{ok:false,code:"INVALID_REQUEST"});}
   if(!object(input)||Object.keys(input).some(k=>!["p_operation","p_request","p_locale"].includes(k))||input.p_operation!=="send_submit"||!object(input.p_request)||!(input.p_locale==="en"||input.p_locale==="bn")||Object.keys(input.p_request).some(k=>!["request_id","root_id","version_no","expected_revision","tenant_id","args"].includes(k)))return reply(400,{ok:false,code:"INVALID_REQUEST"});
-  try{return reply(200,await submitCertifiedAgenda(deps,actor,input.p_request,input.p_locale));}
-  catch{return reply(409,{ok:false,code:"SUBMISSION_NOT_CONFIRMED",retryable:true});}
+  let stage="request_validation";
+  try{return reply(200,await submitCertifiedAgenda(deps,actor,input.p_request,input.p_locale,s=>{stage=s;}));}
+  catch{console.error(JSON.stringify({event:"convay_agenda_submit_failure",stage}));return reply(409,{ok:false,code:"SUBMISSION_NOT_CONFIRMED",retryable:true});}
  };
 }

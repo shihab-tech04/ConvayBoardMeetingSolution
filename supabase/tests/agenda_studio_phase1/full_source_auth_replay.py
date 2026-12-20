@@ -357,12 +357,14 @@ except RuntimeError as error:
     assert "Tenant ownership is not yet activated" in str(error), str(error)
 else:
     raise AssertionError("Unrelated tenant ownership activated")
-# Install the exact draft-save change against the same private contracts used
-# by the deployed owner/presenter migration. This is a disposable database.
+# Replay the setup migration before its owner/presenter replacement. The
+# replacement preserves the setup function's private ACL when it already
+# exists, while creating it from scratch would use PostgreSQL's default ACL.
+setup_sql = setup_migrations[0].read_text()
 owner_sql = (candidate / "supabase/migrations/20261220150000_convay_agenda_owner_presenter.sql").read_text()
 draft_sql = list((candidate / "supabase/migrations").glob("*_convay_agenda_draft_save_readiness.sql"))
 assert len(draft_sql) == 1
-sql("BEGIN;\n" + owner_sql + "\n" + draft_sql[0].read_text() + "\nCOMMIT;")
+sql("BEGIN;\n" + setup_sql + "\n" + owner_sql + "\n" + draft_sql[0].read_text() + "\nCOMMIT;")
 draft_created = public_studio(mt, "setup_create", envelope({
     "title": "Draft recipient recheck fixture", "to_user_ids": [checker["id"]], "cc_user_ids": []}))
 assert draft_created["committed"] is True, draft_created

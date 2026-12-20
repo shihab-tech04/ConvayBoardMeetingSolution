@@ -1,4 +1,5 @@
 import {createAgendaSubmissionServer} from "../../functions/_shared/agenda_studio_submission_gateway.ts";
+import {submitCertifiedAgenda} from "../../functions/_shared/agenda_studio_submission.ts";
 const actor="11111111-1111-4111-8111-111111111111",tenant="22222222-2222-4222-8222-222222222222",id="33333333-3333-4333-8333-333333333333";
 const hash="a".repeat(64),bytes=new TextEncoder().encode("%PDF-1.7\nfixture\n%%EOF");
 const request={request_id:id,root_id:"agenda-1",version_no:1,expected_revision:"2",tenant_id:tenant,args:{content_sha256:hash}};
@@ -47,4 +48,14 @@ Deno.test("C07 denies unauthenticated and injected actor/artifact",async()=>{
  assert((await f.call({p_operation:"send_submit",p_request:{...request,p_bytes_b64:"fake"},p_locale:"en"})).status===400,"browser bytes");
  assert((await f.call(undefined,"user-token","https://evil.example")).status===403,"foreign origin");
  assert(f.counts().renders===0&&f.counts().writes===0,"unauthorized side effect");
+});
+Deno.test("C07 reports only the failed processing stage",async()=>{
+ const stages:string[]=[];let failed=false;
+ try{
+  await submitCertifiedAgenda({
+   rpc:async()=>({claim}),render:async()=>{throw Error("private provider detail");},
+   write:async()=>{throw Error("unexpected write");},read:async()=>{throw Error("unexpected read");}
+  },actor,request,"en",stage=>stages.push(stage));
+ }catch{failed=true;}
+ assert(failed&&stages.join(",")==="request_validation,resolve,claim_validation,render","unexpected diagnostic stages");
 });

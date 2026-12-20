@@ -18,7 +18,15 @@ tenant, foreign, mt, ct, ot, rt, anon, rid, rootid, scoped = (ns[x] for x in ("t
 # must accept the narrowly scoped compatibility changes or the test fails.
 names = ["frozen_round", "comments_history", "history_inbox", "submit_vote", "lifecycle", "revision", "revision_legacy_compat", "ai", "public_boundary", "transfer_gateway"]
 install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_browser.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_notification_delivery.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_frozen_attachment.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_binding_rpc.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_draft_archive.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_submission.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_publication.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_temporary_promotion.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_temporary_lifecycle.sql").read_text()
-release_sql = install + "\nNOTIFY pgrst, 'reload schema';\n"
+# Phase 1 already installed the setup migration. Phase 2's C05 wire replay
+# replaces its dispatcher, so restore the exact later deployed dispatcher.
+setup_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_setup_details.sql"))
+assert len(setup_files) == 1
+setup_sql = setup_files[0].read_text()
+dispatcher_marker = "CREATE OR REPLACE FUNCTION convay_private.studio_dispatch_phase1_internal("
+assert setup_sql.count(dispatcher_marker) == 1
+setup_dispatcher_sql = setup_sql[setup_sql.index(dispatcher_marker):]
+release_sql = install + "\n" + setup_dispatcher_sql + "\nNOTIFY pgrst, 'reload schema';\n"
 before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + release_sql + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
@@ -31,7 +39,8 @@ allowed_functions = {"studio_authenticated_entry", "studio_guard_registry_write"
 missing = [json.loads(x) for x in set(before.splitlines()) - set(after.splitlines())]
 for row in missing:
     assert (row[0] == "function" and row[2] in allowed_functions) or (row[0] == "constraint" and row[2].startswith("studio_")), row
-assert sql("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='convay_private' and p.proname like 'studio_%' and (has_function_privilege('anon',p.oid,'EXECUTE') or (p.proname<>'studio_authenticated_entry' and has_function_privilege('authenticated',p.oid,'EXECUTE')));", tuples=True) == "0"
+unexpected_function_grants = sql("select coalesce(jsonb_agg(jsonb_build_object('function',p.proname,'args',pg_get_function_identity_arguments(p.oid),'anon',has_function_privilege('anon',p.oid,'EXECUTE'),'authenticated',has_function_privilege('authenticated',p.oid,'EXECUTE')) order by p.proname),'[]'::jsonb) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='convay_private' and p.proname like 'studio_%' and (has_function_privilege('anon',p.oid,'EXECUTE') or (p.proname<>'studio_authenticated_entry' and has_function_privilege('authenticated',p.oid,'EXECUTE')));", tuples=True)
+assert unexpected_function_grants == "[]", "Unexpected private function grants: " + unexpected_function_grants
 assert sql("select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='convay_private' and c.relkind='r' and c.relname like 'studio_%' and (not c.relrowsecurity or has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE'));", tuples=True) == "0"
 sql("NOTIFY pgrst,'reload schema';")
 time.sleep(2)
@@ -115,9 +124,9 @@ print("STUDIO_GEMINI_LITE_POLICY_REPLAY_AND_ROLLBACK_PASS",flush=True)
 governance_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_governance_setup.sql"))
 assert len(governance_files) == 1
 governance_sql = governance_files[0].read_text()
-setup_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_setup_details.sql"))
-assert len(setup_files) == 1
-setup_sql = setup_files[0].read_text()
+# Phase 1 already installed this exact migration before replacing the function.
+# Its CREATE FUNCTION is intentionally a one-time migration.
+assert sql("select to_regprocedure('convay_private.studio_setup_details(uuid,text,integer,jsonb,text,jsonb,jsonb,jsonb,text)') is not null;", tuples=True) == "t"
 owner_presenter_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_owner_presenter.sql"))
 assert len(owner_presenter_files) == 1
 owner_presenter_sql = owner_presenter_files[0].read_text()
@@ -132,7 +141,6 @@ maker_role, checker_role = ns["maker_role"], ns["checker_role"]
 sql(f"""
 BEGIN;
 {governance_sql}
-{setup_sql}
 {owner_presenter_sql}
 {hierarchy_owner_sql}
 {context_sql}

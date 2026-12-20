@@ -3065,10 +3065,25 @@ export function useAgendaStudioController({
       let freshDocs: BoardDocument[];
       let freshVersions: DocumentVersion[];
       try {
-        const [authRes, catalog] = await Promise.all([
+        let [authRes, catalog] = await Promise.all([
           fetchAuthoritativeAgendaTree(capturedRootId),
           fetchAuthoritativeLibraryCatalog(capturedRootId),
         ]);
+        // The subject displayed by the send screen has a default even when
+        // the draft has no stored subject. Persist it before hashing and
+        // confirming the template so submission uses the same cover.
+        const storedMeta = readAgendaStudioMetadata(authRes.root);
+        if (backendCapabilities.c07SubmitAvailable && isStudioManagedAgendaTree(authRes.root, authRes.items) && !storedMeta.subject.trim()) {
+          const saved = await flushAllDirtyDrafts({
+            showSuccessToast: false,
+            coverOverride: {
+              subject: sendSubject.trim() || buildDefaultAgendaSubject(authRes.root.agenda_title || ""),
+              message: sendMessage || storedMeta.message || "",
+            },
+          });
+          if (!saved.ok || actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return;
+          authRes = await fetchAuthoritativeAgendaTree(capturedRootId);
+        }
         const links = await fetchAuthoritativeDocLinks(capturedRootId, authRes.links);
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return;
         currentItems = authRes.items;
@@ -3352,12 +3367,14 @@ export function useAgendaStudioController({
   }, [
     activeRoot,
     assertRevisionAdvancedOrCorrelatedNoop,
+    backendCapabilities.c07SubmitAvailable,
     backendCapabilities.templateHashConfirmationAvailable,
     composerManager,
     composerScope,
     fetchAuthoritativeAgendaTree,
     fetchAuthoritativeDocLinks,
     fetchAuthoritativeLibraryCatalog,
+    flushAllDirtyDrafts,
     getDecimalRevision,
     governanceBodies,
     invokeCoordinatedRpc,
@@ -3373,6 +3390,8 @@ export function useAgendaStudioController({
     runWithCoordinatedAck,
     saving,
     selectedTemplateKey,
+    sendSubject,
+    sendMessage,
   ]);
 
   // B05 / R2-05 / R4-05: Final Preview -> Send Prep (fresh tree + catalog + links + genuine SHA-256 verification)
@@ -7071,6 +7090,18 @@ export function useAgendaStudioController({
     return n;
   };
 
+  // A changed cover is part of the template hash. Save it and refresh the
+  // confirmed preview before allowing a Studio submission.
+  const confirmUpdatedSendCover = async (subject: string, message: string): Promise<boolean> => {
+    if (subject === activeStudioMeta.subject.trim() && message === activeStudioMeta.message.trim()) return true;
+    const saved = await flushAllDirtyDrafts({ showSuccessToast: false, coverOverride: { subject, message } });
+    if (saved.ok) {
+      toast.info("Cover saved. Review the updated preview before sending.");
+      await goToFinalPreviewFromTemplates();
+    }
+    return false;
+  };
+
   const handleSendForApproval = async () => {
     if (!activeRoot || saving || writeInFlight.current) return;
     const isStudioTree = isStudioManagedAgendaTree(activeRoot, registry.items);
@@ -7084,8 +7115,8 @@ export function useAgendaStudioController({
       return;
     }
 
-    const effectiveSubject = (sendSubject || activeStudioMeta.subject || activeRoot.agenda_title || "").trim();
-    const effectiveMessage = (sendMessage || activeStudioMeta.message || "").trim();
+    const effectiveSubject = (sendSubject || activeStudioMeta.subject || buildDefaultAgendaSubject(activeRoot.agenda_title || "")).trim();
+    const effectiveMessage = (sendCoverDirty ? sendMessage : sendMessage || activeStudioMeta.message || "").trim();
     if (countTextCodePoints(effectiveSubject) < 1 || countTextCodePoints(effectiveSubject) > 180) {
       const msg = "Cover subject is required and must be 180 characters or fewer.";
       setActionError(msg);
@@ -7098,6 +7129,8 @@ export function useAgendaStudioController({
       toast.error(msg);
       return;
     }
+
+    if (isStudioTree && !(await confirmUpdatedSendCover(effectiveSubject, effectiveMessage))) return;
 
     if (!isStudioTree) {
       const readiness = validateFinalSendReadiness({
@@ -7621,8 +7654,8 @@ export function useAgendaStudioController({
       return;
     }
 
-    const effectiveSubject = (sendSubject || activeStudioMeta.subject || activeRoot.agenda_title || "").trim();
-    const effectiveMessage = (sendMessage || activeStudioMeta.message || "").trim();
+    const effectiveSubject = (sendSubject || activeStudioMeta.subject || buildDefaultAgendaSubject(activeRoot.agenda_title || "")).trim();
+    const effectiveMessage = (sendCoverDirty ? sendMessage : sendMessage || activeStudioMeta.message || "").trim();
     if (!isStudioTree) {
       const readiness = validateFinalSendReadiness({
         root: activeRoot,
@@ -7655,6 +7688,8 @@ export function useAgendaStudioController({
       toast.error("Self-approval requires both Maker + Checker permissions and explicit To selection.");
       return;
     }
+
+    if (isStudioTree && !(await confirmUpdatedSendCover(effectiveSubject, effectiveMessage))) return;
 
     if (isStudioTree) {
       writeInFlight.current = true;
