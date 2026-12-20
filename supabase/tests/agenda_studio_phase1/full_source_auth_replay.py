@@ -46,7 +46,8 @@ lite_migrations = list((candidate / "supabase/migrations").glob("*_convay_agenda
 assert len(lite_migrations) == 1
 studio_migration_names.add(lite_migrations[0].name)
 for pattern in ("*_convay_agenda_scoped_runtime.sql", "*_convay_agenda_owner_presenter.sql",
-                "*_convay_agenda_ai_item_context.sql", "*_convay_agenda_hierarchy_owner_stamp.sql"):
+                "*_convay_agenda_ai_item_context.sql", "*_convay_agenda_hierarchy_owner_stamp.sql",
+                "*_convay_agenda_draft_save_readiness.sql"):
     studio_migration_names.update(p.name for p in (candidate / "supabase/migrations").glob(pattern))
     studio_migration_names.update(p.name for p in (base_root / "supabase/migrations").glob(pattern))
 # A PR may align the filename with the hosted migration version. Exclude the
@@ -356,6 +357,44 @@ except RuntimeError as error:
     assert "Tenant ownership is not yet activated" in str(error), str(error)
 else:
     raise AssertionError("Unrelated tenant ownership activated")
+# Install the exact draft-save change against the same private contracts used
+# by the deployed owner/presenter migration. This is a disposable database.
+owner_sql = (candidate / "supabase/migrations/20261220150000_convay_agenda_owner_presenter.sql").read_text()
+draft_sql = list((candidate / "supabase/migrations").glob("*_convay_agenda_draft_save_readiness.sql"))
+assert len(draft_sql) == 1
+sql("BEGIN;\n" + owner_sql + "\n" + draft_sql[0].read_text() + "\nCOMMIT;")
+draft_created = public_studio(mt, "setup_create", envelope({
+    "title": "Draft recipient recheck fixture", "to_user_ids": [checker["id"]], "cc_user_ids": []}))
+assert draft_created["committed"] is True, draft_created
+draft_id = draft_created["root_id"]
+def draft_scope(args, revision=None):
+    return {"request_id": rid(), "root_id": draft_id, "version_no": 1,
+            "expected_revision": revision, "tenant_id": tenant, "args": args}
+recipient_snapshot = draft_created["data"]["root"]["agenda_studio"]["recipients_to"]
+directory_request = {"body_id": None, "confidentiality": "Internal", "kind": "to", "query": "", "cursor": None}
+directory = public_studio(mt, "recipients_search", envelope(directory_request))["data"]
+assert checker["id"] in [r["user_id"] for r in directory["recipients"]], directory
+
+sql(f"update convay_private.tenant_memberships set membership_state='revoked',revoked_at=now(),revision=revision+1 where tenant_id='{tenant}' and user_id='{checker['id']}';")
+try:
+    revoked_directory = public_studio(mt, "recipients_search", envelope(directory_request))["data"]
+    assert checker["id"] not in [r["user_id"] for r in revoked_directory["recipients"]], revoked_directory
+    draft_saved = public_studio(mt, "draft_save_batch", draft_scope({
+        "items": [{"item_id": draft_id, "expected_revision": draft_created["data"]["revisions"][draft_id],
+                   "field_patch": {"description": "<p>Draft saved after recipient revocation</p>"}}]
+    }, draft_created["revision"]))
+    assert draft_saved["committed"] is True, draft_saved
+    assert draft_saved["data"]["root"]["agenda_studio"]["recipients_to"] == recipient_snapshot
+    assert draft_saved["data"]["root"]["description"] == "<p>Draft saved after recipient revocation</p>"
+    rejected = public_studio(mt, "setup_update", draft_scope({
+        "title": "Must recheck", "to_user_ids": [checker["id"]], "cc_user_ids": []
+    }, draft_saved["revision"]))
+    assert rejected["committed"] is False and rejected["code"] == "FORBIDDEN", rejected
+    public_studio(ct, "draft_save_batch", draft_scope({"items": []}, draft_saved["revision"]), (401, 403))
+finally:
+    sql(f"update convay_private.tenant_memberships set membership_state='active',revoked_at=null,revision=revision+1 where tenant_id='{tenant}' and user_id='{checker['id']}';")
+print("STUDIO_DRAFT_SAVE_REVOKED_RECIPIENT_AND_RECHECK_PASS", flush=True)
+
 sql(f"update convay_private.studio_tenant_activation set enabled=false where tenant_id='{tenant}';")
 assert public_studio(mt,"capabilities",req)["data"]["enabled"] is False
 public_studio(mt,"draft_read",scoped({}),(409,))

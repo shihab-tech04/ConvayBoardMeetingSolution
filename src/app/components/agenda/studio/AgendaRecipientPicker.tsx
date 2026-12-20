@@ -1,7 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Search, X } from "lucide-react";
-import type { BmsUser } from "../../../data/bmsUsers";
 import type { AgendaRecipient } from "./agendaStudioTypes";
+
+export interface AgendaRecipientCandidate {
+  id: string;
+  name: string;
+  email?: string;
+  designation?: string;
+  role?: string;
+}
 
 export interface AgendaRecipientPickerProps {
   id: string;
@@ -10,7 +17,7 @@ export interface AgendaRecipientPickerProps {
   placeholder: string;
   selected: readonly AgendaRecipient[];
   excludedIds: ReadonlySet<string>;
-  candidates: readonly BmsUser[];
+  candidates: readonly AgendaRecipientCandidate[];
   kind: "to" | "cc";
   disabled?: boolean;
   error?: string;
@@ -62,21 +69,21 @@ export function SearchableRecipientMultiSelect({
       if (!q) return true;
       return (
         u.name.toLowerCase().includes(q) ||
-        u.email.toLowerCase().includes(q) ||
+        (u.email ?? "").toLowerCase().includes(q) ||
         (u.designation ?? "").toLowerCase().includes(q) ||
         (u.role ?? "").toLowerCase().includes(q)
       );
     });
   }, [candidates, excludedIds, query, selectedIds]);
 
-  const addCandidate = (u: BmsUser) => {
+  const addCandidate = (u: AgendaRecipientCandidate) => {
     if (disabled || selectedIds.has(u.id) || excludedIds.has(u.id)) return;
     onChange([
       ...selected,
       {
         user_id: u.id,
         name: u.name,
-        email: u.email,
+        email: u.email ?? "",
         designation: u.designation,
         role: u.role,
         kind,
@@ -263,7 +270,7 @@ export function SearchableRecipientMultiSelect({
                     {user.name}
                   </div>
                   <div style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>
-                    {[user.designation || user.role, user.email].filter(Boolean).join(" · ")}
+                    {[user.designation || user.role, user.email, filtered.some((other) => other.id !== user.id && other.name === user.name) ? user.id.slice(0, 8) : ""].filter(Boolean).join(" · ")}
                   </div>
                 </div>
                 <Check size={13} style={{ opacity: 0.35, color: "var(--color-primary)" }} aria-hidden="true" />

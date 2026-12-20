@@ -143,6 +143,25 @@ export interface AgendaVersionSnapshot {
   attachment_links: Array<Record<string, unknown>>;
 }
 
+export interface AgendaGovernanceCandidate {
+  id: string;
+  name: string;
+  role: string;
+}
+
+export type LoadAgendaGovernanceCandidates = (
+  bodyId: string | null,
+  confidentiality: string,
+  signal: AbortSignal,
+) => Promise<AgendaGovernanceCandidate[]>;
+
+export type LoadAgendaRecipientCandidates = (
+  bodyId: string | null,
+  confidentiality: string,
+  kind: "to" | "cc",
+  signal: AbortSignal,
+) => Promise<AgendaGovernanceCandidate[]>;
+
 export interface AgendaGovernanceBodyOption {
   id: string;
   name: string;

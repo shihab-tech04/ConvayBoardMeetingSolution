@@ -34,6 +34,8 @@ import {
 import type {
   AgendaExtendedSubmission,
   AgendaGovernanceBodyOption,
+  AgendaGovernanceCandidate,
+  LoadAgendaGovernanceCandidates,
   AgendaStudioMetadata,
 } from "./agendaStudioTypes";
 import {
@@ -55,6 +57,7 @@ export interface AgendaGovernanceStageViewProps {
   activeUsers: readonly BmsUser[];
   governanceBodyOptions: readonly string[];
   governanceBodies?: readonly AgendaGovernanceBodyOption[];
+  loadGovernanceCandidates?: LoadAgendaGovernanceCandidates;
   locale: AgendaUiLocale;
   selectedItemId: string;
   saving: boolean;
@@ -136,6 +139,7 @@ export function AgendaGovernanceStageView({
   activeUsers,
   governanceBodyOptions,
   governanceBodies,
+  loadGovernanceCandidates,
   locale,
   selectedItemId,
   saving,
@@ -188,6 +192,29 @@ export function AgendaGovernanceStageView({
 
   const [draft, setDraft] = useState<GovernanceDraftState>(() => buildDraftFromItem(activeItem));
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [scopedCandidates, setScopedCandidates] = useState<AgendaGovernanceCandidate[]>([]);
+  const [directoryState, setDirectoryState] = useState<"loading" | "ready" | "unavailable">("loading");
+  const selectedBodyId = isRootSelected ? draft.governance_body_id : (root as AgendaExtendedSubmission).governance_body_id ?? "";
+  const selectedConfidentiality = draft.confidentiality;
+  useEffect(() => {
+    if (!loadGovernanceCandidates) return;
+    const controller = new AbortController();
+    setScopedCandidates([]);
+    if (!["Public", "Internal"].includes(selectedConfidentiality)) {
+      setDirectoryState("unavailable");
+      return () => controller.abort();
+    }
+    setDirectoryState("loading");
+    void loadGovernanceCandidates(selectedBodyId || null, selectedConfidentiality, controller.signal)
+      .then((rows) => {
+        if (!controller.signal.aborted) { setScopedCandidates(rows); setDirectoryState("ready"); }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setDirectoryState("unavailable");
+      });
+    return () => controller.abort();
+  }, [loadGovernanceCandidates, selectedBodyId, selectedConfidentiality]);
+
 
   const bodyCatalog = useMemo<AgendaGovernanceBodyOption[]>(() => {
     if (governanceBodies && governanceBodies.length > 0) return [...governanceBodies];
@@ -273,7 +300,11 @@ export function AgendaGovernanceStageView({
     if (next.priority !== base.priority) patch.priority = next.priority;
     if (next.voting_required !== base.voting_required) patch.voting_required = next.voting_required;
     if (next.duration_mins !== base.duration_mins) {
-      patch.estimated_duration = agendaDurationPayload(next.duration_mins);
+      // Retain invalid raw input in the scoped buffer so navigation cannot lose it.
+      // The controller blocks writes until it is corrected.
+      patch.estimated_duration = validateAgendaDuration(next.duration_mins, false)
+        ? next.duration_mins
+        : agendaDurationPayload(next.duration_mins);
     }
     if (next.preferred_meeting_date !== base.preferred_meeting_date) {
       patch.preferred_meeting_date = next.preferred_meeting_date;
@@ -331,7 +362,7 @@ export function AgendaGovernanceStageView({
         : `Title must be ${AGENDA_TITLE_MAX_CP} characters or fewer.`;
     }
     if (isRootSelected) {
-      if (!draft.committee.trim()) {
+      if (!draft.committee.trim() || !draft.governance_body_id.trim() || !bodyCatalog.some((b) => b.id === draft.governance_body_id && b.name === draft.committee)) {
         errs.committee = locale === "bn" ? "গভর্ন্যান্স বডি নির্বাচন করুন।" : "Select a governance body.";
       }
       if (!draft.meeting_type.trim()) {
@@ -431,14 +462,34 @@ export function AgendaGovernanceStageView({
   const selectUserLabel = locale === "bn" ? "— ব্যবহারকারী নির্বাচন করুন —" : "— Select User —";
   const selectBodyLabel = locale === "bn" ? "— গভর্ন্যান্স বডি নির্বাচন করুন —" : "— Select Governance Body —";
   const selectMeetingLabel = locale === "bn" ? "— সভার ধরন নির্বাচন করুন —" : "— Select Meeting Type —";
-  const userLabel = (id: string) => activeUsers.find((u) => u.id === id)?.name ?? selectUserLabel;
-  const userIdByName = (name: string) =>
-    !name || name.startsWith("—") ? "" : activeUsers.find((u) => u.name === name)?.id ?? "";
-  const userOpts = [selectUserLabel, ...activeUsers.map((u) => u.name)];
-  const bodyOpts = [
-    selectBodyLabel,
-    ...new Set([...bodyCatalog.map((b) => b.name), ...(draft.committee ? [draft.committee] : [])]),
+  // IDs are the values of these selectors. Display names can be shared.
+  const availableUsers = loadGovernanceCandidates
+    ? scopedCandidates
+    : activeUsers.map((u) => ({ id: u.id, name: u.name, role: u.position || u.employee_id || "" }));
+  const userOpts = [
+    { value: "", label: selectUserLabel },
+    ...availableUsers.map((u) => ({
+      value: u.id,
+      label: availableUsers.filter((other) => other.name === u.name).length > 1
+        ? `${u.name} · ${u.role || "User"} · ${u.id.slice(0, 8)}`
+        : u.name,
+    })),
   ];
+  const bodyOpts = [
+    { value: "", label: selectBodyLabel },
+    ...bodyCatalog.filter((b) => Boolean(b.id)).map((b) => ({
+      value: b.id,
+      label: bodyCatalog.filter((other) => other.name === b.name).length > 1
+        ? `${b.name} · ${b.id}`
+        : b.name,
+    })),
+  ];
+  if (draft.governance_body_id && !bodyOpts.some((o) => o.value === draft.governance_body_id)) {
+    bodyOpts.push({ value: draft.governance_body_id, label: `${draft.committee || draft.governance_body_id} (unavailable)` });
+  }
+  for (const id of [draft.owner_user_id, draft.presenter_user_id]) {
+    if (id && !userOpts.some((o) => o.value === id)) userOpts.push({ value: id, label: "Saved user (unavailable)" });
+  }
 
   const isLegacyRestricted = draft.confidentiality === "Restricted";
   const displayedConfValue = isStrictConfidentiality(draft.confidentiality)
@@ -778,17 +829,13 @@ export function AgendaGovernanceStageView({
                   <GovSelect
                     fieldKey="committee"
                     label={locale === "bn" ? "গভর্ন্যান্স বডি *" : "Governance Body *"}
-                    value={draft.committee || selectBodyLabel}
+                    value={draft.governance_body_id}
                     options={bodyOpts}
                     error={fieldErrors.committee}
                     disabled={!editable}
                     onChange={(v) => {
-                      const nextName = v.startsWith("—") ? "" : v;
-                      const matched = bodyCatalog.find((b) => b.name === nextName);
-                      updateField(
-                        { committee: nextName, governance_body_id: matched?.id ?? "" },
-                        "committee",
-                      );
+                      const matched = bodyCatalog.find((b) => b.id === v);
+                      updateField({ committee: matched?.name ?? "", governance_body_id: matched?.id ?? "" }, "committee");
                     }}
                   />
                   <GovSelect
@@ -827,11 +874,11 @@ export function AgendaGovernanceStageView({
                   <GovSelect
                     fieldKey="owner_user_id"
                     label={locale === "bn" ? "স্বত্বাধিকারী *" : "Owner *"}
-                    value={userLabel(draft.owner_user_id)}
+                    value={draft.owner_user_id}
                     options={userOpts}
                     error={fieldErrors.owner_user_id}
                     disabled={!editable}
-                    onChange={(v) => updateField({ owner_user_id: userIdByName(v) }, "owner_user_id")}
+                    onChange={(v) => updateField({ owner_user_id: v }, "owner_user_id")}
                   />
                 </>
               )}
@@ -843,11 +890,11 @@ export function AgendaGovernanceStageView({
                     ? locale === "bn" ? "উপস্থাপক *" : "Presenter *"
                     : locale === "bn" ? "উপস্থাপক" : "Presenter"
                 }
-                value={userLabel(draft.presenter_user_id)}
+                value={draft.presenter_user_id}
                 options={userOpts}
                 error={fieldErrors.presenter_user_id}
                 disabled={!editable}
-                onChange={(v) => updateField({ presenter_user_id: userIdByName(v) }, "presenter_user_id")}
+                onChange={(v) => updateField({ presenter_user_id: v }, "presenter_user_id")}
               />
               <GovSelect
                 fieldKey="purpose"
@@ -875,6 +922,13 @@ export function AgendaGovernanceStageView({
                 disabled={!editable}
                 onChange={(v) => updateField({ confidentiality: v }, "confidentiality")}
               />
+              {loadGovernanceCandidates && directoryState !== "ready" && (
+                <p role="status" style={{ gridColumn: "1 / -1", fontSize: "0.8rem", color: "var(--color-text-secondary)" }}>
+                  {directoryState === "loading"
+                    ? (locale === "bn" ? "অনুমোদিত ব্যবহারকারী লোড হচ্ছে।" : "Loading eligible users for this governance body.")
+                    : (locale === "bn" ? "এই গোপনীয়তা স্তর বা বডির জন্য অনুমোদিত ব্যবহারকারী পাওয়া যাচ্ছে না।" : "Eligible users are unavailable for this body or confidentiality level. Public and Internal are supported by the current policy.")}
+                </p>
+              )}
               <GovSelect
                 fieldKey="voting_required"
                 label={locale === "bn" ? "ভোট প্রয়োজন" : "Voting Required"}
@@ -1024,7 +1078,7 @@ function GovSelect({
   fieldKey: string;
   label: string;
   value: string;
-  options: readonly string[];
+  options: readonly (string | { value: string; label: string })[];
   onChange: (v: string) => void;
   disabled?: boolean;
   error?: string;
@@ -1048,11 +1102,11 @@ function GovSelect({
           color: "var(--color-text-primary)",
         }}
       >
-        {options.map((opt) => (
-          <option key={opt} value={opt}>
-            {opt}
-          </option>
-        ))}
+        {options.map((opt) => {
+          const value = typeof opt === "string" ? opt : opt.value;
+          const label = typeof opt === "string" ? opt : opt.label;
+          return <option key={value} value={value}>{label}</option>;
+        })}
       </select>
       {error && <span role="alert" style={{ color: "var(--color-error)", fontWeight: 500, fontSize: "0.73rem" }}>{error}</span>}
     </label>

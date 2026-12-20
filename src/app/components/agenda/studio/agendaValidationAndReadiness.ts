@@ -588,25 +588,14 @@ export function validateBuilderStage(params: {
     blockingReasons.push(reason);
   }
 
-  // Governance body stable-ID & legacy ambiguity validation when catalog is supplied
-  if (governanceBodies && governanceBodies.length > 0 && (root.committee ?? "").trim()) {
+  // A display label alone cannot satisfy the server's stable-ID contract.
+  if (governanceBodies && (root.committee ?? "").trim()) {
     const govId = rootExt.governance_body_id?.trim() ?? "";
-    if (govId) {
-      const matchedById = governanceBodies.find((b) => b.id === govId);
-      if (!matchedById) {
-        const reason = "Root agenda: Selected Governance Body is no longer active. Choose an authorized Governance Body.";
-        issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "committee" });
-        blockingReasons.push(reason);
-      }
-    } else {
-      const byName = governanceBodies.filter(
-        (b) => b.name.trim().toLowerCase() === (root.committee ?? "").trim().toLowerCase(),
-      );
-      if (byName.length > 1) {
-        const reason = "Root agenda: Governance Body label matches multiple active bodies. Select a specific Governance Body.";
-        issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "committee" });
-        blockingReasons.push(reason);
-      }
+    const selected = governanceBodies?.find((body) => body.id === govId);
+    if (!govId || (governanceBodies && (!selected || selected.name.trim().toLowerCase() !== (root.committee ?? "").trim().toLowerCase()))) {
+      const reason = "Root agenda: Select a current authorized Governance Body to continue.";
+      issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "committee" });
+      blockingReasons.push(reason);
     }
   }
 

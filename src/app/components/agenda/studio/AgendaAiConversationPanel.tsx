@@ -43,6 +43,7 @@ export interface ChatTurn {
     action: AgendaAiAction;
     message: string;
     contextScope: AgendaAiContextScope;
+    modelKey?: string;
   };
 }
 
@@ -56,6 +57,7 @@ export interface AgendaAiConversationPanelProps {
   locale: AgendaUiLocale;
   mode?: "write" | "ai";
   itemConfidentiality?: string;
+  fullAgendaAiEligible?: boolean;
   writeHtml: string;
   aiCap: AgendaAiCapabilityStatus;
   aiCapLoaded: boolean;
@@ -72,7 +74,7 @@ export interface AgendaAiConversationPanelProps {
   onRunQuickAction: (action: AgendaAiAction, promptTemplate: string) => void;
   onApplySuggestion: (turn: ChatTurn, behavior: "replace" | "insert", opts?: { allowDrifted?: boolean }) => void;
   onDiscardSuggestion: (turnId: string) => void;
-  onRetryRequest: (action: AgendaAiAction, message: string, contextScope?: AgendaAiContextScope) => void;
+  onRetryRequest: (action: AgendaAiAction, message: string, contextScope?: AgendaAiContextScope, modelKey?: string) => void;
 }
 
 export function AgendaAiConversationPanel({
@@ -85,6 +87,7 @@ export function AgendaAiConversationPanel({
   locale,
   mode = "write",
   itemConfidentiality,
+  fullAgendaAiEligible = true,
   writeHtml,
   aiCap,
   aiCapLoaded,
@@ -169,17 +172,15 @@ export function AgendaAiConversationPanel({
   const primarySet = new Set(primaryActions.map((qa) => qa.action));
   const overflowActions = permittedActions.filter((qa) => !primarySet.has(qa.action));
   const canUseCurrentItem = effectiveCap.permittedContextScopes.includes("current_item");
-  const canUseFullAgenda = effectiveCap.permittedContextScopes.includes("full_agenda");
+  const canUseFullAgenda = effectiveCap.permittedContextScopes.includes("full_agenda") && fullAgendaAiEligible;
   const canUseAttachments =
     effectiveCap.attachmentAnalysisEnabled &&
     effectiveCap.permittedContextScopes.includes("attachments_authorized");
   const canInvokeQuickActions =
     effectiveCap.canInvokeAny && permittedActions.length > 0 && confidentialityAllowed;
-  const activeContextScopeValue = effectiveCap.permittedContextScopes.includes(contextScope)
-    ? contextScope
-    : effectiveCap.permittedContextScopes[0];
   const isSelectedContextPermitted =
-    effectiveCap.permittedContextScopes.includes(contextScope);
+    effectiveCap.permittedContextScopes.includes(contextScope) && (contextScope !== "full_agenda" || fullAgendaAiEligible);
+  const activeContextScopeValue = isSelectedContextPermitted ? contextScope : undefined;
   const hasLiveWebQuestion = messages.some(
     (m) => m.role === "user" && isLiveWebOrCurrentFactsQuestion(m.text),
   );
@@ -261,12 +262,12 @@ export function AgendaAiConversationPanel({
               }}
             >
               <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-                {effectiveCap.permittedContextScopes.length > 0 && activeContextScopeValue ? (
+                {effectiveCap.permittedContextScopes.length > 0 ? (
                   <label style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 180, flex: "1 1 180px", color: "var(--color-text-secondary)" }}>
                     <span style={{ fontWeight: 600 }}>{locale === "bn" ? "প্রেক্ষাপটের পরিসর" : "Context scope"}</span>
                     <select
                       aria-label="AI context scope"
-                      value={activeContextScopeValue}
+                      value={activeContextScopeValue ?? ""}
                       onChange={(e) => onChangeContextScope(e.target.value as AgendaAiContextScope)}
                       style={{
                         border: "1px solid var(--color-border)",
@@ -277,6 +278,7 @@ export function AgendaAiConversationPanel({
                         color: "var(--color-text-primary)",
                       }}
                     >
+                      {!activeContextScopeValue && <option value="" disabled>{locale === "bn" ? "পরিসর নির্বাচন করুন" : "Select a permitted scope"}</option>}
                       {canUseCurrentItem && (
                         <option value="current_item">
                           {locale === "bn" ? "বর্তমান আইটেম" : "Current item"}
@@ -613,6 +615,7 @@ export function AgendaAiConversationPanel({
                             turn.requestPayload!.action,
                             turn.requestPayload!.message,
                             turn.requestPayload!.contextScope,
+                            ...(turn.requestPayload!.modelKey ? [turn.requestPayload!.modelKey] as const : [] as const),
                           )
                         }
                       >
@@ -767,6 +770,7 @@ export function AgendaAiConversationPanel({
                           turn.requestPayload!.action,
                           turn.requestPayload!.message,
                           turn.requestPayload!.contextScope,
+                          ...(turn.requestPayload!.modelKey ? [turn.requestPayload!.modelKey] as const : [] as const),
                         )
                       }
                       style={quickBtnStyle(true)}

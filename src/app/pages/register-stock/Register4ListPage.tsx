@@ -2820,6 +2820,7 @@ export function Register4ListPage({
         }
       >
         <AgendaSetupView
+          loadRecipientCandidates={studio.loadRecipientCandidates}
           inModal
           mode={studio.setupMode}
           locale={locale}
@@ -2923,6 +2924,7 @@ export function Register4ListPage({
 
         {studio.stage === "governance" && studio.activeRoot && (
           <AgendaGovernanceStageView
+            loadGovernanceCandidates={studio.loadGovernanceCandidates}
             root={studio.activeRoot}
             childItems={studio.activeDescendants}
             studioMeta={studio.activeStudioMeta}
