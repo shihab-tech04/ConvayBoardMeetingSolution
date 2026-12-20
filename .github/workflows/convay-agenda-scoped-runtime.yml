@@ -29,3 +29,37 @@ jobs:
           node --check services/agenda-renderer/container-entry.mjs
           node --check services/agenda-renderer/production-verifier.mjs
           node --test scripts/agenda-renderer/deployed-certification.test.mjs
+  database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@v2
+        with:
+          version: 2.122.1
+      - name: Test the scoped migration in disposable Supabase
+        run: |
+          set -euo pipefail
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_REF DATABASE_URL
+          mkdir -p "$RUNNER_TEMP/convay-scoped-db"
+          cd "$RUNNER_TEMP/convay-scoped-db"
+          supabase init
+          supabase start -x studio,imgproxy,logflare,vector
+          supabase status -o env > "$RUNNER_TEMP/convay-scoped.env"
+          chmod 600 "$RUNNER_TEMP/convay-scoped.env"
+          source "$RUNNER_TEMP/convay-scoped.env"
+          psql "$DB_URL" -v ON_ERROR_STOP=1 \
+            -f "$GITHUB_WORKSPACE/supabase/tests/agenda_studio_phase2/scoped_runtime_fixture.sql" \
+            -f "$GITHUB_WORKSPACE/supabase/migrations/20261220140000_convay_agenda_scoped_runtime.sql" \
+            -f "$GITHUB_WORKSPACE/supabase/migrations/20261220140000_convay_agenda_scoped_runtime.sql" \
+            -f "$GITHUB_WORKSPACE/supabase/tests/agenda_studio_phase2/scoped_runtime_assertions.sql"
+      - name: Stop disposable Supabase
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/convay-scoped-db/supabase/config.toml" ]; then
+            cd "$RUNNER_TEMP/convay-scoped-db"
+            supabase stop --no-backup
+          fi
+          rm -f "$RUNNER_TEMP/convay-scoped.env"
