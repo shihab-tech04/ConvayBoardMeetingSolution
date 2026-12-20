@@ -1,5 +1,5 @@
-import React from "react";
-import { ArrowLeft, ArrowRight, Eye, Users, X } from "lucide-react";
+import React, { useState } from "react";
+import { ArrowLeft, ArrowRight, Eye, Users, X, ZoomIn, ZoomOut } from "lucide-react";
 import type {
   AgendaDocumentLink,
   AgendaSubmission,
@@ -51,7 +51,9 @@ export function AgendaFinalPreviewView({
   onCloseModal,
 }: AgendaFinalPreviewViewProps) {
   const copy = AGENDA_STUDIO_COPY[locale].finalPreview;
+  const builderCopy = AGENDA_STUDIO_COPY[locale].builder;
   const tpl = getAgendaTemplateDefinition(studioMeta.template_key);
+  const [zoom, setZoom] = useState(1);
 
   return (
     <div
@@ -221,6 +223,58 @@ export function AgendaFinalPreviewView({
             </span>
           </section>
 
+          <div
+            data-testid="final-preview-zoom-controls"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "flex-end",
+              gap: 6,
+              marginBottom: 12,
+              fontSize: "0.75rem",
+              color: "var(--color-text-secondary)",
+            }}
+          >
+            <button
+              type="button"
+              aria-label={builderCopy.zoomOutAria}
+              onClick={() => setZoom((z) => Math.max(0.75, +(z - 0.1).toFixed(2)))}
+              style={previewZoomBtnStyle}
+            >
+              <ZoomOut size={13} aria-hidden="true" />
+            </button>
+            <span
+              data-testid="final-preview-zoom-pct"
+              style={{ fontVariantNumeric: "tabular-nums", minWidth: 38, textAlign: "center", fontWeight: 600 }}
+            >
+              {Math.round(zoom * 100)}%
+            </span>
+            <button
+              type="button"
+              aria-label={builderCopy.zoomInAria}
+              onClick={() => setZoom((z) => Math.min(1.25, +(z + 0.1).toFixed(2)))}
+              style={previewZoomBtnStyle}
+            >
+              <ZoomIn size={13} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom(1)}
+              style={{
+                border: "1px solid var(--color-border)",
+                backgroundColor: "var(--color-surface)",
+                color: "var(--color-primary)",
+                fontSize: "0.72rem",
+                cursor: "pointer",
+                fontWeight: 600,
+                padding: "3px 9px",
+                borderRadius: 6,
+              }}
+            >
+              {builderCopy.zoomFitLabel}
+            </button>
+          </div>
+
           <AgendaDocumentRenderer
             root={root}
             items={childItems}
@@ -232,9 +286,23 @@ export function AgendaFinalPreviewView({
             studioMeta={studioMeta}
             locale={locale}
             resolveUserName={resolveUserName}
+            zoom={zoom}
           />
         </div>
       </div>
     </div>
   );
 }
+
+const previewZoomBtnStyle: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: 26,
+  height: 26,
+  borderRadius: 6,
+  border: "1px solid var(--color-border)",
+  backgroundColor: "var(--color-surface)",
+  color: "var(--color-text-secondary)",
+  cursor: "pointer",
+};

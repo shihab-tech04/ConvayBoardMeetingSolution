@@ -57,9 +57,11 @@ import {
 } from "./agendaStudioTypes";
 import {
   buildDefaultAgendaSubject,
+  GOVERNANCE_STAGE_FIELD_KEYS,
   isStudioManagedAgendaTree,
   validateBuilderStage,
   validateFinalSendReadiness,
+  validatePreparationStage,
   validateSetupStage,
   validateTemplateStage,
 } from "./agendaValidationAndReadiness";
@@ -108,6 +110,7 @@ export type AgendaStudioStage =
   | "register"
   | "setup"
   | "builder"
+  | "governance"
   | "templates"
   | "final_preview"
   | "send"
@@ -2709,6 +2712,7 @@ export function useAgendaStudioController({
     };
     if (
       stage === "builder" ||
+      stage === "governance" ||
       stage === "templates" ||
       stage === "final_preview" ||
       stage === "send" ||
@@ -2722,7 +2726,10 @@ export function useAgendaStudioController({
 
   const setStageGuarded = useCallback(
     (nextStage: AgendaStudioStage) => {
-      if (stage === "builder" && (nextStage === "send" || nextStage === "final_preview")) {
+      if (
+        (stage === "builder" || stage === "governance") &&
+        (nextStage === "send" || nextStage === "final_preview")
+      ) {
         toast.error("Select a document template format before continuing to Final Preview or Send.");
         return;
       }
@@ -2741,6 +2748,111 @@ export function useAgendaStudioController({
     },
     [activeStudioMeta.template_confirmed, msgCopy.templateConfirmUnavailableC06, stage],
   );
+
+  // Rev03: Prepare Agenda -> Governance Details stage.
+  // Flushes dirty content edits and validates preparation requirements (outline, descriptions, links)
+  // without blocking on governance metadata that belongs to the dedicated Governance stage.
+  const goToGovernance = useCallback(async (): Promise<void> => {
+    if (!activeRoot || saving || writeInFlight.current || previewTransitionInFlightRef.current) return;
+    const startActorEpoch = actorEpochRef.current;
+    const startRootEpoch = rootSwitchEpochRef.current;
+    const capturedRootId = activeRoot.id;
+    const flushRes = await flushAllDirtyDrafts({ showSuccessToast: false });
+    if (!flushRes.ok) return;
+    if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return;
+
+    let currentItems: AgendaSubmission[];
+    let freshRoot: AgendaSubmission;
+    let freshDocLinks: AgendaDocumentLink[];
+    let freshDocs: BoardDocument[];
+    let freshVersions: DocumentVersion[];
+    try {
+      const [authRes, catalog] = await Promise.all([
+        fetchAuthoritativeAgendaTree(capturedRootId, { expectedVersionNo: persistedStudioMeta.business_version }),
+        fetchAuthoritativeLibraryCatalog(capturedRootId),
+      ]);
+      const links = await fetchAuthoritativeDocLinks(capturedRootId, authRes.links);
+      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return;
+      currentItems = authRes.items;
+      freshRoot = authRes.root;
+      freshDocLinks = links;
+      freshDocs = catalog.documents;
+      freshVersions = catalog.versions;
+    } catch (error) {
+      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return;
+      const msg = error instanceof Error ? error.message : msgCopy.serverReadbackUnavailable;
+      setActionError(msg);
+      toast.error(msg);
+      return;
+    }
+
+    const freshActiveChildren = collectAgendaRegisterDescendants(freshRoot.id, currentItems).filter(
+      (d) => d.approval_status !== "Archived" && !d.archived_at,
+    );
+    const freshMeta = readAgendaStudioMetadata(freshRoot);
+    const prepRes = validatePreparationStage({
+      root: freshRoot,
+      activeChildren: freshActiveChildren,
+      composerManager,
+      businessVersion: freshMeta.business_version,
+      docLinks: freshDocLinks,
+      documents: freshDocs,
+      versions: freshVersions,
+      userScope: composerScope,
+    });
+    if (!prepRes.valid) {
+      const firstIssue = prepRes.issues[0];
+      if (firstIssue?.itemId) {
+        setSelectedItemId(firstIssue.itemId);
+        setValidationFocus({
+          itemId: firstIssue.itemId,
+          fieldKey: firstIssue.fieldKey,
+          message: firstIssue.reason,
+          nonce: Date.now(),
+        });
+      }
+      setActionError(prepRes.blockingReasons.join(" "));
+      toast.error(prepRes.blockingReasons[0] ?? "Resolve agenda preparation issues before continuing to Governance Details.");
+      setStage("builder");
+      return;
+    }
+    const postDirtyDesc = composerManager.getDirtyWriteItems(
+      freshRoot.id,
+      freshMeta.business_version,
+      currentItems,
+      composerScope,
+    );
+    const postDirtyMeta = composerManager.getAllPendingMetaPatches(
+      freshRoot.id,
+      freshMeta.business_version,
+      currentItems.map((i) => i.id),
+      composerScope,
+    );
+    if (postDirtyDesc.length > 0 || postDirtyMeta.size > 0) {
+      setDirtyComposer(postDirtyDesc.length > 0);
+      setDirtyMetaTick((n) => n + 1);
+      setSaveStatusState("unsaved");
+      const msg = msgCopy.saveConflictOrStale;
+      setActionError(msg);
+      toast.error(msg);
+      return;
+    }
+    setValidationFocus(null);
+    setActionError(null);
+    setStage("governance");
+  }, [
+    activeRoot,
+    composerManager,
+    composerScope,
+    fetchAuthoritativeAgendaTree,
+    fetchAuthoritativeDocLinks,
+    fetchAuthoritativeLibraryCatalog,
+    flushAllDirtyDrafts,
+    msgCopy.saveConflictOrStale,
+    msgCopy.serverReadbackUnavailable,
+    persistedStudioMeta.business_version,
+    saving,
+  ]);
 
   // B05 / B06 / R2-01 / R4-05: "Save and proceed to next" — flushes all dirty edits first,
   // then validates strictly against authoritative tree + fresh Library catalog + fresh doc links.
@@ -2795,6 +2907,10 @@ export function useAgendaStudioController({
     });
     if (!builderRes.valid) {
       const firstIssue = builderRes.issues[0];
+      const targetStage: AgendaStudioStage =
+        firstIssue?.fieldKey && GOVERNANCE_STAGE_FIELD_KEYS.has(firstIssue.fieldKey)
+          ? "governance"
+          : "builder";
       if (firstIssue?.itemId) {
         setSelectedItemId(firstIssue.itemId);
         setValidationFocus({
@@ -2805,7 +2921,8 @@ export function useAgendaStudioController({
         });
       }
       setActionError(builderRes.blockingReasons.join(" "));
-      toast.error(builderRes.blockingReasons[0] ?? "Resolve builder issues before selecting a template.");
+      toast.error(builderRes.blockingReasons[0] ?? "Resolve governance and builder issues before selecting a template.");
+      setStage(targetStage);
       return;
     }
     const postDirtyDesc = composerManager.getDirtyWriteItems(
@@ -2841,6 +2958,7 @@ export function useAgendaStudioController({
     fetchAuthoritativeLibraryCatalog,
     flushAllDirtyDrafts,
     governanceBodies,
+    msgCopy.saveConflictOrStale,
     msgCopy.serverReadbackUnavailable,
     persistedStudioMeta.business_version,
     saving,
@@ -9460,6 +9578,7 @@ export function useAgendaStudioController({
   return {
     stage,
     setStage: setStageGuarded,
+    goToGovernance,
     goToTemplates,
     goToFinalPreviewFromTemplates,
     goToSendFromFinalPreview,

@@ -392,8 +392,8 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
 
     const { rerender } = render(
       <AgendaThreeColumnBuilder
-        root={draftRoot}
-        childItems={[childL2]}
+        root={{ ...draftRoot, confidentiality: "Internal" }}
+        childItems={[{ ...childL2, confidentiality: "Internal" }]}
         studioMeta={createDefaultStudioMetadata()}
         docLinks={frozenLinks}
         documents={docs}
@@ -482,8 +482,8 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
 
     rerender(
       <AgendaThreeColumnBuilder
-        root={draftRoot}
-        childItems={[childL2]}
+        root={{ ...draftRoot, confidentiality: "Internal" }}
+        childItems={[{ ...childL2, confidentiality: "Internal" }]}
         studioMeta={createDefaultStudioMetadata()}
         docLinks={frozenLinks}
         documents={docs}

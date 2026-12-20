@@ -66,6 +66,8 @@ export interface AgendaItemContextPanelProps {
   composerManager?: ScopedComposerStateManager;
   composerScope?: { userId?: string; tenantId?: string };
   validationFocus?: { itemId: string; fieldKey?: string; message?: string; nonce: number } | null;
+  governanceMode?: "inline" | "stage_link";
+  onOpenGovernanceStage?: () => void;
   onEditRecipients?: () => void;
   onMetaDirtyChange?: (itemId: string, patch: Record<string, unknown> | null) => void;
   onSaveItemFields: (itemId: string, patch: Record<string, unknown>) => Promise<boolean>;
@@ -143,6 +145,8 @@ export function AgendaItemContextPanel({
   composerManager,
   composerScope,
   validationFocus,
+  governanceMode = "inline",
+  onOpenGovernanceStage,
   onEditRecipients,
   onMetaDirtyChange,
   onSaveItemFields,
@@ -623,26 +627,51 @@ export function AgendaItemContextPanel({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setFieldsExpanded((f) => !f)}
-          aria-expanded={fieldsExpanded}
-          style={{
-            border: "none",
-            backgroundColor: "transparent",
-            color: "var(--color-primary)",
-            fontSize: "0.75rem",
-            fontWeight: 600,
-            cursor: "pointer",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 3,
-            padding: "2px 4px",
-          }}
-        >
-          {fieldsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          <span>{locale === "bn" ? "গভর্ন্যান্স ফিল্ডসমূহ" : "Governance Fields"}</span>
-        </button>
+        {governanceMode === "stage_link" ? (
+          onOpenGovernanceStage ? (
+            <button
+              type="button"
+              data-testid="open-governance-stage-link"
+              onClick={onOpenGovernanceStage}
+              style={{
+                border: "none",
+                backgroundColor: "transparent",
+                color: "var(--color-primary)",
+                fontSize: "0.75rem",
+                fontWeight: 600,
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 3,
+                padding: "2px 4px",
+              }}
+            >
+              <span>{AGENDA_STUDIO_COPY[locale].governance.editInGovernanceStage}</span>
+              <ChevronRight size={13} />
+            </button>
+          ) : null
+        ) : (
+          <button
+            type="button"
+            onClick={() => setFieldsExpanded((f) => !f)}
+            aria-expanded={fieldsExpanded}
+            style={{
+              border: "none",
+              backgroundColor: "transparent",
+              color: "var(--color-primary)",
+              fontSize: "0.75rem",
+              fontWeight: 600,
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 3,
+              padding: "2px 4px",
+            }}
+          >
+            {fieldsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <span>{locale === "bn" ? "গভর্ন্যান্স ফিল্ডসমূহ" : "Governance Fields"}</span>
+          </button>
+        )}
       </div>
 
       {/* Fail-closed C05 Private Upload Staging Notice (never falls back to public Document Library upload) */}
@@ -821,7 +850,7 @@ export function AgendaItemContextPanel({
         </div>
       )}
 
-      {fieldsExpanded && (
+      {governanceMode === "inline" && fieldsExpanded && (
         <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--color-border-subtle)" }}>
           <div
             style={{

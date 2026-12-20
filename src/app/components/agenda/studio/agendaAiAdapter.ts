@@ -1085,6 +1085,17 @@ export function plainTextToSafeParagraphHtml(text: string): string {
     .join("");
 }
 
+/**
+ * Mirrors server-side agenda_studio_ai_gateway confidentiality policy:
+ * only empty/default, Public, or Internal items may be sent to AI drafting.
+ * Confidential, Strictly Confidential, and legacy Restricted items fail closed.
+ */
+export function isAiPermittedConfidentiality(level?: string | null): boolean {
+  const normalized = (level ?? "").trim().toLowerCase();
+  if (!normalized) return true;
+  return normalized === "public" || normalized === "internal";
+}
+
 export const AGENDA_AI_QUICK_ACTIONS: ReadonlyArray<{
   action: AgendaAiAction;
   label: string;

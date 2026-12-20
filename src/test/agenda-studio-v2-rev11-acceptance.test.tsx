@@ -803,7 +803,7 @@ describe("Rev11 Batch 2A: AI limits, rate limiter, strict SSE parser, and unifie
 
   it("mounted AgendaComposerWorkspace: explicit expanded-context consent, drift-locked Apply until re-review, Stop/Cancel cleanup, zero localStorage leak, and no Write/Ask toggle", async () => {
     const storageBefore = window.localStorage.length;
-    const root = makeStudioRoot();
+    const root = makeStudioRoot({ confidentiality: "Internal" });
     const composerManager = new ScopedComposerStateManager();
     const onLiveDescriptionChange = vi.fn();
     let lastRequest: AgendaAiRequest | null = null;
@@ -877,10 +877,12 @@ describe("Rev11 Batch 2A: AI limits, rate limiter, strict SSE parser, and unifie
     expect(screen.queryByRole("tab", { name: /^Write$/i })).toBeNull();
     expect(screen.queryByRole("tab", { name: /^Ask AI$/i })).toBeNull();
 
-    // Wait for AI capabilities to load
+    // Wait for AI capabilities to load, then open collapsible AI Settings panel
     await waitFor(() => {
-      expect(screen.getByLabelText("AI model")).toBeTruthy();
+      expect(screen.getByTestId("ai-settings-toggle")).toBeTruthy();
     });
+    fireEvent.click(screen.getByTestId("ai-settings-toggle"));
+    expect(screen.getByLabelText("AI model")).toBeTruthy();
 
     // Server-advertised allowedActions filters out disallowed actions (e.g. Translate BN)
     expect(screen.queryByText(/Translate to Bangla/i)).toBeNull();
@@ -890,13 +892,12 @@ describe("Rev11 Batch 2A: AI limits, rate limiter, strict SSE parser, and unifie
     expect(screen.getByTestId("ai-context-consent-banner")).toBeTruthy();
 
     // Attempt quick action before confirming consent -> blocked cleanly!
-    const formalizeBtn = screen.getByRole("button", { name: /Formalize/i });
-    fireEvent.click(formalizeBtn);
+    fireEvent.click(screen.getByRole("button", { name: "More AI actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Formalize/i }));
     expect(mockTransport.generate).not.toHaveBeenCalled();
 
-    // Confirm expanded context disclosure -> now sends with contextDisclosureConfirmed: true
+    // Confirm expanded context disclosure -> pending Formalize resumes cleanly with contextDisclosureConfirmed: true
     fireEvent.click(screen.getByTestId("ai-context-consent-confirm"));
-    fireEvent.click(screen.getByRole("button", { name: /Formalize/i }));
     await waitFor(() => {
       expect(mockTransport.generate).toHaveBeenCalledTimes(1);
     });
@@ -908,6 +909,7 @@ describe("Rev11 Batch 2A: AI limits, rate limiter, strict SSE parser, and unifie
 
     // Simulate baseline drift by updating the item's live description
     const driftedRoot = makeStudioRoot({
+      confidentiality: "Internal",
       description: "<p>User manually edited paragraph after AI generation.</p>",
     });
     composerManager.setDraft(

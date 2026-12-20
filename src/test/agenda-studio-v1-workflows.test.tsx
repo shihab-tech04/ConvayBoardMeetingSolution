@@ -327,8 +327,8 @@ describe("Convay Agenda Studio V1.0 — End-to-End Component Workflows", () => {
 
     const { container, rerender } = render(
       <AgendaThreeColumnBuilder
-        root={sampleRoot}
-        childItems={[sampleChild1, sampleChild2]}
+        root={{ ...sampleRoot, confidentiality: "Internal" }}
+        childItems={[{ ...sampleChild1, confidentiality: "Internal" }, sampleChild2]}
         studioMeta={baseMeta}
         docLinks={sampleLinks}
         documents={sampleDocs}

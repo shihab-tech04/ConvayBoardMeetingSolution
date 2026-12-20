@@ -34,7 +34,7 @@ import {
   countUnicodeCodePoints,
   createSessionScopedAiTransport,
   failClosedAiCapability,
-  plainTextToSafeParagraphHtml,
+  isAiPermittedConfidentiality,
   resolveEffectiveAiCapabilities,
   validateAgendaAiRequestLimits,
   type AgendaAiAction,
@@ -42,6 +42,7 @@ import {
   type AgendaAiContextScope,
   type AgendaAiTransport,
 } from "./agendaAiAdapter";
+import { aiMarkdownToSafeHtml } from "./agendaAiMarkdown";
 import {
   appendHtmlParagraphs,
   computeContentDigest,
@@ -87,6 +88,8 @@ export interface AgendaComposerWorkspaceProps {
   capabilityScopeKey?: string;
   composerManager: ScopedComposerStateManager;
   aiTransport: AgendaAiTransport;
+  governanceMode?: "inline" | "stage_link";
+  onOpenGovernanceStage?: () => void;
   onEditRecipients?: () => void;
   onDirtyChange: (hasUnsaved: boolean) => void;
   onLiveDescriptionChange?: (itemId: string, html: string) => void;
@@ -126,6 +129,8 @@ export function AgendaComposerWorkspace({
   capabilityScopeKey,
   composerManager,
   aiTransport,
+  governanceMode,
+  onOpenGovernanceStage,
   onEditRecipients,
   onDirtyChange,
   onLiveDescriptionChange,
@@ -709,6 +714,15 @@ export function AgendaComposerWorkspace({
   ) => {
     const cleanMsg = messageText.trim();
     if (!cleanMsg || streaming) return;
+    if (!isAiPermittedConfidentiality(selectedItem.confidentiality)) {
+      toast.error(
+        locale === "bn"
+          ? `এই আইটেমের গোপনীয়তা স্তর (${selectedItem.confidentiality}) AI খসড়ার জন্য অনুমোদিত নয়। শুধুমাত্র Public বা Internal আইটেমে AI ব্যবহার করুন।`
+          : `AI drafting is disabled for ${selectedItem.confidentiality} items by workspace confidentiality policy.`,
+      );
+      if (opts?.restoreProtectedOnDone || instructionMode) exitAiInstructionModeAndRestore();
+      return;
+    }
     if (!currentExpectedRevision) {
       toast.error("The saved item revision is unavailable. Save or reopen the draft before using AI.");
       if (opts?.restoreProtectedOnDone || instructionMode) exitAiInstructionModeAndRestore();
@@ -916,9 +930,7 @@ export function AgendaComposerWorkspace({
         );
       }
 
-      const safeHtml = sanitizeAgendaHtml(
-        response.html || plainTextToSafeParagraphHtml(response.text),
-      );
+      const safeHtml = sanitizeAgendaHtml(aiMarkdownToSafeHtml(response.text));
       const binding: PendingAiSuggestionBinding = {
         id: requestId,
         agendaId,
@@ -1145,6 +1157,8 @@ export function AgendaComposerWorkspace({
         composerManager={composerManager}
         composerScope={composerScope}
         validationFocus={validationFocus}
+        governanceMode={governanceMode}
+        onOpenGovernanceStage={onOpenGovernanceStage}
         onEditRecipients={onEditRecipients}
         onMetaDirtyChange={onMetaDirtyChange}
         onSaveItemFields={onSaveItemFields}
@@ -1164,6 +1178,7 @@ export function AgendaComposerWorkspace({
         currentExpectedRevision={currentExpectedRevision}
         editable={editable}
         locale={locale}
+        itemConfidentiality={selectedItem.confidentiality}
         writeHtml={effectiveManualHtml}
         aiCap={aiCap}
         aiCapLoaded={aiCapLoaded}
@@ -1206,8 +1221,7 @@ export function AgendaComposerWorkspace({
           padding: "10px 12px 12px",
           display: "flex",
           flexDirection: "column",
-          flex: messages.length === 0 && !streaming ? "1 1 0%" : "0 0 auto",
-          minHeight: messages.length === 0 && !streaming ? 190 : undefined,
+          flex: "0 0 auto",
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6, flexWrap: "wrap", flexShrink: 0 }}>
@@ -1246,7 +1260,7 @@ export function AgendaComposerWorkspace({
             backgroundColor: "var(--color-input-background)",
             display: "flex",
             flexDirection: "column",
-            flex: messages.length === 0 && !streaming ? "1 1 0%" : "0 0 auto",
+            flex: "0 0 auto",
             minHeight: 0,
           }}
         >
@@ -1356,9 +1370,8 @@ export function AgendaComposerWorkspace({
               }
             }}
             style={{
-              flex: messages.length === 0 && !streaming ? "1 1 0%" : undefined,
-              minHeight: 110,
-              maxHeight: messages.length > 0 || streaming ? 160 : undefined,
+              minHeight: 88,
+              maxHeight: 180,
               overflowY: "auto",
               padding: "10px 12px",
               fontSize: "0.84rem",

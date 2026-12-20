@@ -90,6 +90,20 @@ export const AGENDA_STUDIO_COPY: Record<
       removeItemConfirmMessage: string;
       unlinkDocConfirmMessage: string;
     };
+    governance: {
+      badge: string;
+      heading: string;
+      subheading: string;
+      rootSectionTitle: string;
+      itemSectionTitle: string;
+      itemSelectorLabel: string;
+      backToPrepare: string;
+      saveAndProceed: string;
+      saveRootDetails: string;
+      saveItemDetails: string;
+      editInGovernanceStage: string;
+      eligibilityNotice: string;
+    };
     templates: {
       heading: string;
       subheading: string;
@@ -294,6 +308,20 @@ export const AGENDA_STUDIO_COPY: Record<
       selectFileAction: "Select File to Upload",
       removeItemConfirmMessage: "Remove this agenda item and any child items under it?",
       unlinkDocConfirmMessage: "Remove this document link from the agenda item?",
+    },
+    governance: {
+      badge: "Governance Details",
+      heading: "Complete Governance & Classification Details",
+      subheading: "Review root agenda details first, then complete required governance metadata for each active item and sub-item before selecting a template.",
+      rootSectionTitle: "Root Agenda Governance Details",
+      itemSectionTitle: "Item Governance Details",
+      itemSelectorLabel: "Select agenda item to edit governance details",
+      backToPrepare: "Back",
+      saveAndProceed: "Save and proceed to next",
+      saveRootDetails: "Save Root Details",
+      saveItemDetails: "Save Item Details",
+      editInGovernanceStage: "Governance details (next step)",
+      eligibilityNotice: "Recipients are revalidated against the selected governance body and classification before sending.",
     },
     templates: {
       heading: "Select Document Format",
@@ -512,6 +540,20 @@ export const AGENDA_STUDIO_COPY: Record<
       selectFileAction: "আপলোডের জন্য ফাইল নির্বাচন করুন",
       removeItemConfirmMessage: "এই এজেন্ডা আইটেম এবং এর অধীনস্থ উপ-আইটেমগুলো সরিয়ে ফেলতে চান?",
       unlinkDocConfirmMessage: "এজেন্ডা আইটেম থেকে এই নথির সংযোগ বিচ্ছিন্ন করতে চান?",
+    },
+    governance: {
+      badge: "গভর্ন্যান্স তথ্য",
+      heading: "গভর্ন্যান্স ও শ্রেণিবিন্যাস তথ্য সম্পন্ন করুন",
+      subheading: "প্রথমে মূল এজেন্ডার তথ্য যাচাই করুন, এরপর টেমপ্লেট নির্বাচনের আগে প্রতিটি সক্রিয় আইটেম ও উপ-আইটেমের আবশ্যক তথ্য পূরণ করুন।",
+      rootSectionTitle: "মূল এজেন্ডার গভর্ন্যান্স তথ্য",
+      itemSectionTitle: "আইটেমের গভর্ন্যান্স তথ্য",
+      itemSelectorLabel: "গভর্ন্যান্স তথ্য সম্পাদনার জন্য আইটেম নির্বাচন করুন",
+      backToPrepare: "ফিরুন",
+      saveAndProceed: "সংরক্ষণ করে পরবর্তী ধাপে যান",
+      saveRootDetails: "মূল তথ্য সংরক্ষণ করুন",
+      saveItemDetails: "আইটেমের তথ্য সংরক্ষণ করুন",
+      editInGovernanceStage: "গভর্ন্যান্স তথ্য (পরবর্তী ধাপ)",
+      eligibilityNotice: "প্রেরণের আগে নির্বাচিত গভর্ন্যান্স বডি ও গোপনীয়তার বিপরীতে প্রাপকের যোগ্যতা পুনরায় যাচাই করা হবে।",
     },
     templates: {
       heading: "ডকুমেন্ট ফরম্যাট নির্বাচন করুন",

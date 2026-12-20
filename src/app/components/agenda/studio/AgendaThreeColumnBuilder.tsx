@@ -59,6 +59,7 @@ export interface AgendaThreeColumnBuilderProps {
   onBackToSetup: () => void;
   onBackToRegister: () => void;
   onSaveDraft: () => void;
+  onProceedToGovernance?: () => void;
   onGoToTemplates: () => void;
   onAddItem: (parentId: string) => Promise<boolean>;
   onRenameItem: (itemId: string, nextTitle: string) => void;
@@ -108,6 +109,7 @@ export function AgendaThreeColumnBuilder({
   onBackToSetup,
   onBackToRegister,
   onSaveDraft,
+  onProceedToGovernance,
   onGoToTemplates,
   onAddItem,
   onRenameItem,
@@ -469,7 +471,7 @@ export function AgendaThreeColumnBuilder({
             variant="primary"
             size="sm"
             trailingIcon={ArrowRight}
-            onClick={onGoToTemplates}
+            onClick={onProceedToGovernance ?? onGoToTemplates}
             disabled={saving}
             aria-label={copy.saveAndProceed}
           >
@@ -667,6 +669,8 @@ export function AgendaThreeColumnBuilder({
               composerScope={composerScope}
               composerManager={composerManager}
               aiTransport={aiTransport}
+              governanceMode="stage_link"
+              onOpenGovernanceStage={onProceedToGovernance ?? onGoToTemplates}
               onEditRecipients={onBackToSetup}
               onDirtyChange={onDirtyChange}
               onLiveDescriptionChange={handleLiveDescriptionChange}

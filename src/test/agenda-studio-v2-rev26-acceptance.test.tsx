@@ -691,6 +691,7 @@ describe("Rev26 Final — Batch 01 P0 AI Capability Parsing & Consumer Alignment
     expect((screen.getByTestId("composer-ask-ai-trigger") as HTMLButtonElement).disabled).toBe(true);
 
     // Context select contains ONLY full_agenda (no hardcoded current_item, no attachments_authorized despite attachmentAnalysisEnabled:true)
+    fireEvent.click(screen.getByTestId("ai-settings-toggle"));
     const scopeSelect = screen.getByLabelText("AI context scope") as HTMLSelectElement;
     const optionValues = Array.from(scopeSelect.options).map((o) => o.value);
     expect(optionValues).toEqual(["full_agenda"]);
