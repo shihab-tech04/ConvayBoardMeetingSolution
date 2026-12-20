@@ -6,7 +6,31 @@ renderer. It exposes only a health check and the authenticated render endpoint.
 The host receives the exact agenda content needed to produce the PDF. Choose a
 host approved to process board information before enabling submissions.
 
-## Deploy on Render
+## Deploy on Render with the Blueprint
+
+Open [Deploy to Render](https://render.com/deploy?repo=https://github.com/shihab-tech04/ConvayBoardMeetingSolution).
+Review the proposed free Singapore web service and confirm that Singapore is
+approved for the board data before creating it. Render may require sign-in
+and repository access. Free instances can sleep and are intended for testing.
+
+The Blueprint generates `CONVAY_AGENDA_RENDER_TOKEN` privately and prompts for
+`CONVAY_AGENDA_RENDER_CERTIFICATIONS`. Use the two-locale JSON described in
+step 6 below. Copy the generated token directly from Render's environment
+settings into the Convay Supabase Edge Function secret with the same name.
+Keep it out of chat and source control. Complete steps 7–9 below after deploy.
+
+On startup the service checks synthetic PDFs for all four templates in every
+configured locale, including exact retry bytes and unauthenticated denial.
+`/readyz` returns 200 only after these checks pass. The logs contain
+`CONVAY_RENDER_CERTIFICATION_PASSED` and `CONVAY_RENDER_ASSETS` without secrets
+or agenda content. If the checks fail, `/healthz` reports
+`certification_failed`; inspect the deployment logs and configuration.
+
+The Blueprint disables automatic deploys so a changed renderer can be
+verified and certified before it serves submissions. Deploy a new image
+manually after changes and repeat certification.
+
+## Manual Render setup
 
 1. Open https://dashboard.render.com and select **New → Web Service**.
 2. Connect the GitHub repository `shihab-tech04/ConvayBoardMeetingSolution`
