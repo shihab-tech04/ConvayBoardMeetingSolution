@@ -74,3 +74,22 @@ Actions workflow runs the same container test.
    tenant policy permits text generation. Attachment analysis remains disabled.
 4. Save and report that the key is set without sharing it. Test generation and
    applying the result to a saved draft using non-sensitive sample text.
+
+## Schedule publication and notification recovery
+
+The delivery schedule calls the existing service-only publication function
+only when a workflow is enabled and work is due. Its migration leaves all
+workflow switches unchanged.
+
+In the Convay Supabase dashboard, open Database → Vault and create the
+secret `convay_agenda_worker_service_role`. Enter the project's existing
+legacy `service_role` key privately from Settings → API Keys. It must match
+the Edge Function's `SUPABASE_SERVICE_ROLE_KEY`. Never paste this key into
+chat, SQL files, or GitHub. Restrict dashboard access to project administrators.
+
+After the release is certified, check the named job
+`convay-agenda-delivery-tick` under Integrations → Cron. A database
+administrator can inspect the scheduler state without revealing the key with
+`select convay_private.studio_schedule_delivery_tick();`. It reports
+`disabled`, `secret_unavailable`, `origin_unavailable`, `idle` or
+`submitted`. Verify actual publication and notification receipts separately.

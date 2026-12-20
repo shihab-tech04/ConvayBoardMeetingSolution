@@ -353,3 +353,37 @@ if len(sys.argv) > 4:
     (artifact_dir / "SHA256SUMS").write_text(f"{digest}  {migration.name}\n", encoding="utf-8")
     provenance = {label: subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip() for label, checkout in (("baseline", Path(sys.argv[2]).resolve()), ("candidate", candidate))}
     (artifact_dir / "source.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
+
+# Rehearse the bounded delivery scheduler against the disposable schema.
+# No service credential is present and no external request may be issued.
+scheduler_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_delivery_schedule.sql"))
+assert len(scheduler_files) == 1
+scheduler_sql = scheduler_files[0].read_text()
+sql(f"""
+BEGIN;
+{scheduler_sql}
+{scheduler_sql}
+DO $test$ DECLARE result jsonb; BEGIN
+ IF (SELECT count(*) FROM cron.job WHERE jobname='convay-agenda-delivery-tick')<>1
+ THEN RAISE EXCEPTION 'Delivery schedule is not idempotent'; END IF;
+ IF has_function_privilege('anon','convay_private.studio_schedule_delivery_tick()','EXECUTE')
+ OR has_function_privilege('authenticated','convay_private.studio_schedule_delivery_tick()','EXECUTE')
+ OR has_function_privilege('service_role','convay_private.studio_schedule_delivery_tick()','EXECUTE')
+ THEN RAISE EXCEPTION 'Delivery scheduler is exposed'; END IF;
+ UPDATE convay_private.studio_runtime_contract
+ SET phase2_workflow_enabled=false,phase2_publication_enabled=false,phase2_notification_delivery_enabled=false WHERE singleton;
+ result:=convay_private.studio_schedule_delivery_tick();
+ IF result->>'state'<>'disabled' OR result->>'submitted'<>'0'
+ THEN RAISE EXCEPTION 'Disabled scheduler sent a request'; END IF;
+ IF NOT EXISTS (SELECT 1 FROM vault.secrets WHERE name='convay_agenda_worker_service_role') THEN
+  UPDATE convay_private.studio_runtime_contract
+  SET phase2_workflow_enabled=true,phase2_publication_enabled=true,
+      private_transfer_origin='https://abcdefghijklmnopqrst.supabase.co' WHERE singleton;
+  result:=convay_private.studio_schedule_delivery_tick();
+  IF result->>'state'<>'secret_unavailable' OR result->>'submitted'<>'0'
+  THEN RAISE EXCEPTION 'Missing credential did not prevent dispatch'; END IF;
+ END IF;
+END $test$;
+ROLLBACK;
+""")
+print("C14_DELIVERY_SCHEDULE_IDEMPOTENCE_ACL_AND_DISABLED_PASS", flush=True)
