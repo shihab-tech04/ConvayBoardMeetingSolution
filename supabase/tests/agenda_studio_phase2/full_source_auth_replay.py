@@ -26,7 +26,10 @@ setup_sql = setup_files[0].read_text()
 dispatcher_marker = "CREATE OR REPLACE FUNCTION convay_private.studio_dispatch_phase1_internal("
 assert setup_sql.count(dispatcher_marker) == 1
 setup_dispatcher_sql = setup_sql[setup_sql.index(dispatcher_marker):]
-release_sql = install + "\n" + setup_dispatcher_sql + "\nNOTIFY pgrst, 'reload schema';\n"
+classification_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_classification_scoped_recipients.sql"))
+assert len(classification_files) == 1
+classification_sql = classification_files[0].read_text()
+release_sql = install + "\n" + setup_dispatcher_sql + "\n" + classification_sql + "\nNOTIFY pgrst, 'reload schema';\n"
 before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + release_sql + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
@@ -469,6 +472,40 @@ temp_create={"p_meeting_id":"missing-source","p_session_id":"missing-session","p
 for token in (mt,ct,ot,rt,anon):
     ns["rpc"]("convay_create_temporary_agenda",token,temp_create,(400,401,403,404))
 print("C16_FULL_SOURCE_TEMPORARY_CREATE_AUTH_DENIAL_PASS",flush=True)
+
+# Classification uses the existing editor's role and participant rules.
+assert sql("""select convay_private.studio_effective_classification(
+ '{"root":{"confidentiality":"Internal"},"items":[{"confidentiality":"Restricted"}]}'::jsonb
+ )='Strictly Confidential';""",tuples=True)=="t"
+assert sql("""select convay_private.studio_effective_classification(
+ '{"root":{"confidentiality":"Internal"},"items":[{"confidentiality":"Unknown"}]}'::jsonb
+ ) is null;""",tuples=True)=="t"
+assert sql("select has_function_privilege('authenticated','convay_private.studio_effective_classification(jsonb)','EXECUTE');",tuples=True)=="f"
+def classified_directory(conf,kind):
+    request={"request_id":rid(),"root_id":None,"version_no":None,"expected_revision":None,
+             "args":{"body_id":None,"confidentiality":conf,"kind":kind,"query":"","cursor":None}}
+    return {x["user_id"] for x in public_studio(mt,"recipients_search",request)["data"]["recipients"]}
+assert checker_id in classified_directory("Confidential","to")
+assert checker_id in classified_directory("Strictly Confidential","cc")
+old_type=sql(f"select user_type from public.user_profiles where user_id='{checker_id}';",tuples=True)
+assert old_type in ("Internal Employee","Governance Member","External Participant","Service Account")
+sql(f"update public.user_profiles set user_type='External Participant' where user_id='{checker_id}';")
+try:
+    assert checker_id in classified_directory("Internal","to")
+    assert checker_id not in classified_directory("Confidential","to")
+    assert checker_id not in classified_directory("Strictly Confidential","cc")
+    assert checker_id in classified_directory("Confidential","cc")
+finally:
+    sql(f"update public.user_profiles set user_type='{old_type}' where user_id='{checker_id}';")
+sql(f"delete from public.convay_role_permissions where role_id='{checker_role}' and permission_id='agd_approve';")
+try:
+    assert checker_id not in classified_directory("Strictly Confidential","cc")
+    sql(f"insert into public.convay_role_permissions(role_id,permission_id) values('{checker_role}','agd_review');")
+    assert checker_id in classified_directory("Strictly Confidential","cc")
+finally:
+    sql(f"delete from public.convay_role_permissions where role_id='{checker_role}' and permission_id='agd_review'; "
+        f"insert into public.convay_role_permissions(role_id,permission_id) values('{checker_role}','agd_approve') on conflict do nothing;")
+print("CLASSIFICATION_EXISTING_ROLE_AND_RECIPIENT_RULES_PASS",flush=True)
 
 # Only the exact rehearsed, disabled SQL is exported. No fixture IDs, auth secrets
 # or local data are part of the release artifacts.
