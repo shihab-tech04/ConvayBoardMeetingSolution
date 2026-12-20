@@ -11,7 +11,5 @@ services:
     autoDeployTrigger: "off"
     healthCheckPath: /healthz
     envVars:
-      - key: CONVAY_AGENDA_RENDER_TOKEN
-        generateValue: true
       - key: CONVAY_AGENDA_RENDER_CERTIFICATIONS
         sync: false

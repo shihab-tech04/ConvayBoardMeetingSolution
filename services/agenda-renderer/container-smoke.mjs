@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {createServer} from "node:net";
 import {once} from "node:events";
+import {createHash} from "node:crypto";
 
 const port=await new Promise((ok,fail)=>{
   const s=createServer();s.once("error",fail);
@@ -12,7 +13,8 @@ const tenant="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const organization={name:"Disposable fixture organization"};
 const certifications=["en","bn"].map(locale=>({tenant_id:tenant,locale,rendererRevision:"fixture-renderer-v1",organization}));
 const child=spawn(process.execPath,["services/agenda-renderer/container-entry.mjs"],{
-  env:{...process.env,PORT:String(port),CONVAY_AGENDA_RENDER_TOKEN:token,
+  env:{...process.env,PORT:String(port),
+    CONVAY_AGENDA_RENDER_VERIFIER_SHA256:createHash("sha256").update("Bearer "+token).digest("hex"),
     CONVAY_AGENDA_RENDER_CERTIFICATIONS:JSON.stringify(certifications)},stdio:"inherit"
 });
 try{

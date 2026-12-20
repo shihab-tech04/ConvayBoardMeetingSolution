@@ -1,6 +1,6 @@
 // HTTPS terminates at the hosting provider. Only the existing private renderer
 // is exposed, through a restricted loopback proxy. No agenda data is logged.
-import {createHash} from "node:crypto";
+import {createHash,randomBytes,timingSafeEqual} from "node:crypto";
 import {createServer,request as httpRequest} from "node:http";
 import {readFile,writeFile} from "node:fs/promises";
 import {createRequire} from "node:module";
@@ -8,6 +8,7 @@ import {spawn} from "node:child_process";
 import {connect} from "node:net";
 import {resolve} from "node:path";
 import {verifyDeployedRenderer} from "../../scripts/agenda-renderer/deployed-certification.mjs";
+import {productionAuthorizationVerifier} from "./production-verifier.mjs";
 
 const require=createRequire(import.meta.url);
 const {chromium}=require("playwright");
@@ -28,7 +29,12 @@ if(process.argv.includes("--describe")){
 
 // These fingerprints are public release metadata, never a credential.
 console.log("CONVAY_RENDER_ASSETS "+JSON.stringify(assets));
-const token=process.env.CONVAY_AGENDA_RENDER_TOKEN??"";
+// The child uses an ephemeral credential. The public ingress accepts only
+// the separately scoped Vault credential matching this one-way verifier.
+const token=randomBytes(32).toString("hex");
+const verifier=process.env.CONVAY_AGENDA_RENDER_VERIFIER_SHA256??productionAuthorizationVerifier;
+if(!/^[a-f0-9]{64}$/.test(verifier))throw Error("Invalid renderer verifier");
+const expectedAuthorization=Buffer.from(verifier,"hex");
 let certifications=[];
 try{
   const input=JSON.parse(process.env.CONVAY_AGENDA_RENDER_CERTIFICATIONS??"[]");
@@ -44,7 +50,6 @@ try{
   }
   certifications=input;
 }catch{throw Error("Invalid renderer certification configuration");}
-if(token&&(!/^[^\r\n]{32,4096}$/.test(token)))throw Error("Invalid renderer token configuration");
 const publicPort=Number(process.env.PORT??10000),privatePort=8787;
 if(!Number.isSafeInteger(publicPort)||publicPort<1024||publicPort>65535||publicPort===privatePort)throw Error("Invalid public port");
 let ready=false,privateReady=false,certificationFailed=false,stopping=false,child;
@@ -52,7 +57,7 @@ if(token&&certifications.length){
   const manifestPath="/tmp/convay-render-manifest.json";
   await writeFile(manifestPath,JSON.stringify({bundlePath,cssPath,fontCssPath,certifications}),{mode:0o600});
   child=spawn(process.execPath,["scripts/agenda-renderer/serve-private.mjs"],{
-    env:{...process.env,PORT:String(privatePort),CONVAY_AGENDA_RENDER_MANIFEST:manifestPath},
+    env:{...process.env,PORT:String(privatePort),CONVAY_AGENDA_RENDER_TOKEN:token,CONVAY_AGENDA_RENDER_MANIFEST:manifestPath},
     stdio:["ignore","inherit","inherit"]
   });
   child.once("exit",()=>{ready=false;process.exit(stopping?0:1);});
@@ -76,10 +81,15 @@ const server=createServer((req,res)=>{
   }
   if(req.method!=="POST"||path!=="/render-agenda"){res.writeHead(404);res.end();return;}
   if(!ready){res.writeHead(503);res.end();return;}
+  const authorization=req.headers.authorization??"";
+  const actual=createHash("sha256").update(authorization).digest();
+  if(authorization.length>4096||!timingSafeEqual(actual,expectedAuthorization)){
+    res.writeHead(401,{"Cache-Control":"no-store"});res.end();return;
+  }
   const length=req.headers["content-length"];
   if(length&&(!/^\d+$/.test(length)||Number(length)>24*1024*1024)){res.writeHead(413);res.end();return;}
-  const headers={};
-  for(const key of ["authorization","content-type","content-length"])if(req.headers[key])headers[key]=req.headers[key];
+  const headers={authorization:"Bearer "+token};
+  for(const key of ["content-type","content-length"])if(req.headers[key])headers[key]=req.headers[key];
   const upstream=httpRequest({host:"127.0.0.1",port:privatePort,path:"/render-agenda",method:"POST",headers},reply=>{
     const safeHeaders={};
     for(const key of ["content-type","cache-control","x-convay-render-sha256","x-convay-renderer-revision"])
