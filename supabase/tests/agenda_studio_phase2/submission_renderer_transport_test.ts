@@ -10,7 +10,7 @@ for(const mode of ["exact","wrong-hash","wrong-revision","wrong-type","failure",
   assert(init?.redirect==="error","redirect enabled");
   assert(new Headers(init?.headers).get("authorization")==="Bearer "+token,"incorrect service auth");
   assert(JSON.parse(String(init?.body)).render_sha256===h,"claim changed");
-  return new Response(mode==="oversize"?new Uint8Array(15728641):bytes,{status:mode==="failure"?503:200,headers:{"Content-Type":mode==="wrong-type"?"text/plain":"application/pdf","x-convay-render-sha256":mode==="wrong-hash"?"b".repeat(64):h,"x-convay-renderer-revision":mode==="wrong-revision"?"other":"fixture"}});
+  return new Response(mode==="oversize"?new Uint8Array(15728641):bytes,{status:mode==="failure"?401:200,headers:{"Content-Type":mode==="wrong-type"?"text/plain":"application/pdf","x-convay-render-sha256":mode==="wrong-hash"?"b".repeat(64):h,"x-convay-renderer-revision":mode==="wrong-revision"?"other":"fixture"}});
  };
  const render=createRemoteAgendaRenderer({origin:"https://renderer.example",token,fetcher:f});
  let result;try{result=await render(claim);}catch{/* denial */}
@@ -25,11 +25,29 @@ Deno.test("C07 refuses untrusted origin and absent secret",()=>{
 Deno.test("C07 reports only safe renderer failure categories",async()=>{
  for(const [expected,fetcher] of [
   ["network",async()=>{throw Error("private upstream detail");}],
-  ["http_503",async()=>new Response("private upstream detail",{status:503})],
+  ["http_401",async()=>new Response("private upstream detail",{status:401})],
   ["headers",async()=>new Response(bytes,{headers:{"Content-Type":"text/plain"}})]
  ] as [string,typeof fetch][]){
   const render=createRemoteAgendaRenderer({origin:"https://renderer.example",token,fetcher});
   let category="";try{await render(claim);}catch(e){if(e instanceof AgendaRendererError)category=e.category;}
   assert(category===expected,"unsafe or incorrect diagnostic");
  }
+});
+Deno.test("C07 retries transient rendering once before any artifact write",async()=>{
+ const headers={"Content-Type":"application/pdf","x-convay-render-sha256":h,"x-convay-renderer-revision":"fixture"};
+ for(const failure of ["network","http"]){
+  let called=0;
+  const fetcher:typeof fetch=async()=>{
+   called++;
+   if(called===1){if(failure==="network")throw Error("upstream unavailable");return new Response(null,{status:503});}
+   return new Response(bytes,{headers});
+  };
+  const result=await createRemoteAgendaRenderer({origin:"https://renderer.example",token,fetcher})(claim);
+  assert(called===2&&result.bytes.length===bytes.length,"transient retry failed");
+ }
+ let called=0,category="";
+ const fetcher:typeof fetch=async()=>{called++;return new Response(null,{status:502});};
+ try{await createRemoteAgendaRenderer({origin:"https://renderer.example",token,fetcher})(claim);}
+ catch(e){if(e instanceof AgendaRendererError)category=e.category;}
+ assert(called===2&&category==="http_502","retry must stop after two attempts");
 });
