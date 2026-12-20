@@ -61,7 +61,7 @@ BEGIN
  END LOOP;
  PERFORM convay_private.studio_update_root_revision(p_tenant,p_root,p_version,root);
  RETURN convay_private.studio_read_draft(p_tenant,p_root,p_version);
-END $function$
+END $function$;
 
 
 CREATE OR REPLACE FUNCTION convay_private.studio_setup_details(p_tenant uuid, p_root text, p_version integer, p_expected jsonb, p_title text, p_to jsonb, p_cc jsonb, p_fields jsonb, p_reference text)
@@ -118,7 +118,7 @@ BEGIN
  root:=root||jsonb_build_object('agenda_reference',ref,'agenda_studio',meta);
  PERFORM convay_private.studio_update_root_revision(p_tenant,p_root,p_version,root);
  RETURN convay_private.studio_read_draft(p_tenant,p_root,p_version);
-END $function$
+END $function$;
 
 
 CREATE OR REPLACE FUNCTION convay_private.studio_validate_progression(p_tenant uuid, p_data jsonb)
@@ -156,5 +156,5 @@ BEGIN
    IF user_id IS NOT NULL AND NOT convay_private.studio_recipient_eligible(p_tenant,actor,user_id::uuid,body_id,row_data->>'confidentiality','cc') THEN RAISE EXCEPTION 'Item presenter unavailable' USING ERRCODE='42501'; END IF;
   END IF;
  END LOOP;
-END $function$
+END $function$;
 
