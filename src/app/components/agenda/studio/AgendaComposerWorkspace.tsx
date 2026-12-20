@@ -72,6 +72,9 @@ export interface AgendaComposerWorkspaceProps {
   editable: boolean;
   locale: AgendaUiLocale;
   allOutlineText: string;
+  rootConfidentiality?: string;
+  fullAgendaAiEligible?: boolean;
+  agendaContextFingerprint?: string;
   activeUsers: readonly BmsUser[];
   governanceBodyOptions: readonly string[];
   governanceBodies?: readonly AgendaGovernanceBodyOption[];
@@ -114,6 +117,9 @@ export function AgendaComposerWorkspace({
   editable,
   locale,
   allOutlineText,
+  rootConfidentiality,
+  fullAgendaAiEligible = true,
+  agendaContextFingerprint,
   activeUsers,
   governanceBodyOptions,
   governanceBodies,
@@ -604,14 +610,14 @@ export function AgendaComposerWorkspace({
     contextScope === "full_agenda" || contextScope === "attachments_authorized";
   const scopeContentFingerprint = useMemo(() => {
     if (contextScope === "full_agenda") {
-      return `outline:${computeContentDigest(allOutlineText)}`;
+      return `outline:${computeContentDigest(agendaContextFingerprint ?? allOutlineText)}`;
     }
     if (contextScope === "attachments_authorized") {
       const sortedIds = [...linkedDocIds].map((id) => id.trim()).filter(Boolean).sort();
       return `docs:${computeContentDigest(sortedIds.join(","))}`;
     }
     return "item";
-  }, [allOutlineText, contextScope, linkedDocIds]);
+  }, [allOutlineText, agendaContextFingerprint, contextScope, linkedDocIds]);
   const currentConsentKey = `${threadKey}::${contextScope}::${scopeContentFingerprint}`;
   const contextDisclosureConfirmed =
     !contextDisclosureRequired || consentedScopeKey === currentConsentKey;
@@ -714,11 +720,12 @@ export function AgendaComposerWorkspace({
       restoreProtectedOnDone?: boolean;
       consentConfirmedOverride?: boolean;
       contextScopeOverride?: AgendaAiContextScope;
+      expectedModelKey?: string;
     },
   ) => {
     const cleanMsg = messageText.trim();
     if (!cleanMsg || streaming) return;
-    if (!isAiPermittedConfidentiality(selectedItem.confidentiality)) {
+    if (!isAiPermittedConfidentiality(rootConfidentiality) || !isAiPermittedConfidentiality(selectedItem.confidentiality)) {
       toast.error(
         locale === "bn"
           ? `এই আইটেমের গোপনীয়তা স্তর (${selectedItem.confidentiality}) AI খসড়ার জন্য অনুমোদিত নয়। শুধুমাত্র Public বা Internal আইটেমে AI ব্যবহার করুন।`
@@ -758,11 +765,14 @@ export function AgendaComposerWorkspace({
     }
 
     const requestedScope = opts?.contextScopeOverride ?? contextScope;
-    const activeScope = effectiveCap.permittedContextScopes.includes(requestedScope)
-      ? requestedScope
-      : effectiveCap.permittedContextScopes[0];
-    if (!activeScope || !effectiveCap.permittedContextScopes.includes(activeScope)) {
-      toast.error("No AI context scope is permitted by this workspace's server policy.");
+    const activeScope = requestedScope;
+    if (activeScope === "full_agenda" && !fullAgendaAiEligible) {
+      toast.error(locale === "bn" ? "সম্পূর্ণ এজেন্ডার কিছু আইটেম AI-এর জন্য অনুমোদিত নয়।" : "Some agenda items cannot be shared with AI. Select the current item.");
+      if (opts?.restoreProtectedOnDone || instructionMode) exitAiInstructionModeAndRestore();
+      return;
+    }
+    if (!effectiveCap.permittedContextScopes.includes(activeScope)) {
+      toast.error(locale === "bn" ? "এই প্রেক্ষাপট আর অনুমোদিত নয়। নতুন পরিসর নির্বাচন করুন।" : "This context is no longer permitted. Select an available scope.");
       if (opts?.restoreProtectedOnDone || instructionMode) {
         exitAiInstructionModeAndRestore();
       }
@@ -776,7 +786,7 @@ export function AgendaComposerWorkspace({
       activeScope === "full_agenda" || activeScope === "attachments_authorized";
     const activeConsentKey = `${threadKey}::${activeScope}::${
       activeScope === "full_agenda"
-        ? `outline:${computeContentDigest(allOutlineText)}`
+        ? `outline:${computeContentDigest(agendaContextFingerprint ?? allOutlineText)}`
         : `docs:${computeContentDigest([...linkedDocIds].map((id) => id.trim()).filter(Boolean).sort().join(","))}`
     }`;
     const isScopeConsented = !scopeRequiresConsent || consentedScopeKey === activeConsentKey;
@@ -791,12 +801,14 @@ export function AgendaComposerWorkspace({
       return;
     }
 
-    const chosenModel =
-      effectiveCap.models.find((m) => `${m.provider}:${m.model}` === selectedModel) ??
-      effectiveCap.models.find((m) => m.isDefault) ??
-      effectiveCap.models[0];
+    if (opts?.expectedModelKey && opts.expectedModelKey !== selectedModel) {
+      toast.error(locale === "bn" ? "আবার চেষ্টা করতে মূল AI মডেল নির্বাচন করুন।" : "Select the original AI model before retrying.");
+      if (opts?.restoreProtectedOnDone || instructionMode) exitAiInstructionModeAndRestore();
+      return;
+    }
+    const chosenModel = effectiveCap.models.find((m) => `${m.provider}:${m.model}` === selectedModel);
     if (!chosenModel) {
-      toast.error("No permitted AI model is available.");
+      toast.error(locale === "bn" ? "অনুমোদিত একটি AI মডেল নির্বাচন করুন।" : "Select a currently permitted AI model.");
       if (opts?.restoreProtectedOnDone || instructionMode) {
         exitAiInstructionModeAndRestore();
       }
@@ -868,7 +880,7 @@ export function AgendaComposerWorkspace({
             text: "",
             streaming: false,
             error: preflightErr,
-            requestPayload: { action, message: cleanMsg, contextScope: activeScope },
+            requestPayload: { action, message: cleanMsg, contextScope: activeScope, modelKey: selectedModel },
           },
         ],
       }));
@@ -891,7 +903,7 @@ export function AgendaComposerWorkspace({
       role: "assistant",
       text: "",
       streaming: true,
-      requestPayload: { action, message: cleanMsg, contextScope: activeScope },
+      requestPayload: { action, message: cleanMsg, contextScope: activeScope, modelKey: selectedModel },
     };
 
     setThreadsByKey((prev) => ({
@@ -1187,7 +1199,8 @@ export function AgendaComposerWorkspace({
         currentExpectedRevision={currentExpectedRevision}
         editable={editable}
         locale={locale}
-        itemConfidentiality={selectedItem.confidentiality}
+        itemConfidentiality={!isAiPermittedConfidentiality(rootConfidentiality) ? rootConfidentiality : selectedItem.confidentiality}
+        fullAgendaAiEligible={fullAgendaAiEligible}
         writeHtml={effectiveManualHtml}
         aiCap={aiCap}
         aiCapLoaded={aiCapLoaded}
@@ -1216,8 +1229,8 @@ export function AgendaComposerWorkspace({
         }}
         onApplySuggestion={(turn, behavior, opts) => void handleApplySuggestion(turn, behavior, opts)}
         onDiscardSuggestion={handleDiscardSuggestion}
-        onRetryRequest={(action, msg, scope) =>
-          void sendAiPrompt(action, msg, { restoreProtectedOnDone: true, contextScopeOverride: scope })
+        onRetryRequest={(action, msg, scope, modelKey) =>
+          void sendAiPrompt(action, msg, { restoreProtectedOnDone: true, contextScopeOverride: scope, expectedModelKey: modelKey })
         }
       />
 

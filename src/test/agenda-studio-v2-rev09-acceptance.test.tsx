@@ -104,6 +104,7 @@ function makeStudioRoot(overrides: Partial<AgendaSubmission> = {}): AgendaSubmis
     meeting_id: "",
     meeting_title: "",
     committee: "Finance Committee",
+    governance_body_id: "GB-FIN",
     meeting_type: "Board Meeting",
     agenda_category: "Governance",
     submitted_by: "Farhan Maker",

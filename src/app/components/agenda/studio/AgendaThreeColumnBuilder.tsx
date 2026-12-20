@@ -21,6 +21,7 @@ import { StatusBadge } from "../../badges/StatusBadge";
 import { AgendaOutlinePanel } from "./AgendaOutlinePanel";
 import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
 import { AgendaComposerWorkspace } from "./AgendaComposerWorkspace";
+import { isAiPermittedConfidentiality } from "./agendaAiAdapter";
 import { buildStudioOutlineNodes, type DropPlacement } from "./agendaHierarchyEngine";
 import { normalizeComparableHtml, type ScopedComposerStateManager } from "./agendaComposerStore";
 import type { AgendaAiTransport } from "./agendaAiAdapter";
@@ -655,6 +656,12 @@ export function AgendaThreeColumnBuilder({
               editable={selectedNode.editable}
               locale={locale}
               allOutlineText={allOutlineText}
+              rootConfidentiality={root.confidentiality}
+              fullAgendaAiEligible={outlineNodes.every((node) => isAiPermittedConfidentiality(node.item.confidentiality))}
+              agendaContextFingerprint={JSON.stringify(outlineNodes.map(({ item, level }) => [
+                item.id, level, item.agenda_title, item.description, item.purpose, item.confidentiality,
+                item.proposed_decision, item.financial_impact,
+              ]))}
               activeUsers={activeUsers}
               governanceBodyOptions={governanceBodyOptions}
               governanceBodies={governanceBodies}

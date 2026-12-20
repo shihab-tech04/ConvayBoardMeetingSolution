@@ -1700,6 +1700,53 @@ export function useAgendaStudioController({
     [],
   );
 
+  // Governance owner and presenter use the same scoped eligibility contract as
+  // CC recipients. Never substitute the global user registry on an RPC failure.
+  const loadRecipientCandidates = useCallback(async (
+    bodyId: string | null,
+    confidentiality: string,
+    kind: "to" | "cc",
+    signal: AbortSignal,
+  ) => {
+    if (!backendCapabilities.scopedRecipientsAvailable) throw new Error("Scoped directory unavailable.");
+    const candidates = new Map<string, { id: string; name: string; role: string }>();
+    const cursors = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      type DirectoryPage = { recipients?: Array<{ user_id?: string; name?: string; role?: string }>; cursor?: string | null };
+      const res: AgendaStudioRpcEnvelope<DirectoryPage> = await studioRpcClient.invoke<DirectoryPage>("recipients_search", {
+        request_id: createStudioRequestId(),
+        root_id: null,
+        version_no: null,
+        ...(explicitTenantId ? { tenant_id: explicitTenantId } : {}),
+        expected_revision: null,
+        args: { body_id: bodyId, confidentiality, kind, query: "", cursor },
+      }, signal);
+      if (!res.ok || !Array.isArray(res.data?.recipients)) throw new Error("Scoped directory unavailable.");
+      for (const row of res.data.recipients) {
+        if (typeof row.user_id !== "string" || typeof row.name !== "string" || !row.name.trim()) {
+          throw new Error("Invalid scoped directory response.");
+        }
+        candidates.set(row.user_id, { id: row.user_id, name: row.name, role: typeof row.role === "string" ? row.role : "" });
+      }
+      const next: string | null | undefined = res.data.cursor;
+      if (next != null && (typeof next !== "string" || !next || cursors.has(next))) {
+        throw new Error("Invalid scoped directory cursor.");
+      }
+      cursor = next ?? null;
+      if (cursor) cursors.add(cursor);
+      if (cursors.size > 1000) throw new Error("Scoped directory exceeds the supported size.");
+    } while (cursor && !signal.aborted);
+    if (signal.aborted) throw new Error("Scoped directory request cancelled.");
+    return [...candidates.values()];
+  }, [backendCapabilities.scopedRecipientsAvailable, explicitTenantId, studioRpcClient]);
+
+  const loadGovernanceCandidates = useCallback(
+    (bodyId: string | null, confidentiality: string, signal: AbortSignal) =>
+      loadRecipientCandidates(bodyId, confidentiality, "cc", signal),
+    [loadRecipientCandidates],
+  );
+
   // R2-02 / C04: Scoped recipient search helper (fail closed if C04 RPC fails or returns invalid data;
   // strict explicit fallback only when C04 is absent, validating eligibility + tenant + confidentiality)
   const searchScopedRecipients = useCallback(
@@ -1858,6 +1905,19 @@ export function useAgendaStudioController({
 
       const initialDirtyDescIds = getActiveDirtyIds();
       const initialDirtyMetaMap = getActiveDirtyMetaPatches();
+      // Invalid duration text stays in the local buffer. Never serialize it to SQL.
+      for (const [itemId, patch] of initialDirtyMetaMap) {
+        if (typeof patch.estimated_duration !== "string") continue;
+        const error = validateAgendaDuration(agendaDurationInput(patch.estimated_duration), false);
+        if (error) {
+          setSelectedItemId(itemId);
+          setValidationFocus({ itemId, fieldKey: "duration_mins", message: error, nonce: Date.now() });
+          setActionError(error);
+          toast.error(error);
+          return { ok: false, savedDescriptions };
+        }
+      }
+
       const hasCoverOverride = options?.coverOverride !== undefined;
       const initialCoverDirty = sendCoverDirty || hasCoverOverride;
       const hasPendingOnRoot = Boolean(
@@ -9617,6 +9677,8 @@ export function useAgendaStudioController({
     backendCapabilities,
     retryCapabilitiesProbe,
     searchScopedRecipients,
+    loadGovernanceCandidates,
+    loadRecipientCandidates,
     getDecimalRevision,
     studioRpcClient,
     explicitTenantId,

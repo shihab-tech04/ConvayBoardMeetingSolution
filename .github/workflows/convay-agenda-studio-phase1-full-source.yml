@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'supabase/sql/agenda_studio_phase1_*.sql'
+      - 'supabase/migrations/*_convay_agenda_draft_save_readiness.sql'
       - 'supabase/tests/agenda_studio_phase1/**'
       - '.github/workflows/convay-agenda-studio-phase1-full-source.yml'
 permissions:

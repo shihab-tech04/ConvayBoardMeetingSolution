@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Info } from "lucide-react";
 import type { BmsUser } from "../../../data/bmsUsers";
@@ -18,7 +18,7 @@ import {
   isStrictConfidentiality,
   validateAgendaSetupRecipients,
 } from "./agendaPermissionsAndApproval";
-import type { AgendaRecipient } from "./agendaStudioTypes";
+import type { AgendaRecipient, AgendaGovernanceCandidate, LoadAgendaRecipientCandidates } from "./agendaStudioTypes";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 
 export interface AgendaSetupGovernanceValues {
@@ -50,6 +50,7 @@ export interface AgendaSetupViewProps {
   recipientsTo: AgendaRecipient[];
   recipientsCc: AgendaRecipient[];
   activeUsers: readonly BmsUser[];
+  loadRecipientCandidates?: LoadAgendaRecipientCandidates;
   governanceBodyOptions: readonly string[];
   access: AccessSnapshot;
   currentUserId: string;
@@ -74,6 +75,7 @@ export function AgendaSetupView({
   recipientsTo,
   recipientsCc,
   activeUsers,
+  loadRecipientCandidates,
   governanceBodyOptions,
   access,
   currentUserId,
@@ -89,21 +91,49 @@ export function AgendaSetupView({
 }: AgendaSetupViewProps) {
   const copy = AGENDA_STUDIO_COPY[locale].setup;
   const [governanceOpen, setGovernanceOpen] = useState(false);
+  const [scopedTo, setScopedTo] = useState<AgendaGovernanceCandidate[]>([]);
+  const [scopedCc, setScopedCc] = useState<AgendaGovernanceCandidate[]>([]);
+  const [directoryState, setDirectoryState] = useState<"loading" | "ready" | "unavailable">("loading");
+  useEffect(() => {
+    if (!loadRecipientCandidates) return;
+    const controller = new AbortController();
+    setScopedTo([]);
+    setScopedCc([]);
+    if (!["Public", "Internal"].includes(values.confidentiality)) {
+      setDirectoryState("unavailable");
+      return () => controller.abort();
+    }
+    setDirectoryState("loading");
+    const body = values.governance_body_id || null;
+    void Promise.all([
+      loadRecipientCandidates(body, values.confidentiality, "to", controller.signal),
+      loadRecipientCandidates(body, values.confidentiality, "cc", controller.signal),
+    ]).then(([to, cc]) => {
+      if (!controller.signal.aborted) { setScopedTo(to); setScopedCc(cc); setDirectoryState("ready"); }
+    }).catch(() => {
+      if (!controller.signal.aborted) setDirectoryState("unavailable");
+    });
+    return () => controller.abort();
+  }, [loadRecipientCandidates, values.governance_body_id, values.confidentiality]);
 
-  const eligibleToCandidates = useMemo(
+
+  const legacyToCandidates = useMemo(
     () =>
       activeUsers.filter((u) =>
         isEligibleApproverCandidate(u, access, { confidentiality: values.confidentiality }),
       ),
     [activeUsers, access, values.confidentiality],
   );
-  const eligibleCcCandidates = useMemo(
+  const legacyCcCandidates = useMemo(
     () =>
       activeUsers.filter((u) =>
         isEligibleCcCandidate(u, access, { confidentiality: values.confidentiality }),
       ),
     [activeUsers, access, values.confidentiality],
   );
+
+  const eligibleToCandidates = loadRecipientCandidates ? scopedTo : legacyToCandidates;
+  const eligibleCcCandidates = loadRecipientCandidates ? scopedCc : legacyCcCandidates;
 
   const toIdsSet = useMemo(() => new Set(recipientsTo.map((r) => r.user_id)), [recipientsTo]);
   const ccIdsSet = useMemo(() => new Set(recipientsCc.map((r) => r.user_id)), [recipientsCc]);
@@ -251,6 +281,13 @@ export function AgendaSetupView({
             autoComplete="off"
           />
 
+          {loadRecipientCandidates && directoryState !== "ready" && (
+            <p role="status" style={{ fontSize: "0.8rem", color: "var(--color-text-secondary)" }}>
+              {directoryState === "loading"
+                ? (locale === "bn" ? "অনুমোদিত প্রাপক লোড হচ্ছে।" : "Loading eligible recipients.")
+                : (locale === "bn" ? "অনুমোদিত প্রাপকের তালিকা পাওয়া যাচ্ছে না।" : "Eligible recipients are unavailable for this scope or confidentiality level.")}
+            </p>
+          )}
           <SearchableRecipientMultiSelect
             id="studio-setup-to-search"
             label={copy.approversTo}
@@ -259,6 +296,7 @@ export function AgendaSetupView({
             selected={recipientsTo}
             excludedIds={ccIdsSet}
             candidates={eligibleToCandidates}
+            disabled={Boolean(loadRecipientCandidates && directoryState !== "ready")}
             kind="to"
             error={toError}
             helperText={
@@ -276,6 +314,7 @@ export function AgendaSetupView({
             selected={recipientsCc}
             excludedIds={toIdsSet}
             candidates={eligibleCcCandidates}
+            disabled={Boolean(loadRecipientCandidates && directoryState !== "ready")}
             kind="cc"
             error={ccError}
             helperText="CC recipients can open the submitted agenda and post comments, without approval actions."
