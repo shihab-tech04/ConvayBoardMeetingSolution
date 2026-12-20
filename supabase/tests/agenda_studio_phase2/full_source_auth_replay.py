@@ -124,6 +124,9 @@ owner_presenter_sql = owner_presenter_files[0].read_text()
 context_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_ai_item_context.sql"))
 assert len(context_files) == 1
 context_sql = context_files[0].read_text()
+hierarchy_owner_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_hierarchy_owner_stamp.sql"))
+assert len(hierarchy_owner_files) == 1
+hierarchy_owner_sql = hierarchy_owner_files[0].read_text()
 maker_id, checker_id, outsider_id = (ns[k]["id"] for k in ("maker", "checker", "outsider"))
 maker_role, checker_role = ns["maker_role"], ns["checker_role"]
 sql(f"""
@@ -131,6 +134,7 @@ BEGIN;
 {governance_sql}
 {setup_sql}
 {owner_presenter_sql}
+{hierarchy_owner_sql}
 {context_sql}
 UPDATE convay_private.tenant_memberships SET membership_role='tenant_admin'
  WHERE tenant_id='{tenant}' AND user_id='{maker_id}';
@@ -229,7 +233,7 @@ END $test$;
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub','{maker_id}',true);
 DO $test$
-DECLARE body_id text; draft_id text; draft jsonb; ctx jsonb; item_rev bigint; child_id text; applied jsonb;
+DECLARE body_id text; draft_id text; draft jsonb; ctx jsonb; item_rev bigint; child_id text; child_owner text; applied jsonb;
 BEGIN
  SELECT record_id INTO STRICT draft_id FROM public.convay_entity_records
   WHERE entity_key='bms.agenda' AND tenant_id='{tenant}' AND payload->>'agenda_title'='Preparation without governance';
@@ -264,6 +268,9 @@ BEGIN
    'revisions',draft->'revisions'));
  child_id:=applied->'created_ids'->>0;
  IF child_id IS NULL THEN RAISE EXCEPTION 'Child context fixture creation failed'; END IF;
+ SELECT payload->>'owner_user_id' INTO STRICT child_owner FROM public.convay_entity_records
+  WHERE entity_key='bms.agenda' AND tenant_id='{tenant}' AND record_id=child_id;
+ IF child_owner IS DISTINCT FROM '{maker_id}' THEN RAISE EXCEPTION 'Versioned hierarchy migration did not stamp child owner'; END IF;
  applied:=convay_private.studio_save_batch('{tenant}',draft_id,1,
   to_jsonb(applied->'revisions'->>draft_id),
   jsonb_build_array(jsonb_build_object('item_id',child_id,'expected_revision',applied->'revisions'->child_id,
