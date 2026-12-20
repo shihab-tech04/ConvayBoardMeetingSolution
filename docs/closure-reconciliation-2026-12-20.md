@@ -4,42 +4,45 @@
 
 | Surface | Verified Baseline (2026-12-20) | Notes |
 |---|---|---|
-| GitHub Repository (`shihab-tech04/ConvayBoardMeetingSolution`) | `main` @ `c0343828f76370e5ca6f67de2eb1951cb34f2fe9` (Merge PR `#398`) | Branch protection `protected: false` |
-| Open / Reconciled PRs | PR `#399` (`7b068777...`, 6 SQL/replay files, 11 passing CI checks); PR `#383` (`40cf0598...`, child-Add persistence indicator — already present in workspace) | PR `#399` awaits maintainer merge & hosted SQL migration |
-| Audit ZIP (`convayboardmeetingsolution (25).zip`) | SHA-256 `84c3f987df7a0918f777bc8ce3239750f74e3958afabc07bbc42e90e47780509` | No `.git`; all 96 SQL migration files match `main` byte-for-byte |
-| Live Published Site (`https://shihab-tech04.github.io/ConvayBoardMeetingSolution/`) | `HTTP 200` (`last-modified: Sun, 20 Dec 2026 08:15:44 GMT`) | Serves pre-session GitHub Pages build until maintainer deploys |
-| Supabase Project (`cnrueblhgvdonplirlhv`) | **BLOCKED / UNVERIFIED IN CONTAINER** | No `supabase` CLI, `psql`, `SUPABASE_SERVICE_ROLE_KEY`, or `SUPABASE_ACCESS_TOKEN` available |
+| GitHub Repository (`shihab-tech04/ConvayBoardMeetingSolution`) | `main` @ `0fda16b9f3450e973290915dd8eb8fdce0b4a82f` (parent `c0343828...`) | Unprotected (`HTTP 401` on public protection read; maintainer must enable branch protection) |
+| Production Pages Workflow | Custom Convay workflow `#50648731512` passed on `0fda16b9` | Serves `0fda16b9` at `https://shihab-tech04.github.io/ConvayBoardMeetingSolution/`; workspace adds PR `#399` + guard fixes |
+| PR `#399` (`7b068777e73498201bbcd1556dc7ff814b9193e0`) | **RECONCILED LOCALLY ONTO `0fda16b9`** | All 6 files (`20261220160000`, `20261220170000`, `agenda_studio_phase1_draft_core.sql`, `core_unit.psql`, phase1/phase2 `full_source_auth_replay.py`) integrated cleanly (no conflicts with `0fda16b9`); closes SQL `owner_user_id` stamp dependency |
+| PR `#380` (`762cd849...`) & PR `#383` (`40cf0598...`) | Superseded by `0fda16b9` + `#399` | `useAgendaStudioController.ts`, `agendaHierarchyRpc.ts`, `AgendaOutlinePanel.tsx`, `AgendaThreeColumnBuilder.tsx`, `Register4ListPage.tsx`, and `agenda-outline-add-feedback.test.tsx` already live on `0fda16b9` |
+| Other Open Draft PRs (`#373`, `#370`, `#362`, `#361`, `#353`, `#340`, `#339`, `#332`, `#331`, `#315`, `#314`, `#312`, `#311`) | Audited against `0fda16b9`; preserved unmerged | Earlier migration timestamps already in `main`; draft Edge/SQL candidates (`#361` voting Edge, `#373` legacy adoption, `#370` live scope, `#362`/`#353` board pack) not blindly merged without maintainer CI & hosted SQL verification |
+| Audit ZIP (`convayboardmeetingsolution (26).zip`) | SHA-256 `96b001cc7cc0f42446234b3647ae64ed638fb9d94260fe20f5ac67487f23810b` | No `.git` / lockfile; 22 `0fda16b9` files & 96 prior migrations match `main`; workspace now advances to 98 migrations (including `#399`) |
+| Supabase Project (`cnrueblhgvdonplirlhv`) | **BLOCKED / UNVERIFIED IN CONTAINER** | No `supabase` CLI, `psql`, PostgreSQL daemon, `SUPABASE_SERVICE_ROLE_KEY`, or `SUPABASE_ACCESS_TOKEN` available |
 | External Library (`Convay_Master_Document.md`) | **NOT IN WORKSPACE** | Stored in external Library outside repository |
 
 ---
 
 ## 2. AUDIT.md Lead Reproduction & Resolution Ledger
 
-| Route / File | Audit Status Before Session | Verified Resolution |
+| Route / File | Audit Status | Verified Resolution |
 |---|---|---|
-| `/meetings/meeting-calendar` (`OfflineReturnRegisterPage.tsx`) | Previously fixed on Main | Delegates cleanly to `CombinedDashboardPage`. |
-| `/home/my-tasks` (`PSRDashboardPage.tsx`) | Previously fixed on Main | Live SQL registries + fail-closed `resolveDashboardDataState`. |
-| `/meetings/meeting-overview` (`ReturnViewApprovalPage.tsx`) | Previously fixed on Main | Wired to `onRowUpdate` (`rescheduleMeeting`) + `MeetingContextualModals`. |
-| `/agenda-documents/document-library` (`TaxRegistryPage.tsx`) | Previously fixed on Main | Re-exports `DocumentLibraryPage` (`<= 7` cols, filters, drawer, composer). |
-| `/agenda-documents/board-packs` (`BoardPacksPage.tsx`) | Previously fixed on Main | SQL-backed `useBoardPackRegistry`, fail-closed unimplemented actions. |
-| `InvalidListPage`, `ParticipantGroupsPage`, `TransferHistoryPage` | Previously fixed on Main | SQL readback + durable recovery + `onRowCreate`/`onRowUpdate`. |
-| `MeetingArchivePage`, `RegisterPages`, `AnalyticsPages`, `MinutesManagementPage` | Previously fixed on Main | SQL-backed registries + loading/error fail-closed cards. |
-| `WorkflowPages`, `MeetingConfigPages`, `SecurityPoliciesPage`, `RetentionLegalHoldsPage`, `NotificationPages`, `IntegrationsPage` | Previously fixed on Main | Fail-closed `unverified*View` helpers until backend RPCs/providers verified. |
-| `/archive-reports/audit-trail` (`AuditTrailPage.tsx`, `auditTrailEvidence.ts`, `routes.tsx`, `modulePageConfigs.ts`, `ReportPage.tsx`) | **OPEN DEFECT CONFIRMED** (16 fabricated `@nccbank.com.bd` users, fake IPs, fake counts) | **FIXED NOW**: Replaced `"user-activity-report"` route with permission-checked (`admin_audit_log`), fail-closed `AuditTrailPage`; purged fabricated `@nccbank.com.bd` / `192.168.1.*` mock rows from `modulePageConfigs.ts`; cleaned stale tax drawer keys in `ReportPage.tsx`. |
-| `/decisions-followup/decisions` (`PSRApprovalPage.tsx`) | **OPEN DEFECT CONFIRMED** (missing `onRowUpdate`, missing approval/rejection SQL hooks, unreturned `registry.add` promise, unguarded loading/error KPIs) | **FIXED NOW**: Returns `registry.add`/`registry.update` promises; wires `dec_approve` approval/rejection hooks and metadata edit updates; guards `dataLoading`/`dataError` + KPIs. |
-| `/decisions-followup/resolutions` (`PSREditRequestPage.tsx`) | **OPEN DEFECT CONFIRMED** (same missing return/edit/approval/loading wiring) | **FIXED NOW**: Returns `registry.add`/`registry.update` promises; wires `res_approve` approval/rejection hooks and metadata edit updates; guards `dataLoading`/`dataError` + KPIs. |
-| `/decisions-followup/action-items` (`DoubleEntryStatusPage.tsx`) | **OPEN DEFECT CONFIRMED** (missing return/edit/approval wiring + `extraBtns` disconnected from SQL) | **FIXED NOW**: Returns `registry.add`/`registry.update` promises; wires `act_close` approval/rejection hooks, `dataLoading`/`dataError`, and SQL-connected `extraBtns` (`progress-update`, `extension-request`, `submit-completion`) via `GeneratedTablePage`. |
-| `/administration/time-extension` (`TimeExtensionPage.tsx`) | **OPEN DEFECT CONFIRMED** (`onRowCreate`/`onRowUpdate` omitted `return` statement) | **FIXED NOW**: Returns `registry.add`/`registry.update` promises, guards `dataLoading`/`dataError`, and preserves `act_update` approval/rejection hooks. |
-| `/administration/templates/communication-templates` (`CommunicationTemplatesPage`) | Still uses `commTemplateRows = gen(24, ...)` | **PRESERVED AS UNVERIFIED (`AD-13`)**: Parallel ownership regression tests (`ad-10`, `ad-11`, `ad-12`) explicitly assert that `CommunicationTemplatesPage` remains unchanged at `const commTemplateRows: TableRow[] = gen(24`. Modifying without explicit AD-13 closure authorization would break parallel tests. |
+| `/home/my-tasks` (`PSRDashboardPage.tsx`), `/home/my-calendar` (`CombinedDashboardPage.tsx`), `/home/overview` (`DashboardPage.tsx`) | Verified on `0fda16b9` | Live SQL registries + fail-closed `resolveDashboardDataState` + loading/error/retry cards |
+| `/meetings/meeting-overview` (`ReturnViewApprovalPage.tsx`) | **OPEN UX GUARD DEFECT FIXED NOW** | Added `dataLoading`, `dataError`, `onDataRetry`, and KPI suppression while unresolved; preserves `onRowUpdate` + `MeetingContextualModals` |
+| `/meetings/all-meetings`, `/meetings/meeting-calendar` | Verified on `0fda16b9` | `OnlineReturnRegisterPage` / `OfflineReturnRegisterPage` delegate with `meetingRegisterSourceState` |
+| `/agenda-documents/agenda-management` (`Register4ListPage.tsx`) | Verified on `0fda16b9` + `#399` | Composer/review/send-review polish + `PR #399` `studio_apply_hierarchy` `owner_user_id` stamp reconciled locally |
+| `/agenda-documents/board-packs` (`BoardPacksPage.tsx`) | Verified on `0fda16b9` | SQL-backed `useBoardPackRegistry`, fail-closed unimplemented actions, loading/error/retry |
+| `/agenda-documents/document-library` (`DocumentLibraryPage.tsx` / `TaxRegistryPage.tsx`) | **OPEN UX GUARD DEFECT FIXED NOW** | Added `docDataLoading` / `docDataError` / `"Retry loading"` card, disabled `Add Document`, and suppressed zeroed `StatCard` counts on loading/error |
+| `/decisions-followup/decisions`, `/resolutions`, `/action-items`, `/administration/time-extension` | Verified from `0fda16b9` | Return `registry.add`/`registry.update` promises, approval/rejection permissions, `extraBtns` SQL handlers, loading/error/retry & KPI guards |
+| `/governance-org/governance-bodies` (`InvalidListPage.tsx`) | **OPEN UX GUARD DEFECT FIXED NOW** | Added `dataLoading`, `dataError`, `onDataRetry`, and KPI suppression while unresolved |
+| `/governance-org/designations-positions` (`TransferHistoryPage.tsx`) | **OPEN UX GUARD DEFECT FIXED NOW** | Added combined `dataLoading`/`dataError`/`onDataRetry` + KPI suppression; legacy `"Add Position"` extra form remains fail-closed until dedicated SQL table exists |
+| `/governance-org/participant-groups` (`ParticipantGroupsPage.tsx`) | **OPEN UX GUARD DEFECT FIXED NOW** | Added combined `dataLoading`/`dataError`/`onDataRetry` + KPI suppression while unresolved |
+| `MeetingArchivePage`, `MinutesManagementPage`, `RegisterPages`, `AnalyticsPages`, `OrganizationStructurePage`, `NotificationsPage`, `IntegrationsPage` | Verified on `0fda16b9` | SQL-backed or fail-closed with loading/error/retry cards |
+| `/archive-reports/audit-trail` (`AuditTrailPage.tsx`, `auditTrailEvidence.ts`) | Truthful fail-closed UI on `0fda16b9`; **`AU-01` REMAINS `UNVERIFIED`** | Requires authorized tenant-wide SQL/RPC audit feed (`bms.audit` has read-only permission `'admin_audit_log'` and empty payload until backend feed exists) |
+| `/administration/templates/communication-templates` (`CommunicationTemplatesPage`) | **`AD-13` PRESERVED AS `UNVERIFIED`** | Parallel ownership tests (`ad-10`, `ad-11`, `ad-12`) assert `const commTemplateRows: TableRow[] = gen(24` remains untouched |
 
 ---
 
 ## 3. Verification Boundaries & Blocked External Gates
 
 1. **Verified Locally (Post-Edit)**:
-   - TypeScript (`npx tsc --noEmit`), full Vitest suite across all 4 shards + new regression suites (`au-01-audit-trail-evidence.test.tsx`, `decisions-actions-persistence-wiring.test.tsx`), production Vite build (`npm run build`), ESLint (`lint_applet`), and Playwright CLI Chromium verification (1440x900 & 390x844, 0 console/page errors).
-   - Fixed policy invariants preserved: `QUICK_MEETINGS_RELEASED = false`, `AD-07` & unconfigured integrations remain fail-closed, `supabase/migrations/**` byte-identical to Main, Nadia assets excluded.
+   - PR `#399` 6 SQL/replay files reconciled onto `0fda16b9` with Python syntax validation (`py_compile`) + Vitest SQL/migration contract tests passing.
+   - Added `src/test/register-loading-error-guards.test.tsx` alongside existing regression suites (`au-01`, `decisions-actions-persistence-wiring`, `agenda-outline-add-feedback`, `agenda-studio-hierarchy-rpc-contract`, `convay-migration-history`).
+   - Full TypeScript (`tsc --noEmit`), full 4-shard Vitest suite, Vite production build (`npm run build`), ESLint (`lint_applet`), and live Chromium Playwright browser inspection (desktop 1440x900 & mobile 390x844, 0 console/page errors).
+   - Fixed policy invariants preserved: `QUICK_MEETINGS_RELEASED = false`, `AD-07` & unconfigured integrations fail-closed, no external AI provider activation, Nadia assets excluded.
 2. **Blocked / Unverified Outside Container (Requires Maintainer Environment)**:
-   - **Git & GitHub**: Pushing local commits, merging PR `#399` / PR `#383`, enabling branch protection on `main`, and redeploying GitHub Pages.
-   - **Supabase Live Database (`cnrueblhgvdonplirlhv`)**: Pre-migration `pg_dump` backup, restore drill, fresh PostgreSQL 17 migration replay, deploying pending PR `#399` SQL migrations, live authenticated multi-role E2E against hosted SQL/RLS/Storage, and verifying live `ad-01`..`ad-15` backend registries.
+   - **Git & GitHub**: Pushing reconciled branch, merging PR `#399` (closing superseded PRs `#380`/`#383`), enabling `main` branch protection, and deploying updated bundle to GitHub Pages.
+   - **Supabase Live Database (`cnrueblhgvdonplirlhv`)**: Restoring authorized read access, pre-DDL backup + verified restore drill, fresh PostgreSQL 17 replay of all 98 migrations (including `20261220160000` & `20261220170000`), hosted SQL/RLS/Storage deployment, live multi-role E2E authentication journeys, `AU-01` tenant-wide audit RPC, and `ad-01`..`ad-15` backend registries.
    - **External Master Ledger**: Updating `Convay_Master_Document.md` in external Library.
