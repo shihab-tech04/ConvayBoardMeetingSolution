@@ -73,7 +73,7 @@ async function generate(fetcher:typeof fetch,m:Model,action:string,message:strin
    body:JSON.stringify({model:m.model,messages:[{role:"system",content:instruction},{role:"user",content:input}],max_completion_tokens:max,store:false,stream:false}),signal,redirect:"error"});
  }else{
   response=await fetcher("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(m.model)+":generateContent",{method:"POST",headers:{"x-goog-api-key":m.key,"Content-Type":"application/json"},
-   body:JSON.stringify({systemInstruction:{parts:[{text:instruction}]},contents:[{role:"user",parts:[{text:input}]}],generationConfig:{maxOutputTokens:max}}),signal,redirect:"error"});
+   body:JSON.stringify({systemInstruction:{parts:[{text:instruction}]},contents:[{role:"user",parts:[{text:input}]}],generationConfig:{maxOutputTokens:max,...(m.model==="gemini-3.8-flash"?{thinkingConfig:{thinkingLevel:"LOW"}}:{})}}),signal,redirect:"error"});
  }
  if(!response.ok){await response.body?.cancel();return fail(response.status===429?429:503,response.status===429?"AI quota exceeded.":"AI provider unavailable. Manual writing remains available.");}
  const body=JSON.parse(await bounded(response));
@@ -93,14 +93,15 @@ export function createAgendaAiHandler(deps:Dependencies){
  return async(req:Request):Promise<Response>=>{
   if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
   const abort=new AbortController();const onAbort=()=>abort.abort();req.signal.addEventListener("abort",onAbort,{once:true});
-  if(req.signal.aborted)abort.abort();const timer=setTimeout(()=>abort.abort(),55000);
+  if(req.signal.aborted)abort.abort();let timedOut=false;const timer=setTimeout(()=>{timedOut=true;abort.abort();},55000);
+  const started=Date.now();let stage="authenticate";
   let actor:string|null=null,lease:string|null=null,leased=false;
   try{
    const bearer=req.headers.get("authorization")?.match(/^Bearer\s+([^\s]+)$/i)?.[1];
    if(!bearer)return respond(401,{message:"Sign in required."});
    actor=await deps.authenticate(bearer,abort.signal);
    if(!actor||!UUID.test(actor))return respond(401,{message:"Invalid session."});
-   const permitted=await deps.rpc("convay_agenda_ai_models",{p_actor:actor},abort.signal);
+   stage="policy";const permitted=await deps.rpc("convay_agenda_ai_models",{p_actor:actor},abort.signal);
    if(!Array.isArray(permitted))return fail(503,"AI authorization unavailable.");
    const models=configured.filter(m=>permitted.some(p=>object(p)&&p.provider===m.provider&&p.model===m.model));
    const attachmentEnabled=!!deps.readAttachment&&models.some(m=>permitted.some(p=>object(p)&&p.provider===m.provider&&p.model===m.model&&p.attachment_analysis_enabled===true));
@@ -110,11 +111,11 @@ export function createAgendaAiHandler(deps:Dependencies){
      ...(!models.length?{reason:"No authorized AI provider quota is configured. Manual writing remains available."}:{})});
    }
    if(req.method!=="POST")return respond(405,{message:"POST required."});
-   let input:unknown;try{input=JSON.parse(await bounded(req));}catch{return fail(400,"Invalid AI request JSON.");}
+   stage="validate";let input:unknown;try{input=JSON.parse(await bounded(req));}catch{return fail(400,"Invalid AI request JSON.");}
    const p=validate(input);const chosen=models.find(m=>m.provider===p.provider&&m.model===p.model);
    if(!chosen)return fail(403,"Requested AI provider is not authorized.");
    if(p.contextScope==="attachments_authorized"&&(!deps.readAttachment||!permitted.some(m=>object(m)&&m.provider===p.provider&&m.model===p.model&&m.attachment_analysis_enabled===true)))return fail(403,"Attachment analysis is not authorized.");
-   lease=await leaseId(p.requestId);
+   stage="authorize_context";lease=await leaseId(p.requestId);
    const data=await deps.rpc("convay_agenda_ai_begin",{p_actor:actor,p_request:lease,p_root:p.agendaId,p_version:p.versionNumber,p_item:p.itemId,p_revision:p.expectedRevision,p_provider:p.provider,p_model:p.model,p_scope:p.contextScope,p_confirm:p.confirm},abort.signal);
    leased=true;
    if(!object(data)||!object(data.context)||typeof data.context.currentDescription!=="string")return fail(503,"Authorized context unavailable.");
@@ -149,13 +150,18 @@ export function createAgendaAiHandler(deps:Dependencies){
     context={...context,attachmentText};
    }
    if(count(JSON.stringify(context))>24000)return fail(400,"Authorized context exceeds the approved limit.");
-   const result=await generate(deps.providerFetch,chosen,p.action,p.message,context,p.maxOutputTokens,abort.signal);
+   stage="provider";const result=await generate(deps.providerFetch,chosen,p.action,p.message,context,p.maxOutputTokens,abort.signal);
    if(abort.signal.aborted)return fail(503,"AI request expired.");
-   const verified=await deps.rpc("convay_agenda_ai_finish",{p_actor:actor,p_request:lease,p_verify:true},abort.signal);
+   stage="verify_context";const verified=await deps.rpc("convay_agenda_ai_finish",{p_actor:actor,p_request:lease,p_verify:true},abort.signal);
    leased=false;
    if(verified!==true)return fail(409,"Agenda context or authorization changed. Generate again.");
    return respond(200,{requestId:p.requestId,provider:p.provider,model:p.model,text:result,html:safeHtml(result)});
-  }catch(e){return e instanceof AiFailure?respond(e.status,{message:e.safeMessage}):respond(503,{message:"AI service unavailable. Manual writing remains available."});}
+  }catch(e){
+   // Log operational metadata only. Never log prompts, responses, identities or keys.
+   console.warn(JSON.stringify({event:"convay_agenda_ai_failure",stage,elapsedMs:Date.now()-started,reason:timedOut?"timeout":e instanceof AiFailure?"rejected":"transport_or_runtime",status:e instanceof AiFailure?e.status:timedOut?504:503}));
+   if(timedOut)return respond(504,{message:"AI request timed out. Your draft is unchanged; please retry."});
+   return e instanceof AiFailure?respond(e.status,{message:e.safeMessage}):respond(503,{message:"AI service unavailable. Manual writing remains available."});
+  }
   finally{
    clearTimeout(timer);req.signal.removeEventListener("abort",onAbort);
    // Do not leak a live lease on error. Expiry still bounds a failed release.

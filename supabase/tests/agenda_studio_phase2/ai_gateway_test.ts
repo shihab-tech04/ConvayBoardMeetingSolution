@@ -4,6 +4,17 @@ function assert(x:unknown,message="assertion failed"):asserts x{if(!x)throw new 
 const actor="11111111-1111-4111-8111-111111111111";
 const saved="<p>Saved content</p>";
 const payload={requestId:"req-123-abc",agendaId:"root",versionNumber:1,itemId:"item",action:"improve_writing",message:"Improve",contextScope:"current_item",provider:"gemini",model:"fixture",expectedRevision:"2",contentFingerprint:computeContentDigest(saved),itemContext:{currentDescription:saved,title:"UNTRUSTED TITLE"},maxOutputTokens:100};
+
+Deno.test("Gemini 3.8 uses the supported low thinking level and requested output limit",async()=>{
+ let called=false;
+ const handler=createAgendaAiHandler({models:[{provider:"gemini",model:"gemini-3.8-flash",key:"test"}],authenticate:async()=>actor,
+  rpc:async(name)=>name==="convay_agenda_ai_models"?[{provider:"gemini",model:"gemini-3.8-flash"}]:name==="convay_agenda_ai_begin"?{item_revision:"2",context:{currentDescription:saved}}:true,
+  providerFetch:async(_url,options)=>{called=true;const body=JSON.parse(String(options?.body));
+   assert(body.generationConfig.maxOutputTokens===100);assert(body.generationConfig.thinkingConfig.thinkingLevel==="LOW");
+   return Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:"Suggestion"}]}}]});}});
+ const response=await handler(new Request("https://local/ai",{method:"POST",headers:{authorization:"Bearer test"},body:JSON.stringify({...payload,model:"gemini-3.8-flash"})}));
+ assert(response.status===200&&called);
+});
 function fixture({authorized=true,verified=true,providerComplete=true,authorizedRevision="2",description="Saved content"}={}){
  let calls=0,finish=0;const leases:string[]=[];
  const handler=createAgendaAiHandler({models:[{provider:"gemini",model:"fixture",key:"test"},{provider:"openai",model:"fixture",key:"test"}],
