@@ -159,7 +159,7 @@ BEGIN
  req:=jsonb_build_object('request_id',gen_random_uuid(),'tenant_id','{tenant}','root_id',NULL,
   'version_no',NULL,'expected_revision',NULL,'args',jsonb_build_object('title','Preparation without governance',
   'to_user_ids',jsonb_build_array('{checker_id}'),'cc_user_ids','[]'::jsonb,
-  'reference','QA-PREP-1','fields','{}'::jsonb));
+  'reference','QA-PREP-1','fields','{{}}'::jsonb));
  draft:=public.convay_agenda_studio('setup_create',req);
  IF draft->>'ok' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'Incomplete draft creation failed: %',draft; END IF;
  draft_id:=draft->>'root_id'; rev:=draft->>'revision';
