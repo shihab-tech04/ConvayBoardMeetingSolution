@@ -31,7 +31,8 @@ allowed_functions = {"studio_authenticated_entry", "studio_guard_registry_write"
 missing = [json.loads(x) for x in set(before.splitlines()) - set(after.splitlines())]
 for row in missing:
     assert (row[0] == "function" and row[2] in allowed_functions) or (row[0] == "constraint" and row[2].startswith("studio_")), row
-assert sql("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='convay_private' and p.proname like 'studio_%' and (has_function_privilege('anon',p.oid,'EXECUTE') or (p.proname<>'studio_authenticated_entry' and has_function_privilege('authenticated',p.oid,'EXECUTE')));", tuples=True) == "0"
+unexpected_function_grants = sql("select coalesce(jsonb_agg(jsonb_build_object('function',p.proname,'args',pg_get_function_identity_arguments(p.oid),'anon',has_function_privilege('anon',p.oid,'EXECUTE'),'authenticated',has_function_privilege('authenticated',p.oid,'EXECUTE')) order by p.proname),'[]'::jsonb) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='convay_private' and p.proname like 'studio_%' and (has_function_privilege('anon',p.oid,'EXECUTE') or (p.proname<>'studio_authenticated_entry' and has_function_privilege('authenticated',p.oid,'EXECUTE')));", tuples=True)
+assert unexpected_function_grants == "[]", "Unexpected private function grants: " + unexpected_function_grants
 assert sql("select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='convay_private' and c.relkind='r' and c.relname like 'studio_%' and (not c.relrowsecurity or has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE'));", tuples=True) == "0"
 sql("NOTIFY pgrst,'reload schema';")
 time.sleep(2)
