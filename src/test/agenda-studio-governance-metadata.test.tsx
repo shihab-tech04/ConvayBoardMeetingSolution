@@ -32,11 +32,12 @@ function renderPanel(presenterId: string) {
 }
 
 describe("governance metadata", () => {
-  it("explains the existing owner and presenter constraint before saving", () => {
+  it("allows the same eligible person to own and present an agenda", async () => {
     const save = renderPanel("owner");
     fireEvent.click(screen.getByRole("button", { name: "Save Item Metadata" }));
-    expect(screen.getByText("Select a presenter different from the owner.")).toBeTruthy();
-    expect(save).not.toHaveBeenCalled();
+    await waitFor(() => expect(save).toHaveBeenCalledWith("AGD-TEST", expect.objectContaining({
+      governance_body_id: "body-1", owner_user_id: "owner", presenter_user_id: "owner",
+    })));
   });
 
   it("saves the selected body and distinct presenter", async () => {
