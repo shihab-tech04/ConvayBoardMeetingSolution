@@ -278,7 +278,7 @@ BEGIN
  IF o->'root'->>'agenda_title'<>'Updated root' OR o->'revisions'->>r<>'2' THEN RAISE EXCEPTION 'setup persistence failed'; END IF; n:=n+1;
  o:=convay_private.studio_apply_hierarchy(t,r,1,'"2"',jsonb_build_object('action','add','title','Item','target_parent_id',r,'revisions',o->'revisions'));
  i:=o->'created_ids'->>0;
- IF i IS NULL OR o->'items'->0->>'parent_agenda_id'<>r OR o->'revisions'->>r<>'3' OR o->'revisions'->>i<>'1' THEN RAISE EXCEPTION 'hierarchy add persistence failed %',o; END IF; n:=n+1;
+ IF i IS NULL OR o->'items'->0->>'parent_agenda_id'<>r OR o->'revisions'->>r<>'3' OR o->'revisions'->>i<>'1' OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o->'items') x WHERE x->>'id'=i AND x->>'owner_user_id'=a::text) THEN RAISE EXCEPTION 'hierarchy add persistence failed %',o; END IF; n:=n+1;
  o:=convay_private.studio_apply_hierarchy(t,r,1,to_jsonb(o->'revisions'->>r),jsonb_build_object('action','add','title','Child','target_parent_id',i,'revisions',o->'revisions'));
  j:=o->'created_ids'->>0; IF j IS NULL OR jsonb_array_length(o->'items')<>2 THEN RAISE EXCEPTION 'child creation failed'; END IF; n:=n+1;
  o:=convay_private.studio_save_batch(t,r,1,to_jsonb(o->'revisions'->>r),jsonb_build_array(jsonb_build_object('item_id',i,'expected_revision',o->'revisions'->i,'field_patch',jsonb_build_object('description','<p>বাংলা <strong>Text</strong></p>','estimated_duration','30','preferred_meeting_date','2028-02-29'))),'{"subject":"Cover","message":"Saved"}');
@@ -289,7 +289,7 @@ BEGIN
  BEGIN PERFORM convay_private.studio_save_batch(t,r,1,to_jsonb(o->'revisions'->>r),jsonb_build_array(jsonb_build_object('item_id',i,'expected_revision','1','field_patch',jsonb_build_object('agenda_title','Stale'))),NULL); RAISE EXCEPTION 'stale item accepted'; EXCEPTION WHEN SQLSTATE '40001' THEN NULL; END; n:=n+1;
  o:=convay_private.studio_apply_hierarchy(t,r,1,to_jsonb(o->'revisions'->>r),jsonb_build_object('action','duplicate','source_id',i,'revisions',o->'revisions'));
  dup:=o->'copy_map'->>i;
- IF dup IS NULL OR jsonb_array_length(o->'items')<>4 OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o->'items') x WHERE x->>'id'=dup AND x->>'description'='<p>বাংলা <strong>Text</strong></p>') THEN RAISE EXCEPTION 'subtree duplicate persistence failed %',o; END IF; n:=n+1;
+ IF dup IS NULL OR jsonb_array_length(o->'items')<>4 OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o->'items') x WHERE x->>'id'=dup AND x->>'description'='<p>বাংলা <strong>Text</strong></p>' AND x->>'owner_user_id'=a::text) THEN RAISE EXCEPTION 'subtree duplicate persistence failed %',o; END IF; n:=n+1;
  o:=convay_private.studio_apply_hierarchy(t,r,1,to_jsonb(o->'revisions'->>r),jsonb_build_object('action','promote','source_id',j,'revisions',o->'revisions'));
  IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o->'items') x WHERE x->>'id'=j AND x->>'parent_agenda_id'=r AND x->>'agenda_level'='2') THEN RAISE EXCEPTION 'promote persistence failed'; END IF; n:=n+1;
  o:=convay_private.studio_apply_hierarchy(t,r,1,to_jsonb(o->'revisions'->>r),jsonb_build_object('action','rename','source_id',j,'title','Renamed','revisions',o->'revisions'));
