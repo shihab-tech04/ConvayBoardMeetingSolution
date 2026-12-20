@@ -1086,6 +1086,14 @@ describe("Rev11 Batch 2B: Capability gating, coordinated C07/C08/C09/C10 flows, 
       resetCapabilityCache: vi.fn(),
       invoke: vi.fn(async (op, req) => {
         invokedOps.push(op);
+        if (op === "recipients_search") {
+          const kind = (req.args as { kind?: string })?.kind;
+          const eligible = kind === "to" ? users.filter((u) => u.role_ids?.includes("ROLE-CHK")) : users;
+          return {
+            ok: true, request_id: req.request_id, operation: op, revision: null,
+            data: { recipients: eligible.map((u) => ({ user_id: u.id, name: u.name, role: u.role })), cursor: null },
+          };
+        }
         if (op === "draft_read") {
           return {
             ok: true,

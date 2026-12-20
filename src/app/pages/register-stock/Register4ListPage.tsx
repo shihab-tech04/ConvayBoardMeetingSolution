@@ -2999,6 +2999,7 @@ export function Register4ListPage({
             documents={docReg.items}
             versions={versionReg.items}
             activeUsers={activeUsers}
+            directoryIsServerScoped={isStudioManagedAgendaTree(studio.activeRoot, studio.activeDescendants)}
             locale={locale}
             currentUserId={currentUser.id}
             access={access}
@@ -3028,6 +3029,7 @@ export function Register4ListPage({
             documents={docReg.items}
             versions={versionReg.items}
             activeUsers={activeUsers}
+            directoryIsServerScoped={isStudioManagedAgendaTree(studio.activeRoot, studio.activeDescendants)}
             locale={locale}
             currentUserId={currentUser.id}
             currentUserName={currentUser.name}

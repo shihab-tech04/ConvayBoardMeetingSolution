@@ -1741,6 +1741,17 @@ export function useAgendaStudioController({
     return [...candidates.values()];
   }, [backendCapabilities.scopedRecipientsAvailable, explicitTenantId, studioRpcClient]);
 
+  // Studio uses Auth user IDs. The general BMS user registry can contain
+  // legacy identities, so it cannot validate Studio recipients.
+  const loadScopedEligibility = useCallback(async (bodyId: string | null, confidentiality: string) => {
+    const signal = new AbortController().signal;
+    const [to, cc] = await Promise.all([
+      loadRecipientCandidates(bodyId, confidentiality, "to", signal),
+      loadRecipientCandidates(bodyId, confidentiality, "cc", signal),
+    ]);
+    return { to: new Set(to.map((u) => u.id)), cc: new Set(cc.map((u) => u.id)) };
+  }, [loadRecipientCandidates]);
+
   const loadGovernanceCandidates = useCallback(
     (bodyId: string | null, confidentiality: string, signal: AbortSignal) =>
       loadRecipientCandidates(bodyId, confidentiality, "cc", signal),
@@ -3187,7 +3198,7 @@ export function useAgendaStudioController({
             );
             if (
               !isBackgroundReconcile &&
-              (ackEnv.data.template_confirmed !== true ||
+              (("template_confirmed" in ackEnv.data && ackEnv.data.template_confirmed !== true) ||
                 ackSha !== contentSha256 ||
                 ackEnv.data.template_key !== targetTpl.key ||
                 typeof ackEnv.data.template_revision !== "number" ||
@@ -3529,31 +3540,34 @@ export function useAgendaStudioController({
   const persistSetup = async (nextStage: "builder" | "register"): Promise<boolean> => {
     if (saving || writeInFlight.current) return false;
 
-    const setupCheck = validateSetupStage({
-      title: setupValues.title,
-      recipientsTo: setupTo,
-      recipientsCc: setupCc,
-      activeUsers,
-      access,
-      confidentiality: setupValues.confidentiality,
-      durationMins: setupValues.duration_mins,
-      preferredMeetingDate: setupValues.preferred_meeting_date,
-      presenterUserId: setupValues.presenter_user_id,
-      ownerUserId: setupValues.owner_user_id,
-      tenantId: explicitTenantId ?? (activeRoot as { tenant_id?: string } | null)?.tenant_id,
-    });
-
-    if (!setupCheck.valid) {
-      setSetupErrors(setupCheck.errors);
-      return false;
-    }
-
     const startActorEpoch = actorEpochRef.current;
     const startRootEpoch = rootSwitchEpochRef.current;
-    setSetupErrors({});
     writeInFlight.current = true;
     setSaving(true);
     try {
+      const scopedEligibility = backendCapabilities.scopedRecipientsAvailable
+        ? await loadScopedEligibility(setupValues.governance_body_id || null, setupValues.confidentiality)
+        : undefined;
+      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return false;
+      const setupCheck = validateSetupStage({
+        title: setupValues.title,
+        recipientsTo: setupTo,
+        recipientsCc: setupCc,
+        activeUsers,
+        access,
+        confidentiality: setupValues.confidentiality,
+        durationMins: setupValues.duration_mins,
+        preferredMeetingDate: setupValues.preferred_meeting_date,
+        presenterUserId: setupValues.presenter_user_id,
+        ownerUserId: setupValues.owner_user_id,
+        tenantId: explicitTenantId ?? (activeRoot as { tenant_id?: string } | null)?.tenant_id,
+        scopedEligibility,
+      });
+      if (!setupCheck.valid) {
+        setSetupErrors(setupCheck.errors);
+        return false;
+      }
+      setSetupErrors({});
       const parentCount = registry.items.filter((a) => !a.parent_agenda_id && !a.is_temporary).length;
 
       if (activeRootId && activeRoot) {
@@ -7085,25 +7099,27 @@ export function useAgendaStudioController({
       return;
     }
 
-    const readiness = validateFinalSendReadiness({
-      root: activeRoot,
-      allAgendas: registry.items,
-      docLinks: linkReg.items,
-      documents: docReg.items,
-      versions: versionReg.items,
-      activeUsers,
-      access,
-      currentUserId: currentUser.id,
-      subject: effectiveSubject,
-      composerManager,
-      studioOverride: activeStudioMeta,
-      tenantId: explicitTenantId ?? (activeRoot as { tenant_id?: string } | null)?.tenant_id,
-    });
-    if (!readiness.ready) {
-      const msg = readiness.blockingReasons.join(" ");
-      setActionError(msg);
-      toast.error(readiness.blockingReasons[0] ?? "Resolve blocking issues before sending.");
-      return;
+    if (!isStudioTree) {
+      const readiness = validateFinalSendReadiness({
+        root: activeRoot,
+        allAgendas: editorRows,
+        docLinks: linkReg.items,
+        documents: docReg.items,
+        versions: versionReg.items,
+        activeUsers,
+        access,
+        currentUserId: currentUser.id,
+        subject: effectiveSubject,
+        composerManager,
+        studioOverride: activeStudioMeta,
+        tenantId: explicitTenantId ?? (activeRoot as { tenant_id?: string } | null)?.tenant_id,
+      });
+      if (!readiness.ready) {
+        const msg = readiness.blockingReasons.join(" ");
+        setActionError(msg);
+        toast.error(readiness.blockingReasons[0] ?? "Resolve blocking issues before sending.");
+        return;
+      }
     }
 
     if (isStudioTree) {
@@ -7142,6 +7158,11 @@ export function useAgendaStudioController({
           return;
         }
 
+        const scopedEligibility = await loadScopedEligibility(
+          (freshRoot as { governance_body_id?: string }).governance_body_id || null,
+          freshRoot.confidentiality,
+        );
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return;
         const readinessAfterAwait = validateFinalSendReadiness({
           root: freshRoot,
           allAgendas: authTree.items,
@@ -7155,6 +7176,7 @@ export function useAgendaStudioController({
           composerManager,
           studioOverride: freshMeta,
           tenantId: explicitTenantId ?? (freshRoot as { tenant_id?: string | null }).tenant_id ?? undefined,
+          scopedEligibility,
         });
         if (!readinessAfterAwait.ready) {
           const msg = readinessAfterAwait.blockingReasons.join(" ");
@@ -7408,7 +7430,7 @@ export function useAgendaStudioController({
         const msg = error instanceof Error ? error.message : "Failed to submit agenda.";
         setActionError(msg);
         toast.error(msg);
-        await registry.refresh?.().catch(() => undefined);
+        await Promise.resolve(registry.refresh?.()).catch(() => undefined);
       } finally {
         writeInFlight.current = false;
         setSaving(false);
@@ -7601,25 +7623,27 @@ export function useAgendaStudioController({
 
     const effectiveSubject = (sendSubject || activeStudioMeta.subject || activeRoot.agenda_title || "").trim();
     const effectiveMessage = (sendMessage || activeStudioMeta.message || "").trim();
-    const readiness = validateFinalSendReadiness({
-      root: activeRoot,
-      allAgendas: registry.items,
-      docLinks: linkReg.items,
-      documents: docReg.items,
-      versions: versionReg.items,
-      activeUsers,
-      access,
-      currentUserId: currentUser.id,
-      subject: effectiveSubject,
-      composerManager,
-      studioOverride: activeStudioMeta,
-      tenantId: explicitTenantId ?? (activeRoot as { tenant_id?: string } | null)?.tenant_id,
-    });
-    if (!readiness.ready) {
-      const msg = readiness.blockingReasons.join(" ");
-      setActionError(msg);
-      toast.error(readiness.blockingReasons[0] ?? "Resolve blocking issues before sending.");
-      return;
+    if (!isStudioTree) {
+      const readiness = validateFinalSendReadiness({
+        root: activeRoot,
+        allAgendas: editorRows,
+        docLinks: linkReg.items,
+        documents: docReg.items,
+        versions: versionReg.items,
+        activeUsers,
+        access,
+        currentUserId: currentUser.id,
+        subject: effectiveSubject,
+        composerManager,
+        studioOverride: activeStudioMeta,
+        tenantId: explicitTenantId ?? (activeRoot as { tenant_id?: string } | null)?.tenant_id,
+      });
+      if (!readiness.ready) {
+        const msg = readiness.blockingReasons.join(" ");
+        setActionError(msg);
+        toast.error(readiness.blockingReasons[0] ?? "Resolve blocking issues before sending.");
+        return;
+      }
     }
 
     const verifiedMode = resolveAdminSelfApprovalMode(
@@ -7651,6 +7675,11 @@ export function useAgendaStudioController({
         const freshKids = collectAgendaRegisterDescendants(freshRoot.id, authTree.items).filter(
           (d) => d.approval_status !== "Archived" && !d.archived_at,
         );
+        const scopedEligibility = await loadScopedEligibility(
+          (freshRoot as { governance_body_id?: string }).governance_body_id || null,
+          freshRoot.confidentiality,
+        );
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return;
         const readinessAfterAwait = validateFinalSendReadiness({
           root: freshRoot,
           allAgendas: authTree.items,
@@ -7664,6 +7693,7 @@ export function useAgendaStudioController({
           composerManager,
           studioOverride: freshMeta,
           tenantId: explicitTenantId ?? (freshRoot as { tenant_id?: string | null }).tenant_id ?? undefined,
+          scopedEligibility,
         });
         if (!readinessAfterAwait.ready) {
           const msg = readinessAfterAwait.blockingReasons.join(" ");
@@ -8131,7 +8161,9 @@ export function useAgendaStudioController({
       return false;
     }
 
-    if (decision === "approved") {
+    // Studio decisions are checked against the frozen assignment and current
+    // server grants by the decision RPC. Legacy registry identities differ.
+    if (decision === "approved" && !isStudioTree) {
       const ineligible = findIneligibleRoundApprovers(
         activeStudioMeta,
         activeUsers,
