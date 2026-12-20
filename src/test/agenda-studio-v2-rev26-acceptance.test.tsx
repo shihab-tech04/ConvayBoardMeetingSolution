@@ -255,6 +255,7 @@ function makeComposerProps(overrides: Partial<React.ComponentProps<typeof Agenda
     agendaId: root.id,
     businessVersion: 1,
     selectedItem: root,
+    authoritativeRevision: "2",
     selectedSerial: "1",
     isRootSelected: true,
     editable: true,
@@ -282,6 +283,40 @@ function makeComposerProps(overrides: Partial<React.ComponentProps<typeof Agenda
 }
 
 const VALID_SHA = "a".repeat(64);
+
+it("binds Gemini requests to the saved decimal revision instead of the display timestamp", async () => {
+  const requests: AgendaAiRequest[] = [];
+  vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (_url, init) => {
+    if ((init?.method ?? "GET").toUpperCase() === "GET") {
+      return Response.json({
+        available: true,
+        models: [{ provider: "gemini", model: "gemini-3.8-flash", label: "Gemini" }],
+        allowedActions: ["draft_description"],
+        allowedContextScopes: ["current_item"],
+      });
+    }
+    const body = JSON.parse(String(init?.body)) as AgendaAiRequest;
+    requests.push(body);
+    return Response.json({ requestId: body.requestId, provider: body.provider, model: body.model,
+      text: "Synthetic suggestion.", html: "<p>Synthetic suggestion.</p>" });
+  });
+  try {
+    const props = makeComposerProps({ authoritativeRevision: null });
+    const { rerender } = render(<AgendaComposerWorkspace {...props} />);
+    const action = await screen.findByRole("button", { name: "Draft description" });
+    fireEvent.click(action);
+    expect(requests).toHaveLength(0);
+    rerender(<AgendaComposerWorkspace {...props} authoritativeRevision="9007199254740993" />);
+    fireEvent.click(screen.getByRole("button", { name: "Draft description" }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0].expectedRevision).toBe("9007199254740993");
+    expect(requests[0].model).toBe("gemini-3.8-flash");
+    expect(await screen.findByText("Synthetic suggestion.")).toBeInTheDocument();
+  } finally {
+    cleanup();
+    vi.restoreAllMocks();
+  }
+});
 
 function makeSnapshot(
   root: AgendaSubmission,

@@ -257,6 +257,7 @@ describe("Convay Agenda Studio Rev18 Closure Acceptance", () => {
         agendaId: item.id,
         businessVersion: 1,
         selectedItem: item,
+        authoritativeRevision: "2",
         selectedSerial: "1",
         isRootSelected: true,
         editable: true,
@@ -373,6 +374,7 @@ describe("Convay Agenda Studio Rev18 Closure Acceptance", () => {
           agendaId={item.id}
           businessVersion={1}
           selectedItem={item}
+          authoritativeRevision="2"
           selectedSerial="1"
           isRootSelected={true}
           editable={true}

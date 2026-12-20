@@ -52,6 +52,7 @@ export interface AgendaThreeColumnBuilderProps {
   validationFocus?: { itemId: string; fieldKey?: string; message?: string; nonce: number } | null;
   composerScope?: { userId?: string; tenantId?: string };
   composerManager: ScopedComposerStateManager;
+  getItemRevision?: (itemId: string) => string | null;
   aiTransport: AgendaAiTransport;
   resolveUserName: (id: string) => string;
   onSelectItem: (itemId: string) => void;
@@ -100,6 +101,7 @@ export function AgendaThreeColumnBuilder({
   validationFocus,
   composerScope,
   composerManager,
+  getItemRevision,
   aiTransport,
   resolveUserName,
   onSelectItem,
@@ -645,6 +647,7 @@ export function AgendaThreeColumnBuilder({
               agendaId={root.id}
               businessVersion={studioMeta.business_version}
               selectedItem={selectedNode.item}
+              authoritativeRevision={getItemRevision?.(selectedNode.item.id) ?? null}
               selectedSerial={selectedNode.serial}
               isRootSelected={selectedNode.level === 1}
               editable={selectedNode.editable}
