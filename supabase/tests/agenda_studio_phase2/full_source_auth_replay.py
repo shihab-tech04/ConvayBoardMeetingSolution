@@ -500,6 +500,7 @@ finally:
 sql(f"delete from public.convay_role_permissions where role_id='{checker_role}' and permission_id='agd_approve';")
 try:
     assert checker_id not in classified_directory("Strictly Confidential","cc")
+    assert checker_id in classified_directory("Strictly Confidential","governance")
     sql(f"insert into public.convay_role_permissions(role_id,permission_id) values('{checker_role}','agd_review');")
     assert checker_id in classified_directory("Strictly Confidential","cc")
 finally:

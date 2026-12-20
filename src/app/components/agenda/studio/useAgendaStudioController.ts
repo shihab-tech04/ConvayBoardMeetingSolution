@@ -1714,7 +1714,7 @@ export function useAgendaStudioController({
   const loadRecipientCandidates = useCallback(async (
     bodyId: string | null,
     confidentiality: string,
-    kind: "to" | "cc",
+    kind: "to" | "cc" | "governance",
     signal: AbortSignal,
   ) => {
     if (!backendCapabilities.scopedRecipientsAvailable) throw new Error("Scoped directory unavailable.");
@@ -1763,7 +1763,7 @@ export function useAgendaStudioController({
 
   const loadGovernanceCandidates = useCallback(
     (bodyId: string | null, confidentiality: string, signal: AbortSignal) =>
-      loadRecipientCandidates(bodyId, confidentiality, "cc", signal),
+      loadRecipientCandidates(bodyId, confidentiality, "governance", signal),
     [loadRecipientCandidates],
   );
 
