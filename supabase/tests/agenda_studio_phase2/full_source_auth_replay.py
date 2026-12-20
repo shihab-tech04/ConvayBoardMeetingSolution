@@ -88,6 +88,7 @@ print("STUDIO_GEMINI_POLICY_REPLAY_AND_ROLLBACK_PASS", flush=True)
 # Flash-Lite may be added only to the existing authorized Gemini tenant.
 lite_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_gemini_lite_policy.sql"))
 assert len(lite_files) == 1
+assert lite_files[0].name == "20261220031627_convay_agenda_gemini_lite_policy.sql"
 lite_sql = lite_files[0].read_text()
 sql(f"""
 BEGIN;
