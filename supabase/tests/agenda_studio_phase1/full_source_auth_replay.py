@@ -45,6 +45,9 @@ studio_migration_names.add(scheduler_migrations[0].name)
 lite_migrations = list((candidate / "supabase/migrations").glob("*_convay_agenda_gemini_lite_policy.sql"))
 assert len(lite_migrations) == 1
 studio_migration_names.add(lite_migrations[0].name)
+for pattern in ("*_convay_agenda_scoped_runtime.sql", "*_convay_agenda_owner_presenter.sql"):
+    studio_migration_names.update(p.name for p in (candidate / "supabase/migrations").glob(pattern))
+    studio_migration_names.update(p.name for p in (base_root / "supabase/migrations").glob(pattern))
 # A PR may align the filename with the hosted migration version. Exclude the
 # base checkout's prior name as well, since that is the source being replayed.
 studio_migration_names.update(p.name for p in (base_root / "supabase/migrations").glob("*_convay_agenda_gemini_lite_policy.sql"))
