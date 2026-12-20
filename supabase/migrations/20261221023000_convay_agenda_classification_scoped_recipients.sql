@@ -28,7 +28,7 @@ BEGIN
  OR NOT convay_private.studio_user_has_grant(p_tenant,p_user,CASE WHEN p_kind='to' THEN 'agd_approve' ELSE 'agd_view' END)
  THEN RETURN false; END IF;
  SELECT u.user_type INTO user_type FROM public.user_profiles u WHERE u.user_id=p_user AND u.account_status='active';
- IF NOT FOUND THEN RETURN false; END IF;
+ IF NOT FOUND OR user_type='Service Account' THEN RETURN false; END IF;
  -- Match the editor: confidential To and strictly confidential CC exclude
  -- external participants. Strict CC also requires an existing review grant.
  IF (rank>=3 AND p_kind IN ('to','reader') AND user_type='External Participant')

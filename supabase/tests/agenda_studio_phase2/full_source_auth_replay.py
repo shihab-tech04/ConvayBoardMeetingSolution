@@ -499,6 +499,12 @@ try:
     assert checker_id in classified_directory("Confidential","cc")
 finally:
     sql(f"update public.user_profiles set user_type='{old_type}' where user_id='{checker_id}';")
+sql(f"update public.user_profiles set user_type='Service Account' where user_id='{checker_id}';")
+try:
+    for kind in ("to", "cc", "governance"):
+        assert checker_id not in classified_directory("Internal", kind)
+finally:
+    sql(f"update public.user_profiles set user_type='{old_type}' where user_id='{checker_id}';")
 sql(f"delete from public.convay_role_permissions where role_id='{checker_role}' and permission_id='agd_approve';")
 try:
     assert checker_id not in classified_directory("Strictly Confidential","cc")
