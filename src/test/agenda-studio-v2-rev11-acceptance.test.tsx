@@ -844,6 +844,7 @@ describe("Rev11 Batch 2A: AI limits, rate limiter, strict SSE parser, and unifie
       agendaId: "AGD-100",
       businessVersion: 1,
       selectedItem: root,
+      authoritativeRevision: "2",
       selectedSerial: "1",
       isRootSelected: true,
       editable: true,

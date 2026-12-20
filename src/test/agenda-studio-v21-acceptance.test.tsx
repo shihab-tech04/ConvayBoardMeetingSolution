@@ -407,6 +407,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
         saveStatusText="Saved"
         composerScope={{ userId: "USR-MKR" }}
         composerManager={composerManager}
+        getItemRevision={() => "2"}
         aiTransport={unconfiguredAi}
         resolveUserName={(id) => users.find((u) => u.id === id)?.name ?? id}
         onSelectItem={vi.fn()}
@@ -496,6 +497,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
         saveStatusText="Saved"
         composerScope={{ userId: "USR-MKR" }}
         composerManager={composerManager}
+        getItemRevision={() => "2"}
         aiTransport={configuredAi}
         resolveUserName={(id) => users.find((u) => u.id === id)?.name ?? id}
         onSelectItem={vi.fn()}

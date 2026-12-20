@@ -9498,6 +9498,7 @@ export function useAgendaStudioController({
     backendCapabilities,
     retryCapabilitiesProbe,
     searchScopedRecipients,
+    getDecimalRevision,
     studioRpcClient,
     explicitTenantId,
     uploaderOpen,

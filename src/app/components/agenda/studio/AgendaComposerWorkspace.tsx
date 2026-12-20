@@ -64,6 +64,8 @@ export interface AgendaComposerWorkspaceProps {
   agendaId: string;
   businessVersion: number;
   selectedItem: AgendaSubmission;
+  /** Lossless SQL revision for the selected item, obtained from the scoped readback. */
+  authoritativeRevision?: string | null;
   selectedSerial: string;
   isRootSelected: boolean;
   editable: boolean;
@@ -103,6 +105,7 @@ export function AgendaComposerWorkspace({
   agendaId,
   businessVersion,
   selectedItem,
+  authoritativeRevision,
   selectedSerial,
   isRootSelected,
   editable,
@@ -445,10 +448,11 @@ export function AgendaComposerWorkspace({
     slotVisitGenMapRef.current.set(activeItemSlotKey, nextGen);
   }
 
+  // updated_at is a display timestamp and cannot bind an AI request to a SQL revision.
   const currentExpectedRevision =
-    composerManager.getBaselineRevision(agendaId, businessVersion, selectedItem.id, composerScope) ??
-    selectedItem.updated_at ??
-    null;
+    typeof authoritativeRevision === "string" && /^[1-9][0-9]{0,18}$/.test(authoritativeRevision)
+      ? authoritativeRevision
+      : null;
 
   const handleSaveWriteDescription = async () => {
     if (!editable) return;
@@ -698,6 +702,11 @@ export function AgendaComposerWorkspace({
   ) => {
     const cleanMsg = messageText.trim();
     if (!cleanMsg || streaming) return;
+    if (!currentExpectedRevision) {
+      toast.error("The saved item revision is unavailable. Save or reopen the draft before using AI.");
+      if (opts?.restoreProtectedOnDone || instructionMode) exitAiInstructionModeAndRestore();
+      return;
+    }
     if (!effectiveCap.available || effectiveCap.models.length === 0) {
       toast.error(effectiveCap.reason || "Live AI assistant backend is not configured.");
       if (opts?.restoreProtectedOnDone || instructionMode) {

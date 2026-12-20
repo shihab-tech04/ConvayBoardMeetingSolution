@@ -341,6 +341,7 @@ describe("Convay Agenda Studio V1.0 — End-to-End Component Workflows", () => {
         docBusy={false}
         saveStatusText="Saved"
         composerManager={composerManager}
+        getItemRevision={() => "2"}
         aiTransport={mockAi}
         resolveUserName={resolveName}
         onSelectItem={onSelectItem}
@@ -423,6 +424,7 @@ describe("Convay Agenda Studio V1.0 — End-to-End Component Workflows", () => {
         docBusy={false}
         saveStatusText="Saved"
         composerManager={composerManager}
+        getItemRevision={() => "2"}
         aiTransport={mockAi}
         resolveUserName={resolveName}
         onSelectItem={onSelectItem}

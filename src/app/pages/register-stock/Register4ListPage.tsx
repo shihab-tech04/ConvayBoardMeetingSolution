@@ -2867,6 +2867,7 @@ export function Register4ListPage({
             validationFocus={studio.validationFocus}
             composerScope={studio.composerScope}
             composerManager={studio.composerManager}
+            getItemRevision={studio.getDecimalRevision}
             aiTransport={studio.aiTransport}
             backendCapabilities={studio.backendCapabilities}
             resolveUserName={resolveUserName}
