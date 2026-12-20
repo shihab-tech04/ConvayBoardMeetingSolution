@@ -1568,10 +1568,9 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
             revision: nextRev,
             status: "committed",
             data: {
-              template_confirmed: true,
               template_key: tplKey,
               template_revision: tplRev,
-              content_sha256: sha,
+              template_confirmed_sha256: sha,
               template_confirmed_revision: nextRev,
             },
           };

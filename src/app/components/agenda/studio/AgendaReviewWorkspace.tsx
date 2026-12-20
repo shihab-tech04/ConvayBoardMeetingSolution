@@ -50,6 +50,7 @@ export interface AgendaReviewWorkspaceProps {
   documents: readonly BoardDocument[];
   versions: readonly DocumentVersion[];
   activeUsers: readonly BmsUser[];
+  directoryIsServerScoped?: boolean;
   locale: AgendaUiLocale;
   currentUserId: string;
   currentUserName: string;
@@ -106,6 +107,7 @@ export function AgendaReviewWorkspace({
   documents,
   versions,
   activeUsers,
+  directoryIsServerScoped = false,
   locale,
   currentUserId,
   currentUserName,
@@ -187,6 +189,7 @@ export function AgendaReviewWorkspace({
   );
 
   const ineligibleApprovers = useMemo(() => {
+    if (directoryIsServerScoped) return [];
     if (!["Pending Approval", "Partially Approved"].includes(projection.displayedStatus)) return [];
     return findIneligibleRoundApprovers(
       displayMeta,
@@ -194,7 +197,7 @@ export function AgendaReviewWorkspace({
       access,
       displayRoot.confidentiality,
     );
-  }, [access, activeUsers, displayRoot.confidentiality, projection.displayedStatus, displayMeta]);
+  }, [access, activeUsers, directoryIsServerScoped, displayRoot.confidentiality, projection.displayedStatus, displayMeta]);
 
   const outlineNodes = useMemo(
     () =>

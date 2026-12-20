@@ -28,6 +28,7 @@ export interface AgendaSendReviewViewProps {
   documents: readonly BoardDocument[];
   versions: readonly DocumentVersion[];
   activeUsers?: readonly BmsUser[];
+  directoryIsServerScoped?: boolean;
   locale: AgendaUiLocale;
   currentUserId: string;
   access: AccessSnapshot;
@@ -54,6 +55,7 @@ export function AgendaSendReviewView({
   documents,
   versions,
   activeUsers = [],
+  directoryIsServerScoped = false,
   locale,
   currentUserId,
   access,
@@ -79,7 +81,7 @@ export function AgendaSendReviewView({
   );
   const hasTo = studioMeta.recipients_to.length > 0;
   const compromisedApprovers =
-    activeUsers.length > 0
+    !directoryIsServerScoped && activeUsers.length > 0
       ? findIneligibleRoundApprovers(studioMeta, activeUsers, access, root.confidentiality)
       : [];
   const hasRecovery = Boolean(partialRecovery && partialRecovery.rootId === root.id);

@@ -149,6 +149,13 @@ export interface SetupValidationInput {
   presenterUserId?: string;
   ownerUserId?: string;
   tenantId?: string;
+  /** IDs returned by the server's body- and classification-scoped directory. */
+  scopedEligibility?: ScopedAgendaEligibility;
+}
+
+export interface ScopedAgendaEligibility {
+  to: ReadonlySet<string>;
+  cc: ReadonlySet<string>;
 }
 
 export interface SetupStageValidationResult {
@@ -182,6 +189,7 @@ export function validateSetupStage(input: SetupValidationInput): SetupStageValid
 
   if (!errors.recipientsTo && input.recipientsTo.length > 0) {
     const invalidApprovers = input.recipientsTo.filter((r) => {
+      if (input.scopedEligibility) return !input.scopedEligibility.to.has(r.user_id);
       const candidate = userMap.get(r.user_id);
       if (!candidate) return true;
       return !isEligibleApproverCandidate(candidate, input.access, {
@@ -196,6 +204,7 @@ export function validateSetupStage(input: SetupValidationInput): SetupStageValid
 
   if (!errors.recipientsCc && input.recipientsCc.length > 0) {
     const invalidCc = input.recipientsCc.filter((r) => {
+      if (input.scopedEligibility) return !input.scopedEligibility.cc.has(r.user_id);
       const candidate = userMap.get(r.user_id);
       if (!candidate) return true;
       return !isEligibleCcCandidate(candidate, input.access, {
@@ -210,14 +219,14 @@ export function validateSetupStage(input: SetupValidationInput): SetupStageValid
 
   if (input.presenterUserId) {
     const presenter = userMap.get(input.presenterUserId);
-    if (!presenter || !isActiveDirectoryUser(presenter)) {
+    if (input.scopedEligibility ? !input.scopedEligibility.cc.has(input.presenterUserId) : !presenter || !isActiveDirectoryUser(presenter)) {
       errors.presenter_user_id = "Select an active presenter.";
     }
   }
 
   if (input.ownerUserId) {
     const owner = userMap.get(input.ownerUserId);
-    if (!owner || !isActiveDirectoryUser(owner)) {
+    if (input.scopedEligibility ? !input.scopedEligibility.cc.has(input.ownerUserId) : !owner || !isActiveDirectoryUser(owner)) {
       errors.owner_user_id = "Select an active owner.";
     }
   }
@@ -902,6 +911,7 @@ export function validateFinalSendReadiness(params: {
   composerManager?: ScopedComposerStateManager;
   studioOverride?: AgendaStudioMetadata;
   tenantId?: string;
+  scopedEligibility?: ScopedAgendaEligibility;
 }): SendReadinessResult {
   const {
     root,
@@ -919,6 +929,7 @@ export function validateFinalSendReadiness(params: {
     composerManager,
     studioOverride,
     tenantId,
+    scopedEligibility,
   } = params;
 
   const studio = studioOverride ?? readAgendaStudioMetadata(root);
@@ -952,6 +963,7 @@ export function validateFinalSendReadiness(params: {
     presenterUserId: (root as unknown as Record<string, string>).presenter_user_id,
     ownerUserId: root.owner_user_id,
     tenantId,
+    scopedEligibility,
   });
   for (const err of Object.values(setupRes.errors)) {
     reasons.push(err);

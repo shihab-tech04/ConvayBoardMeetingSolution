@@ -581,6 +581,17 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
         return { ok: false as const, code: "UNKNOWN_COMMIT", message: "pending", retryable: false };
       }),
       invoke: vi.fn(async (op, req) => {
+        if (op === "recipients_search") {
+          const kind = (req.args as { kind?: string })?.kind;
+          const eligible = kind === "to" ? sampleUsers.filter((u) => u.id === "USR-CHK-1") : sampleUsers;
+          return {
+            ok: true as const,
+            request_id: req.request_id,
+            operation: op,
+            revision: null,
+            data: { recipients: eligible.map((u) => ({ user_id: u.id, name: u.name, role: u.role })), cursor: null },
+          };
+        }
         if (op === "draft_read") {
           return {
             ok: true as const,
