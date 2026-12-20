@@ -200,7 +200,7 @@ export function AgendaGovernanceStageView({
     if (!loadGovernanceCandidates) return;
     const controller = new AbortController();
     setScopedCandidates([]);
-    if (!["Public", "Internal"].includes(selectedConfidentiality)) {
+    if (!isKnownConfidentiality(selectedConfidentiality)) {
       setDirectoryState("unavailable");
       return () => controller.abort();
     }
@@ -926,7 +926,7 @@ export function AgendaGovernanceStageView({
                 <p role="status" style={{ gridColumn: "1 / -1", fontSize: "0.8rem", color: "var(--color-text-secondary)" }}>
                   {directoryState === "loading"
                     ? (locale === "bn" ? "অনুমোদিত ব্যবহারকারী লোড হচ্ছে।" : "Loading eligible users for this governance body.")
-                    : (locale === "bn" ? "এই গোপনীয়তা স্তর বা বডির জন্য অনুমোদিত ব্যবহারকারী পাওয়া যাচ্ছে না।" : "Eligible users are unavailable for this body or confidentiality level. Public and Internal are supported by the current policy.")}
+                    : (locale === "bn" ? "এই গোপনীয়তা স্তর বা বডির জন্য অনুমোদিত ব্যবহারকারী পাওয়া যাচ্ছে না।" : "Eligible users are unavailable for this body or confidentiality level.")}
                 </p>
               )}
               <GovSelect

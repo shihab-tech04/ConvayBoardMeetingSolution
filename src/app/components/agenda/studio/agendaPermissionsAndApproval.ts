@@ -101,6 +101,11 @@ export function confidentialityRank(level?: string | null): number {
   return -1;
 }
 
+export function effectiveAgendaConfidentiality(levels: readonly (string | null | undefined)[]): string {
+  const rank = Math.max(-1, ...levels.map(confidentialityRank));
+  return rank > 0 ? CANONICAL_CONFIDENTIALITY_LEVELS[rank - 1] : "";
+}
+
 export function normalizeConfidentialityForWrite(level?: string | null): string {
   const v = (level ?? "").trim();
   if (v === "Restricted") return "Strictly Confidential";

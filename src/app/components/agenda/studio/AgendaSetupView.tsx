@@ -12,9 +12,11 @@ import { AppDateField } from "../../forms/AppDateField";
 import { SearchableRecipientMultiSelect } from "./AgendaRecipientPicker";
 import {
   CANONICAL_CONFIDENTIALITY_LEVELS,
+  confidentialityRank,
   hasDualMakerCheckerGrants,
   isEligibleApproverCandidate,
   isEligibleCcCandidate,
+  isKnownConfidentiality,
   isStrictConfidentiality,
   validateAgendaSetupRecipients,
 } from "./agendaPermissionsAndApproval";
@@ -47,6 +49,7 @@ export interface AgendaSetupViewProps {
   mode: "create" | "edit";
   locale: AgendaUiLocale;
   values: AgendaSetupGovernanceValues;
+  recipientConfidentiality?: string;
   recipientsTo: AgendaRecipient[];
   recipientsCc: AgendaRecipient[];
   activeUsers: readonly BmsUser[];
@@ -72,6 +75,7 @@ export function AgendaSetupView({
   mode,
   locale,
   values,
+  recipientConfidentiality = values.confidentiality,
   recipientsTo,
   recipientsCc,
   activeUsers,
@@ -99,37 +103,37 @@ export function AgendaSetupView({
     const controller = new AbortController();
     setScopedTo([]);
     setScopedCc([]);
-    if (!["Public", "Internal"].includes(values.confidentiality)) {
+    if (!isKnownConfidentiality(recipientConfidentiality)) {
       setDirectoryState("unavailable");
       return () => controller.abort();
     }
     setDirectoryState("loading");
     const body = values.governance_body_id || null;
     void Promise.all([
-      loadRecipientCandidates(body, values.confidentiality, "to", controller.signal),
-      loadRecipientCandidates(body, values.confidentiality, "cc", controller.signal),
+      loadRecipientCandidates(body, recipientConfidentiality, "to", controller.signal),
+      loadRecipientCandidates(body, recipientConfidentiality, "cc", controller.signal),
     ]).then(([to, cc]) => {
       if (!controller.signal.aborted) { setScopedTo(to); setScopedCc(cc); setDirectoryState("ready"); }
     }).catch(() => {
       if (!controller.signal.aborted) setDirectoryState("unavailable");
     });
     return () => controller.abort();
-  }, [loadRecipientCandidates, values.governance_body_id, values.confidentiality]);
+  }, [loadRecipientCandidates, values.governance_body_id, recipientConfidentiality]);
 
 
   const legacyToCandidates = useMemo(
     () =>
       activeUsers.filter((u) =>
-        isEligibleApproverCandidate(u, access, { confidentiality: values.confidentiality }),
+        isEligibleApproverCandidate(u, access, { confidentiality: recipientConfidentiality }),
       ),
-    [activeUsers, access, values.confidentiality],
+    [activeUsers, access, recipientConfidentiality],
   );
   const legacyCcCandidates = useMemo(
     () =>
       activeUsers.filter((u) =>
-        isEligibleCcCandidate(u, access, { confidentiality: values.confidentiality }),
+        isEligibleCcCandidate(u, access, { confidentiality: recipientConfidentiality }),
       ),
-    [activeUsers, access, values.confidentiality],
+    [activeUsers, access, recipientConfidentiality],
   );
 
   const eligibleToCandidates = loadRecipientCandidates ? scopedTo : legacyToCandidates;
@@ -161,22 +165,22 @@ export function AgendaSetupView({
 
   // Also detect currently selected external recipients if agenda is Confidential / Strictly Confidential (or legacy Restricted)
   const userById = useMemo(() => new Map(activeUsers.map((u) => [u.id, u])), [activeUsers]);
-  const restrictedExternalTo = isStrictConfidentiality(values.confidentiality)
+  const restrictedExternalTo = confidentialityRank(recipientConfidentiality) >= 3
     ? recipientsTo.filter((r) => userById.get(r.user_id)?.user_type === "External Participant")
     : [];
-  const restrictedExternalCc = isStrictConfidentiality(values.confidentiality)
+  const restrictedExternalCc = isStrictConfidentiality(recipientConfidentiality)
     ? recipientsCc.filter((r) => userById.get(r.user_id)?.user_type === "External Participant")
     : [];
 
   const handleConfidentialityChange = (nextConf: string) => {
     onChangeValues({ confidentiality: nextConf });
-    if (isStrictConfidentiality(nextConf)) {
+    if (confidentialityRank(nextConf) >= 3) {
       const nextTo = recipientsTo.filter(
         (r) => userById.get(r.user_id)?.user_type !== "External Participant",
       );
-      const nextCc = recipientsCc.filter(
-        (r) => userById.get(r.user_id)?.user_type !== "External Participant",
-      );
+      const nextCc = isStrictConfidentiality(nextConf)
+        ? recipientsCc.filter((r) => userById.get(r.user_id)?.user_type !== "External Participant")
+        : recipientsCc;
       const removedCount = (recipientsTo.length - nextTo.length) + (recipientsCc.length - nextCc.length);
       if (nextTo.length !== recipientsTo.length) onChangeRecipientsTo(nextTo);
       if (nextCc.length !== recipientsCc.length) onChangeRecipientsCc(nextCc);

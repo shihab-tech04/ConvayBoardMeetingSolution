@@ -35,6 +35,7 @@ import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 import {
   applyParallelApprovalDecision,
   deriveActorScopeForAgenda,
+  effectiveAgendaConfidentiality,
   findIneligibleRoundApprovers,
   isEligibleApproverCandidate,
   isEligibleCcCandidate,
@@ -461,6 +462,14 @@ export function useAgendaStudioController({
     return collectAgendaRegisterDescendants(activeRoot.id, verified?.items ?? registry.items);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRoot, registry.items, readbackTick]);
+
+  const setupRecipientConfidentiality = effectiveAgendaConfidentiality([
+    setupValues.confidentiality,
+    ...(setupMode === "edit"
+      ? activeDescendants.filter((item) => item.approval_status !== "Archived" && !item.archived_at)
+          .map((item) => item.confidentiality)
+      : []),
+  ]);
 
   // Studio reads are scoped to the draft and can contain rows absent from
   // the general register. All editor actions must use the same tree shown.
@@ -1705,7 +1714,7 @@ export function useAgendaStudioController({
   const loadRecipientCandidates = useCallback(async (
     bodyId: string | null,
     confidentiality: string,
-    kind: "to" | "cc",
+    kind: "to" | "cc" | "governance",
     signal: AbortSignal,
   ) => {
     if (!backendCapabilities.scopedRecipientsAvailable) throw new Error("Scoped directory unavailable.");
@@ -1754,7 +1763,7 @@ export function useAgendaStudioController({
 
   const loadGovernanceCandidates = useCallback(
     (bodyId: string | null, confidentiality: string, signal: AbortSignal) =>
-      loadRecipientCandidates(bodyId, confidentiality, "cc", signal),
+      loadRecipientCandidates(bodyId, confidentiality, "governance", signal),
     [loadRecipientCandidates],
   );
 
@@ -3565,7 +3574,7 @@ export function useAgendaStudioController({
     setSaving(true);
     try {
       const scopedEligibility = backendCapabilities.scopedRecipientsAvailable
-        ? await loadScopedEligibility(setupValues.governance_body_id || null, setupValues.confidentiality)
+        ? await loadScopedEligibility(setupValues.governance_body_id || null, setupRecipientConfidentiality)
         : undefined;
       if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return false;
       const setupCheck = validateSetupStage({
@@ -7193,7 +7202,7 @@ export function useAgendaStudioController({
 
         const scopedEligibility = await loadScopedEligibility(
           (freshRoot as { governance_body_id?: string }).governance_body_id || null,
-          freshRoot.confidentiality,
+          effectiveAgendaConfidentiality([freshRoot.confidentiality, ...freshKids.map((item) => item.confidentiality)]),
         );
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return;
         const readinessAfterAwait = validateFinalSendReadiness({
@@ -7712,7 +7721,7 @@ export function useAgendaStudioController({
         );
         const scopedEligibility = await loadScopedEligibility(
           (freshRoot as { governance_body_id?: string }).governance_body_id || null,
-          freshRoot.confidentiality,
+          effectiveAgendaConfidentiality([freshRoot.confidentiality, ...freshKids.map((item) => item.confidentiality)]),
         );
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return;
         const readinessAfterAwait = validateFinalSendReadiness({
@@ -9711,6 +9720,7 @@ export function useAgendaStudioController({
     goToSendFromFinalPreview,
     goToSendFromTemplates,
     setupMode,
+    setupRecipientConfidentiality,
     activeRoot,
     activeDescendants,
     activeStudioMeta,

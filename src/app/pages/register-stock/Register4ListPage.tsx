@@ -2825,6 +2825,7 @@ export function Register4ListPage({
           mode={studio.setupMode}
           locale={locale}
           values={studio.setupValues}
+          recipientConfidentiality={studio.setupRecipientConfidentiality}
           recipientsTo={studio.setupTo}
           recipientsCc={studio.setupCc}
           activeUsers={activeUsers}
