@@ -118,7 +118,9 @@ assert len(governance_files) == 1
 governance_sql = governance_files[0].read_text()
 setup_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_setup_details.sql"))
 assert len(setup_files) == 1
-setup_sql = setup_files[0].read_text()
+# Phase 1 already installed this exact migration before replacing the function.
+# Its CREATE FUNCTION is intentionally a one-time migration.
+assert sql("select to_regprocedure('convay_private.studio_setup_details(uuid,text,integer,jsonb,text,jsonb,jsonb,jsonb,text)') is not null;", tuples=True) == "t"
 owner_presenter_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_owner_presenter.sql"))
 assert len(owner_presenter_files) == 1
 owner_presenter_sql = owner_presenter_files[0].read_text()
@@ -133,7 +135,6 @@ maker_role, checker_role = ns["maker_role"], ns["checker_role"]
 sql(f"""
 BEGIN;
 {governance_sql}
-{setup_sql}
 {owner_presenter_sql}
 {hierarchy_owner_sql}
 {context_sql}
