@@ -121,6 +121,12 @@ setup_sql = setup_files[0].read_text()
 owner_presenter_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_owner_presenter.sql"))
 assert len(owner_presenter_files) == 1
 owner_presenter_sql = owner_presenter_files[0].read_text()
+context_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_ai_item_context.sql"))
+assert len(context_files) == 1
+context_sql = context_files[0].read_text()
+hierarchy_owner_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_hierarchy_owner_stamp.sql"))
+assert len(hierarchy_owner_files) == 1
+hierarchy_owner_sql = hierarchy_owner_files[0].read_text()
 maker_id, checker_id, outsider_id = (ns[k]["id"] for k in ("maker", "checker", "outsider"))
 maker_role, checker_role = ns["maker_role"], ns["checker_role"]
 sql(f"""
@@ -128,6 +134,8 @@ BEGIN;
 {governance_sql}
 {setup_sql}
 {owner_presenter_sql}
+{hierarchy_owner_sql}
+{context_sql}
 UPDATE convay_private.tenant_memberships SET membership_role='tenant_admin'
  WHERE tenant_id='{tenant}' AND user_id='{maker_id}';
 INSERT INTO public.convay_role_permissions(role_id,permission_id)
@@ -135,6 +143,7 @@ INSERT INTO public.convay_role_permissions(role_id,permission_id)
         ('{checker_role}','gov_body_view') ON CONFLICT DO NOTHING;
 UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true WHERE singleton;
 UPDATE convay_private.studio_tenant_activation SET enabled=true WHERE tenant_id='{tenant}';
+{gemini_sql}
 SELECT set_config('request.jwt.claim.sub','{maker_id}',true);
 SET LOCAL ROLE authenticated;
 DO $test$
@@ -150,6 +159,21 @@ BEGIN
  result:=public.convay_agenda_governance('{tenant}','add_member',body_id,NULL,NULL,'{maker_id}','member');
  IF jsonb_array_length(result->'bodies')<>1 THEN RAISE EXCEPTION 'Maker body membership missing'; END IF;
  result:=public.convay_agenda_governance('{tenant}','add_member',body_id,NULL,NULL,'{checker_id}','member');
+ -- Preparation must save before the governance step is completed.
+ req:=jsonb_build_object('request_id',gen_random_uuid(),'tenant_id','{tenant}','root_id',NULL,
+  'version_no',NULL,'expected_revision',NULL,'args',jsonb_build_object('title','Preparation without governance',
+  'to_user_ids',jsonb_build_array('{checker_id}'),'cc_user_ids','[]'::jsonb,
+  'reference','QA-PREP-1','fields','{{}}'::jsonb));
+ draft:=public.convay_agenda_studio('setup_create',req);
+ IF draft->>'ok' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'Incomplete draft creation failed: %',draft; END IF;
+ draft_id:=draft->>'root_id'; rev:=draft->>'revision';
+ req:=jsonb_build_object('request_id',gen_random_uuid(),'tenant_id','{tenant}','root_id',draft_id,
+  'version_no',1,'expected_revision',rev,'args',jsonb_build_object('items',jsonb_build_array(
+   jsonb_build_object('item_id',draft_id,'expected_revision',rev,'field_patch',
+    jsonb_build_object('description','<p>Preparation text</p>')))));
+ draft:=public.convay_agenda_studio('draft_save_batch',req);
+ IF draft->>'ok' IS DISTINCT FROM 'true' OR COALESCE(draft->'data'->'root'->>'description','') NOT LIKE '%Preparation text%' THEN
+  RAISE EXCEPTION 'Preparation save without governance failed: %',draft; END IF;
  -- Create and update setup fields and recipients as one authoritative operation.
  req:=jsonb_build_object('request_id',gen_random_uuid(),'tenant_id','{tenant}','root_id',NULL,
   'version_no',NULL,'expected_revision',NULL,'args',jsonb_build_object('title','Scoped setup test',
@@ -178,7 +202,8 @@ BEGIN
   'version_no',1,'expected_revision',rev,'args',jsonb_build_object('title','Updated setup',
   'to_user_ids',jsonb_build_array('{maker_id}'),'cc_user_ids','[]'::jsonb,'reference','QA-SETUP-2',
   'fields',jsonb_build_object('governance_body_id',second_body,'owner_user_id','{maker_id}','presenter_user_id','{maker_id}',
-    'submitting_division','Governance','meeting_type','Special')));
+    'submitting_division','Governance','meeting_type','Special','agenda_category','Financial',
+    'background_summary','QA background','estimated_duration','12 min','voting_required','No')));
  draft:=public.convay_agenda_studio('setup_update',req);
  IF draft->>'ok' IS DISTINCT FROM 'true' OR draft->'data'->'root'->>'governance_body_id' IS DISTINCT FROM second_body
   OR draft->'data'->'root'->>'agenda_reference' IS DISTINCT FROM 'QA-SETUP-2'
@@ -208,11 +233,62 @@ END $test$;
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub','{maker_id}',true);
 DO $test$
-DECLARE body_id text; draft_id text; draft jsonb;
+DECLARE body_id text; draft_id text; draft jsonb; ctx jsonb; item_rev bigint; child_id text; child_owner text; applied jsonb;
 BEGIN
+ SELECT record_id INTO STRICT draft_id FROM public.convay_entity_records
+  WHERE entity_key='bms.agenda' AND tenant_id='{tenant}' AND payload->>'agenda_title'='Preparation without governance';
+ draft:=convay_private.studio_read_draft('{tenant}',draft_id,1);
+ BEGIN
+  PERFORM convay_private.studio_validate_progression('{tenant}',draft);
+  RAISE EXCEPTION 'Incomplete governance was accepted for final progression';
+ EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
  SELECT record_id INTO STRICT draft_id FROM public.convay_entity_records
   WHERE entity_key='bms.agenda' AND tenant_id='{tenant}' AND payload->>'agenda_title'='Updated setup';
  draft:=convay_private.studio_read_draft('{tenant}',draft_id,1);
+ SELECT revision INTO STRICT item_rev FROM public.convay_entity_records
+  WHERE entity_key='bms.agenda' AND tenant_id='{tenant}' AND record_id=draft_id;
+ ctx:=convay_private.studio_ai_context('{maker_id}',draft_id,1,draft_id,item_rev,'gemini','gemini-3.8-flash','current_item')->'context';
+ IF ctx->>'backgroundSummary' IS DISTINCT FROM 'QA background' OR ctx->>'category' IS DISTINCT FROM 'Financial'
+  OR ctx->>'meetingType' IS DISTINCT FROM 'Special' OR ctx->>'duration' IS DISTINCT FROM '12 min'
+  OR ctx->>'votingRequired' IS DISTINCT FROM 'No' OR ctx ? 'recipients_to' OR ctx ? 'attachments' THEN
+  RAISE EXCEPTION 'Authorized AI item context mismatch'; END IF;
+ BEGIN
+  PERFORM convay_private.studio_ai_context('{checker_id}',draft_id,1,draft_id,item_rev,'gemini','gemini-3.8-flash','current_item');
+  RAISE EXCEPTION 'Unrelated actor was allowed AI context';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN
+  PERFORM convay_private.studio_ai_context('{maker_id}',draft_id,1,draft_id,item_rev+1,'gemini','gemini-3.8-flash','current_item');
+  RAISE EXCEPTION 'Stale item revision was allowed AI context';
+ EXCEPTION WHEN serialization_failure THEN NULL; END;
+ -- Build and save a real child row, then verify AI receives the selected child
+ -- fields rather than accidentally reusing root metadata.
+ applied:=convay_private.studio_apply_hierarchy('{tenant}',draft_id,1,
+  to_jsonb(draft->'revisions'->>draft_id),
+  jsonb_build_object('action','add','title','QA child context','target_parent_id',draft_id,
+   'revisions',draft->'revisions'));
+ child_id:=applied->'created_ids'->>0;
+ IF child_id IS NULL THEN RAISE EXCEPTION 'Child context fixture creation failed'; END IF;
+ SELECT payload->>'owner_user_id' INTO STRICT child_owner FROM public.convay_entity_records
+  WHERE entity_key='bms.agenda' AND tenant_id='{tenant}' AND record_id=child_id;
+ IF child_owner IS DISTINCT FROM '{maker_id}' THEN RAISE EXCEPTION 'Versioned hierarchy migration did not stamp child owner'; END IF;
+ applied:=convay_private.studio_save_batch('{tenant}',draft_id,1,
+  to_jsonb(applied->'revisions'->>draft_id),
+  jsonb_build_array(jsonb_build_object('item_id',child_id,'expected_revision',applied->'revisions'->child_id,
+   'field_patch',jsonb_build_object('agenda_category','Operational','background_summary','Child-only background',
+    'estimated_duration','15 min'))),NULL);
+ SELECT revision INTO STRICT item_rev FROM public.convay_entity_records
+  WHERE entity_key='bms.agenda' AND tenant_id='{tenant}' AND record_id=child_id;
+ ctx:=convay_private.studio_ai_context('{maker_id}',draft_id,1,child_id,item_rev,'gemini','gemini-3.8-flash','current_item')->'context';
+ IF ctx->>'title' IS DISTINCT FROM 'QA child context'
+  OR ctx->>'backgroundSummary' IS DISTINCT FROM 'Child-only background'
+  OR ctx->>'category' IS DISTINCT FROM 'Operational'
+  OR ctx->>'duration' IS DISTINCT FROM '15 min' THEN
+  RAISE EXCEPTION 'Selected child AI context mismatch: %',ctx; END IF;
+ ctx:=convay_private.studio_ai_context('{maker_id}',draft_id,1,child_id,item_rev,'gemini','gemini-3.8-flash','full_agenda')->'context';
+ IF ctx->>'title' IS DISTINCT FROM 'QA child context'
+  OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(ctx->'fullAgenda') x WHERE x->>'title'='QA child context')
+  OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(ctx->'fullAgenda') x WHERE x->>'title'='Updated setup') THEN
+  RAISE EXCEPTION 'Authorized full-agenda context mismatch: %',ctx; END IF;
  draft:=jsonb_set(draft,'{{items}}',jsonb_build_array(jsonb_build_object('id','qa-child',
   'agenda_title','QA topic','purpose','For Discussion','confidentiality','Internal',
   'voting_required','No','estimated_duration','10 min','description','QA description')));
