@@ -267,14 +267,14 @@ BEGIN
  applied:=convay_private.studio_save_batch('{tenant}',draft_id,1,
   to_jsonb(applied->'revisions'->>draft_id),
   jsonb_build_array(jsonb_build_object('item_id',child_id,'expected_revision',applied->'revisions'->child_id,
-   'field_patch',jsonb_build_object('agenda_category','Operations','background_summary','Child-only background',
+   'field_patch',jsonb_build_object('agenda_category','Operational','background_summary','Child-only background',
     'estimated_duration','15 min'))),NULL);
  SELECT revision INTO STRICT item_rev FROM public.convay_entity_records
   WHERE entity_key='bms.agenda' AND tenant_id='{tenant}' AND record_id=child_id;
  ctx:=convay_private.studio_ai_context('{maker_id}',draft_id,1,child_id,item_rev,'gemini','gemini-3.8-flash','current_item')->'context';
  IF ctx->>'title' IS DISTINCT FROM 'QA child context'
   OR ctx->>'backgroundSummary' IS DISTINCT FROM 'Child-only background'
-  OR ctx->>'category' IS DISTINCT FROM 'Operations'
+  OR ctx->>'category' IS DISTINCT FROM 'Operational'
   OR ctx->>'duration' IS DISTINCT FROM '15 min' THEN
   RAISE EXCEPTION 'Selected child AI context mismatch: %',ctx; END IF;
  ctx:=convay_private.studio_ai_context('{maker_id}',draft_id,1,child_id,item_rev,'gemini','gemini-3.8-flash','full_agenda')->'context';
