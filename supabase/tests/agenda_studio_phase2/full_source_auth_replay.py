@@ -39,6 +39,8 @@ after = sql(inventory, tuples=True)
 assert sql("select count(*) from convay_private.studio_runtime_contract c cross join lateral jsonb_each(to_jsonb(c)) f where f.key like '%_enabled' and f.value is distinct from 'false'::jsonb;", tuples=True) == "0"
 assert sql("select count(*) from convay_private.studio_tenant_activation where enabled;", tuples=True) == "0"
 allowed_functions = {"studio_authenticated_entry", "studio_guard_registry_write", "studio_guard_registry_mutation", "studio_guard_attachment_pin", "studio_attachment_object", "studio_claim_transfer_ticket", "studio_read_draft", "studio_resolve_tenant_context", "deny_unactivated_tenant_claim", "studio_dispatch_phase1_internal", "guard_agenda_role_and_parent_approval", "guard_approved_agenda_content", "enforce_entity_state_transition", "track_entity_change"}
+# The classification migration replaces only these reviewed Studio functions.
+allowed_functions.update({"studio_recipient_eligible", "studio_validate_recipient_ids", "studio_search_recipients", "studio_frozen_capacity", "studio_prepare_render", "studio_submit_review", "studio_dispatch_revision", "studio_publication_claim", "studio_save_batch", "studio_setup_details", "studio_validate_progression"})
 missing = [json.loads(x) for x in set(before.splitlines()) - set(after.splitlines())]
 for row in missing:
     assert (row[0] == "function" and row[2] in allowed_functions) or (row[0] == "constraint" and row[2].startswith("studio_")), row
