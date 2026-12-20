@@ -118,12 +118,16 @@ governance_sql = governance_files[0].read_text()
 setup_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_setup_details.sql"))
 assert len(setup_files) == 1
 setup_sql = setup_files[0].read_text()
+owner_presenter_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_owner_presenter.sql"))
+assert len(owner_presenter_files) == 1
+owner_presenter_sql = owner_presenter_files[0].read_text()
 maker_id, checker_id, outsider_id = (ns[k]["id"] for k in ("maker", "checker", "outsider"))
 maker_role, checker_role = ns["maker_role"], ns["checker_role"]
 sql(f"""
 BEGIN;
 {governance_sql}
 {setup_sql}
+{owner_presenter_sql}
 UPDATE convay_private.tenant_memberships SET membership_role='tenant_admin'
  WHERE tenant_id='{tenant}' AND user_id='{maker_id}';
 INSERT INTO public.convay_role_permissions(role_id,permission_id)
@@ -151,7 +155,7 @@ BEGIN
   'version_no',NULL,'expected_revision',NULL,'args',jsonb_build_object('title','Scoped setup test',
   'to_user_ids',jsonb_build_array('{checker_id}'),'cc_user_ids','[]'::jsonb,
   'reference','QA-SETUP-1','fields',jsonb_build_object('governance_body_id',body_id,
-   'owner_user_id','{maker_id}','meeting_type','Regular','purpose','For Review','confidentiality','Internal')));
+   'owner_user_id','{maker_id}','presenter_user_id','{maker_id}','meeting_type','Regular','purpose','For Review','confidentiality','Internal')));
  draft:=public.convay_agenda_studio('setup_create',req);
  IF draft->>'ok' IS DISTINCT FROM 'true' OR draft->'data'->'root'->>'governance_body_id' IS DISTINCT FROM body_id
   OR draft->'data'->'root'->>'committee' IS DISTINCT FROM 'QA Board'
@@ -159,13 +163,22 @@ BEGIN
   OR draft->'data'->'root'->>'meeting_type' IS DISTINCT FROM 'Regular' THEN
   RAISE EXCEPTION 'Atomic setup create failed: %',draft; END IF;
  draft_id:=draft->>'root_id';rev:=draft->>'revision';
+ req:=jsonb_build_object('request_id',gen_random_uuid(),'tenant_id','{tenant}','root_id',draft_id,
+  'version_no',1,'expected_revision',rev,'args',jsonb_build_object('items',jsonb_build_array(
+   jsonb_build_object('item_id',draft_id,'expected_revision',rev,'field_patch',
+    jsonb_build_object('owner_user_id','{maker_id}','presenter_user_id','{maker_id}')))));
+ draft:=public.convay_agenda_studio('draft_save_batch',req);
+ IF draft->>'ok' IS DISTINCT FROM 'true' OR draft->'data'->'root'->>'presenter_user_id' IS DISTINCT FROM '{maker_id}' THEN
+  RAISE EXCEPTION 'Same owner and presenter save failed: %',draft; END IF;
+ rev:=draft->>'revision';
  result:=public.convay_agenda_governance('{tenant}','create_body',NULL,'Second QA Board','Board');
  second_body:=result->>'changed_body_id';
  PERFORM public.convay_agenda_governance('{tenant}','add_member',second_body,NULL,NULL,'{maker_id}','member');
  req:=jsonb_build_object('request_id',gen_random_uuid(),'tenant_id','{tenant}','root_id',draft_id,
   'version_no',1,'expected_revision',rev,'args',jsonb_build_object('title','Updated setup',
   'to_user_ids',jsonb_build_array('{maker_id}'),'cc_user_ids','[]'::jsonb,'reference','QA-SETUP-2',
-  'fields',jsonb_build_object('governance_body_id',second_body,'owner_user_id','{maker_id}','meeting_type','Special')));
+  'fields',jsonb_build_object('governance_body_id',second_body,'owner_user_id','{maker_id}','presenter_user_id','{maker_id}',
+    'submitting_division','Governance','meeting_type','Special')));
  draft:=public.convay_agenda_studio('setup_update',req);
  IF draft->>'ok' IS DISTINCT FROM 'true' OR draft->'data'->'root'->>'governance_body_id' IS DISTINCT FROM second_body
   OR draft->'data'->'root'->>'agenda_reference' IS DISTINCT FROM 'QA-SETUP-2'
@@ -195,8 +208,15 @@ END $test$;
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub','{maker_id}',true);
 DO $test$
-DECLARE body_id text;
+DECLARE body_id text; draft_id text; draft jsonb;
 BEGIN
+ SELECT record_id INTO STRICT draft_id FROM public.convay_entity_records
+  WHERE entity_key='bms.agenda' AND tenant_id='{tenant}' AND payload->>'agenda_title'='Updated setup';
+ draft:=convay_private.studio_read_draft('{tenant}',draft_id,1);
+ draft:=jsonb_set(draft,'{{items}}',jsonb_build_array(jsonb_build_object('id','qa-child',
+  'agenda_title','QA topic','purpose','For Discussion','confidentiality','Internal',
+  'voting_required','No','estimated_duration','10 min','description','QA description')));
+ PERFORM convay_private.studio_validate_progression('{tenant}',draft);
  SELECT record_id INTO STRICT body_id FROM public.convay_entity_records
   WHERE entity_key='bms.govbodies' AND tenant_id='{tenant}' AND payload->>'body_name'='QA Board';
  IF NOT convay_private.studio_recipient_eligible('{tenant}','{maker_id}','{checker_id}',body_id,'Internal','to') THEN
