@@ -1,0 +1,17 @@
+# Private Agenda Maker PDF renderer. No board content or credentials belong here.
+services:
+  - type: web
+    name: convay-agenda-renderer
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    dockerfilePath: ./services/agenda-renderer/Dockerfile
+    dockerContext: .
+    autoDeployTrigger: "off"
+    healthCheckPath: /healthz
+    envVars:
+      - key: CONVAY_AGENDA_RENDER_TOKEN
+        generateValue: true
+      - key: CONVAY_AGENDA_RENDER_CERTIFICATIONS
+        sync: false

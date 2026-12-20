@@ -7,6 +7,7 @@ import {createRequire} from "node:module";
 import {spawn} from "node:child_process";
 import {connect} from "node:net";
 import {resolve} from "node:path";
+import {verifyDeployedRenderer} from "../../scripts/agenda-renderer/deployed-certification.mjs";
 
 const require=createRequire(import.meta.url);
 const {chromium}=require("playwright");
@@ -46,7 +47,7 @@ try{
 if(token&&(!/^[^\r\n]{32,4096}$/.test(token)))throw Error("Invalid renderer token configuration");
 const publicPort=Number(process.env.PORT??10000),privatePort=8787;
 if(!Number.isSafeInteger(publicPort)||publicPort<1024||publicPort>65535||publicPort===privatePort)throw Error("Invalid public port");
-let ready=false,stopping=false,child;
+let ready=false,privateReady=false,certificationFailed=false,stopping=false,child;
 if(token&&certifications.length){
   const manifestPath="/tmp/convay-render-manifest.json";
   await writeFile(manifestPath,JSON.stringify({bundlePath,cssPath,fontCssPath,certifications}),{mode:0o600});
@@ -55,22 +56,22 @@ if(token&&certifications.length){
     stdio:["ignore","inherit","inherit"]
   });
   child.once("exit",()=>{ready=false;process.exit(stopping?0:1);});
-  for(let i=0;i<100&&!ready;i++){
-    ready=await new Promise(resolveReady=>{
+  for(let i=0;i<100&&!privateReady;i++){
+    privateReady=await new Promise(resolveReady=>{
       const socket=connect(privatePort,"127.0.0.1");
       socket.once("connect",()=>{socket.destroy();resolveReady(true);});
       socket.once("error",()=>resolveReady(false));
     });
-    if(!ready)await new Promise(r=>setTimeout(r,100));
+    if(!privateReady)await new Promise(r=>setTimeout(r,100));
   }
-  if(!ready)throw Error("Private renderer did not start");
+  if(!privateReady)throw Error("Private renderer did not start");
 }
 
 const server=createServer((req,res)=>{
   const path=(req.url??"/").split("?")[0];
   if(req.method==="GET"&&(path==="/healthz"||path==="/readyz")){
     res.writeHead(path==="/readyz"&&!ready?503:200,{"Content-Type":"application/json","Cache-Control":"no-store"});
-    res.end(JSON.stringify({status:ready?"ready":"configuration_required"}));
+    res.end(JSON.stringify({status:ready?"ready":certificationFailed?"certification_failed":privateReady?"checking":"configuration_required"}));
     return;
   }
   if(req.method!=="POST"||path!=="/render-agenda"){res.writeHead(404);res.end();return;}
@@ -93,7 +94,17 @@ const server=createServer((req,res)=>{
 });
 server.requestTimeout=65000;
 server.headersTimeout=10000;
-server.listen(publicPort,"0.0.0.0");
+server.listen(publicPort,"0.0.0.0",async()=>{
+  if(!privateReady)return;
+  try{
+    const result=await verifyDeployedRenderer({origin:"http://127.0.0.1:"+privatePort,token,certifications,assets});
+    ready=true;
+    console.log("CONVAY_RENDER_CERTIFICATION_PASSED "+JSON.stringify(result));
+  }catch{
+    certificationFailed=true;
+    console.error("CONVAY_RENDER_CERTIFICATION_FAILED");
+  }
+});
 for(const signal of ["SIGTERM","SIGINT"])process.on(signal,()=>{
   stopping=true;
   server.close();

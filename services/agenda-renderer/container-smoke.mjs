@@ -18,7 +18,7 @@ const child=spawn(process.execPath,["services/agenda-renderer/container-entry.mj
 try{
   const origin="http://127.0.0.1:"+port;
   let ready=false;
-  for(let i=0;i<150&&!ready;i++){
+  for(let i=0;i<1800&&!ready;i++){
     if(child.exitCode!==null)throw Error("Renderer exited before readiness");
     try{const r=await fetch(origin+"/readyz");ready=r.ok&&((await r.json()).status==="ready");}catch{}
     if(!ready)await new Promise(r=>setTimeout(r,200));
