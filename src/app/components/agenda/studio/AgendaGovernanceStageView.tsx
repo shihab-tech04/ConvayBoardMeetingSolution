@@ -455,22 +455,39 @@ export function AgendaGovernanceStageView({
       composerManager.getPendingMetaPatch(root.id, studioMeta.business_version, itemId, composerScope),
     );
   const itemNeedsGovernanceCheck = (item: AgendaSubmission, isRoot: boolean): boolean => {
+    const titleTrim = (item.agenda_title ?? "").trim();
+    if (!titleTrim || codePointLength(titleTrim) > AGENDA_TITLE_MAX_CP) return true;
+    const decNeed =
+      item.voting_required === "Yes" || DECISION_REQUIRED_PURPOSES.has((item.purpose ?? "").trim());
+    const decTrim = (item.proposed_decision ?? "").trim();
+    if (decNeed && !decTrim) return true;
+    if (codePointLength(item.proposed_decision ?? "") > AGENDA_DECISION_MAX_CP) return true;
+    if (codePointLength(item.financial_impact ?? "") > AGENDA_FINANCIAL_MAX_CP) return true;
+    if (item.preferred_meeting_date && validatePreferredAgendaDate(item.preferred_meeting_date)) {
+      return true;
+    }
+    if (item.confidentiality && !isKnownConfidentiality(item.confidentiality)) return true;
+
     if (isRoot) {
       const ext = item as AgendaExtendedSubmission;
+      const rootDurErr = validateAgendaDuration(agendaDurationInput(item.estimated_duration), false);
       return (
         !(item.committee ?? "").trim() ||
         !(item.meeting_type ?? "").trim() ||
         !(item.submitting_division ?? "").trim() ||
+        codePointLength((item.submitting_division ?? "").trim()) > AGENDA_DIVISION_MAX_CP ||
+        codePointLength(ext.background_summary ?? "") > AGENDA_SUMMARY_MAX_CP ||
         !(item.owner_user_id ?? "").trim() ||
         !(ext.presenter_user_id ?? "").trim() ||
-        !(item.purpose ?? "").trim()
+        !(item.purpose ?? "").trim() ||
+        Boolean(rootDurErr)
       );
     }
+    const rootRank = confidentialityRank(root.confidentiality);
+    const childConfTooLow =
+      rootRank > 0 && confidentialityRank(item.confidentiality) < rootRank;
     const durOk = !validateAgendaDuration(agendaDurationInput(item.estimated_duration), true);
-    const decNeed =
-      item.voting_required === "Yes" || DECISION_REQUIRED_PURPOSES.has((item.purpose ?? "").trim());
-    const decOk = !decNeed || Boolean((item.proposed_decision ?? "").trim());
-    return !(item.purpose ?? "").trim() || !durOk || !decOk;
+    return !(item.purpose ?? "").trim() || !durOk || childConfTooLow;
   };
 
   return (
@@ -870,6 +887,8 @@ export function AgendaGovernanceStageView({
                 fieldKey="duration_mins"
                 label={`${locale === "bn" ? "সময়কাল (১–৪৮০ মিনিট)" : "Duration (1–480 min)"}${!isRootSelected ? " *" : ""}`}
                 value={draft.duration_mins}
+                inputMode="numeric"
+                placeholder={locale === "bn" ? "যেমন ১৫" : "e.g. 15"}
                 error={fieldErrors.duration_mins}
                 disabled={!editable}
                 onChange={(v) => updateField({ duration_mins: v }, "duration_mins")}
@@ -893,6 +912,7 @@ export function AgendaGovernanceStageView({
                     error={fieldErrors.background_summary}
                     disabled={!editable}
                     rows={2}
+                    maxLengthCp={AGENDA_SUMMARY_MAX_CP}
                     onChange={(v) => updateField({ background_summary: v }, "background_summary")}
                   />
                 )}
@@ -907,6 +927,7 @@ export function AgendaGovernanceStageView({
                   error={fieldErrors.proposed_decision}
                   disabled={!editable}
                   rows={2}
+                  maxLengthCp={AGENDA_DECISION_MAX_CP}
                   onChange={(v) => updateField({ proposed_decision: v }, "proposed_decision")}
                 />
                 <GovTextArea
@@ -916,6 +937,7 @@ export function AgendaGovernanceStageView({
                   error={fieldErrors.financial_impact}
                   disabled={!editable}
                   rows={2}
+                  maxLengthCp={AGENDA_FINANCIAL_MAX_CP}
                   onChange={(v) => updateField({ financial_impact: v }, "financial_impact")}
                 />
               </div>
@@ -950,6 +972,8 @@ function GovField({
   disabled,
   error,
   type = "text",
+  inputMode,
+  placeholder,
 }: {
   fieldKey: string;
   label: string;
@@ -958,6 +982,8 @@ function GovField({
   disabled?: boolean;
   error?: string;
   type?: string;
+  inputMode?: React.HTMLAttributes<HTMLInputElement>["inputMode"];
+  placeholder?: string;
 }) {
   return (
     <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: "0.76rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>
@@ -966,6 +992,8 @@ function GovField({
         data-field-key={fieldKey}
         aria-invalid={Boolean(error)}
         type={type}
+        inputMode={inputMode}
+        placeholder={placeholder}
         value={value}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
@@ -1039,6 +1067,7 @@ function GovTextArea({
   disabled,
   error,
   rows = 2,
+  maxLengthCp,
 }: {
   fieldKey: string;
   label: string;
@@ -1047,19 +1076,36 @@ function GovTextArea({
   disabled?: boolean;
   error?: string;
   rows?: number;
+  maxLengthCp?: number;
 }) {
+  const len = maxLengthCp ? codePointLength(value) : 0;
+  const overLimit = Boolean(maxLengthCp && len > maxLengthCp);
   return (
     <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: "0.76rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>
-      <span>{label}</span>
+      <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <span>{label}</span>
+        {maxLengthCp && (
+          <span
+            style={{
+              fontSize: "0.69rem",
+              fontWeight: overLimit ? 700 : 400,
+              fontVariantNumeric: "tabular-nums",
+              color: overLimit ? "var(--color-error)" : "var(--color-text-muted)",
+            }}
+          >
+            {len}/{maxLengthCp}
+          </span>
+        )}
+      </span>
       <textarea
         data-field-key={fieldKey}
-        aria-invalid={Boolean(error)}
+        aria-invalid={Boolean(error || overLimit)}
         value={value}
         disabled={disabled}
         rows={rows}
         onChange={(e) => onChange(e.target.value)}
         style={{
-          border: `1px solid ${error ? "var(--color-error)" : "var(--color-border)"}`,
+          border: `1px solid ${error || overLimit ? "var(--color-error)" : "var(--color-border)"}`,
           borderRadius: 6,
           padding: "7px 10px",
           fontSize: "0.83rem",

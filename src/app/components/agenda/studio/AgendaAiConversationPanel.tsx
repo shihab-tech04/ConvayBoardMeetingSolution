@@ -72,7 +72,7 @@ export interface AgendaAiConversationPanelProps {
   onRunQuickAction: (action: AgendaAiAction, promptTemplate: string) => void;
   onApplySuggestion: (turn: ChatTurn, behavior: "replace" | "insert", opts?: { allowDrifted?: boolean }) => void;
   onDiscardSuggestion: (turnId: string) => void;
-  onRetryRequest: (action: AgendaAiAction, message: string) => void;
+  onRetryRequest: (action: AgendaAiAction, message: string, contextScope?: AgendaAiContextScope) => void;
 }
 
 export function AgendaAiConversationPanel({
@@ -531,7 +531,7 @@ export function AgendaAiConversationPanel({
         style={{ display: "flex", flexDirection: "column", gap: 8, flex: messages.length === 0 ? "1 1 auto" : "0 0 auto" }}
       >
       {messages.length === 0 ? (
-        aiCap.available ? (
+        effectiveCap.available && effectiveCap.canInvokeAny && confidentialityAllowed ? (
           <div style={{ margin: "auto 0", textAlign: "center", padding: "12px 10px", color: "var(--color-text-secondary)", fontSize: "0.78rem", lineHeight: 1.5 }}>
             {locale === "bn"
               ? "এই আইটেমের জন্য পর্যালোচনাযোগ্য AI খসড়া তৈরি করতে উপরের দ্রুত বিকল্প বা নিচের প্রম্পট ব্যবহার করুন।"
@@ -608,7 +608,13 @@ export function AgendaAiConversationPanel({
                         variant="secondary"
                         size="sm"
                         leadingIcon={RefreshCw}
-                        onClick={() => onRetryRequest(turn.requestPayload!.action, turn.requestPayload!.message)}
+                        onClick={() =>
+                          onRetryRequest(
+                            turn.requestPayload!.action,
+                            turn.requestPayload!.message,
+                            turn.requestPayload!.contextScope,
+                          )
+                        }
                       >
                         {locale === "bn" ? "পুনরায় চেষ্টা" : "Retry"}
                       </Button>
@@ -695,6 +701,11 @@ export function AgendaAiConversationPanel({
                       <button
                         type="button"
                         disabled={applyDisabled}
+                        title={
+                          locale === "bn"
+                            ? "বর্তমান বিবরণ প্রতিস্থাপন করে সরাসরি সার্ভারে খসড়া সংরক্ষণ করবে।"
+                            : "Replaces the current description and saves immediately to the draft."
+                        }
                         onClick={() => onApplySuggestion(turn, "replace", { allowDrifted: driftUnlocked })}
                         style={smallPrimaryBtnStyle(!applyDisabled)}
                       >
@@ -703,6 +714,11 @@ export function AgendaAiConversationPanel({
                       <button
                         type="button"
                         disabled={applyDisabled}
+                        title={
+                          locale === "bn"
+                            ? "বিবরণে এই পরামর্শ যুক্ত করে সরাসরি সার্ভারে খসড়া সংরক্ষণ করবে।"
+                            : "Inserts this suggestion into the description and saves immediately to the draft."
+                        }
                         onClick={() => onApplySuggestion(turn, "insert", { allowDrifted: driftUnlocked })}
                         style={quickBtnStyle(!applyDisabled)}
                       >
@@ -720,8 +736,19 @@ export function AgendaAiConversationPanel({
                   <button
                     type="button"
                     onClick={() => {
-                      void navigator.clipboard?.writeText(turn.text);
-                      toast.success("Copied to clipboard.");
+                      const clipboard = navigator.clipboard;
+                      if (!clipboard || typeof clipboard.writeText !== "function") {
+                        toast.error(locale === "bn" ? "এই ব্রাউজারে ক্লিপবোর্ড কপি সমর্থিত নয়।" : "Clipboard copy is unavailable in this browser.");
+                        return;
+                      }
+                      void clipboard.writeText(turn.text).then(
+                        () => {
+                          toast.success(locale === "bn" ? "ক্লিপবোর্ডে কপি হয়েছে।" : "Copied to clipboard.");
+                        },
+                        () => {
+                          toast.error(locale === "bn" ? "ক্লিপবোর্ডে কপি করা যায়নি।" : "Could not copy to clipboard.");
+                        },
+                      );
                     }}
                     style={quickBtnStyle(true)}
                   >
@@ -735,7 +762,13 @@ export function AgendaAiConversationPanel({
                     effectiveCap.permittedContextScopes.includes(turn.requestPayload.contextScope) && (
                     <button
                       type="button"
-                      onClick={() => onRetryRequest(turn.requestPayload!.action, turn.requestPayload!.message)}
+                      onClick={() =>
+                        onRetryRequest(
+                          turn.requestPayload!.action,
+                          turn.requestPayload!.message,
+                          turn.requestPayload!.contextScope,
+                        )
+                      }
                       style={quickBtnStyle(true)}
                     >
                       <RefreshCw size={11} /> {copy.regenerateSuggestion}

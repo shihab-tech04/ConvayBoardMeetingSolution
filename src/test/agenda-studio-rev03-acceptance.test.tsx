@@ -517,3 +517,211 @@ describe("Rev03: Final Preview zoom/fit controls", () => {
     expect(screen.getByTestId("final-preview-zoom-pct").textContent).toBe("100%");
   });
 });
+
+describe("Rev03: AI retry scope, empty-state gating, clipboard safety, and Governance indicators", () => {
+  it("forwards original contextScope on Retry and Regenerate and shows immediate-save titles on Apply/Insert", () => {
+    const onRetryRequest = vi.fn();
+    const errorTurn: ChatTurn = {
+      id: "t-err",
+      role: "assistant",
+      text: "",
+      error: "Temporary error",
+      requestPayload: {
+        action: "summarize",
+        message: "Summarize full agenda",
+        contextScope: "full_agenda",
+      },
+    };
+    const readyTurn: ChatTurn = {
+      id: "t-ready-scope",
+      role: "assistant",
+      text: "Summary text",
+      requestPayload: {
+        action: "summarize",
+        message: "Summarize full agenda",
+        contextScope: "full_agenda",
+      },
+      suggestion: {
+        id: "s-scope",
+        agendaId: "root-1",
+        versionNumber: 1,
+        itemId: "item-1",
+        expectedRevision: "1",
+        baselineDigest: undefined,
+        capturedSelection: null,
+        action: "summarize",
+        modelId: "gemini:gemini-2.5-flash",
+        contentHtml: "<p>Summary text</p>",
+        contentText: "Summary text",
+        createdAt: "2026-12-20T00:00:00Z",
+        status: "ready",
+      },
+    };
+
+    render(
+      <AgendaAiConversationPanel
+        agendaId="root-1"
+        businessVersion={1}
+        selectedItemId="item-1"
+        currentExpectedRevision="1"
+        editable
+        locale="en"
+        itemConfidentiality="Internal"
+        writeHtml="<p>Initial</p>"
+        aiCap={AVAILABLE_AI_CAP}
+        aiCapLoaded
+        selectedModel="gemini:gemini-2.5-flash"
+        contextScope="current_item"
+        streaming={false}
+        messages={[errorTurn, readyTurn]}
+        onChangeContextScope={vi.fn()}
+        onChangeModel={vi.fn()}
+        onRunQuickAction={vi.fn()}
+        onApplySuggestion={vi.fn()}
+        onDiscardSuggestion={vi.fn()}
+        onRetryRequest={onRetryRequest}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetryRequest).toHaveBeenCalledWith("summarize", "Summarize full agenda", "full_agenda");
+
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
+    expect(onRetryRequest).toHaveBeenCalledWith("summarize", "Summarize full agenda", "full_agenda");
+
+    expect(screen.getByRole("button", { name: "Apply" }).getAttribute("title")).toMatch(/saves immediately/i);
+    expect(screen.getByRole("button", { name: "Insert" }).getAttribute("title")).toMatch(/saves immediately/i);
+  });
+
+  it("hides the empty-state AI prompt when allowedActions is empty", () => {
+    render(
+      <AgendaAiConversationPanel
+        agendaId="root-1"
+        businessVersion={1}
+        selectedItemId="item-1"
+        currentExpectedRevision="1"
+        editable
+        locale="en"
+        itemConfidentiality="Internal"
+        writeHtml="<p>Initial</p>"
+        aiCap={{ ...AVAILABLE_AI_CAP, allowedActions: [] }}
+        aiCapLoaded
+        selectedModel="gemini:gemini-2.5-flash"
+        contextScope="current_item"
+        streaming={false}
+        messages={[]}
+        onChangeContextScope={vi.fn()}
+        onChangeModel={vi.fn()}
+        onRunQuickAction={vi.fn()}
+        onApplySuggestion={vi.fn()}
+        onDiscardSuggestion={vi.fn()}
+        onRetryRequest={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("ai-permissions-denied-notice")).toBeTruthy();
+    expect(screen.queryByText(/Use the quick actions above/i)).toBeNull();
+  });
+
+  it("handles missing or failing clipboard gracefully on Copy", async () => {
+    const origClipboard = navigator.clipboard;
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      const readyTurn: ChatTurn = {
+        id: "t-copy",
+        role: "assistant",
+        text: "Draft content",
+        suggestion: {
+          id: "s-copy",
+          agendaId: "root-1",
+          versionNumber: 1,
+          itemId: "item-1",
+          expectedRevision: "1",
+          capturedSelection: null,
+          action: "draft_description",
+          modelId: "gemini:gemini-2.5-flash",
+          contentHtml: "<p>Draft content</p>",
+          contentText: "Draft content",
+          createdAt: "2026-12-20T00:00:00Z",
+          status: "ready",
+        },
+      };
+
+      render(
+        <AgendaAiConversationPanel
+          agendaId="root-1"
+          businessVersion={1}
+          selectedItemId="item-1"
+          currentExpectedRevision="1"
+          editable
+          locale="en"
+          itemConfidentiality="Internal"
+          writeHtml="<p>Initial</p>"
+          aiCap={AVAILABLE_AI_CAP}
+          aiCapLoaded
+          selectedModel="gemini:gemini-2.5-flash"
+          contextScope="current_item"
+          streaming={false}
+          messages={[readyTurn]}
+          onChangeContextScope={vi.fn()}
+          onChangeModel={vi.fn()}
+          onRunQuickAction={vi.fn()}
+          onApplySuggestion={vi.fn()}
+          onDiscardSuggestion={vi.fn()}
+          onRetryRequest={vi.fn()}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("Draft content"));
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: origClipboard });
+    }
+  });
+
+  it("renders numeric inputMode on duration and code-point counters on Governance textareas", () => {
+    const root = makeRoot({
+      committee: "Board",
+      meeting_type: "Regular",
+      submitting_division: "Finance",
+      owner_user_id: "u-owner",
+      presenter_user_id: "u-presenter",
+      confidentiality: "Confidential",
+    } as Partial<AgendaSubmission>);
+    const child = makeChild({
+      purpose: "For Discussion",
+      estimated_duration: "20 mins",
+      confidentiality: "Internal",
+    });
+
+    const { container } = render(
+      <AgendaGovernanceStageView
+        root={root}
+        childItems={[child]}
+        studioMeta={createDefaultStudioMetadata()}
+        activeUsers={USERS}
+        governanceBodyOptions={["Board"]}
+        governanceBodies={[{ id: "body-1", name: "Board" }]}
+        locale="en"
+        selectedItemId="item-1"
+        saving={false}
+        saveStatusText="Saved"
+        composerManager={new ScopedComposerStateManager()}
+        onSelectItem={vi.fn()}
+        onBackToBuilder={vi.fn()}
+        onBackToRegister={vi.fn()}
+        onSaveDraft={vi.fn()}
+        onSaveAndProceedToTemplates={vi.fn()}
+        onSaveItemFields={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+
+    const durInput = container.querySelector('input[data-field-key="duration_mins"]');
+    expect(durInput?.getAttribute("inputmode")).toBe("numeric");
+    expect(screen.getAllByText(/^\d+\/\d+$/).length).toBeGreaterThanOrEqual(2);
+    // Child tab has lower confidentiality than Confidential root -> warning icon shown instead of check circle
+    const childTab = screen.getByTestId("governance-item-tab-item-1");
+    expect(childTab.querySelector("svg.lucide-circle-alert")).toBeTruthy();
+  });
+});

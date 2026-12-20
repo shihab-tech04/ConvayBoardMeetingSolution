@@ -710,7 +710,11 @@ export function AgendaComposerWorkspace({
   const sendAiPrompt = async (
     action: AgendaAiAction,
     messageText: string,
-    opts?: { restoreProtectedOnDone?: boolean; consentConfirmedOverride?: boolean },
+    opts?: {
+      restoreProtectedOnDone?: boolean;
+      consentConfirmedOverride?: boolean;
+      contextScopeOverride?: AgendaAiContextScope;
+    },
   ) => {
     const cleanMsg = messageText.trim();
     if (!cleanMsg || streaming) return;
@@ -753,8 +757,9 @@ export function AgendaComposerWorkspace({
       return;
     }
 
-    const activeScope = effectiveCap.permittedContextScopes.includes(contextScope)
-      ? contextScope
+    const requestedScope = opts?.contextScopeOverride ?? contextScope;
+    const activeScope = effectiveCap.permittedContextScopes.includes(requestedScope)
+      ? requestedScope
       : effectiveCap.permittedContextScopes[0];
     if (!activeScope || !effectiveCap.permittedContextScopes.includes(activeScope)) {
       toast.error("No AI context scope is permitted by this workspace's server policy.");
@@ -863,7 +868,7 @@ export function AgendaComposerWorkspace({
             text: "",
             streaming: false,
             error: preflightErr,
-            requestPayload: { action, message: cleanMsg, contextScope },
+            requestPayload: { action, message: cleanMsg, contextScope: activeScope },
           },
         ],
       }));
@@ -886,7 +891,7 @@ export function AgendaComposerWorkspace({
       role: "assistant",
       text: "",
       streaming: true,
-      requestPayload: { action, message: cleanMsg, contextScope },
+      requestPayload: { action, message: cleanMsg, contextScope: activeScope },
     };
 
     setThreadsByKey((prev) => ({
@@ -1118,7 +1123,11 @@ export function AgendaComposerWorkspace({
       editor.commands.setContent(sanitized || "", { emitUpdate: false });
       isProgrammaticSyncRef.current = false;
     }
-    toast.success(behavior === "replace" ? "Suggestion applied to description." : "Suggestion inserted.");
+    toast.success(
+      behavior === "replace"
+        ? (locale === "bn" ? "পরামর্শ বিবরণে প্রয়োগ ও সংরক্ষিত হয়েছে।" : "Suggestion applied and saved to draft.")
+        : (locale === "bn" ? "পরামর্শ বিবরণে যুক্ত ও সংরক্ষিত হয়েছে।" : "Suggestion inserted and saved to draft."),
+    );
   };
 
   const handleDiscardSuggestion = (turnId: string) => {
@@ -1207,7 +1216,9 @@ export function AgendaComposerWorkspace({
         }}
         onApplySuggestion={(turn, behavior, opts) => void handleApplySuggestion(turn, behavior, opts)}
         onDiscardSuggestion={handleDiscardSuggestion}
-        onRetryRequest={(action, msg) => void sendAiPrompt(action, msg, { restoreProtectedOnDone: true })}
+        onRetryRequest={(action, msg, scope) =>
+          void sendAiPrompt(action, msg, { restoreProtectedOnDone: true, contextScopeOverride: scope })
+        }
       />
 
       {/* ── Single Persistent Unified Rich-Text & Ask AI Composer ──────────── */}
@@ -1432,10 +1443,11 @@ export function AgendaComposerWorkspace({
                   variant="primary"
                   size="sm"
                   leadingIcon={Send}
+                  aria-label={copy.sendAction}
                   disabled={!effectiveCap.canAsk || !aiCommandPrompt || !editable || saving}
                   onClick={() => void sendAiPrompt("ask", aiCommandPrompt, { restoreProtectedOnDone: true })}
                 >
-                  {copy.askAiMode}
+                  {copy.sendAction}
                 </Button>
               ) : (
                 <Button
