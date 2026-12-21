@@ -40,7 +40,7 @@ assert len(register_files) == 1
 register_sql = register_files[0].read_text()
 # These migrations depend on the Studio tables and must follow the foundation.
 late_sql = []
-for pattern in ("*_convay_agenda_direct_template.sql", "*_convay_agenda_frozen_history.sql", "*_convay_agenda_ai_stream_check.sql"):
+for pattern in ("*_convay_agenda_direct_template.sql", "*_convay_agenda_frozen_history.sql", "*_convay_agenda_ai_stream_check.sql", "*_convay_agenda_library_version_projection.sql"):
     files = list((candidate / "supabase/migrations").glob(pattern))
     assert len(files) == 1
     late_sql.append(files[0].read_text())
