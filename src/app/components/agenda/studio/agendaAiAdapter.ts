@@ -862,6 +862,7 @@ export function createAuthenticatedAgendaAiTransport(
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               ...request,
+              stream: true,
               maxOutputTokens: Math.min(request.maxOutputTokens ?? AGENDA_AI_MAX_OUTPUT_TOKENS, AGENDA_AI_MAX_OUTPUT_TOKENS),
             }),
             signal: deadlineController.signal,
