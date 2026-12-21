@@ -30,6 +30,7 @@ import { StatusBadge } from "../../badges/StatusBadge";
 import { Button } from "../../buttons/Button";
 import { AppTextArea } from "../../forms/AppTextArea";
 import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
+import { AgendaArchiveDialog } from "./AgendaArchiveDialog";
 import { buildStudioOutlineNodes } from "./agendaHierarchyEngine";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 import {
@@ -83,7 +84,7 @@ export interface AgendaReviewWorkspaceProps {
   onPreviewFrozenAttachment?: (version: number, itemId: string, linkId: string, fileName: string) => void;
   onPreviewStagedAttachment?: (uploadId: string, fileName: string) => void;
   onReopenAgenda?: () => Promise<boolean> | void;
-  onArchiveAgenda?: () => Promise<boolean> | void;
+  onArchiveAgenda?: (reason: string) => Promise<boolean> | void;
   onRestoreAgenda?: () => Promise<boolean> | void;
   canLifecycleManage?: boolean;
   onFetchExactHistoricalSnapshot?: (
@@ -153,6 +154,7 @@ export function AgendaReviewWorkspace({
   const [reasonInput, setReasonInput] = useState("");
   const [impactInput, setImpactInput] = useState("");
   const [decisionError, setDecisionError] = useState("");
+  const [archiveDialogOpen, setArchiveDialogOpen] = useState(false);
 
   // Comment composer state
   const [commentBody, setCommentBody] = useState("");
@@ -331,7 +333,8 @@ export function AgendaReviewWorkspace({
     canTriggerLifecycleActor &&
     !isActiveRound &&
     !isArchivedRoot &&
-    !isBoundToMeeting;
+    !isBoundToMeeting &&
+    ["Approved", "Rejected", "Revision Requested"].includes(projection.displayedStatus);
   const showRestoreBtn =
     Boolean(onRestoreAgenda) &&
     canLifecycleManage &&
@@ -446,7 +449,7 @@ export function AgendaReviewWorkspace({
               variant="ghost"
               size="sm"
               leadingIcon={Archive}
-              onClick={() => void onArchiveAgenda?.()}
+              onClick={() => setArchiveDialogOpen(true)}
               disabled={busy}
             >
               {copy.archiveAgenda}
@@ -1345,6 +1348,15 @@ export function AgendaReviewWorkspace({
       {activeTab === "timeline" && <AgendaTimelineView root={displayRoot} studioMeta={displayMeta} />}
         </div>
       </div>
+      {archiveDialogOpen && onArchiveAgenda && (
+        <AgendaArchiveDialog
+          title={displayRoot.agenda_title}
+          locale={locale}
+          busy={busy}
+          onClose={() => setArchiveDialogOpen(false)}
+          onConfirm={onArchiveAgenda}
+        />
+      )}
     </div>
   );
 }

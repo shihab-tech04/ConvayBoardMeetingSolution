@@ -1348,6 +1348,7 @@ describe("Rev11 Batch 2B: Capability gating, coordinated C07/C08/C09/C10 flows, 
     });
     expect(approveOk).toBe(true);
     expect(invokedOps).toContain("review_decision");
+    expect(result.current.activeRoot?.approval_status).toBe("Approved");
 
     // Sync Approved state back as Maker
     rerender({
@@ -1383,7 +1384,7 @@ describe("Rev11 Batch 2B: Capability gating, coordinated C07/C08/C09/C10 flows, 
     });
     let archiveOk = false;
     await act(async () => {
-      archiveOk = await result.current.handleArchiveAgenda();
+      archiveOk = await result.current.handleArchiveAgenda("Archive completed test agenda");
     });
     expect(archiveOk).toBe(true);
     expect(invokedOps).toContain("version_archive");
