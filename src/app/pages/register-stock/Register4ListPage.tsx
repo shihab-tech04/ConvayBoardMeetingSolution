@@ -63,6 +63,7 @@ import {
 } from "../../components/agenda/studio/agendaStudioApi";
 import { useAgendaStudioController } from "../../components/agenda/studio/useAgendaStudioController";
 import { openStagedAgendaPreview } from "../../components/agenda/studio/agendaStagedPreview";
+
 import {
   fetchScopedAgendaRegister,
   type ScopedAgendaRegisterRow,
@@ -90,6 +91,17 @@ import { convayAuth } from "../../services/supabase/convayAuth";
 import { finalizeOwnSuperAdminContent } from "../../services/supabase/convaySuperAdminAutoApproval";
 
 // ── Duration helpers ──────────────────────────────────────────────────────────
+
+function previewAgendaAttachment(
+  resolve: () => Promise<{ ok: boolean; downloadUrl?: string }>,
+  fileName: string,
+) {
+  void openStagedAgendaPreview(resolve, { fileName }).then((result) => {
+    if (result === "blocked") toast.error("Allow pop-ups to preview this attachment.");
+    if (result === "failed") toast.error("Could not open the attachment. Please try again.");
+    if (result === "downloaded") toast.success("Attachment download started.");
+  });
+}
 
 function parseDurationMin(s: string | undefined): number {
   if (!s) return 0;
@@ -3010,10 +3022,7 @@ export function Register4ListPage({
               void studio.handleUnlinkStagedAttachment(itemId, linkId, uploadId)
             }
             onPreviewStagedAttachment={(uploadId, fileName) => {
-              void openStagedAgendaPreview(() => studio.handlePreviewStagedAttachment(uploadId, fileName))
-                .then((result) => {
-                  if (result === "blocked") toast.error("Allow pop-ups to preview this attachment.");
-                });
+              previewAgendaAttachment(() => studio.handlePreviewStagedAttachment(uploadId, fileName), fileName);
             }}
             onDirtyChange={studio.setDirtyComposer}
             onMetaDirtyChange={studio.handleMetaDirtyChange}
@@ -3155,16 +3164,10 @@ export function Register4ListPage({
             onPostComment={(input) => studio.handlePostComment(input)}
             onPreviewDocument={(docId, versionId) => studio.handlePreviewDoc(docId, versionId)}
             onPreviewFrozenAttachment={(version, itemId, linkId, fileName) => {
-              void openStagedAgendaPreview(() => studio.handlePreviewFrozenAttachment(version, itemId, linkId, fileName))
-                .then((result) => {
-                  if (result === "blocked") toast.error("Allow pop-ups to preview this attachment.");
-                });
+              previewAgendaAttachment(() => studio.handlePreviewFrozenAttachment(version, itemId, linkId, fileName), fileName);
             }}
             onPreviewStagedAttachment={(uploadId, fileName) => {
-              void openStagedAgendaPreview(() => studio.handlePreviewStagedAttachment(uploadId, fileName))
-                .then((result) => {
-                  if (result === "blocked") toast.error("Allow pop-ups to preview this attachment.");
-                });
+              previewAgendaAttachment(() => studio.handlePreviewStagedAttachment(uploadId, fileName), fileName);
             }}
             onReopenAgenda={() => studio.handleReopenAgenda()}
             onArchiveAgenda={() => studio.handleArchiveAgenda()}
