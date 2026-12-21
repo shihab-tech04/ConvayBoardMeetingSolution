@@ -54,7 +54,10 @@ jobs:
             -f "$GITHUB_WORKSPACE/supabase/tests/agenda_studio_phase2/scoped_runtime_fixture.sql" \
             -f "$GITHUB_WORKSPACE/supabase/migrations/20261220140000_convay_agenda_scoped_runtime.sql" \
             -f "$GITHUB_WORKSPACE/supabase/migrations/20261220140000_convay_agenda_scoped_runtime.sql" \
-            -f "$GITHUB_WORKSPACE/supabase/tests/agenda_studio_phase2/scoped_runtime_assertions.sql"
+            -f "$GITHUB_WORKSPACE/supabase/tests/agenda_studio_phase2/scoped_runtime_assertions.sql" \
+            -f "$GITHUB_WORKSPACE/supabase/tests/agenda_studio_phase2/frozen_history_fixture.sql" \
+            -f "$GITHUB_WORKSPACE/supabase/migrations/20261221093500_convay_agenda_frozen_history.sql" \
+            -f "$GITHUB_WORKSPACE/supabase/tests/agenda_studio_phase2/frozen_history_assertions.sql"
       - name: Stop disposable Supabase
         if: always()
         run: |
