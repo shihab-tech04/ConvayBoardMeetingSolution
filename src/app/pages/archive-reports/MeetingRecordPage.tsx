@@ -113,6 +113,12 @@ function SectionCard({ title, children }: { title: string; children: React.React
   );
 }
 
+function relatedCount(count: number, ...registries: Array<{ loading?: boolean; error?: unknown }>): string {
+  if (registries.some(r => r.error)) return "Unavailable";
+  if (registries.some(r => r.loading)) return "Loading…";
+  return String(count);
+}
+
 function KV({ label, value }: { label: string; value?: string | number | null }) {
   return (
     <div style={{ display: "flex", gap: "0.5rem", marginBottom: "0.4rem", fontSize: "0.82rem" }}>
@@ -356,19 +362,19 @@ export function MeetingRecordPage() {
         <KV label="Status"        value={meeting.approval_status} />
         <KV label="Date"          value={fmtDate(meeting.meeting_date)} />
         <KV label="Start / End"   value={`${meeting.start_time ?? "—"} — ${meeting.end_time ?? "—"}`} />
-        <KV label="Mode"          value={meeting.meeting_mode} />
+        <KV label="Mode"          value={meeting.meeting_mode || meeting.mode} />
         <KV label="Venue"         value={meeting.venue} />
       </SectionCard>
       <SectionCard title="Governance">
         <KV label="Chairperson"       value={meeting.chairperson} />
-        <KV label="Secretary"         value={meeting.company_secretary} />
-        <KV label="Governance Body"   value={meeting.governance_body} />
-        <KV label="Participants"      value={meeting.participant_count} />
+        <KV label="Secretary"         value={meeting.company_secretary || meeting.secretary} />
+        <KV label="Governance Body"   value={meeting.governance_body || meeting.committee} />
+        <KV label="Participants"      value={relatedCount(new Set(meetingParticipants.map(p => p.user_id || p.participant_id || p.id)).size, participantReg)} />
         <KV label="Quorum Required"   value={meeting.quorum_required} />
-        <KV label="Agenda Items"      value={String(meetingAgendas.length)} />
-        <KV label="Minutes Records"   value={String(meetingMinutes.length)} />
-        <KV label="Decisions"         value={String(meetingDecisions.length)} />
-        <KV label="Actions"           value={String(meetingActions.length)} />
+        <KV label="Agenda Items"      value={relatedCount(meetingAgendas.length, agendaLinks, agendaReg)} />
+        <KV label="Minutes Records"   value={relatedCount(meetingMinutes.length, minutesReg)} />
+        <KV label="Decisions"         value={relatedCount(meetingDecisions.length, decisionReg)} />
+        <KV label="Actions"           value={relatedCount(meetingActions.length, actionReg)} />
       </SectionCard>
       {meetingSessions.length > 0 && (
         <SectionCard title="Live Session">

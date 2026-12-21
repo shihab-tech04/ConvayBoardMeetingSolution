@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { bindEntityWorkspace } from "../app/hooks/entityRecordScope";
@@ -32,7 +32,7 @@ const page = (id: string) => render(<MemoryRouter initialEntries={[`/meetings/${
 </MemoryRouter>);
 beforeEach(() => {
   data.meetings = [
-    bindEntityWorkspace({ id: "a", meeting_id: "shared", meeting_title: "Meeting A", approval_status: "Archived" }, a),
+    bindEntityWorkspace({ id: "a", meeting_id: "shared", meeting_title: "Meeting A", approval_status: "Archived", participant_count: "0", mode: "Virtual", secretary: "Secretary A" }, a),
     bindEntityWorkspace({ id: "b", meeting_id: "shared", meeting_title: "Meeting B", approval_status: "Archived" }, b),
   ];
   data.participants = [
@@ -49,6 +49,13 @@ describe("meeting record workspace view", () => {
     expect(screen.queryByText("Private B")).toBeNull();
     expect(screen.queryByText("Legacy C")).toBeNull();
     expect(screen.queryByText("Attendance B")).toBeNull();
+  });
+  it("shows verified scoped counts and canonical meeting fields in the overview", () => {
+    page("a");
+    const count = screen.getByText("Participants", { selector: "span" }).parentElement!;
+    expect(within(count).getByText("1")).toBeInTheDocument();
+    expect(screen.getByText("Virtual")).toBeInTheDocument();
+    expect(screen.getByText("Secretary A")).toBeInTheDocument();
   });
   it("rejects ambiguous references and unverified workspace metadata", () => {
     page("shared"); expect(screen.getByText("Meeting Not Found")).toBeInTheDocument();
