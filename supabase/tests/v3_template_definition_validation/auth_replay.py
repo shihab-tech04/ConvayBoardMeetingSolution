@@ -1390,6 +1390,21 @@ with tempfile.TemporaryDirectory(prefix="convay-native-fixture-") as recovery:
                 restart_disposable_database()
                 assert sql("select current_setting('cron.database_name');",tuples=True,local_restore_admin=True) == "postgres"
             sql("DROP DATABASE convay_native_fixture WITH (FORCE);",local_restore_admin=True)
+            if cron_reconfigured:
+                # The two database restarts invalidate long-lived connections in
+                # the disposable Auth and REST services. Restart both and wait
+                # for Auth health before the remaining authenticated journeys.
+                assert db == "supabase_db_convay-sql03-auth"
+                subprocess.run(["docker","restart","supabase_auth_convay-sql03-auth","supabase_rest_convay-sql03-auth"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                for _ in range(45):
+                    try:
+                        with urlopen(Request(base+"/auth/v1/health",headers={"apikey":anon}),timeout=2) as health:
+                            if health.status == 200:
+                                break
+                    except (HTTPError, OSError):
+                        time.sleep(1)
+                else:
+                    raise AssertionError("Disposable Auth did not recover after PostgreSQL restart")
     except (AssertionError,RuntimeError,subprocess.CalledProcessError) as exc:
         native_recovery_ok=False
         print('NATIVE_LOCAL_POSTGRES_AUTH_RECEIPTS_STORAGE_METADATA_RESTORE_FAIL',str(exc)[:300],flush=True)
