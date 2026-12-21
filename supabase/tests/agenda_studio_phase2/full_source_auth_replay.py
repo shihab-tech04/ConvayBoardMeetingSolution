@@ -32,7 +32,10 @@ classification_sql = classification_files[0].read_text()
 print_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_render_print_v2.sql"))
 assert len(print_files) == 1
 print_sql = print_files[0].read_text()
-release_sql = install + "\n" + setup_dispatcher_sql + "\n" + classification_sql + "\n" + print_sql + "\nNOTIFY pgrst, 'reload schema';\n"
+staged_print_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_render_staged_pin_v3.sql"))
+assert len(staged_print_files) == 1
+staged_print_sql = staged_print_files[0].read_text()
+release_sql = install + "\n" + setup_dispatcher_sql + "\n" + classification_sql + "\n" + print_sql + "\n" + staged_print_sql + "\nNOTIFY pgrst, 'reload schema';\n"
 before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + release_sql + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
@@ -78,6 +81,27 @@ END $test$;
 ROLLBACK;
 """)
 print("STUDIO_PRINT_CERTIFICATION_V2_REPLAY_PASS", flush=True)
+
+# Rehearse the staged-pin renderer fingerprint migration and its repeatability.
+v2_assets = {**old_assets, "css_sha256": "a8f43ce2ca37f3297bc92e8a47c98abb94fa5af284af2cbb946ba2c6822e0705"}
+sql(f"""
+BEGIN;
+INSERT INTO convay_private.studio_render_certifications
+  (tenant_id,locale,renderer_revision,organization,assets,enabled)
+SELECT '{tenant}', l, 'convay-agenda-print-v2', '{{"name":"Fixture"}}', '{json.dumps(v2_assets)}'::jsonb, true
+FROM unnest(ARRAY['en','bn']) l;
+{staged_print_sql}
+{staged_print_sql}
+DO $test$ BEGIN
+ IF (SELECT count(*) FROM convay_private.studio_render_certifications
+     WHERE tenant_id='{tenant}' AND enabled AND renderer_revision='convay-agenda-print-v3'
+       AND assets->>'bundle_sha256'='152a0cbbf6b9e929de85f8e85d3de01ac0552b7f431a55a78e441e772a4b604c'
+       AND organization='{{"name":"Fixture"}}'::jsonb) <> 2
+ THEN RAISE EXCEPTION 'Staged pin print certification replay failed'; END IF;
+END $test$;
+ROLLBACK;
+""")
+print("STUDIO_STAGED_PIN_PRINT_CERTIFICATION_V3_REPLAY_PASS", flush=True)
 
 
 # Rehearse the exact Library type policy against a disposable active tenant.
