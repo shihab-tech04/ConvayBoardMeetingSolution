@@ -1,3 +1,5 @@
 2026-12-12: Owner configured restricted convay-recovery environment. Request existing read-only PostgreSQL authentication preflight only. Required environment reviewer must approve. No export, production mutation, or secret disclosure authorized by this marker.
 
 2026-12-12: Request sanitized failure-class diagnostic on same read-only connection. Required owner approval remains enabled.
+
+2026-12-22: Run read-only native authentication with separate backend TLS visibility after credential update; retain verified client TLS and existing review gate. No export or production mutation.
