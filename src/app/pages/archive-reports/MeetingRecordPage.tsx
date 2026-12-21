@@ -3,6 +3,7 @@ import { ArchiveRecordActions } from "./ArchiveRecordActions";
 import React from "react";
 import { useRef, useState } from "react";
 import { recordListState } from "./recordListState";
+import { entityWorkspace, findArchiveMeeting, sameEntityWorkspace } from "../../hooks/entityRecordScope";
 import { normalizeRecordedQuorum } from "./recordedQuorumStatus";
 import {
   buildMinutesRevisionRequest, canArchiveMinutes, canEditMinutesContent,
@@ -156,9 +157,13 @@ function SavedRecordTemplate({ meeting }: { meeting: SavedMeetingTemplateRecord 
   const agendaRegistry = useAgendaRegistry();
   if (!mayViewSavedTemplate(meeting, actor.id, access)) return null;
   const linkedOptions = buildPhaseLinkedOptions({
-    governanceBodies: govRegistry.items,
-    bmsUsers: bmsUserRegistry.items,
-    allAgendas: agendaRegistry.items,
+    governanceBodies: govRegistry.items.filter(row => sameEntityWorkspace(meeting, row)),
+    bmsUsers: bmsUserRegistry.items.filter(user => {
+      const references = [meeting.created_by, meeting.chairperson, meeting.secretary, meeting.organizer,
+        meeting.chairperson_user_id, meeting.secretary_user_id, meeting.organizer_user_id];
+      return references.includes(user.id);
+    }),
+    allAgendas: agendaRegistry.items.filter(row => sameEntityWorkspace(meeting, row)),
   });
   return (
     <SectionCard title="Saved workflow">
@@ -191,24 +196,24 @@ export function MeetingRecordPage() {
   const tempPromoReqIdsRef = useRef<Record<string, string>>({});
 
   const meetingReg     = useMeetingRegistry();
-  const participantReg = useParticipantRegistry();
-  const attendanceReg  = useAttendanceRegistry();
-  const quorumEventReg = useQuorumEventRegistry();
-  const agendaReg      = useAgendaRegistry();
-  const agendaLinks    = useMeetingAgendaLinkRegistry();
-  const agendaDocLinks = useAgendaDocumentLinkRegistry();
-  const documentReg    = useDocumentRegistry();
-  const motionReg      = useMotionRegistry();
-  const voteReg        = useVoteRegistry();
-  const decisionReg    = useDecisionRegistry();
-  const resolutionReg  = useResolutionRegistry();
-  const actionReg      = useActionItemRegistry();
-  const minutesReg     = useMinutesRegistry();
-  const auditReg       = useAuditEventRegistry();
-  const interactionReg = useMeetingInteractionRegistry();
-  const sessionReg     = useLiveMeetingSessionRegistry();
+  const participantRegAll = useParticipantRegistry();
+  const attendanceRegAll  = useAttendanceRegistry();
+  const quorumEventRegAll = useQuorumEventRegistry();
+  const agendaRegAll      = useAgendaRegistry();
+  const agendaLinksAll    = useMeetingAgendaLinkRegistry();
+  const agendaDocLinksAll = useAgendaDocumentLinkRegistry();
+  const documentRegAll    = useDocumentRegistry();
+  const motionRegAll      = useMotionRegistry();
+  const voteRegAll        = useVoteRegistry();
+  const decisionRegAll    = useDecisionRegistry();
+  const resolutionRegAll  = useResolutionRegistry();
+  const actionRegAll      = useActionItemRegistry();
+  const minutesRegAll     = useMinutesRegistry();
+  const auditRegAll       = useAuditEventRegistry();
+  const interactionRegAll = useMeetingInteractionRegistry();
+  const sessionRegAll     = useLiveMeetingSessionRegistry();
 
-  const meeting = meetingReg.items.find(m => m.id === meetingId || m.meeting_id === meetingId);
+  const meeting = findArchiveMeeting(meetingReg.items, meetingId);
 
   // A pending/failed SQL list is not evidence that a meeting does not exist.
   if (meetingReg.loading) {
@@ -256,6 +261,34 @@ export function MeetingRecordPage() {
       </div>
     );
   }
+
+  // Related records may share a human-readable meeting reference across workspaces.
+  // SQL workspace metadata, never a payload field, determines the join boundary.
+  if (entityWorkspace(meeting) === undefined) {
+    return <div role="alert"><h2>Meeting workspace unavailable</h2>
+      <p>Refresh the authorized meeting record before opening its history.</p>
+      <button type="button" onClick={() => { void Promise.resolve(meetingReg.refresh?.()).catch(() => toast.error("Unable to refresh the meeting.")); }}>Retry loading</button>
+    </div>;
+  }
+  const scoped = <T extends { items: object[] }>(registry: T): T => ({
+    ...registry, items: registry.items.filter(row => sameEntityWorkspace(meeting, row)),
+  });
+  const participantReg = scoped(participantRegAll);
+  const attendanceReg = scoped(attendanceRegAll);
+  const quorumEventReg = scoped(quorumEventRegAll);
+  const agendaReg = scoped(agendaRegAll);
+  const agendaLinks = scoped(agendaLinksAll);
+  const agendaDocLinks = scoped(agendaDocLinksAll);
+  const documentReg = scoped(documentRegAll);
+  const motionReg = scoped(motionRegAll);
+  const voteReg = scoped(voteRegAll);
+  const decisionReg = scoped(decisionRegAll);
+  const resolutionReg = scoped(resolutionRegAll);
+  const actionReg = scoped(actionRegAll);
+  const minutesReg = scoped(minutesRegAll);
+  const auditReg = scoped(auditRegAll);
+  const interactionReg = scoped(interactionRegAll);
+  const sessionReg = scoped(sessionRegAll);
 
   // Use one SQL transaction for the minutes + meeting status transition.
   const archiveMinutes = async (minutesId: string) => {
