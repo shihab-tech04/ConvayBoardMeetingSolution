@@ -62,6 +62,8 @@ export interface PageCfg {
   onDataRetry?: () => void | Promise<void>;
   /** Opt in to server-side search and applied filters. */
   onRemoteQueryChange?: (search: string, filters: Record<string, string>) => void;
+  /** Observe the selected status tab for permission-scoped output. */
+  onStatusTabChange?: (tab: string) => void;
   remoteSearchMaxLength?: number;
   /** Optional report actions preserve the default behavior on other pages. */
   onExport?: () => void;
