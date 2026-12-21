@@ -58,17 +58,6 @@ Deno.test("Gemini streams before completion and hides thought parts", async () =
   assert(rest.includes("text") && rest.includes("[DONE]"));
   assert(f.calls.some(([name, verify]) => name === "convay_agenda_ai_finish" && verify === true));
 });
-Deno.test("OpenAI streams only stopped, complete responses", async () => {
-  const data = event({ choices: [{ delta: { content: "hello" }, finish_reason: null }] }) +
-    event({ choices: [{ delta: {}, finish_reason: "stop" }] }) + event("[DONE]");
-  const f = fixture("openai", bodyOf(data));
-  const text = await (await f.post()).text();
-  assert(text.includes("hello") && text.includes("[DONE]") && !text.includes('"error"'));
-  const truncated = fixture("openai", bodyOf(data.replace(event("[DONE]"), "")));
-  const bad = await (await truncated.post()).text();
-  assert(bad.includes('"error"') && !bad.includes("[DONE]"));
-  assert(!truncated.calls.some(([name, verify]) => name === "convay_agenda_ai_finish" && verify === true));
-});
 Deno.test("revoked authorization, stale completion, refusal and malformed frames fail closed", async () => {
   for (const [source, opts] of [
     [event(gem("text", true)), { check: false }],

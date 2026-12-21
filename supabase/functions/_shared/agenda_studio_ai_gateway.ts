@@ -82,7 +82,7 @@ async function requestProvider(fetcher:typeof fetch,m:Model,action:string,messag
  let response:Response;
  if(m.provider==="openai"){
   response=await fetcher("https://api.openai.com/v1/chat/completions",{method:"POST",headers:{Authorization:"Bearer "+m.key,"Content-Type":"application/json"},
-   body:JSON.stringify({model:m.model,messages:[{role:"system",content:instruction},{role:"user",content:input}],max_completion_tokens:max,store:false,stream}),signal,redirect:"error"});
+   body:JSON.stringify({model:m.model,messages:[{role:"system",content:instruction},{role:"user",content:input}],max_completion_tokens:max,store:false}),signal,redirect:"error"});
  }else{
   response=await fetcher("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(m.model)+(stream?":streamGenerateContent?alt=sse":":generateContent"),{method:"POST",headers:{"x-goog-api-key":m.key,"Content-Type":"application/json"},
    body:JSON.stringify({systemInstruction:{parts:[{text:instruction}]},contents:[{role:"user",parts:[{text:input}]}],generationConfig:{maxOutputTokens:max,...(m.model==="gemini-3.8-flash"?{thinkingConfig:{thinkingLevel:"LOW"}}:m.model==="gemini-3.5-flash-lite"?{thinkingConfig:{thinkingLevel:"MINIMAL"}}:{})}}),signal,redirect:"error"});
@@ -167,13 +167,13 @@ export function createAgendaAiHandler(deps:Dependencies){
    }
    if(count(JSON.stringify(context))>24000)return fail(400,"Authorized context exceeds the approved limit.");
    stage="provider";
-   if(p.stream){
+   if(p.stream&&chosen.provider==="gemini"){
     const providerResponse=await requestProvider(deps.providerFetch,chosen,p.action,p.message,context,p.maxOutputTokens,abort.signal,true);
     if(!providerResponse.body)return fail(503,"AI provider returned no stream.");
     const streamActor=actor,streamLease=lease;
     let streamFinished=false;
     streamOwnsLease=true;
-    return streamAgendaSuggestion({response:providerResponse,provider:chosen.provider,requestId:p.requestId,abort,
+    return streamAgendaSuggestion({response:providerResponse,requestId:p.requestId,abort,
      check:()=>deps.rpc("convay_agenda_ai_check",{p_actor:streamActor,p_request:streamLease},abort.signal),
      finish:async()=>{const result=await deps.rpc("convay_agenda_ai_finish",{p_actor:streamActor,p_request:streamLease,p_verify:true},abort.signal);streamFinished=result===true;return result;},
      cleanup:async()=>{
