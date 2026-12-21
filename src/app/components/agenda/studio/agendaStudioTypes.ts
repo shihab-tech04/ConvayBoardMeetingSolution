@@ -4,7 +4,7 @@ import type {
   BoardDocument,
   DocumentVersion,
 } from "../../../data/boardMeetingData";
-import { resolvePinnedAgendaPreview } from "../agendaAttachmentVersions";
+import { formatAgendaDocumentVersion, resolvePinnedAgendaPreview } from "../agendaAttachmentVersions";
 
 export type AgendaTemplateKey =
   | "classic_board"
@@ -225,13 +225,9 @@ export function buildAgendaAttachmentProjections(params: {
     const pinned = link.document_version_id
       ? resolvePinnedAgendaPreview(doc, link.document_version_id, versions)
       : undefined;
-    const versionLabel = pinned?.version_number
-      ? `v${pinned.version_number}`
-      : link.document_version_id
-        ? `v(${link.document_version_id})`
-        : doc.version
-          ? `v${doc.version}`
-          : "v1";
+    const versionLabel = formatAgendaDocumentVersion(
+      link.document_version_id ? pinned?.version_number : doc.version,
+    );
     out.push({
       origin: "library",
       link_id: link.id,
