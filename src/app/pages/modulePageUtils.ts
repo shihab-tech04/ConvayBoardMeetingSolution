@@ -52,11 +52,24 @@ export interface PageCfg {
   initialDrawerRowId?: string;
   /** Optional authoritative registry load state for pages backed by Supabase. */
   dataLoading?: boolean;
+  /** Keep search and filters mounted while an opt-in remote table refreshes. */
+  tableRefreshing?: boolean;
+  hideStatusTabs?: boolean;
   dataError?: string | null;
   /** Optional page-specific copy for an unavailable authoritative registry. */
   dataErrorTitle?: string;
   dataErrorDescription?: string;
   onDataRetry?: () => void | Promise<void>;
+  /** Opt in to server-side search and applied filters. */
+  onRemoteQueryChange?: (search: string, filters: Record<string, string>) => void;
+  /** Observe the selected status tab for permission-scoped output. */
+  onStatusTabChange?: (tab: string) => void;
+  remoteSearchMaxLength?: number;
+  /** Optional report actions preserve the default behavior on other pages. */
+  onExport?: () => void;
+  onPrint?: () => void;
+  showExport?: boolean;
+  showPrint?: boolean;
   kpis?: KpiDef[];
   entryBtn?: string;
   extraBtns?: {

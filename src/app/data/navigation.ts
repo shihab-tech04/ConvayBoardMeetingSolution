@@ -161,7 +161,7 @@ export const NAVIGATION: MainNavDef[] = [
           { id: "decision-register", label: "Decision Register", labelKey: "navigation.archiveReports.decisionRegister", icon: BadgeCheck },
           { id: "action-register", label: "Action Register", labelKey: "navigation.archiveReports.actionRegister", icon: CopyCheck },
           { id: "attendance-register", label: "Attendance Register", labelKey: "navigation.archiveReports.attendanceRegister", icon: ListChecks },
-          { id: "conflict-register", label: "Conflict Register", labelKey: "navigation.archiveReports.conflictRegister", icon: Scale, visibility: "phase2" },
+          { id: "conflict-register", label: "Conflict Register", labelKey: "navigation.archiveReports.conflictRegister", icon: Scale },
         ],
       },
       {
@@ -169,7 +169,6 @@ export const NAVIGATION: MainNavDef[] = [
         label: "Reports & Analytics",
         labelKey: "navigation.archiveReports.reportsAnalytics",
         icon: BarChart2,
-        visibility: "phase2",
         children: [
           { id: "meeting-performance", label: "Meeting Performance", labelKey: "navigation.archiveReports.meetingPerformance", icon: Activity },
           { id: "participation", label: "Participation", labelKey: "navigation.archiveReports.participation", icon: ArrowUpCircle },
@@ -178,7 +177,7 @@ export const NAVIGATION: MainNavDef[] = [
           { id: "financial-resource-impact", label: "Financial & Resource Impact", labelKey: "navigation.archiveReports.financialResourceImpact", icon: Briefcase },
         ],
       },
-      { id: "audit-trail", label: "Audit Trail", labelKey: "navigation.archiveReports.auditTrail", icon: History, visibility: "phase2" },
+      { id: "audit-trail", label: "Audit Trail", labelKey: "navigation.archiveReports.auditTrail", icon: History },
     ],
   },
   {
