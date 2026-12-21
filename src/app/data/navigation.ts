@@ -161,7 +161,7 @@ export const NAVIGATION: MainNavDef[] = [
           { id: "decision-register", label: "Decision Register", labelKey: "navigation.archiveReports.decisionRegister", icon: BadgeCheck },
           { id: "action-register", label: "Action Register", labelKey: "navigation.archiveReports.actionRegister", icon: CopyCheck },
           { id: "attendance-register", label: "Attendance Register", labelKey: "navigation.archiveReports.attendanceRegister", icon: ListChecks },
-          { id: "conflict-register", label: "Conflict Register", labelKey: "navigation.archiveReports.conflictRegister", icon: Scale, visibility: "phase2" },
+          { id: "conflict-register", label: "Conflict Register", labelKey: "navigation.archiveReports.conflictRegister", icon: Scale },
         ],
       },
       {

@@ -7,13 +7,12 @@ import { buildDecisionRegisterFilters } from "./decisionRegisterView";
 import { buildResolutionRegisterFilters, resolutionSourceMeetingId } from "./resolutionRegisterView";
 import { buildActionRegisterFilters, isActionClosed, isActionOpen, countOverdueActions, todayInLocalTime } from "./actionRegisterView";
 import { buildAttendanceRegisterFilters } from "./attendanceRegisterView";
-import { buildConflictRegisterFilters } from "./conflictRegisterView";
+import { ScopedConflictRegisterPage } from "./ScopedConflictRegisterPage";
 import {
   RESOLUTION_DRAWER_COLS,
   DECISION_DRAWER_COLS,
   ACTION_DRAWER_COLS,
   ATTENDANCE_DRAWER_COLS,
-  CONFLICT_DRAWER_COLS,
 } from "../boardMeetingDrawerSchemas";
 import {
   useResolutionRegistry,
@@ -21,7 +20,6 @@ import {
   useActionItemRegistry,
   useMeetingRegistry,
   useAttendanceRegistry,
-  useConflictRegistry,
 } from "../../data/boardMeetingData";
 
 // ─── Resolution Register ────────────────────────────────────────────────────
@@ -212,46 +210,4 @@ export function AttendanceRegisterPage() {
 
 // ─── Conflict Register ──────────────────────────────────────────────────────
 
-export function ConflictRegisterPage() {
-  const registry = useConflictRegistry();
-
-  const rows: TableRow[] = registry.items.map(c => ({ ...c }));
-
-  const kpis: KpiDef[] = [
-    { label: "Declared Conflicts",  value: String(rows.length),                                                         tone: "primary" },
-    { label: "Pending Review",      value: String(rows.filter(r => r.review_status === "Under Review").length),         tone: "warning" },
-    { label: "Confirmed",           value: String(rows.filter(r => r.review_status === "Confirmed").length),            tone: "error"   },
-    { label: "Dismissed",           value: String(rows.filter(r => r.review_status === "Dismissed").length),            tone: "success" },
-  ];
-
-  const cfg: PageCfg = {
-    title: "Conflict of Interest Register",
-    desc:  "Register of declared conflicts of interest by board and committee members.",
-    cols: [
-      fc("declared_by",    "Member",          { headerKey: "headers.meetingTitle" }),
-      fc("meeting_id",     "Meeting & Agenda",{ headerKey: "headers.meetingId" }),
-      fc("conflict_type",  "Conflict Type",   { headerKey: "headers.type" }),
-      fc("action_taken",   "Recusal",         { headerKey: "headers.category" }),
-      fc("created_at",     "Declaration Date",{ headerKey: "headers.date" }),
-      BADGE("review_status", "Review Status"),
-    ],
-    mobileCardMapping: {
-      primary:    "declared_by",
-      identifier: "conflict_id",
-      meta:       ["meeting_id", "conflict_type", "action_taken"],
-      status:     "review_status",
-      date:       "created_at",
-    },
-    filters: buildConflictRegisterFilters(rows),
-    dataLoading: registry.loading,
-    dataError: registry.error,
-    onDataRetry: registry.refresh,
-    actions: ROW_VIEW,
-    drawerTitle: "Conflict of Interest Details",
-    drawerCols: CONFLICT_DRAWER_COLS,
-    rows,
-    kpis: registry.loading || registry.error ? [] : kpis,
-    searchPlaceholder: "Search conflict declarations",
-  };
-  return <GenPage cfg={cfg} />;
-}
+export function ConflictRegisterPage() { return <ScopedConflictRegisterPage />; }
