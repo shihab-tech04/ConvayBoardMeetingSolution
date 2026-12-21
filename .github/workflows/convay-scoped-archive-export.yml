@@ -31,7 +31,7 @@ jobs:
             supabase/migrations/20261221160339_convay_au01_scoped_audit_readback.sql \
             supabase/migrations/20261221181641_convay_scoped_analytics_reports.sql \
             supabase/tests/scoped_archive_export/fixture.sql \
-            supabase/migrations/20261221190000_convay_scoped_archive_record_export.sql \
+            supabase/migrations/20261221185649_convay_scoped_archive_record_export.sql \
             supabase/tests/scoped_archive_export/assertions.sql; do
             docker exec convay-archive-output-db psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
           done
