@@ -45,6 +45,12 @@ test('nested rows may omit redundant scope',()=>{const omit=({tenantId,meetingId
 // Do not coerce malformed JSON arrays into valid enum labels.
 for(const [field,value] of [['state',['Open']],['method',['Secret Ballot']]])test('round rejects non-string '+field,()=>assert.equal(projectReceipt({...base,[field]:value},scope,read),null));
 const strictPolicy={policyId:'policy',version:1,method:'Secret Ballot',numerator:1,denominator:2,basis:'cast',comparison:'gte',seconderRequired:false,reopenAllowed:false};
+for(const [key,value] of [['tenantId','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],['meetingId','MTG-OTHER'],['sessionId','SES-B']]){
+ test('workspace rejects motion with contradictory '+key,()=>assert.equal(projectReceipt({...workspaceOf(workspaceRow),motions:[{...scopeMotion,[key]:value}]},scope,{action:'workspace'}),null));
+ test('workspace rejects policy with contradictory '+key,()=>assert.equal(projectReceipt({...workspaceOf(workspaceRow),policies:[{...strictPolicy,[key]:value}]},scope,{action:'workspace'}),null));
+}
+test('workspace accepts matching nested motion and policy scope',()=>assert(projectReceipt({...workspaceOf(workspaceRow),motions:[{...scopeMotion,...scope}],policies:[{...strictPolicy,...scope}]},scope,{action:'workspace'})));
+test('handler rejects a contradictory motion scope before returning data',async()=>{const {h}=run({rpc:async()=>({ok:true,data:{...workspaceOf(workspaceRow),motions:[{...scopeMotion,tenantId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'}]}})});const r=await h(req({action:'workspace'}));assert.equal(r.status,502);assert.deepEqual(await r.json(),{error:'Voting receipt could not be verified.'});});
 for(const [field,value] of [['method',['Secret Ballot']],['basis',['cast']],['comparison',['gte']]])test('workspace rejects non-string policy '+field,()=>assert.equal(projectReceipt({...workspaceOf(workspaceRow),policies:[{...strictPolicy,[field]:value}]},scope,{action:'workspace'}),null));
 for(const [field,value] of [['basis',['cast']],['comparison',['gte']]])test('archive rejects non-string policy '+field,()=>assert.equal(projectReceipt({...scope,rounds:[{...archiveRow,[field]:value}]},scope,{action:'archive'}),null));
 test('valid policy enums retain exact original values',()=>{const v=projectReceipt({...workspaceOf(workspaceRow),policies:[strictPolicy]},scope,{action:'workspace'});assert.deepEqual(v.policies,[strictPolicy]);});

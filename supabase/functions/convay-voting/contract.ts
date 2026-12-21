@@ -98,6 +98,7 @@ const nestedScopeMatches=(row:Record<string,unknown>,scope:Scope):boolean =>
  (['tenantId','meetingId','sessionId'] as const).every(key=>!Object.prototype.hasOwnProperty.call(row,key)||row[key]===scope[key]);
 function projectWorkspace(raw:Record<string,unknown>,scope:Scope):WorkspaceView|null {
  if(!Array.isArray(raw.motions)||!Array.isArray(raw.rounds)||!Array.isArray(raw.policies)||typeof raw.canManage!=='boolean'||typeof raw.quorumMet!=='boolean'||!Array.isArray(raw.eligibleAgendaIds)||!raw.eligibleAgendaIds.every(identity))return null;
+ if(!raw.motions.every(m=>record(m)&&nestedScopeMatches(m,scope))||!raw.policies.every(p=>record(p)&&nestedScopeMatches(p,scope)))return null;
  const motions=raw.motions.map(motion),policies=raw.policies.map(policy);
  if(motions.some(x=>!x)||policies.some(x=>!x))return null;
  if(!unique((motions as MotionView[]).map(m=>m.motionId.toLowerCase()))||!unique((policies as PolicyView[]).map(p=>`${p.policyId}:${p.version}`)))return null;
