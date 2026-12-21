@@ -315,8 +315,10 @@ export function AgendaReviewWorkspace({
     (scope.canApproveRound || scope.canRequestRevisionRound || scope.canRejectRound);
   const hasRecovery = Boolean(partialRecovery && partialRecovery.rootId === root.id);
   const isActiveRound = ["Pending Approval", "Partially Approved"].includes(projection.displayedStatus);
-  const isArchivedRoot = Boolean(displayRoot.archived_at || projection.displayedStatus === "Archived");
-  const isBoundToMeeting = Boolean(displayRoot.meeting_id && displayRoot.meeting_id.trim().length > 0);
+  // Archive state belongs to the live agenda. Frozen snapshot content predates
+  // an archive and must not control lifecycle actions for the current version.
+  const isArchivedRoot = Boolean(root.archived_at || root.approval_status === "Archived");
+  const isBoundToMeeting = Boolean(root.meeting_id && root.meeting_id.trim().length > 0);
   const canTriggerLifecycleActor = scope.isMaker || (!access.error && hasAccess("agd_approve", access));
   const showReopenBtn =
     Boolean(onReopenAgenda) &&
@@ -675,7 +677,7 @@ export function AgendaReviewWorkspace({
                   Approved: v{displayMeta.approved_version}
                 </span>
               )}
-              <StatusBadge value={projection.displayedStatus} />
+              <StatusBadge value={isArchivedRoot && !isHistoricalOnly ? "Archived" : projection.displayedStatus} />
               {roundDecisions.length > 0 && (
                 <span style={{ fontSize: "0.76rem", fontWeight: 600, color: "var(--color-text-secondary)", fontVariantNumeric: "tabular-nums" }}>
                   Progress: <strong>{progress.label}</strong> approved
