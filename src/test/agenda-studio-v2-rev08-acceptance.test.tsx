@@ -1186,8 +1186,10 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
                 ...serverRoot,
                 agenda_studio: {
                   ...readAgendaStudioMetadata(serverRoot),
-                  staged_attachments: stagedList.map((a) => ({
+                  // PostgreSQL draft_read projects the pin identity as "id".
+                  staged_attachments: stagedList.map(({ link_id, ...a }) => ({
                     ...a,
+                    id: link_id,
                     sha256: forceBadShaReadback && a.upload_id === "UPL-1" ? "0".repeat(64) : a.sha256,
                   })),
                 },
