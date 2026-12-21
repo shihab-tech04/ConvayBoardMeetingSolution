@@ -34,6 +34,7 @@ import { AgendaGovernanceManager } from "../../components/agenda/studio/AgendaGo
 import { useAgendaGovernanceCatalog } from "../../components/agenda/studio/useAgendaGovernanceCatalog";
 import { AgendaThreeColumnBuilder } from "../../components/agenda/studio/AgendaThreeColumnBuilder";
 import { AgendaTemplateGalleryView } from "../../components/agenda/studio/AgendaTemplateGalleryView";
+import { AgendaFinalPreviewView } from "../../components/agenda/studio/AgendaFinalPreviewView";
 import { AgendaSendReviewView } from "../../components/agenda/studio/AgendaSendReviewView";
 import { AgendaReviewWorkspace } from "../../components/agenda/studio/AgendaReviewWorkspace";
 import { AgendaArchiveDialog } from "../../components/agenda/studio/AgendaArchiveDialog";
@@ -2961,9 +2962,9 @@ export function Register4ListPage({
             root={studio.activeRoot}
             childItems={studio.activeDescendants}
             studioMeta={studio.activeStudioMeta}
-            docLinks={linkReg.items}
-            documents={docReg.items}
-            versions={versionReg.items}
+            docLinks={studio.activeDocLinks}
+            documents={studio.activeDocuments}
+            versions={studio.activeDocumentVersions}
             activeUsers={activeUsers}
             governanceBodyOptions={governanceBodyOptions}
             governanceBodies={governanceBodies}
@@ -3006,7 +3007,23 @@ export function Register4ListPage({
             }}
             onToggleDocumentLink={studio.handleToggleDocLink}
             onUnlinkDocument={(itemId, docId, linkId, versionId) => studio.requestUnlinkDoc(itemId, docId, linkId, versionId)}
-            onPreviewDocument={(_itemId, docId, versionId) => studio.handlePreviewDoc(docId, versionId)}
+            onPreviewDocument={(itemId, docId, versionId) => {
+              if (!isStudioManagedAgendaTree(studio.activeRoot!, studio.activeDescendants)) {
+                studio.handlePreviewDoc(docId, versionId);
+                return;
+              }
+              const links = studio.activeDocLinks.filter((link) => link.agenda_id === itemId &&
+                link.document_id === docId && (!versionId || link.document_version_id === versionId));
+              if (links.length !== 1 || !links[0].document_version_id) {
+                toast.error("The exact document attachment is unavailable.");
+                return;
+              }
+              const document = studio.activeDocuments.find((d) => d.id === docId || d.doc_id === docId);
+              const fileName = document?.file_name || document?.doc_name || docId;
+              previewAgendaAttachment(() => studio.handlePreviewFrozenAttachment(
+                studio.activeStudioMeta.business_version, itemId, links[0].id, fileName,
+              ), fileName);
+            }}
             onUnlinkStagedAttachment={(itemId, linkId, uploadId) =>
               void studio.handleUnlinkStagedAttachment(itemId, linkId, uploadId)
             }
@@ -3023,16 +3040,34 @@ export function Register4ListPage({
             root={studio.activeRoot}
             childItems={studio.activeDescendants}
             studioMeta={studio.activeStudioMeta}
-            docLinks={linkReg.items}
-            documents={docReg.items}
-            versions={versionReg.items}
+            docLinks={studio.activeDocLinks}
+            documents={studio.activeDocuments}
+            versions={studio.activeDocumentVersions}
             locale={locale}
             saving={studio.saving}
             errorMessage={studio.actionError}
             resolveUserName={resolveUserName}
             onSelectTemplate={(key) => void studio.handleSelectTemplate(key)}
             onBackToBuilder={() => studio.setStage("builder")}
-            onContinueToSend={() => void studio.goToSendFromTemplates()}
+            onContinueToSend={() => void studio.goToFinalPreviewFromTemplates()}
+            onCloseModal={studio.returnToRegister}
+          />
+        )}
+
+        {studio.stage === "final_preview" && studio.activeRoot && (
+          <AgendaFinalPreviewView
+            root={studio.activeRoot}
+            childItems={studio.activeDescendants}
+            studioMeta={studio.activeStudioMeta}
+            docLinks={studio.activeDocLinks}
+            documents={studio.activeDocuments}
+            versions={studio.activeDocumentVersions}
+            locale={locale}
+            saving={studio.saving}
+            errorMessage={studio.actionError}
+            resolveUserName={resolveUserName}
+            onBackToTemplates={() => studio.setStage("templates")}
+            onContinueToSend={() => void studio.goToSendFromFinalPreview()}
             onCloseModal={studio.returnToRegister}
           />
         )}
@@ -3042,21 +3077,22 @@ export function Register4ListPage({
             root={studio.activeRoot}
             childItems={studio.activeDescendants}
             studioMeta={studio.effectiveStudioForSend}
-            docLinks={linkReg.items}
-            documents={docReg.items}
-            versions={versionReg.items}
+            docLinks={studio.activeDocLinks}
+            documents={studio.activeDocuments}
+            versions={studio.activeDocumentVersions}
             activeUsers={activeUsers}
             directoryIsServerScoped={isStudioManagedAgendaTree(studio.activeRoot, studio.activeDescendants)}
             locale={locale}
             currentUserId={currentUser.id}
             access={access}
             busy={studio.saving}
+            rendererPreparing={studio.rendererPreparing}
             errorMessage={studio.actionError}
             partialRecovery={studio.partialSelfApprovalRecovery}
             resolveUserName={resolveUserName}
             onChangeSubject={studio.setSendSubject}
             onChangeMessage={studio.setSendMessage}
-            onBack={() => studio.setStage("templates")}
+            onBack={() => studio.setStage("final_preview")}
             onEditSetupRecipients={() => studio.openEditSetup(studio.activeRoot!.id)}
             onSaveDraft={() => void studio.handleSaveDraftFromSend()}
             onSendForApproval={() => void studio.handleSendForApproval()}
@@ -3072,9 +3108,9 @@ export function Register4ListPage({
             childItems={studio.activeDescendants}
             allAgendas={allItems}
             studioMeta={studio.activeStudioMeta}
-            docLinks={linkReg.items}
-            documents={docReg.items}
-            versions={versionReg.items}
+            docLinks={studio.activeDocLinks}
+            documents={studio.activeDocuments}
+            versions={studio.activeDocumentVersions}
             activeUsers={activeUsers}
             directoryIsServerScoped={isStudioManagedAgendaTree(studio.activeRoot, studio.activeDescendants)}
             locale={locale}
