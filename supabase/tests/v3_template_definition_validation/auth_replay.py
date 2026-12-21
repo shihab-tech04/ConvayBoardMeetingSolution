@@ -123,6 +123,19 @@ migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))
 assert migrations and migrations[0].name == "20261103170409_bootstrap_single_super_admin_profile.sql"
 for index, file in enumerate(migrations):
     source = file.read_text()
+    if file.name == "20261219153932_convay_agenda_c05_browser_activation.sql":
+        # Match the established local voting replay prerequisites; this is a
+        # disposable tenant and does not change the migration or production.
+        agenda_fixture_tenant = str(uuid.uuid4())
+        sql(f"""
+INSERT INTO convay_private.tenants(id,display_name,lifecycle_state)
+VALUES ('{agenda_fixture_tenant}','Local Agenda replay fixture','active');
+INSERT INTO convay_private.studio_tenant_activation(tenant_id,enabled)
+VALUES ('{agenda_fixture_tenant}',true);
+UPDATE convay_private.studio_runtime_contract
+SET phase1_enabled=true,private_transfer_origin='https://fixture.supabase.co'
+WHERE singleton;
+""")
     if index == 0:
         pattern = r"where id = '[0-9a-f-]{36}'::uuid\s+and lower\(email\) = '[^']+'"
         source, n = re.subn(pattern, "where id = '" + root["id"] + "'::uuid\n    and lower(email) = '" + root["email"] + "'", source)
