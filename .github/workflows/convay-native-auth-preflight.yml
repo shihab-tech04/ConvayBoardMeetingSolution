@@ -38,9 +38,11 @@ jobs:
           test "$(openssl x509 -in "$tmp/root.crt" -noout -fingerprint -sha256 | cut -d= -f2)" = '80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA'
           export PGSSLROOTCERT="$tmp/root.crt"
           command -v psql >/dev/null
-          if timeout 30s psql -X -w -qAt -v ON_ERROR_STOP=1 -c "begin read only; set local statement_timeout = '10s'; select current_setting('transaction_read_only') = 'on' and current_setting('server_version_num')::int between 170000 and 179999 and coalesce((select ssl from pg_stat_ssl where pid=pg_backend_pid()),false); rollback;" >"$tmp/result" 2>"$tmp/error"; then
-            test "$(cat "$tmp/result")" = t
-            echo 'Native authenticated PostgreSQL 17, verified TLS, read-only session: PASS.'
+          if timeout 30s psql -X -w -qAt -v ON_ERROR_STOP=1 -c "begin read only; set local statement_timeout = '10s'; select (current_setting('transaction_read_only') = 'on')::text || ',' || (current_setting('server_version_num')::int between 170000 and 179999)::text || ',' || coalesce((select ssl from pg_stat_ssl where pid=pg_backend_pid()),false)::text; rollback;" >"$tmp/result" 2>"$tmp/error"; then
+            result="$(cat "$tmp/result")"
+            echo "DIAG: read-only, PostgreSQL 17, database-side TLS = $result"
+            if [[ "$result" != true,true,* ]]; then echo "DIAG: read-only or version check failed."; exit 1; fi
+            echo 'Native authenticated PostgreSQL 17 and verified client-to-pooler TLS, read-only session: PASS.'
           else
             if grep -Eqi 'password authentication failed|invalid password|SASL authentication failed' "$tmp/error"; then
               echo 'DIAG: database authentication rejected; verify stored username and password.'
