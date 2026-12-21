@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
@@ -7,12 +7,13 @@ import { Provider } from "react-redux";
 import { store } from "../app/store/store";
 
 const state = vi.hoisted(() => ({
-  loaded: true, allowed: false, request: vi.fn(),
+  loaded: true, allowed: false, reports: false, request: vi.fn(),
 }));
 vi.mock("../app/services/supabase/convayAccess", async (importOriginal) => ({
   ...await importOriginal<typeof import("../app/services/supabase/convayAccess")>(),
   useAccessSnapshot: () => ({ loaded: state.loaded }),
-  hasAccess: () => state.loaded && state.allowed,
+  hasAccess: (permission: string) => state.loaded && state.allowed && (permission === "admin_audit_log" || state.reports),
+  readAccessSnapshot: () => ({ loaded: state.loaded }),
 }));
 vi.mock("../app/services/supabase/convayAuth", async (importOriginal) => ({
   ...await importOriginal<typeof import("../app/services/supabase/convayAuth")>(),
@@ -21,6 +22,8 @@ vi.mock("../app/services/supabase/convayAuth", async (importOriginal) => ({
 
 import { AuditTrailPage } from "../app/pages/archive-reports/AuditTrailPage";
 import { listAuditScopes, readAuditPage } from "../app/pages/archive-reports/auditTrailEvidence";
+
+import { auditCsv, collectAuditReport } from "../app/pages/archive-reports/auditTrailReports";
 
 const tenantA = "11111111-1111-4111-8111-111111111111";
 const tenantB = "22222222-2222-4222-8222-222222222222";
@@ -35,6 +38,7 @@ describe("AU-01 scoped audit trail", () => {
   beforeEach(() => {
     state.loaded = true;
     state.allowed = false;
+    state.reports = false;
     state.request.mockReset();
   });
 
@@ -90,9 +94,62 @@ describe("AU-01 scoped audit trail", () => {
         : response({ tenant_id: null, events: [event], next_cursor: null });
     });
     mount();
-    expect(await screen.findByText("Audit trail unavailable")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Unavailable");
     fail = false;
     await userEvent.click(screen.getByRole("button", { name: "Retry loading" }));
     expect((await screen.findAllByText("Test actor")).length).toBeGreaterThan(0);
   });
+
+  it("searches the authorized history on the server instead of filtering loaded rows", async () => {
+    state.allowed = true;
+    state.request.mockImplementation(async (path: string, init: RequestInit) => {
+      if (path.endsWith("convay_audit_scopes")) return response([{ tenant_id: tenantA, label: "Workspace A" }]);
+      const body = JSON.parse(String(init.body));
+      return response({ tenant_id: tenantA, events: body.p_search === "older" ? [event] : [], next_cursor: null });
+    });
+    mount();
+    const search = await screen.findByPlaceholderText("Search audit events");
+    await userEvent.type(search, "older");
+    await waitFor(() => expect(state.request.mock.calls.some(([, init]) =>
+      init?.body && JSON.parse(String(init.body)).p_search === "older")).toBe(true));
+    expect((await screen.findAllByText("Test actor")).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "Export" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Print" })).not.toBeInTheDocument();
+  });
+
+  it("prepares a permission-checked print report across all pages", async () => {
+    state.allowed = true; state.reports = true;
+    const print = vi.spyOn(window, "print").mockImplementation(() => {});
+    state.request.mockImplementation(async (path: string, init: RequestInit) => {
+      if (path.endsWith("convay_audit_scopes")) return response([{ tenant_id: tenantA, label: "Workspace A" }]);
+      const b = JSON.parse(String(init.body));
+      const next = { occurred_at: event.occurred_at, event_id: event.event_id };
+      if (b.p_purpose === "print" && !b.p_before) return response({ tenant_id: tenantA, events: [event], next_cursor: next });
+      if (b.p_purpose === "print") return response({ tenant_id: tenantA, events: [{ ...event, event_id: "registry:7" }], next_cursor: null });
+      return response({ tenant_id: tenantA, events: [event], next_cursor: null });
+    });
+    mount();
+    await userEvent.click(await screen.findByRole("button", { name: "Print" }));
+    await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+    expect(document.querySelectorAll("#convay-audit-print tbody tr")).toHaveLength(2);
+    expect(state.request.mock.calls.filter(([, init]) => init?.body && JSON.parse(String(init.body)).p_purpose === "print")).toHaveLength(2);
+    fireEvent(window, new Event("afterprint"));
+    await waitFor(() => expect(document.querySelector("#convay-audit-print")).toBeNull());
+    print.mockRestore();
+  });
+
+  it("exports only display metadata and neutralizes spreadsheet formulas", () => {
+    const csv = auditCsv([{ ...event, actor_name: "=HYPERLINK(1)", entity_id: 'a,"b"' }]);
+    expect(csv).toContain(`"'=HYPERLINK(1)"`);
+    expect(csv).toContain('"a,""b"""');
+    expect(csv).toContain('"Updated"');
+  });
+
+  it("rejects changed scope and repeated cursors before producing a report", async () => {
+    state.request.mockResolvedValue(response({ tenant_id: tenantA, events: [event],
+      next_cursor: { occurred_at: event.occurred_at, event_id: event.event_id } }));
+    await expect(collectAuditReport(tenantA, { search: "", from: "", to: "" }, "export", () => false)).rejects.toThrow("changed");
+    await expect(collectAuditReport(tenantA, { search: "", from: "", to: "" }, "export", () => true)).rejects.toThrow("pagination changed");
+  });
+
 });
