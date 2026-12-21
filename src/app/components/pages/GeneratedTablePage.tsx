@@ -381,6 +381,7 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
           : null;
   const requestRevisionStatusField = cfg.requestRevisionStatusField ?? "approval_status";
   const [activeStatusTab, setActiveStatusTab] = useState("all");
+  useEffect(() => { cfg.onStatusTabChange?.(activeStatusTab); }, [activeStatusTab, cfg.onStatusTabChange]);
   const [wizardDraftId, setWizardDraftId] = useState<string | null>(null);
   const [resumePending, setResumePending] = useState(false);
   const resumeEpoch = useRef(0);

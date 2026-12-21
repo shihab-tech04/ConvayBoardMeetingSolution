@@ -19,13 +19,13 @@ describe("AR-01 and AR-02: archive navigation and truthful record states", () =>
     }
   });
   it("keeps the existing table detail drawer and wires its visible full-record action", () => {
-    expect(archive).toContain('...ROW_VIEW');
+    expect(archive).toContain('actions: ROW_VIEW');
     expect(archive).toContain('id: "view_record"');
     expect(archive).toContain("navigate(archiveRecordPath(row.id ?? row.meeting_id))");
     expect(archive).toContain('drawerTitle: "Meeting Details"');
-    expect(archive).toContain("dataLoading: Boolean(registry.loading)");
-    expect(archive).toContain("dataError: registry.error ?? null");
-    expect(archive).toContain("await registry.refresh?.()");
+    expect(archive).toContain("tableRefreshing: Boolean(chosen && valid && !visible)");
+    expect(archive).toContain("dataError: visible?.error ?? null");
+    expect(archive).toContain("onDataRetry: () => setRetry");
   });
   it("distinguishes an unfinished/failed SQL load from confirmed record absence", () => {
     expect(record).toContain("if (meetingReg.loading)");
