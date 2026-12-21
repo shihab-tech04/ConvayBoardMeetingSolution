@@ -1,5 +1,5 @@
-import React from "react";
-import { ArrowLeft, CheckCircle2, Info, Mail, RefreshCw, Save, Send, ShieldCheck, AlertTriangle, X } from "lucide-react";
+import React, { useState } from "react";
+import { ArrowLeft, CheckCircle2, Mail, RefreshCw, Save, Send, ShieldCheck, AlertTriangle, X, ZoomIn, ZoomOut } from "lucide-react";
 import type {
   AgendaDocumentLink,
   AgendaSubmission,
@@ -9,6 +9,7 @@ import type {
 import type { BmsUser } from "../../../data/bmsUsers";
 import type { AccessSnapshot } from "../../../services/supabase/convayAccess";
 import { Button } from "../../buttons/Button";
+import { IconButton } from "../../buttons/IconButton";
 import { AppTextField } from "../../forms/AppTextField";
 import { AppTextArea } from "../../forms/AppTextArea";
 import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
@@ -33,7 +34,6 @@ export interface AgendaSendReviewViewProps {
   currentUserId: string;
   access: AccessSnapshot;
   busy: boolean;
-  rendererPreparing?: boolean;
   errorMessage?: string | null;
   partialRecovery?: { rootId: string; mode: "sole" | "partial"; error: string } | null;
   resolveUserName: (id: string) => string;
@@ -61,7 +61,6 @@ export function AgendaSendReviewView({
   currentUserId,
   access,
   busy,
-  rendererPreparing = false,
   errorMessage,
   partialRecovery,
   resolveUserName,
@@ -76,6 +75,8 @@ export function AgendaSendReviewView({
   onCloseModal,
 }: AgendaSendReviewViewProps) {
   const copy = AGENDA_STUDIO_COPY[locale].send;
+  const builderCopy = AGENDA_STUDIO_COPY[locale].builder;
+  const [zoom, setZoom] = useState(1);
   const selfApprovalMode = resolveAdminSelfApprovalMode(
     currentUserId,
     access,
@@ -106,7 +107,7 @@ export function AgendaSendReviewView({
           alignItems: "center",
           justifyContent: "space-between",
           gap: 8,
-          padding: "10px clamp(10px, 2vw, 20px)",
+          padding: "10px clamp(12px, 2vw, 20px)",
           backgroundColor: "var(--color-surface)",
           borderBottom: "1px solid var(--color-border)",
           flexShrink: 0,
@@ -167,202 +168,170 @@ export function AgendaSendReviewView({
 
         {onCloseModal && (
           <div style={{ flexShrink: 0 }}>
-            <button
-              type="button"
+            <IconButton
+              variant="ghost"
+              size="sm"
+              icon={X}
+              label={locale === "bn" ? "বন্ধ করুন" : "Close modal"}
               onClick={onCloseModal}
               disabled={busy}
-              className="app-modal-close"
-              aria-label={locale === "bn" ? "বন্ধ করুন" : "Close modal"}
-            >
-              <X size={16} strokeWidth={2} aria-hidden="true" />
-            </button>
+            />
           </div>
         )}
       </header>
 
-      <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
-        <div style={{ maxWidth: 1120, margin: "0 auto", padding: "20px clamp(12px, 2.5vw, 24px) 56px" }}>
-
-      {rendererPreparing && (
-        <div role="status" style={{ padding: "10px 14px", marginBottom: 14, color: "var(--color-text-secondary)" }}>
-          {locale === "bn"
-            ? "নথি তৈরির সেবা প্রস্তুত হচ্ছে। আপনার খসড়া সংরক্ষিত আছে।"
-            : "Preparing the document renderer. Your draft remains saved."}
-        </div>
-      )}
-      {hasRecovery && partialRecovery && (
-        <div
-          role="alert"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            flexWrap: "wrap",
-            padding: "10px 14px",
-            borderRadius: 8,
-            border: "1px solid var(--color-warning)",
-            backgroundColor: "var(--color-warning-alpha-8)",
-            color: "var(--color-on-warning-container)",
-            fontSize: "0.84rem",
-            marginBottom: 14,
-          }}
-        >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-            <AlertTriangle size={15} aria-hidden="true" />
-            <span>
-              {copy.selfApprovalPartialFailure.replace("{version}", String(studioMeta.business_version))}
-              {partialRecovery.error}
-            </span>
-          </span>
-          {onRetrySelfApproval && (
-            <Button
-              variant="primary"
-              size="sm"
-              leadingIcon={RefreshCw}
-              disabled={busy}
-              onClick={onRetrySelfApproval}
-            >
-              {copy.retryRecordingApproval}
-            </Button>
-          )}
-        </div>
-      )}
-
-      {compromisedApprovers.length > 0 && (
-        <div
-          role="alert"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            padding: "10px 14px",
-            borderRadius: 8,
-            border: "1px solid var(--color-error)",
-            backgroundColor: "var(--color-error-alpha-8)",
-            color: "var(--color-error)",
-            fontSize: "0.84rem",
-            marginBottom: 14,
-          }}
-        >
-          <AlertTriangle size={15} aria-hidden="true" />
-          <span>
-            {copy.ineligibleApproversPrefix}
-            {compromisedApprovers.map((c) => c.name).join(", ")}
-            {copy.ineligibleApproversSuffix}
-          </span>
-        </div>
-      )}
-
-      {errorMessage && (
-        <div
-          role="alert"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            padding: "10px 14px",
-            borderRadius: 8,
-            border: "1px solid var(--color-error)",
-            backgroundColor: "var(--color-error-alpha-8)",
-            color: "var(--color-error)",
-            fontSize: "0.84rem",
-            marginBottom: 16,
-          }}
-        >
-          <AlertTriangle size={15} aria-hidden="true" />
-          <span>{errorMessage}</span>
-        </div>
-      )}
-
-      {/* Email-Style Composition Card */}
-      <section
-        style={{
-          backgroundColor: "var(--color-surface)",
-          border: "1px solid var(--color-border)",
-          borderRadius: 10,
-          padding: "20px 22px",
-          marginBottom: 20,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
-          <h1 style={{ margin: 0, fontSize: "1.12rem", fontWeight: 700, color: "var(--color-text-primary)", display: "inline-flex", alignItems: "center", gap: 8 }}>
-            <Mail size={16} style={{ color: "var(--color-primary)" }} aria-hidden="true" />
-            <span>{copy.heading} (v{studioMeta.business_version})</span>
-          </h1>
-          <button
-            type="button"
-            onClick={onEditSetupRecipients}
-            disabled={busy}
-            style={{
-              border: "none",
-              backgroundColor: "transparent",
-              color: "var(--color-primary)",
-              fontSize: "0.8rem",
-              fontWeight: 600,
-              cursor: "pointer",
-            }}
-          >
-            {copy.editRecipientsSetup}
-          </button>
-        </div>
-
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "150px 1fr", gap: 10, alignItems: "start", paddingBottom: 10, borderBottom: "1px solid var(--color-border-subtle)" }}>
-            <span style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--color-text-secondary)", paddingTop: 4 }}>
-              {copy.toLabel}
-            </span>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {!hasTo ? (
-                <span style={{ fontSize: "0.82rem", color: "var(--color-error)", fontWeight: 500 }}>
-                  {copy.noApproversSelected}
-                </span>
-              ) : (
-                studioMeta.recipients_to.map((r) => (
-                  <span
-                    key={r.user_id}
-                    style={{
-                      padding: "3px 9px",
-                      borderRadius: 6,
-                      backgroundColor: "var(--color-surface-selected)",
-                      border: "1px solid var(--color-border-strong)",
-                      fontSize: "0.78rem",
-                      color: "var(--color-text-primary)",
-                      fontWeight: 500,
-                    }}
-                  >
-                    {r.name}
-                    {r.user_id === currentUserId ? copy.youSuffix : ""}
-                  </span>
-                ))
-              )}
+      {/* 2-Column Workspace: Left Live Preview + Right Send Agenda Form */}
+      <div className="studio-send-layout">
+        <aside className="studio-send-layout__preview" aria-label={copy.versionSnapshotPreview}>
+          <div className="studio-preview-bar">
+            <h2 style={{ margin: 0, fontSize: "0.875rem", fontWeight: 600, color: "var(--color-text-primary)" }}>
+              {copy.versionSnapshotPreview.replace("{version}", String(studioMeta.business_version))}
+            </h2>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.375rem" }}>
+              <IconButton
+                variant="default"
+                size="xs"
+                icon={ZoomOut}
+                label={builderCopy.zoomOutAria}
+                onClick={() => setZoom((z) => Math.max(0.75, +(z - 0.1).toFixed(2)))}
+              />
+              <p
+                style={{
+                  margin: 0,
+                  fontSize: "0.75rem",
+                  fontVariantNumeric: "tabular-nums",
+                  minWidth: "2.375rem",
+                  textAlign: "center",
+                  fontWeight: 600,
+                  color: "var(--color-text-secondary)",
+                }}
+              >
+                {Math.round(zoom * 100)}%
+              </p>
+              <IconButton
+                variant="default"
+                size="xs"
+                icon={ZoomIn}
+                label={builderCopy.zoomInAria}
+                onClick={() => setZoom((z) => Math.min(1.25, +(z + 0.1).toFixed(2)))}
+              />
+              <Button variant="tertiary" size="xs" onClick={() => setZoom(1)}>
+                {builderCopy.zoomFitLabel}
+              </Button>
             </div>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "150px 1fr", gap: 10, alignItems: "start", paddingBottom: 10, borderBottom: "1px solid var(--color-border-subtle)" }}>
-            <span style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--color-text-secondary)", paddingTop: 4 }}>
-              {copy.ccLabel}
-            </span>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {studioMeta.recipients_cc.length === 0 ? (
-                <span style={{ fontSize: "0.79rem", color: "var(--color-text-muted)" }}>{copy.none}</span>
-              ) : (
-                studioMeta.recipients_cc.map((r) => (
-                  <span
-                    key={r.user_id}
-                    style={{
-                      padding: "3px 9px",
-                      borderRadius: 6,
-                      backgroundColor: "var(--color-surface-secondary)",
-                      border: "1px solid var(--color-border)",
-                      fontSize: "0.78rem",
-                      color: "var(--color-text-secondary)",
-                    }}
-                  >
-                    {r.name}
-                  </span>
-                ))
+          <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "1.125rem 1.25rem" }}>
+            <AgendaDocumentRenderer
+              root={root}
+              items={childItems}
+              docLinks={docLinks}
+              documents={documents}
+              versions={versions}
+              templateKey={studioMeta.template_key}
+              studioMeta={studioMeta}
+              stagedAttachments={studioMeta.staged_attachments}
+              locale={locale}
+              resolveUserName={resolveUserName}
+              zoom={zoom}
+            />
+          </div>
+        </aside>
+
+        <section className="studio-send-layout__form" aria-label={copy.heading}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.625rem" }}>
+            <h1
+              style={{
+                margin: 0,
+                fontSize: "1rem",
+                fontWeight: 700,
+                color: "var(--color-text-primary)",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.5rem",
+              }}
+            >
+              <Mail size={16} style={{ color: "var(--color-primary)" }} aria-hidden="true" />
+              {`${copy.heading} · v${studioMeta.business_version}`}
+            </h1>
+            <Button
+              variant="tertiary"
+              size="sm"
+              onClick={onEditSetupRecipients}
+              disabled={busy}
+            >
+              {copy.editRecipientsSetup}
+            </Button>
+          </div>
+
+          {hasRecovery && partialRecovery && (
+            <div role="alert" className="studio-alert studio-alert--warning">
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem" }}>
+                <AlertTriangle size={15} aria-hidden="true" />
+                <p style={{ margin: 0 }}>
+                  {copy.selfApprovalPartialFailure.replace("{version}", String(studioMeta.business_version))}
+                  {partialRecovery.error}
+                </p>
+              </div>
+              {onRetrySelfApproval && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  leadingIcon={RefreshCw}
+                  disabled={busy}
+                  onClick={onRetrySelfApproval}
+                >
+                  {copy.retryRecordingApproval}
+                </Button>
               )}
+            </div>
+          )}
+
+          {compromisedApprovers.length > 0 && (
+            <div role="alert" className="studio-alert studio-alert--error">
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem" }}>
+                <AlertTriangle size={15} aria-hidden="true" />
+                <p style={{ margin: 0 }}>
+                  {copy.ineligibleApproversPrefix}
+                  {compromisedApprovers.map((c) => c.name).join(", ")}
+                  {copy.ineligibleApproversSuffix}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {errorMessage && (
+            <div role="alert" className="studio-alert studio-alert--error">
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem" }}>
+                <AlertTriangle size={15} aria-hidden="true" />
+                <p style={{ margin: 0 }}>{errorMessage}</p>
+              </div>
+            </div>
+          )}
+
+          <div style={{ display: "flex", flexDirection: "column" }}>
+            <div className="studio-recipient-row">
+              <p style={{ margin: 0, fontSize: "0.75rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>
+                {copy.toLabel}
+              </p>
+              <p style={{ margin: 0, color: hasTo ? "var(--color-text-primary)" : "var(--color-error)", fontWeight: 500 }}>
+                {!hasTo
+                  ? copy.noApproversSelected
+                  : studioMeta.recipients_to
+                      .map((r) => `${r.name}${r.user_id === currentUserId ? copy.youSuffix : ""}`)
+                      .join(", ")}
+              </p>
+            </div>
+
+            <div className="studio-recipient-row">
+              <p style={{ margin: 0, fontSize: "0.75rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>
+                {copy.ccLabel}
+              </p>
+              <p style={{ margin: 0, color: "var(--color-text-secondary)" }}>
+                {studioMeta.recipients_cc.length === 0
+                  ? copy.none
+                  : studioMeta.recipients_cc.map((r) => r.name).join(", ")}
+              </p>
             </div>
           </div>
 
@@ -379,62 +348,11 @@ export function AgendaSendReviewView({
             label={copy.messageLabel}
             value={studioMeta.message}
             onChange={onChangeMessage}
-            rows={3}
+            rows={4}
             placeholder={copy.messagePlaceholder}
             disabled={busy}
           />
-
-          <div
-            style={{
-              display: "flex",
-              alignItems: "flex-start",
-              gap: 8,
-              padding: "9px 12px",
-              borderRadius: 8,
-              backgroundColor: "var(--color-background-subtle)",
-              border: "1px solid var(--color-border-subtle)",
-              fontSize: "0.79rem",
-              color: "var(--color-text-secondary)",
-            }}
-          >
-            <Info size={14} style={{ color: "var(--color-primary)", marginTop: 2, flexShrink: 0 }} aria-hidden="true" />
-            <div>
-              <div>{copy.unanimousNotice}</div>
-              <div style={{ marginTop: 4, fontSize: "0.75rem", color: "var(--color-text-muted)" }}>
-                {copy.approvalRecordingNotice}
-              </div>
-              {selfApprovalMode === "sole" && (
-                <div style={{ marginTop: 4, color: "var(--color-text-primary)", fontWeight: 500 }}>
-                  {copy.soleSelfApproveNotice}
-                </div>
-              )}
-              {selfApprovalMode === "partial" && (
-                <div style={{ marginTop: 4, color: "var(--color-text-primary)", fontWeight: 500 }}>
-                  {copy.partialSelfApproveNotice.replace("{count}", String(studioMeta.recipients_to.length))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Live Document Preview of Frozen Snapshot Payload */}
-      <div style={{ marginBottom: 10, fontSize: "0.78rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em", color: "var(--color-text-secondary)" }}>
-        {copy.versionSnapshotPreview.replace("{version}", String(studioMeta.business_version))}
-      </div>
-      <AgendaDocumentRenderer
-        root={root}
-        items={childItems}
-        docLinks={docLinks}
-        documents={documents}
-        versions={versions}
-        templateKey={studioMeta.template_key}
-        studioMeta={studioMeta}
-        stagedAttachments={studioMeta.staged_attachments}
-        locale={locale}
-        resolveUserName={resolveUserName}
-      />
-        </div>
+        </section>
       </div>
     </div>
   );

@@ -89,14 +89,14 @@
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 16px;
+  padding: 1rem;
 }
 
 /* Critical: flex-direction column so .app-content-tabs sits cleanly above page content */
 .app-page-content--workspace {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 1rem;
 }
 
 .app-content-tabs {
@@ -106,7 +106,7 @@
 
 @media (min-width: 768px) {
   .app-page-content {
-    padding: 20px 24px;
+    padding: 1.25rem 1.5rem;
   }
 }
 
@@ -121,6 +121,6 @@
   }
 
   .app-page-content {
-    padding: 24px 28px;
+    padding: 1.5rem 1.75rem;
   }
 }

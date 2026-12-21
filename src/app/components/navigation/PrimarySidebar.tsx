@@ -121,7 +121,7 @@ function FirstLayerNavItem({
             ].join(" ")}
           />
         </div>
-        <span
+        <p
           className={[
             "primary-nav-item__label",
             active ? "primary-nav-item__label--active" :
@@ -130,7 +130,7 @@ function FirstLayerNavItem({
           ].join(" ")}
         >
           {displayLabel}
-        </span>
+        </p>
       </button>
       {showTooltip && tooltipRect && (
         <NavTooltip label={label} triggerRect={tooltipRect} />

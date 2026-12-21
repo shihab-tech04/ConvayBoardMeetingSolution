@@ -752,12 +752,12 @@ export function EntryForm({
               >
                 {(f.options ?? []).map(o => (
                   <FormControlLabel
+                    disableTypography
                     key={optionValue(o)}
                     value={optionValue(o)}
-                    label={optionLabel(o)}
+                    label={<p style={{ margin: 0, fontSize: "0.8125rem" }}>{optionLabel(o)}</p>}
                     disabled={isFieldDisabled}
                     control={<Radio size="small" disabled={isFieldDisabled} />}
-                    sx={{ "& .MuiFormControlLabel-label": { fontSize: 13 } }}
                   />
                 ))}
               </RadioGroup>
@@ -770,6 +770,7 @@ export function EntryForm({
         return (
           <div key={id} className={cls}>
             <FormControlLabel
+              disableTypography
               disabled={isFieldDisabled}
               control={
                 <Checkbox
@@ -779,8 +780,7 @@ export function EntryForm({
                   onChange={e => setBool(id, e.target.checked)}
                 />
               }
-              label={f.label}
-              sx={{ "& .MuiFormControlLabel-label": { fontSize: 13 } }}
+              label={<p style={{ margin: 0, fontSize: "0.8125rem" }}>{f.label}</p>}
             />
             {f.helper && <FormHelperText>{f.helper}</FormHelperText>}
           </div>
@@ -790,6 +790,7 @@ export function EntryForm({
         return (
           <div key={id} className={cls}>
             <FormControlLabel
+              disableTypography
               disabled={isFieldDisabled}
               control={
                 <Switch
@@ -799,8 +800,7 @@ export function EntryForm({
                   onChange={e => setBool(id, e.target.checked)}
                 />
               }
-              label={f.label}
-              sx={{ "& .MuiFormControlLabel-label": { fontSize: 13 } }}
+              label={<p style={{ margin: 0, fontSize: "0.8125rem" }}>{f.label}</p>}
             />
             {f.helper && <FormHelperText>{f.helper}</FormHelperText>}
           </div>
@@ -1122,6 +1122,7 @@ export function EntryForm({
           />
         ) : sf.type === "toggle" ? (
           <FormControlLabel
+            disableTypography
             disabled={subDisabled}
             control={
               <Switch
@@ -1131,8 +1132,7 @@ export function EntryForm({
                 onChange={e => setBool(sid, e.target.checked)}
               />
             }
-            label={sf.label}
-            sx={{ "& .MuiFormControlLabel-label": { fontSize: 13 } }}
+            label={<p style={{ margin: 0, fontSize: "0.8125rem" }}>{sf.label}</p>}
           />
         ) : (
           <AppTextField

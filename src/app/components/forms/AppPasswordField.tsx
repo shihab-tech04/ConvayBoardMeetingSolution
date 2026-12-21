@@ -39,6 +39,7 @@ export function AppPasswordField({
       disabled={disabled}
       autoComplete={autoComplete ?? "current-password"}
       variant="outlined"
+      size="small"
       fullWidth
       InputProps={{
         endAdornment: (

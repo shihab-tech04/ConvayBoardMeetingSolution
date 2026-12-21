@@ -30,7 +30,15 @@ import { resolvePinnedAgendaPreview } from "../agendaAttachmentVersions";
 import { agendaDurationInput, agendaDurationPayload, validateAgendaDuration } from "../agendaSchedulingFields";
 import { validatePreferredAgendaDate } from "../agendaDecisionContext";
 import { Button } from "../../buttons/Button";
+import { IconButton } from "../../buttons/IconButton";
 import type { ScopedComposerStateManager } from "./agendaComposerStore";
+import {
+  buildGovernanceBodySelectOptions,
+  buildUserSelectOptions,
+  isHostedRecipientEligibleClassification,
+  LEGACY_UNLINKED_BODY_VALUE,
+  type GovernanceSelectOption,
+} from "./agendaGovernanceOptions";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 import {
   isStrictConfidentiality,
@@ -266,7 +274,9 @@ export function AgendaItemContextPanel({
       patch.voting_required = nextMeta.voting_required;
     }
     if (nextMeta.duration_mins !== base.duration_mins) {
-      patch.estimated_duration = agendaDurationPayload(nextMeta.duration_mins);
+      if (!validateAgendaDuration(nextMeta.duration_mins, false)) {
+        patch.estimated_duration = agendaDurationPayload(nextMeta.duration_mins);
+      }
     }
     if (nextMeta.preferred_meeting_date !== base.preferred_meeting_date) {
       patch.preferred_meeting_date = nextMeta.preferred_meeting_date;
@@ -309,12 +319,13 @@ export function AgendaItemContextPanel({
   };
 
   const updateMeta = (updater: Partial<MetaDraftState>, clearErrorKey?: string) => {
-    setMetaDraft((prev) => {
-      const next = { ...prev, ...updater };
-      syncPendingMeta(titleInput, next);
-      return next;
-    });
-    if (clearErrorKey) {
+    const nextMeta = { ...metaDraft, ...updater };
+    setMetaDraft(nextMeta);
+    syncPendingMeta(titleInput, nextMeta);
+    if ("duration_mins" in updater) {
+      const durErr = validateAgendaDuration(nextMeta.duration_mins, false);
+      setFieldErrors((p) => ({ ...p, duration_mins: durErr ?? "" }));
+    } else if (clearErrorKey) {
       setFieldErrors((p) => ({ ...p, [clearErrorKey]: "" }));
     }
   };
@@ -400,8 +411,36 @@ export function AgendaItemContextPanel({
     const dateErr = validatePreferredAgendaDate(metaDraft.preferred_meeting_date);
     if (dateErr) errs.preferred_meeting_date = dateErr;
     if (!metaDraft.purpose) errs.purpose = copy.purposeRequired;
+    if (isRootSelected && bodySelection.hasStableIds) {
+      if (bodySelection.status === "stale_id") {
+        errs.committee =
+          locale === "bn"
+            ? "নির্বাচিত গভর্ন্যান্স বডিটি আর সক্রিয় নয়। পুনরায় নির্বাচন করুন।"
+            : "Selected governance body is no longer active. Reselect an authorized governance body.";
+      } else if (bodySelection.status === "legacy_unlinked") {
+        errs.committee =
+          locale === "bn"
+            ? "লিগ্যাসি গভর্ন্যান্স বডি লেবেলে স্থায়ী আইডি নেই। পুনরায় নির্বাচন করুন।"
+            : "Legacy governance body label is missing a stable ID. Reselect the governance body.";
+      }
+    }
+    if (isRootSelected && ownerSelection.isCurrentUnavailable) {
+      errs.owner_user_id =
+        locale === "bn"
+          ? "নির্বাচিত স্বত্বাধিকারী আর সক্রিয় বা উপলব্ধ নয়।"
+          : "Selected owner is unavailable or inactive.";
+    }
+    if (presenterSelection.isCurrentUnavailable) {
+      errs.presenter_user_id =
+        locale === "bn"
+          ? "নির্বাচিত উপস্থাপক আর সক্রিয় বা উপলব্ধ নয়।"
+          : "Selected presenter is unavailable or inactive.";
+    }
     if (Object.keys(errs).length > 0) {
       setFieldErrors(errs);
+      const firstKey = Object.keys(errs)[0];
+      const el = panelRef.current?.querySelector<HTMLElement>(`[data-field-key="${firstKey}"]`);
+      el?.focus?.();
       return;
     }
 
@@ -442,14 +481,25 @@ export function AgendaItemContextPanel({
   const selectUserLabel = locale === "bn" ? "— ব্যবহারকারী নির্বাচন করুন —" : "— Select User —";
   const selectBodyLabel = locale === "bn" ? "— গভর্ন্যান্স বডি নির্বাচন করুন —" : "— Select Governance Body —";
   const selectMeetingLabel = locale === "bn" ? "— সভার ধরন নির্বাচন করুন —" : "— Select Meeting Type —";
-  const uLabel = (id: string) => activeUsers.find((u) => u.id === id)?.name ?? selectUserLabel;
-  const uId = (name: string) =>
-    !name || name.startsWith("—") ? "" : activeUsers.find((u) => u.name === name)?.id ?? "";
-  const userNameOpts = [selectUserLabel, ...activeUsers.map((u) => u.name)];
-  const bodyOpts = [
-    selectBodyLabel,
-    ...new Set([...bodyCatalog.map((b) => b.name), ...(metaDraft.committee ? [metaDraft.committee] : [])]),
-  ];
+  const ownerSelection = useMemo(
+    () => buildUserSelectOptions(activeUsers, metaDraft.owner_user_id, selectUserLabel, locale),
+    [activeUsers, metaDraft.owner_user_id, selectUserLabel, locale],
+  );
+  const presenterSelection = useMemo(
+    () => buildUserSelectOptions(activeUsers, metaDraft.presenter_user_id, selectUserLabel, locale),
+    [activeUsers, metaDraft.presenter_user_id, selectUserLabel, locale],
+  );
+  const bodySelection = useMemo(
+    () =>
+      buildGovernanceBodySelectOptions(
+        bodyCatalog,
+        metaDraft.governance_body_id,
+        metaDraft.committee,
+        selectBodyLabel,
+        locale,
+      ),
+    [bodyCatalog, metaDraft.governance_body_id, metaDraft.committee, selectBodyLabel, locale],
+  );
 
   // Canonical confidentiality dropdown options; display legacy "Restricted" cleanly as "Strictly Confidential"
   // while keeping legacy value readable until changed.
@@ -457,6 +507,9 @@ export function AgendaItemContextPanel({
     ? "Strictly Confidential"
     : metaDraft.confidentiality;
   const confidentialityOpts = withCurrentOption(CONFIDENTIALITY_LEVELS, displayedConfValue);
+  const isClassificationHostedEligible = isHostedRecipientEligibleClassification(
+    metaDraft.confidentiality,
+  );
 
   const availableDocs = documents.filter(
     (d) =>
@@ -481,26 +534,25 @@ export function AgendaItemContextPanel({
     <div
       ref={panelRef}
       style={{
-        padding: "10px 14px",
+        padding: "0.625rem 0.875rem",
         borderBottom: "1px solid var(--color-border)",
         backgroundColor: "var(--color-surface)",
         flexShrink: 0,
       }}
     >
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-        <span
+      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.375rem" }}>
+        <p
           style={{
-            fontSize: "0.72rem",
+            margin: 0,
+            fontSize: "0.75rem",
             fontWeight: 700,
             fontVariantNumeric: "tabular-nums",
             color: "var(--color-primary)",
-            padding: "2px 6px",
-            borderRadius: 4,
-            backgroundColor: "var(--color-surface-selected)",
+            flexShrink: 0,
           }}
         >
           {isRootSelected ? "ROOT" : selectedSerial}
-        </span>
+        </p>
         <input
           data-field-key="title"
           aria-label={copy.selectedItemTitleAria}
@@ -520,76 +572,68 @@ export function AgendaItemContextPanel({
               (e.currentTarget as HTMLInputElement).blur();
             }
           }}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            border: fieldErrors.title ? "1px solid var(--color-error)" : "1px solid transparent",
-            borderRadius: 6,
-            padding: "3px 6px",
-            fontSize: "0.9rem",
-            fontWeight: 700,
-            backgroundColor: "transparent",
-            color: "var(--color-text-primary)",
-          }}
+          className={[
+            "studio-input",
+            "studio-input--compact",
+            fieldErrors.title ? "studio-input--error" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          style={{ flex: 1, fontWeight: 700, fontSize: "0.875rem" }}
         />
         {isRootSelected && editable && onEditRecipients && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="xs"
+            leadingIcon={Users}
             onClick={onEditRecipients}
             disabled={saving}
-            style={smallActionBtnStyle}
             title={copy.editRecipients}
           >
-            <Users size={11} aria-hidden="true" />
-            <span>{copy.editRecipients}</span>
-          </button>
+            {copy.editRecipients}
+          </Button>
         )}
       </div>
       {fieldErrors.title && (
-        <div role="alert" style={{ fontSize: "0.72rem", color: "var(--color-error)", marginBottom: 6 }}>
+        <p role="alert" className="studio-field__error" style={{ marginBottom: "0.375rem" }}>
           {fieldErrors.title}
-        </div>
+        </p>
       )}
 
       {/* Single consolidated Attach button + Governance Fields toggle */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem", flexWrap: "wrap" }}>
         <div
           ref={attachMenuRef}
-          style={{ position: "relative", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: "0.75rem", color: "var(--color-text-secondary)" }}
+          style={{ position: "relative", display: "flex", alignItems: "center", gap: "0.375rem", flexWrap: "wrap", fontSize: "0.78rem", color: "var(--color-text-secondary)" }}
         >
-          <Paperclip size={12} aria-hidden="true" />
-          <span>
+          <Paperclip size={13} aria-hidden="true" />
+          <p style={{ margin: 0 }}>
             {locale === "bn" ? "সংযুক্তি" : "Attachments"} ({itemLinks.length + itemStagedAttachments.length})
-          </span>
+          </p>
           {editable && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="xs"
+              trailingIcon={ChevronDown}
               aria-haspopup="menu"
               aria-expanded={attachMenuOpen}
               disabled={saving || docBusy}
               onClick={() => setAttachMenuOpen((o) => !o)}
-              style={smallActionBtnStyle}
             >
-              <span>{locale === "bn" ? "যুক্ত করুন" : "Attach"}</span>
-              <ChevronDown size={11} />
-            </button>
+              {locale === "bn" ? "যুক্ত করুন" : "Attach"}
+            </Button>
           )}
 
           {attachMenuOpen && editable && (
             <div
               role="menu"
+              className="studio-menu"
               style={{
                 position: "absolute",
                 top: "100%",
                 left: 0,
                 marginTop: 4,
-                minWidth: 215,
-                backgroundColor: "var(--color-surface)",
-                border: "1px solid var(--color-border)",
-                borderRadius: 8,
-                boxShadow: "var(--shadow-md)",
-                padding: 4,
-                zIndex: 45,
+                minWidth: 220,
               }}
             >
               <button
@@ -597,13 +641,11 @@ export function AgendaItemContextPanel({
                 role="menuitem"
                 data-testid="attach-upload-new-document"
                 onClick={handleUploadActionClick}
-                style={{
-                  ...menuItemStyle,
-                  opacity: c05Available ? 1 : 0.72,
-                }}
+                className="studio-menu__item"
+                style={{ opacity: c05Available ? 1 : 0.72 }}
               >
-                <Upload size={12} />
-                <span>{locale === "bn" ? "নতুন ডকুমেন্ট আপলোড" : "Upload new document"}</span>
+                <Upload size={13} />
+                <p style={{ margin: 0 }}>{locale === "bn" ? "নতুন ডকুমেন্ট আপলোড" : "Upload new document"}</p>
               </button>
               <button
                 type="button"
@@ -614,181 +656,156 @@ export function AgendaItemContextPanel({
                   setStagingNoticeOpen(false);
                   setPickerOpen((p) => !p);
                 }}
-                style={menuItemStyle}
+                className="studio-menu__item"
               >
-                <BookOpen size={12} />
-                <span>{locale === "bn" ? "লাইব্রেরি থেকে বাছাই" : "Choose from Document Library"}</span>
+                <BookOpen size={13} />
+                <p style={{ margin: 0 }}>{locale === "bn" ? "লাইব্রেরি থেকে বাছাই" : "Choose from Document Library"}</p>
               </button>
             </div>
           )}
         </div>
 
-          <button
-            type="button"
-            onClick={() => setFieldsExpanded((f) => !f)}
-            aria-expanded={fieldsExpanded}
-            style={{
-              border: "none",
-              backgroundColor: "transparent",
-              color: "var(--color-primary)",
-              fontSize: "0.75rem",
-              fontWeight: 600,
-              cursor: "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 3,
-              padding: "2px 4px",
-            }}
-          >
-            {fieldsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            <span>{locale === "bn" ? "আইটেমের তথ্য" : "Item details"}</span>
-          </button>
+        <Button
+          variant="tertiary"
+          size="xs"
+          leadingIcon={fieldsExpanded ? ChevronDown : ChevronRight}
+          onClick={() => setFieldsExpanded((f) => !f)}
+          aria-expanded={fieldsExpanded}
+        >
+          {locale === "bn" ? "আইটেমের তথ্য" : "Item details"}
+        </Button>
       </div>
 
-      {/* Fail-closed C05 Private Upload Staging Notice (never falls back to public Document Library upload) */}
+      {/* Fail-closed C05 Private Upload Staging Notice */}
       {stagingNoticeOpen && !c05Available && (
         <div
           role="status"
           data-testid="c05-staging-unavailable-notice"
-          style={{
-            marginTop: 8,
-            padding: "8px 10px",
-            borderRadius: 6,
-            border: "1px solid var(--color-warning)",
-            backgroundColor: "var(--color-warning-alpha-8)",
-            color: "var(--color-text-primary)",
-            fontSize: "0.74rem",
-            display: "flex",
-            alignItems: "flex-start",
-            gap: 8,
-          }}
+          className="studio-alert studio-alert--warning"
+          style={{ marginTop: "0.5rem", alignItems: "flex-start" }}
         >
-          <AlertCircle size={14} style={{ color: "var(--color-warning)", flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
-          <div style={{ flex: 1 }}>
-            <div style={{ fontWeight: 700, marginBottom: 2 }}>{copy.privateUploadUnavailableTitle}</div>
-            <div style={{ color: "var(--color-text-secondary)", lineHeight: 1.45 }}>
-              {backendCapabilities?.reason || copy.privateUploadUnavailableBody}
+          <div style={{ display: "flex", alignItems: "flex-start", gap: "0.5rem", flex: 1 }}>
+            <AlertCircle size={14} style={{ flexShrink: 0, marginTop: "0.125rem" }} aria-hidden="true" />
+            <div style={{ flex: 1 }}>
+              <h4 style={{ margin: "0 0 0.125rem", fontWeight: 700, fontSize: "0.8125rem" }}>{copy.privateUploadUnavailableTitle}</h4>
+              <p style={{ margin: 0, color: "var(--color-text-secondary)", fontSize: "0.75rem" }}>
+                {backendCapabilities?.reason || copy.privateUploadUnavailableBody}
+              </p>
             </div>
           </div>
-          <button
-            type="button"
-            aria-label="Dismiss staging notice"
+          <IconButton
+            variant="ghost"
+            size="xs"
+            icon={X}
+            label="Dismiss staging notice"
             onClick={() => setStagingNoticeOpen(false)}
-            style={{ border: "none", background: "transparent", cursor: "pointer", padding: 2, color: "var(--color-text-secondary)" }}
-          >
-            <X size={12} />
-          </button>
+          />
         </div>
       )}
 
       {(itemLinks.length > 0 || itemStagedAttachments.length > 0) && (
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.375rem", marginTop: "0.375rem" }}>
           {itemStagedAttachments.map((staged) => (
-            <span
+            <div
               key={`staged-${staged.link_id}`}
               data-testid={`staged-attachment-chip-${staged.upload_id}`}
               data-attachment-origin="staged"
               style={{
                 display: "inline-flex",
                 alignItems: "center",
-                gap: 5,
-                padding: "2px 7px",
-                borderRadius: 5,
+                gap: "0.3125rem",
+                padding: "0.125rem 0.5rem",
+                borderRadius: "var(--radius-sm)",
                 border: "1px dashed var(--color-primary)",
-                backgroundColor: "var(--color-surface-selected)",
-                fontSize: "0.72rem",
+                backgroundColor: "var(--color-surface-secondary)",
+                fontSize: "0.75rem",
                 color: "var(--color-text-primary)",
               }}
             >
-              <FileText size={11} />
-              <span>{staged.file_name}</span>
-              <span style={{ opacity: 0.78 }}>
-                {locale === "bn" ? "ব্যক্তিগত খসড়া" : "Private draft"}
-              </span>
+              <FileText size={12} />
+              <p style={{ margin: 0 }}>{staged.file_name}</p>
+              <p style={{ margin: 0, color: "var(--color-text-secondary)" }}>
+                · {locale === "bn" ? "ব্যক্তিগত খসড়া" : "Private draft"}
+              </p>
               {onPreviewStagedAttachment && (
-                <button
-                  type="button"
-                  aria-label="Preview staged attachment"
+                <IconButton
+                  variant="ghost"
+                  size="xs"
+                  icon={Eye}
+                  label="Preview staged attachment"
                   onClick={() => onPreviewStagedAttachment(staged.upload_id, staged.file_name)}
-                  style={{ border: "none", backgroundColor: "transparent", cursor: "pointer", padding: 2, display: "flex", color: "var(--color-text-secondary)" }}
-                >
-                  <Eye size={11} />
-                </button>
+                />
               )}
               {editable && onUnlinkStagedAttachment && (
-                <button
-                  type="button"
-                  aria-label="Remove staged attachment"
+                <IconButton
+                  variant="ghost"
+                  size="xs"
+                  icon={X}
+                  label="Remove staged attachment"
                   onClick={() => onUnlinkStagedAttachment(selectedItem.id, staged.link_id, staged.upload_id)}
-                  style={{ border: "none", backgroundColor: "transparent", cursor: "pointer", padding: 2, display: "flex", color: "var(--color-text-secondary)" }}
-                >
-                  <X size={11} />
-                </button>
+                />
               )}
-            </span>
+            </div>
           ))}
           {itemLinks.map((link) => {
             const doc = documents.find((d) => d.id === link.document_id || d.doc_id === link.document_id);
             const pinned = doc && link.document_version_id ? resolvePinnedAgendaPreview(doc, link.document_version_id, versions) : undefined;
             return (
-              <span
+              <div
                 key={link.id}
                 data-attachment-origin="library"
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
-                  gap: 5,
-                  padding: "2px 7px",
-                  borderRadius: 5,
+                  gap: "0.3125rem",
+                  padding: "0.125rem 0.5rem",
+                  borderRadius: "var(--radius-sm)",
                   border: "1px solid var(--color-border)",
                   backgroundColor: "var(--color-surface-secondary)",
-                  fontSize: "0.72rem",
+                  fontSize: "0.75rem",
                   color: "var(--color-text-primary)",
                 }}
               >
-                <FileText size={11} />
-                <span>{doc?.doc_name ?? doc?.file_name ?? link.document_id}</span>
-                <span style={{ opacity: 0.7 }}>{pinned ? `v${pinned.version_number}` : "legacy"}</span>
-                <button
-                  type="button"
-                  aria-label="Preview document"
+                <FileText size={12} />
+                <p style={{ margin: 0 }}>{doc?.doc_name ?? doc?.file_name ?? link.document_id}</p>
+                <p style={{ margin: 0, color: "var(--color-text-secondary)" }}>
+                  · {pinned ? `v${pinned.version_number}` : "legacy"}
+                </p>
+                <IconButton
+                  variant="ghost"
+                  size="xs"
+                  icon={Eye}
+                  label="Preview document"
                   onClick={() => onPreviewDocument(selectedItem.id, link.document_id, link.document_version_id)}
-                  style={{ border: "none", backgroundColor: "transparent", cursor: "pointer", padding: 2, display: "flex", color: "var(--color-text-secondary)" }}
-                >
-                  <Eye size={11} />
-                </button>
+                />
                 {editable && (
-                  <button
-                    type="button"
-                    aria-label="Unlink document"
+                  <IconButton
+                    variant="ghost"
+                    size="xs"
+                    icon={X}
+                    label="Unlink document"
                     onClick={() => onUnlinkDocument(selectedItem.id, link.document_id, link.id, link.document_version_id)}
-                    style={{ border: "none", backgroundColor: "transparent", cursor: "pointer", padding: 2, display: "flex", color: "var(--color-text-secondary)" }}
-                  >
-                    <X size={11} />
-                  </button>
+                  />
                 )}
-              </span>
+              </div>
             );
           })}
         </div>
       )}
 
       {pickerOpen && editable && (
-        <div style={{ marginTop: 8, border: "1px solid var(--color-border)", borderRadius: 6, maxHeight: 150, overflowY: "auto", backgroundColor: "var(--color-surface)" }}>
-          <div style={{ padding: "4px 8px", borderBottom: "1px solid var(--color-border-subtle)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+        <div className="studio-dropdown" style={{ marginTop: 8, maxHeight: 180 }}>
+          <div style={{ padding: "6px 8px", borderBottom: "1px solid var(--color-border-subtle)", display: "flex", alignItems: "center", gap: 6 }}>
             <input
               value={docSearch}
               onChange={(e) => setDocSearch(e.target.value)}
               placeholder={locale === "bn" ? "ডকুমেন্ট লাইব্রেরি খুঁজুন…" : "Search document library…"}
-              style={{ flex: 1, border: "none", outline: "none", backgroundColor: "transparent", fontSize: "0.76rem", color: "var(--color-text-primary)" }}
+              className="studio-input studio-input--compact"
+              style={{ flex: 1 }}
             />
-            <button
-              type="button"
-              onClick={() => setPickerOpen(false)}
-              style={{ border: "none", backgroundColor: "transparent", color: "var(--color-primary)", fontSize: "0.72rem", cursor: "pointer", fontWeight: 600 }}
-            >
+            <Button variant="tertiary" size="xs" onClick={() => setPickerOpen(false)}>
               {locale === "bn" ? "বন্ধ" : "Close"}
-            </button>
+            </Button>
           </div>
           {availableDocs.map((doc) => {
             const linked = linkedDocIds.includes(doc.id);
@@ -797,24 +814,18 @@ export function AgendaItemContextPanel({
                 key={doc.id}
                 type="button"
                 onClick={() => onToggleDocumentLink(selectedItem.id, doc.id)}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  width: "100%",
-                  padding: "6px 10px",
-                  border: "none",
-                  borderBottom: "1px solid var(--color-border-subtle)",
-                  backgroundColor: linked ? "var(--color-surface-selected)" : "transparent",
-                  cursor: "pointer",
-                  fontSize: "0.75rem",
-                  color: "var(--color-text-primary)",
-                }}
+                className={[
+                  "studio-dropdown__option",
+                  linked ? "studio-dropdown__option--active" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+                style={{ fontSize: "0.8125rem" }}
               >
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                <p style={{ margin: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {doc.doc_name ?? doc.file_name ?? doc.id}
-                </span>
-                {linked && <Check size={12} style={{ color: "var(--color-primary)" }} />}
+                </p>
+                {linked && <Check size={13} style={{ color: "var(--color-primary)" }} />}
               </button>
             );
           })}
@@ -845,17 +856,26 @@ export function AgendaItemContextPanel({
                 <MiniSelect
                   fieldKey="committee"
                   label={locale === "bn" ? "গভর্ন্যান্স বডি *" : "Governance Body *"}
-                  value={metaDraft.committee || selectBodyLabel}
-                  options={bodyOpts}
+                  value={bodySelection.selectedValue}
+                  options={bodySelection.options}
                   error={fieldErrors.committee}
                   disabled={!editable}
-                  onChange={(v) => {
-                    const nextName = v.startsWith("—") ? "" : v;
-                    const matched = bodyCatalog.find((b) => b.name === nextName);
-                    updateMeta(
-                      { committee: nextName, governance_body_id: matched?.id ?? "" },
-                      "committee",
-                    );
+                  onChange={(nextVal) => {
+                    if (!nextVal || nextVal === LEGACY_UNLINKED_BODY_VALUE) {
+                      updateMeta({ committee: "", governance_body_id: "" }, "committee");
+                      return;
+                    }
+                    if (bodySelection.hasStableIds) {
+                      const matched = bodyCatalog.find((b) => b.id.trim() === nextVal);
+                      if (matched) {
+                        updateMeta(
+                          { committee: matched.name, governance_body_id: matched.id },
+                          "committee",
+                        );
+                      }
+                      return;
+                    }
+                    updateMeta({ committee: nextVal, governance_body_id: "" }, "committee");
                   }}
                 />
                 <MiniSelect
@@ -895,11 +915,11 @@ export function AgendaItemContextPanel({
                 <MiniSelect
                   fieldKey="owner_user_id"
                   label={locale === "bn" ? "স্বত্বাধিকারী *" : "Owner *"}
-                  value={uLabel(metaDraft.owner_user_id)}
-                  options={userNameOpts}
+                  value={metaDraft.owner_user_id}
+                  options={ownerSelection.options}
                   error={fieldErrors.owner_user_id}
                   disabled={!editable}
-                  onChange={(v) => updateMeta({ owner_user_id: uId(v) }, "owner_user_id")}
+                  onChange={(nextId) => updateMeta({ owner_user_id: nextId }, "owner_user_id")}
                 />
               </>
             )}
@@ -928,11 +948,11 @@ export function AgendaItemContextPanel({
                   ? locale === "bn" ? "উপস্থাপক *" : "Presenter *"
                   : locale === "bn" ? "উপস্থাপক" : "Presenter"
               }
-              value={uLabel(metaDraft.presenter_user_id)}
-              options={userNameOpts}
+              value={metaDraft.presenter_user_id}
+              options={presenterSelection.options}
               error={fieldErrors.presenter_user_id}
               disabled={!editable}
-              onChange={(v) => updateMeta({ presenter_user_id: uId(v) }, "presenter_user_id")}
+              onChange={(nextId) => updateMeta({ presenter_user_id: nextId }, "presenter_user_id")}
             />
             <MiniSelect
               fieldKey="priority"
@@ -1002,6 +1022,26 @@ export function AgendaItemContextPanel({
               />
             </div>
           </div>
+          {!isClassificationHostedEligible && (
+            <p
+              role="note"
+              data-testid="panel-classification-eligibility-warning"
+              style={{
+                margin: "0.5rem 0 0",
+                padding: "0.375rem 0.5rem",
+                borderRadius: "var(--radius-xs)",
+                border: "1px solid var(--color-warning)",
+                backgroundColor: "var(--color-warning-alpha-8)",
+                color: "var(--color-on-warning-container)",
+                fontSize: "0.75rem",
+                lineHeight: 1.4,
+              }}
+            >
+              {locale === "bn"
+                ? `বর্তমান সার্ভার যোগ্যতা নীতি Public ও Internal এজেন্ডার জন্য সীমাবদ্ধ। "${metaDraft.confidentiality}" স্বয়ংক্রিয়ভাবে পরিবর্তন করা হবে না।`
+                : `Current server eligibility rules support Public and Internal agendas only. "${metaDraft.confidentiality}" is not automatically downgraded.`}
+            </p>
+          )}
           {editable && (
             <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8, paddingTop: 6, borderTop: "1px solid var(--color-border-subtle)" }}>
               <Button variant="secondary" size="sm" onClick={() => void handleSaveMetadata()} disabled={saving}>
@@ -1033,8 +1073,8 @@ function MiniField({
   type?: string;
 }) {
   return (
-    <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: "0.7rem", color: "var(--color-text-secondary)" }}>
-      <span>{label}</span>
+    <label className="studio-field">
+      <p className="studio-field__label" style={{ margin: 0 }}>{label}</p>
       <input
         data-field-key={fieldKey}
         aria-invalid={Boolean(error)}
@@ -1043,16 +1083,15 @@ function MiniField({
         value={value}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
-        style={{
-          border: `1px solid ${error ? "var(--color-error)" : "var(--color-border)"}`,
-          borderRadius: 5,
-          padding: "4px 7px",
-          fontSize: "0.76rem",
-          backgroundColor: disabled ? "var(--color-input-disabled)" : "var(--color-input-background)",
-          color: "var(--color-text-primary)",
-        }}
+        className={[
+          "studio-input",
+          "studio-input--compact",
+          error ? "studio-input--error" : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
       />
-      {error && <span style={{ color: "var(--color-error)" }}>{error}</span>}
+      {error && <p className="studio-field__error" style={{ margin: 0 }}>{error}</p>}
     </label>
   );
 }
@@ -1069,36 +1108,38 @@ function MiniSelect({
   fieldKey?: string;
   label: string;
   value: string;
-  options: readonly string[];
+  options: readonly (string | GovernanceSelectOption)[];
   onChange: (v: string) => void;
   disabled?: boolean;
   error?: string;
 }) {
   return (
-    <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: "0.7rem", color: "var(--color-text-secondary)" }}>
-      <span>{label}</span>
+    <label className="studio-field">
+      <p className="studio-field__label" style={{ margin: 0 }}>{label}</p>
       <select
         data-field-key={fieldKey}
         aria-invalid={Boolean(error)}
         value={value}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
-        style={{
-          border: `1px solid ${error ? "var(--color-error)" : "var(--color-border)"}`,
-          borderRadius: 5,
-          padding: "4px 6px",
-          fontSize: "0.76rem",
-          backgroundColor: disabled ? "var(--color-input-disabled)" : "var(--color-input-background)",
-          color: "var(--color-text-primary)",
-        }}
+        className={[
+          "studio-select",
+          "studio-select--compact",
+          error ? "studio-select--error" : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
       >
-        {options.map((opt) => (
-          <option key={opt} value={opt}>
-            {opt}
-          </option>
-        ))}
+        {options.map((opt) => {
+          const item = typeof opt === "string" ? { value: opt, label: opt, disabled: false } : opt;
+          return (
+            <option key={item.value || "__empty__"} value={item.value} disabled={item.disabled}>
+              {item.label}
+            </option>
+          );
+        })}
       </select>
-      {error && <span style={{ color: "var(--color-error)" }}>{error}</span>}
+      {error && <p className="studio-field__error" style={{ margin: 0 }}>{error}</p>}
     </label>
   );
 }
@@ -1108,31 +1149,3 @@ function withCurrentOption(options: readonly string[], current?: string | null):
   if (!trimmed || options.includes(trimmed)) return [...options];
   return [...options, trimmed];
 }
-
-const smallActionBtnStyle: React.CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 4,
-  padding: "3px 8px",
-  borderRadius: 5,
-  border: "1px solid var(--color-border)",
-  backgroundColor: "var(--color-surface)",
-  color: "var(--color-text-primary)",
-  fontSize: "0.72rem",
-  cursor: "pointer",
-};
-
-const menuItemStyle: React.CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 7,
-  width: "100%",
-  textAlign: "left",
-  padding: "6px 10px",
-  border: "none",
-  borderRadius: 5,
-  backgroundColor: "transparent",
-  color: "var(--color-text-primary)",
-  fontSize: "0.76rem",
-  cursor: "pointer",
-};

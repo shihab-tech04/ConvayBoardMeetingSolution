@@ -50,12 +50,12 @@ export function ThemeOptionCard({ theme, selected, onSelect }: ThemeOptionCardPr
         <ColorSwatchGroup colors={[theme.primary, theme.secondary, theme.accent]} />
         <SelectedCheckmark visible={selected} color={theme.primary} />
       </div>
-      <span
-        className={`text-[12px] leading-[1.3] ${selected ? 'font-semibold' : 'font-medium'}`}
+      <p
+        className={`text-[0.75rem] leading-[1.3] m-0 ${selected ? 'font-semibold' : 'font-medium'}`}
         style={{ color: selected ? theme.primary : "var(--color-text-primary)" }}
       >
         {theme.name}
-      </span>
+      </p>
     </button>
   );
 }

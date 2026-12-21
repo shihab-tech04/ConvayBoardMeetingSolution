@@ -5,6 +5,8 @@ import { toast } from "sonner";
 import { useOrgUnitRegistry, generateId, type OrgUnit } from "../../data/boardMeetingData";
 import { SConfirmModal } from "../../components/modals/SConfirmModal";
 import { AppModal } from "../../components/modals/AppModal";
+import { Button } from "../../components/buttons/Button";
+import { IconButton } from "../../components/buttons/IconButton";
 import { AppTextField } from "../../components/forms/AppTextField";
 import { AppSelectField } from "../../components/forms/AppSelectField";
 
@@ -128,19 +130,19 @@ function OrgUnitFormModal({ open, unit, units, onClose, onSave }: OrgUnitFormMod
       icon={<Building2 size={15} />}
       size="lg"
       footer={
-        <>
-          <button onClick={onClose} style={{ padding: "6px 16px", borderRadius: 8, background: "var(--color-muted)", border: "1px solid var(--color-border)", cursor: "pointer", fontSize: "0.82rem" }}>Cancel</button>
-          <button onClick={handleSave} style={{ padding: "6px 16px", borderRadius: 8, background: "var(--color-primary)", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.82rem", fontWeight: 600 }}>
+        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", width: "100%" }}>
+          <Button variant="secondary" size="md" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" size="md" onClick={handleSave}>
             {unit ? "Save Changes" : "Add Unit"}
-          </button>
-        </>
+          </Button>
+        </div>
       }
     >
       <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem" }}>
           <div>
             <AppTextField id="ouf-name" label="Unit Name" value={unitName} onChange={v => { setUnitName(v); setErrors(e => ({ ...e, unitName: "" })); }} required autoComplete="off" />
-            {errors.unitName && <p style={{ color: "#ef4444", fontSize: "0.73rem", marginTop: 3 }}>{errors.unitName}</p>}
+            {errors.unitName && <p style={{ color: "var(--color-error)", fontSize: "0.75rem", marginTop: 3 }}>{errors.unitName}</p>}
           </div>
           <AppSelectField id="ouf-type" label="Unit Type" value={unitType} onChange={setUnitType} options={UNIT_TYPES} required />
           <div>
@@ -154,12 +156,12 @@ function OrgUnitFormModal({ open, unit, units, onClose, onSave }: OrgUnitFormMod
                 setErrors(e => ({ ...e, parentId: "" }));
               }}
               options={parentOptions.map(o => o.label)}
-              helper={selectedParent ? `Type: ${selectedParent.unit_type}` : "Leave blank for a top-level unit"}
+              helper={selectedParent ? `Type: ${selectedParent.unit_type}` : undefined}
             />
-            {errors.parentId && <p style={{ color: "#ef4444", fontSize: "0.73rem", marginTop: 3 }}>{errors.parentId}</p>}
+            {errors.parentId && <p style={{ color: "var(--color-error)", fontSize: "0.75rem", marginTop: 3 }}>{errors.parentId}</p>}
           </div>
           <AppTextField id="ouf-head" label="Unit Head" value={head} onChange={setHead} placeholder="Name of unit head" />
-          <AppTextField id="ouf-code" label="Unit Code" value={code} onChange={setCode} placeholder="e.g. FIN, OPS" helper="Short identifier" />
+          <AppTextField id="ouf-code" label="Unit Code" value={code} onChange={setCode} placeholder="e.g. FIN, OPS" />
           <AppSelectField id="ouf-status" label="Status" value={status} onChange={setStatus} options={["Active", "Inactive"]} />
         </div>
       </div>
@@ -215,19 +217,13 @@ function OrgUnitTreeNode({ node, onEdit, onDelete }: { node: TreeNode; onEdit: (
         <span style={{ fontSize: "0.78rem", color: "var(--color-muted-foreground)", textAlign: "center" }}>{node.member_count}</span>
         {/* Status */}
         <span style={{
-          fontSize: "0.68rem", fontWeight: 700, padding: "2px 8px", borderRadius: 999,
-          background: node.status === "Active" ? "#22c55e22" : "#6b728022",
-          color: node.status === "Active" ? "#22c55e" : "#6b7280",
-          border: `1px solid ${node.status === "Active" ? "#22c55e44" : "#6b728044"}`,
+          fontSize: "0.75rem", fontWeight: 600,
+          color: node.status === "Active" ? "var(--color-success)" : "var(--color-text-secondary)",
         }}>{node.status}</span>
         {/* Actions */}
-        <div style={{ display: "flex", gap: "0.3rem", justifyContent: "flex-end" }}>
-          <button onClick={() => onEdit(node)} style={{ padding: "3px 7px", borderRadius: 6, background: "var(--color-muted)", border: "1px solid var(--color-border)", cursor: "pointer", color: "var(--color-foreground)", display: "flex", alignItems: "center" }} title="Edit">
-            <Pencil size={11} />
-          </button>
-          <button onClick={() => onDelete(node)} style={{ padding: "3px 7px", borderRadius: 6, background: "#fee2e2", border: "1px solid #fecaca", cursor: "pointer", color: "#ef4444", display: "flex", alignItems: "center" }} title="Delete">
-            <Trash2 size={11} />
-          </button>
+        <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
+          <IconButton icon={Pencil} size="xs" variant="default" label={`Edit ${node.unit_name}`} onClick={() => onEdit(node)} />
+          <IconButton icon={Trash2} size="xs" variant="danger" label={`Delete ${node.unit_name}`} onClick={() => onDelete(node)} />
         </div>
       </div>
       {expanded && hasChildren && (
@@ -304,44 +300,35 @@ export function ApprovalListPage() {
   return (
     <div style={{ padding: "1.5rem", maxWidth: 1200, margin: "0 auto" }}>
       {/* Header */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "1.25rem", flexWrap: "wrap", gap: "0.75rem" }}>
-        <div>
-          <h1 style={{ fontSize: "1.1rem", fontWeight: 700, color: "var(--color-foreground)", margin: 0 }}>Organization Structure</h1>
-          <p style={{ fontSize: "0.82rem", color: "var(--color-muted-foreground)", margin: "0.2rem 0 0" }}>
-            Manage organizational units, branches, divisions, and departments.
-          </p>
-        </div>
-        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-          {/* View toggle */}
-          <div style={{ display: "flex", borderRadius: 8, overflow: "hidden", border: "1px solid var(--color-border)" }}>
-            <button onClick={() => setViewMode("tree")} style={{ padding: "6px 12px", background: viewMode === "tree" ? "var(--color-primary)" : "var(--color-card)", color: viewMode === "tree" ? "#fff" : "var(--color-foreground)", border: "none", cursor: "pointer", fontSize: "0.78rem", display: "flex", alignItems: "center", gap: 4 }}>
-              <Network size={13} /> Tree
-            </button>
-            <button onClick={() => setViewMode("list")} style={{ padding: "6px 12px", background: viewMode === "list" ? "var(--color-primary)" : "var(--color-card)", color: viewMode === "list" ? "#fff" : "var(--color-foreground)", border: "none", cursor: "pointer", fontSize: "0.78rem", display: "flex", alignItems: "center", gap: 4 }}>
-              <List size={13} /> List
-            </button>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem", flexWrap: "wrap", gap: "0.75rem" }}>
+        <h1 style={{ fontSize: "1.1rem", fontWeight: 700, color: "var(--color-text-primary)", margin: 0 }}>Organization Structure</h1>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ display: "inline-flex", gap: 4 }}>
+            <Button variant={viewMode === "tree" ? "primary" : "secondary"} size="md" leadingIcon={Network} onClick={() => setViewMode("tree")}>
+              Tree
+            </Button>
+            <Button variant={viewMode === "list" ? "primary" : "secondary"} size="md" leadingIcon={List} onClick={() => setViewMode("list")}>
+              List
+            </Button>
           </div>
-          <button
-            onClick={handleAdd}
-            style={{ padding: "7px 14px", borderRadius: 8, background: "var(--color-primary)", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.82rem", fontWeight: 600, display: "flex", alignItems: "center", gap: 5 }}
-          >
-            <Plus size={14} /> Add Unit
-          </button>
+          <Button variant="primary" size="md" leadingIcon={Plus} onClick={handleAdd}>
+            Add Unit
+          </Button>
         </div>
       </div>
 
       {/* KPI row */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: "0.75rem", marginBottom: "1.25rem" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: "0.75rem", marginBottom: "1rem" }}>
         {[
-          { label: "Total Units", value: total, color: "var(--color-primary)" },
-          { label: "Active",      value: active,    color: "#22c55e" },
-          { label: "Branches",   value: branches,  color: "#3b82f6" },
-          { label: "Divisions",  value: divisions, color: "#8b5cf6" },
-          { label: "Departments",value: depts,     color: "#06b6d4" },
+          { label: "Total Units", value: total },
+          { label: "Active",      value: active },
+          { label: "Branches",   value: branches },
+          { label: "Divisions",  value: divisions },
+          { label: "Departments",value: depts },
         ].map(k => (
           <div key={k.label} style={{ background: "var(--color-card)", border: "1px solid var(--color-border)", borderRadius: 10, padding: "0.85rem 1rem" }}>
-            <div style={{ fontSize: "1.5rem", fontWeight: 700, color: k.color }}>{k.value}</div>
-            <div style={{ fontSize: "0.72rem", color: "var(--color-muted-foreground)", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.04em" }}>{k.label}</div>
+            <div style={{ fontSize: "1.35rem", fontWeight: 700, color: "var(--color-text-primary)", fontVariantNumeric: "tabular-nums" }}>{k.value}</div>
+            <div style={{ fontSize: "0.75rem", color: "var(--color-text-secondary)", fontWeight: 500, marginTop: 2 }}>{k.label}</div>
           </div>
         ))}
       </div>
@@ -351,7 +338,7 @@ export function ApprovalListPage() {
         {viewMode === "tree" ? (
           <>
             {/* Tree header */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 110px 140px 70px 80px 88px", padding: "0.5rem 0.75rem", background: "var(--color-muted)", borderBottom: "1px solid var(--color-border)", fontSize: "0.72rem", fontWeight: 700, color: "var(--color-muted-foreground)", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 110px 140px 70px 80px 88px", padding: "0.6rem 0.75rem", background: "var(--color-muted)", borderBottom: "1px solid var(--color-border)", fontSize: "0.75rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>
               <span style={{ paddingLeft: "1.5rem" }}>Unit Name</span>
               <span>Type</span>
               <span>Head</span>
@@ -360,9 +347,9 @@ export function ApprovalListPage() {
               <span style={{ textAlign: "right" }}>Actions</span>
             </div>
             {tree.length === 0 ? (
-              <div style={{ padding: "3rem", textAlign: "center", color: "var(--color-muted-foreground)" }}>
-                <Building2 size={40} style={{ margin: "0 auto 1rem", opacity: 0.3, display: "block" }} />
-                <p>No organization units yet. Click "Add Unit" to create the first one.</p>
+              <div style={{ padding: "2.5rem", textAlign: "center", color: "var(--color-text-secondary)" }}>
+                <Building2 size={32} style={{ margin: "0 auto 0.75rem", opacity: 0.35, display: "block" }} />
+                <p style={{ margin: 0, fontSize: "0.85rem" }}>No organization units yet.</p>
               </div>
             ) : tree.map(node => (
               <OrgUnitTreeNode key={node.id} node={node} onEdit={handleEdit} onDelete={handleDeleteClick} />
@@ -374,7 +361,7 @@ export function ApprovalListPage() {
             <thead>
               <tr style={{ background: "var(--color-muted)", borderBottom: "1px solid var(--color-border)" }}>
                 {["Unit Name", "Type", "Parent Unit", "Head", "Members", "Status", "Actions"].map(h => (
-                  <th key={h} style={{ padding: "0.5rem 0.75rem", textAlign: "left", fontSize: "0.72rem", fontWeight: 700, color: "var(--color-muted-foreground)", textTransform: "uppercase", letterSpacing: "0.05em" }}>{h}</th>
+                  <th key={h} style={{ padding: "0.6rem 0.75rem", textAlign: "left", fontSize: "0.75rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>{h}</th>
                 ))}
               </tr>
             </thead>
@@ -383,18 +370,18 @@ export function ApprovalListPage() {
                 <tr key={u.id} style={{ borderBottom: "1px solid var(--color-border)" }}>
                   <td style={{ padding: "0.5rem 0.75rem", fontWeight: 600 }}>{u.unit_name}</td>
                   <td style={{ padding: "0.5rem 0.75rem" }}>{u.unit_type}</td>
-                  <td style={{ padding: "0.5rem 0.75rem", color: "var(--color-muted-foreground)" }}>{u.parent_unit || "—"}</td>
+                  <td style={{ padding: "0.5rem 0.75rem", color: "var(--color-text-secondary)" }}>{u.parent_unit || "—"}</td>
                   <td style={{ padding: "0.5rem 0.75rem" }}>{u.head || "—"}</td>
                   <td style={{ padding: "0.5rem 0.75rem" }}>{u.member_count}</td>
                   <td style={{ padding: "0.5rem 0.75rem" }}>
-                    <span style={{ fontSize: "0.7rem", fontWeight: 700, padding: "2px 8px", borderRadius: 999, background: u.status === "Active" ? "#22c55e22" : "#6b728022", color: u.status === "Active" ? "#22c55e" : "#6b7280", border: `1px solid ${u.status === "Active" ? "#22c55e44" : "#6b728044"}` }}>
+                    <span style={{ fontSize: "0.75rem", fontWeight: 600, color: u.status === "Active" ? "var(--color-success)" : "var(--color-text-secondary)" }}>
                       {u.status}
                     </span>
                   </td>
                   <td style={{ padding: "0.5rem 0.75rem" }}>
-                    <div style={{ display: "flex", gap: "0.3rem" }}>
-                      <button onClick={() => handleEdit(u)} style={{ padding: "3px 8px", borderRadius: 6, background: "var(--color-muted)", border: "1px solid var(--color-border)", cursor: "pointer", fontSize: "0.75rem" }}>Edit</button>
-                      <button onClick={() => handleDeleteClick(u)} style={{ padding: "3px 8px", borderRadius: 6, background: "#fee2e2", border: "1px solid #fecaca", cursor: "pointer", color: "#ef4444", fontSize: "0.75rem" }}>Delete</button>
+                    <div style={{ display: "flex", gap: 4 }}>
+                      <Button variant="secondary" size="xs" onClick={() => handleEdit(u)}>Edit</Button>
+                      <Button variant="destructive-subtle" size="xs" onClick={() => handleDeleteClick(u)}>Delete</Button>
                     </div>
                   </td>
                 </tr>

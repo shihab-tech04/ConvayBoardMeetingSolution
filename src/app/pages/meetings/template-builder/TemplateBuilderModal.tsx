@@ -23,6 +23,7 @@ import { toast } from "sonner";
 import { AppModal } from "../../../components/modals/AppModal";
 import { SConfirmModal } from "../../../components/modals/SConfirmModal";
 import { Button } from "../../../components/buttons/Button";
+import { IconButton } from "../../../components/buttons/IconButton";
 import { AppTextField } from "../../../components/forms/AppTextField";
 import { AppSelectField } from "../../../components/forms/AppSelectField";
 import { AppSearchField } from "../../../components/forms/AppSearchField";
@@ -777,7 +778,6 @@ export function TemplateBuilderModal({
       <AppModal
         open={open}
         title={modalTitle}
-        subtitle="Configure the workflow steps, sections, and fields used when creating meetings from this template."
         fullPage
         onClose={requestClose}
         footer={
@@ -1171,28 +1171,26 @@ export function TemplateBuilderModal({
                         </div>
                       </div>
                       {editorMode !== "view" && (
-                        <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
-                          <Button
+                        <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                          <IconButton
+                            icon={ArrowUp}
                             variant="ghost"
-                            size="sm"
-                            aria-label={`Move section ${section.title} up`}
+                            size="xs"
+                            label={`Move section ${section.title} up`}
                             disabled={secIdx === 0}
                             onClick={() => handleMoveSection(secIdx, -1)}
-                          >
-                            <ArrowUp size={13} aria-hidden="true" />
-                          </Button>
-                          <Button
+                          />
+                          <IconButton
+                            icon={ArrowDown}
                             variant="ghost"
-                            size="sm"
-                            aria-label={`Move section ${section.title} down`}
+                            size="xs"
+                            label={`Move section ${section.title} down`}
                             disabled={secIdx === activeStep.sections.length - 1}
                             onClick={() => handleMoveSection(secIdx, 1)}
-                          >
-                            <ArrowDown size={13} aria-hidden="true" />
-                          </Button>
+                          />
                           <Button
                             variant="ghost"
-                            size="sm"
+                            size="xs"
                             leadingIcon={Pencil}
                             onClick={() =>
                               setSectionModalState({
@@ -1206,20 +1204,14 @@ export function TemplateBuilderModal({
                             Edit
                           </Button>
                           {activeStep.sections.length > 0 && (
-                            <Button
+                            <IconButton
+                              icon={Trash2}
                               variant="ghost"
-                              size="sm"
-                              aria-label={`Remove section ${section.title}`}
+                              size="xs"
+                              label={`Remove section ${section.title}`}
                               disabled={section.fields.some((f) => f.locked)}
-                              title={
-                                section.fields.some((f) => f.locked)
-                                  ? "Contains mandatory workflow bindings"
-                                  : `Remove section ${section.title}`
-                              }
                               onClick={() => handleRemoveSection(section.id)}
-                            >
-                              <Trash2 size={13} aria-hidden="true" />
-                            </Button>
+                            />
                           )}
                         </div>
                       )}
@@ -1250,28 +1242,27 @@ export function TemplateBuilderModal({
 
                               {editorMode !== "view" && (
                                 <div className="tpl-builder__field-actions">
-                                  <Button
+                                  <IconButton
+                                    icon={ArrowLeft}
                                     variant="ghost"
-                                    size="sm"
-                                    aria-label={`Move ${field.label} earlier`}
+                                    size="xs"
+                                    label={`Move ${field.label} earlier`}
                                     disabled={fIdx === 0}
                                     onClick={() => handleMoveFieldInSection(section.id, fIdx, -1)}
-                                  >
-                                    <ArrowLeft size={12} aria-hidden="true" />
-                                  </Button>
-                                  <Button
+                                  />
+                                  <IconButton
+                                    icon={ArrowRight}
                                     variant="ghost"
-                                    size="sm"
-                                    aria-label={`Move ${field.label} later`}
+                                    size="xs"
+                                    label={`Move ${field.label} later`}
                                     disabled={fIdx === section.fields.length - 1}
                                     onClick={() => handleMoveFieldInSection(section.id, fIdx, 1)}
-                                  >
-                                    <ArrowRight size={12} aria-hidden="true" />
-                                  </Button>
-                                  <Button
+                                  />
+                                  <IconButton
+                                    icon={Pencil}
                                     variant="ghost"
-                                    size="sm"
-                                    aria-label={`Edit field ${field.label}`}
+                                    size="xs"
+                                    label={`Edit field ${field.label}`}
                                     onClick={() =>
                                       setFieldModalState({
                                         open: true,
@@ -1281,23 +1272,15 @@ export function TemplateBuilderModal({
                                         field,
                                       })
                                     }
-                                  >
-                                    <Pencil size={12} aria-hidden="true" />
-                                  </Button>
-                                  <Button
+                                  />
+                                  <IconButton
+                                    icon={Trash2}
                                     variant="ghost"
-                                    size="sm"
-                                    aria-label={`Remove field ${field.label}`}
+                                    size="xs"
+                                    label={`Remove field ${field.label}`}
                                     disabled={Boolean(field.locked)}
-                                    title={
-                                      field.locked
-                                        ? "Mandatory workflow binding cannot be removed"
-                                        : `Remove field ${field.label}`
-                                    }
                                     onClick={() => handleRemoveField(section.id, field.id)}
-                                  >
-                                    <Trash2 size={12} aria-hidden="true" />
-                                  </Button>
+                                  />
                                 </div>
                               )}
                             </div>
@@ -1396,7 +1379,6 @@ export function TemplateBuilderModal({
       <AppModal
         open={templatesTrayOpen && editorMode !== "view"}
         title="Starter Templates"
-        subtitle="Load the built-in 5-step board preset or copy the structure of any authorized template."
         size="md"
         layer="top"
         onClose={() => setTemplatesTrayOpen(false)}

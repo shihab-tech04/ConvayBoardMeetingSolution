@@ -3,9 +3,9 @@
 .status-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
-  border-radius: 999px;
+  gap: 0.3125rem;
+  padding: 0.1875rem 0.5625rem;
+  border-radius: 9999px;
   font-size: var(--text-badge-size);
   font-weight: 600;
   line-height: 1.25;
@@ -60,10 +60,10 @@
 [class*="shell-save-badge"] {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
+  gap: 0.3125rem;
+  padding: 0.1875rem 0.5625rem;
+  border-radius: 9999px;
+  font-size: var(--text-badge-size);
   font-weight: 600;
   white-space: nowrap;
 }

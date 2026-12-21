@@ -111,7 +111,7 @@ export function AgendaDocumentRenderer({
   const isInteractive = Boolean(onSelectItem) && !compactThumbnail;
 
   const rootSelected = isInteractive && selectedItemId === effectiveRoot.id;
-  const pagePadding = compactThumbnail ? "16px 18px" : isCompact ? "22px 26px" : "36px 44px";
+  const pagePadding = compactThumbnail ? "1rem 1.125rem" : isCompact ? "1.375rem 1.625rem" : "2.25rem 2.75rem";
 
   const renderLinks = (agendaId: string) => {
     const projected = attachmentsFor(agendaId);
@@ -119,60 +119,60 @@ export function AgendaDocumentRenderer({
     return (
       <div
         style={{
-          marginTop: 8,
+          marginTop: "0.5rem",
           display: "flex",
           flexWrap: "wrap",
-          gap: 6,
+          gap: "0.375rem",
           alignItems: "center",
         }}
       >
         {projected.map((att) => {
           if (att.origin === "staged") {
             return (
-              <span
+              <div
                 key={`staged-${att.link_id}`}
                 data-attachment-origin="staged"
                 data-upload-id={att.upload_id}
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
-                  gap: 4,
-                  fontSize: "0.73rem",
-                  padding: "2px 8px",
-                  borderRadius: 4,
+                  gap: "0.25rem",
+                  fontSize: "0.75rem",
+                  padding: "0.125rem 0.5rem",
+                  borderRadius: "var(--radius-xs)",
                   border: "1px dashed var(--color-primary)",
                   background: "var(--color-surface-selected)",
                   color: "var(--color-text-primary)",
                 }}
               >
                 <FileText size={11} aria-hidden="true" />
-                <span>{att.file_name}</span>
-                <span style={{ fontVariantNumeric: "tabular-nums", opacity: 0.85 }}>
+                <p style={{ margin: 0 }}>{att.file_name}</p>
+                <p style={{ margin: 0, fontVariantNumeric: "tabular-nums", opacity: 0.85 }}>
                   ({locale === "bn" ? "ব্যক্তিগত খসড়া" : "Private draft"})
-                </span>
-              </span>
+                </p>
+              </div>
             );
           }
           return (
-            <span
+            <div
               key={`library-${att.link_id}`}
               data-attachment-origin="library"
               style={{
                 display: "inline-flex",
                 alignItems: "center",
-                gap: 4,
-                fontSize: "0.73rem",
-                padding: "2px 8px",
-                borderRadius: 4,
+                gap: "0.25rem",
+                fontSize: "0.75rem",
+                padding: "0.125rem 0.5rem",
+                borderRadius: "var(--radius-xs)",
                 border: "1px solid var(--color-border)",
                 background: "var(--color-surface-secondary)",
                 color: "var(--color-text-secondary)",
               }}
             >
               <FileText size={11} aria-hidden="true" />
-              <span>{att.file_name}</span>
-              <span style={{ fontVariantNumeric: "tabular-nums", opacity: 0.8 }}>({att.version_label})</span>
-            </span>
+              <p style={{ margin: 0 }}>{att.file_name}</p>
+              <p style={{ margin: 0, fontVariantNumeric: "tabular-nums", opacity: 0.8 }}>({att.version_label})</p>
+            </div>
           );
         })}
       </div>
@@ -217,19 +217,19 @@ export function AgendaDocumentRenderer({
         style={{
           display: "grid",
           gridTemplateColumns: isCompact
-            ? "repeat(auto-fit, minmax(110px, 1fr))"
-            : "repeat(auto-fit, minmax(128px, 1fr))",
-          gap: isCompact ? "3px 10px" : "4px 14px",
-          margin: "6px 0 0",
-          padding: "5px 0",
+            ? "repeat(auto-fit, minmax(7rem, 1fr))"
+            : "repeat(auto-fit, minmax(8rem, 1fr))",
+          gap: isCompact ? "0.2rem 0.625rem" : "0.25rem 0.875rem",
+          margin: "0.375rem 0 0",
+          padding: "0.3125rem 0",
           borderTop: "1px solid var(--color-border-subtle)",
           borderBottom: isRootItem ? "1px solid var(--color-border-subtle)" : "none",
-          fontSize: isCompact ? "0.71rem" : "0.74rem",
+          fontSize: isCompact ? "0.75rem" : "0.78rem",
         }}
       >
         {populated.map(([label, value]) => (
-          <div key={label} style={{ minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "2px 5px" }}>
-            <dt style={{ color: "var(--color-text-muted)", fontWeight: 600, fontSize: "0.67rem", textTransform: "uppercase", letterSpacing: "0.03em" }}>
+          <div key={label} style={{ minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "0.125rem 0.3125rem" }}>
+            <dt style={{ color: "var(--color-text-muted)", fontWeight: 600, fontSize: "0.72rem" }}>
               {label}:
             </dt>
             <dd style={{ margin: 0, color: "var(--color-text-primary)", fontWeight: 500, fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere" }}>
@@ -246,33 +246,33 @@ export function AgendaDocumentRenderer({
     return (
       <div
         style={{
-          marginTop: 8,
-          paddingTop: 6,
+          marginTop: "0.5rem",
+          paddingTop: "0.375rem",
           borderTop: "1px dashed var(--color-border-subtle)",
           display: "grid",
-          gap: "4px 14px",
+          gap: "0.25rem 0.875rem",
           gridTemplateColumns: item.proposed_decision?.trim() && item.financial_impact?.trim() ? "1fr 1fr" : "1fr",
-          fontSize: "0.78rem",
+          fontSize: "0.8rem",
         }}
       >
         {item.proposed_decision?.trim() && (
           <div style={{ minWidth: 0 }}>
-            <span style={{ fontWeight: 700, fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.03em", color: "var(--color-text-secondary)", display: "inline-flex", alignItems: "center", gap: 4, marginRight: 6 }}>
+            <p style={{ margin: "0 0 0.125rem", fontWeight: 700, fontSize: "0.75rem", color: "var(--color-text-secondary)", display: "inline-flex", alignItems: "center", gap: "0.25rem", marginRight: "0.375rem" }}>
               <Vote size={11} aria-hidden="true" /> {locale === "bn" ? "প্রস্তাবিত সিদ্ধান্ত:" : "Proposed Decision:"}
-            </span>
-            <span style={{ color: "var(--color-text-primary)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+            </p>
+            <p style={{ margin: 0, display: "inline", color: "var(--color-text-primary)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
               {item.proposed_decision}
-            </span>
+            </p>
           </div>
         )}
         {item.financial_impact?.trim() && (
           <div style={{ minWidth: 0 }}>
-            <span style={{ fontWeight: 700, fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.03em", color: "var(--color-text-secondary)", display: "inline-flex", alignItems: "center", gap: 4, marginRight: 6 }}>
+            <p style={{ margin: "0 0 0.125rem", fontWeight: 700, fontSize: "0.75rem", color: "var(--color-text-secondary)", display: "inline-flex", alignItems: "center", gap: "0.25rem", marginRight: "0.375rem" }}>
               <DollarSign size={11} aria-hidden="true" /> {locale === "bn" ? "আর্থিক প্রভাব:" : "Financial Impact:"}
-            </span>
-            <span style={{ color: "var(--color-text-primary)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+            </p>
+            <p style={{ margin: 0, display: "inline", color: "var(--color-text-primary)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
               {item.financial_impact}
-            </span>
+            </p>
           </div>
         )}
       </div>
@@ -286,7 +286,7 @@ export function AgendaDocumentRenderer({
       data-template-revision={studioMeta.template_revision}
       style={{
         boxSizing: "border-box",
-        width: compactThumbnail ? "100%" : "min(920px, 100%)",
+        width: compactThumbnail ? "100%" : "min(57.5rem, 100%)",
         margin: "0 auto",
         background: "var(--color-surface)",
         color: "var(--color-text-primary)",
@@ -294,7 +294,7 @@ export function AgendaDocumentRenderer({
           ? "2px solid var(--color-border-strong)"
           : "1px solid var(--color-border)",
         borderTop: isModern ? "4px solid var(--color-primary)" : undefined,
-        borderRadius: compactThumbnail ? 8 : isFormal ? 4 : 10,
+        borderRadius: compactThumbnail ? "var(--radius-md)" : isFormal ? "var(--radius-xs)" : "var(--radius-lg)",
         boxShadow: "var(--shadow-sm)",
         padding: pagePadding,
         transform: zoom !== 1 ? `scale(${zoom})` : undefined,
@@ -316,9 +316,9 @@ export function AgendaDocumentRenderer({
         style={{
           position: "relative",
           cursor: isInteractive ? "pointer" : "default",
-          padding: rootSelected ? "8px 10px" : "2px 2px 10px",
-          margin: rootSelected ? "-4px -8px 12px" : "0 0 12px",
-          borderRadius: rootSelected ? 6 : 0,
+          padding: rootSelected ? "0.5rem 0.625rem" : "0.125rem 0.125rem 0.625rem",
+          margin: rootSelected ? "-0.25rem -0.5rem 0.75rem" : "0 0 0.75rem",
+          borderRadius: rootSelected ? "var(--radius-sm)" : 0,
           borderLeft: rootSelected ? "3px solid var(--color-primary)" : undefined,
           background: rootSelected ? "var(--color-surface-selected)" : "transparent",
           borderBottom: isModern
@@ -334,36 +334,36 @@ export function AgendaDocumentRenderer({
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
-            gap: 8,
+            gap: "0.5rem",
             flexWrap: "wrap",
-            marginBottom: 6,
-            fontSize: "0.72rem",
+            marginBottom: "0.375rem",
+            fontSize: "0.75rem",
             color: "var(--color-text-secondary)",
             fontVariantNumeric: "tabular-nums",
           }}
         >
-          <span style={{ fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: "var(--color-primary)", overflowWrap: "anywhere" }}>
+          <p style={{ margin: 0, fontWeight: 700, color: "var(--color-primary)", overflowWrap: "anywhere" }}>
             {effectiveRoot.committee || (locale === "bn" ? "বোর্ড গভর্ন্যান্স এজেন্ডা" : "Board Governance Agenda")} · {locale === "bn" ? tpl.titleBn : tpl.title}
-          </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-            <span>{locale === "bn" ? `সংস্করণ v${studioMeta.business_version}` : `Version v${studioMeta.business_version}`}</span>
-            <span>·</span>
-            <span>{effectiveRoot.approval_status || "Draft"}</span>
+          </p>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: "0.375rem", flexWrap: "wrap" }}>
+            <p style={{ margin: 0 }}>{locale === "bn" ? `সংস্করণ v${studioMeta.business_version}` : `Version v${studioMeta.business_version}`}</p>
+            <p style={{ margin: 0 }}>·</p>
+            <p style={{ margin: 0 }}>{effectiveRoot.approval_status || "Draft"}</p>
             {effectiveRoot.confidentiality && (
               <>
-                <span>·</span>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                <p style={{ margin: 0 }}>·</p>
+                <p style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: "0.2rem" }}>
                   <ShieldCheck size={11} aria-hidden="true" /> {effectiveRoot.confidentiality}
-                </span>
+                </p>
               </>
             )}
-          </span>
+          </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "0.5rem" }}>
           <h1
             style={{
-              margin: "0 0 6px",
+              margin: "0 0 0.375rem",
               flex: 1,
               fontSize: compactThumbnail ? "0.95rem" : isFormal ? "1.35rem" : "1.45rem",
               fontWeight: 700,
@@ -386,21 +386,21 @@ export function AgendaDocumentRenderer({
             style={{
               display: "flex",
               alignItems: "center",
-              gap: 10,
+              gap: "0.625rem",
               flexWrap: "wrap",
               fontSize: "0.75rem",
               color: "var(--color-text-secondary)",
-              marginBottom: 6,
+              marginBottom: "0.375rem",
             }}
           >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <p style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: "0.25rem" }}>
               <Users size={12} aria-hidden="true" />
               <strong>{locale === "bn" ? "অনুমোদনকারী:" : "Approvers:"}</strong> {studioMeta.recipients_to.map((r) => r.name).join(", ")}
-            </span>
+            </p>
             {studioMeta.recipients_cc.length > 0 && (
-              <span>
+              <p style={{ margin: 0 }}>
                 <strong>CC:</strong> {studioMeta.recipients_cc.map((r) => r.name).join(", ")}
-              </span>
+              </p>
             )}
           </div>
         )}
@@ -412,21 +412,21 @@ export function AgendaDocumentRenderer({
           <div
             data-testid="agenda-root-background-summary"
             style={{
-              marginTop: 10,
-              padding: "8px 10px",
-              borderRadius: 6,
+              marginTop: "0.625rem",
+              padding: "0.5rem 0.625rem",
+              borderRadius: "var(--radius-sm)",
               backgroundColor: "var(--color-surface-secondary)",
               borderLeft: "2px solid var(--color-primary)",
-              fontSize: compactThumbnail ? "0.72rem" : "0.84rem",
+              fontSize: compactThumbnail ? "0.75rem" : "0.84rem",
               color: "var(--color-text-primary)",
               whiteSpace: "pre-wrap",
               overflowWrap: "anywhere",
             }}
           >
-            <div style={{ fontSize: "0.68rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.03em", color: "var(--color-text-muted)", marginBottom: 3 }}>
+            <h4 style={{ margin: "0 0 0.2rem", fontSize: "0.75rem", fontWeight: 700, color: "var(--color-text-muted)" }}>
               {locale === "bn" ? "প্রেক্ষাপট ও সারসংক্ষেপ" : "Background & Summary"}
-            </div>
-            {effectiveRoot.background_summary}
+            </h4>
+            <p style={{ margin: 0 }}>{effectiveRoot.background_summary}</p>
           </div>
         )}
 
@@ -434,8 +434,8 @@ export function AgendaDocumentRenderer({
           <div
             className="drawer-rich-html"
             style={{
-              marginTop: 10,
-              fontSize: compactThumbnail ? "0.74rem" : "0.88rem",
+              marginTop: "0.625rem",
+              fontSize: compactThumbnail ? "0.75rem" : "0.88rem",
               color: "var(--color-text-primary)",
               overflowWrap: "anywhere",
             }}
@@ -451,28 +451,28 @@ export function AgendaDocumentRenderer({
       {childNodes.length === 0 ? (
         <div
           style={{
-            padding: "28px 16px",
+            padding: "1.75rem 1rem",
             textAlign: "center",
             border: "1px dashed var(--color-border)",
-            borderRadius: 8,
+            borderRadius: "var(--radius-md)",
             color: "var(--color-text-secondary)",
             fontSize: "0.84rem",
           }}
         >
           {locale === "bn" ? (
-            <>এখনো কোনো এজেন্ডা আইটেম যোগ করা হয়নি।</>
+            <p style={{ margin: 0 }}>এখনো কোনো এজেন্ডা আইটেম যোগ করা হয়নি।</p>
           ) : (
-            <>
+            <p style={{ margin: 0 }}>
               No agenda items added yet. Use <strong>Add</strong> in the outline panel to structure topics.
-            </>
+            </p>
           )}
         </div>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: isCompact ? 10 : 14 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: isCompact ? "0.625rem" : "0.875rem" }}>
           {childNodes.map(({ item: child, serial, level }, idx) => {
             const extChild = child as AgendaExtendedSubmission;
             const isSelected = isInteractive && selectedItemId === child.id;
-            const indent = level === 3 ? (compactThumbnail ? 16 : 26) : 0;
+            const indent = level === 3 ? (compactThumbnail ? "1rem" : "1.625rem") : 0;
             const bareDesc = (child.description ?? "").replace(/<[^>]*>/g, "").trim();
             return (
               <section
@@ -487,11 +487,11 @@ export function AgendaDocumentRenderer({
                   position: "relative",
                   marginLeft: indent,
                   padding: isSelected
-                    ? (isCompact ? "8px 12px" : "10px 14px")
-                    : (isCompact ? "8px 4px" : "12px 4px"),
+                    ? (isCompact ? "0.5rem 0.75rem" : "0.625rem 0.875rem")
+                    : (isCompact ? "0.5rem 0.25rem" : "0.75rem 0.25rem"),
                   borderTop: idx > 0 && level === 2 ? "1px solid var(--color-border-subtle)" : "none",
                   borderLeft: isSelected ? "3px solid var(--color-primary)" : "3px solid transparent",
-                  borderRadius: isSelected ? 6 : 0,
+                  borderRadius: isSelected ? "var(--radius-sm)" : 0,
                   background: isSelected
                     ? "var(--color-surface-selected)"
                     : "transparent",
@@ -500,18 +500,19 @@ export function AgendaDocumentRenderer({
                   transition: "border-color 140ms ease, background 140ms ease",
                 }}
               >
-                <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
-                  <span
+                <div style={{ display: "flex", alignItems: "baseline", gap: "0.5rem", flexWrap: "wrap" }}>
+                  <p
                     style={{
+                      margin: 0,
                       fontVariantNumeric: "tabular-nums",
                       fontWeight: 700,
                       fontSize: level === 2 ? "0.95rem" : "0.85rem",
                       color: "var(--color-primary)",
-                      minWidth: 28,
+                      minWidth: "1.75rem",
                     }}
                   >
                     {serial}
-                  </span>
+                  </p>
                   <h2
                     style={{
                       margin: 0,
@@ -525,18 +526,19 @@ export function AgendaDocumentRenderer({
                     {child.agenda_title || "Untitled Item"}
                   </h2>
                   {child.estimated_duration && (
-                    <span
+                    <p
                       style={{
+                        margin: 0,
                         display: "inline-flex",
                         alignItems: "center",
-                        gap: 4,
-                        fontSize: "0.74rem",
+                        gap: "0.25rem",
+                        fontSize: "0.75rem",
                         color: "var(--color-text-secondary)",
                         fontVariantNumeric: "tabular-nums",
                       }}
                     >
                       <Clock size={11} aria-hidden="true" /> {child.estimated_duration}
-                    </span>
+                    </p>
                   )}
                   {!compactThumbnail && renderSectionAnchor && (
                     <div className="agenda-no-print" data-agenda-margin-anchor={child.id} onClick={(e) => e.stopPropagation()}>
@@ -551,15 +553,15 @@ export function AgendaDocumentRenderer({
                   <div
                     className="drawer-rich-html"
                     style={{
-                      marginTop: 8,
-                      fontSize: compactThumbnail ? "0.73rem" : "0.87rem",
+                      marginTop: "0.5rem",
+                      fontSize: compactThumbnail ? "0.75rem" : "0.87rem",
                       color: "var(--color-text-primary)",
                       overflowWrap: "anywhere",
                     }}
                     dangerouslySetInnerHTML={{ __html: sanitizeAgendaHtml(child.description ?? "") }}
                   />
                 ) : (
-                  <p style={{ margin: "8px 0 0", fontSize: "0.78rem", color: "var(--color-text-muted)", fontStyle: "italic" }}>
+                  <p style={{ margin: "0.5rem 0 0", fontSize: "0.78rem", color: "var(--color-text-muted)", fontStyle: "italic" }}>
                     {locale === "bn" ? "এখনো বিবরণ লেখা হয়নি।" : "No description written yet."}
                   </p>
                 )}
@@ -576,29 +578,29 @@ export function AgendaDocumentRenderer({
       {!compactThumbnail && (
         <footer
           style={{
-            marginTop: 24,
-            paddingTop: 12,
+            marginTop: "1.5rem",
+            paddingTop: "0.75rem",
             borderTop: "1px solid var(--color-border)",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
             flexWrap: "wrap",
-            gap: 8,
-            fontSize: "0.72rem",
+            gap: "0.5rem",
+            fontSize: "0.75rem",
             color: "var(--color-text-muted)",
             fontVariantNumeric: "tabular-nums",
           }}
         >
-          <span>
-            <Calendar size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} aria-hidden="true" />
+          <p style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: "0.25rem" }}>
+            <Calendar size={11} aria-hidden="true" />
             {locale === "bn" ? "জমা দেওয়ার তারিখ:" : "Submission Date:"}{" "}
             {effectiveRoot.submission_date || (locale === "bn" ? "খসড়া (প্রেরণ করা হয়নি)" : "Draft (Not submitted)")}
-          </span>
-          <span>
+          </p>
+          <p style={{ margin: 0 }}>
             {locale === "bn"
               ? `টেমপ্লেট: ${tpl.titleBn} (rev ${studioMeta.template_revision}) · সংস্করণ v${studioMeta.business_version}`
               : `Template: ${tpl.title} (rev ${studioMeta.template_revision}) · Version v${studioMeta.business_version}`}
-          </span>
+          </p>
         </footer>
       )}
     </article>

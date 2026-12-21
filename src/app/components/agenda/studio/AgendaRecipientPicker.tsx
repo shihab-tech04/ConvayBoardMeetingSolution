@@ -100,51 +100,47 @@ export function SearchableRecipientMultiSelect({
   };
 
   return (
-    <div ref={wrapperRef} style={{ display: "flex", flexDirection: "column", gap: 6, position: "relative" }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <label htmlFor={id} style={{ fontSize: "0.82rem", fontWeight: 600, color: "var(--color-text-primary)" }}>
-          {label} {required && <span style={{ color: "var(--color-error)" }}>*</span>}
-        </label>
-        {selected.length > 0 && (
-          <span style={{ fontSize: "0.73rem", color: "var(--color-text-secondary)", fontVariantNumeric: "tabular-nums" }}>
-            {selected.length} selected
-          </span>
-        )}
-      </div>
+    <div ref={wrapperRef} className="studio-field" style={{ position: "relative" }}>
+      <label
+        htmlFor={id}
+        className="studio-field__label"
+        style={{ display: "inline-flex", alignItems: "center", gap: "0.25rem" }}
+      >
+        <p style={{ margin: 0 }}>{label}</p>
+        {required && <p style={{ margin: 0, color: "var(--color-error)" }}>*</p>}
+      </label>
 
       <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: 6,
-          padding: "7px 10px",
-          borderRadius: 8,
-          border: `1.5px solid ${error ? "var(--color-error)" : open ? "var(--color-primary)" : "var(--color-border)"}`,
-          backgroundColor: disabled ? "var(--color-input-disabled)" : "var(--color-input-background)",
-          alignItems: "center",
-          minHeight: 44,
-        }}
+        className={[
+          "studio-multi",
+          open ? "studio-multi--open" : "",
+          error ? "studio-multi--error" : "",
+          disabled ? "studio-multi--disabled" : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
         onClick={() => {
           if (!disabled) setOpen(true);
         }}
       >
         {selected.map((recipient) => (
-          <span
+          <div
             key={recipient.user_id}
             style={{
               display: "inline-flex",
               alignItems: "center",
-              gap: 6,
-              padding: "3px 8px",
-              borderRadius: 6,
-              backgroundColor: "var(--color-surface-selected)",
-              border: "1px solid var(--color-border-strong)",
+              gap: "0.25rem",
+              padding: "0.125rem 0.4375rem",
+              borderRadius: "var(--radius-sm)",
+              backgroundColor: "var(--color-surface-secondary)",
+              border: "1px solid var(--color-border)",
               color: "var(--color-text-primary)",
               fontSize: "0.78rem",
               fontWeight: 500,
+              lineHeight: 1.35,
             }}
           >
-            <span>{recipient.name}</span>
+            <p style={{ margin: 0 }}>{recipient.name}</p>
             {!disabled && (
               <button
                 type="button"
@@ -158,17 +154,18 @@ export function SearchableRecipientMultiSelect({
                   backgroundColor: "transparent",
                   color: "var(--color-text-secondary)",
                   cursor: "pointer",
-                  padding: 2,
-                  display: "flex",
+                  padding: "0.0625rem",
+                  display: "inline-flex",
+                  alignItems: "center",
                 }}
               >
                 <X size={12} />
               </button>
             )}
-          </span>
+          </div>
         ))}
-        <div style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 160 }}>
-          <Search size={13} style={{ color: "var(--color-text-muted)", flexShrink: 0 }} aria-hidden="true" />
+        <div style={{ display: "flex", alignItems: "center", gap: "0.375rem", flex: 1, minWidth: "9.375rem" }}>
+          <Search size={14} style={{ color: "var(--color-text-secondary)", flexShrink: 0 }} aria-hidden="true" />
           <input
             id={id}
             type="text"
@@ -203,47 +200,17 @@ export function SearchableRecipientMultiSelect({
               }
             }}
             placeholder={selected.length === 0 ? placeholder : "Add another…"}
-            style={{
-              flex: 1,
-              border: "none",
-              outline: "none",
-              backgroundColor: "transparent",
-              color: "var(--color-text-primary)",
-              fontSize: "0.84rem",
-              minWidth: 120,
-            }}
+            className="studio-multi__input"
           />
         </div>
       </div>
 
       {open && !disabled && (
-        <div
-          role="listbox"
-          aria-label={`${label} options`}
-          style={{
-            border: "1px solid var(--color-border)",
-            borderRadius: 8,
-            backgroundColor: "var(--color-surface)",
-            boxShadow: "var(--shadow-md)",
-            maxHeight: 200,
-            overflowY: "auto",
-            zIndex: 40,
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 10px", borderBottom: "1px solid var(--color-border-subtle)", fontSize: "0.72rem", color: "var(--color-text-muted)" }}>
-            <span>{filtered.length} eligible active user{filtered.length === 1 ? "" : "s"}</span>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              style={{ border: "none", backgroundColor: "transparent", color: "var(--color-primary)", cursor: "pointer", fontSize: "0.72rem", fontWeight: 600 }}
-            >
-              Done
-            </button>
-          </div>
+        <div role="listbox" aria-label={`${label} options`} className="studio-dropdown">
           {filtered.length === 0 ? (
-            <div style={{ padding: "12px 14px", fontSize: "0.8rem", color: "var(--color-text-secondary)" }}>
-              No matching eligible users available.
-            </div>
+            <p style={{ margin: 0, padding: "0.625rem 0.75rem", fontSize: "0.8125rem", color: "var(--color-text-secondary)" }}>
+              No matching users.
+            </p>
           ) : (
             filtered.map((user, idx) => (
               <button
@@ -252,28 +219,32 @@ export function SearchableRecipientMultiSelect({
                 role="option"
                 aria-selected={idx === highlightIndex}
                 onClick={() => addCandidate(user)}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  width: "100%",
-                  textAlign: "left",
-                  padding: "8px 12px",
-                  border: "none",
-                  borderBottom: "1px solid var(--color-border-subtle)",
-                  backgroundColor: idx === highlightIndex ? "var(--color-surface-hover)" : "transparent",
-                  cursor: "pointer",
-                }}
+                className={[
+                  "studio-dropdown__option",
+                  idx === highlightIndex ? "studio-dropdown__option--active" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
               >
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: "0.83rem", fontWeight: 600, color: "var(--color-text-primary)" }}>
+                  <p style={{ margin: 0, fontSize: "0.84rem", fontWeight: 600, color: "var(--color-text-primary)" }}>
                     {user.name}
-                  </div>
-                  <div style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>
-                    {[user.designation || user.role, user.email, filtered.some((other) => other.id !== user.id && other.name === user.name) ? user.id.slice(0, 8) : ""].filter(Boolean).join(" · ")}
-                  </div>
+                  </p>
+                  {(user.designation || user.role || user.email) && (
+                    <p style={{ margin: 0, fontSize: "0.75rem", color: "var(--color-text-secondary)" }}>
+                      {[
+                        user.designation || user.role,
+                        user.email,
+                        filtered.some((other) => other.id !== user.id && other.name === user.name)
+                          ? user.id.slice(0, 8)
+                          : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  )}
                 </div>
-                <Check size={13} style={{ opacity: 0.35, color: "var(--color-primary)" }} aria-hidden="true" />
+                <Check size={14} style={{ opacity: idx === highlightIndex ? 0.85 : 0.35, color: "var(--color-primary)" }} aria-hidden="true" />
               </button>
             ))
           )}
@@ -281,12 +252,12 @@ export function SearchableRecipientMultiSelect({
       )}
 
       {error && (
-        <p role="alert" style={{ margin: 0, fontSize: "0.75rem", color: "var(--color-error)" }}>
+        <p role="alert" className="studio-field__error">
           {error}
         </p>
       )}
       {helperText && !error && (
-        <p style={{ margin: 0, fontSize: "0.74rem", color: "var(--color-text-secondary)" }}>
+        <p style={{ margin: 0, fontSize: "0.75rem", color: "var(--color-text-secondary)" }}>
           {helperText}
         </p>
       )}

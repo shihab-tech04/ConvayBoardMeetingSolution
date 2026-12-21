@@ -33,9 +33,9 @@ export function AppearanceSettingsPanel({ onClose, isMobile }: AppearanceSetting
           <div className="modal-form-header__icon">
             <Palette size={14} strokeWidth={2} />
           </div>
-          <span className="text-[14px] font-semibold text-[var(--color-text-primary)]">
+          <h2 className="text-[0.875rem] font-semibold text-[var(--color-text-primary)] m-0">
             Appearance
-          </span>
+          </h2>
         </div>
         <button
           onClick={onClose}
@@ -88,7 +88,7 @@ export function AppearanceSettingsPanel({ onClose, isMobile }: AppearanceSetting
         </div>
 
         <div className="pt-1 pb-1">
-          <p className="text-[12px] leading-relaxed text-[var(--color-text-secondary)]">
+          <p className="text-[0.75rem] leading-relaxed text-[var(--color-text-secondary)]">
             Changes apply immediately across the application.
           </p>
         </div>

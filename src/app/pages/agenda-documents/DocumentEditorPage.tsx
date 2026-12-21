@@ -478,23 +478,23 @@ function RightPanelApprovals({ doc, caps }: { doc: BoardDocument; caps: EditorCa
     <div style={{ padding: "0.75rem 0.5rem", display: "flex", flexDirection: "column", gap: "0.875rem" }}>
       {/* Current status */}
       <div>
-        <div style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--color-text-secondary)", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "0.375rem" }}>
+        <p style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--color-text-secondary)", marginBottom: "0.375rem" }}>
           Current Stage
-        </div>
+        </p>
         <StatusBadge value={currentStatus} />
         {doc.is_locked && (
-          <div style={{ display: "flex", alignItems: "center", gap: "0.375rem", marginTop: "0.375rem", fontSize: "0.75rem", color: "var(--color-warning,#d97706)" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.375rem", marginTop: "0.375rem", fontSize: "0.75rem", color: "var(--color-warning)" }}>
             <Lock size={11} strokeWidth={2} />
-            <span>Locked for approval — editing is disabled.</span>
+            <p>Locked for approval — editing is disabled.</p>
           </div>
         )}
       </div>
 
       {/* Stage progress */}
       <div>
-        <div style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--color-text-secondary)", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "0.375rem" }}>
+        <p style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--color-text-secondary)", marginBottom: "0.375rem" }}>
           Workflow Progress
-        </div>
+        </p>
         <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
           {APPROVAL_STAGE_ORDER.map((s, i) => {
             const isDone   = i < stageIdx;
@@ -502,19 +502,19 @@ function RightPanelApprovals({ doc, caps }: { doc: BoardDocument; caps: EditorCa
             return (
               <div key={s} style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
                 <div style={{
-                  width: 8, height: 8, borderRadius: "50%", flexShrink: 0,
-                  background: isDone ? "var(--color-success,#10b981)" : isActive ? "var(--color-primary)" : "var(--color-border)",
+                  width: "0.5rem", height: "0.5rem", borderRadius: "50%", flexShrink: 0,
+                  background: isDone ? "var(--color-success)" : isActive ? "var(--color-primary)" : "var(--color-border)",
                   border: isActive ? "2px solid var(--color-primary)" : "2px solid transparent",
                   boxSizing: "content-box",
                 }} />
-                <span style={{
+                <p style={{
                   fontSize: "0.75rem",
                   fontWeight: isActive ? 600 : 400,
-                  color: isActive ? "var(--color-text)" : isDone ? "var(--color-text-secondary)" : "var(--color-text-disabled,var(--color-text-secondary))",
+                  color: isActive ? "var(--color-text-primary)" : isDone ? "var(--color-text-secondary)" : "var(--color-text-muted)",
                   opacity: i > stageIdx + 1 ? 0.5 : 1,
                 }}>
                   {s}
-                </span>
+                </p>
               </div>
             );
           })}

@@ -15,7 +15,7 @@ export interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonEle
   tooltip?: string;
 }
 
-const ICON_SIZES: Record<ButtonSize, number> = { sm: 14, md: 16, lg: 18 };
+const ICON_SIZES: Record<ButtonSize, number> = { xs: 13, sm: 14, md: 16, lg: 18 };
 
 export function IconButton({
   icon: Icon,

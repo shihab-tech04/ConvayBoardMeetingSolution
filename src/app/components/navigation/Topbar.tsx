@@ -106,9 +106,9 @@ export function Topbar({ onMenuToggle, onSignOut }: TopbarProps) {
             <Bell size={17} strokeWidth={1.75} className="topbar__notification-button-icon" />
             {unreadCount > 0 &&
               (unreadCount > 9 ? (
-                <span className="topbar__notification-badge">
+                <p className="topbar__notification-badge">
                   {unreadCount > 99 ? "99+" : unreadCount}
-                </span>
+                </p>
               ) : (
                 <span className="topbar__notification-dot" aria-hidden="true" />
               ))}
@@ -169,7 +169,7 @@ export function Topbar({ onMenuToggle, onSignOut }: TopbarProps) {
             aria-expanded={profileDropdownOpen}
           >
             <div className="topbar__profile-avatar" aria-hidden="true">
-              <span>{currentUser.shortName}</span>
+              <p>{currentUser.shortName}</p>
             </div>
             <div className="topbar__profile-info">
               <p className="topbar__profile-name">{currentUser.name}</p>

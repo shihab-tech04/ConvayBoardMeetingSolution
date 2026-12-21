@@ -131,7 +131,6 @@ function makeStudioRoot(overrides: Partial<AgendaSubmission> = {}): AgendaSubmis
     agenda_studio: createDefaultStudioMetadata({
       business_version: 1,
       round_version: 1,
-      governance_body_id: "GB-FIN",
       recipients_to: [{ user_id: "USR-CHK", name: "Tariq Approver", email: "tariq@convay.test", kind: "to" }],
     }),
     ...overrides,

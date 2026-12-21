@@ -724,7 +724,6 @@ export function DocumentComposerModal({
               value={form.doc_name}
               onChange={v => set("doc_name", v)}
               placeholder="e.g. Annual Budget 2026–27"
-              helper={source === "upload" ? "Auto-filled from the filename — edit as needed." : undefined}
             />
           </div>
 
@@ -772,7 +771,6 @@ export function DocumentComposerModal({
               value={form.description}
               onChange={v => set("description", v)}
               rows={2}
-              helper="Optional — brief summary of the document."
             />
           </div>
 
@@ -791,9 +789,6 @@ export function DocumentComposerModal({
               <AppTextField id="composer-agdref" label="Agenda Reference"   value={form.agenda_ref}     onChange={v => set("agenda_ref", v)}     placeholder="e.g. AGD-2026-0001" />
               <AppTextField id="composer-resref" label="Resolution Ref."    value={form.resolution_ref} onChange={v => set("resolution_ref", v)} placeholder="e.g. RES-2026-001" />
             </div>
-            <p style={{ fontSize: "0.73rem", color: "var(--color-text-secondary)", margin: "8px 0 0" }}>
-              These values replace placeholders in the template body. Leave blank to fill in later.
-            </p>
           </MoreSection>
         )}
 

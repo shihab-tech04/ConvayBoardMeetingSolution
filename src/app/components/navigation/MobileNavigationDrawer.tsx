@@ -104,9 +104,9 @@ export function MobileNavigationDrawer({
                     className="mobile-nav-drawer__main-item-icon"
                     aria-hidden="true"
                   />
-                  <span className="mobile-nav-drawer__main-item-label">
+                  <p className="mobile-nav-drawer__main-item-label">
                     {getMainLabel(mainItem)}
-                  </span>
+                  </p>
                 </div>
                 {hasChildren && (
                   <ChevronRight
@@ -151,9 +151,9 @@ export function MobileNavigationDrawer({
                                 aria-hidden="true"
                               />
                             )}
-                            <span className="mobile-nav-drawer__sub-item-label">
+                            <p className="mobile-nav-drawer__sub-item-label">
                               {getSubLabel(mainItem.id, subItem.id, subItem.labelKey, subItem.label)}
-                            </span>
+                            </p>
                           </div>
                         </button>
                       </div>
@@ -175,7 +175,7 @@ export function MobileNavigationDrawer({
         >
           <div className="mobile-nav-drawer__main-item-content">
             <Palette size={20} strokeWidth={1.75} className="mobile-nav-drawer__main-item-icon" aria-hidden="true" />
-            <span className="mobile-nav-drawer__main-item-label">Appearance</span>
+            <p className="mobile-nav-drawer__main-item-label">Appearance</p>
           </div>
         </button>
       </div>
