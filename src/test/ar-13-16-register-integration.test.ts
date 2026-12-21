@@ -13,7 +13,6 @@ describe("AR-13/14/15/16 restored live register integration", () => {
     ["DecisionRegisterPage", "ActionRegisterPage", "buildDecisionRegisterFilters"],
     ["ActionRegisterPage", "AttendanceRegisterPage", "buildActionRegisterFilters"],
     ["AttendanceRegisterPage", "ConflictRegisterPage", "buildAttendanceRegisterFilters"],
-    ["ConflictRegisterPage", undefined, "buildConflictRegisterFilters"],
   ] as const)("wires scoped filters and honest server state in %s", (start, stop, helper) => {
     const part = section(start, stop);
     expect(part).toContain(`filters: ${helper}(rows)`);
@@ -22,6 +21,14 @@ describe("AR-13/14/15/16 restored live register integration", () => {
     expect(part).toContain("onDataRetry: registry.refresh");
     expect(part).toContain("kpis: registry.loading || registry.error ? [] : kpis");
     expect(part).not.toContain("filters: BASE_FILTERS");
+  });
+
+  it("routes the conflict register through its scoped implementation", () => {
+    expect(section("ConflictRegisterPage")).toContain("<ScopedConflictRegisterPage />");
+    const scoped = readFileSync("src/app/pages/archive-reports/ScopedConflictRegisterPage.tsx", "utf8");
+    expect(scoped).toContain("buildConflictRegisterFilters([])");
+    expect(scoped).toContain("collectConflicts(chosen.tenant_id");
+    expect(scoped).toContain('hasAccess("rep_print", access)');
   });
 
   it("preserves Resolution Register UI while adding the AR-12 scoped SQL read state", () => {

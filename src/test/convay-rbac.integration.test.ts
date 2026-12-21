@@ -98,6 +98,21 @@ describe("Convay SQL-backed role permissions in frontend", () => {
     await reloadAccessSnapshot();
     expect(leaves()).toEqual([]);
   });
+  it("requires archive and meeting read permissions for the conflict register", async () => {
+    const path = "/archive-reports/registers/conflict-register";
+    const leaf = () => getVisibleNav().find(m => m.id === "archive-reports")
+      ?.children.find(s => s.id === "registers")?.children?.find(s => s.id === "conflict-register");
+    mockAccess(["arc_view"]);
+    await convayAuth.signIn(userEmail, "not-a-real-password", false);
+    await reloadAccessSnapshot();
+    expect(mayVisitPath(path)).toBe(false); expect(leaf()).toBeUndefined();
+    mockAccess(["arc_view", "mtg_view"]);
+    await reloadAccessSnapshot();
+    expect(mayVisitPath(path)).toBe(true); expect(leaf()?.label).toBe("Conflict Register");
+    mockAccess(["mtg_view"]);
+    await reloadAccessSnapshot();
+    expect(mayVisitPath(path)).toBe(false); expect(leaf()).toBeUndefined();
+  });
   it("allows the single authenticated Super Admin to use every phase-1 navigation item", async () => {
     mockAccess([], true);
     await convayAuth.signIn(userEmail, "not-a-real-password", false);

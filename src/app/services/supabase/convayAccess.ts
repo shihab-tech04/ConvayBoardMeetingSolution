@@ -247,6 +247,8 @@ export function mayVisitPath(path: string, state: AccessSnapshot = current) {
   if (/^\/(?:meetings\/meeting-templates?|return-register\/online-archive)(?:\/|$)/.test(normalizedPath)) {
     return (state.company_admin_tenant_ids?.length ?? 0) > 0;
   }
+  if (/^\/archive-reports\/registers\/conflict-register(?:\/|$)/.test(normalizedPath))
+    return hasAccess("arc_view", state) && hasAccess("mtg_view", state);
   const required = permissionForCanonicalPath(clean);
   return !!required && hasAccess(required, state);
 }
