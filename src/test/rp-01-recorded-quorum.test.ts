@@ -41,16 +41,14 @@ describe("RP-01 — historical quorum must be recorded, not forecast", () => {
     expect(latestRecordedQuorumStatus("MTG-1", [evidence("MTG-1", "Yes", "09:05")])).toBe("Met");
     expect(latestRecordedQuorumStatus("MTG-1", [evidence("MTG-1", "No", "09:05")])).toBe("Not Met");
   });
-  it("binds the report to real registry events and hides false KPIs on errors", () => {
-    const source = readFileSync("src/app/pages/archive-reports/AnalyticsPages.tsx", "utf8");
-    const block = source.slice(source.indexOf("export function MeetingPerformanceAnalyticsPage()"),
-      source.indexOf("// ─── Participation Analytics"));
-    expect(block).toContain("useQuorumEventRegistry()");
-    expect(block).toContain("latestRecordedQuorumStatus(m.meeting_id, quorumReg.items)");
-    expect(block).toContain('rows.filter(r => r.quorum_observed === "Met")');
-    expect(block).toContain('fc("quorum_observed",');
-    expect(block).toContain("dataLoading: Boolean(registry.loading || quorumReg.loading)");
-    expect(block).toContain("dataError: registry.error ?? quorumReg.error ?? null");
-    expect(block).not.toContain('rows.filter(r => r.quorum_forecast === "Met"');
+  it("binds the meeting report to the scoped SQL projection", () => {
+    const pages = readFileSync("src/app/pages/archive-reports/AnalyticsPages.tsx", "utf8");
+    const sql = readFileSync("supabase/migrations/20261221190000_convay_scoped_analytics_reports.sql", "utf8");
+    expect(pages).toContain('<ScopedAnalyticsPage report="meeting_performance" />');
+    expect(sql).toContain("FROM records WHERE entity_key='bms.quorum'");
+    expect(sql).toContain("LEFT JOIN quorum_summary");
+    expect(sql).toContain("'quorum_observed',coalesce(q.state,'Unverified')");
+    const observed = sql.slice(sql.indexOf("quorum AS ("), sql.indexOf("participants AS ("));
+    expect(observed).not.toContain("quorum_forecast");
   });
 });

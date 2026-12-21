@@ -85,6 +85,19 @@ describe("Convay SQL-backed role permissions in frontend", () => {
     expect(auditLeaf()).toBeUndefined();
     expect(mayVisitPath("/archive-reports/audit-trail")).toBe(false);
   });
+  it("shows only report leaves with current report permissions", async () => {
+    mockAccess(["rep_attendance"]);
+    await convayAuth.signIn(userEmail, "not-a-real-password", false);
+    await reloadAccessSnapshot();
+    const leaves = () => getVisibleNav().find(m => m.id === "archive-reports")
+      ?.children.find(s => s.id === "reports-analytics")?.children?.map(s => s.id) ?? [];
+    expect(leaves()).toEqual(["participation"]);
+    expect(mayVisitPath("/archive-reports/reports-analytics/participation")).toBe(true);
+    expect(mayVisitPath("/archive-reports/reports-analytics/governance")).toBe(false);
+    mockAccess(["rep_export", "rep_print"]);
+    await reloadAccessSnapshot();
+    expect(leaves()).toEqual([]);
+  });
   it("allows the single authenticated Super Admin to use every phase-1 navigation item", async () => {
     mockAccess([], true);
     await convayAuth.signIn(userEmail, "not-a-real-password", false);

@@ -52,6 +52,9 @@ export interface PageCfg {
   initialDrawerRowId?: string;
   /** Optional authoritative registry load state for pages backed by Supabase. */
   dataLoading?: boolean;
+  /** Keep search and filters mounted while an opt-in remote table refreshes. */
+  tableRefreshing?: boolean;
+  hideStatusTabs?: boolean;
   dataError?: string | null;
   /** Optional page-specific copy for an unavailable authoritative registry. */
   dataErrorTitle?: string;

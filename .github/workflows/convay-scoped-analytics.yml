@@ -1,0 +1,37 @@
+name: Convay scoped analytics PostgreSQL verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/convay-scoped-analytics.yml'
+      - 'supabase/migrations/20261221190000_convay_scoped_analytics_reports.sql'
+      - 'supabase/tests/scoped_analytics/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scoped-analytics:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify on disposable PostgreSQL 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name convay-reports-db -e POSTGRES_PASSWORD=isolated-fixture-only \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for attempt in $(seq 1 45); do
+            if docker exec convay-reports-db pg_isready -U postgres >/dev/null; then break; fi
+            sleep 2
+          done
+          for file in supabase/tests/au01_scoped_audit/fixture.sql \
+            supabase/migrations/20261221190000_convay_scoped_analytics_reports.sql \
+            supabase/tests/scoped_analytics/assertions.sql; do
+            docker exec convay-reports-db psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
+          done
+      - name: Remove disposable database
+        if: always()
+        run: docker rm -f convay-reports-db || true

@@ -169,7 +169,6 @@ export const NAVIGATION: MainNavDef[] = [
         label: "Reports & Analytics",
         labelKey: "navigation.archiveReports.reportsAnalytics",
         icon: BarChart2,
-        visibility: "phase2",
         children: [
           { id: "meeting-performance", label: "Meeting Performance", labelKey: "navigation.archiveReports.meetingPerformance", icon: Activity },
           { id: "participation", label: "Participation", labelKey: "navigation.archiveReports.participation", icon: ArrowUpCircle },
