@@ -48,7 +48,8 @@ studio_migration_names.add(lite_migrations[0].name)
 for pattern in ("*_convay_agenda_scoped_runtime.sql", "*_convay_agenda_owner_presenter.sql",
                 "*_convay_agenda_ai_item_context.sql", "*_convay_agenda_hierarchy_owner_stamp.sql",
                 "*_convay_agenda_draft_save_readiness.sql", "*_convay_agenda_classification_scoped_recipients.sql",
-                "*_convay_agenda_render_print_v2.sql", "*_convay_agenda_render_staged_pin_v3.sql"):
+                "*_convay_agenda_render_print_v2.sql", "*_convay_agenda_render_staged_pin_v3.sql",
+                "*_convay_agenda_scoped_register.sql"):
     studio_migration_names.update(p.name for p in (candidate / "supabase/migrations").glob(pattern))
     studio_migration_names.update(p.name for p in (base_root / "supabase/migrations").glob(pattern))
 # A PR may align the filename with the hosted migration version. Exclude the
