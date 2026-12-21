@@ -394,7 +394,7 @@ DO $test$
 DECLARE body_id text; result jsonb; content jsonb; r text:='QA-SCOPED-REGISTER';
 BEGIN
  PERFORM set_config('request.jwt.claim.sub','{maker_id}',true);
- result:=public.convay_agenda_governance('{tenant}','create_body',NULL,'Register QA Board','Board');
+ result:=public.convay_agenda_governance('{tenant}','create_body',NULL,'Register QA Board','Board',NULL,NULL);
  body_id:=result->>'changed_body_id';
  PERFORM public.convay_agenda_governance('{tenant}','add_member',body_id,NULL,NULL,'{maker_id}','member');
  PERFORM public.convay_agenda_governance('{tenant}','add_member',body_id,NULL,NULL,'{checker_id}','member');
