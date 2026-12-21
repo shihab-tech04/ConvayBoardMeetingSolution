@@ -178,7 +178,7 @@ export const NAVIGATION: MainNavDef[] = [
           { id: "financial-resource-impact", label: "Financial & Resource Impact", labelKey: "navigation.archiveReports.financialResourceImpact", icon: Briefcase },
         ],
       },
-      { id: "audit-trail", label: "Audit Trail", labelKey: "navigation.archiveReports.auditTrail", icon: History, visibility: "phase2" },
+      { id: "audit-trail", label: "Audit Trail", labelKey: "navigation.archiveReports.auditTrail", icon: History },
     ],
   },
   {
