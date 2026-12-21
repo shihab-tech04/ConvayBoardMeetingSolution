@@ -87,7 +87,13 @@ async function requestProvider(fetcher:typeof fetch,m:Model,action:string,messag
   response=await fetcher("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(m.model)+(stream?":streamGenerateContent?alt=sse":":generateContent"),{method:"POST",headers:{"x-goog-api-key":m.key,"Content-Type":"application/json"},
    body:JSON.stringify({systemInstruction:{parts:[{text:instruction}]},contents:[{role:"user",parts:[{text:input}]}],generationConfig:{maxOutputTokens:max,...(m.model==="gemini-3.8-flash"?{thinkingConfig:{thinkingLevel:"LOW"}}:m.model==="gemini-3.5-flash-lite"?{thinkingConfig:{thinkingLevel:"MINIMAL"}}:{})}}),signal,redirect:"error"});
  }
- if(!response.ok){await response.body?.cancel();return fail(response.status===429?429:503,response.status===429?"AI quota exceeded.":"AI provider unavailable. Manual writing remains available.");}
+ if(!response.ok){
+  const status=response.status;
+  await response.body?.cancel();
+  // Record only non-sensitive transport metadata. Provider bodies can contain user data.
+  console.warn(JSON.stringify({event:"convay_agenda_ai_provider_rejected",provider:m.provider,model:m.model,httpStatus:status}));
+  return fail(status===429?429:503,status===429?"AI quota exceeded.":"AI provider unavailable. Manual writing remains available.");
+ }
  return response;
 }
 async function generate(fetcher:typeof fetch,m:Model,action:string,message:string,context:Json,max:number,signal:AbortSignal){

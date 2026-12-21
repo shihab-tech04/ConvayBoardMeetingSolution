@@ -17,6 +17,8 @@ import { sanitizeAgendaHtml } from "../../../utils/sanitizeAgendaHtml";
 import { agendaBuilderCanEdit, agendaBuilderHasChildren, agendaBuilderPath, agendaBuilderSiblings } from "../agendaBuilderHierarchy";
 import {
   resolveAgendaAttachmentVersion,
+  resolveAgendaLibraryTenant,
+  agendaLibraryTenantMatches,
   resolvePinnedAgendaPreview,
 } from "../agendaAttachmentVersions";
 import { requireAgendaDocumentLinkAck } from "../agendaDocumentLinkConfirmation";
@@ -223,6 +225,7 @@ export function useAgendaStudioController({
   const [setupErrors, setSetupErrors] = useState<Record<string, string>>({});
 
   const [saving, setSaving] = useState(false);
+  const [rendererPreparing, setRendererPreparing] = useState(false);
   const writeInFlight = useRef(false);
   const [docBusy, setDocBusy] = useState(false);
   const docInFlight = useRef(false);
@@ -262,8 +265,11 @@ export function useAgendaStudioController({
     >
   >(new Map());
   const latestVerifiedTreeByRootRef = useRef<
-    Map<string, { items: AgendaSubmission[]; root: AgendaSubmission }>
+    Map<string, { items: AgendaSubmission[]; root: AgendaSubmission; links?: AgendaDocumentLink[] }>
   >(new Map());
+  const [verifiedLibrary, setVerifiedLibrary] = useState<{
+    rootId: string; documents: BoardDocument[]; versions: DocumentVersion[];
+  } | null>(null);
 
   // R2-05: Local gallery selection ONLY — never self-asserts server template_confirmed=true
   const [selectedTemplateKey, setSelectedTemplateKey] = useState<AgendaTemplateKey | null>(null);
@@ -355,7 +361,7 @@ export function useAgendaStudioController({
   );
 
   const studioRpcClient = useMemo(
-    () => studioRpcClientOverride ?? createAgendaStudioRpcClient(),
+    () => studioRpcClientOverride ?? createAgendaStudioRpcClient({ onRendererPreparing: setRendererPreparing }),
     [studioRpcClientOverride],
   );
   const [backendCapabilities, setBackendCapabilities] = useState<AgendaStudioBackendCapabilities>(
@@ -376,6 +382,7 @@ export function useAgendaStudioController({
     authoritativeDecimalRevisionsRef.current.clear();
     lastObservedExternalRevisionsRef.current.clear();
     latestVerifiedTreeByRootRef.current.clear();
+    setVerifiedLibrary(null);
     coverDraftsRef.current.clear();
     lastSubmittedMetaByRootRef.current.clear();
     pendingCreateDraftIdRef.current = null;
@@ -459,6 +466,17 @@ export function useAgendaStudioController({
     return collectAgendaRegisterDescendants(activeRoot.id, verified?.items ?? registry.items);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRoot, registry.items, readbackTick]);
+
+  // Studio links live in the scoped draft readback, outside the general registry.
+  const activeDocLinks = useMemo(
+    () => activeRoot ? latestVerifiedTreeByRootRef.current.get(activeRoot.id)?.links ?? linkReg.items : linkReg.items,
+    [activeRoot, linkReg.items, readbackTick],
+  );
+  const scopedLibrary = verifiedLibrary?.rootId === activeRoot?.id ? verifiedLibrary : null;
+  const activeDocuments = scopedLibrary?.documents ??
+    (stage === "builder" && backendCapabilities.privateUploadStagingAvailable ? [] : docReg.items);
+  const activeDocumentVersions = scopedLibrary?.versions ??
+    (stage === "builder" && backendCapabilities.privateUploadStagingAvailable ? [] : versionReg.items);
 
   const setupRecipientConfidentiality = effectiveAgendaConfidentiality([
     setupValues.confidentiality,
@@ -564,9 +582,9 @@ export function useAgendaStudioController({
   // The general register can omit Studio rows. Publish only a verified,
   // scoped SQL readback to the builder, together with its revisions.
   const recordAuthoritativeTree = useCallback(
-    (tree: { root: AgendaSubmission; items: AgendaSubmission[]; revisions: Map<string, string> }) => {
+    (tree: { root: AgendaSubmission; items: AgendaSubmission[]; revisions: Map<string, string>; links?: AgendaDocumentLink[] }) => {
       recordAuthoritativeRevisions(tree.revisions);
-      latestVerifiedTreeByRootRef.current.set(tree.root.id, { root: tree.root, items: tree.items });
+      latestVerifiedTreeByRootRef.current.set(tree.root.id, { root: tree.root, items: tree.items, links: tree.links });
       bumpReadbackTick((n) => n + 1);
     },
     [recordAuthoritativeRevisions],
@@ -1111,8 +1129,10 @@ export function useAgendaStudioController({
   const fetchAuthoritativeLibraryCatalog = useCallback(
     async (
       rootId?: string | null,
-    ): Promise<{ documents: BoardDocument[]; versions: DocumentVersion[]; fromC05Rpc: boolean }> => {
+    ): Promise<{ documents: BoardDocument[]; versions: DocumentVersion[]; fromC05Rpc: boolean; tenantId: string | null }> => {
       if (backendCapabilities.privateUploadStagingAvailable) {
+        const actorEpoch = actorEpochRef.current, rootEpoch = rootSwitchEpochRef.current;
+        const catalogRootId = rootId ?? activeRoot?.id ?? null;
         const res = await studioRpcClient.invoke<{
           documents?: BoardDocument[];
           versions?: DocumentVersion[];
@@ -1126,10 +1146,16 @@ export function useAgendaStudioController({
         if (!res.ok || !Array.isArray(res.data.documents) || !Array.isArray(res.data.versions)) {
           throw new Error((!res.ok ? res.message : "") || msgCopy.serverReadbackUnavailable);
         }
+        const tenantId = resolveAgendaLibraryTenant(res.tenant_id, explicitTenantId);
+        if (!tenantId || (catalogRootId && res.root_id !== catalogRootId)) throw new Error(msgCopy.serverReadbackUnavailable);
+        if (catalogRootId && actorEpochRef.current === actorEpoch && rootSwitchEpochRef.current === rootEpoch) {
+          setVerifiedLibrary({ rootId: catalogRootId, documents: res.data.documents, versions: res.data.versions });
+        }
         return {
           documents: res.data.documents,
           versions: res.data.versions,
           fromC05Rpc: true,
+          tenantId,
         };
       }
       const [docs, versions] = await Promise.all([
@@ -1143,6 +1169,7 @@ export function useAgendaStudioController({
         documents: docs.records.map((r) => r?.payload).filter((d): d is BoardDocument => Boolean(d)),
         versions: versions.records.map((r) => r?.payload).filter((v): v is DocumentVersion => Boolean(v)),
         fromC05Rpc: false,
+        tenantId: null,
       };
     },
     [
@@ -1153,6 +1180,12 @@ export function useAgendaStudioController({
       studioRpcClient,
     ],
   );
+
+  useEffect(() => {
+    if (stage !== "builder" || !activeRoot?.id || !backendCapabilities.privateUploadStagingAvailable) return;
+    // Refresh the authorized catalog when a draft is reopened.
+    void fetchAuthoritativeLibraryCatalog(activeRoot.id).catch(() => undefined);
+  }, [stage, activeRoot?.id, backendCapabilities.privateUploadStagingAvailable, fetchAuthoritativeLibraryCatalog]);
 
   // Rev09 B: Shared operation-specific reconciler for unresolved prior root/version operations.
   // Reconciles pending unknown_commit or acknowledged_awaiting_verification records using the
@@ -2917,7 +2950,7 @@ export function useAgendaStudioController({
       docLinks: freshDocLinks,
       documents: freshDocs,
       versions: freshVersions,
-      userScope: composerScope,
+      userScope: { ...composerScope, tenantId: explicitTenantId ?? (freshRoot as { tenant_id?: string }).tenant_id ?? composerScope.tenantId },
       governanceBodies,
     });
     if (!builderRes.valid) {
@@ -3055,7 +3088,7 @@ export function useAgendaStudioController({
         docLinks: freshDocLinks,
         documents: freshDocs,
         versions: freshVersions,
-        userScope: composerScope,
+        userScope: { ...composerScope, tenantId: explicitTenantId ?? (freshRoot as { tenant_id?: string }).tenant_id ?? composerScope.tenantId },
         governanceBodies,
       });
       if (!builderRes.valid) {
@@ -3211,7 +3244,7 @@ export function useAgendaStudioController({
                 docLinks: postLinks,
                 documents: postCatalog.documents,
                 versions: postCatalog.versions,
-                userScope: composerScope,
+                userScope: { ...composerScope, tenantId: explicitTenantId ?? (postTree.root as { tenant_id?: string }).tenant_id ?? composerScope.tenantId },
                 governanceBodies,
               });
               if (!postBuilderRes.valid) {
@@ -3411,7 +3444,7 @@ export function useAgendaStudioController({
         docLinks: freshDocLinks,
         documents: freshDocs,
         versions: freshVersions,
-        userScope: composerScope,
+        userScope: { ...composerScope, tenantId: explicitTenantId ?? (freshRoot as { tenant_id?: string }).tenant_id ?? composerScope.tenantId },
         governanceBodies,
       });
       if (!builderRes.valid) {
@@ -6306,7 +6339,9 @@ export function useAgendaStudioController({
         throw new Error(msgCopy.libraryPinRequired);
       }
       const docTenantId = (docRecord as { tenant_id?: string }).tenant_id;
-      if (docTenantId && docTenantId !== activeTenantId) {
+      if (catalog.fromC05Rpc
+        ? !agendaLibraryTenantMatches(docTenantId, catalog.tenantId)
+        : Boolean(docTenantId && docTenantId !== activeTenantId)) {
         throw new Error(msgCopy.libraryPinRequired);
       }
 
@@ -6332,7 +6367,9 @@ export function useAgendaStudioController({
       }
 
       const verTenantId = (matchedVersion as { tenant_id?: string } | undefined)?.tenant_id;
-      if (verTenantId && verTenantId !== activeTenantId) {
+      if (catalog.fromC05Rpc
+        ? !agendaLibraryTenantMatches(verTenantId, catalog.tenantId)
+        : Boolean(verTenantId && verTenantId !== activeTenantId)) {
         throw new Error(msgCopy.libraryPinRequired);
       }
 
@@ -6797,7 +6834,7 @@ export function useAgendaStudioController({
       toast.error("Reopen this agenda before modifying attachments.");
       return;
     }
-    const matches = linkReg.items.filter(
+    const matches = activeDocLinks.filter(
       (l) =>
         l.agenda_id === targetAgendaId &&
         l.document_id === docId &&
@@ -6809,7 +6846,7 @@ export function useAgendaStudioController({
       return;
     }
     const matched = matches[0];
-    const doc = docReg.items.find((d) => d.id === docId || d.doc_id === docId);
+    const doc = activeDocuments.find((d) => d.id === docId || d.doc_id === docId);
     setUnlinkConfirmTarget({
       itemId: targetAgendaId,
       docId,
@@ -6827,7 +6864,7 @@ export function useAgendaStudioController({
   };
 
   const handleToggleDocLink = (itemId: string, docId: string, explicitVersionId?: string) => {
-    const matches = linkReg.items.filter(
+    const matches = activeDocLinks.filter(
       (l) =>
         l.agenda_id === itemId &&
         l.document_id === docId &&
@@ -9683,6 +9720,9 @@ export function useAgendaStudioController({
     setupRecipientConfidentiality,
     activeRoot,
     activeDescendants,
+    activeDocLinks,
+    activeDocuments,
+    activeDocumentVersions,
     activeStudioMeta,
     effectiveStudioForSend,
     selectedItemId,
@@ -9695,6 +9735,7 @@ export function useAgendaStudioController({
     setSetupCc: updateSetupCc,
     setupErrors,
     saving,
+    rendererPreparing,
     docBusy,
     dirtyComposer,
     hasUnsavedBuilderChanges,

@@ -88,3 +88,31 @@ Deno.test("cancelling the client stream closes the provider and releases its lea
   }
   assert(cancelled && f.calls.some(([name, verify]) => name === "convay_agenda_ai_finish" && verify === false));
 });
+
+Deno.test("provider rejection returns a safe error and releases its lease", async () => {
+  const finishes: unknown[] = [];
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); };
+  try {
+    const handler = createAgendaAiHandler({
+      models: [{ provider: "gemini", model: "fixture", key: "secret-key" }],
+      authenticate: async () => actor,
+      rpc: async (name, args) => {
+        if (name === "convay_agenda_ai_models") return [{ provider: "gemini", model: "fixture" }];
+        if (name === "convay_agenda_ai_begin") return { item_revision: "2", context: { currentDescription: saved } };
+        if (name === "convay_agenda_ai_finish") { finishes.push(args.p_verify); return true; }
+        throw new Error("unexpected RPC");
+      },
+      providerFetch: async () => Response.json({ error: { message: "private provider detail" } }, { status: 503 }),
+    });
+    const response = await handler(new Request("https://local/ai", {
+      method: "POST", headers: { authorization: "Bearer test" }, body: JSON.stringify(payload),
+    }));
+    const body = await response.text();
+    assert(response.status === 503 && !body.includes("private provider detail"));
+    assert(finishes.includes(false));
+    assert(warnings.some(w => w.includes('"httpStatus":503')));
+    assert(!warnings.join("").includes("secret-key") && !warnings.join("").includes("private provider detail"));
+  } finally { console.warn = originalWarn; }
+});
