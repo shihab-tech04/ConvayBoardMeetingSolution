@@ -29,7 +29,10 @@ setup_dispatcher_sql = setup_sql[setup_sql.index(dispatcher_marker):]
 classification_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_classification_scoped_recipients.sql"))
 assert len(classification_files) == 1
 classification_sql = classification_files[0].read_text()
-release_sql = install + "\n" + setup_dispatcher_sql + "\n" + classification_sql + "\nNOTIFY pgrst, 'reload schema';\n"
+print_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_render_print_v2.sql"))
+assert len(print_files) == 1
+print_sql = print_files[0].read_text()
+release_sql = install + "\n" + setup_dispatcher_sql + "\n" + classification_sql + "\n" + print_sql + "\nNOTIFY pgrst, 'reload schema';\n"
 before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + release_sql + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
@@ -50,6 +53,32 @@ assert sql("select count(*) from pg_class c join pg_namespace n on n.oid=c.relna
 sql("NOTIFY pgrst,'reload schema';")
 time.sleep(2)
 print("STUDIO_PHASE2_FULL_SOURCE_INSTALL_ROLLBACK_AND_ACL_PASS", flush=True)
+
+# Rehearse the exact print certification migration against disposable rows.
+old_assets = {"bundle_sha256":"0b0fcce52245f7afbc5da18525a1ab25a45b2b8b4a4ad23bb211c4c3fae51744",
+              "css_sha256":"20afb8ded5978335ec30282df19c25f82881bfba5e5035d8f88cea12c7b8b536",
+              "font_css_sha256":"ed7be96c178a0a4db12dd35bea03c35f2092fb41dfc7631fed69609033477573",
+              "chromium_version":"141.0.7390.37"}
+old_json = json.dumps(old_assets)
+sql(f"""
+BEGIN;
+INSERT INTO convay_private.studio_render_certifications
+  (tenant_id,locale,renderer_revision,organization,assets,enabled)
+SELECT '{tenant}', l, 'convay-agenda-print-v1', '{{"name":"Fixture"}}', '{old_json}'::jsonb, true
+FROM unnest(ARRAY['en','bn']) l;
+{print_sql}
+{print_sql}
+DO $test$ BEGIN
+ IF (SELECT count(*) FROM convay_private.studio_render_certifications
+     WHERE tenant_id='{tenant}' AND enabled AND renderer_revision='convay-agenda-print-v2'
+       AND assets->>'css_sha256'='a8f43ce2ca37f3297bc92e8a47c98abb94fa5af284af2cbb946ba2c6822e0705'
+       AND organization='{{"name":"Fixture"}}'::jsonb) <> 2
+ THEN RAISE EXCEPTION 'Print certification replay failed'; END IF;
+END $test$;
+ROLLBACK;
+""")
+print("STUDIO_PRINT_CERTIFICATION_V2_REPLAY_PASS", flush=True)
+
 
 # Rehearse the exact Library type policy against a disposable active tenant.
 # The migration must be repeatable and leave all runtime activation flags alone.

@@ -5557,7 +5557,7 @@ export function useAgendaStudioController({
         toast.error(msg);
         return { ok: false, error: msg };
       }
-      const path = agendaBuilderPath(targetAgendaId, registry.items);
+      const path = agendaBuilderPath(targetAgendaId, editorRows);
       const actorScope = deriveActorScopeForAgenda(
         activeRoot,
         currentUser.id,
@@ -6064,7 +6064,7 @@ export function useAgendaStudioController({
       persistedStudioMeta,
       reconcilePendingRootOperations,
       recordAuthoritativeRevisions,
-      registry,
+      editorRows,
       runWithCoordinatedAck,
       studioRpcClient,
     ],
@@ -6077,7 +6077,7 @@ export function useAgendaStudioController({
       const startRootEpoch = rootSwitchEpochRef.current;
       const capturedRootId = activeRoot.id;
       const capturedMeta = persistedStudioMeta;
-      const path = agendaBuilderPath(itemId, registry.items);
+      const path = agendaBuilderPath(itemId, editorRows);
       const actorScope = deriveActorScopeForAgenda(
         activeRoot,
         currentUser.id,
@@ -6231,7 +6231,7 @@ export function useAgendaStudioController({
       persistedStudioMeta,
       reconcilePendingRootOperations,
       recordAuthoritativeRevisions,
-      registry,
+      editorRows,
       runWithCoordinatedAck,
     ],
   );
@@ -6307,8 +6307,8 @@ export function useAgendaStudioController({
     const capturedRoot = activeRoot;
     const capturedRootId = capturedRoot?.id ?? null;
     const capturedMeta = persistedStudioMeta;
-    const isStudioTree = Boolean(capturedRoot && isStudioManagedAgendaTree(capturedRoot, registry.items));
-    const path = agendaBuilderPath(targetAgendaId, registry.items);
+    const isStudioTree = Boolean(capturedRoot && isStudioManagedAgendaTree(capturedRoot, editorRows));
+    const path = agendaBuilderPath(targetAgendaId, editorRows);
     if (!path || !agendaBuilderCanEdit(path) || (capturedRootId && path[0]?.id !== capturedRootId)) {
       if (reportError) toast.error("Reopen this agenda before modifying attachments.");
       return false;
@@ -6618,7 +6618,7 @@ export function useAgendaStudioController({
     const capturedRoot = activeRoot;
     const capturedRootId = capturedRoot?.id ?? null;
     const capturedMeta = persistedStudioMeta;
-    const isStudioTree = Boolean(capturedRoot && isStudioManagedAgendaTree(capturedRoot, registry.items));
+    const isStudioTree = Boolean(capturedRoot && isStudioManagedAgendaTree(capturedRoot, editorRows));
 
     if (capturedRoot) {
       const actorScope = deriveActorScopeForAgenda(
@@ -6628,7 +6628,7 @@ export function useAgendaStudioController({
         access,
         capturedMeta,
       );
-      const path = agendaBuilderPath(targetAgendaId, registry.items);
+      const path = agendaBuilderPath(targetAgendaId, editorRows);
       if (!actorScope.canEditDraft || !path || path[0]?.id !== capturedRoot.id || !agendaBuilderCanEdit(path)) {
         toast.error("Reopen this agenda before modifying attachments.");
         return;
@@ -6846,7 +6846,7 @@ export function useAgendaStudioController({
     linkId?: string,
     explicitVersionId?: string,
   ) => {
-    const path = agendaBuilderPath(targetAgendaId, registry.items);
+    const path = agendaBuilderPath(targetAgendaId, editorRows);
     if (!path || !agendaBuilderCanEdit(path)) {
       toast.error("Reopen this agenda before modifying attachments.");
       return;
