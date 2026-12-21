@@ -116,7 +116,7 @@ print("STUDIO_STAGED_PIN_PRINT_CERTIFICATION_V3_REPLAY_PASS", flush=True)
 v4_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_render_current_v4.sql"))
 assert len(v4_files) == 1
 v4_sql = v4_files[0].read_text()
-v3_assets = {**v2_assets, "bundle_sha256": "152a0cbbf6b9e929de85f8e85d3de01ac0552b7f431a55a78e441e772a4b4a604c"}
+v3_assets = {**v2_assets, "bundle_sha256": staged_print_sql.split("new_bundle constant text := '", 1)[1].split("'", 1)[0]}
 sql(f"""
 BEGIN;
 INSERT INTO convay_private.studio_render_certifications
