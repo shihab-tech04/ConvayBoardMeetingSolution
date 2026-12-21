@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/convay-scoped-conflicts.yml'
-      - 'supabase/migrations/20261221193000_convay_scoped_conflict_register.sql'
+      - 'supabase/migrations/20261221183159_convay_scoped_conflict_register.sql'
       - 'supabase/tests/scoped_conflicts/**'
   workflow_dispatch:
 permissions:
@@ -30,7 +30,7 @@ jobs:
           for file in supabase/tests/au01_scoped_audit/fixture.sql \
             supabase/tests/scoped_conflicts/fixture_permissions.sql \
             supabase/migrations/20261221181641_convay_scoped_analytics_reports.sql \
-            supabase/migrations/20261221193000_convay_scoped_conflict_register.sql \
+            supabase/migrations/20261221183159_convay_scoped_conflict_register.sql \
             supabase/tests/scoped_conflicts/assertions.sql; do
             docker exec convay-conflict-db psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
           done
