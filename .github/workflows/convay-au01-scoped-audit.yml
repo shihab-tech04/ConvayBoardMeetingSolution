@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/convay-au01-scoped-audit.yml'
       - 'supabase/migrations/20261221160339_convay_au01_scoped_audit_readback.sql'
+      - 'supabase/migrations/20261221163000_convay_au01_platform_user_audit.sql'
       - 'supabase/tests/au01_scoped_audit/**'
   workflow_dispatch:
 
@@ -33,6 +34,7 @@ jobs:
           for file in \
             supabase/tests/au01_scoped_audit/fixture.sql \
             supabase/migrations/20261221160339_convay_au01_scoped_audit_readback.sql \
+            supabase/migrations/20261221163000_convay_au01_platform_user_audit.sql \
             supabase/tests/au01_scoped_audit/assertions.sql; do
             docker exec convay-au01-db psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
           done

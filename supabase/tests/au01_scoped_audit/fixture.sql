@@ -9,6 +9,12 @@ $$;
 CREATE TABLE public.user_profiles(
   user_id uuid PRIMARY KEY, display_name text, account_role text, account_status text
 );
+CREATE TABLE public.user_admin_audit(
+  event_id bigint PRIMARY KEY,actor_id uuid NOT NULL,subject_id uuid,action text NOT NULL,
+  details jsonb NOT NULL DEFAULT '{}'::jsonb,created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.user_admin_audit ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.user_admin_audit FROM public,anon,authenticated;
 CREATE TABLE convay_private.tenants(id uuid PRIMARY KEY,display_name text,lifecycle_state text);
 CREATE TABLE convay_private.tenant_memberships(
   tenant_id uuid,user_id uuid,membership_state text,revoked_at timestamptz,
