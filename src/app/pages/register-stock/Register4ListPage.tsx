@@ -3154,6 +3154,18 @@ export function Register4ListPage({
             onReject={(reason, impact) => studio.handleReviewDecision("rejected", reason, "", impact)}
             onPostComment={(input) => studio.handlePostComment(input)}
             onPreviewDocument={(docId, versionId) => studio.handlePreviewDoc(docId, versionId)}
+            onPreviewFrozenAttachment={(version, itemId, linkId, fileName) => {
+              void openStagedAgendaPreview(() => studio.handlePreviewFrozenAttachment(version, itemId, linkId, fileName))
+                .then((result) => {
+                  if (result === "blocked") toast.error("Allow pop-ups to preview this attachment.");
+                });
+            }}
+            onPreviewStagedAttachment={(uploadId, fileName) => {
+              void openStagedAgendaPreview(() => studio.handlePreviewStagedAttachment(uploadId, fileName))
+                .then((result) => {
+                  if (result === "blocked") toast.error("Allow pop-ups to preview this attachment.");
+                });
+            }}
             onReopenAgenda={() => studio.handleReopenAgenda()}
             onArchiveAgenda={() => studio.handleArchiveAgenda()}
             onRestoreAgenda={() => studio.handleRestoreAgenda()}

@@ -1,0 +1,4 @@
+/* A frozen attachment belongs to the submitted version. */
+[data-frozen-agenda-view="true"] [data-attachment-origin="staged"] > span:last-child {
+  display: none;
+}

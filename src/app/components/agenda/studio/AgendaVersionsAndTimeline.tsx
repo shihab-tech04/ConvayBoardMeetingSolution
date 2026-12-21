@@ -18,6 +18,8 @@ import {
   type AgendaVersionSnapshot,
 } from "./agendaStudioTypes";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
+import { frozenAgendaSubmissionDate, projectAgendaReviewAttachments, reviewAttachmentProjections } from "./agendaReviewPresentation";
+import "./agendaReviewPresentation.css";
 
 export interface AgendaVersionsViewProps {
   root: AgendaSubmission;
@@ -389,8 +391,16 @@ export function AgendaVersionsView({
             </div>
           );
         }
+        const snapshotRoot = hydrateSnapshotSubmission(activeSnap.root);
+        const itemIds = new Set([snapshotRoot.id, ...activeSnap.items.map((item) => String(item.id ?? ""))]);
+        const attachments = projectAgendaReviewAttachments(
+          activeSnap.attachment_links,
+          isWorkingChoice ? (activeMeta.staged_attachments ?? []) : [],
+          itemIds,
+          documents,
+        );
         return (
-          <div>
+          <div data-frozen-agenda-view={isWorkingChoice ? undefined : "true"}>
             <div
               style={{
                 display: "flex",
@@ -409,9 +419,14 @@ export function AgendaVersionsView({
               </span>
             </div>
             <AgendaDocumentRenderer
-              root={hydrateSnapshotSubmission(activeSnap.root)}
+              root={isWorkingChoice ? snapshotRoot : {
+                ...snapshotRoot,
+                submission_date: frozenAgendaSubmissionDate(snapshotRoot.submission_date, activeSnap.frozen_at),
+              }}
               items={activeSnap.items.map(hydrateSnapshotSubmission)}
-              docLinks={activeSnap.attachment_links as unknown as AgendaDocumentLink[]}
+              docLinks={attachments.flatMap((attachment) => attachment.kind === "library" ? [attachment.link] : [])}
+              stagedAttachments={attachments.flatMap((attachment) => attachment.kind === "staged" ? [attachment.staged] : [])}
+              frozenAttachmentProjections={isWorkingChoice ? undefined : reviewAttachmentProjections(attachments)}
               documents={documents}
               versions={versions}
               templateKey={activeSnap.template_key}
