@@ -40,7 +40,7 @@ assert len(register_files) == 1
 register_sql = register_files[0].read_text()
 # These migrations depend on the Studio tables and must follow the foundation.
 late_sql = []
-for pattern in ("*_convay_agenda_direct_template.sql", "*_convay_agenda_frozen_history.sql"):
+for pattern in ("*_convay_agenda_direct_template.sql", "*_convay_agenda_frozen_history.sql", "*_convay_agenda_ai_stream_check.sql", "*_convay_agenda_library_version_projection.sql"):
     files = list((candidate / "supabase/migrations").glob(pattern))
     assert len(files) == 1
     late_sql.append(files[0].read_text())
@@ -359,6 +359,22 @@ BEGIN
   OR ctx->>'category' IS DISTINCT FROM 'Operational'
   OR ctx->>'duration' IS DISTINCT FROM '15 min' THEN
   RAISE EXCEPTION 'Selected child AI context mismatch: %',ctx; END IF;
+ -- Recheck a real authorized lease without consuming it, then deny a revoked policy.
+ PERFORM convay_private.studio_ai_begin('{maker_id}','88888888-8888-4888-8888-888888888888',
+  draft_id,1,child_id,item_rev,'gemini','gemini-3.8-flash','current_item',false);
+ IF NOT convay_private.studio_ai_check('{maker_id}','88888888-8888-4888-8888-888888888888')
+  OR convay_private.studio_ai_check('{checker_id}','88888888-8888-4888-8888-888888888888') THEN
+  RAISE EXCEPTION 'AI stream lease scope failed'; END IF;
+ UPDATE convay_private.studio_ai_processing SET enabled=false WHERE tenant_id='{tenant}' AND provider='gemini' AND model='gemini-3.8-flash';
+ IF convay_private.studio_ai_check('{maker_id}','88888888-8888-4888-8888-888888888888') THEN
+  RAISE EXCEPTION 'Revoked AI stream policy was accepted'; END IF;
+ UPDATE convay_private.studio_ai_processing SET enabled=true WHERE tenant_id='{tenant}' AND provider='gemini' AND model='gemini-3.8-flash';
+ IF NOT convay_private.studio_ai_finish('{maker_id}','88888888-8888-4888-8888-888888888888',true)
+  OR convay_private.studio_ai_check('{maker_id}','88888888-8888-4888-8888-888888888888') THEN
+  RAISE EXCEPTION 'AI stream lease finalization failed'; END IF;
+ IF has_function_privilege('authenticated','public.convay_agenda_ai_check(uuid,uuid)','EXECUTE')
+  OR NOT has_function_privilege('service_role','public.convay_agenda_ai_check(uuid,uuid)','EXECUTE') THEN
+  RAISE EXCEPTION 'AI stream check ACL failed'; END IF;
  ctx:=convay_private.studio_ai_context('{maker_id}',draft_id,1,child_id,item_rev,'gemini','gemini-3.8-flash','full_agenda')->'context';
  IF ctx->>'title' IS DISTINCT FROM 'QA child context'
   OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(ctx->'fullAgenda') x WHERE x->>'title'='QA child context')

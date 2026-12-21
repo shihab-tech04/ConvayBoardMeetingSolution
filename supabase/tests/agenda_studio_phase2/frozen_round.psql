@@ -660,6 +660,8 @@ BEGIN
  RAISE NOTICE 'C15_EXACT_MEETING_PIN_GUARD_PASS % cases',n;
 END $$;
 \ir ../../sql/agenda_studio_phase2_c05_wire.sql
+\ir ../../migrations/20261221104500_convay_agenda_library_version_projection.sql
+\ir ../../migrations/20261221104500_convay_agenda_library_version_projection.sql
 DO $$
 DECLARE t uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222';
  r text; d jsonb; q jsonb; o jsonb; uid uuid; link uuid; raw bytea:=convert_to('Wire test','UTF8'); n int:=0; h text; path text;
@@ -1082,6 +1084,11 @@ BEGIN
  IF o->>'state' IS DISTINCT FROM 'registered' OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.documents' AND record_id=doc AND tenant_id=t AND payload->>'approval_status'='Approved') OR NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE entity_key='bms.docversions' AND record_id=ver AND tenant_id=t AND payload->>'checksum'=cl->>'sha256') OR NOT EXISTS(SELECT 1 FROM public.convay_document_content WHERE id='file:'||doc||':'||ver AND storage_path=dest) THEN RAISE EXCEPTION 'Atomic publication missing %',o;END IF;n:=n+1;
  IF public.convay_agenda_publication_verified(t,u,'commit',h,'copy-v1',enc)->'receipt' IS DISTINCT FROM o OR public.convay_agenda_publication_verified(t,u,'resolve')->'receipt' IS DISTINCT FROM o THEN RAISE EXCEPTION 'Publication replay diverged';END IF;n:=n+1;
  IF convay_private.studio_library_resolve(t,doc,ver)->>'sha256' IS DISTINCT FROM cl->>'sha256' OR convay_private.studio_library_actor_allowed(t,c,doc) THEN RAISE EXCEPTION 'Published Library identity or ACL wrong';END IF;n:=n+1;
+ o:=convay_private.studio_project_library_catalog(t,cl->>'file_name',NULL);
+ IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o->'documents') x WHERE x->>'id'=doc AND x->>'current_version_id'=ver AND x->>'version'='1.0')
+ OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o->'versions') x WHERE x->>'id'=ver AND x->>'document_id'=doc AND x->>'version_number'='1.0')
+ THEN RAISE EXCEPTION 'Library catalog omitted exact current version identity %',o;END IF;n:=n+1;
+ IF has_function_privilege('authenticated','convay_private.studio_project_library_catalog(uuid,text,text)','EXECUTE') OR has_function_privilege('anon','convay_private.studio_project_library_catalog(uuid,text,text)','EXECUTE') THEN RAISE EXCEPTION 'Private catalog authority leaked';END IF;n:=n+1;
  IF EXISTS(SELECT 1 FROM convay_private.studio_publication_intent) OR has_function_privilege('authenticated','public.convay_agenda_publication_verified(uuid,uuid,text,text,text,text)','EXECUTE') THEN RAISE EXCEPTION 'Publication service authority leaked';END IF;n:=n+1;
  IF public.convay_agenda_publication_due(1) IS DISTINCT FROM '[]'::jsonb THEN RAISE EXCEPTION 'Registered publication requeued';END IF;n:=n+1;
  IF (SELECT count(*) FROM convay_private.studio_publications WHERE tenant_id=t AND upload_id=u)<>1 OR NOT EXISTS(SELECT 1 FROM storage.objects WHERE bucket_id='agenda-staging' AND name=cl->>'source_path') THEN RAISE EXCEPTION 'Duplicate registration or lost source';END IF;n:=n+1;

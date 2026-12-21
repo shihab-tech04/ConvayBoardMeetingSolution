@@ -43,7 +43,7 @@ jobs:
       - name: Check and test AI gateway without external provider calls
         run: |
           deno check --no-config supabase/functions/convay-agenda-ai/index.ts
-          deno test --no-config --allow-read=src/app/components/agenda/studio/agendaComposerStore.ts,supabase/functions/_shared/agenda_studio_ai_fingerprint.ts supabase/tests/agenda_studio_phase2/ai_gateway_test.ts
+          deno test --no-config --allow-read=src/app/components/agenda/studio/agendaComposerStore.ts,supabase/functions/_shared/agenda_studio_ai_fingerprint.ts supabase/tests/agenda_studio_phase2/ai_gateway_test.ts supabase/tests/agenda_studio_phase2/ai_stream_test.ts
 
       - name: Validate Office attachment text extraction
         run: deno test --no-config supabase/tests/agenda_studio_phase1/office_verification_test.ts
