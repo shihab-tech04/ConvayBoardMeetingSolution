@@ -3088,6 +3088,7 @@ export function Register4ListPage({
             currentUserId={currentUser.id}
             access={access}
             busy={studio.saving}
+            rendererPreparing={studio.rendererPreparing}
             errorMessage={studio.actionError}
             partialRecovery={studio.partialSelfApprovalRecovery}
             resolveUserName={resolveUserName}

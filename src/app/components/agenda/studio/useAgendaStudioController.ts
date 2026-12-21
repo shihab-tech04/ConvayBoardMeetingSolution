@@ -225,6 +225,7 @@ export function useAgendaStudioController({
   const [setupErrors, setSetupErrors] = useState<Record<string, string>>({});
 
   const [saving, setSaving] = useState(false);
+  const [rendererPreparing, setRendererPreparing] = useState(false);
   const writeInFlight = useRef(false);
   const [docBusy, setDocBusy] = useState(false);
   const docInFlight = useRef(false);
@@ -360,7 +361,7 @@ export function useAgendaStudioController({
   );
 
   const studioRpcClient = useMemo(
-    () => studioRpcClientOverride ?? createAgendaStudioRpcClient(),
+    () => studioRpcClientOverride ?? createAgendaStudioRpcClient({ onRendererPreparing: setRendererPreparing }),
     [studioRpcClientOverride],
   );
   const [backendCapabilities, setBackendCapabilities] = useState<AgendaStudioBackendCapabilities>(
@@ -9734,6 +9735,7 @@ export function useAgendaStudioController({
     setSetupCc: updateSetupCc,
     setupErrors,
     saving,
+    rendererPreparing,
     docBusy,
     dirtyComposer,
     hasUnsavedBuilderChanges,

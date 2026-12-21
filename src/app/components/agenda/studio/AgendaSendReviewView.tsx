@@ -33,6 +33,7 @@ export interface AgendaSendReviewViewProps {
   currentUserId: string;
   access: AccessSnapshot;
   busy: boolean;
+  rendererPreparing?: boolean;
   errorMessage?: string | null;
   partialRecovery?: { rootId: string; mode: "sole" | "partial"; error: string } | null;
   resolveUserName: (id: string) => string;
@@ -60,6 +61,7 @@ export function AgendaSendReviewView({
   currentUserId,
   access,
   busy,
+  rendererPreparing = false,
   errorMessage,
   partialRecovery,
   resolveUserName,
@@ -181,6 +183,13 @@ export function AgendaSendReviewView({
       <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
         <div style={{ maxWidth: 1120, margin: "0 auto", padding: "20px clamp(12px, 2.5vw, 24px) 56px" }}>
 
+      {rendererPreparing && (
+        <div role="status" style={{ padding: "10px 14px", marginBottom: 14, color: "var(--color-text-secondary)" }}>
+          {locale === "bn"
+            ? "নথি তৈরির সেবা প্রস্তুত হচ্ছে। আপনার খসড়া সংরক্ষিত আছে।"
+            : "Preparing the document renderer. Your draft remains saved."}
+        </div>
+      )}
       {hasRecovery && partialRecovery && (
         <div
           role="alert"
