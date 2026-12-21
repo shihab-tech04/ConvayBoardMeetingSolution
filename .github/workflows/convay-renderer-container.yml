@@ -16,6 +16,8 @@ jobs:
           persist-credentials: false
       - name: Build private renderer image
         run: docker build -f services/agenda-renderer/Dockerfile -t convay-agenda-renderer .
+      - name: Verify image fingerprints against the SQL certification
+        run: docker run --rm convay-agenda-renderer node services/agenda-renderer/container-entry.mjs --describe | node scripts/agenda-renderer/verify-release-assets.mjs
       - name: Test deployed certification checks
         run: docker run --rm convay-agenda-renderer node --test scripts/agenda-renderer/deployed-certification.test.mjs
       - name: Verify real Chromium PDF rendering and private HTTP boundary
