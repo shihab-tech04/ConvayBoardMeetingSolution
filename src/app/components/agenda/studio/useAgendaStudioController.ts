@@ -2644,7 +2644,11 @@ export function useAgendaStudioController({
   );
 
   const openAuthoritativeDraft = useCallback(
-    async (rootId: string, versionNo?: number | null): Promise<boolean> => {
+    async (
+      rootId: string,
+      versionNo?: number | null,
+      options?: { readOnly?: boolean; historical?: boolean },
+    ): Promise<boolean> => {
       const cleanRootId = rootId.trim();
       if (!cleanRootId) return false;
       const startActorEpoch = actorEpochRef.current;
@@ -2653,14 +2657,32 @@ export function useAgendaStudioController({
           expectedVersionNo: versionNo ?? null,
         });
         if (actorEpochRef.current !== startActorEpoch) return false;
-        latestVerifiedTreeByRootRef.current.set(authTree.root.id, {
-          root: authTree.root,
-          items: authTree.items,
-        });
-        bumpReadbackTick((n) => n + 1);
+        recordAuthoritativeTree(authTree);
         const root = authTree.root;
         const scope = deriveActorScopeForAgenda(root, currentUser.id, currentUser.name, access);
         rootSwitchEpochRef.current += 1;
+        if (options?.readOnly) {
+          if (!scope.canViewCurrentVersion && scope.permittedSnapshotVersions.length === 0) {
+            toast.error("You do not have permission to view this agenda.");
+            return false;
+          }
+          const meta = readAgendaStudioMetadata(root);
+          setActiveRootId(root.id);
+          setSelectedItemId(root.id);
+          setReviewTargetContext(options.historical ? {
+            versionNo: versionNo ?? meta.business_version,
+            roundNo: versionNo ?? meta.business_version,
+            itemId: root.id,
+            isHistoricalOnly: true,
+          } : null);
+          setSendSubject(meta.subject || buildDefaultAgendaSubject(root.agenda_title || ""));
+          setSendMessage(meta.message || "");
+          setSendCoverDirty(false);
+          setActionError(null);
+          setValidationFocus(null);
+          setStage("review");
+          return true;
+        }
         if (!scope.canEditDraft) {
           if (scope.canViewCurrentVersion || scope.permittedSnapshotVersions.length > 0) {
             setActiveRootId(root.id);
@@ -2717,6 +2739,7 @@ export function useAgendaStudioController({
       currentUser.name,
       fetchAuthoritativeAgendaTree,
       getCoverDraftKey,
+      recordAuthoritativeTree,
       msgCopy.serverReadbackUnavailable,
     ],
   );

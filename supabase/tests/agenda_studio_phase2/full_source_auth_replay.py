@@ -35,7 +35,10 @@ print_sql = print_files[0].read_text()
 staged_print_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_render_staged_pin_v3.sql"))
 assert len(staged_print_files) == 1
 staged_print_sql = staged_print_files[0].read_text()
-release_sql = install + "\n" + setup_dispatcher_sql + "\n" + classification_sql + "\n" + print_sql + "\n" + staged_print_sql + "\nNOTIFY pgrst, 'reload schema';\n"
+register_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_scoped_register.sql"))
+assert len(register_files) == 1
+register_sql = register_files[0].read_text()
+release_sql = install + "\n" + setup_dispatcher_sql + "\n" + classification_sql + "\n" + print_sql + "\n" + staged_print_sql + "\n" + register_sql + "\nNOTIFY pgrst, 'reload schema';\n"
 before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + release_sql + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
@@ -376,6 +379,76 @@ ROLLBACK;
 """)
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.govbodies' and tenant_id='"+tenant+"';",tuples=True) == "0"
 print("STUDIO_GOVERNANCE_SETUP_AUTH_AND_ROLLBACK_PASS", flush=True)
+
+# Frozen register rows use the existing participant and classification checks.
+# The governance catalog migration was rehearsed and rolled back above.
+# Seed only disposable transaction-local data and roll it all back.
+sql(f"""
+BEGIN;
+{governance_sql}
+UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true,phase2_workflow_enabled=true WHERE singleton;
+UPDATE convay_private.studio_tenant_activation SET enabled=true WHERE tenant_id='{tenant}';
+UPDATE convay_private.tenant_memberships SET membership_role='tenant_admin' WHERE tenant_id='{tenant}' AND user_id='{maker_id}';
+INSERT INTO public.convay_role_permissions(role_id,permission_id)
+ VALUES ('{maker_role}','gov_body_view'),('{maker_role}','gov_body_manage'),('{maker_role}','agd_approve'),
+        ('{checker_role}','gov_body_view'),('{checker_role}','agd_approve') ON CONFLICT DO NOTHING;
+DO $test$
+DECLARE body_id text; result jsonb; content jsonb; r text:='QA-SCOPED-REGISTER'; cc_root text:='QA-SCOPED-REGISTER-CC';
+BEGIN
+ PERFORM set_config('request.jwt.claim.sub','{maker_id}',true);
+ result:=public.convay_agenda_governance('{tenant}','create_body',NULL,'Register QA Board','Board',NULL,NULL);
+ body_id:=result->>'changed_body_id';
+ PERFORM public.convay_agenda_governance('{tenant}','add_member',body_id,NULL,NULL,'{maker_id}','member');
+ PERFORM public.convay_agenda_governance('{tenant}','add_member',body_id,NULL,NULL,'{checker_id}','member');
+ INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,state,created_by)
+ VALUES('{tenant}',r,1,'Draft','{maker_id}');
+ content:=jsonb_build_object('tenant_id','{tenant}','version_no',1,
+  'root',jsonb_build_object('id',r,'agenda_title','Register QA','agenda_reference',r,
+    'governance_body_id',body_id,'confidentiality','Internal','purpose','For Discussion'),
+  'items','[]'::jsonb,'links','[]'::jsonb,'staged_attachments','[]'::jsonb);
+ INSERT INTO convay_private.studio_snapshots(tenant_id,root_id,version_no,frozen_by,content,template_key,template_revision,presentation,artifact_path,artifact_sha256,content_sha256)
+ VALUES('{tenant}',r,1,'{maker_id}',content,'classic_board',1,jsonb_build_object(),'fixture.pdf',repeat('a',64),repeat('b',64));
+ INSERT INTO convay_private.studio_recipients(tenant_id,root_id,version_no,user_id,kind,metadata)
+ VALUES('{tenant}',r,1,'{checker_id}','to',jsonb_build_object());
+ UPDATE convay_private.studio_versions SET state='Pending Approval' WHERE tenant_id='{tenant}' AND root_id=r AND version_no=1;
+ INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,state,created_by)
+ VALUES('{tenant}',cc_root,1,'Draft','{maker_id}');
+ INSERT INTO convay_private.studio_snapshots(tenant_id,root_id,version_no,frozen_by,content,template_key,template_revision,presentation,artifact_path,artifact_sha256,content_sha256)
+ VALUES('{tenant}',cc_root,1,'{maker_id}',jsonb_set(content,ARRAY['root','id'],to_jsonb(cc_root)),'classic_board',1,jsonb_build_object(),'fixture-cc.pdf',repeat('a',64),repeat('b',64));
+ INSERT INTO convay_private.studio_recipients(tenant_id,root_id,version_no,user_id,kind,metadata)
+ VALUES('{tenant}',cc_root,1,'{checker_id}','cc',jsonb_build_object());
+ UPDATE convay_private.studio_versions SET state='Pending Approval' WHERE tenant_id='{tenant}' AND root_id=cc_root AND version_no=1;
+ result:=public.convay_agenda_studio_register('{tenant}',100,0);
+ IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(result->'rows') x WHERE x->>'root_id'=r AND x->>'is_maker'='true')
+ THEN RAISE EXCEPTION 'Maker frozen register missing: %',result; END IF;
+ PERFORM set_config('request.jwt.claim.sub','{checker_id}',true);
+ result:=public.convay_agenda_studio_register('{tenant}',100,0);
+ IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(result->'rows') x WHERE x->>'root_id'=r AND x->>'pending_mine'='true')
+ THEN RAISE EXCEPTION 'Checker queue missing: %',result; END IF;
+ IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(result->'rows') x WHERE x->>'root_id'=cc_root AND x->>'is_cc'='true' AND x->>'pending_mine'='false')
+ THEN RAISE EXCEPTION 'CC scope incorrect'; END IF;
+ UPDATE convay_private.studio_versions SET state='Rejected' WHERE tenant_id='{tenant}' AND root_id=r AND version_no=1;
+ INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,base_version,state,created_by)
+ VALUES('{tenant}',r,2,1,'Draft','{maker_id}');
+ result:=public.convay_agenda_studio_register('{tenant}',100,0);
+ IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(result->'rows') x WHERE x->>'root_id'=r AND x->>'historical'='true')
+ THEN RAISE EXCEPTION 'Prior participant version missing'; END IF;
+ PERFORM set_config('request.jwt.claim.sub','{maker_id}',true);
+ result:=public.convay_agenda_studio_register('{tenant}',100,0);
+ IF EXISTS(SELECT 1 FROM jsonb_array_elements(result->'rows') x WHERE x->>'root_id'=r)
+ THEN RAISE EXCEPTION 'Frozen version duplicated active maker draft'; END IF;
+ BEGIN PERFORM public.convay_agenda_studio_register('{foreign}',100,0);
+  RAISE EXCEPTION 'Foreign company accepted'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN PERFORM public.convay_agenda_studio_register('{tenant}',101,0);
+  RAISE EXCEPTION 'Invalid page accepted'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ IF has_function_privilege('anon','public.convay_agenda_studio_register(uuid,integer,integer)','EXECUTE')
+ OR has_function_privilege('service_role','public.convay_agenda_studio_register(uuid,integer,integer)','EXECUTE')
+ OR NOT has_function_privilege('authenticated','public.convay_agenda_studio_register(uuid,integer,integer)','EXECUTE')
+ THEN RAISE EXCEPTION 'Register ACL incorrect'; END IF;
+END $test$;
+ROLLBACK;
+""")
+print("STUDIO_SCOPED_FROZEN_REGISTER_AUTH_AND_ROLLBACK_PASS", flush=True)
 
 
 req = {"request_id":rid(), "root_id":None,"version_no":None,"expected_revision":None,"tenant_id":tenant,"args":{}}
