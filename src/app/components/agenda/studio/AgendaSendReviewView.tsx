@@ -192,7 +192,7 @@ export function AgendaSendReviewView({
 
       {/* 2-Column Workspace: Left Live Preview + Right Send Agenda Form */}
       <div className="studio-send-layout">
-        <aside className="studio-send-layout__preview" aria-label={copy.versionSnapshotPreview}>
+        <aside className="studio-send-layout__preview" aria-label={copy.versionSnapshotPreview.replace("{version}", String(studioMeta.business_version))}>
           <div className="studio-preview-bar">
             <h2 style={{ margin: 0, fontSize: "0.875rem", fontWeight: 600, color: "var(--color-text-primary)" }}>
               {copy.versionSnapshotPreview.replace("{version}", String(studioMeta.business_version))}
