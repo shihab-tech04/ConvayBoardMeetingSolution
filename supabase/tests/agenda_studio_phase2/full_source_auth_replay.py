@@ -393,7 +393,7 @@ INSERT INTO public.convay_role_permissions(role_id,permission_id)
  VALUES ('{maker_role}','gov_body_view'),('{maker_role}','gov_body_manage'),('{maker_role}','agd_approve'),
         ('{checker_role}','gov_body_view'),('{checker_role}','agd_approve') ON CONFLICT DO NOTHING;
 DO $test$
-DECLARE body_id text; result jsonb; content jsonb; r text:='QA-SCOPED-REGISTER';
+DECLARE body_id text; result jsonb; content jsonb; r text:='QA-SCOPED-REGISTER'; cc_root text:='QA-SCOPED-REGISTER-CC';
 BEGIN
  PERFORM set_config('request.jwt.claim.sub','{maker_id}',true);
  result:=public.convay_agenda_governance('{tenant}','create_body',NULL,'Register QA Board','Board',NULL,NULL);
@@ -401,7 +401,7 @@ BEGIN
  PERFORM public.convay_agenda_governance('{tenant}','add_member',body_id,NULL,NULL,'{maker_id}','member');
  PERFORM public.convay_agenda_governance('{tenant}','add_member',body_id,NULL,NULL,'{checker_id}','member');
  INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,state,created_by)
- VALUES('{tenant}',r,1,'Pending Approval','{maker_id}');
+ VALUES('{tenant}',r,1,'Draft','{maker_id}');
  content:=jsonb_build_object('tenant_id','{tenant}','version_no',1,
   'root',jsonb_build_object('id',r,'agenda_title','Register QA','agenda_reference',r,
     'governance_body_id',body_id,'confidentiality','Internal','purpose','For Discussion'),
@@ -410,6 +410,14 @@ BEGIN
  VALUES('{tenant}',r,1,'{maker_id}',content,'classic_board',1,jsonb_build_object(),'fixture.pdf',repeat('a',64),repeat('b',64));
  INSERT INTO convay_private.studio_recipients(tenant_id,root_id,version_no,user_id,kind,metadata)
  VALUES('{tenant}',r,1,'{checker_id}','to',jsonb_build_object());
+ UPDATE convay_private.studio_versions SET state='Pending Approval' WHERE tenant_id='{tenant}' AND root_id=r AND version_no=1;
+ INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,state,created_by)
+ VALUES('{tenant}',cc_root,1,'Draft','{maker_id}');
+ INSERT INTO convay_private.studio_snapshots(tenant_id,root_id,version_no,frozen_by,content,template_key,template_revision,presentation,artifact_path,artifact_sha256,content_sha256)
+ VALUES('{tenant}',cc_root,1,'{maker_id}',jsonb_set(content,ARRAY['root','id'],to_jsonb(cc_root)),'classic_board',1,jsonb_build_object(),'fixture-cc.pdf',repeat('a',64),repeat('b',64));
+ INSERT INTO convay_private.studio_recipients(tenant_id,root_id,version_no,user_id,kind,metadata)
+ VALUES('{tenant}',cc_root,1,'{checker_id}','cc',jsonb_build_object());
+ UPDATE convay_private.studio_versions SET state='Pending Approval' WHERE tenant_id='{tenant}' AND root_id=cc_root AND version_no=1;
  result:=public.convay_agenda_studio_register('{tenant}',100,0);
  IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(result->'rows') x WHERE x->>'root_id'=r AND x->>'is_maker'='true')
  THEN RAISE EXCEPTION 'Maker frozen register missing: %',result; END IF;
@@ -417,9 +425,7 @@ BEGIN
  result:=public.convay_agenda_studio_register('{tenant}',100,0);
  IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(result->'rows') x WHERE x->>'root_id'=r AND x->>'pending_mine'='true')
  THEN RAISE EXCEPTION 'Checker queue missing: %',result; END IF;
- UPDATE convay_private.studio_recipients SET kind='cc' WHERE tenant_id='{tenant}' AND root_id=r AND user_id='{checker_id}';
- result:=public.convay_agenda_studio_register('{tenant}',100,0);
- IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(result->'rows') x WHERE x->>'root_id'=r AND x->>'is_cc'='true' AND x->>'pending_mine'='false')
+ IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(result->'rows') x WHERE x->>'root_id'=cc_root AND x->>'is_cc'='true' AND x->>'pending_mine'='false')
  THEN RAISE EXCEPTION 'CC scope incorrect'; END IF;
  UPDATE convay_private.studio_versions SET state='Rejected' WHERE tenant_id='{tenant}' AND root_id=r AND version_no=1;
  INSERT INTO convay_private.studio_versions(tenant_id,root_id,version_no,base_version,state,created_by)
