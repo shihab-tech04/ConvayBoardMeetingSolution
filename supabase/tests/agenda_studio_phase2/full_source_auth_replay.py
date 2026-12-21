@@ -38,7 +38,13 @@ staged_print_sql = staged_print_files[0].read_text()
 register_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_scoped_register.sql"))
 assert len(register_files) == 1
 register_sql = register_files[0].read_text()
-release_sql = install + "\n" + setup_dispatcher_sql + "\n" + classification_sql + "\n" + print_sql + "\n" + staged_print_sql + "\n" + register_sql + "\nNOTIFY pgrst, 'reload schema';\n"
+# These migrations depend on the Studio tables and must follow the foundation.
+late_sql = []
+for pattern in ("*_convay_agenda_direct_template.sql", "*_convay_agenda_frozen_history.sql"):
+    files = list((candidate / "supabase/migrations").glob(pattern))
+    assert len(files) == 1
+    late_sql.append(files[0].read_text())
+release_sql = "\n".join([install, setup_dispatcher_sql, classification_sql, print_sql, staged_print_sql, register_sql, *late_sql, "NOTIFY pgrst, 'reload schema';\n"])
 before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + release_sql + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
