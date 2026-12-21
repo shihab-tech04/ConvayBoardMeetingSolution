@@ -13,6 +13,7 @@ import type { PageCfg, TableRow, KpiDef, ColDef } from "../modulePageUtils";
 import { fc, BADGE, BASE_FILTERS, dg } from "../modulePageUtils";
 import { ROW_VIEW } from "../../data/modulePageConfigs";
 import { toast } from "sonner";
+import { CommunicationTemplateManager } from "./CommunicationTemplateManager";
 import { useNotificationRuleRegistry } from "../../data/boardMeetingData";
 import { hasAccess, readAccessSnapshot, useAccessSnapshot } from "../../services/supabase/convayAccess";
 
@@ -157,57 +158,8 @@ function NotificationRulesReadOnly() {
   return <GenPage key={readable ? "verified-rules" : "unverified-rules"} cfg={cfg} />;
 }
 
-/**
- * NI-02: communication-template admin records require a distinct authenticated,
- * permission-scoped server registry. The existing bms.templates registry owns
- * MEETING templates; it must never be treated as notification message content.
- * Preserve the approved UI but do not show fabricated template rows or counts.
- */
 export function MessageTemplatesPage() {
-  const unavailable = "Message-template storage, approval policy and source-backed preview are not connected.";
-  const cfg: PageCfg = {
-    title: "Message Templates",
-    desc: "Server-backed communication message templates are not connected yet. Template content, versions and provider eligibility are unverified; no generated templates are displayed.",
-    cols: [
-      fc("template_id",   "Template ID"),
-      fc("template_name", "Template Name"),
-      fc("channel",       "Channel"),
-      fc("subject",       "Subject"),
-      fc("language",      "Language"),
-      fc("version",       "Version"),
-      BADGE("status",     "Status"),
-    ],
-    mobileCardMapping: {
-      primary: "template_name",
-      identifier: "template_id",
-      meta: ["channel", "language", "version"],
-      status: "status",
-    },
-    filters: BASE_FILTERS,
-    actions: ROW_VIEW,
-    drawerTitle: "Message Template Details",
-    drawerCols: MSG_TEMPLATE_DRAWER_COLS,
-    drawerActions: [
-      { id: "edit", label: "Edit Template", icon: Pencil, color: "#3b82f6",
-        enabled: false, disabledReason: unavailable },
-      { id: "preview", label: "Preview", icon: MessageSquare, color: "#8b5cf6",
-        enabled: false, disabledReason: "There is no authenticated saved message content to preview." },
-      { id: "activate", label: "Activate", icon: CheckCircle, color: "#22c55e",
-        enabled: false, disabledReason: unavailable },
-      { id: "duplicate", label: "Duplicate", icon: Copy, color: "#6b7280",
-        enabled: false, disabledReason: unavailable },
-      { id: "archive", label: "Archive", icon: Archive, color: "#ef4444",
-        enabled: false, disabledReason: unavailable },
-    ],
-    rows: [],
-    kpis: [{ label: "Template evidence", value: "Unverified", tone: "warning" }],
-    entryBtn: "Create Message Template",
-    onEntryBtnClick: () => {
-      toast.info("Message templates cannot be saved until the authenticated template registry is available.");
-    },
-    searchPlaceholder: "Search message templates",
-  };
-  return <GenPage cfg={cfg} />;
+  return <CommunicationTemplateManager surface="notifications" />;
 }
 
 export function DeliveryLogsPage() {

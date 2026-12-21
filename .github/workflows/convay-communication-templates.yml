@@ -1,0 +1,38 @@
+name: Convay communication templates PostgreSQL verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/convay-communication-templates.yml'
+      - 'supabase/migrations/*_convay_versioned_communication_templates.sql'
+      - 'supabase/tests/communication_templates/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  communication-templates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify on disposable PostgreSQL 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name convay-template-db -e POSTGRES_PASSWORD=isolated-fixture-only \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for attempt in $(seq 1 45); do
+            if docker exec convay-template-db pg_isready -U postgres >/dev/null; then break; fi
+            sleep 2
+          done
+          for file in supabase/tests/au01_scoped_audit/fixture.sql \
+            supabase/tests/communication_templates/fixture.sql \
+            supabase/migrations/20261221200000_convay_versioned_communication_templates.sql \
+            supabase/tests/communication_templates/assertions.sql; do
+            docker exec convay-template-db psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
+          done
+      - name: Remove disposable database
+        if: always()
+        run: docker rm -f convay-template-db || true
