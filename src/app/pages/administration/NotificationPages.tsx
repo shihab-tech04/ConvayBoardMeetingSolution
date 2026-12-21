@@ -5,17 +5,13 @@ import React from "react";
  *  - MessageTemplatesPage
  *  - DeliveryLogsPage
  */
-import {
-  MessageSquare, CheckCircle, Pencil, Pause, Copy, Archive, Download, RefreshCw,
-} from "lucide-react";
+import { Download, RefreshCw } from "lucide-react";
 import { GenPage } from "../../components/pages/GeneratedTablePage";
 import type { PageCfg, TableRow, KpiDef, ColDef } from "../modulePageUtils";
 import { fc, BADGE, BASE_FILTERS, dg } from "../modulePageUtils";
 import { ROW_VIEW } from "../../data/modulePageConfigs";
-import { toast } from "sonner";
 import { CommunicationTemplateManager } from "./CommunicationTemplateManager";
-import { useNotificationRuleRegistry } from "../../data/boardMeetingData";
-import { hasAccess, readAccessSnapshot, useAccessSnapshot } from "../../services/supabase/convayAccess";
+import { NotificationRuleManager } from "./NotificationRuleManager";
 
 /**
  * NI-03 — Delivery logs must come from server-authoritative, provider-backed
@@ -25,47 +21,6 @@ import { hasAccess, readAccessSnapshot, useAccessSnapshot } from "../../services
 const deliveryLogRows: TableRow[] = [];
 
 // ─── Drawer schemas ───────────────────────────────────────────────────────────
-
-const NOTIF_RULE_DRAWER_COLS: ColDef[] = [
-  dg("Rule Configuration", [
-    { key: "rule_id",       label: "Rule ID" },
-    { key: "rule_name",     label: "Rule Name" },
-    { key: "trigger_event", label: "Trigger Event" },
-    { key: "status",        label: "Status", badge: true },
-    { key: "description",   label: "Description" },
-  ]),
-  dg("Delivery Settings", [
-    { key: "channel",       label: "Channel" },
-    { key: "audience",      label: "Audience" },
-    { key: "template",      label: "Message Template" },
-    { key: "delay_minutes", label: "Delay (minutes)" },
-    { key: "committee",     label: "Governance Body" },
-  ]),
-  dg("Activity", [
-    { key: "created_by",  label: "Created By" },
-    { key: "created_at",  label: "Created At" },
-  ]),
-];
-
-const MSG_TEMPLATE_DRAWER_COLS: ColDef[] = [
-  dg("Template", [
-    { key: "template_id",   label: "Template ID" },
-    { key: "template_name", label: "Template Name" },
-    { key: "channel",       label: "Channel" },
-    { key: "language",      label: "Language" },
-    { key: "status",        label: "Status", badge: true },
-  ]),
-  dg("Content", [
-    { key: "subject",   label: "Subject" },
-    { key: "variables", label: "Template Variables" },
-    { key: "committee", label: "Governance Body" },
-  ]),
-  dg("Version & Authorship", [
-    { key: "version",    label: "Version" },
-    { key: "created_by", label: "Created By" },
-    { key: "created_at", label: "Created At" },
-  ]),
-];
 
 const DELIVERY_LOG_DRAWER_COLS: ColDef[] = [
   dg("Delivery Event", [
@@ -91,71 +46,7 @@ const DELIVERY_LOG_DRAWER_COLS: ColDef[] = [
 // ─── Pages ────────────────────────────────────────────────────────────────────
 
 export function NotificationRulesPage() {
-  const access = useAccessSnapshot();
-  if (!access.loaded || !access.is_super_admin || !hasAccess("admin_notifications", access)) return null;
-  return <NotificationRulesReadOnly />;
-}
-
-// NI-01: read real records only. Write controls remain gated until the
-// independently reviewed server lifecycle and authorization migration is live.
-function NotificationRulesReadOnly() {
-  const access = useAccessSnapshot();
-  const registry = useNotificationRuleRegistry();
-  const readable = access.loaded && access.is_super_admin && hasAccess("admin_notifications", access) && !registry.loading && !registry.error;
-  const rows: TableRow[] = readable ? registry.items.map(rule => ({
-    ...rule, channel: rule.channels, audience: rule.recipients, delay_minutes: rule.timing,
-  })) : [];
-  const unavailable = "Notification rule changes require the verified server-side lifecycle and authorization policy.";
-  const kpis: KpiDef[] = readable ? [
-    { label: "Total Rules",  value: String(rows.length),                                              tone: "primary"  },
-    { label: "Active",       value: String(rows.filter(r => r.status === "Active").length),           tone: "success"  },
-    { label: "Draft",        value: String(rows.filter(r => r.status === "Draft").length),            tone: "neutral"  },
-    { label: "Inactive",     value: String(rows.filter(r => r.status === "Inactive").length),         tone: "warning"  },
-  ] : [{ label: "Rule evidence", value: "Unverified", tone: "warning" }];
-
-  const cfg: PageCfg = {
-    title: "Notification Rules",
-    desc:  "Review server-backed notification rules. Rule creation, editing and activation require the verified server-side lifecycle; delivery remains unverified.",
-    cols: [
-      fc("rule_id",       "Rule ID"),
-      fc("rule_name",     "Rule Name"),
-      fc("trigger_event", "Trigger Event"),
-      fc("channel",       "Channel"),
-      fc("audience",      "Audience"),
-      fc("delay_minutes", "Delay (min)"),
-      BADGE("status",     "Status"),
-    ],
-    mobileCardMapping: {
-      primary:    "rule_name",
-      identifier: "rule_id",
-      meta:       ["trigger_event", "channel", "audience"],
-      status:     "status",
-    },
-    filters:      BASE_FILTERS,
-    actions:      ROW_VIEW,
-    drawerTitle:  "Notification Rule Details",
-    drawerCols:   NOTIF_RULE_DRAWER_COLS,
-    drawerActions: [
-      { id: "edit",       label: "Edit Rule",    icon: Pencil,      color: "#3b82f6", enabled: false, disabledReason: unavailable },
-      { id: "activate",   label: "Activate",     icon: CheckCircle, color: "#22c55e", enabled: false, disabledReason: unavailable },
-      { id: "deactivate", label: "Deactivate",   icon: Pause,       color: "#f59e0b", enabled: false, disabledReason: unavailable },
-      { id: "duplicate",  label: "Duplicate",    icon: Copy,        color: "#8b5cf6", enabled: false, disabledReason: unavailable },
-      { id: "archive",    label: "Archive",      icon: Archive,     color: "#ef4444", enabled: false, disabledReason: unavailable },
-    ],
-    rows,
-    dataLoading: registry.loading,
-    dataError: registry.error,
-    dataErrorTitle: "Notification rules could not be loaded",
-    onDataRetry: () => {
-      if (readAccessSnapshot() === access && access.is_super_admin) void registry.refresh?.().catch(() => undefined);
-    },
-    kpis,
-    entryBtn:  "Create Notification Rule",
-    onEntryBtnClick: () => { toast.info(unavailable); },
-    searchPlaceholder: "Search notification rules",
-  };
-
-  return <GenPage key={readable ? "verified-rules" : "unverified-rules"} cfg={cfg} />;
+  return <NotificationRuleManager />;
 }
 
 export function MessageTemplatesPage() {
