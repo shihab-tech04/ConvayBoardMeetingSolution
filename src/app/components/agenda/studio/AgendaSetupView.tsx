@@ -141,7 +141,6 @@ export function AgendaSetupView({
 
   const toIdsSet = useMemo(() => new Set(recipientsTo.map((r) => r.user_id)), [recipientsTo]);
   const ccIdsSet = useMemo(() => new Set(recipientsCc.map((r) => r.user_id)), [recipientsCc]);
-  const isDualGrantAdmin = hasDualMakerCheckerGrants(access);
 
   const userNameOpts = [
     locale === "bn" ? "— ব্যবহারকারী নির্বাচন করুন —" : "— Select User —",
@@ -223,14 +222,14 @@ export function AgendaSetupView({
   return (
     <div
       data-testid="agenda-setup-view"
-      style={inModal ? undefined : { maxWidth: 820, margin: "0 auto", padding: "20px 24px 48px" }}
+      style={inModal ? undefined : { maxWidth: "51.25rem", margin: "0 auto", padding: "1.25rem 1.5rem 3rem" }}
     >
       {!inModal && (
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 16, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem", marginBottom: "1rem", flexWrap: "wrap" }}>
           <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBack} disabled={saving}>
             {copy.backToRegister}
           </Button>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: "0.5rem" }}>
             <Button variant="secondary" size="sm" onClick={onSaveDraft} disabled={saving || !values.title.trim()}>
               {copy.saveDraft}
             </Button>
@@ -257,23 +256,18 @@ export function AgendaSetupView({
             : {
                 background: "var(--color-surface)",
                 border: "1px solid var(--color-border)",
-                borderRadius: 10,
-                padding: "24px",
+                borderRadius: "var(--radius-lg)",
+                padding: "1.5rem",
               }
         }
       >
         {!inModal && (
-          <>
-            <h1 style={{ margin: "0 0 4px", fontSize: "1.2rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
-              {mode === "edit" ? (values.title || copy.heading) : copy.heading}
-            </h1>
-            <p style={{ margin: "0 0 20px", fontSize: "0.84rem", color: "var(--color-text-secondary)" }}>
-              {copy.subheading}
-            </p>
-          </>
+          <h1 style={{ margin: "0 0 1.125rem", fontSize: "1.125rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
+            {mode === "edit" ? (values.title || copy.heading) : copy.heading}
+          </h1>
         )}
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
           <AppTextField
             id="studio-setup-title"
             label={copy.agendaName}
@@ -281,15 +275,15 @@ export function AgendaSetupView({
             value={values.title}
             onChange={(v) => onChangeValues({ title: v })}
             error={errors.title}
-            placeholder="e.g., Q4 Capital Allocation & Audit Committee Review"
+            placeholder="Q4 Capital Allocation Review"
             autoComplete="off"
           />
 
           {loadRecipientCandidates && directoryState !== "ready" && (
-            <p role="status" style={{ fontSize: "0.8rem", color: "var(--color-text-secondary)" }}>
+            <p role="status" style={{ margin: 0, fontSize: "0.78rem", color: "var(--color-text-secondary)" }}>
               {directoryState === "loading"
-                ? (locale === "bn" ? "অনুমোদিত প্রাপক লোড হচ্ছে।" : "Loading eligible recipients.")
-                : (locale === "bn" ? "অনুমোদিত প্রাপকের তালিকা পাওয়া যাচ্ছে না।" : "Eligible recipients are unavailable for this scope or confidentiality level.")}
+                ? (locale === "bn" ? "অনুমোদিত প্রাপক লোড হচ্ছে…" : "Loading eligible recipients…")
+                : (locale === "bn" ? "অনুমোদিত প্রাপকের তালিকা পাওয়া যাচ্ছে না।" : "Eligible recipients unavailable.")}
             </p>
           )}
           <SearchableRecipientMultiSelect
@@ -303,11 +297,6 @@ export function AgendaSetupView({
             disabled={Boolean(loadRecipientCandidates && directoryState !== "ready")}
             kind="to"
             error={toError}
-            helperText={
-              isDualGrantAdmin
-                ? `You hold both Maker and Checker permissions. Select yourself (${activeUsers.find((u) => u.id === currentUserId)?.name ?? "explicitly"}) in To only if you intend to participate as an approver.`
-                : "Only active, authorized approvers are listed. Maker is never added automatically."
-            }
             onChange={onChangeRecipientsTo}
           />
 
@@ -321,31 +310,55 @@ export function AgendaSetupView({
             disabled={Boolean(loadRecipientCandidates && directoryState !== "ready")}
             kind="cc"
             error={ccError}
-            helperText="CC recipients can open the submitted agenda and post comments, without approval actions."
             onChange={onChangeRecipientsCc}
           />
 
           <div
             style={{
               display: "flex",
-              alignItems: "flex-start",
-              gap: 10,
-              padding: "10px 12px",
-              borderRadius: 8,
+              alignItems: "center",
+              gap: "0.5rem",
+              padding: "0.5rem 0.75rem",
+              borderRadius: "var(--radius-md)",
               background: "var(--color-surface-secondary)",
               border: "1px solid var(--color-border-subtle)",
-              fontSize: "0.8rem",
+              fontSize: "0.78rem",
               color: "var(--color-text-secondary)",
             }}
           >
-            <Info size={15} style={{ color: "var(--color-primary)", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-            <span>{copy.unanimousRule}</span>
+            <Info size={14} style={{ color: "var(--color-primary)", flexShrink: 0 }} aria-hidden="true" />
+            <p style={{ margin: 0 }}>{copy.unanimousRule}</p>
           </div>
+
+          {hasDualMakerCheckerGrants(access) && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "0.5rem",
+                padding: "0.5rem 0.75rem",
+                borderRadius: "var(--radius-md)",
+                background: "var(--color-surface-secondary)",
+                border: "1px solid var(--color-border-subtle)",
+                fontSize: "0.78rem",
+                color: "var(--color-text-secondary)",
+              }}
+            >
+              <Info size={14} style={{ color: "var(--color-primary)", flexShrink: 0 }} aria-hidden="true" />
+              <p style={{ margin: 0 }}>
+                {locale === "bn"
+                  ? "আপনার মেকার ও চেকার উভয় অনুমতি রয়েছে; টু তালিকায় নিজেকে রাখলে নিজেই অনুমোদন করতে পারবেন।"
+                  : toIdsSet.has(currentUserId)
+                    ? "You hold both Maker and Checker permissions and are selected in To — self-approval will be available on Send."
+                    : "You hold both Maker and Checker permissions; adding yourself to To enables self-approval."}
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Contextual Governance & Classification Details — hidden in V2.0 B01 initial Setup modal (edited in Builder context panel) */}
         {!inModal && (
-        <div style={{ marginTop: 22, borderTop: "1px solid var(--color-border)", paddingTop: 16 }}>
+        <div style={{ marginTop: "1.375rem", borderTop: "1px solid var(--color-border)", paddingTop: "1rem" }}>
           <button
             type="button"
             onClick={() => setGovernanceOpen((o) => !o)}
@@ -355,7 +368,7 @@ export function AgendaSetupView({
               alignItems: "center",
               justifyContent: "space-between",
               width: "100%",
-              padding: "6px 0",
+              padding: "0.375rem 0",
               backgroundColor: "transparent",
               border: "none",
               cursor: "pointer",
@@ -364,14 +377,14 @@ export function AgendaSetupView({
               fontWeight: 600,
             }}
           >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "0.375rem" }}>
               {governanceOpen || govErrorsCount > 0 ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-              {copy.governanceDetailsToggle}
-            </span>
+              <p style={{ margin: 0 }}>{copy.governanceDetailsToggle}</p>
+            </div>
             {govErrorsCount > 0 && (
-              <span style={{ fontSize: "0.75rem", color: "var(--color-error)", fontWeight: 600 }}>
+              <p style={{ margin: 0, fontSize: "0.75rem", color: "var(--color-error)", fontWeight: 600 }}>
                 {govErrorsCount} required field{govErrorsCount > 1 ? "s" : ""} need attention
-              </span>
+              </p>
             )}
           </button>
 
@@ -381,7 +394,6 @@ export function AgendaSetupView({
                 id="studio-setup-reference"
                 label="Agenda Reference"
                 value={values.reference}
-                helper="Optional — generated agenda ID is used if blank."
                 onChange={(v) => onChangeValues({ reference: v })}
               />
               <AppSelectField
@@ -421,7 +433,6 @@ export function AgendaSetupView({
                 readOnly
                 value={values.submitted_by}
                 error={errors.submitted_by}
-                helper="Recorded from the authenticated account."
                 onChange={() => undefined}
               />
               <AppSelectField

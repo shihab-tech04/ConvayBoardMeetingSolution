@@ -412,22 +412,22 @@ export function OnlineReturnRegisterPage() {
           <div className="border border-[var(--border)] rounded-lg overflow-hidden mt-3">
             <div className="flex items-center gap-2 px-3 py-2.5 bg-[var(--surface)] border-b border-[var(--border)]">
               <Video size={13} strokeWidth={2} className="text-[var(--primary)]" />
-              <span className="text-xs font-semibold text-[var(--foreground)]">LiveKit Meeting</span>
-              <span className="ml-auto text-[10px] px-2 py-0.5 rounded-full bg-[var(--primary)]/10 text-[var(--primary)] font-semibold">Authenticated access</span>
+              <p className="text-xs font-semibold text-[var(--foreground)]">LiveKit Meeting</p>
+              <p className="ml-auto text-xs px-2 py-0.5 rounded-full bg-[var(--primary)]/10 text-[var(--primary)] font-semibold">Authenticated access</p>
             </div>
             <div className="p-4 space-y-3">
               <div className="grid grid-cols-2 gap-2">
                 <div className="rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2">
-                  <p className="text-[10px] font-medium text-[var(--muted-foreground)] uppercase tracking-wide mb-0.5">Meeting ID</p>
+                  <p className="text-xs font-medium text-[var(--muted-foreground)] mb-0.5">Meeting ID</p>
                   <p className="text-sm font-bold text-[var(--foreground)] break-all">{savedId || "Assigned after Save"}</p>
                 </div>
                 <div className="rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2">
-                  <p className="text-[10px] font-medium text-[var(--muted-foreground)] uppercase tracking-wide mb-0.5">Video Provider</p>
+                  <p className="text-xs font-medium text-[var(--muted-foreground)] mb-0.5">Video Provider</p>
                   <p className="text-sm font-bold text-[var(--foreground)]">LiveKit</p>
                 </div>
               </div>
               <div className="rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2">
-                <p className="text-[10px] font-medium text-[var(--muted-foreground)] uppercase tracking-wide mb-1">Secure Meeting Link</p>
+                <p className="text-xs font-medium text-[var(--muted-foreground)] mb-1">Secure Meeting Link</p>
                 {liveUrl
                   ? <a href={liveUrl} target="_blank" rel="noopener noreferrer"
                        className="text-xs text-[var(--primary)] hover:underline break-all font-medium">{liveUrl}</a>

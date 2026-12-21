@@ -165,32 +165,32 @@ export function QuorumAndAccessPanel({ values, onValuesChange, governanceBodies,
       <div className="border border-[var(--border)] rounded-lg overflow-hidden">
         <div className="flex items-center gap-2 px-3 py-2 bg-[var(--surface)] border-b border-[var(--border)]">
           <ShieldCheck size={13} strokeWidth={2} className="text-[var(--muted-foreground)]" />
-          <span className="text-xs font-semibold text-[var(--foreground)]">Projected Quorum</span>
-          <span className={`ml-auto flex items-center gap-1 text-xs font-medium ${sc.cls}`}>
+          <p className="text-xs font-semibold text-[var(--foreground)]">Projected Quorum</p>
+          <p className={`ml-auto flex items-center gap-1 text-xs font-medium ${sc.cls}`}>
             <Icon size={12} strokeWidth={2} aria-hidden="true" />
             {sc.label}
-          </span>
+          </p>
         </div>
         <div className="p-4 space-y-3">
           <div className="flex flex-wrap gap-3">
             <div className="flex flex-col items-center justify-center px-4 py-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] min-w-[72px]">
-              <span className="text-xl font-bold text-[var(--foreground)]">{allLinks.length}</span>
-              <span className="text-[10px] font-medium text-[var(--muted-foreground)] mt-0.5 uppercase tracking-wide">Total</span>
+              <p className="text-xl font-bold text-[var(--foreground)]">{allLinks.length}</p>
+              <p className="text-xs font-medium text-[var(--muted-foreground)] mt-0.5">Total</p>
             </div>
             <div className="flex flex-col items-center justify-center px-4 py-2.5 rounded-lg bg-[var(--primary)]/6 border border-[var(--primary)]/15 min-w-[72px]">
-              <span className="text-xl font-bold text-[var(--primary)]">{quorumEligible.length}</span>
-              <span className="text-[10px] font-medium text-[var(--muted-foreground)] mt-0.5 uppercase tracking-wide">Eligible</span>
+              <p className="text-xl font-bold text-[var(--primary)]">{quorumEligible.length}</p>
+              <p className="text-xs font-medium text-[var(--muted-foreground)] mt-0.5">Eligible</p>
             </div>
             {effectiveRequired > 0 && (
               <div className="flex flex-col items-center justify-center px-4 py-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] min-w-[72px]">
-                <span className="text-xl font-bold text-[var(--foreground)]">{effectiveRequired}</span>
-                <span className="text-[10px] font-medium text-[var(--muted-foreground)] mt-0.5 uppercase tracking-wide">Required</span>
+                <p className="text-xl font-bold text-[var(--foreground)]">{effectiveRequired}</p>
+                <p className="text-xs font-medium text-[var(--muted-foreground)] mt-0.5">Required</p>
               </div>
             )}
             {effectivePct > 0 && (
               <div className="flex flex-col items-center justify-center px-4 py-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] min-w-[72px]">
-                <span className="text-xl font-bold text-[var(--foreground)]">{effectivePct}%</span>
-                <span className="text-[10px] font-medium text-[var(--muted-foreground)] mt-0.5 uppercase tracking-wide">Threshold</span>
+                <p className="text-xl font-bold text-[var(--foreground)]">{effectivePct}%</p>
+                <p className="text-xs font-medium text-[var(--muted-foreground)] mt-0.5">Threshold</p>
               </div>
             )}
           </div>

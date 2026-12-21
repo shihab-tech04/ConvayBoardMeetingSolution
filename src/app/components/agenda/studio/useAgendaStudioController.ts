@@ -3011,7 +3011,7 @@ export function useAgendaStudioController({
   // B05 / R2-05 / R4-05: Templates -> Final Preview (single in-flight lock, fresh tree + catalog + links,
   // zero dirty local buffers, strict mandatory C06 template_key/template_revision/confirmed_revision checks,
   // lossless decimal revision enforcement, and post-confirm re-hash verification).
-  const goToFinalPreviewFromTemplates = useCallback(async (): Promise<void> => {
+  const confirmTemplateAndAdvance = useCallback(async (targetStage: "final_preview" | "send"): Promise<void> => {
     if (!activeRoot || saving || writeInFlight.current || previewTransitionInFlightRef.current) return;
     previewTransitionInFlightRef.current = true;
     const startActorEpoch = actorEpochRef.current;
@@ -3144,6 +3144,9 @@ export function useAgendaStudioController({
         (freshMeta.template_confirmed_revision == null ||
           toRevisionDecimalString(freshMeta.template_confirmed_revision) === currentServerRevStr);
 
+      let confirmedRoot = freshRoot;
+      let confirmedMeta = freshMeta;
+
       if (!alreadyServerConfirmedSameHash) {
         if (!backendCapabilities.templateHashConfirmationAvailable) {
           const msg = msgCopy.templateConfirmUnavailableC06;
@@ -3271,6 +3274,8 @@ export function useAgendaStudioController({
               throw new Error(msgCopy.templateConfirmDrift);
             }
 
+            confirmedRoot = postTree.root;
+            confirmedMeta = postMeta;
             recordAuthoritativeTree(postTree);
             await registry.refresh?.();
             if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
@@ -3331,9 +3336,22 @@ export function useAgendaStudioController({
       }
 
       if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return;
+      if (targetStage === "send") {
+        const coverKey = getCoverDraftKey(confirmedRoot.id, confirmedMeta.business_version);
+        const cachedCover = coverDraftsRef.current.get(coverKey);
+        const persistedSubj = confirmedMeta.subject || buildDefaultAgendaSubject(confirmedRoot.agenda_title || "");
+        const persistedMsg = confirmedMeta.message || "";
+        const nextSubj = cachedCover?.subject ?? persistedSubj;
+        const nextMsg = cachedCover?.message ?? persistedMsg;
+        const coverStillDirty = nextSubj !== persistedSubj || nextMsg !== persistedMsg;
+        setSendSubject(nextSubj);
+        setSendMessage(nextMsg);
+        setSendCoverDirty(coverStillDirty);
+        coverDraftsRef.current.set(coverKey, { subject: nextSubj, message: nextMsg });
+      }
       setValidationFocus(null);
       setActionError(null);
-      setStage("final_preview");
+      setStage(targetStage);
     } finally {
       previewTransitionInFlightRef.current = false;
     }
@@ -3348,6 +3366,7 @@ export function useAgendaStudioController({
     fetchAuthoritativeDocLinks,
     fetchAuthoritativeLibraryCatalog,
     flushAllDirtyDrafts,
+    getCoverDraftKey,
     getDecimalRevision,
     governanceBodies,
     invokeCoordinatedRpc,
@@ -3366,6 +3385,11 @@ export function useAgendaStudioController({
     sendSubject,
     sendMessage,
   ]);
+
+  const goToFinalPreviewFromTemplates = useCallback(
+    () => confirmTemplateAndAdvance("final_preview"),
+    [confirmTemplateAndAdvance],
+  );
 
   // B05 / R2-05 / R4-05: Final Preview -> Send Prep (fresh tree + catalog + links + genuine SHA-256 verification)
   const goToSendFromFinalPreview = useCallback(async (): Promise<void> => {
@@ -3524,8 +3548,11 @@ export function useAgendaStudioController({
     selectedTemplateKey,
   ]);
 
-  // Backwards-compatible alias pointing to the V2.0 Final Preview step
-  const goToSendFromTemplates = goToFinalPreviewFromTemplates;
+  // Combined Templates -> Preview & Send transition
+  const goToSendFromTemplates = useCallback(
+    () => confirmTemplateAndAdvance("send"),
+    [confirmTemplateAndAdvance],
+  );
 
   // ── Setup Persistence (R2-01 / R4-01 / R4-02 consolidated write + authoritative readback) ───
 

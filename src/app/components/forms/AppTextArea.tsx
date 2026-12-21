@@ -34,6 +34,7 @@ export function AppTextArea({
       minRows={rows}
       maxRows={8}
       variant="outlined"
+      size="small"
       fullWidth
       inputProps={{
         "aria-required": required ? "true" : undefined,

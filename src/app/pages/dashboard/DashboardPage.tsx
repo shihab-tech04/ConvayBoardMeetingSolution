@@ -92,27 +92,27 @@ const STATUS_STYLES: Record<string, { bg: string; fg: string }> = {
 function DetailField({ label, value }: { label: string; value: string }) {
   if (!value || value === "undefined" || value === "null") return null;
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-      <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--color-text-secondary)" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "0.1875rem" }}>
+      <p style={{ fontSize: "var(--text-caption-size)", fontWeight: 600, color: "var(--color-text-secondary)" }}>
         {label}
-      </span>
-      <span style={{ fontSize: 14, color: "var(--color-text-primary)", lineHeight: 1.4 }}>
+      </p>
+      <p style={{ fontSize: "var(--text-body-md-size)", color: "var(--color-text-primary)", lineHeight: 1.4 }}>
         {value}
-      </span>
+      </p>
     </div>
   );
 }
 
 function DetailSection({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div style={{ marginBottom: 28 }}>
-      <div style={{
-        fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase",
-        color: "var(--color-primary)", marginBottom: 14,
-        paddingBottom: 8, borderBottom: "1px solid var(--color-border)",
+    <div style={{ marginBottom: "1.75rem" }}>
+      <h3 style={{
+        fontSize: "var(--text-caption-size)", fontWeight: 700,
+        color: "var(--color-primary)", marginBottom: "0.875rem",
+        paddingBottom: "0.5rem", borderBottom: "1px solid var(--color-border)",
       }}>
         {title}
-      </div>
+      </h3>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: "16px 24px" }}>
         {children}
       </div>
@@ -293,9 +293,9 @@ function MeetingDetailModal({ meeting, onClose, navigate, startAction }: Meeting
               <div style={{ marginBottom: 28, padding: "14px 18px", background: "var(--color-primary-alpha-8)", borderRadius: "var(--radius-lg)", display: "flex", alignItems: "center", gap: 12 }}>
                 <Link2 size={16} style={{ color: "var(--color-primary)", flexShrink: 0 }} />
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--color-text-secondary)", marginBottom: 2 }}>
+                  <p style={{ fontSize: "var(--text-caption-size)", fontWeight: 600, color: "var(--color-text-secondary)", marginBottom: "0.125rem" }}>
                     LiveKit Meeting Link
-                  </div>
+                  </p>
                   <a href={liveMeetingUrl(mid) ?? "#"} style={{ fontSize: 13, color: "var(--color-primary)", textDecoration: "none", wordBreak: "break-all" }}>
                     {liveMeetingUrl(mid)}
                   </a>
@@ -442,16 +442,16 @@ function HeroSlide({ meeting, now, navigate, primaryAction, startAction, userRol
 
       {/* Top row: label + mode + countdown */}
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
-        <span style={{
-          fontSize: 10, fontWeight: 700, letterSpacing: "0.09em", textTransform: "uppercase",
+        <p style={{
+          fontSize: "var(--text-caption-size)", fontWeight: 700,
           background: isOngoing ? "rgba(74,222,128,0.25)" : "rgba(255,255,255,0.18)",
-          padding: "3px 10px", borderRadius: 999,
+          padding: "0.1875rem 0.625rem", borderRadius: 9999,
           color: isOngoing ? "#86efac" : "rgba(255,255,255,0.9)",
-          display: "inline-flex", alignItems: "center", gap: 5,
+          display: "inline-flex", alignItems: "center", gap: "0.3125rem",
         }}>
           {isOngoing && <Radio size={9} />}
           {contextLabel}
-        </span>
+        </p>
         {isVirtual && (
           <span style={{ fontSize: 11, fontWeight: 500, background: "rgba(255,255,255,0.1)", color: "rgba(255,255,255,0.75)", padding: "3px 9px", borderRadius: 999, display: "inline-flex", alignItems: "center", gap: 4 }}>
             <Video size={11} /> {mode}
@@ -1375,7 +1375,7 @@ export function DashboardPage() {
 
       {/* Header */}
       <div>
-        <p style={{ fontSize: 11.5, fontWeight: 600, letterSpacing: "0.07em", textTransform: "uppercase", color: "var(--color-text-secondary)", marginBottom: 2 }}>
+        <p style={{ fontSize: "var(--text-caption-size)", fontWeight: 600, color: "var(--color-text-secondary)", marginBottom: "0.125rem" }}>
           {ROLE_LABELS[viewRole]}
         </p>
         <h1 style={{ fontSize: "clamp(18px, 2.5vw, 24px)", fontWeight: 700, color: "var(--color-text-primary)", lineHeight: 1.2 }}>

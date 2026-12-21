@@ -596,6 +596,8 @@ export function AgendaComposerWorkspace({
   const [streaming, setStreaming] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeRequestIdRef = useRef<string | null>(null);
+  const hasInitializedModelRef = useRef(false);
+  const hasInitializedScopeRef = useRef(false);
 
   const effectiveCap = useMemo(() => resolveEffectiveAiCapabilities(aiCap), [aiCap]);
 
@@ -642,6 +644,10 @@ export function AgendaComposerWorkspace({
     setThreadsByKey({});
     setConsentedScopeKey(null);
     setPendingConsentPrompt(null);
+    hasInitializedModelRef.current = false;
+    hasInitializedScopeRef.current = false;
+    setSelectedModel("");
+    setContextScope("current_item");
   }, [userId, tenantId]);
 
   useEffect(() => {
@@ -653,7 +659,6 @@ export function AgendaComposerWorkspace({
     const controller = new AbortController();
     setAiCap(failClosedAiCapability("Loading AI capabilities..."));
     setAiCapLoaded(false);
-    setSelectedModel("");
     void scopedTransport
       .getCapabilities(controller.signal)
       .then((cap) => {
@@ -661,21 +666,25 @@ export function AgendaComposerWorkspace({
         const resolved = resolveEffectiveAiCapabilities(cap);
         setAiCap(cap);
         setAiCapLoaded(true);
-        const def = resolved.models.find((m) => m.isDefault) ?? resolved.models[0];
-        setSelectedModel(def ? `${def.provider}:${def.model}` : "");
-        if (resolved.permittedContextScopes.length > 0) {
-          setContextScope((prev) =>
-            resolved.permittedContextScopes.includes(prev)
-              ? prev
-              : resolved.permittedContextScopes[0],
-          );
+        if (!hasInitializedModelRef.current) {
+          const def = resolved.models.find((m) => m.isDefault) ?? resolved.models[0];
+          setSelectedModel(def ? `${def.provider}:${def.model}` : "");
+          if (resolved.models.length > 0) {
+            hasInitializedModelRef.current = true;
+          }
+        }
+        if (!hasInitializedScopeRef.current && resolved.permittedContextScopes.length > 0) {
+          setContextScope(resolved.permittedContextScopes[0]);
+          hasInitializedScopeRef.current = true;
         }
       })
       .catch(() => {
         if (!active || controller.signal.aborted) return;
         setAiCap(failClosedAiCapability("AI capabilities unavailable."));
         setAiCapLoaded(true);
-        setSelectedModel("");
+        if (!hasInitializedModelRef.current) {
+          setSelectedModel("");
+        }
       });
     return () => {
       active = false;
@@ -1216,8 +1225,14 @@ export function AgendaComposerWorkspace({
         }}
         streaming={streaming}
         messages={messages}
-        onChangeContextScope={setContextScope}
-        onChangeModel={setSelectedModel}
+        onChangeContextScope={(nextScope) => {
+          hasInitializedScopeRef.current = true;
+          setContextScope(nextScope);
+        }}
+        onChangeModel={(nextModel) => {
+          hasInitializedModelRef.current = true;
+          setSelectedModel(nextModel);
+        }}
         onRunQuickAction={(action, template) => {
           void sendAiPrompt(action, template);
         }}
@@ -1236,31 +1251,31 @@ export function AgendaComposerWorkspace({
         style={{
           borderTop: "1px solid var(--color-border)",
           backgroundColor: "var(--color-surface)",
-          padding: "10px 12px 12px",
+          padding: "0.625rem 0.75rem 0.75rem",
           display: "flex",
           flexDirection: "column",
           flex: "0 0 auto",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6, flexWrap: "wrap", flexShrink: 0 }}>
-          <span style={{ fontSize: "0.73rem", color: isAiCommand ? "var(--color-primary)" : "var(--color-text-secondary)", fontWeight: 600 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem", marginBottom: "0.375rem", flexWrap: "wrap", flexShrink: 0 }}>
+          <h3 style={{ margin: 0, fontSize: "0.8rem", color: isAiCommand ? "var(--color-primary)" : "var(--color-text-secondary)", fontWeight: 600 }}>
             {isAiCommand
               ? (locale === "bn"
-                  ? "AI নির্দেশনা মোড (Esc চেপে আপনার লেখা ফিরিয়ে আনুন)"
-                  : "AI instruction mode — your draft text is protected (Esc to return)")
+                  ? "AI নির্দেশনা (Esc দিয়ে লেখায় ফিরুন)"
+                  : "AI prompt (Esc to cancel)")
               : (locale === "bn"
-                  ? "ইউনিফাইড কম্পোজার (Ask AI বা /ai ব্যবহার করুন)"
-                  : "Unified Composer (click Ask AI or type /ai)")}
-          </span>
+                  ? "বিবরণ"
+                  : "Description")}
+          </h3>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "0.73rem" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", fontSize: "0.75rem" }}>
             {hasUnsavedWrite && (
-              <span style={{ color: "var(--color-warning)", fontWeight: 600 }}>● {copy.unsavedChanges}</span>
+              <p style={{ margin: 0, color: "var(--color-warning)", fontWeight: 600 }}>● {copy.unsavedChanges}</p>
             )}
             {editable && canUndo && (
-              <button type="button" onClick={() => void handleUndoDescription()} style={smallActionBtnStyle}>
-                <Undo2 size={11} /> {copy.undoEdit}
-              </button>
+              <Button variant="secondary" size="xs" leadingIcon={Undo2} onClick={() => void handleUndoDescription()}>
+                {copy.undoEdit}
+              </Button>
             )}
           </div>
         </div>
@@ -1269,13 +1284,13 @@ export function AgendaComposerWorkspace({
           style={{
             border:
               validationFocus?.itemId === selectedItem.id && validationFocus.fieldKey === "description"
-                ? "1.5px solid var(--color-error)"
+                ? "1px solid var(--color-error)"
                 : isAiCommand
-                  ? "1.5px solid var(--color-primary)"
-                  : "1.5px solid var(--color-border)",
-            borderRadius: 8,
+                  ? "1px solid var(--color-primary)"
+                  : "1px solid var(--color-border)",
+            borderRadius: "var(--radius-md)",
             overflow: "hidden",
-            backgroundColor: "var(--color-input-background)",
+            backgroundColor: "var(--color-surface)",
             display: "flex",
             flexDirection: "column",
             flex: "0 0 auto",
@@ -1283,13 +1298,13 @@ export function AgendaComposerWorkspace({
           }}
         >
           {editable && editor && (
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4, padding: "4px 6px", borderBottom: "1px solid var(--color-border-subtle)", backgroundColor: "var(--color-surface-secondary)", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.25rem", padding: "0.25rem 0.375rem", borderBottom: "1px solid var(--color-border-subtle)", backgroundColor: "var(--color-surface-secondary)", flexWrap: "wrap" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 2, flexWrap: "wrap" }}>
-                <ToolbarBtn active={editor.isActive("bold")} title="Bold" onClick={() => editor.chain().focus().toggleBold().run()} icon={<Bold size={12} />} />
-                <ToolbarBtn active={editor.isActive("italic")} title="Italic" onClick={() => editor.chain().focus().toggleItalic().run()} icon={<Italic size={12} />} />
-                <ToolbarBtn active={editor.isActive("underline")} title="Underline" onClick={() => editor.chain().focus().toggleUnderline().run()} icon={<UnderlineIcon size={12} />} />
-                <ToolbarBtn active={editor.isActive("bulletList")} title="Bullet list" onClick={() => editor.chain().focus().toggleBulletList().run()} icon={<List size={12} />} />
-                <ToolbarBtn active={editor.isActive("orderedList")} title="Numbered list" onClick={() => editor.chain().focus().toggleOrderedList().run()} icon={<ListOrdered size={12} />} />
+                <ToolbarBtn active={editor.isActive("bold")} title="Bold" onClick={() => editor.chain().focus().toggleBold().run()} icon={<Bold size={13} />} />
+                <ToolbarBtn active={editor.isActive("italic")} title="Italic" onClick={() => editor.chain().focus().toggleItalic().run()} icon={<Italic size={13} />} />
+                <ToolbarBtn active={editor.isActive("underline")} title="Underline" onClick={() => editor.chain().focus().toggleUnderline().run()} icon={<UnderlineIcon size={13} />} />
+                <ToolbarBtn active={editor.isActive("bulletList")} title="Bullet list" onClick={() => editor.chain().focus().toggleBulletList().run()} icon={<List size={13} />} />
+                <ToolbarBtn active={editor.isActive("orderedList")} title="Numbered list" onClick={() => editor.chain().focus().toggleOrderedList().run()} icon={<ListOrdered size={13} />} />
                 <ToolbarBtn
                   active={editor.isActive("link")}
                   title="Link"
@@ -1297,25 +1312,27 @@ export function AgendaComposerWorkspace({
                     setLinkUrlInput((editor.getAttributes("link").href as string) ?? "");
                     setLinkDialogOpen((v) => !v);
                   }}
-                  icon={<Link2 size={12} />}
+                  icon={<Link2 size={13} />}
                 />
-                <ToolbarBtn active={false} title="Editor undo" onClick={() => editor.chain().focus().undo().run()} icon={<Undo2 size={12} />} />
-                <ToolbarBtn active={false} title="Editor redo" onClick={() => editor.chain().focus().redo().run()} icon={<Redo2 size={12} />} />
+                <ToolbarBtn active={false} title="Editor undo" onClick={() => editor.chain().focus().undo().run()} icon={<Undo2 size={13} />} />
+                <ToolbarBtn active={false} title="Editor redo" onClick={() => editor.chain().focus().redo().run()} icon={<Redo2 size={13} />} />
               </div>
 
               {isAiCommand ? (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leadingIcon={X}
                   onClick={exitAiInstructionModeAndRestore}
-                  style={smallActionBtnStyle}
                   title={locale === "bn" ? "নির্দেশনা বাতিল করে লেখায় ফিরুন" : "Cancel AI instruction and restore draft"}
                 >
-                  <X size={11} />
-                  <span>{locale === "bn" ? "বাতিল" : "Cancel"}</span>
-                </button>
+                  {locale === "bn" ? "বাতিল" : "Cancel"}
+                </Button>
               ) : (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leadingIcon={Sparkles}
                   data-testid="composer-ask-ai-trigger"
                   disabled={!effectiveCap.canAsk}
                   onClick={() => {
@@ -1329,31 +1346,27 @@ export function AgendaComposerWorkspace({
                     }
                     enterAiInstructionMode();
                   }}
-                  style={{
-                    ...smallActionBtnStyle,
-                    opacity: effectiveCap.canAsk ? 1 : 0.5,
-                    cursor: effectiveCap.canAsk ? "pointer" : "not-allowed",
-                  }}
                   title={copy.askAiMode}
                 >
-                  <Sparkles size={11} />
-                  <span>{copy.askAiMode}</span>
-                </button>
+                  {copy.askAiMode}
+                </Button>
               )}
             </div>
           )}
 
           {linkDialogOpen && editable && editor && (
-            <div style={{ display: "flex", gap: 6, padding: "5px 8px", borderBottom: "1px solid var(--color-border-subtle)", alignItems: "center" }}>
+            <div style={{ display: "flex", gap: 6, padding: "6px 8px", borderBottom: "1px solid var(--color-border-subtle)", alignItems: "center" }}>
               <input
                 type="url"
                 value={linkUrlInput}
                 onChange={(e) => setLinkUrlInput(e.target.value)}
                 placeholder="https://example.com"
-                style={{ flex: 1, border: "1px solid var(--color-border)", borderRadius: 4, padding: "3px 6px", fontSize: "0.76rem", backgroundColor: "var(--color-surface)", color: "var(--color-text-primary)" }}
+                className="studio-input studio-input--compact"
+                style={{ flex: 1 }}
               />
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="xs"
                 onClick={() => {
                   const clean = linkUrlInput.trim();
                   if (clean) {
@@ -1364,10 +1377,9 @@ export function AgendaComposerWorkspace({
                   }
                   setLinkDialogOpen(false);
                 }}
-                style={smallPrimaryBtnStyle(true)}
               >
                 Apply
-              </button>
+              </Button>
             </div>
           )}
 
@@ -1388,29 +1400,26 @@ export function AgendaComposerWorkspace({
               }
             }}
             style={{
-              minHeight: 88,
-              maxHeight: 180,
+              minHeight: "5.5rem",
+              maxHeight: "11.25rem",
               overflowY: "auto",
-              padding: "10px 12px",
+              padding: "0.625rem 0.75rem",
               fontSize: "0.84rem",
               color: "var(--color-text-primary)",
             }}
           />
 
           {editable && (
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 8px", borderTop: "1px solid var(--color-border-subtle)", backgroundColor: "var(--color-surface-secondary)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0.375rem 0.5rem", borderTop: "1px solid var(--color-border-subtle)", backgroundColor: "var(--color-surface-secondary)" }}>
               <div>
                 {isAiCommand ? (
-                  <button
-                    type="button"
-                    onClick={exitAiInstructionModeAndRestore}
-                    style={{ border: "none", backgroundColor: "transparent", color: "var(--color-text-secondary)", fontSize: "0.73rem", cursor: "pointer" }}
-                  >
+                  <Button variant="tertiary" size="xs" onClick={exitAiInstructionModeAndRestore}>
                     {locale === "bn" ? "লেখায় ফিরে যান" : "Return to draft"}
-                  </button>
+                  </Button>
                 ) : hasUnsavedWrite ? (
-                  <button
-                    type="button"
+                  <Button
+                    variant="tertiary"
+                    size="xs"
                     onClick={() => {
                       const current = selectedItem.description ?? "";
                       lastManualHtmlRef.current = current;
@@ -1428,10 +1437,9 @@ export function AgendaComposerWorkspace({
                         isProgrammaticSyncRef.current = false;
                       }
                     }}
-                    style={{ border: "none", backgroundColor: "transparent", color: "var(--color-text-secondary)", fontSize: "0.73rem", cursor: "pointer" }}
                   >
                     {locale === "bn" ? "পরিবর্তন বাতিল" : "Discard edit"}
-                  </button>
+                  </Button>
                 ) : null}
               </div>
 
@@ -1508,9 +1516,9 @@ function ToolbarBtn({
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
-        width: 26,
-        height: 26,
-        borderRadius: 4,
+        width: "1.75rem",
+        height: "1.75rem",
+        borderRadius: "var(--radius-sm)",
         border: "none",
         cursor: "pointer",
         backgroundColor: active ? "var(--color-primary)" : "transparent",
@@ -1520,33 +1528,4 @@ function ToolbarBtn({
       {icon}
     </button>
   );
-}
-
-const smallActionBtnStyle: React.CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 4,
-  padding: "3px 8px",
-  borderRadius: 5,
-  border: "1px solid var(--color-border)",
-  backgroundColor: "var(--color-surface)",
-  color: "var(--color-text-primary)",
-  fontSize: "0.72rem",
-  cursor: "pointer",
-};
-
-function smallPrimaryBtnStyle(enabled: boolean): React.CSSProperties {
-  return {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: 4,
-    padding: "3px 9px",
-    borderRadius: 5,
-    border: "none",
-    backgroundColor: enabled ? "var(--color-primary)" : "var(--color-border)",
-    color: "var(--color-text-on-primary)",
-    fontSize: "0.72rem",
-    fontWeight: 600,
-    cursor: enabled ? "pointer" : "not-allowed",
-  };
 }

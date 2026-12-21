@@ -13,6 +13,8 @@ import {
 import type { AgendaSubmission } from "../../../data/boardMeetingData";
 import { eligibleTargetParents, type DropPlacement, type OutlineNode } from "./agendaHierarchyEngine";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
+import { Button } from "../../buttons/Button";
+import { IconButton } from "../../buttons/IconButton";
 
 export interface AgendaOutlinePanelProps {
   rootId: string;
@@ -143,19 +145,21 @@ export function AgendaOutlinePanel({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 6,
-          padding: "8px 10px",
+          gap: "0.375rem",
+          padding: "0.5rem 0.625rem",
           borderBottom: "1px solid var(--color-border)",
           flexShrink: 0,
         }}
       >
-        <span style={{ fontSize: "0.75rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em", color: "var(--color-text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <h2 style={{ margin: 0, fontSize: "0.8125rem", fontWeight: 700, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {copy.outlineTitle}
-        </span>
+        </h2>
         <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
           {rootEditable && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="xs"
+              leadingIcon={Plus}
               aria-label={copy.addItem}
               onClick={() => {
                 void Promise.resolve(onAddItem(rootId)).then((saved) => {
@@ -163,46 +167,18 @@ export function AgendaOutlinePanel({
                 });
               }}
               disabled={busy}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 4,
-                padding: "4px 8px",
-                minHeight: 28,
-                borderRadius: 6,
-                border: "1px solid var(--color-border)",
-                backgroundColor: "var(--color-surface)",
-                color: "var(--color-primary)",
-                fontSize: "0.74rem",
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
             >
-              <Plus size={12} aria-hidden="true" />
-              <span>{locale === "bn" ? "যোগ করুন" : "Add"}</span>
-            </button>
+              {locale === "bn" ? "যোগ করুন" : "Add"}
+            </Button>
           )}
           {onCollapsePanel && (
-            <button
-              type="button"
-              aria-label={copy.collapseOutline}
-              title={copy.collapseOutline}
+            <IconButton
+              icon={PanelLeftClose}
+              size="xs"
+              variant="default"
+              label={copy.collapseOutline}
               onClick={onCollapsePanel}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: 28,
-                height: 28,
-                borderRadius: 6,
-                border: "1px solid var(--color-border)",
-                backgroundColor: "var(--color-surface)",
-                color: "var(--color-text-secondary)",
-                cursor: "pointer",
-              }}
-            >
-              <PanelLeftClose size={13} aria-hidden="true" />
-            </button>
+            />
           )}
         </div>
       </div>
@@ -212,9 +188,9 @@ export function AgendaOutlinePanel({
           const isRoot = node.level === 1;
           if (isRoot) {
             return (
-              <div key={node.item.id} style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 6px", color: "var(--color-text-secondary)", fontSize: "0.78rem", fontWeight: 600 }}>
+              <div key={node.item.id} style={{ display: "flex", alignItems: "center", gap: "0.375rem", padding: "0.5rem 0.375rem", color: "var(--color-text-secondary)", fontSize: "0.78rem", fontWeight: 600 }}>
                 <FolderOpen size={14} aria-hidden="true" />
-                <span>{node.item.agenda_title || (locale === "bn" ? "এজেন্ডা" : "Agenda")}</span>
+                <p style={{ margin: 0 }}>{node.item.agenda_title || (locale === "bn" ? "এজেন্ডা" : "Agenda")}</p>
               </div>
             );
           }
@@ -326,17 +302,16 @@ export function AgendaOutlinePanel({
                 }}
               >
                 {node.level === 2 && node.hasChildren ? (
-                  <button
-                    type="button"
-                    aria-label={isCollapsed ? "Expand child items" : "Collapse child items"}
+                  <IconButton
+                    icon={isCollapsed ? ChevronRight : ChevronDown}
+                    size="xs"
+                    variant="ghost"
+                    label={isCollapsed ? "Expand child items" : "Collapse child items"}
                     onClick={(e) => {
                       e.stopPropagation();
                       toggleCollapse(node.item.id, node.item.agenda_title || node.serial);
                     }}
-                    style={{ border: "none", backgroundColor: "transparent", padding: 4, cursor: "pointer", color: "var(--color-text-secondary)", display: "flex" }}
-                  >
-                    {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                  </button>
+                  />
                 ) : (
                   <span style={{ width: 17, display: "inline-flex", justifyContent: "center", flexShrink: 0, color: "var(--color-text-muted)" }}>
                     {!isRoot && node.editable ? (
@@ -350,18 +325,19 @@ export function AgendaOutlinePanel({
                 )}
 
                 {!isRoot && (
-                  <span
+                  <p
                     style={{
-                      fontSize: "0.74rem",
+                      margin: 0,
+                      fontSize: "0.75rem",
                       fontWeight: 700,
                       fontVariantNumeric: "tabular-nums",
                       color: isSelected ? "var(--color-primary)" : "var(--color-text-secondary)",
-                      minWidth: node.level === 3 ? 28 : 18,
+                      minWidth: node.level === 3 ? "1.75rem" : "1.125rem",
                       flexShrink: 0,
                     }}
                   >
                     {node.serial}
-                  </span>
+                  </p>
                 )}
 
                 {renamingId === node.item.id ? (
@@ -376,21 +352,14 @@ export function AgendaOutlinePanel({
                       if (e.key === "Enter") commitRename(node.item.id);
                       if (e.key === "Escape") setRenamingId(null);
                     }}
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      border: "1px solid var(--color-primary)",
-                      borderRadius: 4,
-                      padding: "2px 6px",
-                      fontSize: "0.8rem",
-                      backgroundColor: "var(--color-input-background)",
-                      color: "var(--color-text-primary)",
-                    }}
+                    className="studio-input studio-input--compact"
+                    style={{ flex: 1, minWidth: 0, height: "1.625rem", padding: "0.125rem 0.5rem" }}
                   />
                 ) : (
-                  <span
+                  <p
                     title={node.item.agenda_title || "Untitled"}
                     style={{
+                      margin: 0,
                       flex: 1,
                       minWidth: 0,
                       fontSize: isRoot ? "0.83rem" : "0.81rem",
@@ -401,7 +370,7 @@ export function AgendaOutlinePanel({
                     }}
                   >
                     {node.item.agenda_title || "Untitled"}
-                  </span>
+                  </p>
                 )}
 
                 {node.editable && (
@@ -411,6 +380,7 @@ export function AgendaOutlinePanel({
                       else triggerRefs.current.delete(node.item.id);
                     }}
                     type="button"
+                    className="app-icon-btn app-icon-btn--xs app-icon-btn--ghost"
                     aria-label={`Options for ${node.item.agenda_title || node.serial}`}
                     aria-haspopup="menu"
                     aria-expanded={isMenuOpen}
@@ -418,19 +388,6 @@ export function AgendaOutlinePanel({
                       e.stopPropagation();
                       setMoveSubmenuId(null);
                       setMenuOpenId(isMenuOpen ? null : node.item.id);
-                    }}
-                    style={{
-                      border: "none",
-                      backgroundColor: "transparent",
-                      width: 28,
-                      height: 28,
-                      borderRadius: 4,
-                      cursor: "pointer",
-                      color: "var(--color-text-secondary)",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      flexShrink: 0,
                     }}
                   >
                     <MoreHorizontal size={14} />
@@ -441,29 +398,19 @@ export function AgendaOutlinePanel({
               {isMenuOpen && (
                 <div
                   role="menu"
+                  className="studio-menu"
                   onClick={(e) => e.stopPropagation()}
-                  style={{
-                    position: "absolute",
-                    right: 6,
-                    top: "100%",
-                    zIndex: 50,
-                    minWidth: 184,
-                    backgroundColor: "var(--color-surface)",
-                    border: "1px solid var(--color-border)",
-                    borderRadius: 8,
-                    boxShadow: "var(--shadow-md)",
-                    padding: "4px",
-                  }}
+                  style={{ position: "absolute", right: 6, top: "100%", zIndex: 50, minWidth: 184 }}
                 >
                   <button
                     type="button"
                     role="menuitem"
+                    className="studio-menu__item"
                     onClick={() => {
                       setRenameDraft(node.item.agenda_title ?? "");
                       setRenamingId(node.item.id);
                       setMenuOpenId(null);
                     }}
-                    style={menuBtnStyle()}
                   >
                     Rename
                   </button>
@@ -472,13 +419,13 @@ export function AgendaOutlinePanel({
                     <button
                       type="button"
                       role="menuitem"
+                      className="studio-menu__item"
                       onClick={() => {
                         void Promise.resolve(onAddItem(node.item.id)).then((saved) => {
                           if (saved) setLiveAnnouncement(`Added item under ${node.item.agenda_title}`);
                         });
                         setMenuOpenId(null);
                       }}
-                      style={menuBtnStyle()}
                     >
                       {isRoot ? copy.addItem : copy.addChild}
                     </button>
@@ -489,38 +436,38 @@ export function AgendaOutlinePanel({
                       <button
                         type="button"
                         role="menuitem"
+                        className="studio-menu__item"
                         onClick={() => {
                           onDuplicateItem(node.item.id);
                           setLiveAnnouncement(`Duplicated ${node.item.agenda_title}`);
                           setMenuOpenId(null);
                         }}
-                        style={menuBtnStyle()}
                       >
                         Duplicate
                       </button>
                       <button
                         type="button"
                         role="menuitem"
+                        className="studio-menu__item"
                         disabled={!canUp}
                         onClick={() => {
                           onMoveDirection(node.item.id, "up");
                           setLiveAnnouncement(`Moved ${node.item.agenda_title} up`);
                           setMenuOpenId(null);
                         }}
-                        style={menuBtnStyle(canUp)}
                       >
                         Move up
                       </button>
                       <button
                         type="button"
                         role="menuitem"
+                        className="studio-menu__item"
                         disabled={!canDown}
                         onClick={() => {
                           onMoveDirection(node.item.id, "down");
                           setLiveAnnouncement(`Moved ${node.item.agenda_title} down`);
                           setMenuOpenId(null);
                         }}
-                        style={menuBtnStyle(canDown)}
                       >
                         Move down
                       </button>
@@ -528,12 +475,12 @@ export function AgendaOutlinePanel({
                         <button
                           type="button"
                           role="menuitem"
+                          className="studio-menu__item"
                           onClick={() => {
                             onMoveToParent(node.item.id, rootId);
                             setLiveAnnouncement(`Promoted ${node.item.agenda_title} to top-level item`);
                             setMenuOpenId(null);
                           }}
-                          style={menuBtnStyle()}
                         >
                           Promote to top item
                         </button>
@@ -543,8 +490,8 @@ export function AgendaOutlinePanel({
                           <button
                             type="button"
                             role="menuitem"
+                            className="studio-menu__item"
                             onClick={() => setMoveSubmenuId(moveSubmenuId === node.item.id ? null : node.item.id)}
-                            style={menuBtnStyle()}
                           >
                             Move to parent…
                           </button>
@@ -557,13 +504,13 @@ export function AgendaOutlinePanel({
                                     key={p.id}
                                     type="button"
                                     role="menuitem"
+                                    className="studio-menu__item"
                                     onClick={() => {
                                       onMoveToParent(node.item.id, p.id);
                                       setLiveAnnouncement(`Moved ${node.item.agenda_title} under ${p.label}`);
                                       setMenuOpenId(null);
                                       setMoveSubmenuId(null);
                                     }}
-                                    style={menuBtnStyle()}
                                   >
                                     ↳ {p.label}
                                   </button>
@@ -575,12 +522,12 @@ export function AgendaOutlinePanel({
                       <button
                         type="button"
                         role="menuitem"
+                        className="studio-menu__item studio-menu__item--danger"
                         disabled={node.hasChildren}
                         onClick={() => {
                           onRequestRemoveItem(node.item.id);
                           setMenuOpenId(null);
                         }}
-                        style={menuBtnStyle(!node.hasChildren, true)}
                       >
                         {node.hasChildren ? "Remove (empty children first)" : "Remove"}
                       </button>
@@ -594,23 +541,4 @@ export function AgendaOutlinePanel({
       </nav>
     </div>
   );
-}
-
-function menuBtnStyle(enabled = true, danger = false): React.CSSProperties {
-  return {
-    display: "block",
-    width: "100%",
-    textAlign: "left",
-    padding: "6px 10px",
-    borderRadius: 5,
-    border: "none",
-    backgroundColor: "transparent",
-    cursor: enabled ? "pointer" : "not-allowed",
-    fontSize: "0.78rem",
-    color: !enabled
-      ? "var(--color-text-muted)"
-      : danger
-        ? "var(--color-error)"
-        : "var(--color-text-primary)",
-  };
 }

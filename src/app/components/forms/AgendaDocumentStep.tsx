@@ -15,6 +15,8 @@ import {
 } from "lucide-react";
 import type { AgendaSubmission, AgendaDocumentLink, BoardDocument } from "../../data/boardMeetingData";
 import type { EntryFormValue } from "./EntryForm";
+import { Button } from "../buttons/Button";
+import { IconButton } from "../buttons/IconButton";
 import {
   meetingAgendaOutline,
   meetingAgendaDuration,
@@ -153,16 +155,15 @@ function DurationBanner({ scheduledMin, agendaMin }: DurationBannerProps) {
       <div className="flex items-stretch divide-x divide-current/10">
         <div className="flex flex-col items-center justify-center px-5 py-3 min-w-[88px]">
           <span className="text-lg font-bold text-[var(--foreground)]">{formatMinutes(scheduledMin)}</span>
-          <span className="text-[10px] font-medium text-[var(--muted-foreground)] mt-0.5 uppercase tracking-wide">Scheduled</span>
+          <span className="text-xs font-medium text-[var(--muted-foreground)] mt-0.5">Scheduled</span>
         </div>
         <div className="flex flex-col items-center justify-center px-5 py-3 min-w-[88px]">
           <span className="text-lg font-bold text-[var(--foreground)]">{agendaMin > 0 ? formatMinutes(agendaMin) : "0m"}</span>
-          <span className="text-[10px] font-medium text-[var(--muted-foreground)] mt-0.5 uppercase tracking-wide">Agendas</span>
+          <span className="text-xs font-medium text-[var(--muted-foreground)] mt-0.5">Agendas</span>
         </div>
         {scheduledMin > 0 && (
           <div className="flex flex-col items-center justify-center px-5 py-3 flex-1">
             <span className={`text-sm font-bold ${statusColor}`}>{statusText}</span>
-            <span className="text-[10px] text-[var(--muted-foreground)] mt-0.5">Duration budget</span>
           </div>
         )}
       </div>
@@ -196,23 +197,23 @@ function AgendaCard({ agenda, allAgendas, checked, onToggle, disabled }: AgendaC
         className="shrink-0 accent-[var(--primary)]"
       />
       <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap">
           <span className="text-xs font-semibold text-[var(--foreground)] truncate">{projected.agenda_title}</span>
-          <span className={`text-[10px] px-2 py-0.5 rounded-full shrink-0 font-medium
+          <span className={`text-xs shrink-0 font-medium
             ${color === "emerald"
-              ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400"
-              : "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"}`}>
+              ? "text-emerald-700 dark:text-emerald-400"
+              : "text-amber-700 dark:text-amber-400"}`}>
             {statusLabel}
           </span>
           {schedulingBlocked && checked && (
-            <span className="text-[10px] text-amber-600 dark:text-amber-400 flex items-center gap-0.5">
-              <AlertTriangle size={9} />Scheduling blocked
+            <span className="text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1">
+              <AlertTriangle size={11} />Scheduling blocked
             </span>
           )}
         </div>
-        <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-0.5 text-[10px] text-[var(--muted-foreground)]">
+        <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-0.5 text-xs text-[var(--muted-foreground)]">
           {children.length > 0 && <span>{children.length} child{children.length !== 1 ? "ren" : ""}</span>}
-          {totalMin > 0 && <span><Clock size={9} className="inline mr-0.5" />{formatMinutes(totalMin)}</span>}
+          {totalMin > 0 && <span><Clock size={10} className="inline mr-0.5" />{formatMinutes(totalMin)}</span>}
           {projected.purpose && <span>{projected.purpose}</span>}
           {projected.confidentiality && <span>{projected.confidentiality}</span>}
         </div>
@@ -249,12 +250,12 @@ function SelectedRow({ entry, agenda, allAgendas, onMoveUp, onMoveDown, onRemove
 
   return (
     <div className="flex items-center gap-3 px-3 py-2.5 border border-[var(--border)] rounded-xl bg-[var(--surface)] hover:shadow-sm transition-shadow">
-      <span className="w-7 h-7 rounded-full bg-[var(--primary)]/10 text-[var(--primary)] text-xs font-bold flex items-center justify-center shrink-0">
+      <span className="w-7 h-7 rounded-lg bg-[var(--primary)]/10 text-[var(--primary)] text-xs font-bold flex items-center justify-center shrink-0">
         {entry.display_order}
       </span>
       <div className="flex-1 min-w-0">
         <div className="text-xs font-semibold text-[var(--foreground)] truncate">{projected.agenda_title}</div>
-        <div className="text-[10px] text-[var(--muted-foreground)] mt-0.5">
+        <div className="text-xs text-[var(--muted-foreground)] mt-0.5">
           {[
             entry.approved_version_no !== undefined && `Pinned v${entry.approved_version_no}`,
             children.length > 0 && `${children.length} children`,
@@ -262,13 +263,13 @@ function SelectedRow({ entry, agenda, allAgendas, onMoveUp, onMoveDown, onRemove
           ].filter(Boolean).join(" · ")}
         </div>
       </div>
-      <div className="flex items-center gap-0.5 shrink-0">
-        <button type="button" onClick={() => onPreview(aid)} className="p-1 rounded hover:bg-[var(--surface-raised)] text-[var(--muted-foreground)]" title="Preview"><Eye size={12} strokeWidth={2} /></button>
+      <div className="flex items-center gap-1 shrink-0">
+        <IconButton icon={Eye} size="xs" variant="ghost" label="Preview" onClick={() => onPreview(aid)} />
         {canEdit && (
           <>
-            <button type="button" disabled={isFirst} onClick={() => onMoveUp(aid)} className="p-1 rounded hover:bg-[var(--surface-raised)] text-[var(--muted-foreground)] disabled:opacity-30" title="Move up"><ChevronUp size={12} strokeWidth={2} /></button>
-            <button type="button" disabled={isLast} onClick={() => onMoveDown(aid)} className="p-1 rounded hover:bg-[var(--surface-raised)] text-[var(--muted-foreground)] disabled:opacity-30" title="Move down"><ChevronDown size={12} strokeWidth={2} /></button>
-            <button type="button" onClick={() => onRemove(aid)} className="p-1 rounded hover:bg-red-100 dark:hover:bg-red-900/30 text-[var(--muted-foreground)] hover:text-red-500" title="Remove"><X size={12} strokeWidth={2} /></button>
+            <IconButton icon={ChevronUp} size="xs" variant="ghost" label="Move up" disabled={isFirst} onClick={() => onMoveUp(aid)} />
+            <IconButton icon={ChevronDown} size="xs" variant="ghost" label="Move down" disabled={isLast} onClick={() => onMoveDown(aid)} />
+            <IconButton icon={X} size="xs" variant="ghost" label="Remove" onClick={() => onRemove(aid)} />
           </>
         )}
       </div>
@@ -543,9 +544,9 @@ export function AgendaDocumentStep({
             <span className="text-xs font-semibold text-[var(--foreground)]">
               Preview: {previewAgenda.agenda_title}
             </span>
-            <button type="button" onClick={() => setPreviewId(null)} className="p-0.5 rounded hover:bg-[var(--surface-raised)] text-[var(--muted-foreground)]"><X size={13} strokeWidth={2} /></button>
+            <IconButton icon={X} size="xs" variant="ghost" label="Close preview" onClick={() => setPreviewId(null)} />
           </div>
-          <div className="text-[10px] text-[var(--muted-foreground)] space-y-0.5 mb-2">
+          <div className="text-xs text-[var(--muted-foreground)] space-y-0.5 mb-2">
             <div>Reference: {previewAgenda.agenda_reference}</div>
             {previewAgenda.purpose && <div>Purpose: {previewAgenda.purpose}</div>}
             {previewAgenda.estimated_duration && <div>Duration: {previewAgenda.estimated_duration}</div>}
@@ -553,10 +554,10 @@ export function AgendaDocumentStep({
           </div>
           {previewChildren.length > 0 && (
             <div>
-              <div className="text-[10px] font-medium text-[var(--muted-foreground)] mb-1">Child Agendas ({previewChildren.length})</div>
+              <div className="text-xs font-medium text-[var(--muted-foreground)] mb-1">Child Agendas ({previewChildren.length})</div>
               <div className="space-y-0.5 pl-2 border-l-2 border-[var(--border)]">
                 {previewChildren.map(({ item: c, outline, level }) => (
-                  <div key={c.id} aria-label={`Agenda ${outline}: ${c.agenda_title}`} style={{ paddingInlineStart: Math.max(0, level - 2) * 12 }} className="flex items-center gap-1.5 text-[10px] text-[var(--foreground)]">
+                  <div key={c.id} aria-label={`Agenda ${outline}: ${c.agenda_title}`} style={{ paddingInlineStart: Math.max(0, level - 2) * 12 }} className="flex items-center gap-1.5 text-xs text-[var(--foreground)]">
                     <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${c.approval_status === "Approved" ? "bg-emerald-500" : "bg-amber-500"}`} />
                     <span>{outline} {c.agenda_title}</span>
                     <span className="text-[var(--muted-foreground)]">{c.estimated_duration}</span>
@@ -582,8 +583,10 @@ export function AgendaDocumentStep({
             </span>
           </div>
           {onRequestAgendaComposer && canManage && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={Plus}
               onClick={() => onRequestAgendaComposer((result) => {
                 const newEntry: SelectedAgendaEntry = {
                   agenda_id: result.agendaId,
@@ -591,11 +594,9 @@ export function AgendaDocumentStep({
                 };
                 updateEntries([...selectedEntries, newEntry]);
               })}
-              className="flex items-center gap-1.5 text-xs font-semibold text-[var(--primary)] px-3 py-1.5 rounded-lg border border-[var(--primary)]/30 hover:bg-[var(--primary)]/5 transition-colors shrink-0"
             >
-              <Plus size={12} strokeWidth={2.5} />
               New Agenda
-            </button>
+            </Button>
           )}
         </div>
         <div className="p-4 space-y-3">
@@ -608,14 +609,16 @@ export function AgendaDocumentStep({
                 placeholder="Search agendas…"
                 value={agendaSearch}
                 onChange={e => setAgendaSearch(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 text-sm border border-[var(--border)] rounded-lg bg-[var(--background)] text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--primary)]/20 focus:border-[var(--primary)]"
+                className="studio-input"
+                style={{ paddingLeft: 34 }}
               />
             </div>
             {purposeOptions.length > 0 && (
               <select
                 value={purposeFilter}
                 onChange={e => setPurposeFilter(e.target.value)}
-                className="text-xs border border-[var(--border)] rounded-lg px-2 py-2 bg-[var(--background)] text-[var(--foreground)]"
+                className="studio-select"
+                style={{ width: "auto", minWidth: 140 }}
               >
                 <option value="">All purposes</option>
                 {purposeOptions.map(p => <option key={p} value={p}>{p}</option>)}
@@ -626,15 +629,10 @@ export function AgendaDocumentStep({
           {/* Agenda list */}
           <div className="max-h-52 overflow-y-auto space-y-1 rounded-lg">
             {eligibleAgendas.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-10 text-center gap-2">
-                <BookOpen size={32} strokeWidth={1.5} className="text-[var(--primary)]/50" />
+              <div className="flex flex-col items-center justify-center py-8 text-center gap-2">
+                <BookOpen size={28} strokeWidth={1.5} className="text-[var(--primary)]/50" />
                 <p className="text-sm font-medium text-[var(--foreground)]">
                   {agendaSearch || purposeFilter ? "No agendas match" : "No eligible agendas"}
-                </p>
-                <p className="text-xs text-[var(--muted-foreground)]">
-                  {agendaSearch || purposeFilter
-                    ? "Try a different search or filter"
-                    : "No eligible agendas. You can continue without an agenda, or create one in Agenda Management."}
                 </p>
               </div>
             ) : (
@@ -659,13 +657,9 @@ export function AgendaDocumentStep({
           </div>
 
           {pendingIds.size > 0 && canManage && (
-            <button
-              type="button"
-              onClick={addPending}
-              className="w-full py-2.5 text-sm font-semibold rounded-lg bg-[var(--primary)] text-white hover:opacity-90 transition-opacity"
-            >
+            <Button variant="primary" size="md" fullWidth onClick={addPending}>
               Add {pendingIds.size} agenda{pendingIds.size !== 1 ? "s" : ""} →
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -675,15 +669,19 @@ export function AgendaDocumentStep({
         <div>
           <div className="flex items-center gap-2 mb-2">
             <span className="text-sm font-bold text-[var(--foreground)]">Meeting Agenda</span>
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--primary)] text-white font-semibold">
-              {selectedEntries.length}
+            <span className="text-xs font-medium text-[var(--muted-foreground)]">
+              ({selectedEntries.length})
             </span>
             {canManage && (
-              <button type="button" onClick={() => { updateEntries([]); setPendingIds(new Set()); }}
-                className="ml-auto text-xs font-semibold text-[var(--primary)] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--primary)] rounded-sm"
-                aria-label="Remove all selected agendas and continue without an agenda">
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => { updateEntries([]); setPendingIds(new Set()); }}
+                style={{ marginLeft: "auto" }}
+                aria-label="Remove all selected agendas and continue without an agenda"
+              >
                 Remove all — continue without agenda
-              </button>
+              </Button>
             )}
             <span className="text-xs text-[var(--muted-foreground)]">{formatMinutes(agendaTotalMin)} total</span>
           </div>
@@ -719,9 +717,8 @@ export function AgendaDocumentStep({
             </span>
             <div className="flex-1">
               <span className="text-sm font-bold text-[var(--foreground)]">Agenda Documents</span>
-              <span className="ml-2 text-xs text-[var(--muted-foreground)]">{agendaDocs.length} auto-linked</span>
+              <span className="ml-2 text-xs text-[var(--muted-foreground)]">{agendaDocs.length} linked</span>
             </div>
-            <span className="text-xs text-[var(--muted-foreground)] italic">From selected agendas</span>
           </div>
           <div className="divide-y divide-[var(--border)]">
             {agendaDocs.map(doc => (
@@ -730,10 +727,9 @@ export function AgendaDocumentStep({
                   <FileText size={13} strokeWidth={2} />
                 </span>
                 <span className="text-sm text-[var(--foreground)] flex-1 truncate font-medium">{doc.doc_name}</span>
-                <div className="flex gap-1.5 shrink-0">
-                  {doc.version && <span className="text-xs text-[var(--muted-foreground)] px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)]">v{doc.version}</span>}
-                  {doc.confidentiality && <span className="text-xs text-[var(--muted-foreground)] px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)]">{doc.confidentiality}</span>}
-                </div>
+                <span className="text-xs text-[var(--muted-foreground)] shrink-0">
+                  {[doc.version ? `v${doc.version}` : null, doc.confidentiality].filter(Boolean).join(" · ")}
+                </span>
               </div>
             ))}
           </div>
@@ -749,25 +745,26 @@ export function AgendaDocumentStep({
           <span className="text-sm font-bold text-[var(--foreground)] flex-1">Additional Documents</span>
           {canManage && (
             <div className="flex gap-2">
-              <button
-                type="button"
+              <Button
+                variant={docPickerOpen ? "primary" : "secondary"}
+                size="sm"
+                leadingIcon={BookOpen}
                 onClick={() => setDocPickerOpen(v => !v)}
-                className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-raised)] text-[var(--foreground)] transition-colors"
               >
-                <BookOpen size={12} strokeWidth={2} />
                 {docPickerOpen ? "Close" : "From Library"}
-              </button>
+              </Button>
               {onRequestDocumentComposer && (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  leadingIcon={Plus}
                   onClick={() => onRequestDocumentComposer(docId => {
                     const doc = allDocuments.find(d => d.id === docId || d.doc_id === docId);
                     if (doc) addAdditionalDoc(doc);
                   })}
-                  className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-raised)] text-[var(--foreground)] transition-colors"
                 >
-                  <Plus size={12} strokeWidth={2.5} />Upload New
-                </button>
+                  Upload New
+                </Button>
               )}
             </div>
           )}
@@ -777,19 +774,20 @@ export function AgendaDocumentStep({
         {docPickerOpen && (
           <div className="p-2 border-b border-[var(--border)] space-y-1.5">
             <div className="relative">
-              <Search size={11} strokeWidth={2} className="absolute left-2 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]" />
+              <Search size={13} strokeWidth={2} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]" />
               <input
                 type="text"
                 placeholder="Search Document Library…"
                 value={docSearch}
                 onChange={e => setDocSearch(e.target.value)}
-                className="w-full pl-7 pr-2 py-2 text-xs border border-[var(--border)] rounded-lg bg-[var(--background)] text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--primary)]/20 focus:border-[var(--primary)]"
+                className="studio-input"
+                style={{ paddingLeft: 32 }}
               />
             </div>
             <div className="max-h-36 overflow-y-auto space-y-0.5">
               {pickableDocuments.length === 0 ? (
-                <p className="text-sm text-[var(--muted-foreground)] text-center py-4 italic">
-                  {docSearch ? "No documents match" : "All documents already selected or linked"}
+                <p className="text-xs text-[var(--muted-foreground)] text-center py-4">
+                  {docSearch ? "No documents match" : "All documents already selected"}
                 </p>
               ) : (
                 pickableDocuments.map(doc => (
@@ -804,7 +802,7 @@ export function AgendaDocumentStep({
                     />
                     <div className="flex-1 min-w-0">
                       <div className="text-xs text-[var(--foreground)] truncate">{doc.doc_name}</div>
-                      <div className="text-[10px] text-[var(--muted-foreground)]">
+                      <div className="text-xs text-[var(--muted-foreground)]">
                         {[doc.doc_type, doc.version && `v${doc.version}`, doc.confidentiality].filter(Boolean).join(" · ")}
                       </div>
                     </div>
@@ -829,9 +827,9 @@ export function AgendaDocumentStep({
                     {doc?.doc_name ?? ad.source_label}
                   </span>
                   <div className="flex items-center gap-2 shrink-0">
-                    {ad.version && <span className="text-xs text-[var(--muted-foreground)] px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)]">v{ad.version}</span>}
+                    {ad.version && <span className="text-xs text-[var(--muted-foreground)]">v{ad.version}</span>}
                     {canManage && (
-                      <button type="button" onClick={() => removeAdditionalDoc(ad.doc_id)} className="p-1.5 rounded-lg hover:bg-red-50 hover:text-red-500 text-[var(--muted-foreground)] transition-colors"><X size={13} strokeWidth={2} /></button>
+                      <IconButton icon={X} size="xs" variant="ghost" label={`Remove ${doc?.doc_name ?? ad.source_label}`} onClick={() => removeAdditionalDoc(ad.doc_id)} />
                     )}
                   </div>
                 </div>
@@ -840,10 +838,9 @@ export function AgendaDocumentStep({
           </div>
         ) : (
           !docPickerOpen && (
-            <div className="flex flex-col items-center justify-center py-10 text-center gap-2">
-              <Files size={32} strokeWidth={1.5} className="text-[var(--primary)]/50" />
-              <p className="text-sm font-medium text-[var(--foreground)]">No additional documents</p>
-              <p className="text-xs text-[var(--muted-foreground)]">Use &quot;From Library&quot; to attach existing documents or &quot;Upload New&quot; to add new ones.</p>
+            <div className="flex flex-col items-center justify-center py-8 text-center gap-2">
+              <Files size={28} strokeWidth={1.5} className="text-[var(--primary)]/50" />
+              <p className="text-xs text-[var(--muted-foreground)]">No additional documents</p>
             </div>
           )
         )}
@@ -851,25 +848,25 @@ export function AgendaDocumentStep({
 
       {/* Summary */}
       {(selectedEntries.length > 0 || additionalDocs.length > 0 || agendaDocs.length > 0) && (
-        <div className="flex flex-wrap gap-2 px-1">
+        <div className="flex flex-wrap gap-4 px-1 text-xs font-medium">
           {selectedEntries.length > 0 && (
-            <span className="flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 dark:bg-emerald-900/20 dark:border-emerald-800 dark:text-emerald-400">
-              <CheckCircle2 size={12} />{selectedEntries.length} agenda{selectedEntries.length !== 1 ? "s" : ""} selected
+            <span className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
+              <CheckCircle2 size={13} />{selectedEntries.length} agenda{selectedEntries.length !== 1 ? "s" : ""} selected
             </span>
           )}
           {agendaDocs.length > 0 && (
-            <span className="flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 dark:bg-emerald-900/20 dark:border-emerald-800 dark:text-emerald-400">
-              <CheckCircle2 size={12} />{agendaDocs.length} document{agendaDocs.length !== 1 ? "s" : ""} linked
+            <span className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
+              <CheckCircle2 size={13} />{agendaDocs.length} document{agendaDocs.length !== 1 ? "s" : ""} linked
             </span>
           )}
           {additionalDocs.length > 0 && (
-            <span className="flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 dark:bg-emerald-900/20 dark:border-emerald-800 dark:text-emerald-400">
-              <CheckCircle2 size={12} />{additionalDocs.length} additional
+            <span className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
+              <CheckCircle2 size={13} />{additionalDocs.length} additional
             </span>
           )}
           {selectedEntries.length === 0 && (
-            <span className="flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 dark:bg-amber-900/20 dark:border-amber-800 dark:text-amber-400">
-              <CheckCircle2 size={12} />No agenda selected — optional
+            <span className="flex items-center gap-1.5 text-amber-700 dark:text-amber-400">
+              <CheckCircle2 size={13} />No agenda selected — optional
             </span>
           )}
         </div>

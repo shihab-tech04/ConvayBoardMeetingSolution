@@ -193,19 +193,19 @@ export function AgendaVersionsView({
 
   if (versionChoices.length === 0) {
     return (
-      <div
+      <p
         data-testid="agenda-versions-view"
         style={{
           backgroundColor: "var(--color-surface)",
           border: "1px solid var(--color-border)",
-          borderRadius: 10,
-          padding: "20px",
+          borderRadius: "var(--radius-md)",
+          padding: "1.25rem",
           color: "var(--color-text-secondary)",
           fontSize: "0.84rem",
         }}
       >
         No version snapshots are accessible for your account on this agenda.
-      </div>
+      </p>
     );
   }
 
@@ -216,17 +216,17 @@ export function AgendaVersionsView({
         style={{
           display: "flex",
           flexWrap: "wrap",
-          gap: 8,
+          gap: "0.5rem",
           alignItems: "center",
-          padding: "12px 14px",
+          padding: "0.75rem 0.875rem",
           backgroundColor: "var(--color-surface)",
           border: "1px solid var(--color-border)",
-          borderRadius: 10,
+          borderRadius: "var(--radius-md)",
         }}
       >
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.8rem", fontWeight: 700, color: "var(--color-text-secondary)", marginRight: 6 }}>
+        <p style={{ display: "inline-flex", alignItems: "center", gap: "0.375rem", fontSize: "0.8rem", fontWeight: 700, color: "var(--color-text-secondary)", marginRight: "0.375rem" }}>
           <History size={14} aria-hidden="true" /> Versions:
-        </span>
+        </p>
         {versionChoices.map((choice) => {
           const active = choice.id === activeEntry?.id;
           return (
@@ -237,9 +237,9 @@ export function AgendaVersionsView({
               style={{
                 display: "inline-flex",
                 alignItems: "center",
-                gap: 6,
-                padding: "5px 10px",
-                borderRadius: 6,
+                gap: "0.375rem",
+                padding: "0.3125rem 0.625rem",
+                borderRadius: "var(--radius-sm)",
                 border: `1px solid ${active ? "var(--color-primary)" : "var(--color-border)"}`,
                 backgroundColor: active ? "var(--color-surface-selected)" : "var(--color-surface)",
                 color: active ? "var(--color-primary)" : "var(--color-text-primary)",
@@ -248,7 +248,7 @@ export function AgendaVersionsView({
                 cursor: "pointer",
               }}
             >
-              <span>{choice.label}</span>
+              {choice.label}
               {choice.badge && <StatusBadge value={choice.badge} />}
             </button>
           );
@@ -256,12 +256,12 @@ export function AgendaVersionsView({
       </div>
 
       {loadingVersionNo !== null && (
-        <div
+        <p
           role="status"
           data-testid="historical-snapshot-loading-banner"
           style={{
-            padding: "10px 14px",
-            borderRadius: 8,
+            padding: "0.625rem 0.875rem",
+            borderRadius: "var(--radius-md)",
             border: "1px solid var(--color-border)",
             backgroundColor: "var(--color-surface)",
             color: "var(--color-text-secondary)",
@@ -269,16 +269,16 @@ export function AgendaVersionsView({
           }}
         >
           {reviewCopy.loadingHistoricalSnapshot}
-        </div>
+        </p>
       )}
 
       {serverReadError && (
-        <div
+        <p
           role="alert"
           data-testid="historical-snapshot-server-error-banner"
           style={{
-            padding: "12px 14px",
-            borderRadius: 8,
+            padding: "0.75rem 0.875rem",
+            borderRadius: "var(--radius-md)",
             border: "1px solid var(--color-error)",
             backgroundColor: "var(--color-error-alpha-8)",
             color: "var(--color-error)",
@@ -286,7 +286,7 @@ export function AgendaVersionsView({
           }}
         >
           {serverReadError}
-        </div>
+        </p>
       )}
 
       {/* Version Diff Comparison */}
@@ -299,17 +299,18 @@ export function AgendaVersionsView({
             padding: "14px 16px",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.88rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.625rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
+            <h3 style={{ display: "inline-flex", alignItems: "center", gap: "0.375rem", fontSize: "0.88rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
               <GitCompare size={15} style={{ color: "var(--color-primary)" }} aria-hidden="true" />
               Compare Agenda Versions
-            </span>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: "0.78rem" }}>
+            </h3>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap", fontSize: "0.8125rem" }}>
               <select
                 aria-label="Compare older version"
                 value={compareFromId}
                 onChange={(e) => setCompareFromId(e.target.value)}
-                style={selectStyle}
+                className="studio-select studio-select--compact"
+                style={{ width: "auto" }}
               >
                 {versionChoices.map((c) => (
                   <option key={c.id} value={c.id}>{c.label}</option>
@@ -320,7 +321,8 @@ export function AgendaVersionsView({
                 aria-label="Compare newer version"
                 value={compareToId}
                 onChange={(e) => setCompareToId(e.target.value)}
-                style={selectStyle}
+                className="studio-select studio-select--compact"
+                style={{ width: "auto" }}
               >
                 {versionChoices.map((c) => (
                   <option key={c.id} value={c.id}>{c.label}</option>
@@ -330,35 +332,32 @@ export function AgendaVersionsView({
           </div>
 
           {diffs.length === 0 ? (
-            <p style={{ margin: 0, fontSize: "0.8rem", color: "var(--color-text-secondary)" }}>
-              No structural, field, attachment, template, or recipient differences detected between these selections.
+            <p style={{ margin: 0, fontSize: "0.8125rem", color: "var(--color-text-secondary)" }}>
+              No differences detected between these versions.
             </p>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
               {diffs.map((d, i) => (
                 <div
                   key={i}
                   style={{
-                    padding: "8px 10px",
-                    borderRadius: 6,
+                    padding: "0.5rem 0.625rem",
+                    borderRadius: "var(--radius-sm)",
                     border: "1px solid var(--color-border-subtle)",
                     backgroundColor: "var(--color-background-subtle)",
-                    fontSize: "0.78rem",
+                    fontSize: "0.8125rem",
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-                    <span style={{ fontSize: "0.68rem", textTransform: "uppercase", fontWeight: 700, color: "var(--color-primary)", padding: "1px 5px", borderRadius: 4, backgroundColor: "var(--color-surface-selected)" }}>
-                      {d.section}
-                    </span>
-                    <strong style={{ color: "var(--color-text-primary)" }}>{d.label}</strong>
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                    <div style={{ color: "var(--color-text-secondary)", overflowWrap: "anywhere" }}>
-                      <span style={{ fontWeight: 600 }}>Before:</span> {d.before}
-                    </div>
-                    <div style={{ color: "var(--color-text-primary)", overflowWrap: "anywhere" }}>
-                      <span style={{ fontWeight: 600 }}>After:</span> {d.after}
-                    </div>
+                  <p style={{ display: "flex", alignItems: "center", gap: "0.375rem", marginBottom: "0.25rem", fontSize: "0.75rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>
+                    {d.section} · <strong style={{ color: "var(--color-text-primary)", fontSize: "0.8125rem" }}>{d.label}</strong>
+                  </p>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.625rem" }}>
+                    <p style={{ color: "var(--color-text-secondary)", overflowWrap: "anywhere" }}>
+                      <strong>Before:</strong> {d.before}
+                    </p>
+                    <p style={{ color: "var(--color-text-primary)", overflowWrap: "anywhere" }}>
+                      <strong>After:</strong> {d.after}
+                    </p>
                   </div>
                 </div>
               ))}
@@ -375,12 +374,12 @@ export function AgendaVersionsView({
           : validateHistoricalSnapshotIntegrity(activeSnap, activeSnap.version_number, root.id);
         if (!integrity.valid) {
           return (
-            <div
+            <p
               role="alert"
               data-testid="historical-snapshot-corrupt-banner"
               style={{
-                padding: "16px 18px",
-                borderRadius: 10,
+                padding: "1rem 1.125rem",
+                borderRadius: "var(--radius-md)",
                 border: "1px dashed var(--color-error)",
                 backgroundColor: "var(--color-error-alpha-8)",
                 color: "var(--color-error)",
@@ -388,7 +387,7 @@ export function AgendaVersionsView({
               }}
             >
               {integrity.error}
-            </div>
+            </p>
           );
         }
         const snapshotRoot = hydrateSnapshotSubmission(activeSnap.root);
@@ -406,17 +405,17 @@ export function AgendaVersionsView({
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                marginBottom: 8,
+                marginBottom: "0.5rem",
                 fontSize: "0.76rem",
                 color: "var(--color-text-secondary)",
               }}
             >
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600 }}>
+              <p style={{ display: "inline-flex", alignItems: "center", gap: "0.3125rem", fontWeight: 600 }}>
                 <Lock size={12} aria-hidden="true" />
                 {isWorkingChoice
                   ? `Working Draft v${activeSnap.version_number}`
                   : `Immutable Snapshot v${activeSnap.version_number} · Frozen ${formatAgendaHistoryTimestamp(activeSnap.frozen_at)} by ${activeSnap.frozen_by}`}
-              </span>
+              </p>
             </div>
             <AgendaDocumentRenderer
               root={isWorkingChoice ? snapshotRoot : {
@@ -499,40 +498,40 @@ export function AgendaTimelineView({ root, studioMeta }: AgendaTimelineViewProps
                 backgroundColor: "var(--color-background-subtle)",
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
-                <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <span style={{ fontSize: "0.72rem", fontWeight: 700, padding: "1px 6px", borderRadius: 4, backgroundColor: "var(--color-surface-selected)", color: "var(--color-primary)" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.25rem" }}>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                  <p style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--color-text-secondary)", fontVariantNumeric: "tabular-nums" }}>
                     v{ev.version_number}
-                  </span>
-                  <strong style={{ fontSize: "0.83rem", color: "var(--color-text-primary)" }}>
+                  </p>
+                  <p style={{ fontSize: "0.84rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
                     {ev.action.replace(/_/g, " ")}
-                  </strong>
+                  </p>
                   {ev.status_to && <StatusBadge value={ev.status_to} />}
                   {ev.progress_label && (
-                    <span style={{ fontSize: "0.73rem", fontWeight: 600, color: "var(--color-text-secondary)", fontVariantNumeric: "tabular-nums" }}>
+                    <p style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--color-text-secondary)", fontVariantNumeric: "tabular-nums" }}>
                       ({ev.progress_label} approved)
-                    </span>
+                    </p>
                   )}
                 </div>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: "0.73rem", color: "var(--color-text-muted)", fontVariantNumeric: "tabular-nums" }}>
-                  <Clock size={11} aria-hidden="true" />
+                <p style={{ display: "inline-flex", alignItems: "center", gap: "0.25rem", fontSize: "0.75rem", color: "var(--color-text-secondary)", fontVariantNumeric: "tabular-nums" }}>
+                  <Clock size={12} aria-hidden="true" />
                   {formatAgendaHistoryTimestamp(ev.server_time)}
-                </span>
+                </p>
               </div>
 
-              <div style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)" }}>
+              <p style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)" }}>
                 Actor: <strong>{ev.actor_name}</strong>
                 {ev.actor_role ? ` (${ev.actor_role})` : ""} · Capacity:{" "}
-                <span style={{ textTransform: "capitalize" }}>{ev.actor_capacity.replace(/_/g, " ")}</span>
+                <strong style={{ fontWeight: 500, textTransform: "capitalize" }}>{ev.actor_capacity.replace(/_/g, " ")}</strong>
                 {ev.status_from && ev.status_to ? ` · ${ev.status_from} → ${ev.status_to}` : ""}
-              </div>
+              </p>
 
               {(ev.reason || ev.note) && (
-                <div style={{ marginTop: 6, fontSize: "0.79rem", color: "var(--color-text-primary)", fontStyle: "italic" }}>
+                <p style={{ marginTop: "0.375rem", fontSize: "0.78rem", color: "var(--color-text-primary)" }}>
                   {ev.reason ? `Reason: ${ev.reason}` : ""}
                   {ev.reason && ev.note ? " · " : ""}
                   {ev.note ? ev.note : ""}
-                </div>
+                </p>
               )}
             </div>
           ))}
@@ -541,12 +540,3 @@ export function AgendaTimelineView({ root, studioMeta }: AgendaTimelineViewProps
     </div>
   );
 }
-
-const selectStyle: React.CSSProperties = {
-  border: "1px solid var(--color-border)",
-  borderRadius: 6,
-  padding: "4px 8px",
-  backgroundColor: "var(--color-input-background)",
-  color: "var(--color-text-primary)",
-  fontSize: "0.78rem",
-};

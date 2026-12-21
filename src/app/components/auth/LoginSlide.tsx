@@ -40,7 +40,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
 
 function StatusPill({ color, label }: { color: string; label: string }) {
   return (
-    <span
+    <p
       className="slide-pill"
       style={{
         background: `color-mix(in srgb, ${color} 14%, transparent)`,
@@ -49,7 +49,7 @@ function StatusPill({ color, label }: { color: string; label: string }) {
       }}
     >
       {label}
-    </span>
+    </p>
   );
 }
 
@@ -59,7 +59,7 @@ function MiniBar({ pct, color }: { pct: number; color: string }) {
       <div className="slide-bar__track">
         <div className="slide-bar__fill" style={{ width: `${pct}%`, background: color }} />
       </div>
-      <span className="slide-bar__label">{pct}%</span>
+      <p className="slide-bar__label">{pct}%</p>
     </div>
   );
 }
@@ -75,8 +75,8 @@ function PreparePreview() {
   return (
     <AppFrame>
       <div className="slide-section-header">
-        <div className="slide-row-label">Upcoming Meetings</div>
-        <div className="slide-count-badge">3</div>
+        <p className="slide-row-label">Upcoming Meetings</p>
+        <p className="slide-count-badge">3</p>
       </div>
 
       {rows.map((r, i) => (
@@ -88,15 +88,15 @@ function PreparePreview() {
             </svg>
           </div>
           <div className="slide-row__main">
-            <div className="slide-row__title">{r.title}</div>
-            <div className="slide-row__meta">{r.date}</div>
+            <p className="slide-row__title">{r.title}</p>
+            <p className="slide-row__meta">{r.date}</p>
           </div>
           <StatusPill color={r.color} label={r.status} />
         </div>
       ))}
 
       <div className="slide-divider" />
-      <div className="slide-row-label" style={{ marginBottom: 6 }}>Board Pack Readiness</div>
+      <p className="slide-row-label" style={{ marginBottom: 6 }}>Board Pack Readiness</p>
       <MiniBar pct={100} color="var(--color-success, #22c55e)" />
       <MiniBar pct={72}  color="var(--color-primary)" />
       <MiniBar pct={38}  color="var(--color-warning, #f59e0b)" />
@@ -123,10 +123,10 @@ function RunPreview() {
   return (
     <AppFrame>
       <div className="slide-live-header">
-        <div className="slide-live-title">
+        <p className="slide-live-title">
           <span className="slide-live-dot" />
           Board of Directors — Regular
-        </div>
+        </p>
         <StatusPill color="var(--color-success, #22c55e)" label="Quorum Met" />
       </div>
 
@@ -141,7 +141,7 @@ function RunPreview() {
               border: `1px solid ${present.includes(i) ? `color-mix(in srgb, ${colors[i]} 28%, transparent)` : "var(--color-border)"}`,
             }}
           >
-            <span style={{ color: present.includes(i) ? colors[i] : "var(--color-text-muted)", fontSize: 9, fontWeight: 600 }}>{ini}</span>
+            <p style={{ color: present.includes(i) ? colors[i] : "var(--color-text-muted)", fontSize: "0.5625rem", fontWeight: 600 }}>{ini}</p>
           </div>
         ))}
       </div>
@@ -155,8 +155,8 @@ function RunPreview() {
         { no: "3", title: "Resolution on Capital Allocation", pending: true },
       ].map((item, i) => (
         <div key={i} className={`slide-agenda-item ${item.active ? "slide-agenda-item--active" : ""}`}>
-          <span className="slide-agenda-no">{item.no}</span>
-          <span className="slide-agenda-title">{item.title}</span>
+          <p className="slide-agenda-no">{item.no}</p>
+          <p className="slide-agenda-title">{item.title}</p>
           {item.done && <StatusPill color="var(--color-success, #22c55e)" label="Done" />}
           {item.active && <StatusPill color="var(--color-primary)" label="In Progress" />}
         </div>
@@ -171,8 +171,8 @@ function TrackPreview() {
   return (
     <AppFrame>
       <div className="slide-section-header">
-        <div className="slide-row-label">Resolutions &amp; Actions</div>
-        <div className="slide-count-badge">6</div>
+        <p className="slide-row-label">Resolutions &amp; Actions</p>
+        <p className="slide-count-badge">6</p>
       </div>
 
       {[
@@ -181,17 +181,17 @@ function TrackPreview() {
         { ref: "RES-003", title: "Amend Articles of Association",       owner: "Legal",status: "In Review", color: "var(--color-primary)" },
       ].map((r, i) => (
         <div key={i} className="slide-row">
-          <div className="slide-row__ref">{r.ref}</div>
+          <p className="slide-row__ref">{r.ref}</p>
           <div className="slide-row__main">
-            <div className="slide-row__title">{r.title}</div>
-            <div className="slide-row__meta">{r.owner}</div>
+            <p className="slide-row__title">{r.title}</p>
+            <p className="slide-row__meta">{r.owner}</p>
           </div>
           <StatusPill color={r.color} label={r.status} />
         </div>
       ))}
 
       <div className="slide-divider" />
-      <div className="slide-row-label" style={{ marginBottom: 6 }}>Action Item Progress</div>
+      <p className="slide-row-label" style={{ marginBottom: 6 }}>Action Item Progress</p>
       <MiniBar pct={83} color="var(--color-success, #22c55e)" />
       <MiniBar pct={50} color="var(--color-warning, #f59e0b)" />
     </AppFrame>

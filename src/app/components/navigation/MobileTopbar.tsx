@@ -75,7 +75,7 @@ export function MobileTopbar({ onMenuToggle, onSignOut }: MobileTopbarProps) {
             />
           </div>
         ) : (
-          <span className="mobile-topbar__system-name">Convay Board Meeting</span>
+          <p className="mobile-topbar__system-name">Convay Board Meeting</p>
         )}
       </div>
 
@@ -95,9 +95,9 @@ export function MobileTopbar({ onMenuToggle, onSignOut }: MobileTopbarProps) {
             <Bell size={18} strokeWidth={1.75} className="mobile-topbar__notification-button-icon" aria-hidden="true" />
             {unreadCount > 0 && (
               unreadCount > 9 ? (
-                <span className="mobile-topbar__notification-badge">
+                <p className="mobile-topbar__notification-badge">
                   {unreadCount > 99 ? "99+" : unreadCount}
-                </span>
+                </p>
               ) : (
                 <span className="mobile-topbar__notification-dot" aria-hidden="true" />
               )
@@ -134,7 +134,7 @@ export function MobileTopbar({ onMenuToggle, onSignOut }: MobileTopbarProps) {
             aria-expanded={profileDropdownOpen}
           >
             <div className="mobile-topbar__profile-avatar">
-              <span>{currentUser.shortName}</span>
+              <p>{currentUser.shortName}</p>
             </div>
           </button>
           {profileDropdownOpen && (

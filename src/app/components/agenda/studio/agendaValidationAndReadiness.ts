@@ -574,10 +574,27 @@ export function validateBuilderStage(params: {
     issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title, reason, fieldKey: "title" });
     blockingReasons.push(reason);
   }
-  if (governanceBodies && rootExt.governance_body_id) {
-    const selected = governanceBodies.find((body) => body.id === rootExt.governance_body_id);
-    if (!selected) {
-      const reason = "The selected governance body is no longer available.";
+  if (governanceBodies && governanceBodies.length > 0) {
+    if (rootExt.governance_body_id) {
+      const selected = governanceBodies.find((body) => body.id === rootExt.governance_body_id);
+      if (!selected) {
+        const reason = "The selected governance body is no longer available.";
+        issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "committee" });
+        blockingReasons.push(reason);
+      }
+    } else if ((root.committee ?? "").trim()) {
+      const normalizedCommittee = (root.committee ?? "").trim().toLowerCase();
+      const nameMatches = governanceBodies.filter(
+        (body) => body.name.trim().toLowerCase() === normalizedCommittee,
+      );
+      let reason: string;
+      if (nameMatches.length === 0) {
+        reason = "The selected governance body is missing or no longer active.";
+      } else if (nameMatches.length > 1) {
+        reason = "Multiple governance bodies share this name. Re-select by stable ID.";
+      } else {
+        reason = "Re-select the governance body to link it by stable ID.";
+      }
       issues.push({ itemId: root.id, serial: "ROOT", title: root.agenda_title || "Root", reason, fieldKey: "committee" });
       blockingReasons.push(reason);
     }

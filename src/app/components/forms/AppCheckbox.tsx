@@ -17,8 +17,8 @@ interface AppCheckboxProps {
 
 const checkboxSx = {
   color: "var(--color-border)",
-  padding: "4px",
-  "& .MuiSvgIcon-root": { fontSize: 18 },
+  padding: "0.25rem",
+  "& .MuiSvgIcon-root": { fontSize: "1.125rem" },
   "&.Mui-checked": { color: "var(--color-primary)" },
   "&.MuiCheckbox-indeterminate": { color: "var(--color-primary)" },
   "&:hover": { backgroundColor: "var(--color-primary-alpha-8)" },
@@ -26,7 +26,7 @@ const checkboxSx = {
   "&.Mui-focusVisible": {
     outline: "2px solid var(--color-primary)",
     outlineOffset: "2px",
-    borderRadius: "4px",
+    borderRadius: "var(--radius-xs)",
   },
 };
 
@@ -68,17 +68,25 @@ export function AppCheckbox({
 
   return (
     <FormControlLabel
+      disableTypography
       control={checkbox}
-      label={label}
+      label={
+        <p
+          className="MuiFormControlLabel-label"
+          style={{
+            margin: 0,
+            fontSize: "0.875rem",
+            color: "var(--color-text-secondary)",
+            lineHeight: 1.4,
+            userSelect: "none",
+          }}
+        >
+          {label}
+        </p>
+      }
       sx={{
         margin: 0,
-        gap: "6px",
-        "& .MuiFormControlLabel-label": {
-          fontSize: "14px",
-          color: "var(--color-text-secondary)",
-          lineHeight: 1.4,
-          userSelect: "none",
-        },
+        gap: "0.375rem",
         "&.Mui-disabled .MuiFormControlLabel-label": { opacity: 0.5 },
       }}
     />

@@ -1,11 +1,11 @@
 :root {
   /* Radius scale */
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
-  --radius: 8px;
+  --radius-xs: 0.25rem;
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 1rem;
+  --radius: 0.5rem;
 
   /* Shadows */
   --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
@@ -19,11 +19,11 @@
   --duration-normal: 200ms;
 
   /* Shell dimensions */
-  --sidebar-primary-w: 80px;
-  --sidebar-secondary-w: 240px;
-  --sidebar-secondary-compact-w: 52px;
-  --topbar-h: 60px;
-  --breadcrumb-h: 38px;
+  --sidebar-primary-w: 5rem;
+  --sidebar-secondary-w: 15rem;
+  --sidebar-secondary-compact-w: 3.25rem;
+  --topbar-h: 3.75rem;
+  --breadcrumb-h: 2.375rem;
 
   /* Default font family */
   --font-family-base: Inter, "Noto Sans Bengali", "Noto Sans", sans-serif;

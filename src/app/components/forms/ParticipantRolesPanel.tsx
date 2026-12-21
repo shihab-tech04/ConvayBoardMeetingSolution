@@ -243,7 +243,7 @@ export function ParticipantRolesPanel({
           <div className="flex items-center gap-2">
             <Scale size={16} className="text-[var(--primary)]" aria-hidden="true" />
             <div>
-              <h4 className="text-xs font-bold text-[var(--foreground)] uppercase tracking-wider">
+              <h4 className="text-xs font-bold text-[var(--foreground)]">
                 Proxy Policy & Governance Rules
               </h4>
               <p className="text-[11px] text-[var(--muted-foreground)]">
@@ -294,12 +294,14 @@ export function ParticipantRolesPanel({
               </p>
             </div>
             <div className="rounded-lg bg-[var(--background)] border border-[var(--border)] p-2.5 text-[11px] text-[var(--muted-foreground)] flex flex-col justify-center">
-              <span className="font-semibold text-[var(--foreground)] flex items-center gap-1 mb-0.5">
+              <p className="font-semibold text-[var(--foreground)] flex items-center gap-1 mb-0.5">
                 <CheckCircle2 size={13} className="text-emerald-500" aria-hidden="true" />
                 Proxy Delegation Authority
-              </span>
-              Voting members may nominate a verified attendee. Nominees inherit
-              voting rights during active resolution ballots.
+              </p>
+              <p>
+                Voting members may nominate a verified attendee. Nominees inherit
+                voting rights during active resolution ballots.
+              </p>
             </div>
           </div>
         )}
@@ -310,44 +312,44 @@ export function ParticipantRolesPanel({
         {/* Metric Summary Bar */}
         <div className="grid grid-cols-2 sm:grid-cols-5 divide-x divide-[var(--border)] border-b border-[var(--border)] bg-[var(--surface-raised)]">
           <div className="px-3 py-2 text-center">
-            <span className="text-base font-bold text-[var(--foreground)] leading-tight block">
+            <p className="text-base font-bold text-[var(--foreground)] leading-tight">
               {totalCount}
-            </span>
-            <span className="text-[10px] uppercase font-semibold text-[var(--muted-foreground)]">
+            </p>
+            <p className="text-xs font-semibold text-[var(--muted-foreground)]">
               Total Roster
-            </span>
+            </p>
           </div>
           <div className="px-3 py-2 text-center">
-            <span className="text-base font-bold text-[var(--primary)] leading-tight block">
+            <p className="text-base font-bold text-[var(--primary)] leading-tight">
               {quorumCount}
-            </span>
-            <span className="text-[10px] uppercase font-semibold text-[var(--muted-foreground)]">
+            </p>
+            <p className="text-xs font-semibold text-[var(--muted-foreground)]">
               Quorum Eligible
-            </span>
+            </p>
           </div>
           <div className="px-3 py-2 text-center">
-            <span className="text-base font-bold text-emerald-600 dark:text-emerald-400 leading-tight block">
+            <p className="text-base font-bold text-emerald-600 dark:text-emerald-400 leading-tight">
               {votingCount}
-            </span>
-            <span className="text-[10px] uppercase font-semibold text-[var(--muted-foreground)]">
+            </p>
+            <p className="text-xs font-semibold text-[var(--muted-foreground)]">
               Voting Rights
-            </span>
+            </p>
           </div>
           <div className="px-3 py-2 text-center">
-            <span className="text-base font-bold text-amber-600 dark:text-amber-400 leading-tight block">
+            <p className="text-base font-bold text-amber-600 dark:text-amber-400 leading-tight">
               {requiredCount}
-            </span>
-            <span className="text-[10px] uppercase font-semibold text-[var(--muted-foreground)]">
+            </p>
+            <p className="text-xs font-semibold text-[var(--muted-foreground)]">
               Mandatory
-            </span>
+            </p>
           </div>
           <div className="px-3 py-2 text-center col-span-2 sm:col-span-1">
-            <span className="text-base font-bold text-purple-600 dark:text-purple-400 leading-tight block">
+            <p className="text-base font-bold text-purple-600 dark:text-purple-400 leading-tight">
               {allowProxy ? proxyAllowedCount : 0}
-            </span>
-            <span className="text-[10px] uppercase font-semibold text-[var(--muted-foreground)]">
+            </p>
+            <p className="text-xs font-semibold text-[var(--muted-foreground)]">
               Proxy Eligible
-            </span>
+            </p>
           </div>
         </div>
 

@@ -34,7 +34,6 @@ import { AgendaGovernanceManager } from "../../components/agenda/studio/AgendaGo
 import { useAgendaGovernanceCatalog } from "../../components/agenda/studio/useAgendaGovernanceCatalog";
 import { AgendaThreeColumnBuilder } from "../../components/agenda/studio/AgendaThreeColumnBuilder";
 import { AgendaTemplateGalleryView } from "../../components/agenda/studio/AgendaTemplateGalleryView";
-import { AgendaFinalPreviewView } from "../../components/agenda/studio/AgendaFinalPreviewView";
 import { AgendaSendReviewView } from "../../components/agenda/studio/AgendaSendReviewView";
 import { AgendaReviewWorkspace } from "../../components/agenda/studio/AgendaReviewWorkspace";
 import { AgendaArchiveDialog } from "../../components/agenda/studio/AgendaArchiveDialog";
@@ -1731,24 +1730,24 @@ export function Register4ListPage({
     fc("agenda_title", copy.register.colAgenda ?? "Parent Agenda", {
       truncate: "normal",
       renderCell: (_val, row) => (
-        <div style={{ minWidth: 135, maxWidth: 215 }}>
-          <div style={{ fontWeight: 600, fontSize: "0.86rem", color: "var(--color-text-primary)", lineHeight: 1.32, overflowWrap: "anywhere" }}>
+        <div style={{ minWidth: "8.5rem", maxWidth: "13.5rem" }}>
+          <p style={{ fontWeight: 600, fontSize: "0.86rem", color: "var(--color-text-primary)", lineHeight: 1.32, overflowWrap: "anywhere" }}>
             {String(row.agenda_title ?? "")}
-          </div>
-          <div style={{ fontSize: "0.71rem", color: "var(--color-text-secondary)", marginTop: 2, overflowWrap: "anywhere" }}>
+          </p>
+          <p style={{ fontSize: "0.71rem", color: "var(--color-text-secondary)", marginTop: "0.125rem", overflowWrap: "anywhere" }}>
             {[row.agenda_reference, row.child_count_display].filter(Boolean).join(" · ")}
-          </div>
+          </p>
         </div>
       ),
     }),
     fc("owner_name", copy.register.colMaker ?? "Maker", {
       truncate: "compact",
       renderCell: (val) => (
-        <span
+        <p
           title={String(val ?? "")}
           style={{
             display: "block",
-            maxWidth: 100,
+            maxWidth: "6.25rem",
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
@@ -1756,59 +1755,57 @@ export function Register4ListPage({
           }}
         >
           {String(val ?? "—")}
-        </span>
+        </p>
       ),
     }),
     fc("version_display", locale === "bn" ? "সংস্করণ · অনুমোদন" : "Ver · Appr", {
       truncate: "compact",
       renderCell: (_val, row) => (
-        <span
+        <p
           style={{
             display: "inline-flex",
             alignItems: "center",
-            gap: 5,
+            gap: "0.3125rem",
             fontVariantNumeric: "tabular-nums",
             whiteSpace: "nowrap",
             fontSize: "0.82rem",
           }}
         >
-          <span style={{ fontWeight: 600, color: "var(--color-text-primary)" }}>
+          <strong style={{ fontWeight: 600, color: "var(--color-text-primary)" }}>
             {String(row.version_display ?? "v1")}
-          </span>
-          <span style={{ color: "var(--color-text-muted)" }}>·</span>
-          <span style={{ color: "var(--color-text-secondary)" }}>
-            {String(row.approval_progress_display ?? "—")}
-          </span>
-        </span>
+          </strong>
+          {" · "}
+          {String(row.approval_progress_display ?? "—")}
+        </p>
       ),
     }),
     fc("next_action_display", copy.register.colNextAction ?? "Next Action", {
       truncate: "normal",
       renderCell: (val) => (
-        <span
+        <p
           title={String(val ?? "")}
           style={{
             display: "-webkit-box",
             WebkitLineClamp: 2,
             WebkitBoxOrient: "vertical",
             overflow: "hidden",
-            maxWidth: 160,
+            maxWidth: "10rem",
             fontSize: "0.8rem",
             lineHeight: 1.32,
             color: "var(--color-text-primary)",
           }}
         >
           {String(val ?? "—")}
-        </span>
+        </p>
       ),
     }),
     BADGE("approval_status", copy.register.colStatus ?? "Status"),
     fc("updated_at_display", copy.register.colUpdated ?? "Last Updated", {
       truncate: "compact",
       renderCell: (val) => (
-        <span style={{ whiteSpace: "nowrap", fontSize: "0.81rem", fontVariantNumeric: "tabular-nums" }}>
+        <p style={{ whiteSpace: "nowrap", fontSize: "0.81rem", fontVariantNumeric: "tabular-nums" }}>
           {String(val ?? "—")}
-        </span>
+        </p>
       ),
     }),
     fc("_more_actions", "", {
@@ -1873,12 +1870,12 @@ export function Register4ListPage({
                   style={{
                     width: "100%",
                     textAlign: "left",
-                    padding: "7px 10px",
-                    borderRadius: 6,
+                    padding: "0.4375rem 0.625rem",
+                    borderRadius: "var(--radius-sm)",
                     border: "none",
                     backgroundColor: "transparent",
                     color: "var(--color-text-primary)",
-                    fontSize: 12.5,
+                    fontSize: "0.78rem",
                     cursor: "pointer",
                   }}
                 >
@@ -1895,12 +1892,12 @@ export function Register4ListPage({
                   style={{
                     width: "100%",
                     textAlign: "left",
-                    padding: "7px 10px",
-                    borderRadius: 6,
+                    padding: "0.4375rem 0.625rem",
+                    borderRadius: "var(--radius-sm)",
                     border: "none",
                     backgroundColor: "transparent",
                     color: "var(--color-text-primary)",
-                    fontSize: 12.5,
+                    fontSize: "0.78rem",
                     cursor: "pointer",
                   }}
                 >
@@ -1917,12 +1914,12 @@ export function Register4ListPage({
                     style={{
                       width: "100%",
                       textAlign: "left",
-                      padding: "7px 10px",
-                      borderRadius: 6,
+                      padding: "0.4375rem 0.625rem",
+                      borderRadius: "var(--radius-sm)",
                       border: "none",
                       backgroundColor: "transparent",
                       color: "var(--color-primary)",
-                      fontSize: 12.5,
+                      fontSize: "0.78rem",
                       cursor: "pointer",
                     }}
                   >
@@ -1940,12 +1937,12 @@ export function Register4ListPage({
                     style={{
                       width: "100%",
                       textAlign: "left",
-                      padding: "7px 10px",
-                      borderRadius: 6,
+                      padding: "0.4375rem 0.625rem",
+                      borderRadius: "var(--radius-sm)",
                       border: "none",
                       backgroundColor: "transparent",
-                      color: "#ef4444",
-                      fontSize: 12.5,
+                      color: "var(--color-error)",
+                      fontSize: "0.78rem",
                       cursor: "pointer",
                     }}
                   >
@@ -1997,8 +1994,8 @@ export function Register4ListPage({
     return (
       <div style={{ background: "var(--color-muted)", borderTop: "1px solid var(--color-border)", padding: "10px 16px 10px 40px" }}>
         {children.length === 0 ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0" }}>
-            <span style={{ fontSize: "0.82rem", color: "var(--color-text-secondary)" }}>No child agendas added yet.</span>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.625rem", padding: "0.5rem 0" }}>
+            <p style={{ fontSize: "0.82rem", color: "var(--color-text-secondary)" }}>No child agendas added yet.</p>
             {hasPermission("create") && (
               <button
                 type="button"
@@ -2047,18 +2044,18 @@ export function Register4ListPage({
                     <td style={{ padding: "5px 8px 5px 0", color: "var(--color-text-secondary)", fontWeight: 600 }}>
                       {parentIdx + 1}.{ci + 1}
                     </td>
-                    <td style={{ padding: "5px 8px 5px 0", fontWeight: 500, color: "var(--color-text-primary)", maxWidth: 220 }}>
-                      <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    <td style={{ padding: "0.3125rem 0.5rem 0.3125rem 0", fontWeight: 500, color: "var(--color-text-primary)", maxWidth: "13.75rem" }}>
+                      <p style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {child.agenda_title}
-                      </span>
+                      </p>
                     </td>
-                    <td style={{ padding: "5px 8px 5px 0", color: "var(--color-text-secondary)" }}>{child.purpose ?? "—"}</td>
-                    <td style={{ padding: "5px 8px 5px 0", color: "var(--color-text-secondary)" }}>{presenter || "—"}</td>
-                    <td style={{ padding: "5px 8px 5px 0", color: "var(--color-text-secondary)" }}>
+                    <td style={{ padding: "0.3125rem 0.5rem 0.3125rem 0", color: "var(--color-text-secondary)" }}>{child.purpose ?? "—"}</td>
+                    <td style={{ padding: "0.3125rem 0.5rem 0.3125rem 0", color: "var(--color-text-secondary)" }}>{presenter || "—"}</td>
+                    <td style={{ padding: "0.3125rem 0.5rem 0.3125rem 0", color: "var(--color-text-secondary)" }}>
                       {child.estimated_duration ? (
-                        <span style={{ display: "flex", alignItems: "center", gap: 3 }}>
+                        <p style={{ display: "flex", alignItems: "center", gap: "0.1875rem" }}>
                           <Clock size={11} /> {child.estimated_duration}
-                        </span>
+                        </p>
                       ) : "—"}
                     </td>
                     <td style={{ padding: "5px 8px 5px 0", textAlign: "center", color: "var(--color-text-secondary)" }}>
@@ -2111,9 +2108,9 @@ export function Register4ListPage({
           </Button>
         </div>
         {children.length === 0 ? (
-          <div style={{ padding: "10px 12px", background: "var(--color-muted)", borderRadius: 8, border: "1px solid var(--color-border)" }}>
-            <span style={{ fontSize: "0.8rem", color: "var(--color-text-secondary)" }}>No child agendas added yet.</span>
-          </div>
+          <p style={{ padding: "0.625rem 0.75rem", background: "var(--color-muted)", borderRadius: "var(--radius-md)", border: "1px solid var(--color-border)", fontSize: "0.8rem", color: "var(--color-text-secondary)" }}>
+            No child agendas added yet.
+          </p>
         ) : (
           children.map((child, ci) => {
             const presenter = resolveUserName(asRec(child).presenter_user_id ?? "");
@@ -2125,20 +2122,20 @@ export function Register4ListPage({
                 style={{
                   display: "block", width: "100%", textAlign: "left",
                   background: "var(--color-surface)", border: "1px solid var(--color-border)",
-                  borderRadius: 8, padding: "10px 12px", cursor: "pointer",
+                  borderRadius: "var(--radius-md)", padding: "0.625rem 0.75rem", cursor: "pointer",
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8, marginBottom: 4 }}>
-                  <span style={{ fontSize: "0.82rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.5rem", marginBottom: "0.25rem" }}>
+                  <p style={{ fontSize: "0.82rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>
                     {parentIdx + 1}.{ci + 1}
-                  </span>
+                  </p>
                   <StatusBadge value={child.approval_status ?? "Draft"} />
                 </div>
-                <p style={{ fontSize: "0.875rem", fontWeight: 500, color: "var(--color-text-primary)", margin: "0 0 4px" }}>{child.agenda_title}</p>
-                <div style={{ display: "flex", gap: 10, fontSize: "0.75rem", color: "var(--color-text-secondary)", flexWrap: "wrap" }}>
-                  {child.purpose && <span>{child.purpose}</span>}
-                  {presenter && <span>{presenter}</span>}
-                  {child.estimated_duration && <span style={{ display: "flex", alignItems: "center", gap: 3 }}><Clock size={10} /> {child.estimated_duration}</span>}
+                <p style={{ fontSize: "0.875rem", fontWeight: 500, color: "var(--color-text-primary)", margin: "0 0 0.25rem" }}>{child.agenda_title}</p>
+                <div style={{ display: "flex", gap: "0.625rem", fontSize: "0.75rem", color: "var(--color-text-secondary)", flexWrap: "wrap" }}>
+                  {child.purpose && <p>{child.purpose}</p>}
+                  {presenter && <p>{presenter}</p>}
+                  {child.estimated_duration && <p style={{ display: "flex", alignItems: "center", gap: "0.1875rem" }}><Clock size={10} /> {child.estimated_duration}</p>}
                 </div>
               </button>
             );
@@ -2242,14 +2239,14 @@ export function Register4ListPage({
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {[...history].reverse().map((entry, i) => (
                   <div key={i} style={{ padding: "8px 10px", background: "var(--color-muted)", borderRadius: 6, border: "1px solid var(--color-border)" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 2 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", marginBottom: "0.125rem" }}>
                       <StatusBadge value={entry.status ?? ""} />
-                      <span style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>{formatAgendaHistoryTimestamp(entry.at)}</span>
+                      <p style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>{formatAgendaHistoryTimestamp(entry.at)}</p>
                     </div>
-                    <div style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)" }}>
+                    <p style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)" }}>
                       {entry.action?.replace(/_/g, " ")} · {entry.by ?? ""}
                       {(entry.actor_role || entry.role) && ` (${entry.actor_role || entry.role})`}
-                    </div>
+                    </p>
                     {(entry.note || entry.reason) && (
                       <p style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)", margin: "4px 0 0", fontStyle: "italic" }}>
                         {agendaHistoryComments(entry).join(" · ")}
@@ -2288,8 +2285,8 @@ export function Register4ListPage({
               ["Pending Children", pending],
             ].map(([label, value]) => (
               <div key={String(label)}>
-                <span style={{ fontSize: "0.72rem", fontWeight: 600, color: "var(--color-text-secondary)", textTransform: "uppercase", letterSpacing: "0.05em" }}>{label}</span>
-                <div style={{ fontSize: "0.875rem", fontWeight: 600, color: "var(--color-text-primary)", marginTop: 2 }}>{value}</div>
+                <p style={{ fontSize: "var(--text-caption-size)", fontWeight: 600, color: "var(--color-text-secondary)" }}>{label}</p>
+                <p style={{ fontSize: "var(--text-body-md-size)", fontWeight: 600, color: "var(--color-text-primary)", marginTop: "0.125rem" }}>{value}</p>
               </div>
             ))}
           </div>
@@ -2318,19 +2315,19 @@ export function Register4ListPage({
                     onMouseEnter={e => (e.currentTarget.style.background = "var(--color-surface)")}
                     onMouseLeave={e => (e.currentTarget.style.background = "var(--color-muted)")}
                   >
-                    <span style={{ fontSize: "0.78rem", fontWeight: 700, color: "var(--color-text-secondary)", flexShrink: 0, paddingTop: 2 }}>
+                    <p style={{ fontSize: "0.78rem", fontWeight: 700, color: "var(--color-text-secondary)", flexShrink: 0, paddingTop: "0.125rem" }}>
                       {drawerParentIdx >= 0 ? `${drawerParentIdx + 1}.${ci + 1}` : ci + 1}
-                    </span>
+                    </p>
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 2 }}>
-                        <span style={{ fontSize: "0.875rem", fontWeight: 500, color: "var(--color-text-primary)" }}>{child.agenda_title}</span>
+                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.125rem" }}>
+                        <p style={{ fontSize: "0.875rem", fontWeight: 500, color: "var(--color-text-primary)" }}>{child.agenda_title}</p>
                         <StatusBadge value={child.approval_status ?? "Draft"} />
                       </div>
-                      <div style={{ display: "flex", gap: 10, fontSize: "0.75rem", color: "var(--color-text-secondary)", flexWrap: "wrap" }}>
-                        {child.purpose && <span>{child.purpose}</span>}
-                        {presenter && <span>{presenter}</span>}
-                        {child.estimated_duration && <span style={{ display: "flex", alignItems: "center", gap: 3 }}><Clock size={10} /> {child.estimated_duration}</span>}
-                        {docCount(child.id) > 0 && <span style={{ display: "flex", alignItems: "center", gap: 3 }}><FileText size={10} /> {docCount(child.id)}</span>}
+                      <div style={{ display: "flex", gap: "0.625rem", fontSize: "0.75rem", color: "var(--color-text-secondary)", flexWrap: "wrap" }}>
+                        {child.purpose && <p>{child.purpose}</p>}
+                        {presenter && <p>{presenter}</p>}
+                        {child.estimated_duration && <p style={{ display: "flex", alignItems: "center", gap: "0.1875rem" }}><Clock size={10} /> {child.estimated_duration}</p>}
+                        {docCount(child.id) > 0 && <p style={{ display: "flex", alignItems: "center", gap: "0.1875rem" }}><FileText size={10} /> {docCount(child.id)}</p>}
                       </div>
                     </div>
                   </button>
@@ -2352,17 +2349,17 @@ export function Register4ListPage({
         {history.length > 0 && (
           <div className="detail-section">
             <h3 className="detail-section__head detail-section__head--static">Approval History</h3>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
               {[...history].reverse().map((entry, i) => (
-                <div key={i} style={{ padding: "8px 10px", background: "var(--color-muted)", borderRadius: 6, border: "1px solid var(--color-border)" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 2 }}>
+                <div key={i} style={{ padding: "0.5rem 0.625rem", background: "var(--color-muted)", borderRadius: "var(--radius-sm)", border: "1px solid var(--color-border)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", marginBottom: "0.125rem" }}>
                     <StatusBadge value={entry.status ?? ""} />
-                    <span style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>{formatAgendaHistoryTimestamp(entry.at)}</span>
+                    <p style={{ fontSize: "0.72rem", color: "var(--color-text-secondary)" }}>{formatAgendaHistoryTimestamp(entry.at)}</p>
                   </div>
-                  <div style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)" }}>
+                  <p style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)" }}>
                     {entry.action?.replace(/_/g, " ")} · {entry.by ?? ""}
                     {(entry.actor_role || entry.role) && ` (${entry.actor_role || entry.role})`}
-                  </div>
+                  </p>
                   {(entry.note || entry.reason) && (
                     <p style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)", margin: "4px 0 0", fontStyle: "italic" }}>
                       {agendaHistoryComments(entry).join(" · ")}
@@ -2556,11 +2553,11 @@ export function Register4ListPage({
           <div className="table-page__header">
             <div>
               <h1 className="table-page__title">{copy.pageTitle}</h1>
-              <p className="table-page__desc">{copy.pageSubtitle}</p>
+              {copy.pageSubtitle && <p className="table-page__desc">{copy.pageSubtitle}</p>}
             </div>
             <div className="table-page__actions" style={{ display: "flex", alignItems: "center", gap: 8 }}>
               {activeView === "all" && governance.catalog?.can_manage && (
-                <Button type="button" variant="secondary" size="lg"
+                <Button type="button" variant="secondary" size="md"
                   onClick={() => setGovernanceManagerOpen(true)}>
                   {locale === "bn" ? "পর্ষদ পরিচালনা" : "Manage governance"}
                 </Button>
@@ -2569,7 +2566,7 @@ export function Register4ListPage({
                 <Button
                   type="button"
                   variant="primary"
-                  size="lg"
+                  size="md"
                   leadingIcon={Plus}
                   onClick={openAdd}
                   disabled={!agendaStudioCreateReady}
@@ -2595,9 +2592,9 @@ export function Register4ListPage({
         </div>
 
         {activeView === "all" && governance.error && hasPermission("create") && (
-          <div role="alert" style={{ margin: "12px 24px 0" }}>
-            {locale === "bn" ? "পর্ষদের তথ্য লোড করা যায়নি।" : "Governance catalog could not be loaded."}
-            {" "}<Button type="button" variant="ghost" size="sm"
+          <div role="alert" style={{ margin: "0.75rem 1.5rem 0", display: "flex", alignItems: "center", gap: "0.5rem" }}>
+            <p>{locale === "bn" ? "পর্ষদের তথ্য লোড করা যায়নি।" : "Governance catalog could not be loaded."}</p>
+            <Button type="button" variant="ghost" size="sm"
               onClick={() => void governance.request().catch(() => undefined)}>
               {locale === "bn" ? "আবার চেষ্টা" : "Retry"}
             </Button>
@@ -2608,18 +2605,18 @@ export function Register4ListPage({
             catalog={governance.catalog} onRequest={governance.request} locale={locale} />
         )}
         {registry.error && (
-          <div role="alert" style={{ margin: "12px 24px 0", padding: "12px 14px", border: "1px solid var(--color-border)", borderRadius: 8, background: "var(--color-surface)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-            <span style={{ color: "var(--color-text-primary)", fontSize: 13 }}>
+          <div role="alert" style={{ margin: "0.75rem 1.5rem 0", padding: "0.75rem 0.875rem", border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)", background: "var(--color-surface)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem", flexWrap: "wrap" }}>
+            <p style={{ color: "var(--color-text-primary)", fontSize: "0.8125rem" }}>
               Agenda data could not be loaded: {registry.error}
-            </span>
+            </p>
             <Button type="button" variant="secondary" size="sm" onClick={() => { void registry.refresh?.().catch(() => undefined); }}>Retry loading</Button>
           </div>
         )}
 
         {scopedRegisterEnabled && scopedRegister.key === scopedRegisterKey && scopedRegister.status === "error" && (
-          <div role="alert" style={{ margin: "12px 24px 0", padding: 12, border: "1px solid var(--color-border)", borderRadius: 8 }}>
-            {locale === "bn" ? "অনুমোদিত এজেন্ডার তালিকা লোড করা যায়নি।" : "The authorized agenda register could not be loaded."}
-            {" "}<Button type="button" variant="secondary" size="sm" onClick={() => setScopedRegisterReload(n => n + 1)}>
+          <div role="alert" style={{ margin: "0.75rem 1.5rem 0", padding: "0.75rem", border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)", display: "flex", alignItems: "center", gap: "0.5rem" }}>
+            <p>{locale === "bn" ? "অনুমোদিত এজেন্ডার তালিকা লোড করা যায়নি।" : "The authorized agenda register could not be loaded."}</p>
+            <Button type="button" variant="secondary" size="sm" onClick={() => setScopedRegisterReload(n => n + 1)}>
               {locale === "bn" ? "আবার চেষ্টা" : "Retry loading"}
             </Button>
           </div>
@@ -2635,26 +2632,26 @@ export function Register4ListPage({
               data-testid="studio-draft-list-status"
               data-status={authoritativeDraftState.status}
               style={{
-                margin: "12px 24px 0",
-                padding: "12px 14px",
+                margin: "0.75rem 1.5rem 0",
+                padding: "0.75rem 0.875rem",
                 border: "1px solid var(--color-border)",
-                borderRadius: 8,
+                borderRadius: "var(--radius-md)",
                 background: "var(--color-surface)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                gap: 12,
+                gap: "0.75rem",
                 flexWrap: "wrap",
               }}
             >
-              <span style={{ color: "var(--color-text-primary)", fontSize: 13 }}>
+              <p style={{ color: "var(--color-text-primary)", fontSize: "0.8125rem" }}>
                 {authoritativeDraftState.error ||
                   (authoritativeDraftState.status === "forbidden"
                     ? "You are not authorized to load Studio drafts."
                     : authoritativeDraftState.status === "unavailable"
                       ? "Authoritative Studio draft register is unavailable on this backend."
                       : "Authoritative Studio drafts could not be loaded.")}
-              </span>
+              </p>
               <Button
                 type="button"
                 variant="secondary"
@@ -2847,21 +2844,21 @@ export function Register4ListPage({
                         flexWrap: "wrap",
                       }}
                     >
-                      <div style={{ minWidth: 0, flex: "1 1 180px" }}>
-                        <div style={{ fontSize: "0.86rem", fontWeight: 600, color: "var(--color-text-primary)" }}>
+                      <div style={{ minWidth: 0, flex: "1 1 11.25rem" }}>
+                        <p style={{ fontSize: "0.86rem", fontWeight: 600, color: "var(--color-text-primary)" }}>
                           {String(row.agenda_title ?? rowId)}
-                        </div>
-                        <div style={{ fontSize: "0.75rem", color: "var(--color-text-secondary)", marginTop: 2 }}>
+                        </p>
+                        <p style={{ fontSize: "0.75rem", color: "var(--color-text-secondary)", marginTop: "0.125rem" }}>
                           {String(row.source_meeting_display ?? "")}
-                        </div>
+                        </p>
                       </div>
                       {tempItem?.promoted_agenda_id ? (
-                        <span
+                        <p
                           data-testid={`temp-mobile-promoted-badge-${rowId}`}
                           style={{ fontSize: "0.76rem", fontWeight: 600, color: "var(--color-text-secondary)" }}
                         >
                           {copy.messages.c16AlreadyPromoted}
-                        </span>
+                        </p>
                       ) : (
                         <Button
                           type="button"
@@ -2893,7 +2890,7 @@ export function Register4ListPage({
             ? (locale === "bn" ? "এজেন্ডা প্রাপক ও শিরোনাম সম্পাদনা" : "Edit Agenda Recipients & Title")
             : copy.setup.heading
         }
-        subtitle={copy.setup.subheading}
+        subtitle={copy.setup.subheading || undefined}
         onClose={studio.returnToRegister}
         footer={
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, width: "100%", flexWrap: "wrap" }}>
@@ -2964,9 +2961,9 @@ export function Register4ListPage({
             root={studio.activeRoot}
             childItems={studio.activeDescendants}
             studioMeta={studio.activeStudioMeta}
-            docLinks={studio.activeDocLinks}
-            documents={studio.activeDocuments}
-            versions={studio.activeDocumentVersions}
+            docLinks={linkReg.items}
+            documents={docReg.items}
+            versions={versionReg.items}
             activeUsers={activeUsers}
             governanceBodyOptions={governanceBodyOptions}
             governanceBodies={governanceBodies}
@@ -3009,23 +3006,7 @@ export function Register4ListPage({
             }}
             onToggleDocumentLink={studio.handleToggleDocLink}
             onUnlinkDocument={(itemId, docId, linkId, versionId) => studio.requestUnlinkDoc(itemId, docId, linkId, versionId)}
-            onPreviewDocument={(itemId, docId, versionId) => {
-              if (!isStudioManagedAgendaTree(studio.activeRoot!, studio.activeDescendants)) {
-                studio.handlePreviewDoc(docId, versionId);
-                return;
-              }
-              const links = studio.activeDocLinks.filter((link) => link.agenda_id === itemId &&
-                link.document_id === docId && (!versionId || link.document_version_id === versionId));
-              if (links.length !== 1 || !links[0].document_version_id) {
-                toast.error("The exact document attachment is unavailable.");
-                return;
-              }
-              const document = studio.activeDocuments.find((d) => d.id === docId || d.doc_id === docId);
-              const fileName = document?.file_name || document?.doc_name || docId;
-              previewAgendaAttachment(() => studio.handlePreviewFrozenAttachment(
-                studio.activeStudioMeta.business_version, itemId, links[0].id, fileName,
-              ), fileName);
-            }}
+            onPreviewDocument={(_itemId, docId, versionId) => studio.handlePreviewDoc(docId, versionId)}
             onUnlinkStagedAttachment={(itemId, linkId, uploadId) =>
               void studio.handleUnlinkStagedAttachment(itemId, linkId, uploadId)
             }
@@ -3042,34 +3023,16 @@ export function Register4ListPage({
             root={studio.activeRoot}
             childItems={studio.activeDescendants}
             studioMeta={studio.activeStudioMeta}
-            docLinks={studio.activeDocLinks}
-            documents={studio.activeDocuments}
-            versions={studio.activeDocumentVersions}
+            docLinks={linkReg.items}
+            documents={docReg.items}
+            versions={versionReg.items}
             locale={locale}
             saving={studio.saving}
             errorMessage={studio.actionError}
             resolveUserName={resolveUserName}
             onSelectTemplate={(key) => void studio.handleSelectTemplate(key)}
             onBackToBuilder={() => studio.setStage("builder")}
-            onContinueToSend={() => void studio.goToFinalPreviewFromTemplates()}
-            onCloseModal={studio.returnToRegister}
-          />
-        )}
-
-        {studio.stage === "final_preview" && studio.activeRoot && (
-          <AgendaFinalPreviewView
-            root={studio.activeRoot}
-            childItems={studio.activeDescendants}
-            studioMeta={studio.activeStudioMeta}
-            docLinks={studio.activeDocLinks}
-            documents={studio.activeDocuments}
-            versions={studio.activeDocumentVersions}
-            locale={locale}
-            saving={studio.saving}
-            errorMessage={studio.actionError}
-            resolveUserName={resolveUserName}
-            onBackToTemplates={() => studio.setStage("templates")}
-            onContinueToSend={() => void studio.goToSendFromFinalPreview()}
+            onContinueToSend={() => void studio.goToSendFromTemplates()}
             onCloseModal={studio.returnToRegister}
           />
         )}
@@ -3079,22 +3042,21 @@ export function Register4ListPage({
             root={studio.activeRoot}
             childItems={studio.activeDescendants}
             studioMeta={studio.effectiveStudioForSend}
-            docLinks={studio.activeDocLinks}
-            documents={studio.activeDocuments}
-            versions={studio.activeDocumentVersions}
+            docLinks={linkReg.items}
+            documents={docReg.items}
+            versions={versionReg.items}
             activeUsers={activeUsers}
             directoryIsServerScoped={isStudioManagedAgendaTree(studio.activeRoot, studio.activeDescendants)}
             locale={locale}
             currentUserId={currentUser.id}
             access={access}
             busy={studio.saving}
-            rendererPreparing={studio.rendererPreparing}
             errorMessage={studio.actionError}
             partialRecovery={studio.partialSelfApprovalRecovery}
             resolveUserName={resolveUserName}
             onChangeSubject={studio.setSendSubject}
             onChangeMessage={studio.setSendMessage}
-            onBack={() => studio.setStage("final_preview")}
+            onBack={() => studio.setStage("templates")}
             onEditSetupRecipients={() => studio.openEditSetup(studio.activeRoot!.id)}
             onSaveDraft={() => void studio.handleSaveDraftFromSend()}
             onSendForApproval={() => void studio.handleSendForApproval()}
@@ -3110,9 +3072,9 @@ export function Register4ListPage({
             childItems={studio.activeDescendants}
             allAgendas={allItems}
             studioMeta={studio.activeStudioMeta}
-            docLinks={studio.activeDocLinks}
-            documents={studio.activeDocuments}
-            versions={studio.activeDocumentVersions}
+            docLinks={linkReg.items}
+            documents={docReg.items}
+            versions={versionReg.items}
             activeUsers={activeUsers}
             directoryIsServerScoped={isStudioManagedAgendaTree(studio.activeRoot, studio.activeDescendants)}
             locale={locale}

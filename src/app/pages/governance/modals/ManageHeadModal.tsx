@@ -277,7 +277,7 @@ export function ManageHeadModal({ unit, onClose, onSuccess }: Props) {
               {/* Active assignments */}
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Active Assignments</p>
+                  <p className="text-xs font-medium text-muted-foreground">Active Assignments</p>
                   <button
                     onClick={() => { resetForm(); setMode("assign"); }}
                     className="flex items-center gap-1 text-xs text-primary hover:underline"
@@ -318,7 +318,7 @@ export function ManageHeadModal({ unit, onClose, onSuccess }: Props) {
               {/* History */}
               {historicAssignments.length > 0 && (
                 <div>
-                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">History</p>
+                  <p className="text-xs font-medium text-muted-foreground mb-2">History</p>
                   <div className="space-y-1">
                     {historicAssignments.map((a) => (
                       <div key={a.id} className="flex items-center gap-3 px-3 py-2 rounded-lg bg-muted/30 text-xs text-muted-foreground">

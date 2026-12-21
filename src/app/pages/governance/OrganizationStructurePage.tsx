@@ -377,14 +377,14 @@ function UnitDetailDrawer({
               </div>
               {(unit.phone || unit.email || unit.address) && (
                 <div className="space-y-2">
-                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Contact</p>
-                  {unit.phone && <div className="flex items-center gap-2 text-sm"><Phone size={14} className="text-muted-foreground" />{unit.phone}</div>}
-                  {unit.email && <div className="flex items-center gap-2 text-sm"><Mail size={14} className="text-muted-foreground" />{unit.email}</div>}
-                  {unit.address && <div className="flex items-center gap-2 text-sm"><MapPin size={14} className="text-muted-foreground" />{unit.address}</div>}
+                  <p className="text-xs font-medium text-muted-foreground">Contact</p>
+                  {unit.phone && <p className="flex items-center gap-2 text-sm"><Phone size={14} className="text-muted-foreground" />{unit.phone}</p>}
+                  {unit.email && <p className="flex items-center gap-2 text-sm"><Mail size={14} className="text-muted-foreground" />{unit.email}</p>}
+                  {unit.address && <p className="flex items-center gap-2 text-sm"><MapPin size={14} className="text-muted-foreground" />{unit.address}</p>}
                 </div>
               )}
               <div className="space-y-2">
-                <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Leadership</p>
+                <p className="text-xs font-medium text-muted-foreground">Leadership</p>
                 <InfoRow label="Unit Head" value={headUser ? (headUser.display_name ?? headUser.name) : (unit.head || "—")} />
                 {deputyUser && <InfoRow label="Deputy Head" value={deputyUser.display_name ?? deputyUser.name} />}
               </div>
@@ -394,21 +394,21 @@ function UnitDetailDrawer({
           {tab === "hierarchy" && (
             <div className="space-y-5">
               <div>
-                <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">Full Path</p>
+                <p className="text-xs font-medium text-muted-foreground mb-2">Full Path</p>
                 <p className="text-sm text-foreground bg-muted/40 rounded-lg p-3">{pathLabel || unit.unit_name}</p>
               </div>
               <div>
-                <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">Parent Unit</p>
+                <p className="text-xs font-medium text-muted-foreground mb-2">Parent Unit</p>
                 {parent ? (
                   <div className="flex items-center gap-2 p-3 rounded-lg bg-muted/40 text-sm">
                     <Building2 size={14} className="text-muted-foreground" />
-                    <span className="font-medium">{parent.unit_name}</span>
+                    <p className="font-medium">{parent.unit_name}</p>
                     <TypeBadge type={parent.unit_type} />
                   </div>
                 ) : <p className="text-sm text-muted-foreground">Root unit (no parent)</p>}
               </div>
               <div>
-                <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">
+                <p className="text-xs font-medium text-muted-foreground mb-2">
                   Child Units ({children.length})
                 </p>
                 {children.length > 0 ? (
@@ -416,7 +416,7 @@ function UnitDetailDrawer({
                     {children.map(c => (
                       <div key={c.id} className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-muted/50 text-sm">
                         <Building2 size={13} className="text-muted-foreground" />
-                        <span className="flex-1">{c.unit_name}</span>
+                        <p className="flex-1">{c.unit_name}</p>
                         <TypeBadge type={c.unit_type} />
                         <StatusBadge status={c.status} />
                       </div>
@@ -426,14 +426,14 @@ function UnitDetailDrawer({
               </div>
               {siblings.length > 0 && (
                 <div>
-                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">
+                  <p className="text-xs font-medium text-muted-foreground mb-2">
                     Sibling Units ({siblings.length})
                   </p>
                   <div className="space-y-1">
                     {siblings.map(s => (
                       <div key={s.id} className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-muted-foreground">
                         <Building2 size={13} className="text-muted-foreground" />
-                        <span className="flex-1">{s.unit_name}</span>
+                        <p className="flex-1">{s.unit_name}</p>
                         <TypeBadge type={s.unit_type} />
                       </div>
                     ))}
@@ -445,11 +445,11 @@ function UnitDetailDrawer({
 
           {tab === "users" && (
             <div className="space-y-4">
-              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              <p className="text-xs font-medium text-muted-foreground">
                 Assigned Users ({assignedUsers.length})
               </p>
               {assignedUsers.length === 0 ? (
-                <div className="text-center py-8 text-sm text-muted-foreground">No users assigned to this unit</div>
+                <p className="text-center py-8 text-sm text-muted-foreground">No users assigned to this unit</p>
               ) : (
                 <div className="space-y-2">
                   {assignedUsers.map(u => (
@@ -471,7 +471,7 @@ function UnitDetailDrawer({
 
           {tab === "history" && (
             <div className="space-y-3">
-              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Audit History</p>
+              <p className="text-xs font-medium text-muted-foreground">Audit History</p>
               {historyLoading ? (
                 <div role="status" className="text-center py-8 text-sm text-muted-foreground">Loading verified SQL audit history…</div>
               ) : historyError ? (
@@ -1485,9 +1485,9 @@ export function OrganizationStructurePage() {
                 <thead>
                   <tr className="border-b border-border bg-muted/30">
                     {listCols.map(c => (
-                      <th key={c.key} className="text-left px-4 py-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">{c.label}</th>
+                      <th key={c.key} className="text-left px-4 py-3 text-xs font-medium text-muted-foreground">{c.label}</th>
                     ))}
-                    <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">Action</th>
+                    <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">

@@ -104,8 +104,8 @@ function EmptyState({ icon: Icon, message }: { icon: React.ElementType; message:
 
 function SectionCard({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div style={{ background: "var(--color-card)", border: "1px solid var(--color-border)", borderRadius: 10, padding: "1.25rem", marginBottom: "1rem" }}>
-      <h3 style={{ fontSize: "0.78rem", fontWeight: 700, color: "var(--color-muted-foreground)", marginBottom: "0.85rem", textTransform: "uppercase", letterSpacing: "0.06em" }}>{title}</h3>
+    <div style={{ background: "var(--color-card)", border: "1px solid var(--color-border)", borderRadius: "0.625rem", padding: "1.25rem", marginBottom: "1rem" }}>
+      <h3 style={{ fontSize: "var(--text-h4-size)", fontWeight: 700, color: "var(--color-text-secondary)", marginBottom: "0.85rem" }}>{title}</h3>
       {children}
     </div>
   );
@@ -551,12 +551,12 @@ export function MeetingRecordPage() {
             </div>
             {pinnedDocBadges.length > 0 && (
               <div>
-                <p style={{ fontSize: "0.72rem", fontWeight: 700, color: "var(--color-muted-foreground)", marginBottom: "0.4rem", textTransform: "uppercase", letterSpacing: "0.05em" }}>Attached Documents</p>
+                <p style={{ fontSize: "var(--text-caption-size)", fontWeight: 700, color: "var(--color-text-secondary)", marginBottom: "0.4rem" }}>Attached Documents</p>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
                   {pinnedDocBadges.map(b => (
-                    <span key={b.key} style={{ fontSize: "0.75rem", padding: "2px 10px", borderRadius: 6, background: "var(--color-muted)", border: "1px solid var(--color-border)" }}>
+                    <p key={b.key} style={{ fontSize: "0.75rem", padding: "0.125rem 0.625rem", borderRadius: "var(--radius-sm)", background: "var(--color-surface-secondary)", border: "1px solid var(--color-border)" }}>
                       {b.label}
-                    </span>
+                    </p>
                   ))}
                 </div>
               </div>
@@ -695,7 +695,7 @@ export function MeetingRecordPage() {
 
               {/* Vote progress */}
               <div style={{ background: "var(--color-muted)", borderRadius: 8, padding: "0.85rem 1rem", marginBottom: votes.length > 0 ? "0.85rem" : 0 }}>
-                <p style={{ margin: "0 0 0.65rem", fontSize: "0.7rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--color-muted-foreground)" }}>
+                <p style={{ margin: "0 0 0.65rem", fontSize: "var(--text-caption-size)", fontWeight: 700, color: "var(--color-text-secondary)" }}>
                   Vote Results — {totalsKnown ? `${total} vote${total !== 1 ? "s" : ""} cast` : "Recorded totals unavailable"}
                 </p>
                 {totalsKnown && [
@@ -727,7 +727,7 @@ export function MeetingRecordPage() {
               {/* Individual voter breakdown */}
               {votes.length > 0 && (
                 <div>
-                  <p style={{ margin: "0 0 0.5rem", fontSize: "0.7rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--color-muted-foreground)" }}>
+                  <p style={{ margin: "0 0 0.5rem", fontSize: "var(--text-caption-size)", fontWeight: 700, color: "var(--color-text-secondary)" }}>
                     Individual Votes ({votes.length})
                   </p>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: "0.35rem" }}>

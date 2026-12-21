@@ -69,19 +69,19 @@ export const FONT_SIZES: Record<FontSizeId, FontSizeConfig> = {
     id: "compact",
     name: "Compact",
     preview: "Aa",
-    description: "Smaller text for dense work",
+    description: "10% smaller text, icons and spacing",
   },
   standard: {
     id: "standard",
     name: "Standard",
     preview: "Aa",
-    description: "Balanced text for daily use",
+    description: "Base scale (100%) across the app",
   },
   large: {
     id: "large",
     name: "Large",
     preview: "Aa",
-    description: "Larger text for easier reading",
+    description: "10% larger text, icons and spacing",
   },
 };
 

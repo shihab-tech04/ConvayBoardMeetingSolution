@@ -151,7 +151,7 @@ function SubNavRow({
             />
           </span>
         )}
-        <span className="secondary-sidebar__sub-label">{getLabel()}</span>
+        <p className="secondary-sidebar__sub-label">{getLabel()}</p>
       </button>
     </div>
   );

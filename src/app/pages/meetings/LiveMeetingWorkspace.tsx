@@ -255,15 +255,15 @@ function ParticipantPanel({ entries, attendanceMap, activeStates, quorumMet, quo
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", flexShrink: 0 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.05em", margin: 0 }}>Participants ({entries.length})</p>
-        <span style={{ fontSize: "0.68rem", padding: "0.12rem 0.4rem", borderRadius: 9999, background: quorumMet ? "#14532d" : "#7f1d1d", color: quorumMet ? "#22c55e" : "#ef4444", fontWeight: 600 }}>{quorumLabel}</span>
+        <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.02em", margin: 0 }}>Participants ({entries.length})</p>
+        <p style={{ margin: 0, fontSize: "0.68rem", padding: "0.12rem 0.4rem", borderRadius: 9999, background: quorumMet ? "#14532d" : "#7f1d1d", color: quorumMet ? "#22c55e" : "#ef4444", fontWeight: 600 }}>{quorumLabel}</p>
       </div>
       <p style={{ fontSize: "0.65rem", color: "#64748b", margin: 0 }}>Present eligible: {eligibleCount} · Required: {requiredCount}</p>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.25rem", margin: "0.2rem 0" }}>
         {PFILTER.map(f => <button key={f} type="button" onClick={() => setFilter(f)} style={{ padding: "0.15rem 0.4rem", borderRadius: 9999, fontSize: "0.65rem", fontWeight: filter === f ? 700 : 400, background: filter === f ? "var(--color-primary)" : "#334155", color: filter === f ? "var(--color-text-on-primary, #fff)" : "#94a3b8", border: "none", cursor: "pointer" }}>{f}</button>)}
       </div>
-      {qEntries.length > 0 && <><p style={{ fontSize: "0.68rem", fontWeight: 700, textTransform: "uppercase", color: "#94a3b8", margin: "0.2rem 0 0" }}>Quorum Members</p>{qEntries.map(renderRow)}</>}
-      {gEntries.length > 0 && <><p style={{ fontSize: "0.68rem", fontWeight: 700, textTransform: "uppercase", color: "#94a3b8", margin: "0.35rem 0 0" }}>General Members</p>{gEntries.map(renderRow)}</>}
+      {qEntries.length > 0 && <><p style={{ fontSize: "0.68rem", fontWeight: 700, color: "#94a3b8", margin: "0.2rem 0 0" }}>Quorum Members</p>{qEntries.map(renderRow)}</>}
+      {gEntries.length > 0 && <><p style={{ fontSize: "0.68rem", fontWeight: 700, color: "#94a3b8", margin: "0.35rem 0 0" }}>General Members</p>{gEntries.map(renderRow)}</>}
       {entries.length === 0 && <p style={{ fontSize: "0.75rem", color: "#475569", textAlign: "center", padding: "1rem 0" }}>No meeting participants are configured.</p>}
       {entries.length > 0 && filtered.length === 0 && <p style={{ fontSize: "0.75rem", color: "#475569", textAlign: "center", padding: "1rem 0" }}>No participants match this filter.</p>}
     </div>
@@ -2431,7 +2431,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   {/* Header bar */}
                   <div style={{ padding: "0.75rem 1.25rem", background: "#1e293b", borderBottom: "1px solid #334155", display: "flex", alignItems: "center", gap: "0.75rem", flexShrink: 0 }}>
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <p style={{ margin: 0, fontSize: "0.65rem", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.08em" }}>
+                      <p style={{ margin: 0, fontSize: "0.68rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.02em" }}>
                         {meeting?.meeting_title ?? "Meeting"} · Agenda {pIdx + 1} of {agendaItems.length}
                       </p>
                     </div>
@@ -2461,9 +2461,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   <div style={{ flex: 1, overflowY: "auto", padding: "2rem 2.5rem" }}>
                     {/* Purpose badge */}
                     <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "1.25rem", flexWrap: "wrap" }}>
-                      <span style={{ fontSize: "0.7rem", fontWeight: 700, padding: "0.25rem 0.75rem", borderRadius: 9999, background: pColor, color: "#fff", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+                      <p style={{ margin: 0, fontSize: "0.7rem", fontWeight: 700, padding: "0.25rem 0.75rem", borderRadius: 9999, background: pColor, color: "#fff", letterSpacing: "0.02em" }}>
                         {presentedItem.purpose}
-                      </span>
+                      </p>
                       <span style={{ fontSize: "0.72rem", color: "#64748b", display: "flex", alignItems: "center", gap: "0.3rem" }}>
                         <Clock size={12} /> {presentedItem.duration} min
                       </span>
@@ -2487,7 +2487,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                     {/* Documents */}
                     {pResolvedDocs.length > 0 && (
                       <div style={{ marginTop: "1.25rem" }}>
-                        <p style={{ margin: "0 0 0.65rem", fontSize: "0.65rem", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.08em", display: "flex", alignItems: "center", gap: "0.4rem" }}>
+                        <p style={{ margin: "0 0 0.65rem", fontSize: "0.68rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.02em", display: "flex", alignItems: "center", gap: "0.4rem" }}>
                           <FileText size={11} /> Supporting Documents ({pResolvedDocs.length})
                         </p>
                         <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
@@ -2524,7 +2524,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                     {/* Notes (if any) */}
                     {notes[pIdx] && (
                       <div style={{ marginTop: "1.5rem", padding: "0.75rem 1rem", borderRadius: "8px", background: "#1e293b", border: "1px solid #334155" }}>
-                        <p style={{ margin: "0 0 0.4rem", fontSize: "0.65rem", fontWeight: 700, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.06em" }}>Discussion Notes</p>
+                        <p style={{ margin: "0 0 0.4rem", fontSize: "0.68rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.02em" }}>Discussion Notes</p>
                         <p style={{ margin: 0, fontSize: "0.82rem", color: "#cbd5e1", lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{notes[pIdx]}</p>
                       </div>
                     )}
@@ -2936,7 +2936,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                           <>
                             {/* Description */}
                             <div>
-                              <p style={{ margin: "0 0 0.4rem", fontSize: "0.6rem", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.06em" }}>Agenda Details</p>
+                              <p style={{ margin: "0 0 0.4rem", fontSize: "0.68rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.02em" }}>Agenda Details</p>
                               <div style={{ padding: "0.7rem 0.85rem", borderRadius: "8px", background: "#1e293b", border: "1px solid #334155" }}>
                                 <p style={{ margin: 0, fontSize: "0.77rem", color: "#94a3b8", lineHeight: 1.8 }}>{getAgendaDescription(detailItem)}</p>
                               </div>
@@ -2967,7 +2967,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                             {/* Discussion Notes (when item is currently active) */}
                             {isCurrentlyActive && (
                               <div>
-                                <p style={{ margin: "0 0 0.4rem", fontSize: "0.6rem", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.06em" }}>Discussion Notes</p>
+                                <p style={{ margin: "0 0 0.4rem", fontSize: "0.68rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.02em" }}>Discussion Notes</p>
                                 <textarea value={notes[detailIdx] ?? ""} onChange={e => setNotes(p => ({ ...p, [detailIdx]: e.target.value }))} placeholder="Capture discussion notes…" rows={4} style={{ width: "100%", padding: "0.4rem 0.5rem", fontSize: "0.75rem", borderRadius: "6px", border: "1px solid #334155", background: "#0f172a", color: "#f1f5f9", resize: "vertical", fontFamily: "inherit", boxSizing: "border-box" }} />
                               </div>
                             )}
@@ -3122,7 +3122,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
                       {/* Parent title strip */}
                       <div style={{ padding: "0.65rem 0.85rem 0.55rem", background: "#111827", borderBottom: "1px solid #1e293b", flexShrink: 0 }}>
-                        <p style={{ margin: "0 0 0.1rem", fontSize: "0.62rem", fontWeight: 700, color: "#475569", textTransform: "uppercase", letterSpacing: "0.06em" }}>Parent Agenda</p>
+                        <p style={{ margin: "0 0 0.1rem", fontSize: "0.68rem", fontWeight: 700, color: "#475569", letterSpacing: "0.02em" }}>Parent Agenda</p>
                         <h3 style={{ margin: 0, fontSize: "0.88rem", fontWeight: 700, color: "#f1f5f9", lineHeight: 1.35 }}>{parentItem.title}</h3>
                         <p style={{ margin: "0.25rem 0 0", fontSize: "0.62rem", color: "#64748b" }}>
                           {childItems.length} sub-item{childItems.length !== 1 ? "s" : ""} · {childItems.filter(({ idx }) => agendaStatuses[idx] === "Completed").length} completed
@@ -3261,7 +3261,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                     )}
 
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.05em", margin: 0 }}>Agenda</p>
+                    <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.02em", margin: 0 }}>Agenda</p>
                     {ctrlStatus === "in-progress" && canRecordMeeting && (
                       <div style={{ display: "flex", gap: "0.2rem", flexWrap: "wrap" }}>
                         <button onClick={() => { const prev = activeIdx - 1; if (prev >= 0) { setActiveIdx(prev); if (!agendaStatuses[prev] || agendaStatuses[prev] === "Not Started") setAgendaStatuses(p => ({ ...p, [prev]: "In Discussion" })); } }} disabled={activeIdx === 0} title="Previous item" style={{ padding: "0.2rem 0.4rem", borderRadius: "4px", background: "#1e293b", color: activeIdx === 0 ? "#334155" : "#94a3b8", border: "1px solid #334155", cursor: activeIdx === 0 ? "not-allowed" : "pointer", fontSize: "0.68rem" }}>◀</button>
@@ -3408,7 +3408,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
               {panelTab === "motions" && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", flexShrink: 0 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.25rem" }}>
-                    <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.05em", margin: 0 }}>Motions & Voting</p>
+                    <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.02em", margin: 0 }}>Motions & Voting</p>
 
                   {/* Summary pills */}
                   </div>
@@ -3608,7 +3608,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
               {panelTab === "minutes" && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", flexShrink: 0 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.25rem" }}>
-                    <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.05em", margin: 0 }}>Live Minutes</p>
+                    <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.02em", margin: 0 }}>Live Minutes</p>
                     {ctrlStatus !== "not-started" && canDraftMinutes && (
                       <button onClick={() => setMinutesOpen(true)} style={{ padding: "0.2rem 0.5rem", borderRadius: "4px", background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.68rem", fontWeight: 600 }}>Save Draft</button>
                     )}
@@ -3635,7 +3635,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                     );
                     return (
                       <div style={{ padding: "0.6rem", borderRadius: "8px", background: "#1e293b", border: "1px solid #334155", marginBottom: "0.25rem" }}>
-                        <p style={{ margin: "0 0 0.5rem", fontSize: "0.68rem", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.05em" }}>Captured This Meeting</p>
+                        <p style={{ margin: "0 0 0.5rem", fontSize: "0.68rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.02em" }}>Captured This Meeting</p>
                         <div style={{ display: "flex", gap: "0.3rem", marginBottom: "0.45rem" }}>
                           {statPill("Agenda Done", completedCount, "#60a5fa")}
                           {statPill("Motions", totalMotions, "#a78bfa")}
@@ -3660,7 +3660,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                     );
                   })()}
 
-                  <p style={{ margin: "0.25rem 0 0", fontSize: "0.68rem", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.04em" }}>Discussion Notes</p>
+                  <p style={{ margin: "0.25rem 0 0", fontSize: "0.68rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.02em" }}>Discussion Notes</p>
 
                   {agendaItems.map((item, idx) => (
                     <div key={item.key} style={{ borderRadius: "8px", border: "1px solid #334155", overflow: "hidden" }}>

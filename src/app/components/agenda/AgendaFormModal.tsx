@@ -36,6 +36,7 @@ import { AppTextArea } from "../forms/AppTextArea";
 import { AppDateField } from "../forms/AppDateField";
 import { readAgendaDecisionContext, agendaDecisionContextPayload, validatePreferredAgendaDate, type AgendaDecisionContext } from "./agendaDecisionContext";
 import { Button } from "../buttons/Button";
+import { IconButton } from "../buttons/IconButton";
 import { StatusBadge } from "../badges/StatusBadge";
 import { UnifiedDocumentViewer } from "../documents/UnifiedDocumentViewer";
 import { DocumentComposerModal } from "../documents/DocumentComposerModal";
@@ -104,14 +105,12 @@ function RichToolbar({ editor }: { editor: ReturnType<typeof useEditor> }) {
   }
   const btn = (active: boolean, onClick: () => void, icon: React.ReactNode, title: string) => (
     <button
-      type="button" title={title}
+      type="button"
+      title={title}
+      aria-label={title}
       onMouseDown={e => { e.preventDefault(); onClick(); }}
-      style={{
-        display: "flex", alignItems: "center", justifyContent: "center",
-        width: 28, height: 28, borderRadius: 4, border: "none", cursor: "pointer",
-        background: active ? "var(--color-primary)" : "transparent",
-        color: active ? "#fff" : "var(--color-text-secondary)",
-      }}
+      className={active ? "app-icon-btn app-icon-btn--xs app-icon-btn--primary" : "app-icon-btn app-icon-btn--xs app-icon-btn--ghost"}
+      style={active ? { backgroundColor: "var(--color-primary)", color: "#fff", borderColor: "var(--color-primary)" } : undefined}
     >
       {icon}
     </button>
@@ -147,14 +146,15 @@ function RichToolbar({ editor }: { editor: ReturnType<typeof useEditor> }) {
           onChange={e => setLinkUrl(e.target.value)}
           onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); applyLink(); } if (e.key === "Escape") { setLinkOpen(false); } }}
           placeholder="https://example.com"
-          style={{ flex: 1, minWidth: 160, border: "1px solid var(--color-border)", borderRadius: 4, padding: "3px 8px", fontSize: "0.78rem", background: "var(--color-card)", color: "var(--color-foreground)", outline: "none" }}
+          className="studio-input studio-input--compact"
+          style={{ flex: 1, minWidth: 160 }}
         />
-        <button type="button" onClick={applyLink} style={{ padding: "3px 10px", borderRadius: 4, border: "none", background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", fontSize: "0.75rem", cursor: "pointer", fontWeight: 600 }}>
+        <Button variant="primary" size="xs" onClick={applyLink}>
           {linkUrl.trim() ? "Apply" : "Remove"}
-        </button>
-        <button type="button" onClick={() => setLinkOpen(false)} style={{ padding: "3px 8px", borderRadius: 4, border: "1px solid var(--color-border)", background: "transparent", fontSize: "0.75rem", cursor: "pointer", color: "var(--color-text-secondary)" }}>
+        </Button>
+        <Button variant="ghost" size="xs" onClick={() => setLinkOpen(false)}>
           Cancel
-        </button>
+        </Button>
       </div>
     )}
   </>);
@@ -241,10 +241,7 @@ function DocPickerPanel({ linkedIds, onToggle, onPreview, docReg }: {
                   </div>
                 </div>
               </div>
-              <button type="button" onClick={() => onPreview(doc.id)}
-                style={{ flexShrink: 0, background: "none", border: "none", cursor: "pointer", padding: "2px 4px", color: "var(--color-muted-foreground)", borderRadius: 4, display: "flex" }}>
-                <Eye size={13} />
-              </button>
+              <IconButton icon={Eye} size="xs" variant="ghost" label="Preview document" onClick={() => onPreview(doc.id)} />
             </div>
           );
         })}
@@ -1105,14 +1102,12 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
           Documents {linkedDocIds.length > 0 && <span style={{ fontWeight: 400, color: "var(--color-text-secondary)" }}>({linkedDocIds.length})</span>}
         </span>
         <div style={{ display: "flex", gap: 6 }}>
-          <button type="button" onClick={handleOpenUploader} disabled={saving || documentLinkBusy || uploaderOpen}
-            style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 12px", borderRadius: 6, border: "1px solid var(--color-border)", background: "var(--color-card)", cursor: "pointer", fontSize: "0.78rem", fontWeight: 500, color: "var(--color-foreground)" }}>
-            <Upload size={12} /> Upload
-          </button>
-          <button type="button" onClick={handleOpenPicker} disabled={saving || documentLinkBusy || uploaderOpen}
-            style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 12px", borderRadius: 6, border: `1px solid ${pickerOpen ? "var(--color-primary)" : "var(--color-border)"}`, background: pickerOpen ? "color-mix(in srgb, var(--color-primary) 6%, var(--color-card))" : "var(--color-card)", cursor: "pointer", fontSize: "0.78rem", fontWeight: 500, color: pickerOpen ? "var(--color-primary)" : "var(--color-foreground)" }}>
-            <BookOpen size={12} /> Library
-          </button>
+          <Button variant="secondary" size="xs" leadingIcon={Upload} onClick={handleOpenUploader} disabled={saving || documentLinkBusy || uploaderOpen}>
+            Upload
+          </Button>
+          <Button variant={pickerOpen ? "primary" : "secondary"} size="xs" leadingIcon={BookOpen} onClick={handleOpenPicker} disabled={saving || documentLinkBusy || uploaderOpen}>
+            Library
+          </Button>
         </div>
       </div>
        {pickerOpen && (
@@ -1140,14 +1135,8 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                     {[doc?.doc_type, doc?.file_format, link?.document_version_id ? (pinned ? `v${pinned.version_number}` : "Attached version unavailable") : "Legacy unpinned attachment", doc?.approval_status].filter(Boolean).join(" · ")}
                   </div>
                 </div>
-                <button type="button" onClick={() => openAttachmentPreview(docId)} title="Preview"
-                  style={{ background: "none", border: "none", cursor: "pointer", padding: "4px", color: "var(--color-text-secondary)", borderRadius: 4, display: "flex" }}>
-                  <Eye size={13} />
-                </button>
-                <button type="button" onClick={() => { const cid = attachmentAgendaId; if (cid) void unlinkDoc(docId, cid); }} title="Unlink"
-                  style={{ background: "none", border: "none", cursor: "pointer", padding: "4px", color: "var(--color-text-secondary)", borderRadius: 4, display: "flex" }}>
-                  <X size={13} />
-                </button>
+                <IconButton icon={Eye} size="xs" variant="ghost" label="Preview" onClick={() => openAttachmentPreview(docId)} />
+                <IconButton icon={X} size="xs" variant="ghost" label="Unlink" onClick={() => { const cid = attachmentAgendaId; if (cid) void unlinkDoc(docId, cid); }} />
               </div>
             );
           })}
@@ -1183,11 +1172,8 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
       {stage === "parent" && (
         <div style={{ display: "flex", justifyContent: "center", padding: "2.5rem 1rem 2rem" }}>
           <div style={{ width: "100%", maxWidth: 560 }}>
-            <div style={{ marginBottom: "1.75rem" }}>
-              <h2 style={{ fontSize: "1.05rem", fontWeight: 700, color: "var(--color-text-primary)", margin: "0 0 5px" }}>Parent Agenda Details</h2>
-              <p style={{ fontSize: "0.83rem", color: "var(--color-text-secondary)", margin: 0 }}>
-                Add the main agenda details, then organize the discussion into child agenda items.
-              </p>
+            <div style={{ marginBottom: "1.25rem" }}>
+              <h2 style={{ fontSize: "1rem", fontWeight: 700, color: "var(--color-text-primary)", margin: 0 }}>Parent Agenda Details</h2>
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
@@ -1199,15 +1185,14 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                   value={pf.title}
                   onChange={v => { setPf(p => ({ ...p, title: v })); setPDirty(true); setPErr(e => ({ ...e, title: undefined })); }}
                   required
-                  helper="Enter the main subject that will contain the related discussion items."
                   autoComplete="off"
                 />
-                {pErr.title && <p style={{ color: "#ef4444", fontSize: "0.73rem", margin: "3px 0 0" }}>{pErr.title}</p>}
+                {pErr.title && <p style={{ color: "var(--color-error)", fontSize: "0.75rem", margin: "3px 0 0" }}>{pErr.title}</p>}
               </div>
 
               {/* Original AG-02 metadata, within the approved parent-details stage. */}
               <AppTextField id="afm-reference" label="Agenda Reference" value={pf.reference}
-                helper="Optional — the generated agenda ID is used if left blank."
+                placeholder="Auto-generated if left blank"
                 onChange={v => { setPf(p => ({ ...p, reference: v })); setPDirty(true); }} />
               <div>
                 <AppSelectField id="afm-governance-body" label="Governance Body" required
@@ -1229,7 +1214,6 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                 onChange={v => { setPf(p => ({ ...p, submitting_division: v })); setPDirty(true); setPErr(e => ({ ...e, submitting_division: undefined })); }} />
               <AppTextField id="afm-submitter" label="Submitted By" required readOnly
                 value={pf.submitted_by} error={pErr.submitted_by}
-                helper="Recorded from the authenticated account; not editable here."
                 onChange={() => undefined} />
               <AppSelectField id="afm-presenter" label="Presenter" required
                 value={uLabel(pf.presenter_user_id)} options={userNameOpts}
@@ -1245,7 +1229,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                   onChange={v => { setPf(p => ({ ...p, purpose: v })); setPDirty(true); setPErr(e => ({ ...e, purpose: undefined })); }}
                   options={PURPOSES}
                 />
-                {pErr.purpose && <p style={{ color: "#ef4444", fontSize: "0.73rem", margin: "3px 0 0" }}>{pErr.purpose}</p>}
+                {pErr.purpose && <p style={{ color: "var(--color-error)", fontSize: "0.75rem", margin: "3px 0 0" }}>{pErr.purpose}</p>}
               </div>
 
               <AppSelectField id="afm-priority" label="Priority"
@@ -1256,21 +1240,17 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                 onChange={v => { setPf(p => ({ ...p, voting_required: v })); setPDirty(true); }} />
               <AppTextField id="afm-parent-duration" label="Estimated Duration (minutes)"
                 value={pf.duration_mins} inputMode="numeric"
-                helper="Optional — time for this agenda itself, excluding child agendas."
                 error={pErr.duration_mins}
                 onChange={v => { setPf(p => ({ ...p, duration_mins: v })); setPDirty(true); setPErr(e => ({...e, duration_mins: undefined})); }} />
 
               <AppDateField id="afm-preferred-meeting-date" label="Preferred meeting date"
                 value={pf.preferred_meeting_date} error={pErr.preferred_meeting_date}
-                helper="Optional preference only — does not schedule a meeting."
                 onChange={v => { setPf(p => ({ ...p, preferred_meeting_date: v })); setPDirty(true); setPErr(e => ({ ...e, preferred_meeting_date: undefined })); }} />
               <AppTextArea id="afm-proposed-decision" label="Proposed decision"
                 value={pf.proposed_decision} rows={2}
-                helper="Optional — the decision being requested from the board."
                 onChange={v => { setPf(p => ({ ...p, proposed_decision: v })); setPDirty(true); }} />
               <AppTextArea id="afm-financial-impact" label="Financial impact"
                 value={pf.financial_impact} rows={2}
-                helper="Optional context only — no accounting transaction is created."
                 onChange={v => { setPf(p => ({ ...p, financial_impact: v })); setPDirty(true); }} />
 
               {/* Background/Summary */}
@@ -1280,7 +1260,6 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                 value={pf.summary}
                 onChange={v => { setPf(p => ({ ...p, summary: v })); setPDirty(true); }}
                 rows={3}
-                placeholder="Optional — provide context or background for this agenda."
               />
 
               {/* Owner */}
@@ -1325,17 +1304,17 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
           }}>
             {/* Parent identity */}
             <div style={{ padding: "16px 16px 12px", borderBottom: "1px solid var(--color-border)", flexShrink: 0 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
-                <span style={{ fontSize: "0.75rem", fontWeight: 700, color: "var(--color-text-secondary)", letterSpacing: "0.04em", textTransform: "uppercase" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.375rem", marginBottom: "0.375rem" }}>
+                <p style={{ margin: 0, fontSize: "0.75rem", fontWeight: 700, color: "var(--color-text-secondary)" }}>
                   {parentNum}.
-                </span>
+                </p>
                 <p style={{ fontSize: "0.88rem", fontWeight: 700, color: "var(--color-text-primary)", margin: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {parentTitle}
                 </p>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.375rem", flexWrap: "wrap" }}>
                 {savedParent && <StatusBadge value={savedParent.approval_status} />}
-                {pDirty && <span style={{ fontSize: "0.65rem", fontWeight: 700, color: "#f59e0b", display: "flex", alignItems: "center", gap: 3 }}>● unsaved</span>}
+                {pDirty && <p style={{ margin: 0, fontSize: "0.75rem", fontWeight: 700, color: "var(--color-warning)", display: "flex", alignItems: "center", gap: "0.2rem" }}>● unsaved</p>}
               </div>
               <Button variant="ghost" size="sm" onClick={() => withGuard(() => { setStage("parent"); setPickerOpen(false); })}>
                 Edit Parent Details
@@ -1351,9 +1330,8 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
             {/* Child list */}
             <div style={{ flex: 1, overflowY: "auto", padding: "8px 10px" }}>
               {children.length === 0 && (
-                <p style={{ textAlign: "center", padding: "28px 12px", color: "var(--color-text-secondary)", fontSize: "0.8rem", margin: 0, lineHeight: 1.5 }}>
-                  No child agendas yet.<br />
-                  <span style={{ fontSize: "0.72rem" }}>Click the button below to add one.</span>
+                <p style={{ textAlign: "center", padding: "24px 12px", color: "var(--color-text-secondary)", fontSize: "0.8rem", margin: 0 }}>
+                  No child agendas yet.
                 </p>
               )}
               {outlineRows.map(({ item: child, outline, level }) => {
@@ -1392,30 +1370,27 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                             <ChevronDown size={10} />
                           </button>
                         </div>
-                        <span style={{ fontSize: "0.68rem", fontWeight: 700, color: isSelected ? "var(--color-primary)" : "var(--color-text-secondary)", flexShrink: 0, paddingTop: 2, minWidth: 24 }}>
+                        <span style={{ fontSize: "0.75rem", fontWeight: 700, color: isSelected ? "var(--color-primary)" : "var(--color-text-secondary)", flexShrink: 0, paddingTop: 2, minWidth: 24 }}>
                           {outline}
                         </span>
                         <span style={{ flex: 1, fontSize: "0.82rem", fontWeight: 600, color: "var(--color-text-primary)", lineHeight: 1.3, wordBreak: "break-word", minWidth: 0 }}>
                           {child.agenda_title || <span style={{ color: "var(--color-text-secondary)", fontStyle: "italic", fontWeight: 400 }}>Untitled</span>}
                         </span>
                         <div onClick={e => e.stopPropagation()}>
-                          <button onClick={() => setMenuChildId(isMenuOpen ? null : child.id)} aria-label="Options"
-                            style={{ background: "none", border: "none", cursor: "pointer", padding: "2px 3px", color: "var(--color-text-secondary)", borderRadius: 4, display: "flex", opacity: 0.7 }}>
-                            <MoreVertical size={12} />
-                          </button>
+                          <IconButton icon={MoreVertical} size="xs" variant="ghost" label="Options" onClick={() => setMenuChildId(isMenuOpen ? null : child.id)} />
                         </div>
                       </div>
                       {/* Meta row */}
                       <div style={{ display: "flex", alignItems: "center", gap: 8, paddingLeft: 30 }}>
                         <StatusBadge value={child.approval_status} />
                         {durMin > 0 && (
-                          <span style={{ fontSize: "0.68rem", color: "var(--color-text-secondary)", display: "flex", alignItems: "center", gap: 2 }}>
-                            <Clock size={9} />{fmtMin(durMin)}
+                          <span style={{ fontSize: "0.75rem", color: "var(--color-text-secondary)", display: "flex", alignItems: "center", gap: 2 }}>
+                            <Clock size={10} />{fmtMin(durMin)}
                           </span>
                         )}
                         {docCt > 0 && (
-                          <span style={{ fontSize: "0.68rem", color: "var(--color-text-secondary)", display: "flex", alignItems: "center", gap: 2 }}>
-                            <FileText size={9} />{docCt}
+                          <span style={{ fontSize: "0.75rem", color: "var(--color-text-secondary)", display: "flex", alignItems: "center", gap: 2 }}>
+                            <FileText size={10} />{docCt}
                           </span>
                         )}
                       </div>
@@ -1423,7 +1398,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
 
                     {/* Context menu */}
                     {isMenuOpen && (
-                      <div style={{ position: "absolute", top: 4, right: 4, zIndex: 50, background: "var(--color-surface)", border: "1px solid var(--color-border)", borderRadius: 8, padding: "4px 0", boxShadow: "0 6px 20px rgba(0,0,0,0.14)", minWidth: 148 }}
+                      <div className="studio-menu" style={{ position: "absolute", top: 4, right: 4, zIndex: 50, minWidth: 152 }}
                         onClick={e => e.stopPropagation()}
                       >
                         {[
@@ -1433,10 +1408,13 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                           { label: "Move Down", action: () => { moveChild(child.id, "down"); setMenuChildId(null); }, disabled: !canMoveDown },
                           { label: "Remove",    action: () => { setRemoveTargetId(child.id); setMenuChildId(null); }, danger: true, disabled: !editable || agendaBuilderHasChildren(child.id, agendaReg.items) },
                         ].map(item => (
-                          <button key={item.label} onClick={item.action} disabled={item.disabled}
-                            style={{ display: "block", width: "100%", textAlign: "left", background: "none", border: "none",
-                              cursor: item.disabled ? "default" : "pointer", padding: "8px 14px",
-                              fontSize: "0.82rem", color: (item as { danger?: boolean }).danger ? "#ef4444" : item.disabled ? "var(--color-muted-foreground)" : "var(--color-text-primary)" }}>
+                          <button
+                            key={item.label}
+                            type="button"
+                            onClick={item.action}
+                            disabled={item.disabled}
+                            className={(item as { danger?: boolean }).danger ? "studio-menu__item studio-menu__item--danger" : "studio-menu__item"}
+                          >
                             {item.label}
                           </button>
                         ))}
@@ -1451,21 +1429,9 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
 
             {/* Add Child Agenda — sticky at bottom */}
             <div style={{ padding: "10px 10px 12px", borderTop: "1px solid var(--color-border)", flexShrink: 0 }}>
-              <button
-                type="button"
-                onClick={() => withGuard(() => openChildForm(null))}
-                style={{
-                  display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
-                  width: "100%", padding: "9px 14px", borderRadius: 8,
-                  border: `1.5px dashed ${isChildMode && !cf.id ? "var(--color-primary)" : "var(--color-border)"}`,
-                  background: isChildMode && !cf.id ? "color-mix(in srgb, var(--color-primary) 5%, transparent)" : "transparent",
-                  color: "var(--color-primary)", cursor: "pointer", fontSize: "0.83rem", fontWeight: 600,
-                  transition: "all 0.1s",
-                }}
-              >
-                <Plus size={14} />
+              <Button variant="secondary" size="sm" leadingIcon={Plus} fullWidth onClick={() => withGuard(() => openChildForm(null))}>
                 Add Child Agenda
-              </button>
+              </Button>
             </div>
           </aside>
 
@@ -1474,20 +1440,13 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
 
             {/* Empty state — shown when no child is being edited */}
             {!isChildMode && (
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "3rem 2rem", gap: 14, textAlign: "center", overflowY: "auto" }}>
-                <div style={{ width: 56, height: 56, borderRadius: "50%", background: "var(--color-muted)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                  <ClipboardList size={26} strokeWidth={1.5} style={{ opacity: 0.4, color: "var(--color-text-secondary)" }} />
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "3rem 2rem", gap: 12, textAlign: "center", overflowY: "auto" }}>
+                <div style={{ width: 48, height: 48, borderRadius: "50%", background: "var(--color-muted)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <ClipboardList size={22} strokeWidth={1.5} style={{ opacity: 0.45, color: "var(--color-text-secondary)" }} />
                 </div>
-                <div>
-                  <h3 style={{ fontSize: "1rem", fontWeight: 700, color: "var(--color-text-primary)", margin: "0 0 6px" }}>
-                    {children.length === 0 ? "No child agendas added" : "Select a child agenda to edit"}
-                  </h3>
-                  <p style={{ fontSize: "0.83rem", color: "var(--color-text-secondary)", maxWidth: 300, margin: "0 auto", lineHeight: 1.5 }}>
-                    {children.length === 0
-                      ? "Break the parent agenda into individual topics that will be discussed."
-                      : "Click any item on the left to view and edit it."}
-                  </p>
-                </div>
+                <h3 style={{ fontSize: "0.95rem", fontWeight: 700, color: "var(--color-text-primary)", margin: 0 }}>
+                  {children.length === 0 ? "No child agendas yet" : "Select a child agenda"}
+                </h3>
                 {children.length === 0 && (
                   <Button type="button" variant="primary" size="md" leadingIcon={Plus}
                     onClick={() => withGuard(() => openChildForm(null))}>
@@ -1532,40 +1491,34 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                     <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem" }}>
 
                       {/* Title */}
-                      <div>
-                        <label style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--color-foreground)", display: "block", marginBottom: 5 }}>
-                          Agenda Title <span style={{ color: "#ef4444" }}>*</span>
+                      <div className="studio-field">
+                        <label htmlFor="afm-child-title">
+                          Agenda Title <span style={{ color: "var(--color-error)" }}>*</span>
                         </label>
                         <input
                           id="afm-child-title"
                           type="text"
                           value={cf.title}
                           onChange={e => { setCf(p => ({ ...p, title: e.target.value })); setCDirty(true); setCErr(er => ({ ...er, title: undefined })); }}
-                          placeholder="Enter the specific topic that will be discussed."
+                          placeholder="Enter topic title"
                           autoComplete="off"
-                          style={{
-                            width: "100%", borderRadius: 8, padding: "10px 14px",
-                            border: `1.5px solid ${cErr.title ? "#ef4444" : "var(--color-border)"}`,
-                            background: "var(--color-card)", color: "var(--color-foreground)",
-                            fontSize: "0.92rem", outline: "none", fontWeight: 500,
-                            boxSizing: "border-box",
-                          }}
+                          className={cErr.title ? "studio-input studio-input--error" : "studio-input"}
                         />
-                        {cErr.title && <p style={{ color: "#ef4444", fontSize: "0.73rem", margin: "4px 0 0" }}>{cErr.title}</p>}
+                        {cErr.title && <p style={{ color: "var(--color-error)", fontSize: "0.75rem", margin: "4px 0 0" }}>{cErr.title}</p>}
                       </div>
 
                       {/* Discussion Details (Tiptap) */}
-                      <div>
-                        <label style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--color-foreground)", display: "block", marginBottom: 5 }}>
-                          Discussion Details <span style={{ color: "#ef4444" }}>*</span>
+                      <div className="studio-field">
+                        <label>
+                          Discussion Details <span style={{ color: "var(--color-error)" }}>*</span>
                         </label>
                         <ChildRichEditor
                           key={cf.id ?? "new"}
                           value={cf.details}
                           onChange={v => { setCf(p => ({ ...p, details: v })); setCDirty(true); setCErr(e => ({ ...e, details: undefined })); }}
-                          placeholder="Describe the background, key discussion points, proposal, or information the board should review."
+                          placeholder="Enter discussion details…"
                         />
-                        {cErr.details && <p style={{ color: "#ef4444", fontSize: "0.73rem", margin: "4px 0 0" }}>{cErr.details}</p>}
+                        {cErr.details && <p style={{ color: "var(--color-error)", fontSize: "0.75rem", margin: "4px 0 0" }}>{cErr.details}</p>}
                       </div>
 
                       {/* Purpose + Presenter in a 2-col grid */}
@@ -1578,7 +1531,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                             onChange={v => { setCf(p => ({ ...p, purpose: v })); setCDirty(true); setCErr(e => ({ ...e, purpose: undefined })); }}
                             options={PURPOSES}
                           />
-                          {cErr.purpose && <p style={{ color: "#ef4444", fontSize: "0.73rem", margin: "4px 0 0" }}>{cErr.purpose}</p>}
+                          {cErr.purpose && <p style={{ color: "var(--color-error)", fontSize: "0.75rem", margin: "4px 0 0" }}>{cErr.purpose}</p>}
                         </div>
                         <AppSelectField
                           id="afm-child-presenter"
@@ -1599,19 +1552,17 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                       </div>
                       <AppDateField id="afm-child-preferred-meeting-date" label="Preferred meeting date"
                         value={cf.preferred_meeting_date} error={cErr.preferred_meeting_date}
-                        helper="Optional preference only — does not schedule a meeting."
                         onChange={v => { setCf(p => ({ ...p, preferred_meeting_date: v })); setCDirty(true); setCErr(e => ({ ...e, preferred_meeting_date: undefined })); }} />
                       <AppTextArea id="afm-child-proposed-decision" label="Proposed decision"
                         value={cf.proposed_decision} rows={2}
                         onChange={v => { setCf(p => ({ ...p, proposed_decision: v })); setCDirty(true); }} />
                       <AppTextArea id="afm-child-financial-impact" label="Financial impact"
                         value={cf.financial_impact} rows={2}
-                        helper="Optional context only — no accounting transaction is created."
                         onChange={v => { setCf(p => ({ ...p, financial_impact: v })); setCDirty(true); }} />
                       {/* Duration */}
-                      <div>
-                        <label style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--color-foreground)", display: "block", marginBottom: 5 }}>
-                          Estimated Duration <span style={{ color: "#ef4444" }}>*</span>
+                      <div className="studio-field">
+                        <label htmlFor="afm-child-duration">
+                          Estimated Duration <span style={{ color: "var(--color-error)" }}>*</span>
                         </label>
                         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                           <input
@@ -1620,21 +1571,17 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                             value={cf.duration_mins}
                             onChange={e => { setCf(p => ({ ...p, duration_mins: e.target.value })); setCDirty(true); setCErr(er => ({ ...er, duration: undefined })); }}
                             placeholder="30"
-                            style={{
-                              width: 100, borderRadius: 8, padding: "9px 12px",
-                              border: `1.5px solid ${cErr.duration ? "#ef4444" : "var(--color-border)"}`,
-                              background: "var(--color-card)", color: "var(--color-foreground)",
-                              fontSize: "0.88rem", outline: "none", textAlign: "center",
-                            }}
+                            className={cErr.duration ? "studio-input studio-input--error" : "studio-input"}
+                            style={{ width: 100, textAlign: "center" }}
                           />
                           <span style={{ fontSize: "0.85rem", color: "var(--color-text-secondary)" }}>minutes</span>
                           {cf.duration_mins && parseInt(cf.duration_mins, 10) > 0 && (
-                            <span style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)", background: "var(--color-muted)", padding: "3px 8px", borderRadius: 4 }}>
+                            <span style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)" }}>
                               = {fmtMin(parseInt(cf.duration_mins, 10))}
                             </span>
                           )}
                         </div>
-                        {cErr.duration && <p style={{ color: "#ef4444", fontSize: "0.73rem", margin: "4px 0 0" }}>{cErr.duration}</p>}
+                        {cErr.duration && <p style={{ color: "var(--color-error)", fontSize: "0.75rem", margin: "4px 0 0" }}>{cErr.duration}</p>}
                       </div>
 
                       {renderDocumentAttachments()}

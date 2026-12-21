@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, GripVertical } from "lucide-react";
 import { AppModal } from "../../../components/modals/AppModal";
 import { Button } from "../../../components/buttons/Button";
+import { IconButton } from "../../../components/buttons/IconButton";
 import {
   PHASE_LABELS,
   reorderArrayItem,
@@ -41,7 +42,6 @@ export function ReorderStepsModal({
     <AppModal
       open={open}
       title="Reorder Meeting Steps"
-      subtitle="Arrange the step sequence using drag-and-drop or the move buttons. Changes apply only when you confirm."
       size="md"
       layer="top"
       onClose={onClose}
@@ -121,24 +121,22 @@ export function ReorderStepsModal({
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
-                  <Button
-                    variant="secondary"
-                    size="sm"
+                  <IconButton
+                    icon={ArrowUp}
+                    variant="default"
+                    size="xs"
                     disabled={idx === 0}
-                    aria-label={`Move ${step.title} up`}
+                    label={`Move ${step.title} up`}
                     onClick={() => moveStep(idx, idx - 1)}
-                  >
-                    <ArrowUp size={13} aria-hidden="true" />
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
+                  />
+                  <IconButton
+                    icon={ArrowDown}
+                    variant="default"
+                    size="xs"
                     disabled={idx === draftSteps.length - 1}
-                    aria-label={`Move ${step.title} down`}
+                    label={`Move ${step.title} down`}
                     onClick={() => moveStep(idx, idx + 1)}
-                  >
-                    <ArrowDown size={13} aria-hidden="true" />
-                  </Button>
+                  />
                 </div>
               </div>
             );

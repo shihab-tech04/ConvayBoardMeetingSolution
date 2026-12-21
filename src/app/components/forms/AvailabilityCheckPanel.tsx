@@ -104,42 +104,42 @@ export function AvailabilityCheckPanel({
           </div>
         </div>
         {linkedPoll ? (
-          <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+          <p className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
             <CheckCircle2 size={12} aria-hidden="true" />
             Linked Poll: {linkedPoll.poll_id} ({linkedPoll.approval_status})
-          </span>
+          </p>
         ) : createPollOnSave ? (
-          <span className="inline-flex items-center gap-1 rounded-md border border-[var(--primary)]/30 bg-[var(--primary)]/10 px-2 py-0.5 text-[11px] font-semibold text-[var(--primary)]">
+          <p className="inline-flex items-center gap-1 rounded-md border border-[var(--primary)]/30 bg-[var(--primary)]/10 px-2 py-0.5 text-xs font-semibold text-[var(--primary)]">
             <Vote size={12} aria-hidden="true" />
             Will open poll on schedule
-          </span>
+          </p>
         ) : null}
       </div>
 
       {linkedPoll && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] p-2.5 text-xs">
           <div>
-            <span className="block text-[10px] uppercase tracking-wide text-[var(--muted-foreground)]">Poll Title</span>
-            <span className="font-semibold text-[var(--foreground)]">{linkedPoll.poll_title}</span>
+            <p className="text-xs text-[var(--muted-foreground)]">Poll Title</p>
+            <p className="font-semibold text-[var(--foreground)]">{linkedPoll.poll_title}</p>
           </div>
           <div>
-            <span className="block text-[10px] uppercase tracking-wide text-[var(--muted-foreground)]">Responses</span>
-            <span className="font-semibold text-[var(--foreground)]">{linkedPoll.total_responses || "0"}</span>
+            <p className="text-xs text-[var(--muted-foreground)]">Responses</p>
+            <p className="font-semibold text-[var(--foreground)]">{linkedPoll.total_responses || "0"}</p>
           </div>
           <div>
-            <span className="block text-[10px] uppercase tracking-wide text-[var(--muted-foreground)]">Best Option</span>
-            <span className="font-semibold text-[var(--foreground)]">{linkedPoll.best_option || "Pending responses"}</span>
+            <p className="text-xs text-[var(--muted-foreground)]">Best Option</p>
+            <p className="font-semibold text-[var(--foreground)]">{linkedPoll.best_option || "Pending responses"}</p>
           </div>
           <div>
-            <span className="block text-[10px] uppercase tracking-wide text-[var(--muted-foreground)]">Deadline</span>
-            <span className="font-semibold text-[var(--foreground)]">{linkedPoll.response_deadline || "—"}</span>
+            <p className="text-xs text-[var(--muted-foreground)]">Deadline</p>
+            <p className="font-semibold text-[var(--foreground)]">{linkedPoll.response_deadline || "—"}</p>
           </div>
         </div>
       )}
 
       {candidateSlots.length > 0 && (
         <div className="space-y-1.5">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">
+          <p className="text-xs font-semibold text-[var(--muted-foreground)]">
             Candidate Slots ({candidateSlots.length})
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -149,11 +149,11 @@ export function AvailabilityCheckPanel({
                 className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
               >
                 <div className="min-w-0">
-                  <span className="block text-[10px] text-[var(--muted-foreground)]">Slot {slot.index}</span>
-                  <span className="flex items-center gap-1 font-medium text-[var(--foreground)] truncate">
+                  <p className="text-xs text-[var(--muted-foreground)]">Slot {slot.index}</p>
+                  <p className="flex items-center gap-1 font-medium text-[var(--foreground)] truncate">
                     <Clock size={11} className="shrink-0 text-[var(--primary)]" aria-hidden="true" />
                     {slot.label}
-                  </span>
+                  </p>
                 </div>
                 {!slot.valid && (
                   <span role="status" className="text-[10px] text-[var(--muted-foreground)]">Invalid slot</span>
