@@ -12,6 +12,7 @@ import { buildStudioOutlineNodes } from "./agendaHierarchyEngine";
 import {
   buildAgendaAttachmentProjections,
   getAgendaTemplateDefinition,
+  type AgendaAttachmentProjection,
   type AgendaExtendedSubmission,
   type AgendaStagedAttachmentLink,
   type AgendaStudioMetadata,
@@ -38,6 +39,8 @@ export interface AgendaDocumentRendererProps {
   liveOverridesByItemId?: Record<string, Partial<AgendaExtendedSubmission>>;
   /** R2-03: Explicit private staged attachments (falls back to studioMeta.staged_attachments) */
   stagedAttachments?: readonly AgendaStagedAttachmentLink[];
+  /** Trusted frozen print path only; ordinary maker/reviewer projections stay unchanged. */
+  frozenAttachmentProjections?: readonly AgendaAttachmentProjection[];
   /** B08: Optional future margin anchor hook rendered outside print output */
   renderSectionAnchor?: (itemId: string, level: 1 | 2 | 3) => React.ReactNode;
 }
@@ -58,6 +61,7 @@ export function AgendaDocumentRenderer({
   compactThumbnail = false,
   liveOverridesByItemId,
   stagedAttachments,
+  frozenAttachmentProjections,
   renderSectionAnchor,
 }: AgendaDocumentRendererProps) {
   const sectionRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -91,7 +95,7 @@ export function AgendaDocumentRenderer({
   };
 
   const effectiveStaged = stagedAttachments ?? studioMeta.staged_attachments ?? [];
-  const allProjectedAttachments = buildAgendaAttachmentProjections({
+  const allProjectedAttachments = frozenAttachmentProjections ?? buildAgendaAttachmentProjections({
     docLinks,
     stagedAttachments: effectiveStaged,
     documents,

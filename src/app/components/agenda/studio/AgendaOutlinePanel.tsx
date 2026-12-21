@@ -23,7 +23,7 @@ export interface AgendaOutlinePanelProps {
   busy: boolean;
   onCollapsePanel?: () => void;
   onSelectItem: (itemId: string) => void;
-  onAddItem: (parentId: string) => void;
+  onAddItem: (parentId: string) => Promise<boolean>;
   onRenameItem: (itemId: string, nextTitle: string) => void;
   onDuplicateItem: (itemId: string) => void;
   onMoveDrop: (sourceId: string, targetId: string, placement: DropPlacement) => void;
@@ -158,8 +158,9 @@ export function AgendaOutlinePanel({
               type="button"
               aria-label={copy.addItem}
               onClick={() => {
-                onAddItem(rootId);
-                setLiveAnnouncement("Added new agenda item");
+                void Promise.resolve(onAddItem(rootId)).then((saved) => {
+                  if (saved) setLiveAnnouncement("Added new agenda item");
+                });
               }}
               disabled={busy}
               style={{
@@ -209,6 +210,14 @@ export function AgendaOutlinePanel({
       <nav ref={navRef} aria-label={copy.outlineTitle} style={{ flex: 1, overflowY: "auto", padding: "8px 6px" }}>
         {visibleNodes.map((node) => {
           const isRoot = node.level === 1;
+          if (isRoot) {
+            return (
+              <div key={node.item.id} style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 6px", color: "var(--color-text-secondary)", fontSize: "0.78rem", fontWeight: 600 }}>
+                <FolderOpen size={14} aria-hidden="true" />
+                <span>{node.item.agenda_title || (locale === "bn" ? "এজেন্ডা" : "Agenda")}</span>
+              </div>
+            );
+          }
           const isSelected = selectedItemId === node.item.id;
           const isCollapsed = collapsedIds.has(node.item.id);
           const isMenuOpen = menuOpenId === node.item.id;
@@ -464,8 +473,9 @@ export function AgendaOutlinePanel({
                       type="button"
                       role="menuitem"
                       onClick={() => {
-                        onAddItem(node.item.id);
-                        setLiveAnnouncement(`Added item under ${node.item.agenda_title}`);
+                        void Promise.resolve(onAddItem(node.item.id)).then((saved) => {
+                          if (saved) setLiveAnnouncement(`Added item under ${node.item.agenda_title}`);
+                        });
                         setMenuOpenId(null);
                       }}
                       style={menuBtnStyle()}

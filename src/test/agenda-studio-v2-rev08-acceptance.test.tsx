@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { applyFixtureHierarchyMutation } from "./helpers/agendaStudioHierarchyFixture";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import type {
@@ -809,7 +810,7 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
         }
         if (op === "item_mutate") {
           const args = req.args as Record<string, unknown>;
-          const subAction = String(args.sub_action ?? "");
+          const action = String(args.action ?? "");
           serverRootRev = bumpDecimal(serverRootRev);
           itemRevs.set("AGD-R1", serverRootRev);
           const rIdx = serverItems.findIndex((x) => x.id === "AGD-R1");
@@ -825,22 +826,27 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
               },
             } as unknown as AgendaSubmission;
           }
-          if (subAction === "add") {
-            const payload = (args.item ?? args) as Record<string, unknown>;
-            const newId = String(payload.id ?? "AGD-C2");
+          if (action === "add") {
+            const newId = "AGD-C2";
+            const parentId = String(args.target_parent_id ?? "AGD-R1");
+            const parent = serverItems.find((x) => x.id === parentId) ?? serverItems[0];
             const newItem: AgendaSubmission = {
               ...child1,
-              ...(payload as Partial<AgendaSubmission>),
               id: newId,
               agenda_id: newId,
-              agenda_title: String(payload.agenda_title ?? "New Item"),
-              parent_agenda_id: String(payload.parent_agenda_id ?? "AGD-R1"),
-              agenda_level: Number(payload.agenda_level ?? 2),
-              display_order: Number(payload.display_order ?? 2),
-              description: String(payload.description ?? ""),
+              agenda_reference: newId,
+              agenda_title: String(args.title ?? "New Item"),
+              parent_agenda_id: parentId,
+              agenda_level: Number(parent.agenda_level ?? 1) + 1,
+              display_order: Number(args.target_order ?? 1),
+              description: "",
+              created_by: "USR-MKR",
+              owner_user_id: "USR-MKR",
+              purpose: "For Discussion",
+              approval_status: "Draft",
             };
             serverItems.push(newItem);
-            itemRevs.set(newId, serverRootRev);
+            itemRevs.set(newId, "1");
             return {
               ok: true,
               request_id: req.request_id,
@@ -850,106 +856,18 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
               tenant_id: "T-1",
               revision: serverRootRev,
               status: "committed",
-              data: { item_id: newId, revision: serverRootRev },
+              data: { created_ids: [newId], revision: serverRootRev },
             };
           }
-          if (subAction === "rename") {
-            const id = String(args.item_id ?? "");
-            const nextTitle = String(args.agenda_title ?? "");
-            const idx = serverItems.findIndex((x) => x.id === id);
-            if (idx >= 0) {
-              serverItems[idx] = { ...serverItems[idx], agenda_title: nextTitle };
-              itemRevs.set(id, serverRootRev);
-            }
-            return {
-              ok: true,
-              request_id: req.request_id,
-              operation: op,
-              root_id: "AGD-R1",
-              version_no: 1,
-              tenant_id: "T-1",
-              revision: serverRootRev,
-              status: "committed",
-              data: { item_id: id, revision: serverRootRev },
-            };
-          }
-          if (subAction === "duplicate") {
-            const ops = (args.operations as Array<{ action?: string; record_id?: string; payload?: Record<string, unknown> }>) ?? [];
-            let firstId = "AGD-C3";
-            for (const opItem of ops) {
-              const p = (opItem.payload ?? {}) as Record<string, unknown>;
-              if (opItem.action === "insert" || opItem.action === "create") {
-                const dupId = String(opItem.record_id ?? p.id ?? firstId);
-                if (firstId === "AGD-C3") firstId = dupId;
-                serverItems.push({
-                  ...child1,
-                  ...(p as Partial<AgendaSubmission>),
-                  id: dupId,
-                  agenda_id: dupId,
-                });
-                itemRevs.set(dupId, serverRootRev);
-              } else if (opItem.action === "update" && opItem.record_id) {
-                const idx = serverItems.findIndex((x) => x.id === opItem.record_id);
-                if (idx >= 0) {
-                  serverItems[idx] = { ...serverItems[idx], ...(p as Partial<AgendaSubmission>) };
-                  itemRevs.set(opItem.record_id, serverRootRev);
-                }
-              }
-            }
-            return {
-              ok: true,
-              request_id: req.request_id,
-              operation: op,
-              root_id: "AGD-R1",
-              version_no: 1,
-              tenant_id: "T-1",
-              revision: serverRootRev,
-              status: "committed",
-              data: { item_id: firstId, revision: serverRootRev },
-            };
-          }
-          if (subAction === "reorder") {
-            const updates = (args.updates as Array<{ id: string; parent_agenda_id?: string | null; agenda_level?: number; display_order: number }>) ?? [];
-            for (const u of updates) {
-              const idx = serverItems.findIndex((x) => x.id === u.id);
-              if (idx >= 0) {
-                serverItems[idx] = {
-                  ...serverItems[idx],
-                  ...(u.parent_agenda_id !== undefined ? { parent_agenda_id: u.parent_agenda_id ?? undefined } : {}),
-                  ...(u.agenda_level !== undefined ? { agenda_level: u.agenda_level } : {}),
-                  display_order: u.display_order,
-                };
-                itemRevs.set(u.id, serverRootRev);
-              }
-            }
-            return {
-              ok: true,
-              request_id: req.request_id,
-              operation: op,
-              root_id: "AGD-R1",
-              version_no: 1,
-              tenant_id: "T-1",
-              revision: serverRootRev,
-              status: "committed",
-              data: { revision: serverRootRev },
-            };
-          }
-          if (subAction === "remove") {
-            const targetId = String(args.item_id ?? "");
-            serverItems = serverItems.filter((x) => x.id !== targetId && x.parent_agenda_id !== targetId);
-            itemRevs.delete(targetId);
-            return {
-              ok: true,
-              request_id: req.request_id,
-              operation: op,
-              root_id: "AGD-R1",
-              version_no: 1,
-              tenant_id: "T-1",
-              revision: serverRootRev,
-              status: "committed",
-              data: { revision: serverRootRev },
-            };
-          }
+          const mutation = applyFixtureHierarchyMutation(serverItems, args);
+          serverItems = mutation.items;
+          for (const item of serverItems) itemRevs.set(item.id, serverRootRev);
+          for (const id of mutation.deletedIds) itemRevs.delete(id);
+          return {
+            ok: true, request_id: req.request_id, operation: op, root_id: "AGD-R1",
+            version_no: 1, tenant_id: "T-1", revision: serverRootRev, status: "committed",
+            data: { created_ids: mutation.createdIds, copy_map: mutation.copyMap, deleted_ids: mutation.deletedIds },
+          };
         }
         if (op === "template_confirm") {
           serverRootRev = bumpDecimal(serverRootRev);
@@ -1268,8 +1186,10 @@ describe("Convay Agenda Maker â€” Rev08 FINAL Accelerated Frontend Closure (A1â€
                 ...serverRoot,
                 agenda_studio: {
                   ...readAgendaStudioMetadata(serverRoot),
-                  staged_attachments: stagedList.map((a) => ({
+                  // PostgreSQL draft_read projects the pin identity as "id".
+                  staged_attachments: stagedList.map(({ link_id, ...a }) => ({
                     ...a,
+                    id: link_id,
                     sha256: forceBadShaReadback && a.upload_id === "UPL-1" ? "0".repeat(64) : a.sha256,
                   })),
                 },

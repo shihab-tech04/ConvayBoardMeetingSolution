@@ -756,6 +756,7 @@ describe("Rev25 P0 — C01/C02 Authoritative Draft Register (draft_list)", () =>
             {
               root_id: "AGD-AUTH-1",
               version_no: 1,
+              child_count: 2,
               title: "Authoritative Q1 Treasury Draft",
               reference: "TR-2026-01",
               status: "Draft",
@@ -844,7 +845,9 @@ describe("Rev25 P0 — C01/C02 Authoritative Draft Register (draft_list)", () =>
     await waitFor(() => {
       expect(screen.getAllByText("Authoritative Q1 Treasury Draft").length).toBeGreaterThan(0);
       expect(screen.getAllByText("Approved Legacy Board Item").length).toBeGreaterThan(0);
+      expect(mockRpc.probeCapabilities).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ tenantId: "TNT-1" }));
     });
+    expect(screen.getAllByText(/2 child agendas/).length).toBeGreaterThan(0);
     expect(screen.queryByText("LEAKED GENERIC REGISTRY DRAFT")).toBeNull();
     expect(screen.queryByTestId("studio-draft-list-status")).toBeNull();
 
@@ -887,6 +890,7 @@ describe("Rev25 P0 — C01/C02 Authoritative Draft Register (draft_list)", () =>
     await waitFor(() => {
       const banner = screen.getByTestId("studio-draft-list-status");
       expect(banner.getAttribute("data-status")).toBe("forbidden");
+      expect(mockRpc.probeCapabilities).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ tenantId: "TNT-2" }));
     });
     expect(screen.queryByText("Authoritative Q1 Treasury Draft")).toBeNull();
     expect(screen.queryByText("LEAKED GENERIC REGISTRY DRAFT")).toBeNull();
@@ -1118,11 +1122,19 @@ describe("Rev25 P0 — C15 Atomic meeting_bind_approved_set & Result Recovery", 
   it("OnlineReturnRegisterPage preserves non-final Draft planning state and uses atomic set binding without falsely marking Scheduled", () => {
     const src = readFileSync("src/app/pages/return-register/OnlineReturnRegisterPage.tsx", "utf8");
     expect(src).toContain('const effectiveApprovalStatus = hasStudioAgendaSelection ? "Draft" : approvalStatus;');
-    expect(src).toContain("studioBindReqIdsRef");
-    expect(src).toContain("bindApprovedAgendaVersionSetToMeeting({");
+    const schedule = readFileSync("src/app/pages/return-register/meetingStudioSchedule.ts", "utf8");
+    expect(src).toContain("readDurableActionIntent(scope)");
+    expect(src).toContain("await finalizeStudioSchedule({");
     expect(src).not.toContain("bindApprovedAgendaVersionToMeeting(");
-    expect(src).toContain('preBindStatus !== "Draft"');
-    expect(src).toContain("Final scheduling awaits an authorized meeting finalization contract");
+    expect(src).toContain("c15MeetingScheduleAvailable");
+    expect(schedule).toContain("beginDurableActionIntent(p.scope");
+    expect(schedule).toContain("requestId:intent.requestId");
+    expect(schedule).toContain('d.meeting.approval_status!=="Draft"');
+    expect(schedule).toContain("await bindApprovedAgendaVersionSetToMeeting({");
+    expect(schedule).toContain("scheduleNow:true");
+    expect(schedule).toContain("assertExactScheduledStudioSnapshot(await p.readScheduled()");
+    expect(schedule.indexOf("await p.refresh();")).toBeLessThan(schedule.lastIndexOf("clearDurableActionIntent(p.scope);"));
+    expect(src.indexOf('toast.success("Approved Studio agenda set bound and meeting scheduled.")')).toBeGreaterThan(src.lastIndexOf("await finalizeStudioSchedule({"));
   });
 });
 

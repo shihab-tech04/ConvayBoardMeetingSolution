@@ -226,73 +226,17 @@ describe("Convay Agenda Studio Phase 1 Master Acceptance (P1-01 to P1-30)", () =
     expect(projForTo.displayedItems).toEqual([]);
   });
 
-  it("P1-07/08/25: Validation issues emit fieldKey; Builder->Templates flushes unsaved edits without stale-closure error and focuses missing Governance Body", async () => {
-    const childWithoutCommittee: AgendaSubmission = {
-      ...makeRoot({ committee: "" }),
-      id: "AGD-R1",
-      committee: "",
-      description: "<p>Root saved</p>",
-    };
-    const child1: AgendaSubmission = {
-      ...makeRoot({ committee: "" }),
-      id: "AGD-C1",
-      agenda_id: "AGD-C1",
-      agenda_title: "Budget Item",
-      parent_agenda_id: "AGD-R1",
-      agenda_level: 2,
-      display_order: 1,
-      committee: "Audit Committee",
-      description: "<p>Valid item description</p>",
-    };
-
-    const mgr = new ScopedComposerStateManager();
-    const valRes = validateBuilderStage({
-      root: childWithoutCommittee,
-      activeChildren: [child1],
-      composerManager: mgr,
-      businessVersion: 1,
-      docLinks: [],
-      documents: [],
-      userScope: { userId: "USR-MAKER" },
-    });
-    expect(valRes.valid).toBe(false);
-    expect(valRes.issues[0]).toEqual(
-      expect.objectContaining({ itemId: "AGD-R1", fieldKey: "committee" }),
-    );
-
-    // Render AgendaItemContextPanel with validationFocus -> Governance Fields expands and committee shows aria-invalid + inline alert
-    render(
-      <AgendaItemContextPanel
-        selectedItem={childWithoutCommittee}
-        selectedSerial="0"
-        isRootSelected={true}
-        editable={true}
-        locale="en"
-        activeUsers={testUsers}
-        governanceBodyOptions={["Audit Committee"]}
-        itemLinks={[]}
-        documents={sampleDocs}
-        versions={sampleVersions}
-        saving={false}
-        docBusy={false}
-        validationFocus={{
-          itemId: "AGD-R1",
-          fieldKey: "committee",
-          message: "Root agenda requires a Governance Body.",
-          nonce: 1,
-        }}
-        onSaveItemFields={vi.fn().mockResolvedValue(true)}
-        onUploadDocument={vi.fn()}
-        onToggleDocumentLink={vi.fn()}
-        onUnlinkDocument={vi.fn()}
-        onPreviewDocument={vi.fn()}
-      />,
-    );
-
-    const committeeSelect = document.querySelector('[data-field-key="committee"]') as HTMLSelectElement;
-    expect(committeeSelect).toBeTruthy();
-    expect(committeeSelect.getAttribute("aria-invalid")).toBe("true");
-    expect(screen.getByText("Root agenda requires a Governance Body.")).toBeTruthy();
+  it("proceeds without root governance and identifies incomplete agenda items", () => {
+    const root = { ...makeRoot({ committee: "" }), id: "AGD-R1", committee: "", meeting_type: "", submitting_division: "" };
+    const child = { ...makeRoot({ committee: "" }), id: "AGD-C1", agenda_title: "Budget Item",
+      parent_agenda_id: "AGD-R1", agenda_level: 2, display_order: 1, description: "<p>Valid item description</p>" };
+    const args = { root, activeChildren: [child], composerManager: new ScopedComposerStateManager(),
+      businessVersion: 1, docLinks: [], documents: [], userScope: { userId: "USR-MAKER" } };
+    expect(validateBuilderStage(args).valid).toBe(true);
+    const incomplete = validateBuilderStage({ ...args, activeChildren: [{ ...child, description: "" }] });
+    expect(incomplete.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ itemId: "AGD-C1", fieldKey: "description" }),
+    ]));
   });
 
   it("P1-08/10/14: Dirty save-and-continue avoids stale closure and failed template write blocks transition to Send", async () => {
@@ -646,6 +590,7 @@ describe("Convay Agenda Studio Phase 1 Master Acceptance (P1-01 to P1-30)", () =
     expect(screen.queryByRole("button", { name: "Back to Register" })).toBeNull();
     // Builder close X button replaces "Register" back button & uses Bengali localized labels
     expect(screen.getByRole("button", { name: "বন্ধ করুন" })).toBeTruthy();
-    expect(container.querySelectorAll('[data-unified-composer="true"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-unified-composer="true"]')).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "আইটেম যোগ করুন" })).toBeTruthy();
   });
 });

@@ -395,7 +395,7 @@ export function AgendaItemContextPanel({
   const handleSaveMetadata = async () => {
     if (!editable) return;
     const errs: Record<string, string> = {};
-    const durErr = validateAgendaDuration(metaDraft.duration_mins, !isRootSelected);
+    const durErr = validateAgendaDuration(metaDraft.duration_mins, false);
     if (durErr) errs.duration_mins = durErr;
     const dateErr = validatePreferredAgendaDate(metaDraft.preferred_meeting_date);
     if (dateErr) errs.preferred_meeting_date = dateErr;
@@ -623,26 +623,26 @@ export function AgendaItemContextPanel({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setFieldsExpanded((f) => !f)}
-          aria-expanded={fieldsExpanded}
-          style={{
-            border: "none",
-            backgroundColor: "transparent",
-            color: "var(--color-primary)",
-            fontSize: "0.75rem",
-            fontWeight: 600,
-            cursor: "pointer",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 3,
-            padding: "2px 4px",
-          }}
-        >
-          {fieldsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          <span>{locale === "bn" ? "গভর্ন্যান্স ফিল্ডসমূহ" : "Governance Fields"}</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setFieldsExpanded((f) => !f)}
+            aria-expanded={fieldsExpanded}
+            style={{
+              border: "none",
+              backgroundColor: "transparent",
+              color: "var(--color-primary)",
+              fontSize: "0.75rem",
+              fontWeight: 600,
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 3,
+              padding: "2px 4px",
+            }}
+          >
+            {fieldsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <span>{locale === "bn" ? "আইটেমের তথ্য" : "Item details"}</span>
+          </button>
       </div>
 
       {/* Fail-closed C05 Private Upload Staging Notice (never falls back to public Document Library upload) */}
@@ -923,7 +923,11 @@ export function AgendaItemContextPanel({
             />
             <MiniSelect
               fieldKey="presenter_user_id"
-              label={locale === "bn" ? "উপস্থাপক" : "Presenter"}
+              label={
+                isRootSelected
+                  ? locale === "bn" ? "উপস্থাপক *" : "Presenter *"
+                  : locale === "bn" ? "উপস্থাপক" : "Presenter"
+              }
               value={uLabel(metaDraft.presenter_user_id)}
               options={userNameOpts}
               error={fieldErrors.presenter_user_id}
@@ -948,7 +952,7 @@ export function AgendaItemContextPanel({
             />
             <MiniField
               fieldKey="duration_mins"
-              label={`${locale === "bn" ? "সময়কাল (মিনিট)" : "Duration (min)"}${!isRootSelected ? " *" : ""}`}
+              label={locale === "bn" ? "সময়কাল (মিনিট)" : "Duration (min)"}
               value={metaDraft.duration_mins}
               error={fieldErrors.duration_mins}
               disabled={!editable}
@@ -1034,6 +1038,7 @@ function MiniField({
       <input
         data-field-key={fieldKey}
         aria-invalid={Boolean(error)}
+        inputMode={fieldKey === "duration_mins" ? "numeric" : undefined}
         type={type}
         value={value}
         disabled={disabled}

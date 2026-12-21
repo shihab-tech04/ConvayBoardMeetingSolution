@@ -1,3 +1,4 @@
+import { applyFixtureHierarchyMutation } from "./helpers/agendaStudioHierarchyFixture";
 import React from "react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, renderHook, act } from "@testing-library/react";
@@ -710,26 +711,12 @@ describe("Convay Agenda Maker Phase 1 Gemini Master — Rev04 Continuous Closure
           };
         }
         if (op === "item_mutate") {
-          const subAction = req.args?.sub_action;
-          if (subAction === "duplicate") {
-            const ops = (req.args?.operations as Array<{ payload: AgendaSubmission }>) ?? [];
-            const newNodes = ops.map((o) => o.payload).filter(Boolean);
-            items.push(...newNodes);
-            rootRev += 1n;
-            return { ok: true, request_id: req.request_id, revision: rootRev.toString(), data: { mutated: true } };
-          }
-          if (subAction === "remove") {
-            const targetId = String(req.args?.item_id ?? "");
-            const rmIds = new Set(targetId ? [targetId] : ((req.args?.remove_ids as string[]) ?? []));
-            const filtered = items.filter((it) => !rmIds.has(it.id));
-            items.length = 0;
-            items.push(...filtered);
-            const filteredLinks = links.filter((l) => !rmIds.has(l.agenda_id));
-            links.length = 0;
-            links.push(...filteredLinks);
-            rootRev += 1n;
-            return { ok: true, request_id: req.request_id, revision: rootRev.toString(), data: { mutated: true } };
-          }
+          const mutation = applyFixtureHierarchyMutation(items, req.args);
+          items = mutation.items;
+          links = links.filter((link) => !mutation.deletedIds.includes(link.agenda_id));
+          rootRev += 1n;
+          return { ok: true, request_id: req.request_id, revision: rootRev.toString(),
+            data: { created_ids: mutation.createdIds, copy_map: mutation.copyMap, deleted_ids: mutation.deletedIds } };
         }
         return { ok: false, code: "UNAVAILABLE", message: "none", retryable: false };
       }),

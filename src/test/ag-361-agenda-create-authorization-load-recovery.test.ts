@@ -14,6 +14,10 @@ describe("AG-361 — authorized agenda creation and load recovery", () => {
   it("does not expose the Add Agenda action to read-only users or on failed loads", () => {
     expect(page).toContain('activeView === "all" && hasPermission("create") && !registry.error');
     expect(page).toContain('if (registry.loading || registry.error)');
+    expect(page).toContain("disabled={!agendaStudioCreateReady}");
+    expect(page).toContain("if (!agendaStudioCreateReady)");
+    expect(page).toContain('role="status"');
+    expect(page).toContain("createUnavailableNotice");
     expect(page).toContain("setModalOpen(true)");
   });
 

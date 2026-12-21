@@ -719,7 +719,12 @@ describe("Rev23 — Mounted AgendaComposerWorkspace Logout/Switch/Unmount Async 
 describe("Rev23 — Consumer Closure Guards (C15 Scheduling, C16 Promotion, Live Room Governance)", () => {
   it("OnlineReturnRegisterPage gates Studio agenda scheduling on C15 capability before any write and binds via atomic bindApprovedAgendaVersionSetToMeeting", () => {
     const src = readFileSync("src/app/pages/return-register/OnlineReturnRegisterPage.tsx", "utf8");
-    expect(src).toContain("bindApprovedAgendaVersionSetToMeeting");
+    const schedule = readFileSync("src/app/pages/return-register/meetingStudioSchedule.ts", "utf8");
+    expect(src).toContain("await finalizeStudioSchedule({");
+    expect(src).toContain("c15MeetingScheduleAvailable");
+    expect(schedule).toContain("await bindApprovedAgendaVersionSetToMeeting({");
+    expect(schedule).toContain("scheduleNow:true");
+    expect(schedule).toContain("assertExactScheduledStudioSnapshot(await p.readScheduled()");
     expect(src).toContain("c15MeetingBindSetAvailable");
     expect(src).toContain("studioAgendaBindings");
     // Fail-closed capability probe occurs BEFORE executeDurableMeetingSubmission

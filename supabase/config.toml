@@ -5,3 +5,22 @@ verify_jwt = true
 # This endpoint handles both authenticated hosts and anonymous capability-link guests.
 # The function validates host JWTs itself and validates guest links on every action.
 verify_jwt = false
+
+[functions.convay-agenda-transfer]
+# Opaque expiring transfer capability is checked on every GET/PUT by the service.
+verify_jwt = false
+
+[functions.convay-agenda-verify]
+# The endpoint independently verifies the authenticated bearer with GoTrue.
+verify_jwt = true
+
+[functions.convay-agenda-publication]
+# Service-only worker: exact service bearer is independently checked by the endpoint.
+verify_jwt = false
+
+[functions.convay-agenda-submit]
+# Authenticated trusted submission. The gateway also validates the user bearer.
+verify_jwt = true
+
+[functions.convay-agenda-ai]
+verify_jwt = true

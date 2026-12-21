@@ -223,6 +223,8 @@ export interface AgendaStudioRpcRequest<TArgs = Record<string, unknown>> {
   /** Mandatory positive decimal string on mutations (null on create/read/capabilities/result) */
   expected_revision?: string | null;
   args: TArgs;
+  /** Client-only frozen locale, serialized outside the SQL request by C07 transport. */
+  submission_locale?: "en" | "bn";
 }
 
 export interface AgendaStudioRpcSuccess<TData = Record<string, unknown>> {
@@ -253,6 +255,7 @@ export interface AgendaStudioRpcFailure {
   field?: string;
   item_id?: string;
   retryable: boolean;
+  cause?: "session" | "permission" | "input" | "network" | "server";
   classification?: AgendaStudioFailureClassification;
   authoritative_noncommit?: boolean;
 }
@@ -325,6 +328,8 @@ export interface AgendaStudioBackendCapabilities {
   c07SubmitAvailable: boolean;
   /** Phase 2 C07 dual-role explicit self-approval RPC availability */
   c07SelfApproveAvailable?: boolean;
+  /** Server confirms atomic self-approval is a mode of send_submit, not a separate write route. */
+  c07AtomicSelfApproveAvailable?: boolean;
   /** Phase 2 C08 review decision / self-approve authoritative RPC availability */
   c08DecideAvailable: boolean;
   /** Phase 2 C09 scoped comments/replies authoritative RPC availability */
@@ -341,6 +346,8 @@ export interface AgendaStudioBackendCapabilities {
   c15MeetingBindAvailable?: boolean;
   /** Phase 3 C15 atomic ordered-set meeting binding RPC availability */
   c15MeetingBindSetAvailable?: boolean;
+  /** Explicit backend authorization for atomic binding plus scheduling. */
+  c15MeetingScheduleAvailable?: boolean;
   /** Phase 3 C16 temporary live agenda promotion RPC availability */
   c16TempPromoteAvailable?: boolean;
   /** Exact declared operation list from server */
@@ -366,6 +373,7 @@ export const DEFAULT_FAIL_CLOSED_CAPABILITIES: AgendaStudioBackendCapabilities =
   templateHashConfirmationAvailable: false,
   c07SubmitAvailable: false,
   c07SelfApproveAvailable: false,
+  c07AtomicSelfApproveAvailable: false,
   c08DecideAvailable: false,
   c09CommentsAvailable: false,
   c10VersionCreateAvailable: false,
@@ -374,6 +382,7 @@ export const DEFAULT_FAIL_CLOSED_CAPABILITIES: AgendaStudioBackendCapabilities =
   c14NotificationsAvailable: false,
   c15MeetingBindAvailable: false,
   c15MeetingBindSetAvailable: false,
+  c15MeetingScheduleAvailable: false,
   c16TempPromoteAvailable: false,
   studioRpcOperations: [],
   trustedStorageOrigins: [],
@@ -967,7 +976,7 @@ export interface AgendaStudioRpcTransport {
   ): Promise<AgendaStudioRpcEnvelope<TData>>;
   probeCapabilities(
     scopeKey: string,
-    options?: { signal?: AbortSignal; forceRetry?: boolean },
+    options?: { signal?: AbortSignal; forceRetry?: boolean; tenantId?: string },
   ): Promise<AgendaStudioBackendCapabilities>;
   resetCapabilityCache(scopeKey?: string): void;
 }
@@ -1011,6 +1020,124 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return Boolean(v && typeof v === "object" && !Array.isArray(v));
 }
 
+type DraftSaveBatchNormalization =
+  | { ok: true; args: Record<string, unknown> }
+  | { ok: false; message: string };
+
+/**
+ * The composer builds the same registry-operation envelope used by the legacy
+ * batch writer. The Agenda Studio SQL RPC deliberately accepts only its
+ * narrower `items`/`cover` contract. Translate at the transport boundary so
+ * neither the UI nor the database has to accept the other's private shape.
+ */
+function normalizeDraftSaveBatchArgs(
+  args: Record<string, unknown>,
+  rootId: string | null | undefined,
+): DraftSaveBatchNormalization {
+  if (!("operations" in args)) return { ok: true, args };
+  if ("items" in args || "cover" in args) {
+    return { ok: false, message: "Draft save cannot mix composer operations with SQL item patches." };
+  }
+  if (Object.keys(args).some((key) => key !== "operations")) {
+    return { ok: false, message: "Draft save contains unsupported composer arguments." };
+  }
+
+  const operations = args.operations;
+  if (!Array.isArray(operations) || operations.length === 0) {
+    return { ok: false, message: "Draft save requires at least one agenda item operation." };
+  }
+
+  const seenIds = new Set<string>();
+  const items: Array<{ item_id: string; expected_revision: string; field_patch: Record<string, unknown> }> = [];
+  let cover: Record<string, string> | undefined;
+
+  for (const operation of operations) {
+    if (
+      !isPlainObject(operation) ||
+      Object.keys(operation).some((key) => !["entity_key", "action", "record_id", "expected_revision", "payload"].includes(key)) ||
+      operation.entity_key !== "bms.agenda" ||
+      operation.action !== "update" ||
+      typeof operation.record_id !== "string" ||
+      operation.record_id.trim() === "" ||
+      !isValidRevisionDecimalString(operation.expected_revision) ||
+      !isPlainObject(operation.payload)
+    ) {
+      return { ok: false, message: "Draft save contains an invalid agenda item operation." };
+    }
+
+    const itemId = operation.record_id;
+    if (seenIds.has(itemId)) {
+      return { ok: false, message: "Draft save contains duplicate agenda item operations." };
+    }
+    seenIds.add(itemId);
+
+    const payload = operation.payload;
+    const { updated_at: _clientTimestamp, agenda_studio: studioMetadata, ...fieldPatch } = payload;
+    // The governance label is a display value. SQL derives it from the
+    // authorized body ID, and rejects it as a client-writable field.
+    if ("committee" in fieldPatch) {
+      if (itemId !== rootId || !("governance_body_id" in fieldPatch)) {
+        return { ok: false, message: "A governance label requires the root governance body ID." };
+      }
+      delete fieldPatch.committee;
+    }
+    if (studioMetadata !== undefined) {
+      if (itemId !== rootId || !isPlainObject(studioMetadata)) {
+        return { ok: false, message: "Only the agenda root may include Studio cover metadata." };
+      }
+      const nextCover: Record<string, string> = {};
+      for (const key of ["subject", "message"] as const) {
+        const value = studioMetadata[key];
+        if (value !== undefined) {
+          if (typeof value !== "string") {
+            return { ok: false, message: `Draft cover ${key} must be text.` };
+          }
+          nextCover[key] = value;
+        }
+      }
+      if (Object.keys(nextCover).length > 0) cover = nextCover;
+    }
+
+    items.push({
+      item_id: itemId,
+      expected_revision: operation.expected_revision,
+      field_patch: fieldPatch,
+    });
+  }
+
+  return {
+    ok: true,
+    args: {
+      items,
+      ...(cover ? { cover } : {}),
+    },
+  };
+}
+
+const SETUP_FIELD_KEYS = [
+  "governance_body_id", "meeting_type", "agenda_category", "submitting_division",
+  "owner_user_id", "presenter_user_id", "purpose", "priority", "confidentiality",
+  "voting_required", "estimated_duration", "preferred_meeting_date", "proposed_decision",
+  "financial_impact", "background_summary",
+] as const;
+
+/** Translate the editor's setup into the server's atomic field and recipient contract. */
+export function normalizeAgendaSetupArgs(setup: Record<string, unknown>, creating: boolean): Record<string, unknown> {
+  const meta = isPlainObject(setup.agenda_studio) ? setup.agenda_studio : {};
+  const ids = (rows: unknown) => Array.isArray(rows) ? rows.map(row => row?.user_id) : null;
+  const fields: Record<string, unknown> = {};
+  for (const key of SETUP_FIELD_KEYS) if (key in setup) fields[key] = setup[key];
+  const reference = creating && setup.agenda_reference === setup.id ? "" : setup.agenda_reference;
+  return {
+    title: setup.agenda_title,
+    to_user_ids: ids(meta.recipients_to),
+    cc_user_ids: ids(meta.recipients_cc),
+    ...(Object.keys(fields).length || "agenda_reference" in setup
+      ? { fields, reference: typeof reference === "string" ? reference : "" }
+      : {}),
+  };
+}
+
 const COMMITTED_LOOKUP_STATUSES = new Set(["committed", "completed", "no_op", "unchanged"]);
 const DEFINITIVE_NONCOMMIT_LOOKUP_STATUSES = new Set([
   "rejected",
@@ -1039,6 +1166,31 @@ export function createAgendaStudioRpcClient(
     request: AgendaStudioRpcRequest,
     signal?: AbortSignal,
   ): Promise<AgendaStudioRpcEnvelope<TData>> {
+    if (operation === "draft_save_batch" && isPlainObject(request.args)) {
+      const normalized = normalizeDraftSaveBatchArgs(request.args, request.root_id);
+      if (!normalized.ok) {
+        return {
+          ok: false,
+          request_id: request.request_id,
+          code: "VALIDATION",
+          message: normalized.message,
+          retryable: false,
+          classification: "pre_dispatch_validation",
+          authoritative_noncommit: true,
+        };
+      }
+      if (normalized.args !== request.args) request = { ...request, args: normalized.args };
+    }
+
+    // The database assigns root identity. Setup fields and recipients are saved together.
+    const setup = operation === "setup_create" && isPlainObject(request.args.agenda) ? request.args.agenda
+      : operation === "setup_update" && isPlainObject(request.args.updates) ? request.args.updates : null;
+    if (setup && isPlainObject(setup.agenda_studio)) {
+      request = { ...request,
+        ...(operation === "setup_create" ? { root_id: null, version_no: null } : {}),
+        args: normalizeAgendaSetupArgs(setup, operation === "setup_create"),
+      };
+    }
     // R2-02: Enforce RFC 4122 UUID request_id
     if (!isValidUuid(request.request_id)) {
       return {
@@ -1101,12 +1253,27 @@ export function createAgendaStudioRpcClient(
 
     let res: Response;
     try {
-      res = await convayAuth.authenticatedRequest(rpcPath, {
+      // Only evidence-bearing C05 writes use the authenticated Edge verifier.
+      // All other operations, including durable receipt recovery, retain A09.
+      // Custom injected RPC paths used by existing tests/integrations stay intact.
+      const verifiedTransfer =
+        operation === "attachment_complete" ||
+        (operation === "attachment_link" && request.args?.origin === "library");
+      const defaultRpc = rpcPath === "/rest/v1/rpc/convay_agenda_studio";
+      const trustedSubmit = defaultRpc && operation === "send_submit";
+      const { submission_locale: submissionLocale, ...wireRequest } = request;
+      if (trustedSubmit && submissionLocale !== "en" && submissionLocale !== "bn") {
+        return { ok: false, request_id: request.request_id, code: "VALIDATION", message: "Explicit frozen submission locale is required.", retryable: false, classification: "pre_dispatch_validation", authoritative_noncommit: true };
+      }
+      const endpoint = trustedSubmit ? "/functions/v1/convay-agenda-submit"
+        : verifiedTransfer && defaultRpc ? "/functions/v1/convay-agenda-verify" : rpcPath;
+      res = await convayAuth.authenticatedRequest(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           p_operation: operation,
-          p_request: request,
+          p_request: wireRequest,
+          ...(trustedSubmit ? { p_locale: submissionLocale } : {}),
         }),
         signal,
       });
@@ -1116,6 +1283,7 @@ export function createAgendaStudioRpcClient(
       return {
         ok: false,
         code: isMutationOrResult ? "UNKNOWN_COMMIT" : "NETWORK",
+        ...(setup ? { cause: "network" as const } : {}),
         message: aborted
           ? isMutationOrResult
             ? "Request was aborted after dispatch; commit outcome is unknown."
@@ -1157,12 +1325,25 @@ export function createAgendaStudioRpcClient(
                     ? `Server error (${res.status}) calling Agenda Studio RPC; commit status is uncertain.`
                     : `Agenda Studio RPC failed (${res.status}).`;
 
+      // A structured PostgREST rejection is different from a bare proxy error.
+      // No echoed UUID is invented. The coordinator retains uncertain requests.
+      if (setup && typeof errObj.message === "string" && !("committed" in errObj) && !("data" in errObj) &&
+          !("request_id" in errObj) && !("ok" in errObj)) {
+        const cause = res.status === 401 && ["PGRST301","PGRST303","42501"].includes(String(errObj.code)) ? "session"
+          : res.status === 403 && errObj.code === "42501" ? "permission"
+          : res.status === 400 && ["22023","22P02"].includes(String(errObj.code)) ? "input" : null;
+        if (cause) return { ok: false, code: cause === "input" ? "VALIDATION" : "FORBIDDEN", cause,
+          message: cause === "session" ? "Sign in again." : cause === "permission" ? "Agenda creation denied." : "Check agenda details.",
+          retryable: false, classification: "authoritative_definitive_noncommit", authoritative_noncommit: true };
+      }
+
       // Rev08 A2: Bare non-2xx HTTP responses on mutations (including HTTP 409 {code:"40001"} or HTTP 400 {})
       // NEVER prove non-commit and NEVER fabricate server request_id. Always fail closed as UNKNOWN_COMMIT!
       if (isMutation) {
         return {
           ok: false,
           ...(echoedServerRequestId ? { request_id: echoedServerRequestId } : {}),
+          ...(setup && res.status >= 500 ? { cause: "server" as const } : {}),
           code: "UNKNOWN_COMMIT",
           message:
             typeof errObj.message === "string" && errObj.message.trim()
@@ -1869,6 +2050,11 @@ export function createAgendaStudioRpcClient(
     expectedVersionNo?: number | null,
     tenantId?: string | null,
   ): Promise<AgendaStudioRpcEnvelope<TData>> {
+    if (expectedOperation === "setup_create") {
+      // Recover by the immutable actor-scoped receipt even before root assignment.
+      rootId = null;
+      expectedVersionNo = null;
+    }
     const normalizedTenant = typeof tenantId === "string" && tenantId.trim() ? tenantId.trim() : undefined;
     return invoke<TData>(
       "result",
@@ -1892,7 +2078,7 @@ export function createAgendaStudioRpcClient(
 
   async function probeCapabilities(
     scopeKey: string,
-    options?: { signal?: AbortSignal; forceRetry?: boolean },
+    options?: { signal?: AbortSignal; forceRetry?: boolean; tenantId?: string },
   ): Promise<AgendaStudioBackendCapabilities> {
     const forceRetry = Boolean(options?.forceRetry);
     if (!forceRetry) {
@@ -1931,7 +2117,9 @@ export function createAgendaStudioRpcClient(
           private_upload_staging?: boolean;
           template_hash_confirmation?: boolean;
           phase2_workflow_enabled?: boolean;
+          atomic_self_approval?: boolean;
           phase3_lifecycle_enabled?: boolean;
+          phase3_meeting_schedule_enabled?: boolean;
           trusted_storage_origins?: string[];
           storage_origins?: string[];
           signed_url_requires_expiry?: boolean;
@@ -1942,6 +2130,7 @@ export function createAgendaStudioRpcClient(
             request_id: reqId,
             root_id: null,
             expected_revision: null,
+            ...(options?.tenantId ? { tenant_id: options.tenantId } : {}),
             args: {},
           },
           localController.signal,
@@ -2020,7 +2209,8 @@ export function createAgendaStudioRpcClient(
 
           const hasC07 = phase2Confirmed && opSet.has("send_submit");
           const hasC08 = phase2Confirmed && hasC07 && opSet.has("review_decision");
-          const hasC07SelfApprove = hasC07 && hasC08 && opSet.has("self_approve");
+          const hasAtomicSelfApprove = hasC07 && hasC08 && res.data.atomic_self_approval === true;
+          const hasC07SelfApprove = hasC07 && hasC08 && (opSet.has("self_approve") || hasAtomicSelfApprove);
           const hasC09 =
             phase2Confirmed &&
             hasC07 &&
@@ -2055,6 +2245,7 @@ export function createAgendaStudioRpcClient(
             templateHashConfirmationAvailable: hasC06,
             c07SubmitAvailable: hasC07,
             c07SelfApproveAvailable: hasC07SelfApprove,
+            c07AtomicSelfApproveAvailable: hasAtomicSelfApprove,
             c08DecideAvailable: hasC08,
             c09CommentsAvailable: hasC09,
             c10VersionCreateAvailable: hasC10Create,
@@ -2063,6 +2254,7 @@ export function createAgendaStudioRpcClient(
             c14NotificationsAvailable: hasC14,
             c15MeetingBindAvailable: hasC15,
             c15MeetingBindSetAvailable: hasC15Set,
+            c15MeetingScheduleAvailable: hasC15Set && res.data.phase3_meeting_schedule_enabled === true,
             c16TempPromoteAvailable: hasC16,
             studioRpcOperations: ops,
             trustedStorageOrigins,

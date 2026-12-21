@@ -481,6 +481,9 @@ export function DocumentLibraryPage() {
   }, [setSearchParams]);
 
 
+  const docDataLoading = Boolean(registry.loading);
+  const docDataError = registry.error ?? null;
+
   // ── Render ─────────────────────────────────────────────────────────────────
 
   return (
@@ -495,19 +498,41 @@ export function DocumentLibraryPage() {
           </p>
         </div>
         <div className="table-page__actions">
-          <Button variant="primary" size="lg" leadingIcon={FilePlus} onClick={() => setComposerOpen(true)}>Add Document</Button>
+          <Button variant="primary" size="lg" leadingIcon={FilePlus} disabled={docDataLoading || Boolean(docDataError)} onClick={() => setComposerOpen(true)}>Add Document</Button>
         </div>
       </div>
 
       {/* ── Summary Cards ── */}
       <div className="doc-lib__cards">
-        <StatCard icon={BarChart2}     value={String(totalCount)}          label="Total Documents"     tone="primary"                                onClick={() => handleCardFilter("all")}             selected={tab === "all" && appliedFilters.has_unresolved_comments !== "true"} />
-        <StatCard icon={Clock}         value={String(needsAttentionCount)} label="Needs My Attention"  tone="warning"                                onClick={() => handleCardFilter("needs-attention")} selected={tab === "needs-attention"} />
-        <StatCard icon={Globe}         value={String(publishedCount)}      label="Published"           tone="success"                                onClick={() => handleCardFilter("published")}       selected={tab === "published"} />
-        <StatCard icon={MessageSquare} value={String(commentCount)}        label="Unresolved Comments" tone={commentCount > 0 ? "error" : "neutral"} onClick={handleCommentsCardFilter}                  selected={appliedFilters.has_unresolved_comments === "true"} />
+        <StatCard icon={BarChart2}     loading={docDataLoading} value={docDataError ? "—" : String(totalCount)}          label="Total Documents"     tone="primary"                                onClick={docDataLoading || docDataError ? undefined : () => handleCardFilter("all")}             selected={tab === "all" && appliedFilters.has_unresolved_comments !== "true"} />
+        <StatCard icon={Clock}         loading={docDataLoading} value={docDataError ? "—" : String(needsAttentionCount)} label="Needs My Attention"  tone="warning"                                onClick={docDataLoading || docDataError ? undefined : () => handleCardFilter("needs-attention")} selected={tab === "needs-attention"} />
+        <StatCard icon={Globe}         loading={docDataLoading} value={docDataError ? "—" : String(publishedCount)}      label="Published"           tone="success"                                onClick={docDataLoading || docDataError ? undefined : () => handleCardFilter("published")}       selected={tab === "published"} />
+        <StatCard icon={MessageSquare} loading={docDataLoading} value={docDataError ? "—" : String(commentCount)}        label="Unresolved Comments" tone={commentCount > 0 && !docDataError ? "error" : "neutral"} onClick={docDataLoading || docDataError ? undefined : handleCommentsCardFilter}                  selected={appliedFilters.has_unresolved_comments === "true"} />
       </div>
 
       {/* ── Table ── */}
+      {docDataLoading || docDataError ? (
+        <section
+          className="dash-compact-card"
+          role={docDataError ? "alert" : "status"}
+          aria-live={docDataError ? "assertive" : "polite"}
+          style={{ padding: 24, display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 12 }}
+        >
+          <h2 style={{ fontSize: 16, fontWeight: 600, color: "var(--color-text-primary)" }}>
+            {docDataError ? "Documents could not be loaded" : "Loading documents"}
+          </h2>
+          <p style={{ fontSize: 14, color: "var(--color-text-secondary)" }}>
+            {docDataError
+              ? `The document library cannot show reliable results until Supabase records are available. ${docDataError}`
+              : "Retrieving board documents and linked agenda references."}
+          </p>
+          {docDataError && registry.refresh && (
+            <Button type="button" variant="primary" size="sm" onClick={() => void registry.refresh?.()}>
+              Retry loading
+            </Button>
+          )}
+        </section>
+      ) : (
       <UnifiedDataTable
         title="Documents"
         countLabel="documents"
@@ -543,6 +568,7 @@ export function DocumentLibraryPage() {
         emptyLabel={TAB_EMPTY[tab] ?? "No documents found."}
         filteredEmptyLabel="No matching documents. Try adjusting your search or filters."
       />
+      )}
 
       {/* ── Details Drawer ── */}
       <DocumentDetailsDrawer

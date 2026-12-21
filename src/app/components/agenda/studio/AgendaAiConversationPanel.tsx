@@ -7,17 +7,24 @@ import {
   Copy,
   CornerDownRight,
   RefreshCw,
+  Settings,
   Sparkles,
   Trash2,
 } from "lucide-react";
 import { Button } from "../../buttons/Button";
 import {
   AGENDA_AI_QUICK_ACTIONS,
+  isAiPermittedConfidentiality,
   resolveEffectiveAiCapabilities,
   type AgendaAiAction,
   type AgendaAiCapabilityStatus,
   type AgendaAiContextScope,
 } from "./agendaAiAdapter";
+import {
+  isLiveWebOrCurrentFactsQuestion,
+  parseSafeAiMarkdownBlocks,
+  type SafeAiInlineToken,
+} from "./agendaAiMarkdown";
 import {
   hasSuggestionBaselineDrift,
   isSuggestionContextCurrent,
@@ -36,6 +43,7 @@ export interface ChatTurn {
     action: AgendaAiAction;
     message: string;
     contextScope: AgendaAiContextScope;
+    modelKey?: string;
   };
 }
 
@@ -48,6 +56,8 @@ export interface AgendaAiConversationPanelProps {
   editable: boolean;
   locale: AgendaUiLocale;
   mode?: "write" | "ai";
+  itemConfidentiality?: string;
+  fullAgendaAiEligible?: boolean;
   writeHtml: string;
   aiCap: AgendaAiCapabilityStatus;
   aiCapLoaded: boolean;
@@ -64,7 +74,7 @@ export interface AgendaAiConversationPanelProps {
   onRunQuickAction: (action: AgendaAiAction, promptTemplate: string) => void;
   onApplySuggestion: (turn: ChatTurn, behavior: "replace" | "insert", opts?: { allowDrifted?: boolean }) => void;
   onDiscardSuggestion: (turnId: string) => void;
-  onRetryRequest: (action: AgendaAiAction, message: string) => void;
+  onRetryRequest: (action: AgendaAiAction, message: string, contextScope?: AgendaAiContextScope, modelKey?: string) => void;
 }
 
 export function AgendaAiConversationPanel({
@@ -76,6 +86,8 @@ export function AgendaAiConversationPanel({
   editable,
   locale,
   mode = "write",
+  itemConfidentiality,
+  fullAgendaAiEligible = true,
   writeHtml,
   aiCap,
   aiCapLoaded,
@@ -97,7 +109,9 @@ export function AgendaAiConversationPanel({
   const copy = AGENDA_STUDIO_COPY[locale].builder;
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
+  const settingsRef = useRef<HTMLDivElement>(null);
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [unlockedDriftByTurnId, setUnlockedDriftByTurnId] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -128,30 +142,54 @@ export function AgendaAiConversationPanel({
     };
   }, [moreActionsOpen]);
 
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (settingsRef.current && !settingsRef.current.contains(e.target as Node)) {
+        setSettingsOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSettingsOpen(false);
+    };
+    document.addEventListener("mousedown", onOutside);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [settingsOpen]);
+
   const effectiveCap = resolveEffectiveAiCapabilities(aiCap);
+  const confidentialityAllowed = isAiPermittedConfidentiality(itemConfidentiality);
   const permittedActions = AGENDA_AI_QUICK_ACTIONS.filter((qa) =>
     effectiveCap.permittedActions.includes(qa.action),
   );
-  const primaryActions = permittedActions.slice(0, 2);
-  const overflowActions = permittedActions.slice(2);
+  const PRIMARY_ORDER: AgendaAiAction[] = ["draft_description", "improve_writing", "summarize"];
+  const primaryActions = PRIMARY_ORDER
+    .map((act) => permittedActions.find((qa) => qa.action === act))
+    .filter((qa): qa is (typeof permittedActions)[number] => Boolean(qa));
+  const primarySet = new Set(primaryActions.map((qa) => qa.action));
+  const overflowActions = permittedActions.filter((qa) => !primarySet.has(qa.action));
   const canUseCurrentItem = effectiveCap.permittedContextScopes.includes("current_item");
-  const canUseFullAgenda = effectiveCap.permittedContextScopes.includes("full_agenda");
+  const canUseFullAgenda = effectiveCap.permittedContextScopes.includes("full_agenda") && fullAgendaAiEligible;
   const canUseAttachments =
     effectiveCap.attachmentAnalysisEnabled &&
     effectiveCap.permittedContextScopes.includes("attachments_authorized");
-  const canInvokeQuickActions = effectiveCap.canInvokeAny && permittedActions.length > 0;
-  const activeContextScopeValue = effectiveCap.permittedContextScopes.includes(contextScope)
-    ? contextScope
-    : effectiveCap.permittedContextScopes[0];
+  const canInvokeQuickActions =
+    effectiveCap.canInvokeAny && permittedActions.length > 0 && confidentialityAllowed;
   const isSelectedContextPermitted =
-    effectiveCap.permittedContextScopes.includes(contextScope);
+    effectiveCap.permittedContextScopes.includes(contextScope) && (contextScope !== "full_agenda" || fullAgendaAiEligible);
+  const activeContextScopeValue = isSelectedContextPermitted ? contextScope : undefined;
+  const hasLiveWebQuestion = messages.some(
+    (m) => m.role === "user" && isLiveWebOrCurrentFactsQuestion(m.text),
+  );
 
-  const shouldExpandConversation = messages.length > 0 || streaming;
   return (
     <div
       style={{
-        flex: shouldExpandConversation ? "1 1 0%" : "0 0 auto",
-        overflowY: shouldExpandConversation ? "auto" : "visible",
+        flex: "1 1 0%",
+        overflowY: "auto",
         padding: "10px 14px",
         display: "flex",
         flexDirection: "column",
@@ -159,81 +197,154 @@ export function AgendaAiConversationPanel({
         minHeight: 0,
       }}
     >
-      {/* Compact 1-Line AI Context & Capability Strip — only shown when AI is available or user is inspecting AI mode */}
+      {/* Compact 1-Line AI Header Strip with collapsible Settings popover */}
       {(effectiveCap.available || mode === "ai") && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-            flexWrap: "wrap",
-            padding: "7px 10px",
-            borderRadius: 8,
-            backgroundColor: "var(--color-surface-secondary)",
-            border: "1px solid var(--color-border-subtle)",
-            fontSize: "0.73rem",
-          }}
-        >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600, color: "var(--color-text-primary)" }}>
-            <Sparkles size={13} style={{ color: "var(--color-primary)" }} aria-hidden="true" />
-            <span>{locale === "bn" ? "এজেন্ডা রচনা সহায়ক" : "Agenda Writing Assistant"}</span>
-          </span>
-          {effectiveCap.available && (
-            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-              {effectiveCap.permittedContextScopes.length > 0 && activeContextScopeValue ? (
-                <select
-                  aria-label="AI context scope"
-                  value={activeContextScopeValue}
-                  onChange={(e) => onChangeContextScope(e.target.value as AgendaAiContextScope)}
-                  style={{
-                    border: "1px solid var(--color-border)",
-                    borderRadius: 5,
-                    padding: "2px 6px",
-                    fontSize: "0.72rem",
-                    backgroundColor: "var(--color-surface)",
-                    color: "var(--color-text-primary)",
-                  }}
-                >
-                  {canUseCurrentItem && (
-                    <option value="current_item">
-                      {locale === "bn" ? "প্রেক্ষাপট: বর্তমান আইটেম" : "Context: Current item"}
-                    </option>
-                  )}
-                  {canUseFullAgenda && (
-                    <option value="full_agenda">
-                      {locale === "bn" ? "প্রেক্ষাপট: সম্পূর্ণ এজেন্ডা" : "Context: Full agenda outline"}
-                    </option>
-                  )}
-                  {canUseAttachments && (
-                    <option value="attachments_authorized">
-                      {locale === "bn" ? "প্রেক্ষাপট: অনুমোদিত সংযুক্তি" : "Context: Authorized attachments"}
-                    </option>
-                  )}
-                </select>
-              ) : null}
+        <div ref={settingsRef} style={{ position: "relative" }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              flexWrap: "wrap",
+              padding: "7px 10px",
+              borderRadius: 8,
+              backgroundColor: "var(--color-surface-secondary)",
+              border: "1px solid var(--color-border-subtle)",
+              fontSize: "0.73rem",
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600, color: "var(--color-text-primary)" }}>
+              <Sparkles size={13} style={{ color: "var(--color-primary)" }} aria-hidden="true" />
+              <span>{locale === "bn" ? "এজেন্ডা রচনা সহায়ক" : "Agenda Writing Assistant"}</span>
+            </span>
 
-              {effectiveCap.models.length > 0 && (
-                <select
-                  aria-label="AI model"
-                  value={selectedModel}
-                  onChange={(e) => onChangeModel(e.target.value)}
-                  style={{
-                    border: "1px solid var(--color-border)",
-                    borderRadius: 5,
-                    padding: "2px 6px",
-                    fontSize: "0.72rem",
-                    backgroundColor: "var(--color-surface)",
-                    color: "var(--color-text-primary)",
-                  }}
+            {effectiveCap.available && (
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <span style={{ fontSize: "0.7rem", color: "var(--color-text-muted)" }}>
+                  {activeContextScopeValue === "full_agenda"
+                    ? (locale === "bn" ? "সম্পূর্ণ এজেন্ডা" : "Full agenda")
+                    : activeContextScopeValue === "attachments_authorized"
+                      ? (locale === "bn" ? "সংযুক্তি" : "Attachments")
+                      : (locale === "bn" ? "বর্তমান আইটেম" : "Current item")}
+                </span>
+                <button
+                  type="button"
+                  data-testid="ai-settings-toggle"
+                  aria-expanded={settingsOpen}
+                  aria-controls="ai-settings-panel"
+                  onClick={() => setSettingsOpen((o) => !o)}
+                  style={quickBtnStyle(true)}
                 >
-                  {effectiveCap.models.map((m) => (
-                    <option key={`${m.provider}:${m.model}`} value={`${m.provider}:${m.model}`}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              )}
+                  <Settings size={12} aria-hidden="true" />
+                  <span>{locale === "bn" ? "সেটিংস" : "Settings"}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {effectiveCap.available && settingsOpen && (
+            <div
+              id="ai-settings-panel"
+              data-testid="ai-settings-panel"
+              role="region"
+              aria-label={locale === "bn" ? "AI সেটিংস" : "AI settings"}
+              style={{
+                marginTop: 6,
+                padding: "10px 12px",
+                borderRadius: 8,
+                border: "1px solid var(--color-border)",
+                backgroundColor: "var(--color-surface)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+                fontSize: "0.74rem",
+              }}
+            >
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+                {effectiveCap.permittedContextScopes.length > 0 ? (
+                  <label style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 180, flex: "1 1 180px", color: "var(--color-text-secondary)" }}>
+                    <span style={{ fontWeight: 600 }}>{locale === "bn" ? "প্রেক্ষাপটের পরিসর" : "Context scope"}</span>
+                    <select
+                      aria-label="AI context scope"
+                      value={activeContextScopeValue ?? ""}
+                      onChange={(e) => onChangeContextScope(e.target.value as AgendaAiContextScope)}
+                      style={{
+                        border: "1px solid var(--color-border)",
+                        borderRadius: 5,
+                        padding: "4px 7px",
+                        fontSize: "0.73rem",
+                        backgroundColor: "var(--color-surface)",
+                        color: "var(--color-text-primary)",
+                      }}
+                    >
+                      {!activeContextScopeValue && <option value="" disabled>{locale === "bn" ? "পরিসর নির্বাচন করুন" : "Select a permitted scope"}</option>}
+                      {canUseCurrentItem && (
+                        <option value="current_item">
+                          {locale === "bn" ? "বর্তমান আইটেম" : "Current item"}
+                        </option>
+                      )}
+                      {canUseFullAgenda && (
+                        <option value="full_agenda">
+                          {locale === "bn" ? "সম্পূর্ণ এজেন্ডা" : "Full agenda outline"}
+                        </option>
+                      )}
+                      {canUseAttachments && (
+                        <option value="attachments_authorized">
+                          {locale === "bn" ? "অনুমোদিত সংযুক্তি" : "Authorized attachments"}
+                        </option>
+                      )}
+                    </select>
+                  </label>
+                ) : null}
+
+                {effectiveCap.models.length > 0 && (
+                  <label style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 180, flex: "1 1 180px", color: "var(--color-text-secondary)" }}>
+                    <span style={{ fontWeight: 600 }}>{locale === "bn" ? "মডেল" : "Model"}</span>
+                    <select
+                      aria-label="AI model"
+                      value={selectedModel}
+                      onChange={(e) => onChangeModel(e.target.value)}
+                      style={{
+                        border: "1px solid var(--color-border)",
+                        borderRadius: 5,
+                        padding: "4px 7px",
+                        fontSize: "0.73rem",
+                        backgroundColor: "var(--color-surface)",
+                        color: "var(--color-text-primary)",
+                      }}
+                    >
+                      {effectiveCap.models.map((m) => (
+                        <option key={`${m.provider}:${m.model}`} value={`${m.provider}:${m.model}`}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+
+              <div
+                style={{
+                  fontSize: "0.71rem",
+                  color: "var(--color-text-muted)",
+                  lineHeight: 1.45,
+                  borderTop: "1px solid var(--color-border-subtle)",
+                  paddingTop: 6,
+                }}
+              >
+                {locale === "bn"
+                  ? "নীতি: শুধুমাত্র Public/Internal আইটেমের জন্য AI খসড়া অনুমোদিত। লাইভ ওয়েব সার্চ সক্রিয় নয়।"
+                  : "Policy: AI drafting is limited to Public and Internal items only. Live web search is not enabled."}
+                {!canUseAttachments && (
+                  <span data-testid="ai-attachments-disabled-note">
+                    {" "}
+                    {locale === "bn"
+                      ? "সংযুক্তি বিশ্লেষণ বর্তমানে এই ওয়ার্কস্পেসে নিষ্ক্রিয়।"
+                      : "Attachment analysis is currently disabled for this workspace."}
+                  </span>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -312,8 +423,25 @@ export function AgendaAiConversationPanel({
             ? "আপনার ওয়ার্কস্পেস অনুমতি অনুসারে AI খসড়া বা প্রেক্ষাপট ব্যবহারের অধিকার সীমিত। নিচের কম্পোজারে ম্যানুয়ালি লিখুন।"
             : effectiveCap.reason || "AI drafting actions or context scopes are disabled by your workspace permissions. Author rich text directly below."}
         </div>
+      ) : !confidentialityAllowed ? (
+        <div
+          role="status"
+          data-testid="ai-confidentiality-blocked-notice"
+          style={{
+            padding: "7px 10px",
+            borderRadius: 6,
+            border: "1px solid var(--color-warning)",
+            backgroundColor: "var(--color-warning-alpha-8)",
+            fontSize: "0.74rem",
+            color: "var(--color-on-warning-container)",
+          }}
+        >
+          {locale === "bn"
+            ? `এই আইটেমের গোপনীয়তা স্তর (${itemConfidentiality}) AI খসড়ার জন্য অনুমোদিত নয়। শুধুমাত্র Public বা Internal আইটেমে AI ব্যবহার করুন।`
+            : `AI drafting is disabled for ${itemConfidentiality} items by workspace confidentiality policy. Author rich text directly below.`}
+        </div>
       ) : canInvokeQuickActions ? (
-        /* Economical AI quick actions: 2 visible + More AI actions menu (§2B) filtered by server allowedActions */
+        /* Economical AI quick actions: Draft description, Improve writing, Summarize + More AI actions */
         <div ref={moreMenuRef} style={{ position: "relative", display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
           {primaryActions.map((qa) => (
             <button
@@ -377,9 +505,35 @@ export function AgendaAiConversationPanel({
         </div>
       ) : null}
 
+      {/* Live web search limitation hint when user prompt asks for current external facts */}
+      {hasLiveWebQuestion && (
+        <div
+          role="note"
+          data-testid="ai-no-web-search-hint"
+          style={{
+            padding: "6px 10px",
+            borderRadius: 6,
+            border: "1px solid var(--color-border-subtle)",
+            backgroundColor: "var(--color-surface-secondary)",
+            fontSize: "0.72rem",
+            color: "var(--color-text-secondary)",
+          }}
+        >
+          {locale === "bn"
+            ? "মনে রাখুন: এই সহায়কটিতে লাইভ ওয়েব সার্চ চালু নেই; বর্তমান বাজারদর বা সর্বশেষ বাহ্যিক তথ্য যাচাই করতে পারবে না।"
+            : "Note: Live web search is not enabled for this assistant, so it cannot verify current external facts or live market data."}
+        </div>
+      )}
+
       {/* Conversation History & Pending Reviewable Suggestions */}
+      <div
+        role="log"
+        aria-live="polite"
+        aria-relevant="additions text"
+        style={{ display: "flex", flexDirection: "column", gap: 8, flex: messages.length === 0 ? "1 1 auto" : "0 0 auto" }}
+      >
       {messages.length === 0 ? (
-        aiCap.available ? (
+        effectiveCap.available && effectiveCap.canInvokeAny && confidentialityAllowed ? (
           <div style={{ margin: "auto 0", textAlign: "center", padding: "12px 10px", color: "var(--color-text-secondary)", fontSize: "0.78rem", lineHeight: 1.5 }}>
             {locale === "bn"
               ? "এই আইটেমের জন্য পর্যালোচনাযোগ্য AI খসড়া তৈরি করতে উপরের দ্রুত বিকল্প বা নিচের প্রম্পট ব্যবহার করুন।"
@@ -409,7 +563,9 @@ export function AgendaAiConversationPanel({
           }
 
           const sug = turn.suggestion;
+          const isApplied = sug?.status === "applied" || sug?.status === "inserted";
           const staleContext =
+            !isApplied &&
             sug &&
             !isSuggestionContextCurrent(sug, {
               agendaId,
@@ -419,7 +575,7 @@ export function AgendaAiConversationPanel({
               tenantId: composerScope?.tenantId,
               expectedRevision: currentExpectedRevision,
             });
-          const drifted = sug ? hasSuggestionBaselineDrift(sug, writeHtml) : false;
+          const drifted = !isApplied && sug ? hasSuggestionBaselineDrift(sug, writeHtml) : false;
           const driftUnlocked = Boolean(drifted && unlockedDriftByTurnId[turn.id] === writeHtml);
           const applyBlockedByDrift = Boolean(drifted && !driftUnlocked);
           const applyDisabled = Boolean(!editable || staleContext || applyBlockedByDrift);
@@ -427,6 +583,7 @@ export function AgendaAiConversationPanel({
           return (
             <div
               key={turn.id}
+              data-testid={isApplied ? "ai-suggestion-card-applied" : "ai-suggestion-card"}
               style={{
                 padding: "10px 12px",
                 borderRadius: 10,
@@ -444,6 +601,7 @@ export function AgendaAiConversationPanel({
                   </span>
                   {turn.requestPayload &&
                     editable &&
+                    confidentialityAllowed &&
                     effectiveCap.canInvokeAny &&
                     effectiveCap.permittedActions.includes(turn.requestPayload.action) &&
                     effectiveCap.permittedContextScopes.includes(turn.requestPayload.contextScope) && (
@@ -452,29 +610,59 @@ export function AgendaAiConversationPanel({
                         variant="secondary"
                         size="sm"
                         leadingIcon={RefreshCw}
-                        onClick={() => onRetryRequest(turn.requestPayload!.action, turn.requestPayload!.message)}
+                        onClick={() =>
+                          onRetryRequest(
+                            turn.requestPayload!.action,
+                            turn.requestPayload!.message,
+                            turn.requestPayload!.contextScope,
+                            ...(turn.requestPayload!.modelKey ? [turn.requestPayload!.modelKey] as const : [] as const),
+                          )
+                        }
                       >
                         {locale === "bn" ? "পুনরায় চেষ্টা" : "Retry"}
                       </Button>
                     </div>
                   )}
                 </div>
-              ) : (
-                <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-                  {turn.text || (turn.streaming ? (locale === "bn" ? "উত্তর তৈরি হচ্ছে…" : "Generating response…") : "")}
+              ) : turn.text ? (
+                <SafeAiMarkdownContent text={turn.text} />
+              ) : turn.streaming ? (
+                <div style={{ color: "var(--color-text-secondary)" }}>
+                  {locale === "bn" ? "উত্তর তৈরি হচ্ছে…" : "Generating response…"}
                 </div>
-              )}
+              ) : null}
 
               {sug && sug.status !== "discarded" && !turn.streaming && (
                 <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--color-border-subtle)", display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-                  {staleContext && (
+                  {isApplied && (
+                    <span
+                      data-testid="ai-suggestion-applied-badge"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        padding: "3px 8px",
+                        borderRadius: 5,
+                        backgroundColor: "var(--color-surface-selected)",
+                        color: "var(--color-primary)",
+                        fontSize: "0.72rem",
+                        fontWeight: 600,
+                      }}
+                    >
+                      <Check size={11} aria-hidden="true" />
+                      {sug.status === "inserted"
+                        ? (locale === "bn" ? "সন্নিবেশিত" : "Inserted")
+                        : (locale === "bn" ? "প্রয়োগকৃত" : "Applied")}
+                    </span>
+                  )}
+                  {!isApplied && staleContext && (
                     <span data-testid="ai-stale-context-warning" style={{ width: "100%", fontSize: "0.72rem", color: "var(--color-warning)" }}>
                       {locale === "bn"
                         ? "আইটেম, সংস্করণ, ব্যবহারকারী বা রিভিশন পরিবর্তিত হয়েছে। প্রয়োগ করতে পুনরায় তৈরি করুন।"
                         : "Item, version, actor, or revision changed since generation. Apply is disabled until regenerated for the current state."}
                     </span>
                   )}
-                  {!staleContext && drifted && (
+                  {!isApplied && !staleContext && drifted && (
                     <div
                       data-testid="ai-drift-warning"
                       style={{
@@ -511,22 +699,36 @@ export function AgendaAiConversationPanel({
                       )}
                     </div>
                   )}
-                  <button
-                    type="button"
-                    disabled={applyDisabled}
-                    onClick={() => onApplySuggestion(turn, "replace", { allowDrifted: driftUnlocked })}
-                    style={smallPrimaryBtnStyle(!applyDisabled)}
-                  >
-                    <Check size={11} /> {copy.applySuggestion}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={applyDisabled}
-                    onClick={() => onApplySuggestion(turn, "insert", { allowDrifted: driftUnlocked })}
-                    style={quickBtnStyle(!applyDisabled)}
-                  >
-                    <CornerDownRight size={11} /> {copy.insertSuggestion}
-                  </button>
+                  {!isApplied && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={applyDisabled}
+                        title={
+                          locale === "bn"
+                            ? "বর্তমান বিবরণ প্রতিস্থাপন করে সরাসরি সার্ভারে খসড়া সংরক্ষণ করবে।"
+                            : "Replaces the current description and saves immediately to the draft."
+                        }
+                        onClick={() => onApplySuggestion(turn, "replace", { allowDrifted: driftUnlocked })}
+                        style={smallPrimaryBtnStyle(!applyDisabled)}
+                      >
+                        <Check size={11} /> {copy.applySuggestion}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={applyDisabled}
+                        title={
+                          locale === "bn"
+                            ? "বিবরণে এই পরামর্শ যুক্ত করে সরাসরি সার্ভারে খসড়া সংরক্ষণ করবে।"
+                            : "Inserts this suggestion into the description and saves immediately to the draft."
+                        }
+                        onClick={() => onApplySuggestion(turn, "insert", { allowDrifted: driftUnlocked })}
+                        style={quickBtnStyle(!applyDisabled)}
+                      >
+                        <CornerDownRight size={11} /> {copy.insertSuggestion}
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => onDiscardSuggestion(turn.id)}
@@ -537,8 +739,19 @@ export function AgendaAiConversationPanel({
                   <button
                     type="button"
                     onClick={() => {
-                      void navigator.clipboard?.writeText(turn.text);
-                      toast.success("Copied to clipboard.");
+                      const clipboard = navigator.clipboard;
+                      if (!clipboard || typeof clipboard.writeText !== "function") {
+                        toast.error(locale === "bn" ? "এই ব্রাউজারে ক্লিপবোর্ড কপি সমর্থিত নয়।" : "Clipboard copy is unavailable in this browser.");
+                        return;
+                      }
+                      void clipboard.writeText(turn.text).then(
+                        () => {
+                          toast.success(locale === "bn" ? "ক্লিপবোর্ডে কপি হয়েছে।" : "Copied to clipboard.");
+                        },
+                        () => {
+                          toast.error(locale === "bn" ? "ক্লিপবোর্ডে কপি করা যায়নি।" : "Could not copy to clipboard.");
+                        },
+                      );
                     }}
                     style={quickBtnStyle(true)}
                   >
@@ -546,12 +759,20 @@ export function AgendaAiConversationPanel({
                   </button>
                   {turn.requestPayload &&
                     editable &&
+                    confidentialityAllowed &&
                     effectiveCap.canInvokeAny &&
                     effectiveCap.permittedActions.includes(turn.requestPayload.action) &&
                     effectiveCap.permittedContextScopes.includes(turn.requestPayload.contextScope) && (
                     <button
                       type="button"
-                      onClick={() => onRetryRequest(turn.requestPayload!.action, turn.requestPayload!.message)}
+                      onClick={() =>
+                        onRetryRequest(
+                          turn.requestPayload!.action,
+                          turn.requestPayload!.message,
+                          turn.requestPayload!.contextScope,
+                          ...(turn.requestPayload!.modelKey ? [turn.requestPayload!.modelKey] as const : [] as const),
+                        )
+                      }
                       style={quickBtnStyle(true)}
                     >
                       <RefreshCw size={11} /> {copy.regenerateSuggestion}
@@ -563,7 +784,93 @@ export function AgendaAiConversationPanel({
           );
         })
       )}
+      </div>
       <div ref={chatBottomRef} />
+    </div>
+  );
+}
+
+function renderSafeInlineTokens(tokens: readonly SafeAiInlineToken[], keyPrefix: string): React.ReactNode {
+  return tokens.map((tok, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    switch (tok.type) {
+      case "text":
+        return <React.Fragment key={key}>{tok.text}</React.Fragment>;
+      case "strong":
+        return <strong key={key}>{renderSafeInlineTokens(tok.children, key)}</strong>;
+      case "em":
+        return <em key={key}>{renderSafeInlineTokens(tok.children, key)}</em>;
+      case "code":
+        return (
+          <code
+            key={key}
+            style={{
+              padding: "1px 4px",
+              borderRadius: 4,
+              backgroundColor: "var(--color-surface)",
+              border: "1px solid var(--color-border-subtle)",
+              fontSize: "0.9em",
+            }}
+          >
+            {tok.text}
+          </code>
+        );
+      case "link":
+        return (
+          <a
+            key={key}
+            href={tok.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{ color: "var(--color-primary)", textDecoration: "underline" }}
+          >
+            {tok.label}
+          </a>
+        );
+      case "br":
+        return <br key={key} />;
+    }
+  });
+}
+
+function SafeAiMarkdownContent({ text }: { text: string }) {
+  const blocks = parseSafeAiMarkdownBlocks(text);
+  return (
+    <div data-testid="ai-markdown-content" style={{ overflowWrap: "anywhere", display: "flex", flexDirection: "column", gap: 6 }}>
+      {blocks.map((block, bIdx) => {
+        if (block.type === "paragraph") {
+          return (
+            <p key={`p-${bIdx}`} style={{ margin: 0 }}>
+              {block.lines.map((line, lIdx) => (
+                <React.Fragment key={`l-${lIdx}`}>
+                  {lIdx > 0 && <br />}
+                  {renderSafeInlineTokens(line, `p-${bIdx}-${lIdx}`)}
+                </React.Fragment>
+              ))}
+            </p>
+          );
+        }
+        if (block.type === "bullet_list") {
+          return (
+            <ul key={`ul-${bIdx}`} style={{ margin: 0, paddingLeft: 20, listStyleType: "disc" }}>
+              {block.items.map((item, iIdx) => (
+                <li key={`li-${iIdx}`} style={{ marginBottom: 2 }}>
+                  {renderSafeInlineTokens(item, `ul-${bIdx}-${iIdx}`)}
+                </li>
+              ))}
+            </ul>
+          );
+        }
+        return (
+          <ol key={`ol-${bIdx}`} start={block.start} style={{ margin: 0, paddingLeft: 20, listStyleType: "decimal" }}>
+            {block.items.map((item, iIdx) => (
+              <li key={`oli-${iIdx}`} style={{ marginBottom: 2 }}>
+                {renderSafeInlineTokens(item, `ol-${bIdx}-${iIdx}`)}
+              </li>
+            ))}
+          </ol>
+        );
+      })}
     </div>
   );
 }

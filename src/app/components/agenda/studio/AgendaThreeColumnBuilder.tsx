@@ -21,6 +21,7 @@ import { StatusBadge } from "../../badges/StatusBadge";
 import { AgendaOutlinePanel } from "./AgendaOutlinePanel";
 import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
 import { AgendaComposerWorkspace } from "./AgendaComposerWorkspace";
+import { isAiPermittedConfidentiality } from "./agendaAiAdapter";
 import { buildStudioOutlineNodes, type DropPlacement } from "./agendaHierarchyEngine";
 import { normalizeComparableHtml, type ScopedComposerStateManager } from "./agendaComposerStore";
 import type { AgendaAiTransport } from "./agendaAiAdapter";
@@ -47,10 +48,12 @@ export interface AgendaThreeColumnBuilderProps {
   saving: boolean;
   docBusy: boolean;
   saveStatusText: string;
+  errorMessage?: string | null;
   backendCapabilities?: AgendaStudioBackendCapabilities;
   validationFocus?: { itemId: string; fieldKey?: string; message?: string; nonce: number } | null;
   composerScope?: { userId?: string; tenantId?: string };
   composerManager: ScopedComposerStateManager;
+  getItemRevision?: (itemId: string) => string | null;
   aiTransport: AgendaAiTransport;
   resolveUserName: (id: string) => string;
   onSelectItem: (itemId: string) => void;
@@ -58,7 +61,7 @@ export interface AgendaThreeColumnBuilderProps {
   onBackToRegister: () => void;
   onSaveDraft: () => void;
   onGoToTemplates: () => void;
-  onAddItem: (parentId: string) => void;
+  onAddItem: (parentId: string) => Promise<boolean>;
   onRenameItem: (itemId: string, nextTitle: string) => void;
   onDuplicateItem: (itemId: string) => void;
   onMoveDrop: (sourceId: string, targetId: string, placement: DropPlacement) => void;
@@ -94,10 +97,12 @@ export function AgendaThreeColumnBuilder({
   saving,
   docBusy,
   saveStatusText,
+  errorMessage,
   backendCapabilities,
   validationFocus,
   composerScope,
   composerManager,
+  getItemRevision,
   aiTransport,
   resolveUserName,
   onSelectItem,
@@ -285,7 +290,14 @@ export function AgendaThreeColumnBuilder({
   );
 
   const selectedNode =
-    outlineNodes.find((n) => n.item.id === selectedItemId) ?? outlineNodes[0];
+    outlineNodes.find((n) => n.level > 1 && n.item.id === selectedItemId) ??
+    outlineNodes.find((n) => n.level > 1) ?? outlineNodes[0];
+
+  useEffect(() => {
+    if (selectedNode.level > 1 && selectedNode.item.id !== selectedItemId) {
+      onSelectItem(selectedNode.item.id);
+    }
+  }, [selectedNode.level, selectedNode.item.id, selectedItemId, onSelectItem]);
 
   const allOutlineText = useMemo(
     () =>
@@ -450,6 +462,14 @@ export function AgendaThreeColumnBuilder({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: isCompactHeader ? 4 : 8, flexShrink: 0 }}>
+          <button
+            type="button"
+            onClick={onBackToSetup}
+            disabled={saving}
+            style={{ border: "1px solid var(--color-border)", borderRadius: 6, background: "var(--color-surface)", color: "var(--color-primary)", padding: "6px 8px", fontSize: "0.75rem", cursor: "pointer" }}
+          >
+            {locale === "bn" ? "প্রাপক সম্পাদনা" : "Edit recipients"}
+          </button>
           <Button
             variant="secondary"
             size="sm"
@@ -484,6 +504,23 @@ export function AgendaThreeColumnBuilder({
           </button>
         </div>
       </header>
+
+      {errorMessage && (
+        <div
+          role="alert"
+          data-testid="agenda-builder-error"
+          style={{
+            padding: "8px 16px",
+            borderBottom: "1px solid var(--color-error)",
+            backgroundColor: "var(--color-error-alpha-8)",
+            color: "var(--color-error)",
+            fontSize: "0.875rem",
+            flexShrink: 0,
+          }}
+        >
+          {errorMessage}
+        </div>
+      )}
 
       {/* ── Mobile / Tablet View Switcher (<1024px): Outline | Writing & AI | Preview ── */}
       {isMobile && (
@@ -622,15 +659,29 @@ export function AgendaThreeColumnBuilder({
               backgroundColor: "var(--color-surface)",
             }}
           >
-            <AgendaComposerWorkspace
+            {selectedNode.level === 1 ? (
+              <div style={{ padding: 24, color: "var(--color-text-secondary)" }}>
+                <p>{locale === "bn" ? "এজেন্ডা তৈরি করতে প্রথম আইটেম যোগ করুন।" : "Add your first item to prepare the agenda."}</p>
+                <Button variant="primary" size="sm" onClick={() => void onAddItem(root.id)} disabled={saving}>
+                  {locale === "bn" ? "আইটেম যোগ করুন" : "Add item"}
+                </Button>
+              </div>
+            ) : <AgendaComposerWorkspace
               agendaId={root.id}
               businessVersion={studioMeta.business_version}
               selectedItem={selectedNode.item}
+              authoritativeRevision={getItemRevision?.(selectedNode.item.id) ?? null}
               selectedSerial={selectedNode.serial}
-              isRootSelected={selectedNode.level === 1}
+              isRootSelected={false}
               editable={selectedNode.editable}
               locale={locale}
               allOutlineText={allOutlineText}
+              rootConfidentiality={root.confidentiality}
+              fullAgendaAiEligible={outlineNodes.every((node) => isAiPermittedConfidentiality(node.item.confidentiality))}
+              agendaContextFingerprint={JSON.stringify(outlineNodes.map(({ item, level }) => [
+                item.id, level, item.agenda_title, item.description, item.purpose, item.confidentiality,
+                item.proposed_decision, item.financial_impact,
+              ]))}
               activeUsers={activeUsers}
               governanceBodyOptions={governanceBodyOptions}
               governanceBodies={governanceBodies}
@@ -657,7 +708,7 @@ export function AgendaThreeColumnBuilder({
               onPreviewDocument={onPreviewDocument}
               onUnlinkStagedAttachment={onUnlinkStagedAttachment}
               onPreviewStagedAttachment={onPreviewStagedAttachment}
-            />
+            />}
           </main>
         )}
 

@@ -803,7 +803,7 @@ describe("Rev11 Batch 2A: AI limits, rate limiter, strict SSE parser, and unifie
 
   it("mounted AgendaComposerWorkspace: explicit expanded-context consent, drift-locked Apply until re-review, Stop/Cancel cleanup, zero localStorage leak, and no Write/Ask toggle", async () => {
     const storageBefore = window.localStorage.length;
-    const root = makeStudioRoot();
+    const root = makeStudioRoot({ confidentiality: "Internal" });
     const composerManager = new ScopedComposerStateManager();
     const onLiveDescriptionChange = vi.fn();
     let lastRequest: AgendaAiRequest | null = null;
@@ -844,6 +844,7 @@ describe("Rev11 Batch 2A: AI limits, rate limiter, strict SSE parser, and unifie
       agendaId: "AGD-100",
       businessVersion: 1,
       selectedItem: root,
+      authoritativeRevision: "2",
       selectedSerial: "1",
       isRootSelected: true,
       editable: true,
@@ -876,10 +877,12 @@ describe("Rev11 Batch 2A: AI limits, rate limiter, strict SSE parser, and unifie
     expect(screen.queryByRole("tab", { name: /^Write$/i })).toBeNull();
     expect(screen.queryByRole("tab", { name: /^Ask AI$/i })).toBeNull();
 
-    // Wait for AI capabilities to load
+    // Wait for AI capabilities to load, then open collapsible AI Settings panel
     await waitFor(() => {
-      expect(screen.getByLabelText("AI model")).toBeTruthy();
+      expect(screen.getByTestId("ai-settings-toggle")).toBeTruthy();
     });
+    fireEvent.click(screen.getByTestId("ai-settings-toggle"));
+    expect(screen.getByLabelText("AI model")).toBeTruthy();
 
     // Server-advertised allowedActions filters out disallowed actions (e.g. Translate BN)
     expect(screen.queryByText(/Translate to Bangla/i)).toBeNull();
@@ -889,13 +892,12 @@ describe("Rev11 Batch 2A: AI limits, rate limiter, strict SSE parser, and unifie
     expect(screen.getByTestId("ai-context-consent-banner")).toBeTruthy();
 
     // Attempt quick action before confirming consent -> blocked cleanly!
-    const formalizeBtn = screen.getByRole("button", { name: /Formalize/i });
-    fireEvent.click(formalizeBtn);
+    fireEvent.click(screen.getByRole("button", { name: "More AI actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Formalize/i }));
     expect(mockTransport.generate).not.toHaveBeenCalled();
 
-    // Confirm expanded context disclosure -> now sends with contextDisclosureConfirmed: true
+    // Confirm expanded context disclosure -> pending Formalize resumes cleanly with contextDisclosureConfirmed: true
     fireEvent.click(screen.getByTestId("ai-context-consent-confirm"));
-    fireEvent.click(screen.getByRole("button", { name: /Formalize/i }));
     await waitFor(() => {
       expect(mockTransport.generate).toHaveBeenCalledTimes(1);
     });
@@ -907,6 +909,7 @@ describe("Rev11 Batch 2A: AI limits, rate limiter, strict SSE parser, and unifie
 
     // Simulate baseline drift by updating the item's live description
     const driftedRoot = makeStudioRoot({
+      confidentiality: "Internal",
       description: "<p>User manually edited paragraph after AI generation.</p>",
     });
     composerManager.setDraft(
@@ -925,7 +928,9 @@ describe("Rev11 Batch 2A: AI limits, rate limiter, strict SSE parser, and unifie
     fireEvent.click(screen.getByTestId("ai-drift-acknowledge-btn"));
     expect((screen.getByRole("button", { name: /^Apply$/i }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: /^Apply$/i }));
-    expect(onLiveDescriptionChange).toHaveBeenCalled();
+    await waitFor(() => {
+      expect(onLiveDescriptionChange).toHaveBeenCalled();
+    });
 
     // Stop/Cancel mid-stream via a hanging prompt leaves manual draft untouched and discards partial suggestion
     (mockTransport.generate as ReturnType<typeof vi.fn>).mockImplementationOnce((req, opts) => {
@@ -1081,6 +1086,14 @@ describe("Rev11 Batch 2B: Capability gating, coordinated C07/C08/C09/C10 flows, 
       resetCapabilityCache: vi.fn(),
       invoke: vi.fn(async (op, req) => {
         invokedOps.push(op);
+        if (op === "recipients_search") {
+          const kind = (req.args as { kind?: string })?.kind;
+          const eligible = kind === "to" ? users.filter((u) => u.role_ids?.includes("ROLE-CHK")) : users;
+          return {
+            ok: true, request_id: req.request_id, operation: op, revision: null,
+            data: { recipients: eligible.map((u) => ({ user_id: u.id, name: u.name, role: u.role })), cursor: null },
+          };
+        }
         if (op === "draft_read") {
           return {
             ok: true,
@@ -1335,6 +1348,7 @@ describe("Rev11 Batch 2B: Capability gating, coordinated C07/C08/C09/C10 flows, 
     });
     expect(approveOk).toBe(true);
     expect(invokedOps).toContain("review_decision");
+    expect(result.current.activeRoot?.approval_status).toBe("Approved");
 
     // Sync Approved state back as Maker
     rerender({
@@ -1370,7 +1384,7 @@ describe("Rev11 Batch 2B: Capability gating, coordinated C07/C08/C09/C10 flows, 
     });
     let archiveOk = false;
     await act(async () => {
-      archiveOk = await result.current.handleArchiveAgenda();
+      archiveOk = await result.current.handleArchiveAgenda("Archive completed test agenda");
     });
     expect(archiveOk).toBe(true);
     expect(invokedOps).toContain("version_archive");

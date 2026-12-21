@@ -52,15 +52,22 @@ export function PSRApprovalPage() {
     filters:      BASE_FILTERS,
     actions:      ROW_VIEW,
     drawerActions: EDIT,
+    approvalPermission: "dec_approve",
+    approvalStatusField: "approval_status",
+    rejectionPermission: "dec_approve",
+    rejectionStatusField: "approval_status",
     drawerTitle: "Decision Details",
     drawerCols: DECISION_DRAWER_COLS,
     rows,
-    kpis,
+    dataLoading: Boolean(registry.loading),
+    dataError: registry.error ?? null,
+    onDataRetry: registry.refresh,
+    kpis: registry.loading || registry.error ? undefined : kpis,
     entryBtn:      "Add Decision",
     formFields:    formFields,
     onRowCreate(values) {
       const decId = generateId("DEC", registry.items.map(d => d.decision_id));
-      registry.add({
+      return registry.add({
         id:                      decId,
         decision_id:             decId,
         decision_title:          String(values.decision_title ?? ""),
@@ -72,10 +79,34 @@ export function PSRApprovalPage() {
         implementation_deadline: String(values.implementation_deadline ?? ""),
         financial_impact:        String(values.financial_impact ?? ""),
         implementation_status:   "Not Started",
-        approval_status:         "Approved",
+        approval_status:         "Pending Approval",
         created_at:              new Date().toISOString(),
         activity_history:        [{ action: "Decision created", by: "User", at: new Date().toISOString() }],
       });
+    },
+    onRowUpdate(id, values) {
+      return registry.update(id, {
+        decision_title:          values.decision_title != null ? String(values.decision_title) : undefined,
+        decision_type:           values.decision_type != null ? String(values.decision_type) : undefined,
+        source_meeting:          values.source_meeting != null ? String(values.source_meeting) : undefined,
+        agenda_item:             values.agenda_item != null ? String(values.agenda_item) : undefined,
+        decision_owner:          values.decision_owner != null ? String(values.decision_owner) : undefined,
+        effective_date:          values.effective_date != null ? String(values.effective_date) : undefined,
+        implementation_deadline: values.implementation_deadline != null ? String(values.implementation_deadline) : undefined,
+        financial_impact:        values.financial_impact != null ? String(values.financial_impact) : undefined,
+      });
+    },
+    onApproveRecord(id, values) {
+      return registry.update(id, {
+        approval_status: String(values.approval_status ?? "Approved"),
+        approval_remark: String(values.approval_remark ?? ""),
+      } as never);
+    },
+    onRejectRecord(id, values) {
+      return registry.update(id, {
+        approval_status: String(values.approval_status ?? "Rejected"),
+        rejection_reason: String(values.rejection_reason ?? ""),
+      } as never);
     },
   };
   return <GenPage cfg={cfg} />;

@@ -30,6 +30,7 @@ import { StatusBadge } from "../../badges/StatusBadge";
 import { Button } from "../../buttons/Button";
 import { AppTextArea } from "../../forms/AppTextArea";
 import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
+import { AgendaArchiveDialog } from "./AgendaArchiveDialog";
 import { buildStudioOutlineNodes } from "./agendaHierarchyEngine";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 import {
@@ -40,6 +41,8 @@ import {
 } from "./agendaPermissionsAndApproval";
 import type { AgendaStudioMetadata, AgendaVersionSnapshot } from "./agendaStudioTypes";
 import { AgendaTimelineView, AgendaVersionsView } from "./AgendaVersionsAndTimeline";
+import { frozenAgendaSubmissionDate, projectAgendaReviewAttachments, reviewAttachmentProjections } from "./agendaReviewPresentation";
+import "./agendaReviewPresentation.css";
 
 export interface AgendaReviewWorkspaceProps {
   root: AgendaSubmission;
@@ -50,6 +53,7 @@ export interface AgendaReviewWorkspaceProps {
   documents: readonly BoardDocument[];
   versions: readonly DocumentVersion[];
   activeUsers: readonly BmsUser[];
+  directoryIsServerScoped?: boolean;
   locale: AgendaUiLocale;
   currentUserId: string;
   currentUserName: string;
@@ -77,8 +81,10 @@ export interface AgendaReviewWorkspaceProps {
     parentCommentId?: string | null;
   }) => Promise<boolean>;
   onPreviewDocument: (docId: string, versionId?: string) => void;
+  onPreviewFrozenAttachment?: (version: number, itemId: string, linkId: string, fileName: string) => void;
+  onPreviewStagedAttachment?: (uploadId: string, fileName: string) => void;
   onReopenAgenda?: () => Promise<boolean> | void;
-  onArchiveAgenda?: () => Promise<boolean> | void;
+  onArchiveAgenda?: (reason: string) => Promise<boolean> | void;
   onRestoreAgenda?: () => Promise<boolean> | void;
   canLifecycleManage?: boolean;
   onFetchExactHistoricalSnapshot?: (
@@ -88,6 +94,7 @@ export interface AgendaReviewWorkspaceProps {
     | { ok: false; error: string }
   >;
   requestedVersionNumber?: number | null;
+  historicalOnly?: boolean;
   requestedRoundNumber?: number | null;
   focusedItemId?: string | null;
   onCloseModal?: () => void;
@@ -106,6 +113,7 @@ export function AgendaReviewWorkspace({
   documents,
   versions,
   activeUsers,
+  directoryIsServerScoped = false,
   locale,
   currentUserId,
   currentUserName,
@@ -125,12 +133,15 @@ export function AgendaReviewWorkspace({
   onReject,
   onPostComment,
   onPreviewDocument,
+  onPreviewFrozenAttachment,
+  onPreviewStagedAttachment,
   onReopenAgenda,
   onArchiveAgenda,
   onRestoreAgenda,
   canLifecycleManage = false,
   onFetchExactHistoricalSnapshot,
   requestedVersionNumber = null,
+  historicalOnly = false,
   requestedRoundNumber = null,
   focusedItemId = null,
   onCloseModal,
@@ -143,6 +154,7 @@ export function AgendaReviewWorkspace({
   const [reasonInput, setReasonInput] = useState("");
   const [impactInput, setImpactInput] = useState("");
   const [decisionError, setDecisionError] = useState("");
+  const [archiveDialogOpen, setArchiveDialogOpen] = useState(false);
 
   // Comment composer state
   const [commentBody, setCommentBody] = useState("");
@@ -170,6 +182,8 @@ export function AgendaReviewWorkspace({
   );
 
 
+  const isHistoricalOnly = historicalOnly || projection.isHistoricalOnly;
+
   const displayRoot = projection.displayedRoot;
   const displayItems = projection.displayedItems;
   const displayDocLinks = projection.displayedDocLinks;
@@ -187,6 +201,7 @@ export function AgendaReviewWorkspace({
   );
 
   const ineligibleApprovers = useMemo(() => {
+    if (directoryIsServerScoped) return [];
     if (!["Pending Approval", "Partially Approved"].includes(projection.displayedStatus)) return [];
     return findIneligibleRoundApprovers(
       displayMeta,
@@ -194,7 +209,7 @@ export function AgendaReviewWorkspace({
       access,
       displayRoot.confidentiality,
     );
-  }, [access, activeUsers, displayRoot.confidentiality, projection.displayedStatus, displayMeta]);
+  }, [access, activeUsers, directoryIsServerScoped, displayRoot.confidentiality, projection.displayedStatus, displayMeta]);
 
   const outlineNodes = useMemo(
     () =>
@@ -208,9 +223,19 @@ export function AgendaReviewWorkspace({
     () => new Set([displayRoot.id, ...displayItems.map((i) => i.id)]),
     [displayRoot.id, displayItems],
   );
-  const treeLinks = useMemo(
-    () => displayDocLinks.filter((l) => treeIds.has(l.agenda_id)),
-    [displayDocLinks, treeIds],
+  const frozenSnapshot = !isEditableDraft ? projection.activeSnapshot : null;
+  const reviewAttachments = useMemo(
+    () => projectAgendaReviewAttachments(
+      frozenSnapshot?.attachment_links ?? displayDocLinks,
+      frozenSnapshot ? [] : (displayMeta.staged_attachments ?? []),
+      treeIds,
+      documents,
+    ),
+    [frozenSnapshot, displayDocLinks, displayMeta.staged_attachments, treeIds, documents],
+  );
+  const frozenProjections = useMemo(
+    () => frozenSnapshot ? reviewAttachmentProjections(reviewAttachments) : undefined,
+    [frozenSnapshot, reviewAttachments],
   );
 
   const roundDecisions = displayMeta.round_decisions.filter(
@@ -284,19 +309,21 @@ export function AgendaReviewWorkspace({
   const canReadDocs = !access.error && hasAccess("doc_view", access);
   const showDecisionControls =
     projection.authorized &&
-    !projection.isHistoricalOnly &&
+    !isHistoricalOnly &&
     !projection.snapshotIntegrityError &&
     progress.validSet &&
     (scope.canApproveRound || scope.canRequestRevisionRound || scope.canRejectRound);
   const hasRecovery = Boolean(partialRecovery && partialRecovery.rootId === root.id);
   const isActiveRound = ["Pending Approval", "Partially Approved"].includes(projection.displayedStatus);
-  const isArchivedRoot = Boolean(displayRoot.archived_at || projection.displayedStatus === "Archived");
-  const isBoundToMeeting = Boolean(displayRoot.meeting_id && displayRoot.meeting_id.trim().length > 0);
+  // Archive state belongs to the live agenda. Frozen snapshot content predates
+  // an archive and must not control lifecycle actions for the current version.
+  const isArchivedRoot = Boolean(root.archived_at || root.approval_status === "Archived");
+  const isBoundToMeeting = Boolean(root.meeting_id && root.meeting_id.trim().length > 0);
   const canTriggerLifecycleActor = scope.isMaker || (!access.error && hasAccess("agd_approve", access));
   const showReopenBtn =
     Boolean(onReopenAgenda) &&
     canLifecycleManage &&
-    !projection.isHistoricalOnly &&
+    !isHistoricalOnly &&
     canTriggerLifecycleActor &&
     !isActiveRound &&
     !isArchivedRoot &&
@@ -304,15 +331,16 @@ export function AgendaReviewWorkspace({
   const showArchiveBtn =
     Boolean(onArchiveAgenda) &&
     canLifecycleManage &&
-    !projection.isHistoricalOnly &&
+    !isHistoricalOnly &&
     canTriggerLifecycleActor &&
     !isActiveRound &&
     !isArchivedRoot &&
-    !isBoundToMeeting;
+    !isBoundToMeeting &&
+    ["Approved", "Rejected", "Revision Requested"].includes(projection.displayedStatus);
   const showRestoreBtn =
     Boolean(onRestoreAgenda) &&
     canLifecycleManage &&
-    !projection.isHistoricalOnly &&
+    !isHistoricalOnly &&
     canTriggerLifecycleActor &&
     isArchivedRoot;
 
@@ -371,30 +399,32 @@ export function AgendaReviewWorkspace({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 10,
-          padding: "10px 20px",
+          gap: 8,
+          padding: "10px clamp(10px, 2vw, 20px)",
           backgroundColor: "var(--color-surface)",
           borderBottom: "1px solid var(--color-border)",
           flexShrink: 0,
-          flexWrap: "wrap",
+          flexWrap: "nowrap",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexWrap: "wrap" }}>
-          <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBackToRegister}>
-            {locale === "bn" ? "তালিকায় ফিরুন" : "Back to Register"}
-          </Button>
-          <span style={{ fontSize: "0.88rem", fontWeight: 700, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 320 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: "1 1 auto", overflow: "hidden" }}>
+          <div style={{ flexShrink: 0 }}>
+            <Button variant="ghost" size="sm" leadingIcon={ArrowLeft} onClick={onBackToRegister}>
+              {locale === "bn" ? "তালিকায় ফিরুন" : "Back to Register"}
+            </Button>
+          </div>
+          <span style={{ fontSize: "0.88rem", fontWeight: 700, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, flex: "1 1 auto" }}>
             {displayRoot.agenda_title || "Untitled Agenda"}
           </span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          {scope.canEditDraft && (
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0, flexWrap: "nowrap" }}>
+          {scope.canEditDraft && !isHistoricalOnly && !projection.activeSnapshot && (
             <Button variant="secondary" size="sm" leadingIcon={Edit2} onClick={onEditDraft} disabled={busy}>
               {locale === "bn" ? "বিল্ডারে সম্পাদনা" : "Edit in Builder"}
             </Button>
           )}
-          {scope.canCreateNewVersion && (
+          {scope.canCreateNewVersion && !isHistoricalOnly && (
             <Button
               variant="primary"
               size="sm"
@@ -421,7 +451,7 @@ export function AgendaReviewWorkspace({
               variant="ghost"
               size="sm"
               leadingIcon={Archive}
-              onClick={() => void onArchiveAgenda?.()}
+              onClick={() => setArchiveDialogOpen(true)}
               disabled={busy}
             >
               {copy.archiveAgenda}
@@ -558,7 +588,7 @@ export function AgendaReviewWorkspace({
         </div>
       )}
 
-      {!progress.validSet && progress.integrityError && !projection.isHistoricalOnly && (
+      {!progress.validSet && progress.integrityError && !isHistoricalOnly && (
         <div
           role="alert"
           data-testid="round-integrity-error-banner"
@@ -638,7 +668,7 @@ export function AgendaReviewWorkspace({
           <div style={{ minWidth: 0, width: "100%" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
               <span style={{ fontSize: "0.74rem", fontWeight: 700, padding: "2px 7px", borderRadius: 4, backgroundColor: "var(--color-surface-selected)", color: "var(--color-primary)" }}>
-                {projection.isHistoricalOnly
+                {isHistoricalOnly
                   ? `Snapshot: v${projection.displayedVersionNumber}`
                   : `Current: v${projection.displayedVersionNumber}`}
               </span>
@@ -647,7 +677,7 @@ export function AgendaReviewWorkspace({
                   Approved: v{displayMeta.approved_version}
                 </span>
               )}
-              <StatusBadge value={projection.displayedStatus} />
+              <StatusBadge value={isArchivedRoot && !isHistoricalOnly ? "Archived" : projection.displayedStatus} />
               {roundDecisions.length > 0 && (
                 <span style={{ fontSize: "0.76rem", fontWeight: 600, color: "var(--color-text-secondary)", fontVariantNumeric: "tabular-nums" }}>
                   Progress: <strong>{progress.label}</strong> approved
@@ -722,7 +752,7 @@ export function AgendaReviewWorkspace({
         )}
 
         {/* CC Read-Only & Pinned Historical Version/Round/Item Explicit Banner */}
-        {(scope.isCcRecipient || projection.isHistoricalOnly || requestedVersionNumber != null) && (
+        {(scope.isCcRecipient || isHistoricalOnly || requestedVersionNumber != null) && (
           <div
             role="status"
             data-testid="review-pinned-version-banner"
@@ -741,7 +771,7 @@ export function AgendaReviewWorkspace({
           >
             <Info size={14} style={{ color: "var(--color-primary)", flexShrink: 0 }} aria-hidden="true" />
             <span>
-              {projection.isHistoricalOnly
+              {isHistoricalOnly
                 ? `You are viewing your authorized historical snapshot (v${projection.displayedVersionNumber}${requestedRoundNumber ? ` · Round r${requestedRoundNumber}` : ""}${focusedItemId && focusedItemId !== displayRoot.id ? ` · Item ${focusedItemId}` : ""}) in read-only mode.`
                 : requestedVersionNumber != null
                   ? `Viewing version v${projection.displayedVersionNumber}${requestedRoundNumber ? ` · Round r${requestedRoundNumber}` : ""}${focusedItemId && focusedItemId !== displayRoot.id ? ` · Item ${focusedItemId}` : ""}.`
@@ -888,10 +918,12 @@ export function AgendaReviewWorkspace({
         aria-label="Agenda review sections"
         style={{
           display: "flex",
-          gap: "2px 4px",
+          gap: 4,
           borderBottom: "1px solid var(--color-border)",
           marginBottom: 14,
-          flexWrap: "wrap",
+          flexWrap: "nowrap",
+          overflowX: "auto",
+          scrollbarWidth: "none",
         }}
       >
         {(
@@ -923,6 +955,7 @@ export function AgendaReviewWorkspace({
                 alignItems: "center",
                 gap: 5,
                 whiteSpace: "nowrap",
+                flexShrink: 0,
               }}
             >
               <span>{label}</span>
@@ -956,7 +989,7 @@ export function AgendaReviewWorkspace({
             </div>
           ) : (
             <>
-              {treeLinks.length > 0 && (
+              {reviewAttachments.length > 0 && (
                 <div
                   style={{
                     padding: "10px 14px",
@@ -966,17 +999,29 @@ export function AgendaReviewWorkspace({
                   }}
                 >
                   <div style={{ fontSize: "0.78rem", fontWeight: 700, color: "var(--color-text-secondary)", marginBottom: 6 }}>
-                    Supporting Documents ({treeLinks.length})
+                    {locale === "bn" ? "সহায়ক নথি" : "Supporting documents"} ({reviewAttachments.length})
                   </div>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    {treeLinks.map((link) => {
-                      const doc = documents.find((d) => d.id === link.document_id || d.doc_id === link.document_id);
+                    {reviewAttachments.map((attachment) => {
+                      const canOpen = frozenSnapshot
+                        ? Boolean(onPreviewFrozenAttachment) && (attachment.kind === "staged" || canReadDocs)
+                        : attachment.kind === "staged" ? Boolean(onPreviewStagedAttachment) : canReadDocs;
+                      const openAttachment = () => {
+                        if (!canOpen) return;
+                        if (frozenSnapshot) {
+                          onPreviewFrozenAttachment?.(projection.displayedVersionNumber, attachment.itemId, attachment.linkId, attachment.fileName);
+                        } else if (attachment.kind === "staged") {
+                          onPreviewStagedAttachment?.(attachment.staged.upload_id, attachment.fileName);
+                        } else {
+                          onPreviewDocument(attachment.link.document_id, attachment.link.document_version_id);
+                        }
+                      };
                       return (
                         <button
-                          key={link.id}
+                          key={attachment.linkId}
                           type="button"
-                          disabled={!canReadDocs}
-                          onClick={() => onPreviewDocument(link.document_id, link.document_version_id)}
+                          disabled={!canOpen}
+                          onClick={openAttachment}
                           style={{
                             display: "inline-flex",
                             alignItems: "center",
@@ -985,14 +1030,14 @@ export function AgendaReviewWorkspace({
                             borderRadius: 6,
                             border: "1px solid var(--color-border)",
                             backgroundColor: "var(--color-surface-secondary)",
-                            color: canReadDocs ? "var(--color-text-primary)" : "var(--color-text-muted)",
+                            color: canOpen ? "var(--color-text-primary)" : "var(--color-text-muted)",
                             fontSize: "0.76rem",
-                            cursor: canReadDocs ? "pointer" : "not-allowed",
+                            cursor: canOpen ? "pointer" : "not-allowed",
                           }}
                         >
                           <FileText size={12} aria-hidden="true" />
-                          <span>{doc?.doc_name ?? doc?.file_name ?? link.document_id}</span>
-                          {canReadDocs && <Eye size={12} aria-hidden="true" />}
+                          <span>{attachment.fileName}</span>
+                          {canOpen && <Eye size={12} aria-hidden="true" />}
                         </button>
                       );
                     })}
@@ -1046,7 +1091,7 @@ export function AgendaReviewWorkspace({
                   })}
                 </div>
 
-                {scope.canComment && !root.archived_at && !projection.isHistoricalOnly && outlineNodes.length > 0 && (
+                {scope.canComment && !root.archived_at && !isHistoricalOnly && outlineNodes.length > 0 && (
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                     <select
                       aria-label="Jump to section comment"
@@ -1094,6 +1139,7 @@ export function AgendaReviewWorkspace({
               </div>
 
               <div
+                data-frozen-agenda-view={frozenSnapshot ? "true" : undefined}
                 data-testid="review-document-zoom-frame"
                 data-zoom={String(docZoom)}
                 style={{
@@ -1102,8 +1148,9 @@ export function AgendaReviewWorkspace({
                 }}
               >
                 <AgendaDocumentRenderer
-                  root={displayRoot}
+                  root={frozenSnapshot ? { ...displayRoot, submission_date: frozenAgendaSubmissionDate(displayRoot.submission_date, frozenSnapshot.frozen_at) } : displayRoot}
                   items={displayItems}
+                  frozenAttachmentProjections={frozenProjections}
                   docLinks={displayDocLinks}
                   documents={documents}
                   versions={versions}
@@ -1152,7 +1199,7 @@ export function AgendaReviewWorkspace({
             </select>
           </div>
 
-          {scope.canComment && !root.archived_at && !projection.isHistoricalOnly && (
+          {scope.canComment && !root.archived_at && !isHistoricalOnly && (
             <div style={{ padding: "12px", borderRadius: 8, backgroundColor: "var(--color-background-subtle)", border: "1px solid var(--color-border-subtle)", marginBottom: 16 }}>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8, alignItems: "center" }}>
                 <select
@@ -1251,7 +1298,7 @@ export function AgendaReviewWorkspace({
                     <p style={{ margin: "4px 0 6px", fontSize: "0.83rem", color: "var(--color-text-primary)", whiteSpace: "pre-wrap" }}>
                       {comment.body}
                     </p>
-                    {scope.canComment && !root.archived_at && !projection.isHistoricalOnly && (
+                    {scope.canComment && !root.archived_at && !isHistoricalOnly && (
                       <button
                         type="button"
                         onClick={() => setReplyToId(comment.id)}
@@ -1287,8 +1334,8 @@ export function AgendaReviewWorkspace({
       {activeTab === "versions" && (
         <AgendaVersionsView
           root={displayRoot}
-          allAgendas={projection.isHistoricalOnly ? [displayRoot, ...displayItems] : allAgendas}
-          docLinks={projection.isHistoricalOnly ? displayDocLinks : docLinks}
+          allAgendas={isHistoricalOnly ? [displayRoot, ...displayItems] : allAgendas}
+          docLinks={isHistoricalOnly ? displayDocLinks : docLinks}
           documents={documents}
           versions={versions}
           studioMeta={displayMeta}
@@ -1303,6 +1350,15 @@ export function AgendaReviewWorkspace({
       {activeTab === "timeline" && <AgendaTimelineView root={displayRoot} studioMeta={displayMeta} />}
         </div>
       </div>
+      {archiveDialogOpen && onArchiveAgenda && (
+        <AgendaArchiveDialog
+          title={displayRoot.agenda_title}
+          locale={locale}
+          busy={busy}
+          onClose={() => setArchiveDialogOpen(false)}
+          onConfirm={onArchiveAgenda}
+        />
+      )}
     </div>
   );
 }

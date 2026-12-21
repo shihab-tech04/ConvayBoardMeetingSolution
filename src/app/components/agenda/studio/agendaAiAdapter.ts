@@ -862,6 +862,7 @@ export function createAuthenticatedAgendaAiTransport(
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               ...request,
+              stream: true,
               maxOutputTokens: Math.min(request.maxOutputTokens ?? AGENDA_AI_MAX_OUTPUT_TOKENS, AGENDA_AI_MAX_OUTPUT_TOKENS),
             }),
             signal: deadlineController.signal,
@@ -1083,6 +1084,17 @@ export function plainTextToSafeParagraphHtml(text: string): string {
     .filter(Boolean)
     .map((p) => `<p>${p.replace(/\n/g, "<br>")}</p>`)
     .join("");
+}
+
+/**
+ * Mirrors server-side agenda_studio_ai_gateway confidentiality policy:
+ * only empty/default, Public, or Internal items may be sent to AI drafting.
+ * Confidential, Strictly Confidential, and legacy Restricted items fail closed.
+ */
+export function isAiPermittedConfidentiality(level?: string | null): boolean {
+  const normalized = (level ?? "").trim().toLowerCase();
+  if (!normalized) return true;
+  return normalized === "public" || normalized === "internal";
 }
 
 export const AGENDA_AI_QUICK_ACTIONS: ReadonlyArray<{

@@ -16,6 +16,7 @@ import {
   type AgendaStudioRpcTransport,
 } from "../app/components/agenda/studio/agendaStudioApi";
 import { createDefaultStudioMetadata } from "../app/components/agenda/studio/agendaStudioTypes";
+import { buildDefaultAgendaSubject } from "../app/components/agenda/studio/agendaValidationAndReadiness";
 import { useAgendaStudioController } from "../app/components/agenda/studio/useAgendaStudioController";
 import { AgendaThreeColumnBuilder } from "../app/components/agenda/studio/AgendaThreeColumnBuilder";
 import { AgendaTemplateGalleryView } from "../app/components/agenda/studio/AgendaTemplateGalleryView";
@@ -104,6 +105,7 @@ function makeStudioRoot(overrides: Partial<AgendaSubmission> = {}): AgendaSubmis
     meeting_id: "",
     meeting_title: "",
     committee: "Finance Committee",
+    governance_body_id: "GB-FIN",
     meeting_type: "Board Meeting",
     agenda_category: "Governance",
     submitted_by: "Farhan Maker",
@@ -780,9 +782,28 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
             data: { revision: nextRev },
           };
         }
-        if (op === "item_mutate" && req.args?.sub_action === "add") {
+        if (op === "item_mutate" && req.args?.action === "add") {
           addItemDispatches += 1;
-          const payload = { ...(req.args.item as AgendaSubmission), tenant_id: "T-CORP-1" } as AgendaSubmission;
+          const newId = "AGD-C" + String(addItemDispatches + 1);
+          const parentId = String(req.args.target_parent_id ?? "AGD-R1");
+          const parent = serverItems.find((x) => x.id === parentId) ?? serverItems[0];
+          const base = serverItems.find((x) => x.id !== "AGD-R1") ?? serverItems[0];
+          const payload = {
+            ...base,
+            id: newId,
+            agenda_id: newId,
+            agenda_reference: newId,
+            agenda_title: String(req.args.title ?? "New Item"),
+            parent_agenda_id: parentId,
+            agenda_level: Number(parent.agenda_level ?? 1) + 1,
+            display_order: Number(req.args.target_order ?? 1),
+            description: "",
+            created_by: "USR-MKR",
+            owner_user_id: "USR-MKR",
+            purpose: "For Discussion",
+            approval_status: "Draft",
+            tenant_id: "T-CORP-1",
+          } as AgendaSubmission;
           const nextRev = String(BigInt(revMap.get("AGD-R1") ?? "10") + 1n);
           serverItems = [...serverItems, payload];
           revMap.set(payload.id, "1");
@@ -796,12 +817,12 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
             tenant_id: "T-CORP-1",
             revision: nextRev,
             status: "committed",
-            data: { item_id: payload.id, revision: nextRev },
+            data: { created_ids: [payload.id], revision: nextRev },
           };
         }
-        if (op === "item_mutate" && req.args?.sub_action === "rename") {
-          const itemId = String(req.args.item_id ?? "");
-          const title = String(req.args.agenda_title ?? "");
+        if (op === "item_mutate" && req.args?.action === "rename") {
+          const itemId = String(req.args.source_id ?? "");
+          const title = String(req.args.title ?? "");
           const nextRev = String(BigInt(revMap.get("AGD-R1") ?? "10") + 1n);
           serverItems = serverItems.map((it) => (it.id === itemId ? { ...it, agenda_title: title } : it));
           revMap.set(itemId, nextRev);
@@ -1412,7 +1433,7 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
         scopedRecipientsAvailable: false,
         privateUploadStagingAvailable: false,
         templateHashConfirmationAvailable: true,
-        c07SubmitAvailable: false,
+        c07SubmitAvailable: true,
         c08DecideAvailable: false,
         confirmedSafeReplayStatuses: [],
         studioRpcOperations: ["draft_read", "draft_save_batch", "item_mutate", "template_confirm", "result"],
@@ -1459,8 +1480,27 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
             data: { revision: nextRev },
           };
         }
-        if (op === "item_mutate" && req.args?.sub_action === "add") {
-          const payload = { ...(req.args.item as AgendaSubmission), tenant_id: "T-CORP-1" } as AgendaSubmission;
+        if (op === "item_mutate" && req.args?.action === "add") {
+          const newId = "AGD-C2";
+          const parentId = String(req.args.target_parent_id ?? "AGD-R1");
+          const parent = serverItems.find((x) => x.id === parentId) ?? serverItems[0];
+          const base = serverItems.find((x) => x.id !== "AGD-R1") ?? serverItems[0];
+          const payload = {
+            ...base,
+            id: newId,
+            agenda_id: newId,
+            agenda_reference: newId,
+            agenda_title: String(req.args.title ?? "New Item"),
+            parent_agenda_id: parentId,
+            agenda_level: Number(parent.agenda_level ?? 1) + 1,
+            display_order: Number(req.args.target_order ?? 1),
+            description: "",
+            created_by: "USR-MKR",
+            owner_user_id: "USR-MKR",
+            purpose: "For Discussion",
+            approval_status: "Draft",
+            tenant_id: "T-CORP-1",
+          } as AgendaSubmission;
           const nextRev = String(BigInt(revMap.get("AGD-R1") ?? "10") + 1n);
           serverItems = [...serverItems, payload];
           revMap.set(payload.id, "1");
@@ -1474,12 +1514,12 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
             tenant_id: "T-CORP-1",
             revision: nextRev,
             status: "committed",
-            data: { item_id: payload.id, revision: nextRev },
+            data: { created_ids: [payload.id], revision: nextRev },
           };
         }
-        if (op === "item_mutate" && req.args?.sub_action === "rename") {
-          const itemId = String(req.args.item_id ?? "");
-          const title = String(req.args.agenda_title ?? "");
+        if (op === "item_mutate" && req.args?.action === "rename") {
+          const itemId = String(req.args.source_id ?? "");
+          const title = String(req.args.title ?? "");
           const nextRev = String(BigInt(revMap.get("AGD-R1") ?? "10") + 1n);
           serverItems = serverItems.map((it) => (it.id === itemId ? { ...it, agenda_title: title } : it));
           revMap.set(itemId, nextRev);
@@ -1529,10 +1569,9 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
             revision: nextRev,
             status: "committed",
             data: {
-              template_confirmed: true,
               template_key: tplKey,
               template_revision: tplRev,
-              content_sha256: sha,
+              template_confirmed_sha256: sha,
               template_confirmed_revision: nextRev,
             },
           };
@@ -1614,7 +1653,7 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
               onBackToRegister={studio.returnToRegister}
               onSaveDraft={() => void studio.handleHeaderSaveDraft()}
               onGoToTemplates={() => void studio.goToTemplates()}
-              onAddItem={(pid) => void studio.handleAddItem(pid)}
+              onAddItem={(pid) => studio.handleAddItem(pid)}
               onRenameItem={(id, title) => void studio.handleRenameItem(id, title)}
               onDuplicateItem={(id) => void studio.handleDuplicateItem(id)}
               onMoveDrop={studio.handleMoveDrop}
@@ -1751,6 +1790,15 @@ describe("Convay Agenda Maker — Rev09 Targeted Closure Acceptance (Sections A,
     const continueBtn = screen.getByRole("button", { name: AGENDA_STUDIO_COPY.en.templates.continueToPreview });
     fireEvent.click(continueBtn);
     await waitFor(() => expect(templateConfirmCalls).toBe(1));
+    const defaultSubject = buildDefaultAgendaSubject(serverItems[0].agenda_title);
+    expect(serverItems[0].agenda_studio?.subject).toBe(defaultSubject);
+    const calls = (rpc.invoke as ReturnType<typeof vi.fn>).mock.calls;
+    const coverSaveIndex = calls.findIndex(([op, req]) => op === "draft_save_batch" &&
+      req.args?.operations?.some((operation: { payload?: { agenda_studio?: { subject?: string } } }) =>
+        operation.payload?.agenda_studio?.subject === defaultSubject));
+    const confirmIndex = calls.findIndex(([op]) => op === "template_confirm");
+    expect(coverSaveIndex).toBeGreaterThanOrEqual(0);
+    expect(coverSaveIndex).toBeLessThan(confirmIndex);
     await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
     expect(screen.getByTestId("mounted-studio-consumer").getAttribute("data-stage")).toBe("templates");
 

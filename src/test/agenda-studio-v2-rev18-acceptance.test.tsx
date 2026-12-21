@@ -252,11 +252,12 @@ describe("Convay Agenda Studio Rev18 Closure Acceptance", () => {
       };
 
       const onSaveDescription = vi.fn(async () => shouldSaveSucceed);
-      const item = makeBaseAgenda();
+      const item = makeBaseAgenda({ confidentiality: "Internal" });
       const baseProps = {
         agendaId: item.id,
         businessVersion: 1,
         selectedItem: item,
+        authoritativeRevision: "2",
         selectedSerial: "1",
         isRootSelected: true,
         editable: true,
@@ -283,7 +284,9 @@ describe("Convay Agenda Studio Rev18 Closure Acceptance", () => {
 
       const { rerender } = render(<AgendaComposerWorkspace {...baseProps} />);
 
-      // Wait for capabilities to hydrate and scope selector to render
+      // Wait for capabilities to hydrate, open AI Settings, and switch scope
+      const settingsToggle = await screen.findByTestId("ai-settings-toggle");
+      fireEvent.click(settingsToggle);
       const scopeSelect = await screen.findByLabelText("AI context scope");
       fireEvent.change(scopeSelect, { target: { value: "full_agenda" } });
 
@@ -367,12 +370,13 @@ describe("Convay Agenda Studio Rev18 Closure Acceptance", () => {
         },
       };
 
-      const item = makeBaseAgenda();
+      const item = makeBaseAgenda({ confidentiality: "Internal" });
       render(
         <AgendaComposerWorkspace
           agendaId={item.id}
           businessVersion={1}
           selectedItem={item}
+          authoritativeRevision="2"
           selectedSerial="1"
           isRootSelected={true}
           editable={true}

@@ -70,6 +70,8 @@ export interface PageCfg {
     submitLabel?: string;
     fullPageModal?: boolean;
     formSteps?: string[];
+    onSubmit?: (values: Record<string, unknown>) => void | boolean | Promise<void | boolean>;
+    successMessage?: string;
   }[];
   /** Optional explicit mobile card field mapping. If absent, uses smart fallback logic. */
   mobileCardMapping?: MobileCardMapping;

@@ -143,6 +143,25 @@ export interface AgendaVersionSnapshot {
   attachment_links: Array<Record<string, unknown>>;
 }
 
+export interface AgendaGovernanceCandidate {
+  id: string;
+  name: string;
+  role: string;
+}
+
+export type LoadAgendaGovernanceCandidates = (
+  bodyId: string | null,
+  confidentiality: string,
+  signal: AbortSignal,
+) => Promise<AgendaGovernanceCandidate[]>;
+
+export type LoadAgendaRecipientCandidates = (
+  bodyId: string | null,
+  confidentiality: string,
+  kind: "to" | "cc",
+  signal: AbortSignal,
+) => Promise<AgendaGovernanceCandidate[]>;
+
 export interface AgendaGovernanceBodyOption {
   id: string;
   name: string;
@@ -257,6 +276,22 @@ export type AgendaExtendedSubmission = AgendaSubmission & {
   created_by?: string;
 };
 
+// The draft read RPC projects the database link_id as "id". Keep one
+// representation for upload verification, preview, unlink and publication.
+function normalizeStagedAttachmentLink(
+  attachment: AgendaStagedAttachmentLink,
+): AgendaStagedAttachmentLink {
+  const { id, ...rest } = attachment as AgendaStagedAttachmentLink & { id?: string };
+  if (id && rest.link_id && id !== rest.link_id) {
+    throw new Error("Conflicting staged attachment link identities.");
+  }
+  const linkId = rest.link_id || id;
+  if (typeof linkId !== "string" || !linkId) {
+    throw new Error("Missing staged attachment link identity.");
+  }
+  return { ...rest, link_id: linkId };
+}
+
 export function createDefaultStudioMetadata(seed?: Partial<AgendaStudioMetadata>): AgendaStudioMetadata {
   const businessVersion = typeof seed?.business_version === "number" && seed.business_version >= 1
     ? seed.business_version
@@ -281,7 +316,9 @@ export function createDefaultStudioMetadata(seed?: Partial<AgendaStudioMetadata>
     comments: Array.isArray(seed?.comments) ? seed!.comments : [],
     timeline: Array.isArray(seed?.timeline) ? seed!.timeline : [],
     snapshots: Array.isArray(seed?.snapshots) ? seed!.snapshots : [],
-    staged_attachments: Array.isArray(seed?.staged_attachments) ? seed!.staged_attachments : [],
+    staged_attachments: Array.isArray(seed?.staged_attachments)
+      ? seed!.staged_attachments.map(normalizeStagedAttachmentLink)
+      : [],
   };
 }
 

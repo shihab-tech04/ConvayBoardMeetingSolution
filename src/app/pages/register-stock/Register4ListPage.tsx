@@ -16,7 +16,6 @@ import {
   useAgendaDocumentLinkRegistry,
   useDocumentRegistry,
   useDocumentVersionRegistry,
-  useGovernanceRegistry,
   useMeetingRegistry,
   useLiveMeetingSessionRegistry,
   type Meeting,
@@ -31,11 +30,14 @@ import { AgendaReviewDocuments } from "../../components/agenda/AgendaReviewDocum
 import { UnifiedDocumentViewer } from "../../components/documents/UnifiedDocumentViewer";
 import { AgendaStudioErrorBoundary } from "../../components/agenda/studio/AgendaStudioErrorBoundary";
 import { AgendaSetupView } from "../../components/agenda/studio/AgendaSetupView";
+import { AgendaGovernanceManager } from "../../components/agenda/studio/AgendaGovernanceManager";
+import { useAgendaGovernanceCatalog } from "../../components/agenda/studio/useAgendaGovernanceCatalog";
 import { AgendaThreeColumnBuilder } from "../../components/agenda/studio/AgendaThreeColumnBuilder";
 import { AgendaTemplateGalleryView } from "../../components/agenda/studio/AgendaTemplateGalleryView";
 import { AgendaFinalPreviewView } from "../../components/agenda/studio/AgendaFinalPreviewView";
 import { AgendaSendReviewView } from "../../components/agenda/studio/AgendaSendReviewView";
 import { AgendaReviewWorkspace } from "../../components/agenda/studio/AgendaReviewWorkspace";
+import { AgendaArchiveDialog } from "../../components/agenda/studio/AgendaArchiveDialog";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "../../components/agenda/studio/agendaLocalization";
 import {
   deriveActorScopeForAgenda,
@@ -60,6 +62,12 @@ import {
   type AgendaStudioRpcTransport,
 } from "../../components/agenda/studio/agendaStudioApi";
 import { useAgendaStudioController } from "../../components/agenda/studio/useAgendaStudioController";
+import { openStagedAgendaPreview } from "../../components/agenda/studio/agendaStagedPreview";
+
+import {
+  fetchScopedAgendaRegister,
+  type ScopedAgendaRegisterRow,
+} from "../../components/agenda/studio/agendaScopedRegister";
 import { Button } from "../../components/buttons/Button";
 import { StatusBadge } from "../../components/badges/StatusBadge";
 import { AppTextField } from "../../components/forms/AppTextField";
@@ -83,6 +91,17 @@ import { convayAuth } from "../../services/supabase/convayAuth";
 import { finalizeOwnSuperAdminContent } from "../../services/supabase/convaySuperAdminAutoApproval";
 
 // ── Duration helpers ──────────────────────────────────────────────────────────
+
+function previewAgendaAttachment(
+  resolve: () => Promise<{ ok: boolean; downloadUrl?: string }>,
+  fileName: string,
+) {
+  void openStagedAgendaPreview(resolve, { fileName }).then((result) => {
+    if (result === "blocked") toast.error("Allow pop-ups to preview this attachment.");
+    if (result === "failed") toast.error("Could not open the attachment. Please try again.");
+    if (result === "downloaded") toast.success("Attachment download started.");
+  });
+}
 
 function parseDurationMin(s: string | undefined): number {
   if (!s) return 0;
@@ -262,12 +281,15 @@ export function Register4ListPage({
   const linkReg     = useAgendaDocumentLinkRegistry();
   const docReg      = useDocumentRegistry();
   const versionReg  = useDocumentVersionRegistry();
-  const govReg      = useGovernanceRegistry();
   const meetingReg  = useMeetingRegistry();
   const sessionReg  = useLiveMeetingSessionRegistry();
   const bmsUserReg  = useBmsUserRegistry();
   const access = useAccessSnapshot();
   const currentUser = useCurrentUser();
+  const governance = useAgendaGovernanceCatalog(
+    access.loaded && !access.error && hasAccess("gov_body_view", access) ? currentUser.id : "",
+  );
+  const [governanceManagerOpen, setGovernanceManagerOpen] = useState(false);
   const reduxCtx = useContext(ReactReduxContext);
   const initialStoreLang = (reduxCtx?.store?.getState() as RootState | undefined)?.settings?.language;
   const prefLang = (currentUser as { preferred_language?: string }).preferred_language;
@@ -360,6 +382,7 @@ export function Register4ListPage({
     title: string; message: string; onConfirm: () => void;
     confirmLabel?: string; danger?: boolean;
   } | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<AgendaSubmission | null>(null);
 
   // ── Approval dialog ───────────────────────────────────────────────────────
   const [approvalDialog, setApprovalDialog] = useState<{
@@ -381,10 +404,18 @@ export function Register4ListPage({
   );
 
   // Ownership must use stable account identifiers, never a non-unique display name.
- 
+  const UUID_V4_LIKE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
   function resolveUserName(userId: string): string {
     if (!userId) return "";
-    return bmsUserReg.items.find(u => u.id === userId)?.name ?? userId;
+    const fromRegistry = bmsUserReg.items.find(u => u.id === userId)?.name;
+    if (fromRegistry) return fromRegistry;
+    if (userId === currentUser.id && currentUser.name && !UUID_V4_LIKE_RE.test(currentUser.name)) {
+      return currentUser.name;
+    }
+    const fromGovernance = governance.catalog?.members.find(m => m.id === userId)?.name;
+    if (fromGovernance) return fromGovernance;
+    return userId;
   }
 
   // ── Centralized permission check (replaces designation string-matching) ───
@@ -436,11 +467,8 @@ export function Register4ListPage({
   }
 
   const governanceBodies = useMemo<AgendaGovernanceBodyOption[]>(
-    () =>
-      govReg.items
-        .filter((b) => !["archived", "inactive", "deactivated"].includes(b.status?.toLowerCase() ?? ""))
-        .map((b) => ({ id: b.id, name: b.body_name })),
-    [govReg.items],
+    () => governance.catalog?.bodies ?? [],
+    [governance.catalog],
   );
   const governanceBodyOptions = useMemo(
     () => governanceBodies.map((b) => b.name),
@@ -491,6 +519,37 @@ export function Register4ListPage({
     scopeKey: "",
   });
   const [draftListReloadTick, setDraftListReloadTick] = useState(0);
+  const [scopedRegisterReload, setScopedRegisterReload] = useState(0);
+  const [scopedRegister, setScopedRegister] = useState<{
+    key: string; status: "idle" | "loading" | "ready" | "error"; rows: ScopedAgendaRegisterRow[];
+  }>({ key: "", status: "idle", rows: [] });
+  const scopedRegisterKey = `${currentUser.id}::${studio.explicitTenantId ?? "default"}`;
+  const scopedRegisterEnabled = Boolean(
+    studio.backendCapabilities.probed && studio.backendCapabilities.rpcAvailable &&
+    studio.backendCapabilities.c11HistoryAvailable && access.loaded && !access.error && currentUser.id,
+  );
+  useEffect(() => {
+    if (!scopedRegisterEnabled || studio.stage !== "register") return;
+    const controller = new AbortController();
+    setScopedRegister({ key: scopedRegisterKey, status: "loading", rows: [] });
+    void fetchScopedAgendaRegister(currentUser.id, studio.explicitTenantId ?? null, controller.signal)
+      .then(rows => {
+        if (!controller.signal.aborted) setScopedRegister({ key: scopedRegisterKey, status: "ready", rows });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setScopedRegister({ key: scopedRegisterKey, status: "error", rows: [] });
+      });
+    return () => controller.abort();
+  }, [scopedRegisterEnabled, scopedRegisterKey, scopedRegisterReload, studio.stage, currentUser.id, studio.explicitTenantId]);
+  const scopedRegisterRows = useMemo(
+    () => scopedRegisterEnabled && scopedRegister.key === scopedRegisterKey && scopedRegister.status === "ready"
+      ? scopedRegister.rows : [],
+    [scopedRegisterEnabled, scopedRegisterKey, scopedRegister],
+  );
+  const scopedRegisterById = useMemo(
+    () => new Map(scopedRegisterRows.map(row => [row.root_id, row])),
+    [scopedRegisterRows],
+  );
   const draftListSeqRef = useRef(0);
   const draftListScopeKey = `${currentUser.id}::${studio.explicitTenantId ?? "default"}::${access.loaded ? "1" : "0"}::${access.error ?? ""}::${hasPermission("create") ? "1" : "0"}::${hasPermission("view_history") ? "1" : "0"}`;
   const draftListEnabled = Boolean(
@@ -698,6 +757,10 @@ export function Register4ListPage({
     }
   }
 
+  const agendaStudioCreateReady =
+    studio.backendCapabilities.probed &&
+    studio.backendCapabilities.authoritativeWriteReadAvailable;
+
   function openAdd() {
     // Mirror the SQL registry's agd_submit capability. A read-only user must
     // never be sent into a form that can only fail on Save.
@@ -709,6 +772,10 @@ export function Register4ListPage({
       toast.error("Agenda data is not ready. Refresh it before creating an agenda.");
       return;
     }
+    if (!agendaStudioCreateReady) {
+      toast.error(AGENDA_STUDIO_COPY[locale].messages.studioWriteUnavailable);
+      return;
+    }
     captureRegisterContext();
     studio.openCreateSetup();
   }
@@ -716,6 +783,14 @@ export function Register4ListPage({
     setEditAgendaId(agendaId); setInitialChildId(childId ?? null); setModalOpen(true);
   }
   function openEdit(agendaId: string, childId?: string | null) {
+    const frozen = scopedRegisterById.get(agendaId);
+    if (frozen) {
+      captureRegisterContext();
+      void studio.openAuthoritativeDraft(frozen.root_id, frozen.version_no, {
+        readOnly: true, historical: frozen.historical,
+      });
+      return;
+    }
     const authDraft = authoritativeDraftByRootId.get(agendaId);
     if (authDraft && !childId) {
       captureRegisterContext();
@@ -749,6 +824,10 @@ export function Register4ListPage({
   // ── Drawer helpers ────────────────────────────────────────────────────────
 
   function openParentDrawer(parentId: string) {
+    if (scopedRegisterById.has(parentId)) {
+      openEdit(parentId);
+      return;
+    }
     const parent = registry.items.find((a) => a.id === parentId);
     if (parent) {
       const sc = deriveActorScopeForAgenda(parent, currentUser.id, currentUser.name, access);
@@ -993,18 +1072,11 @@ export function Register4ListPage({
         toast.error(copy.messages.c10UnauthorizedLifecycle);
         return;
       }
-      setConfirmDialog({
-        title: copy.review.archiveAgenda,
-        message: `Archive "${rootItem.agenda_title}"? Approval and version history will be preserved read-only.`,
-        confirmLabel: copy.review.archiveAgenda,
-        danger: true,
-        onConfirm: () => {
-          setConfirmDialog(null);
-          void studio.handleArchiveAgenda("", rootItem).then((ok) => {
-            if (ok) closeDrawer();
-          });
-        },
-      });
+      if (!["Approved", "Rejected", "Revision Requested"].includes(rootItem.approval_status || "")) {
+        toast.error("Only completed agenda versions can be archived.");
+        return;
+      }
+      setArchiveTarget(rootItem);
       return;
     }
     if (!hasPermission("archive") || !localReviewContext(item).ready) {
@@ -1257,6 +1329,11 @@ export function Register4ListPage({
     const makerId = studioManaged
       ? ((parent as { created_by?: string }).created_by ?? "")
       : ((parent as { created_by?: string }).created_by || parent.owner_user_id || "");
+    const resolvedMaker = resolveUserName(makerId);
+    const makerDisplay =
+      resolvedMaker && (!UUID_V4_LIKE_RE.test(resolvedMaker) || !parent.submitted_by)
+        ? resolvedMaker
+        : (parent.submitted_by ?? resolvedMaker);
     return {
       id: rawParent.id,
       agenda_title:   parent.agenda_title ?? "",
@@ -1266,7 +1343,7 @@ export function Register4ListPage({
       next_action_display: scope.nextActionText,
       child_count:    children.length,
       child_count_display: `${children.length} child${children.length !== 1 ? " agendas" : " agenda"}`,
-      owner_name:     resolveUserName(makerId),
+      owner_name:     makerDisplay,
       total_duration: formatMinutes(totalMin),
       doc_count:      docs,
       doc_count_display: docs > 0 ? String(docs) : "—",
@@ -1277,7 +1354,7 @@ export function Register4ListPage({
       updated_at_display: formatDate(parent.updated_at ?? parent.created_at),
       has_children:   children.length > 0 ? "Yes" : "No",
       // Combined search text (searched client-side — strictly isolated to authorized projection)
-      _search:        `${parent.agenda_title ?? ""} ${parent.agenda_reference ?? ""} ${resolveUserName(makerId)} ${childSearchText}`.toLowerCase(),
+      _search:        `${parent.agenda_title ?? ""} ${parent.agenda_reference ?? ""} ${makerDisplay} ${childSearchText}`.toLowerCase(),
     };
   }
 
@@ -1308,7 +1385,7 @@ export function Register4ListPage({
       seenKeys.add(row.root_id);
       const makerName = resolveUserName(currentUser.id);
       const existingRegEntry = authorizedEntryById.get(row.root_id);
-      const childCount = existingRegEntry ? existingRegEntry.proj.displayedItems.length : 0;
+      const childCount = row.child_count;
       const confidentiality = existingRegEntry?.proj.displayedRoot.confidentiality ?? "";
       out.push({
         id: row.root_id,
@@ -1318,7 +1395,7 @@ export function Register4ListPage({
         approval_progress_display: "—",
         next_action_display: "Continue Draft",
         child_count: childCount,
-        child_count_display: `${childCount} child${childCount !== 1 ? " agendas" : " agenda"}`,
+        child_count_display: childCount === null ? "" : `${childCount} child${childCount !== 1 ? " agendas" : " agenda"}`,
         owner_name: makerName,
         total_duration: "—",
         doc_count: 0,
@@ -1328,7 +1405,7 @@ export function Register4ListPage({
         purpose_filter: "",
         _purpose_values: [],
         updated_at_display: formatDate(row.updated_at),
-        has_children: childCount > 0 ? "Yes" : "No",
+        has_children: childCount === null ? "" : childCount > 0 ? "Yes" : "No",
         _search: `${row.title} ${row.reference} ${makerName}`.toLowerCase(),
         _authoritative_draft: true,
         _draft_version_no: row.version_no,
@@ -1349,8 +1426,9 @@ export function Register4ListPage({
   // When authoritative draft_list is active, Studio Drafts are sourced strictly from draft_list
   // (never silently falling back to generic registry rows on forbidden/error).
   const nonAuthoritativeRegistryParentEntries = useMemo(() => {
-    if (!draftListEnabled) return authorizedParentEntries;
+    if (!draftListEnabled) return authorizedParentEntries.filter(e => !scopedRegisterById.has(e.rawParent.id));
     return authorizedParentEntries.filter((entry) => {
+      if (scopedRegisterById.has(entry.rawParent.id)) return false;
       if (
         entry.proj.displayedStatus === "Draft" &&
         isStudioManagedAgendaTree(entry.rawParent, allItems)
@@ -1359,12 +1437,38 @@ export function Register4ListPage({
       }
       return !authoritativeDraftByRootId.has(entry.rawParent.id);
     });
-  }, [allItems, authoritativeDraftByRootId, authorizedParentEntries, draftListEnabled]);
+  }, [allItems, authoritativeDraftByRootId, authorizedParentEntries, draftListEnabled, scopedRegisterById]);
+
+  const scopedTableRows = useMemo<TableRow[]>(() => scopedRegisterRows.map(row => ({
+    id: row.root_id,
+    agenda_title: row.title,
+    agenda_reference: row.reference,
+    version_display: `v${row.version_no}`,
+    approval_progress_display: row.required_count ? `${row.approved_count}/${row.required_count}` : "—",
+    next_action_display: row.historical ? "View previous version" : row.pending_mine ? "Review agenda" : "View agenda",
+    child_count: row.child_count,
+    child_count_display: `${row.child_count} child${row.child_count !== 1 ? " agendas" : " agenda"}`,
+    owner_name: row.owner_name,
+    total_duration: "—",
+    doc_count: 0,
+    doc_count_display: "—",
+    approval_status: row.status,
+    confidentiality: row.confidentiality,
+    purpose_filter: row.purpose,
+    _purpose_values: [row.purpose, ...row.item_purposes],
+    updated_at_display: formatDate(row.updated_at),
+    has_children: row.child_count > 0 ? "Yes" : "No",
+    _search: `${row.title} ${row.reference} ${row.owner_name} ${row.item_purposes.join(" ")}`.toLowerCase(),
+    _scoped_review: true,
+    _is_maker: row.is_maker,
+    _is_cc: row.is_cc,
+    _pending_mine: row.pending_mine,
+  })), [scopedRegisterRows]);
 
   const parentRows = useMemo(
-    () => nonAuthoritativeRegistryParentEntries.map(buildParentRowFromEntry),
+    () => [...nonAuthoritativeRegistryParentEntries.map(buildParentRowFromEntry), ...scopedTableRows],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [nonAuthoritativeRegistryParentEntries, linkReg.items, bmsUserReg.items, currentUser.id, access],
+    [nonAuthoritativeRegistryParentEntries, scopedTableRows, linkReg.items, bmsUserReg.items, currentUser.id, access],
   );
 
   const myParentEntries = useMemo(
@@ -1379,44 +1483,43 @@ export function Register4ListPage({
       return REVIEW_DECISION_STATUSES.has(entry.proj.displayedStatus) && hasPermission("approve") && entry.rawStudioMeta.recipients_to.length === 0;
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [authorizedParentEntries, allItems, access],
+    [authorizedParentEntries, allItems, access, scopedRegisterById],
   );
 
   const ccParentEntries = useMemo(() =>
     authorizedParentEntries.filter((entry) => {
+      if (scopedRegisterById.has(entry.rawParent.id)) return false;
       if (entry.scope.isCcRecipient) return true;
       if (!entry.scope.canViewCurrentVersion && entry.scope.permittedSnapshotVersions.length > 0) {
         return Boolean(entry.proj.activeSnapshot?.recipients_cc.some((r) => r.user_id === currentUser.id));
       }
       return false;
     }),
-    [authorizedParentEntries, currentUser.id],
+    [authorizedParentEntries, currentUser.id, scopedRegisterById],
   );
 
   const archivedParentEntries = useMemo(() =>
-    authorizedParentEntries.filter((entry) => entry.proj.displayedStatus === "Archived"),
-    [authorizedParentEntries],
+    authorizedParentEntries.filter((entry) => !scopedRegisterById.has(entry.rawParent.id) && entry.proj.displayedStatus === "Archived"),
+    [authorizedParentEntries, scopedRegisterById],
   );
 
-  const myRows = useMemo(() => myParentEntries.map(buildParentRowFromEntry),
+  const myRows = useMemo(() => [...myParentEntries.map(buildParentRowFromEntry), ...scopedTableRows.filter(r => r._is_maker)],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [myParentEntries, linkReg.items, bmsUserReg.items, currentUser.id, access],
+    [myParentEntries, scopedTableRows, linkReg.items, bmsUserReg.items, currentUser.id, access],
   );
-  const pendingMineRows = useMemo(() => pendingMineParentEntries.map(buildParentRowFromEntry),
+  const pendingMineRows = useMemo(() => [...pendingMineParentEntries.map(buildParentRowFromEntry), ...scopedTableRows.filter(r => r._pending_mine)],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pendingMineParentEntries, linkReg.items, bmsUserReg.items, currentUser.id, access],
+    [pendingMineParentEntries, scopedTableRows, linkReg.items, bmsUserReg.items, currentUser.id, access],
   );
-  const ccRows = useMemo(() => ccParentEntries.map(buildParentRowFromEntry),
+  const ccRows = useMemo(() => [...ccParentEntries.map(buildParentRowFromEntry), ...scopedTableRows.filter(r => r._is_cc)],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ccParentEntries, linkReg.items, bmsUserReg.items, currentUser.id, access],
+    [ccParentEntries, scopedTableRows, linkReg.items, bmsUserReg.items, currentUser.id, access],
   );
-  const archivedRows = useMemo(() => archivedParentEntries.map(buildParentRowFromEntry),
+  const archivedRows = useMemo(() => [...archivedParentEntries.map(buildParentRowFromEntry), ...scopedTableRows.filter(r => r.approval_status === "Archived")],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [archivedParentEntries, linkReg.items, bmsUserReg.items, currentUser.id, access],
+    [archivedParentEntries, scopedTableRows, linkReg.items, bmsUserReg.items, currentUser.id, access],
   );
 
-  // Approval queue count kept for KPIs and secondary compatibility
-  const approvalParentEntries = pendingMineParentEntries;
   const approvalRows = pendingMineRows;
 
   // Temp-review rows (flat, unchanged behavior)
@@ -1607,15 +1710,15 @@ export function Register4ListPage({
 
   // ── KPIs (derived strictly from authorized rows) ──────────────────────────
 
-  const totalChildCount = authorizedParentEntries.reduce(
+  const totalChildCount = nonAuthoritativeRegistryParentEntries.reduce(
     (total, entry) => total + (entry.proj.snapshotIntegrityError ? 0 : entry.proj.displayedItems.length),
     0,
-  );
-  const pendingCount  = authorizedParentEntries.filter(e => APPROVAL_QUEUE_STATUSES.has(e.proj.displayedStatus)).length;
-  const approvedCount = authorizedParentEntries.filter(e => e.proj.displayedStatus === "Approved").length;
+  ) + scopedRegisterRows.reduce((total, row) => total + row.child_count, 0);
+  const pendingCount = parentRows.filter(row => APPROVAL_QUEUE_STATUSES.has(row.approval_status)).length;
+  const approvedCount = parentRows.filter(row => row.approval_status === "Approved").length;
 
   const kpis: KpiDef[] = [
-    { label: "Parent Agendas", value: String(authorizedParentEntries.length), tone: "primary" },
+    { label: "Parent Agendas", value: String(parentRows.length + (draftListEnabled && authoritativeDraftState.status === "ready" ? authoritativeDraftState.total : 0)), tone: "primary" },
     { label: "Child Agendas",  value: String(totalChildCount),     tone: "neutral" },
     { label: "Pending Approval", value: String(pendingCount),      tone: "warning" },
     { label: "Approved",       value: String(approvedCount),       tone: "success" },
@@ -1786,7 +1889,8 @@ export function Register4ListPage({
                   role="menuitem"
                   onClick={() => {
                     setOpenRowMenuId(null);
-                    setPreviewParentId(id);
+                    if (scopedRegisterById.has(id)) openEdit(id);
+                    else setPreviewParentId(id);
                   }}
                   style={{
                     width: "100%",
@@ -1802,7 +1906,7 @@ export function Register4ListPage({
                 >
                   Full Preview
                 </button>
-                {status === "Archived" && hasPermission("restore") && (
+                {!scopedRegisterById.has(id) && status === "Archived" && hasPermission("restore") && (
                   <button
                     type="button"
                     role="menuitem"
@@ -1825,7 +1929,7 @@ export function Register4ListPage({
                     Restore Agenda
                   </button>
                 )}
-                {status !== "Archived" && hasPermission("archive") && (
+                {!scopedRegisterById.has(id) && status !== "Archived" && hasPermission("archive") && (
                   <button
                     type="button"
                     role="menuitem"
@@ -1882,6 +1986,11 @@ export function Register4ListPage({
 
   function renderExpandedRow(row: TableRow): ReactNode {
     const parentId = String(row.id ?? "");
+    if (scopedRegisterById.has(parentId)) {
+      return <Button type="button" variant="secondary" size="sm" onClick={() => openEdit(parentId)}>
+        {locale === "bn" ? "এজেন্ডা দেখুন" : "Open agenda review"}
+      </Button>;
+    }
     const children = directChildren(parentId);
     const parentIdx = authorizedParentEntries.findIndex(e => e.rawParent.id === parentId);
 
@@ -1971,6 +2080,11 @@ export function Register4ListPage({
   // Mobile expanded content
   function renderExpandedMobileContent(row: TableRow): ReactNode {
     const parentId = String(row.id ?? "");
+    if (scopedRegisterById.has(parentId)) {
+      return <Button type="button" variant="secondary" size="sm" onClick={() => openEdit(parentId)}>
+        {locale === "bn" ? "এজেন্ডা দেখুন" : "Open agenda review"}
+      </Button>;
+    }
     const children = directChildren(parentId);
     const parentIdx = authorizedParentEntries.findIndex(e => e.rawParent.id === parentId);
 
@@ -2409,12 +2523,12 @@ export function Register4ListPage({
     draftListEnabled && authoritativeDraftState.status === "ready" ? authoritativeDraftState.total : 0;
 
   const tabs = [
-    { id: "all",          label: copy.tabs.all,               count: nonAuthoritativeRegistryParentEntries.length + authoritativeDraftTabAdd },
-    { id: "mine",         label: copy.tabs.mine,              count: myParentEntries.length + authoritativeDraftTabAdd },
-    { id: "pending_mine", label: copy.tabs.pendingMyApproval, count: approvalParentEntries.length },
-    { id: "cc",           label: copy.tabs.ccShared,          count: ccParentEntries.length },
+    { id: "all",          label: copy.tabs.all,               count: parentRows.length + authoritativeDraftTabAdd },
+    { id: "mine",         label: copy.tabs.mine,              count: myRows.length + authoritativeDraftTabAdd },
+    { id: "pending_mine", label: copy.tabs.pendingMyApproval, count: pendingMineRows.length },
+    { id: "cc",           label: copy.tabs.ccShared,          count: ccRows.length },
     { id: "temp",         label: copy.tabs.temp,              count: tempRows.length },
-    { id: "archived",     label: copy.tabs.archived,          count: archivedParentEntries.length },
+    { id: "archived",     label: copy.tabs.archived,          count: archivedRows.length },
   ];
 
   const previewDoc = studio.previewTarget
@@ -2445,21 +2559,69 @@ export function Register4ListPage({
               <p className="table-page__desc">{copy.pageSubtitle}</p>
             </div>
             <div className="table-page__actions" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              {activeView === "all" && governance.catalog?.can_manage && (
+                <Button type="button" variant="secondary" size="lg"
+                  onClick={() => setGovernanceManagerOpen(true)}>
+                  {locale === "bn" ? "পর্ষদ পরিচালনা" : "Manage governance"}
+                </Button>
+              )}
               {activeView === "all" && hasPermission("create") && !registry.error && (
-                <Button type="button" variant="primary" size="lg" leadingIcon={Plus} onClick={openAdd}>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="lg"
+                  leadingIcon={Plus}
+                  onClick={openAdd}
+                  disabled={!agendaStudioCreateReady}
+                  title={!agendaStudioCreateReady ? AGENDA_STUDIO_COPY[locale].messages.createUnavailableNotice : undefined}
+                  aria-describedby={!agendaStudioCreateReady && studio.backendCapabilities.probed ? "agenda-create-unavailable" : undefined}
+                >
                   {copy.createAgenda}
                 </Button>
               )}
             </div>
           </div>
+          {activeView === "all" && hasPermission("create") && !registry.error &&
+            studio.backendCapabilities.probed && !agendaStudioCreateReady && (
+              <p
+                id="agenda-create-unavailable"
+                role="status"
+                aria-live="polite"
+                style={{ margin: "8px 0 0", fontSize: 13, color: "var(--color-text-secondary)" }}
+              >
+                {copy.messages.createUnavailableNotice}
+              </p>
+            )}
         </div>
 
+        {activeView === "all" && governance.error && hasPermission("create") && (
+          <div role="alert" style={{ margin: "12px 24px 0" }}>
+            {locale === "bn" ? "পর্ষদের তথ্য লোড করা যায়নি।" : "Governance catalog could not be loaded."}
+            {" "}<Button type="button" variant="ghost" size="sm"
+              onClick={() => void governance.request().catch(() => undefined)}>
+              {locale === "bn" ? "আবার চেষ্টা" : "Retry"}
+            </Button>
+          </div>
+        )}
+        {governanceManagerOpen && (
+          <AgendaGovernanceManager open onClose={() => setGovernanceManagerOpen(false)}
+            catalog={governance.catalog} onRequest={governance.request} locale={locale} />
+        )}
         {registry.error && (
           <div role="alert" style={{ margin: "12px 24px 0", padding: "12px 14px", border: "1px solid var(--color-border)", borderRadius: 8, background: "var(--color-surface)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
             <span style={{ color: "var(--color-text-primary)", fontSize: 13 }}>
               Agenda data could not be loaded: {registry.error}
             </span>
             <Button type="button" variant="secondary" size="sm" onClick={() => { void registry.refresh?.().catch(() => undefined); }}>Retry loading</Button>
+          </div>
+        )}
+
+        {scopedRegisterEnabled && scopedRegister.key === scopedRegisterKey && scopedRegister.status === "error" && (
+          <div role="alert" style={{ margin: "12px 24px 0", padding: 12, border: "1px solid var(--color-border)", borderRadius: 8 }}>
+            {locale === "bn" ? "অনুমোদিত এজেন্ডার তালিকা লোড করা যায়নি।" : "The authorized agenda register could not be loaded."}
+            {" "}<Button type="button" variant="secondary" size="sm" onClick={() => setScopedRegisterReload(n => n + 1)}>
+              {locale === "bn" ? "আবার চেষ্টা" : "Retry loading"}
+            </Button>
           </div>
         )}
 
@@ -2757,10 +2919,12 @@ export function Register4ListPage({
         }
       >
         <AgendaSetupView
+          loadRecipientCandidates={studio.loadRecipientCandidates}
           inModal
           mode={studio.setupMode}
           locale={locale}
           values={studio.setupValues}
+          recipientConfidentiality={studio.setupRecipientConfidentiality}
           recipientsTo={studio.setupTo}
           recipientsCc={studio.setupCc}
           activeUsers={activeUsers}
@@ -2769,7 +2933,14 @@ export function Register4ListPage({
           currentUserId={currentUser.id}
           errors={studio.setupErrors}
           saving={studio.saving}
-          onChangeValues={studio.setSetupValues}
+          onChangeValues={(patch) => {
+            if ("committee" in patch) {
+              const matches = governanceBodies.filter((body) => body.name === patch.committee);
+              studio.setSetupValues({ ...patch, governance_body_id: matches.length === 1 ? matches[0].id : "" });
+            } else {
+              studio.setSetupValues(patch);
+            }
+          }}
           onChangeRecipientsTo={studio.setSetupTo}
           onChangeRecipientsCc={studio.setSetupCc}
           onBack={studio.returnToRegister}
@@ -2778,7 +2949,7 @@ export function Register4ListPage({
         />
       </AppModal>
 
-      {/* ── Persistent Full-Page Studio AppModal (Builder -> Templates -> Final Preview -> Send -> Review) ── */}
+      {/* ── Persistent Full-Page Studio AppModal (Builder -> Governance -> Templates -> Final Preview -> Send -> Review) ── */}
       <AppModal
         open={isFullPageStudio && Boolean(studio.activeRoot)}
         fullPage
@@ -2808,9 +2979,11 @@ export function Register4ListPage({
                 ? AGENDA_STUDIO_COPY[locale].builder.unsavedChanges
                 : studio.saveStatusText
             }
+            errorMessage={studio.actionError}
             validationFocus={studio.validationFocus}
             composerScope={studio.composerScope}
             composerManager={studio.composerManager}
+            getItemRevision={studio.getDecimalRevision}
             aiTransport={studio.aiTransport}
             backendCapabilities={studio.backendCapabilities}
             resolveUserName={resolveUserName}
@@ -2819,7 +2992,7 @@ export function Register4ListPage({
             onBackToRegister={studio.returnToRegister}
             onSaveDraft={() => void studio.handleHeaderSaveDraft()}
             onGoToTemplates={() => void studio.goToTemplates()}
-            onAddItem={(pid) => void studio.handleAddItem(pid)}
+            onAddItem={(pid) => studio.handleAddItem(pid)}
             onRenameItem={(id, title) => void studio.handleRenameItem(id, title)}
             onDuplicateItem={(id) => void studio.handleDuplicateItem(id)}
             onMoveDrop={studio.handleMoveDrop}
@@ -2840,9 +3013,9 @@ export function Register4ListPage({
             onUnlinkStagedAttachment={(itemId, linkId, uploadId) =>
               void studio.handleUnlinkStagedAttachment(itemId, linkId, uploadId)
             }
-            onPreviewStagedAttachment={(uploadId, fileName) =>
-              void studio.handlePreviewStagedAttachment(uploadId, fileName)
-            }
+            onPreviewStagedAttachment={(uploadId, fileName) => {
+              previewAgendaAttachment(() => studio.handlePreviewStagedAttachment(uploadId, fileName), fileName);
+            }}
             onDirtyChange={studio.setDirtyComposer}
             onMetaDirtyChange={studio.handleMetaDirtyChange}
           />
@@ -2894,6 +3067,7 @@ export function Register4ListPage({
             documents={docReg.items}
             versions={versionReg.items}
             activeUsers={activeUsers}
+            directoryIsServerScoped={isStudioManagedAgendaTree(studio.activeRoot, studio.activeDescendants)}
             locale={locale}
             currentUserId={currentUser.id}
             access={access}
@@ -2923,6 +3097,7 @@ export function Register4ListPage({
             documents={docReg.items}
             versions={versionReg.items}
             activeUsers={activeUsers}
+            directoryIsServerScoped={isStudioManagedAgendaTree(studio.activeRoot, studio.activeDescendants)}
             locale={locale}
             currentUserId={currentUser.id}
             currentUserName={currentUser.name}
@@ -2936,6 +3111,7 @@ export function Register4ListPage({
                 studio.backendCapabilities.c10LifecycleAvailable,
             )}
             requestedVersionNumber={studio.reviewTargetContext?.versionNo ?? null}
+            historicalOnly={studio.reviewTargetContext?.isHistoricalOnly ?? false}
             requestedRoundNumber={studio.reviewTargetContext?.roundNo ?? null}
             focusedItemId={studio.reviewTargetContext?.itemId ?? studio.selectedItemId ?? null}
             resolveUserName={resolveUserName}
@@ -2948,8 +3124,14 @@ export function Register4ListPage({
             onReject={(reason, impact) => studio.handleReviewDecision("rejected", reason, "", impact)}
             onPostComment={(input) => studio.handlePostComment(input)}
             onPreviewDocument={(docId, versionId) => studio.handlePreviewDoc(docId, versionId)}
+            onPreviewFrozenAttachment={(version, itemId, linkId, fileName) => {
+              previewAgendaAttachment(() => studio.handlePreviewFrozenAttachment(version, itemId, linkId, fileName), fileName);
+            }}
+            onPreviewStagedAttachment={(uploadId, fileName) => {
+              previewAgendaAttachment(() => studio.handlePreviewStagedAttachment(uploadId, fileName), fileName);
+            }}
             onReopenAgenda={() => studio.handleReopenAgenda()}
-            onArchiveAgenda={() => studio.handleArchiveAgenda()}
+            onArchiveAgenda={(reason) => studio.handleArchiveAgenda(reason)}
             onRestoreAgenda={() => studio.handleRestoreAgenda()}
             onFetchExactHistoricalSnapshot={(vNo) =>
               studio.fetchHistoricalVersionSnapshot(studio.activeRoot!.id, vNo)
@@ -2982,6 +3164,19 @@ export function Register4ListPage({
       />
 
       {/* ── Confirmation dialog ─────────────────────────────────────── */}
+      {archiveTarget && (
+        <AgendaArchiveDialog
+          title={archiveTarget.agenda_title}
+          locale={locale}
+          busy={studio.saving}
+          onClose={() => setArchiveTarget(null)}
+          onConfirm={async (reason) => {
+            const ok = await studio.handleArchiveAgenda(reason, archiveTarget);
+            if (ok) closeDrawer();
+            return ok;
+          }}
+        />
+      )}
       {confirmDialog && (
         <SConfirmModal
           title={confirmDialog.title}

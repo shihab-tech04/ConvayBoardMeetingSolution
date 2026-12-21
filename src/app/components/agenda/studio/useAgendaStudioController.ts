@@ -30,10 +30,12 @@ import {
   ScopedComposerStateManager,
 } from "./agendaComposerStore";
 import { validateAndPlanHierarchyMove, type DropPlacement } from "./agendaHierarchyEngine";
+import { buildAgendaStudioHierarchyMutationArgs } from "./agendaHierarchyRpc";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "./agendaLocalization";
 import {
   applyParallelApprovalDecision,
   deriveActorScopeForAgenda,
+  effectiveAgendaConfidentiality,
   findIneligibleRoundApprovers,
   isEligibleApproverCandidate,
   isEligibleCcCandidate,
@@ -417,7 +419,7 @@ export function useAgendaStudioController({
     const abortCtrl = new AbortController();
     let cancelled = false;
     void studioRpcClient
-      .probeCapabilities(capabilityScopeKey, { signal: abortCtrl.signal })
+      .probeCapabilities(capabilityScopeKey, { signal: abortCtrl.signal, tenantId: explicitTenantId })
       .then((caps) => {
         if (!cancelled && !abortCtrl.signal.aborted && actorEpochRef.current === startActorEpoch) {
           setBackendCapabilities(caps);
@@ -427,16 +429,16 @@ export function useAgendaStudioController({
       cancelled = true;
       abortCtrl.abort();
     };
-  }, [composerManager, currentUser.id, activeTenantId, capabilityScopeKey, studioRpcClient]);
+  }, [composerManager, currentUser.id, activeTenantId, explicitTenantId, capabilityScopeKey, studioRpcClient]);
 
   const retryCapabilitiesProbe = useCallback(async (): Promise<AgendaStudioBackendCapabilities> => {
     const startActorEpoch = actorEpochRef.current;
-    const caps = await studioRpcClient.probeCapabilities(capabilityScopeKey, { forceRetry: true });
+    const caps = await studioRpcClient.probeCapabilities(capabilityScopeKey, { forceRetry: true, tenantId: explicitTenantId });
     if (actorEpochRef.current === startActorEpoch) {
       setBackendCapabilities(caps);
     }
     return caps;
-  }, [capabilityScopeKey, studioRpcClient]);
+  }, [capabilityScopeKey, explicitTenantId, studioRpcClient]);
 
   const aiTransport = useMemo(
     () => aiTransportOverride ?? createAuthenticatedAgendaAiTransport(),
@@ -445,34 +447,56 @@ export function useAgendaStudioController({
 
   const activeRoot = useMemo(() => {
     if (!activeRootId) return null;
-    const fromRegistry = registry.items.find((a) => a.id === activeRootId);
-    if (fromRegistry) return fromRegistry;
-    return latestVerifiedTreeByRootRef.current.get(activeRootId)?.root ?? null;
+    const verified = latestVerifiedTreeByRootRef.current.get(activeRootId);
+    if (verified) return verified.root;
+    return registry.items.find((a) => a.id === activeRootId) ?? null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRootId, registry.items, readbackTick]);
 
   const activeDescendants = useMemo(() => {
     if (!activeRoot) return [];
-    const fromRegistry = collectAgendaRegisterDescendants(activeRoot.id, registry.items);
-    if (fromRegistry.length > 0 || registry.items.some((a) => a.id === activeRoot.id)) {
-      return fromRegistry;
-    }
     const verified = latestVerifiedTreeByRootRef.current.get(activeRoot.id);
-    return verified ? collectAgendaRegisterDescendants(activeRoot.id, verified.items) : [];
+    return collectAgendaRegisterDescendants(activeRoot.id, verified?.items ?? registry.items);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRoot, registry.items, readbackTick]);
+
+  const setupRecipientConfidentiality = effectiveAgendaConfidentiality([
+    setupValues.confidentiality,
+    ...(setupMode === "edit"
+      ? activeDescendants.filter((item) => item.approval_status !== "Archived" && !item.archived_at)
+          .map((item) => item.confidentiality)
+      : []),
+  ]);
+
+  // Studio reads are scoped to the draft and can contain rows absent from
+  // the general register. All editor actions must use the same tree shown.
+  const editorRows = useMemo(
+    () => activeRoot ? latestVerifiedTreeByRootRef.current.get(activeRoot.id)?.items ?? registry.items : registry.items,
+    [activeRoot, registry.items, readbackTick],
+  );
+
+  const hierarchyRevisions = (rootId: string): Record<string, string> => {
+    const rows = latestVerifiedTreeByRootRef.current.get(rootId)?.items ??
+      registry.items.filter((row) => agendaBuilderPath(row.id, registry.items)?.[0]?.id === rootId);
+    return Object.fromEntries(rows.map((row) => [row.id, requireDecimalRevision(row.id)]));
+  };
 
   const persistedStudioMeta = useMemo<AgendaStudioMetadata>(
     () => readAgendaStudioMetadata(activeRoot),
     [activeRoot],
   );
 
-  // Sync local template selection whenever switching active root
+  // Refresh the selection only when switching agendas or business versions.
+  // Registry refreshes during confirmation must preserve the current choice.
+  const templateScopeRef = useRef<string | null>(null);
   useEffect(() => {
+    const scope = activeRoot ? `${activeRoot.id}:${persistedStudioMeta.business_version}` : null;
+    if (templateScopeRef.current === scope) return;
+    templateScopeRef.current = scope;
     const nextKey = activeRoot ? persistedStudioMeta.template_key : null;
     selectedTemplateKeyRef.current = nextKey;
     setSelectedTemplateKey(nextKey);
-  }, [activeRoot, persistedStudioMeta.template_key]);
+  }, [activeRoot, persistedStudioMeta.business_version, persistedStudioMeta.template_key]);
 
   useEffect(() => {
     setPublicationStatus(null);
@@ -537,18 +561,42 @@ export function useAgendaStudioController({
     [readExternalDecimalRevision],
   );
 
+  // The general register can omit Studio rows. Publish only a verified,
+  // scoped SQL readback to the builder, together with its revisions.
+  const recordAuthoritativeTree = useCallback(
+    (tree: { root: AgendaSubmission; items: AgendaSubmission[]; revisions: Map<string, string> }) => {
+      recordAuthoritativeRevisions(tree.revisions);
+      latestVerifiedTreeByRootRef.current.set(tree.root.id, { root: tree.root, items: tree.items });
+      bumpReadbackTick((n) => n + 1);
+    },
+    [recordAuthoritativeRevisions],
+  );
+
+  // Review must render the same verified readback used to confirm a write.
+  // The general register can refresh while this scoped tree still holds a draft.
+  const recordCurrentVerifiedTree = useCallback(
+    (
+      tree: { root: AgendaSubmission; items: AgendaSubmission[]; revisions: Map<string, string> },
+      deferred: boolean,
+      actorEpoch: number,
+      rootEpoch: number,
+    ) => {
+      if (!deferred && actorEpochRef.current === actorEpoch && rootSwitchEpochRef.current === rootEpoch) {
+        recordAuthoritativeTree(tree);
+      }
+    },
+    [recordAuthoritativeTree],
+  );
+
   const getDecimalRevision = useCallback(
     (id: string): string | null => {
-      const extDec = readExternalDecimalRevision(id);
-      if (extDec === null) {
-        return null;
-      }
       const authDec = authoritativeDecimalRevisionsRef.current.get(id);
-      if (authDec) {
-        const lastObservedExt = lastObservedExternalRevisionsRef.current.get(id);
-        if (!lastObservedExt || extDec === lastObservedExt) {
-          return authDec;
-        }
+      const extDec = readExternalDecimalRevision(id);
+      if (!authDec) return extDec;
+      if (!extDec) return authDec;
+      const lastObservedExt = lastObservedExternalRevisionsRef.current.get(id);
+      if (!lastObservedExt || extDec === lastObservedExt) {
+        return authDec;
       }
       return extDec;
     },
@@ -788,12 +836,15 @@ export function useAgendaStudioController({
           throw new Error(msgCopy.serverReadbackUnavailable);
         }
 
+        // Super admins can have no explicit directory hint. Use only the
+        // authenticated RPC envelope as the fallback, never a row's tenant.
+        const readTenant = explicitTenantId ?? res.tenant_id ?? activeTenantId;
         const hasTenantPropOnRoot = Object.prototype.hasOwnProperty.call(root, "tenant_id");
         const rootTenant = (root as { tenant_id?: string | null }).tenant_id;
-        if (hasTenantPropOnRoot && (!rootTenant || typeof rootTenant !== "string" || rootTenant !== activeTenantId)) {
+        if (hasTenantPropOnRoot && (!rootTenant || typeof rootTenant !== "string" || rootTenant !== readTenant)) {
           throw new Error(msgCopy.serverReadbackUnavailable);
         }
-        if (rootTenant && rootTenant !== activeTenantId) {
+        if (rootTenant && rootTenant !== readTenant) {
           throw new Error(msgCopy.serverReadbackUnavailable);
         }
 
@@ -820,13 +871,13 @@ export function useAgendaStudioController({
           }
           const hasItemTenantProp = Object.prototype.hasOwnProperty.call(item, "tenant_id");
           const itemTenant = (item as { tenant_id?: string | null }).tenant_id;
-          if (hasItemTenantProp && (!itemTenant || typeof itemTenant !== "string" || itemTenant !== activeTenantId)) {
+          if (hasItemTenantProp && (!itemTenant || typeof itemTenant !== "string" || itemTenant !== readTenant)) {
             throw new Error(msgCopy.serverReadbackUnavailable);
           }
           if (rootTenant && itemTenant !== rootTenant) {
             throw new Error(msgCopy.serverReadbackUnavailable);
           }
-          if (itemTenant && itemTenant !== activeTenantId) {
+          if (itemTenant && itemTenant !== readTenant) {
             throw new Error(msgCopy.serverReadbackUnavailable);
           }
 
@@ -1559,13 +1610,15 @@ export function useAgendaStudioController({
 
       let rpcRes: AgendaStudioRpcEnvelope<TData>;
       try {
+        const { submission_locale: frozenLocale, ...wireArgs } = record.immutablePayload as Record<string, unknown>;
         const rpcPayload = {
           request_id: record.requestId,
           root_id: record.rootId,
           version_no: record.versionNo,
           ...(explicitTenantId ? { tenant_id: explicitTenantId } : {}),
           expected_revision: record.expectedRevision,
-          args: record.immutablePayload,
+          args: record.operation === "send_submit" ? wireArgs : record.immutablePayload,
+          ...(record.operation === "send_submit" && (frozenLocale === "en" || frozenLocale === "bn") ? { submission_locale: frozenLocale as "en" | "bn" } : {}),
         };
         rpcRes =
           params.signal !== undefined
@@ -1622,7 +1675,9 @@ export function useAgendaStudioController({
         return makeHandle(rpcRes, false);
       }
 
-      if (isAuthoritativeDefinitiveNoncommit(rpcRes, record.requestId, { isLookup: false })) {
+      if (isAuthoritativeDefinitiveNoncommit(rpcRes, record.requestId, { isLookup: false }) ||
+          (record.operation === "setup_create" && rpcRes.authoritative_noncommit &&
+            (rpcRes.cause === "session" || rpcRes.cause === "permission" || rpcRes.cause === "input"))) {
         coordinator.markDefinitiveRejectionAndClear(scopeKey, record.requestId);
       } else {
         coordinator.markUnknownCommit(scopeKey, record.requestId);
@@ -1670,6 +1725,64 @@ export function useAgendaStudioController({
       }
     },
     [],
+  );
+
+  // Governance owner and presenter use the same scoped eligibility contract as
+  // CC recipients. Never substitute the global user registry on an RPC failure.
+  const loadRecipientCandidates = useCallback(async (
+    bodyId: string | null,
+    confidentiality: string,
+    kind: "to" | "cc" | "governance",
+    signal: AbortSignal,
+  ) => {
+    if (!backendCapabilities.scopedRecipientsAvailable) throw new Error("Scoped directory unavailable.");
+    const candidates = new Map<string, { id: string; name: string; role: string }>();
+    const cursors = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      type DirectoryPage = { recipients?: Array<{ user_id?: string; name?: string; role?: string }>; cursor?: string | null };
+      const res: AgendaStudioRpcEnvelope<DirectoryPage> = await studioRpcClient.invoke<DirectoryPage>("recipients_search", {
+        request_id: createStudioRequestId(),
+        root_id: null,
+        version_no: null,
+        ...(explicitTenantId ? { tenant_id: explicitTenantId } : {}),
+        expected_revision: null,
+        args: { body_id: bodyId, confidentiality, kind, query: "", cursor },
+      }, signal);
+      if (!res.ok || !Array.isArray(res.data?.recipients)) throw new Error("Scoped directory unavailable.");
+      for (const row of res.data.recipients) {
+        if (typeof row.user_id !== "string" || typeof row.name !== "string" || !row.name.trim()) {
+          throw new Error("Invalid scoped directory response.");
+        }
+        candidates.set(row.user_id, { id: row.user_id, name: row.name, role: typeof row.role === "string" ? row.role : "" });
+      }
+      const next: string | null | undefined = res.data.cursor;
+      if (next != null && (typeof next !== "string" || !next || cursors.has(next))) {
+        throw new Error("Invalid scoped directory cursor.");
+      }
+      cursor = next ?? null;
+      if (cursor) cursors.add(cursor);
+      if (cursors.size > 1000) throw new Error("Scoped directory exceeds the supported size.");
+    } while (cursor && !signal.aborted);
+    if (signal.aborted) throw new Error("Scoped directory request cancelled.");
+    return [...candidates.values()];
+  }, [backendCapabilities.scopedRecipientsAvailable, explicitTenantId, studioRpcClient]);
+
+  // Studio uses Auth user IDs. The general BMS user registry can contain
+  // legacy identities, so it cannot validate Studio recipients.
+  const loadScopedEligibility = useCallback(async (bodyId: string | null, confidentiality: string) => {
+    const signal = new AbortController().signal;
+    const [to, cc] = await Promise.all([
+      loadRecipientCandidates(bodyId, confidentiality, "to", signal),
+      loadRecipientCandidates(bodyId, confidentiality, "cc", signal),
+    ]);
+    return { to: new Set(to.map((u) => u.id)), cc: new Set(cc.map((u) => u.id)) };
+  }, [loadRecipientCandidates]);
+
+  const loadGovernanceCandidates = useCallback(
+    (bodyId: string | null, confidentiality: string, signal: AbortSignal) =>
+      loadRecipientCandidates(bodyId, confidentiality, "governance", signal),
+    [loadRecipientCandidates],
   );
 
   // R2-02 / C04: Scoped recipient search helper (fail closed if C04 RPC fails or returns invalid data;
@@ -1830,6 +1943,19 @@ export function useAgendaStudioController({
 
       const initialDirtyDescIds = getActiveDirtyIds();
       const initialDirtyMetaMap = getActiveDirtyMetaPatches();
+      // Invalid duration text stays in the local buffer. Never serialize it to SQL.
+      for (const [itemId, patch] of initialDirtyMetaMap) {
+        if (typeof patch.estimated_duration !== "string") continue;
+        const error = validateAgendaDuration(agendaDurationInput(patch.estimated_duration), false);
+        if (error) {
+          setSelectedItemId(itemId);
+          setValidationFocus({ itemId, fieldKey: "duration_mins", message: error, nonce: Date.now() });
+          setActionError(error);
+          toast.error(error);
+          return { ok: false, savedDescriptions };
+        }
+      }
+
       const hasCoverOverride = options?.coverOverride !== undefined;
       const initialCoverDirty = sendCoverDirty || hasCoverOverride;
       const hasPendingOnRoot = Boolean(
@@ -2116,11 +2242,7 @@ export function useAgendaStudioController({
             }
           }
 
-          recordAuthoritativeRevisions(authTree.revisions);
-          latestVerifiedTreeByRootRef.current.set(capturedRootId, {
-            items: authTree.items,
-            root: authTree.root,
-          });
+          recordAuthoritativeTree(authTree);
           await registry.refresh?.();
           if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
             return { verified: true, value: { ok: false, savedDescriptions: new Map<string, string>() } };
@@ -2540,7 +2662,11 @@ export function useAgendaStudioController({
   );
 
   const openAuthoritativeDraft = useCallback(
-    async (rootId: string, versionNo?: number | null): Promise<boolean> => {
+    async (
+      rootId: string,
+      versionNo?: number | null,
+      options?: { readOnly?: boolean; historical?: boolean },
+    ): Promise<boolean> => {
       const cleanRootId = rootId.trim();
       if (!cleanRootId) return false;
       const startActorEpoch = actorEpochRef.current;
@@ -2549,14 +2675,32 @@ export function useAgendaStudioController({
           expectedVersionNo: versionNo ?? null,
         });
         if (actorEpochRef.current !== startActorEpoch) return false;
-        latestVerifiedTreeByRootRef.current.set(authTree.root.id, {
-          root: authTree.root,
-          items: authTree.items,
-        });
-        bumpReadbackTick((n) => n + 1);
+        recordAuthoritativeTree(authTree);
         const root = authTree.root;
         const scope = deriveActorScopeForAgenda(root, currentUser.id, currentUser.name, access);
         rootSwitchEpochRef.current += 1;
+        if (options?.readOnly) {
+          if (!scope.canViewCurrentVersion && scope.permittedSnapshotVersions.length === 0) {
+            toast.error("You do not have permission to view this agenda.");
+            return false;
+          }
+          const meta = readAgendaStudioMetadata(root);
+          setActiveRootId(root.id);
+          setSelectedItemId(root.id);
+          setReviewTargetContext(options.historical ? {
+            versionNo: versionNo ?? meta.business_version,
+            roundNo: versionNo ?? meta.business_version,
+            itemId: root.id,
+            isHistoricalOnly: true,
+          } : null);
+          setSendSubject(meta.subject || buildDefaultAgendaSubject(root.agenda_title || ""));
+          setSendMessage(meta.message || "");
+          setSendCoverDirty(false);
+          setActionError(null);
+          setValidationFocus(null);
+          setStage("review");
+          return true;
+        }
         if (!scope.canEditDraft) {
           if (scope.canViewCurrentVersion || scope.permittedSnapshotVersions.length > 0) {
             setActiveRootId(root.id);
@@ -2613,6 +2757,7 @@ export function useAgendaStudioController({
       currentUser.name,
       fetchAuthoritativeAgendaTree,
       getCoverDraftKey,
+      recordAuthoritativeTree,
       msgCopy.serverReadbackUnavailable,
     ],
   );
@@ -2701,7 +2846,10 @@ export function useAgendaStudioController({
 
   const setStageGuarded = useCallback(
     (nextStage: AgendaStudioStage) => {
-      if (stage === "builder" && (nextStage === "send" || nextStage === "final_preview")) {
+      if (
+        stage === "builder" &&
+        (nextStage === "send" || nextStage === "final_preview")
+      ) {
         toast.error("Select a document template format before continuing to Final Preview or Send.");
         return;
       }
@@ -2784,7 +2932,8 @@ export function useAgendaStudioController({
         });
       }
       setActionError(builderRes.blockingReasons.join(" "));
-      toast.error(builderRes.blockingReasons[0] ?? "Resolve builder issues before selecting a template.");
+      toast.error(builderRes.blockingReasons[0] ?? "Resolve agenda preparation issues before selecting a template.");
+      setStage("builder");
       return;
     }
     const postDirtyDesc = composerManager.getDirtyWriteItems(
@@ -2820,6 +2969,7 @@ export function useAgendaStudioController({
     fetchAuthoritativeLibraryCatalog,
     flushAllDirtyDrafts,
     governanceBodies,
+    msgCopy.saveConflictOrStale,
     msgCopy.serverReadbackUnavailable,
     persistedStudioMeta.business_version,
     saving,
@@ -2855,10 +3005,25 @@ export function useAgendaStudioController({
       let freshDocs: BoardDocument[];
       let freshVersions: DocumentVersion[];
       try {
-        const [authRes, catalog] = await Promise.all([
+        let [authRes, catalog] = await Promise.all([
           fetchAuthoritativeAgendaTree(capturedRootId),
           fetchAuthoritativeLibraryCatalog(capturedRootId),
         ]);
+        // The subject displayed by the send screen has a default even when
+        // the draft has no stored subject. Persist it before hashing and
+        // confirming the template so submission uses the same cover.
+        const storedMeta = readAgendaStudioMetadata(authRes.root);
+        if (backendCapabilities.c07SubmitAvailable && isStudioManagedAgendaTree(authRes.root, authRes.items) && !storedMeta.subject.trim()) {
+          const saved = await flushAllDirtyDrafts({
+            showSuccessToast: false,
+            coverOverride: {
+              subject: sendSubject.trim() || buildDefaultAgendaSubject(authRes.root.agenda_title || ""),
+              message: sendMessage || storedMeta.message || "",
+            },
+          });
+          if (!saved.ok || actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return;
+          authRes = await fetchAuthoritativeAgendaTree(capturedRootId);
+        }
         const links = await fetchAuthoritativeDocLinks(capturedRootId, authRes.links);
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return;
         currentItems = authRes.items;
@@ -2988,7 +3153,7 @@ export function useAgendaStudioController({
             );
             if (
               !isBackgroundReconcile &&
-              (ackEnv.data.template_confirmed !== true ||
+              (("template_confirmed" in ackEnv.data && ackEnv.data.template_confirmed !== true) ||
                 ackSha !== contentSha256 ||
                 ackEnv.data.template_key !== targetTpl.key ||
                 typeof ackEnv.data.template_revision !== "number" ||
@@ -3073,7 +3238,7 @@ export function useAgendaStudioController({
               throw new Error(msgCopy.templateConfirmDrift);
             }
 
-            recordAuthoritativeRevisions(postTree.revisions);
+            recordAuthoritativeTree(postTree);
             await registry.refresh?.();
             if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
               return { verified: true, value: false };
@@ -3142,12 +3307,14 @@ export function useAgendaStudioController({
   }, [
     activeRoot,
     assertRevisionAdvancedOrCorrelatedNoop,
+    backendCapabilities.c07SubmitAvailable,
     backendCapabilities.templateHashConfirmationAvailable,
     composerManager,
     composerScope,
     fetchAuthoritativeAgendaTree,
     fetchAuthoritativeDocLinks,
     fetchAuthoritativeLibraryCatalog,
+    flushAllDirtyDrafts,
     getDecimalRevision,
     governanceBodies,
     invokeCoordinatedRpc,
@@ -3163,6 +3330,8 @@ export function useAgendaStudioController({
     runWithCoordinatedAck,
     saving,
     selectedTemplateKey,
+    sendSubject,
+    sendMessage,
   ]);
 
   // B05 / R2-05 / R4-05: Final Preview -> Send Prep (fresh tree + catalog + links + genuine SHA-256 verification)
@@ -3330,31 +3499,34 @@ export function useAgendaStudioController({
   const persistSetup = async (nextStage: "builder" | "register"): Promise<boolean> => {
     if (saving || writeInFlight.current) return false;
 
-    const setupCheck = validateSetupStage({
-      title: setupValues.title,
-      recipientsTo: setupTo,
-      recipientsCc: setupCc,
-      activeUsers,
-      access,
-      confidentiality: setupValues.confidentiality,
-      durationMins: setupValues.duration_mins,
-      preferredMeetingDate: setupValues.preferred_meeting_date,
-      presenterUserId: setupValues.presenter_user_id,
-      ownerUserId: setupValues.owner_user_id,
-      tenantId: explicitTenantId ?? (activeRoot as { tenant_id?: string } | null)?.tenant_id,
-    });
-
-    if (!setupCheck.valid) {
-      setSetupErrors(setupCheck.errors);
-      return false;
-    }
-
     const startActorEpoch = actorEpochRef.current;
     const startRootEpoch = rootSwitchEpochRef.current;
-    setSetupErrors({});
     writeInFlight.current = true;
     setSaving(true);
     try {
+      const scopedEligibility = backendCapabilities.scopedRecipientsAvailable
+        ? await loadScopedEligibility(setupValues.governance_body_id || null, setupRecipientConfidentiality)
+        : undefined;
+      if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return false;
+      const setupCheck = validateSetupStage({
+        title: setupValues.title,
+        recipientsTo: setupTo,
+        recipientsCc: setupCc,
+        activeUsers,
+        access,
+        confidentiality: setupValues.confidentiality,
+        durationMins: setupValues.duration_mins,
+        preferredMeetingDate: setupValues.preferred_meeting_date,
+        presenterUserId: setupValues.presenter_user_id,
+        ownerUserId: setupValues.owner_user_id,
+        tenantId: explicitTenantId ?? (activeRoot as { tenant_id?: string } | null)?.tenant_id,
+        scopedEligibility,
+      });
+      if (!setupCheck.valid) {
+        setSetupErrors(setupCheck.errors);
+        return false;
+      }
+      setSetupErrors({});
       const parentCount = registry.items.filter((a) => !a.parent_agenda_id && !a.is_temporary).length;
 
       if (activeRootId && activeRoot) {
@@ -3503,7 +3675,7 @@ export function useAgendaStudioController({
             throw new Error(msgCopy.saveConflictOrStale);
           }
 
-          recordAuthoritativeRevisions(readback.revisions);
+          recordAuthoritativeTree(readback);
           await registry.refresh?.();
           if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
             return { verified: true, value: false };
@@ -3722,15 +3894,17 @@ export function useAgendaStudioController({
         const expectedCcIds = setupCc.map((r) => `${r.user_id}:${r.kind}`).join(",");
         const actualCcIds = readbackMeta.recipients_cc.map((r) => `${r.user_id}:${r.kind}`).join(",");
         const createdRev = readback.revisions.get(targetCreatedRootId);
+        // Server-assigned drafts use database defaults for non-setup fields.
+        const serverManaged = readbackRec.studio_root_id === targetCreatedRootId && readbackRec.studio_version_no === 1;
         const expectedCreatedFields: Record<string, unknown> = {
           agenda_title: trimmedTitle,
-          agenda_reference: expectedReference,
+          agenda_reference: serverManaged ? (setupValues.reference.trim() || targetCreatedRootId) : expectedReference,
           governance_body_id: setupValues.governance_body_id || "",
           committee: setupValues.committee,
           meeting_type: setupValues.meeting_type,
           agenda_category: setupValues.agenda_category,
           submitting_division: setupValues.submitting_division.trim(),
-          submitted_by: currentUser.name,
+          ...(serverManaged ? {} : { submitted_by: currentUser.name }),
           owner_user_id: expectedOwnerId,
           presenter_user_id: setupValues.presenter_user_id,
           background_summary: setupValues.summary.trim(),
@@ -3748,6 +3922,7 @@ export function useAgendaStudioController({
         );
 
         if (
+          (ackEnv.tenant_id && (readback.root as {tenant_id?: string}).tenant_id !== ackEnv.tenant_id) ||
           readback.root.id !== targetCreatedRootId ||
           readbackMaker !== currentUser.id ||
           readback.root.approval_status !== "Draft" ||
@@ -3761,7 +3936,7 @@ export function useAgendaStudioController({
           throw new Error(msgCopy.saveConflictOrStale);
         }
 
-        recordAuthoritativeRevisions(readback.revisions);
+        recordAuthoritativeTree(readback);
         await registry.refresh?.();
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
           return { verified: true, value: false };
@@ -3796,6 +3971,16 @@ export function useAgendaStudioController({
       });
       setupCreateReqIdRef.current = coordinated.requestId;
       if (!coordinated.envelope.ok) {
+        const failure = coordinated.envelope;
+        if (failure.authoritative_noncommit) setupCreateReqIdRef.current = null;
+        const bn = locale === "bn";
+        if (failure.cause === "session") throw new Error(bn ? "আবার সাইন ইন করুন।" : "Please sign in again.");
+        if (failure.code === "FORBIDDEN") throw new Error(bn ? "এই প্রতিষ্ঠানে এজেন্ডা তৈরির অনুমতি নেই।" : "You do not have permission to create this agenda in this company.");
+        if (failure.code === "VALIDATION") throw new Error(bn ? "নাম, অনুমোদনকারী ও সিসি যাচাই করুন।" : "Check the agenda name, approvers and CC recipients.");
+        if (failure.cause === "server" || failure.cause === "network") {
+          const reason = failure.cause === "server" ? (bn ? "সার্ভার ত্রুটি।" : "Server error.") : (bn ? "সংযোগ বিচ্ছিন্ন।" : "Network error.");
+          throw new Error(reason + " " + msgCopy.saveUnknownCommit);
+        }
         // Rev08 A1 / Rev09 A: Never clear UNKNOWN_COMMIT or invent rejection; invokeCoordinatedRpc already
         // preserved unknown_commit or cleared authoritative definitive noncommit.
         throw new Error(
@@ -3846,14 +4031,19 @@ export function useAgendaStudioController({
     ];
   };
 
-  const handleAddItem = async (targetParentId: string) => {
-    if (!activeRoot || saving || writeInFlight.current) return;
+  const handleAddItem = async (targetParentId: string): Promise<boolean> => {
+    if (!activeRoot || saving || writeInFlight.current) return false;
     const startActorEpoch = actorEpochRef.current;
     const startRootEpoch = rootSwitchEpochRef.current;
     const capturedRootId = activeRoot.id;
     const capturedRoot = activeRoot;
     const capturedMeta = persistedStudioMeta;
-    const path = agendaBuilderPath(targetParentId, registry.items);
+    const currentRootRows = () => {
+      const verifiedTree = latestVerifiedTreeByRootRef.current.get(capturedRootId);
+      return verifiedTree?.root.id === capturedRootId ? verifiedTree.items : registry.items;
+    };
+    const initialRows = currentRootRows();
+    const path = agendaBuilderPath(targetParentId, initialRows);
     const actorScope = deriveActorScopeForAgenda(
       capturedRoot,
       currentUser.id,
@@ -3862,33 +4052,54 @@ export function useAgendaStudioController({
       capturedMeta,
     );
     if (!actorScope.canEditDraft || !path || path[0]?.id !== capturedRootId || path.length > 2 || !agendaBuilderCanEdit(path)) {
-      toast.error("Only editable Level 1 or Level 2 parents can hold new items (max 3 levels).");
-      return;
+      const message = "Only editable Level 1 or Level 2 parents can hold new items (max 3 levels).";
+      setActionError(message);
+      toast.error(message);
+      return false;
     }
 
     writeInFlight.current = true;
     setSaving(true);
+    setSaveStatusState("saving");
+    setActionError(null);
     try {
-      const isStudioTree = isStudioManagedAgendaTree(capturedRoot, registry.items);
+      const isStudioTree = isStudioManagedAgendaTree(capturedRoot, currentRootRows());
       if (!backendCapabilities.authoritativeWriteReadAvailable && isStudioTree) {
         throw new Error(msgCopy.studioWriteUnavailable);
       }
       if (backendCapabilities.authoritativeWriteReadAvailable) {
         await reconcilePendingRootOperations(capturedRootId, capturedMeta.business_version);
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return;
+          return false;
         }
       }
 
-      const sibs = agendaBuilderSiblings(targetParentId, registry.items);
+      const currentRows = currentRootRows();
+      const currentPath = agendaBuilderPath(targetParentId, currentRows);
+      if (
+        !currentPath ||
+        currentPath[0]?.id !== capturedRootId ||
+        currentPath.length > 2 ||
+        !agendaBuilderCanEdit(currentPath)
+      ) {
+        throw new Error(msgCopy.saveConflictOrStale);
+      }
+
+      const sibs = agendaBuilderSiblings(targetParentId, currentRows);
       const priorSiblingIds = sibs.map((s) => s.id);
       const nextOrder = Math.max(0, ...sibs.map((s) => s.display_order ?? 0)) + 1;
-      const newId = generateId("AGD", registry.items.map((a) => a.agenda_id));
-      const newTitle = path.length === 1 ? `Topic ${nextOrder}` : `Sub-item ${nextOrder}`;
+      const newId = generateId("AGD", currentRows.map((a) => a.agenda_id));
+      const newTitle = currentPath.length === 1 ? `Topic ${nextOrder}` : `Sub-item ${nextOrder}`;
       const expectedOwnerId = capturedRoot.owner_user_id ?? currentUser.id;
-      const expectedLevel = path.length + 1;
+      const expectedLevel = currentPath.length + 1;
       const expectedConf = normalizeConfidentialityForWrite(capturedRoot.confidentiality ?? "Internal");
       const prevRootRevStr = requireDecimalRevision(capturedRootId);
+      const hierarchyRevisions = Object.fromEntries([
+        [capturedRootId, prevRootRevStr],
+        ...currentRows
+          .filter((row) => row.id !== capturedRootId)
+          .map((row) => [row.id, requireDecimalRevision(row.id)] as const),
+      ]);
 
       const buildItemPayload = (nowIso: string) => ({
         id: newId,
@@ -3920,13 +4131,23 @@ export function useAgendaStudioController({
         display_order: nextOrder,
       });
 
+      type AddItemRpcData = {
+        created_ids?: string[];
+      };
+      type AddItemRpcAck = {
+        ok: true;
+        status?: string | null;
+        revision?: string | null;
+        data?: AddItemRpcData;
+      };
+
       const verifyAddItem = async (
-        ackEnv: { ok: true; status?: string | null; revision?: string | null } | undefined,
+        ackEnv: AddItemRpcAck | undefined,
         capturedRev: string,
         isBackgroundReconcile: boolean,
-      ): Promise<{ verified: boolean; value: undefined }> => {
+      ): Promise<{ verified: boolean; value: boolean }> => {
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return { verified: false, value: undefined };
+          return { verified: false, value: false };
         }
 
         const authTree = await fetchAuthoritativeAgendaTree(capturedRootId, {
@@ -3934,11 +4155,19 @@ export function useAgendaStudioController({
           deferRevisionRecord: true,
         });
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return { verified: false, value: undefined };
+          return { verified: false, value: false };
         }
 
         assertRevisionAdvancedOrCorrelatedNoop(capturedRev, authTree.revisions.get(capturedRootId), ackEnv);
-        const createdRow = authTree.items.find((r) => r.id === newId);
+        const createdIds = ackEnv?.data?.created_ids;
+        if (
+          ackEnv &&
+          (!Array.isArray(createdIds) || createdIds.length !== 1 || typeof createdIds[0] !== "string" || !createdIds[0].trim())
+        ) {
+          throw new Error(msgCopy.saveConflictOrStale);
+        }
+        const verifiedNewId = createdIds?.[0]?.trim() || newId;
+        const createdRow = authTree.items.find((r) => r.id === verifiedNewId);
         const activeAtParent = authTree.items.filter(
           (r) => r.parent_agenda_id === targetParentId && r.approval_status !== "Archived" && !r.archived_at,
         );
@@ -3954,7 +4183,7 @@ export function useAgendaStudioController({
           (createdRow.agenda_level ?? expectedLevel) !== expectedLevel ||
           (createdRow.display_order ?? nextOrder) !== nextOrder ||
           (createdRow.agenda_title ?? "").trim() !== newTitle ||
-          createdRow.owner_user_id !== expectedOwnerId ||
+          (createdRow.owner_user_id ?? capturedRoot.owner_user_id ?? currentUser.id) !== expectedOwnerId ||
           ((createdRow as { created_by?: string }).created_by ?? currentUser.id) !== currentUser.id ||
           createdRow.purpose !== "For Discussion" ||
           !priorSiblingIds.every((sid) => activeAtParent.some((r) => r.id === sid)) ||
@@ -3963,40 +4192,41 @@ export function useAgendaStudioController({
           throw new Error(msgCopy.saveConflictOrStale);
         }
 
-        recordAuthoritativeRevisions(authTree.revisions);
+        recordAuthoritativeTree(authTree);
         invalidateTemplateConfirmationLocally(capturedRootId, capturedMeta.business_version);
         await registry.refresh?.();
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
-          return { verified: true, value: undefined };
+          return { verified: true, value: false };
         }
         if (!isBackgroundReconcile) {
-          setSelectedItemId(newId);
+          setSelectedItemId(verifiedNewId);
           setSaveStatusState("saved");
         }
-        return { verified: true, value: undefined };
+        return { verified: true, value: true };
       };
 
-      let rpcAckEnvelope: { ok: true; status?: string | null; revision?: string | null } | undefined;
-      let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc<{ item?: AgendaSubmission }>>> | undefined;
+      let rpcAckEnvelope: AddItemRpcAck | undefined;
+      let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc<AddItemRpcData>>> | undefined;
       if (backendCapabilities.authoritativeWriteReadAvailable) {
-        const coordinated = await invokeCoordinatedRpc<{ item?: AgendaSubmission }>({
+        const coordinated = await invokeCoordinatedRpc<AddItemRpcData>({
           operation: "item_mutate",
           rootId: capturedRootId,
           versionNo: capturedMeta.business_version,
           targetId: newId,
           expectedRevision: prevRootRevStr,
           logicalInput: {
-            sub_action: "add",
+            action: "add",
             targetParentId,
-            newId,
-            newTitle,
-            expectedOrder: nextOrder,
-            expectedLevel,
+            clientIntentId: newId,
+            title: newTitle,
+            targetOrder: nextOrder,
           },
-          buildArgs: (nowIso) => ({
-            sub_action: "add",
-            item: buildItemPayload(nowIso),
-            invalidate_template_confirmed: true,
+          buildArgs: () => buildAgendaStudioHierarchyMutationArgs({
+            action: "add",
+            targetParentId,
+            targetOrder: nextOrder,
+            title: newTitle,
+            revisions: hierarchyRevisions,
           }),
           verifyCapturedAck: async (ack) => (await verifyAddItem(ack, prevRootRevStr, true)).verified,
         });
@@ -4020,13 +4250,17 @@ export function useAgendaStudioController({
         }
       }
 
-      await runWithCoordinatedAck(coordinatedHandle, () =>
+      return await runWithCoordinatedAck(coordinatedHandle, () =>
         verifyAddItem(rpcAckEnvelope, coordinatedHandle?.capturedExpectedRevision ?? prevRootRevStr, false),
       );
     } catch (error) {
       if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
-        toast.error(error instanceof Error ? error.message : "Could not add agenda item.");
+        const message = error instanceof Error ? error.message : "Could not add agenda item.";
+        setSaveStatusState("failed");
+        setActionError(message);
+        toast.error(message);
       }
+      return false;
     } finally {
       writeInFlight.current = false;
       setSaving(false);
@@ -4043,8 +4277,8 @@ export function useAgendaStudioController({
     const startActorEpoch = actorEpochRef.current;
     const startRootEpoch = rootSwitchEpochRef.current;
     const targetRootId = activeRoot?.id ?? itemId;
-    const existingRow = registry.items.find((r) => r.id === itemId);
-    const path = agendaBuilderPath(itemId, registry.items);
+    const existingRow = editorRows.find((r) => r.id === itemId);
+    const path = agendaBuilderPath(itemId, editorRows);
     if (activeRoot) {
       const actorScope = deriveActorScopeForAgenda(
         activeRoot,
@@ -4066,14 +4300,14 @@ export function useAgendaStudioController({
       const capturedRootId = capturedRoot?.id ?? null;
       const capturedMeta = persistedStudioMeta;
       const isStudioTree = Boolean(
-        (capturedRoot && isStudioManagedAgendaTree(capturedRoot, registry.items)) ||
-          (existingRow && isStudioManagedAgendaTree(existingRow, registry.items)),
+        (capturedRoot && isStudioManagedAgendaTree(capturedRoot, editorRows)) ||
+          (existingRow && isStudioManagedAgendaTree(existingRow, editorRows)),
       );
       if (!backendCapabilities.authoritativeWriteReadAvailable && isStudioTree) {
         throw new Error(msgCopy.studioWriteUnavailable);
       }
       if (backendCapabilities.authoritativeWriteReadAvailable && capturedRootId) {
-        const tentativeItemRev = getDecimalRevision(itemId);
+        const tentativeItemRev = getDecimalRevision(capturedRootId);
         await reconcilePendingRootOperations(capturedRootId, capturedMeta.business_version, {
           skipIfExactMatch: tentativeItemRev
             ? {
@@ -4142,7 +4376,7 @@ export function useAgendaStudioController({
         ) {
           throw new Error(msgCopy.saveConflictOrStale);
         }
-        recordAuthoritativeRevisions(authTree.revisions);
+        recordAuthoritativeTree(authTree);
         await registry.refresh?.();
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
           return { verified: true, value: undefined };
@@ -4161,13 +4395,11 @@ export function useAgendaStudioController({
           rootId: capturedRootId,
           versionNo: capturedMeta.business_version,
           targetId: itemId,
-          expectedRevision: prevItemRevStr,
+          expectedRevision: prevRootRevStr,
           logicalInput: { sub_action: "rename", item_id: itemId, agenda_title: trimmedTitle },
-          buildArgs: () => ({
-            sub_action: "rename",
-            item_id: itemId,
-            agenda_title: trimmedTitle,
-            invalidate_template_confirmed: true,
+          buildArgs: () => buildAgendaStudioHierarchyMutationArgs({
+            action: "rename", sourceId: itemId, title: trimmedTitle,
+            revisions: hierarchyRevisions(capturedRootId),
           }),
           verifyCapturedAck: async (ack) => (await verifyRenameItem(ack, prevItemRevStr, true)).verified,
         });
@@ -4208,7 +4440,7 @@ export function useAgendaStudioController({
       }
 
       await runWithCoordinatedAck(coordinatedHandle, () =>
-        verifyRenameItem(rpcAckEnvelope, coordinatedHandle?.capturedExpectedRevision ?? prevItemRevStr, false),
+        verifyRenameItem(rpcAckEnvelope, prevItemRevStr, false),
       );
     } catch (error) {
       if (actorEpochRef.current === startActorEpoch && rootSwitchEpochRef.current === startRootEpoch) {
@@ -4228,9 +4460,9 @@ export function useAgendaStudioController({
     const capturedRootId = activeRoot.id;
     const capturedRoot = activeRoot;
     const capturedMeta = persistedStudioMeta;
-    const item = registry.items.find((a) => a.id === itemId);
+    const item = editorRows.find((a) => a.id === itemId);
     if (!item || !item.parent_agenda_id) return;
-    const parentPath = agendaBuilderPath(item.parent_agenda_id, registry.items);
+    const parentPath = agendaBuilderPath(item.parent_agenda_id, editorRows);
     const actorScope = deriveActorScopeForAgenda(
       capturedRoot,
       currentUser.id,
@@ -4245,7 +4477,7 @@ export function useAgendaStudioController({
     writeInFlight.current = true;
     setSaving(true);
     try {
-      const isStudioTree = isStudioManagedAgendaTree(capturedRoot, registry.items);
+      const isStudioTree = isStudioManagedAgendaTree(capturedRoot, editorRows);
       if (!backendCapabilities.authoritativeWriteReadAvailable && isStudioTree) {
         throw new Error(msgCopy.studioWriteUnavailable);
       }
@@ -4257,7 +4489,7 @@ export function useAgendaStudioController({
       }
 
       const prevRootRevStr = requireDecimalRevision(capturedRootId);
-      const sibs = agendaBuilderSiblings(item.parent_agenda_id, registry.items);
+      const sibs = agendaBuilderSiblings(item.parent_agenda_id, editorRows);
       const priorSiblingIds = sibs.map((s) => s.id);
       const nextOrder = Math.max(0, ...sibs.map((s) => s.display_order ?? 0)) + 1;
       const existingIds = [...registry.items.map((a) => a.agenda_id), ...registry.items.map((a) => a.id)];
@@ -4269,7 +4501,7 @@ export function useAgendaStudioController({
       };
 
       const dupRootId = nextUniqueId();
-      const childSubtree = collectAgendaRegisterDescendants(item.id, registry.items).filter(
+      const childSubtree = collectAgendaRegisterDescendants(item.id, editorRows).filter(
         (d) => d.approval_status !== "Archived" && !d.archived_at,
       );
       const idRemap = new Map<string, string>([[item.id, dupRootId]]);
@@ -4327,7 +4559,7 @@ export function useAgendaStudioController({
       ];
 
       const verifyDuplicateItem = async (
-        ackEnv: { ok: true; status?: string | null; revision?: string | null } | undefined,
+        ackEnv: AgendaStudioRpcSuccess<{ created_ids?: string[]; copy_map?: Record<string, string> }> | undefined,
         capturedRev: string,
         isBackgroundReconcile: boolean,
       ): Promise<{ verified: boolean; value: undefined }> => {
@@ -4344,7 +4576,15 @@ export function useAgendaStudioController({
         }
 
         assertRevisionAdvancedOrCorrelatedNoop(capturedRev, authTree.revisions.get(capturedRootId), ackEnv);
-        const dupRoot = authTree.items.find((r) => r.id === dupRootId);
+        // Studio assigns identities on the server. Resolve the copied subtree
+        // from its receipt and verify every row against the scoped readback.
+        const serverMap = ackEnv?.data?.copy_map;
+        const resolvedRootId = ackEnv ? serverMap?.[item.id] : dupRootId;
+        if (!resolvedRootId || (ackEnv && !ackEnv.data?.created_ids?.includes(resolvedRootId))) {
+          throw new Error(msgCopy.saveConflictOrStale);
+        }
+        const resolvedIds = ackEnv ? new Map(Object.entries(serverMap ?? {})) : idRemap;
+        const dupRoot = authTree.items.find((r) => r.id === resolvedRootId);
         const origRow = authTree.items.find((r) => r.id === item.id && r.approval_status !== "Archived" && !r.archived_at);
         const activeSibsAtParent = authTree.items.filter(
           (r) => r.parent_agenda_id === item.parent_agenda_id && r.approval_status !== "Archived" && !r.archived_at,
@@ -4358,15 +4598,15 @@ export function useAgendaStudioController({
           (dupRoot.agenda_title ?? "").trim() !== `${item.agenda_title} (Copy)`.trim() ||
           !areCanonicalHtmlEquivalent(item.description ?? "", dupRoot.description ?? "") ||
           dupRoot.purpose !== item.purpose ||
-          dupRoot.owner_user_id !== item.owner_user_id
+          (dupRoot.owner_user_id ?? capturedRoot.owner_user_id) !== (item.owner_user_id ?? capturedRoot.owner_user_id)
         ) {
           throw new Error(msgCopy.saveConflictOrStale);
         }
 
         for (let idx = 0; idx < childSubtree.length; idx++) {
           const srcDesc = childSubtree[idx];
-          const expectedDescId = idRemap.get(srcDesc.id)!;
-          const expectedParentId = idRemap.get(srcDesc.parent_agenda_id ?? item.id) ?? dupRootId;
+          const expectedDescId = resolvedIds.get(srcDesc.id);
+          const expectedParentId = resolvedIds.get(srcDesc.parent_agenda_id ?? item.id) ?? resolvedRootId;
           const expectedOrder = srcDesc.display_order ?? idx + 1;
           const srvDesc = authTree.items.find((r) => r.id === expectedDescId);
           if (
@@ -4377,7 +4617,7 @@ export function useAgendaStudioController({
             (srvDesc.agenda_title ?? "").trim() !== (srcDesc.agenda_title ?? "").trim() ||
             !areCanonicalHtmlEquivalent(srcDesc.description ?? "", srvDesc.description ?? "") ||
             srvDesc.purpose !== srcDesc.purpose ||
-            srvDesc.owner_user_id !== srcDesc.owner_user_id
+            (srvDesc.owner_user_id ?? capturedRoot.owner_user_id) !== (srcDesc.owner_user_id ?? capturedRoot.owner_user_id)
           ) {
             throw new Error(msgCopy.saveConflictOrStale);
           }
@@ -4393,13 +4633,13 @@ export function useAgendaStudioController({
           throw new Error(msgCopy.saveConflictOrStale);
         }
 
-        recordAuthoritativeRevisions(authTree.revisions);
+        recordAuthoritativeTree(authTree);
         await registry.refresh?.();
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
           return { verified: true, value: undefined };
         }
         if (!isBackgroundReconcile) {
-          setSelectedItemId(dupRootId);
+          setSelectedItemId(resolvedRootId);
           setSaveStatusState("saved");
           toast.success(
             childSubtree.length > 0
@@ -4410,10 +4650,10 @@ export function useAgendaStudioController({
         return { verified: true, value: undefined };
       };
 
-      let rpcAckEnvelope: { ok: true; status?: string | null; revision?: string | null } | undefined;
+      let rpcAckEnvelope: AgendaStudioRpcSuccess<{ created_ids?: string[]; copy_map?: Record<string, string> }> | undefined;
       let coordinatedHandle: Awaited<ReturnType<typeof invokeCoordinatedRpc>> | undefined;
       if (backendCapabilities.authoritativeWriteReadAvailable) {
-        const coordinated = await invokeCoordinatedRpc({
+        const coordinated = await invokeCoordinatedRpc<{ created_ids?: string[]; copy_map?: Record<string, string> }>({
           operation: "item_mutate",
           rootId: capturedRootId,
           versionNo: capturedMeta.business_version,
@@ -4425,11 +4665,10 @@ export function useAgendaStudioController({
             dupRootId,
             descendantIds: childSubtree.map((d) => idRemap.get(d.id)!),
           },
-          buildArgs: (nowIso) => ({
-            sub_action: "duplicate",
-            item_id: itemId,
-            operations: buildOps(nowIso),
-            invalidate_template_confirmed: true,
+          buildArgs: () => buildAgendaStudioHierarchyMutationArgs({
+            action: "duplicate", sourceId: itemId, targetParentId: item.parent_agenda_id!,
+            targetOrder: nextOrder, title: `${item.agenda_title} (Copy)`,
+            revisions: hierarchyRevisions(capturedRootId),
           }),
           verifyCapturedAck: async (ack) => (await verifyDuplicateItem(ack, prevRootRevStr, true)).verified,
         });
@@ -4466,7 +4705,7 @@ export function useAgendaStudioController({
     }
   };
 
-  const commitHierarchyPlan = async (plan: ReturnType<typeof validateAndPlanHierarchyMove>) => {
+  const commitHierarchyPlan = async (plan: ReturnType<typeof validateAndPlanHierarchyMove>, sourceId: string) => {
     if (!plan.valid) {
       toast.error(plan.reason || "Move is not allowed.");
       return;
@@ -4488,8 +4727,8 @@ export function useAgendaStudioController({
       );
       const allBelongToRoot = plan.updates.every((u) => {
         if (!u.parent_agenda_id) return false;
-        const itemPath = agendaBuilderPath(u.id, registry.items);
-        const parentPath = agendaBuilderPath(u.parent_agenda_id, registry.items);
+        const itemPath = agendaBuilderPath(u.id, editorRows);
+        const parentPath = agendaBuilderPath(u.parent_agenda_id, editorRows);
         return itemPath?.[0]?.id === capturedRootId && parentPath?.[0]?.id === capturedRootId;
       });
       if (!actorScope.canEditDraft || !allBelongToRoot) {
@@ -4501,7 +4740,7 @@ export function useAgendaStudioController({
     writeInFlight.current = true;
     setSaving(true);
     try {
-      const isStudioTree = Boolean(capturedRoot && isStudioManagedAgendaTree(capturedRoot, registry.items));
+      const isStudioTree = Boolean(capturedRoot && isStudioManagedAgendaTree(capturedRoot, editorRows));
       if (!backendCapabilities.authoritativeWriteReadAvailable && isStudioTree) {
         throw new Error(msgCopy.studioWriteUnavailable);
       }
@@ -4596,7 +4835,7 @@ export function useAgendaStudioController({
           ) {
             throw new Error(msgCopy.saveConflictOrStale);
           }
-          recordAuthoritativeRevisions(authTree.revisions);
+          recordAuthoritativeTree(authTree);
         }
 
         await registry.refresh?.();
@@ -4619,11 +4858,16 @@ export function useAgendaStudioController({
           targetId: reorderTargetId,
           expectedRevision: prevRootRevStr,
           logicalInput: { sub_action: "reorder", updates: plan.updates },
-          buildArgs: () => ({
-            sub_action: "reorder",
-            updates: plan.updates,
-            invalidate_template_confirmed: true,
-          }),
+          buildArgs: () => {
+            const source = plan.updates.find((update) => update.id === sourceId);
+            const previous = editorRows.find((row) => row.id === sourceId);
+            if (!source?.parent_agenda_id || !previous) throw new Error(msgCopy.saveConflictOrStale);
+            return buildAgendaStudioHierarchyMutationArgs({
+              action: source.parent_agenda_id === previous.parent_agenda_id ? "move" : "reparent",
+              sourceId, targetParentId: source.parent_agenda_id, targetOrder: source.display_order,
+              revisions: hierarchyRevisions(capturedRootId),
+            });
+          },
           verifyCapturedAck: async (ack) => (await verifyHierarchyPlan(ack, prevRootRevStr, true)).verified,
         });
         if (!coordinated.envelope.ok) {
@@ -4674,16 +4918,16 @@ export function useAgendaStudioController({
       sourceId,
       targetId,
       placement,
-      registry.items,
+      editorRows,
     );
-    void commitHierarchyPlan(plan);
+    void commitHierarchyPlan(plan, sourceId);
   };
 
   const handleMoveDirection = (itemId: string, direction: "up" | "down") => {
     if (!activeRoot) return;
-    const item = registry.items.find((a) => a.id === itemId);
+    const item = editorRows.find((a) => a.id === itemId);
     if (!item || !item.parent_agenda_id) return;
-    const sibs = agendaBuilderSiblings(item.parent_agenda_id, registry.items);
+    const sibs = agendaBuilderSiblings(item.parent_agenda_id, editorRows);
     const idx = sibs.findIndex((s) => s.id === itemId);
     const swi = direction === "up" ? idx - 1 : idx + 1;
     if (idx < 0 || swi < 0 || swi >= sibs.length) return;
@@ -4692,9 +4936,9 @@ export function useAgendaStudioController({
       itemId,
       sibs[swi].id,
       direction === "up" ? "before" : "after",
-      registry.items,
+      editorRows,
     );
-    void commitHierarchyPlan(plan);
+    void commitHierarchyPlan(plan, itemId);
   };
 
   const handleMoveToParent = (itemId: string, targetParentId: string) => {
@@ -4704,9 +4948,9 @@ export function useAgendaStudioController({
       itemId,
       targetParentId,
       "inside",
-      registry.items,
+      editorRows,
     );
-    void commitHierarchyPlan(plan);
+    void commitHierarchyPlan(plan, itemId);
   };
 
   const executeRemoveConfirmedItem = async () => {
@@ -4716,8 +4960,8 @@ export function useAgendaStudioController({
     const startActorEpoch = actorEpochRef.current;
     const startRootEpoch = rootSwitchEpochRef.current;
 
-    const item = registry.items.find((a) => a.id === id);
-    const path = agendaBuilderPath(id, registry.items);
+    const item = editorRows.find((a) => a.id === id);
+    const path = agendaBuilderPath(id, editorRows);
     if (!item || !activeRoot || !path || path[0]?.id !== activeRoot.id || path.length < 2 || !agendaBuilderCanEdit(path)) {
       toast.error("Only editable child items can be removed.");
       return;
@@ -4735,7 +4979,7 @@ export function useAgendaStudioController({
       toast.error(msgCopy.saveConflictOrStale);
       return;
     }
-    if (agendaBuilderHasChildren(id, registry.items)) {
+    if (agendaBuilderHasChildren(id, editorRows)) {
       toast.error("Remove child sub-items before removing this section.");
       return;
     }
@@ -4750,7 +4994,7 @@ export function useAgendaStudioController({
     writeInFlight.current = true;
     setSaving(true);
     try {
-      const isStudioTree = isStudioManagedAgendaTree(activeRoot, registry.items);
+      const isStudioTree = isStudioManagedAgendaTree(activeRoot, editorRows);
       if (!backendCapabilities.authoritativeWriteReadAvailable && isStudioTree) {
         throw new Error(msgCopy.studioWriteUnavailable);
       }
@@ -4768,12 +5012,12 @@ export function useAgendaStudioController({
         recordId: l.id,
         expectedRevision: linkReg.getRevision?.(l.id) ?? 0,
       }));
-      if (linkRevs.some((l) => l.expectedRevision < 1)) {
+      if (!backendCapabilities.authoritativeWriteReadAvailable && linkRevs.some((l) => l.expectedRevision < 1)) {
         throw new Error("Document link revisions are stale. Refresh and retry.");
       }
 
       if (backendCapabilities.authoritativeWriteReadAvailable) {
-        const tentativeRev = getDecimalRevision(id);
+        const tentativeRev = getDecimalRevision(capturedRootId);
         await reconcilePendingRootOperations(capturedRootId, capturedMeta.business_version, {
           skipIfExactMatch: tentativeRev
             ? {
@@ -4849,7 +5093,7 @@ export function useAgendaStudioController({
           throw new Error(msgCopy.saveConflictOrStale);
         }
 
-        recordAuthoritativeRevisions(authTree.revisions);
+        recordAuthoritativeTree(authTree);
         await Promise.all([registry.refresh?.(), linkReg.refresh?.()]);
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
           return { verified: true, value: undefined };
@@ -4869,13 +5113,10 @@ export function useAgendaStudioController({
           rootId: capturedRootId,
           versionNo: capturedMeta.business_version,
           targetId: id,
-          expectedRevision: revStr,
+          expectedRevision: prevRootRevStr,
           logicalInput: { sub_action: "remove", item_id: id, linkIds: linkRevs.map((l) => l.recordId) },
-          buildArgs: () => ({
-            sub_action: "remove",
-            item_id: id,
-            link_revisions: linkRevs,
-            invalidate_template_confirmed: true,
+          buildArgs: () => buildAgendaStudioHierarchyMutationArgs({
+            action: "remove", sourceId: id, revisions: hierarchyRevisions(capturedRootId),
           }),
           verifyCapturedAck: async (ack) => (await verifyRemoveItem(ack, true)).verified,
         });
@@ -4927,6 +5168,10 @@ export function useAgendaStudioController({
       capturedRootId && Object.prototype.hasOwnProperty.call(patch, "description")
         ? composerManager.getWriteGeneration(capturedRootId, businessVer, itemId, composerScope)
         : 0;
+    const verifiedTree = capturedRootId
+      ? latestVerifiedTreeByRootRef.current.get(capturedRootId)
+      : undefined;
+    const scopedRows = verifiedTree?.root.id === capturedRootId ? verifiedTree.items : registry.items;
 
     if (capturedRoot && capturedRootId) {
       const actorScope = deriveActorScopeForAgenda(
@@ -4936,7 +5181,7 @@ export function useAgendaStudioController({
         access,
         capturedMeta,
       );
-      const path = agendaBuilderPath(itemId, registry.items);
+      const path = agendaBuilderPath(itemId, scopedRows);
       if (!actorScope.canEditDraft || !EDITABLE_STATUSES.has(capturedRoot.approval_status) || !path || path[0]?.id !== capturedRootId) {
         toast.error(msgCopy.saveConflictOrStale);
         return false;
@@ -4947,10 +5192,10 @@ export function useAgendaStudioController({
     setSaving(true);
     setSaveStatusState("saving");
     try {
-      const targetRow = registry.items.find((r) => r.id === itemId);
+      const targetRow = scopedRows.find((r) => r.id === itemId);
       const isStudioTree = Boolean(
-        (capturedRoot && isStudioManagedAgendaTree(capturedRoot, registry.items)) ||
-          (targetRow && isStudioManagedAgendaTree(targetRow, registry.items)),
+        (capturedRoot && isStudioManagedAgendaTree(capturedRoot, scopedRows)) ||
+          (targetRow && isStudioManagedAgendaTree(targetRow, scopedRows)),
       );
       if (!backendCapabilities.authoritativeWriteReadAvailable && isStudioTree) {
         throw new Error(msgCopy.studioWriteUnavailable);
@@ -5102,7 +5347,7 @@ export function useAgendaStudioController({
           }
         }
 
-        recordAuthoritativeRevisions(authTree.revisions);
+        recordAuthoritativeTree(authTree);
         await registry.refresh?.();
         if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
           return { verified: true, value: false };
@@ -5243,7 +5488,7 @@ export function useAgendaStudioController({
         toast.error(msg);
         return { ok: false, error: msg };
       }
-      const path = agendaBuilderPath(targetAgendaId, registry.items);
+      const path = agendaBuilderPath(targetAgendaId, editorRows);
       const actorScope = deriveActorScopeForAgenda(
         activeRoot,
         currentUser.id,
@@ -5402,7 +5647,7 @@ export function useAgendaStudioController({
             throw new Error(msgCopy.saveConflictOrStale);
           }
 
-          recordAuthoritativeRevisions(readback.revisions);
+          recordAuthoritativeTree(readback);
           await Promise.all([registry.refresh?.(), linkReg.refresh?.()]);
           if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
             return { verified: true, value: { ok: false, cancelled: true, error: msgCopy.privateUploadCancelled } };
@@ -5750,7 +5995,7 @@ export function useAgendaStudioController({
       persistedStudioMeta,
       reconcilePendingRootOperations,
       recordAuthoritativeRevisions,
-      registry,
+      editorRows,
       runWithCoordinatedAck,
       studioRpcClient,
     ],
@@ -5763,7 +6008,7 @@ export function useAgendaStudioController({
       const startRootEpoch = rootSwitchEpochRef.current;
       const capturedRootId = activeRoot.id;
       const capturedMeta = persistedStudioMeta;
-      const path = agendaBuilderPath(itemId, registry.items);
+      const path = agendaBuilderPath(itemId, editorRows);
       const actorScope = deriveActorScopeForAgenda(
         activeRoot,
         currentUser.id,
@@ -5851,7 +6096,7 @@ export function useAgendaStudioController({
           if (stillLinked || !siblingsPreserved || !tplClearedOk) {
             throw new Error(msgCopy.saveConflictOrStale);
           }
-          recordAuthoritativeRevisions(readback.revisions);
+          recordAuthoritativeTree(readback);
           await registry.refresh?.();
           if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) {
             return { verified: true, value: false };
@@ -5917,15 +6162,19 @@ export function useAgendaStudioController({
       persistedStudioMeta,
       reconcilePendingRootOperations,
       recordAuthoritativeRevisions,
-      registry,
+      editorRows,
       runWithCoordinatedAck,
     ],
   );
 
-  const handlePreviewStagedAttachment = useCallback(
-    async (uploadId: string, fileName: string): Promise<{ ok: boolean; downloadUrl?: string; error?: string }> => {
+  const resolvePrivateAgendaAttachment = useCallback(
+    async (
+      args: { upload_id: string } | { item_id: string; link_id: string },
+      fileName: string,
+      version: number,
+    ): Promise<{ ok: boolean; downloadUrl?: string; error?: string }> => {
       if (!activeRoot) return { ok: false, error: "No active agenda selected." };
-      if (!backendCapabilities.privateUploadStagingAvailable) {
+      if ("upload_id" in args && !backendCapabilities.privateUploadStagingAvailable) {
         toast.error(msgCopy.privateUploadUnavailable);
         return { ok: false, error: msgCopy.privateUploadUnavailable };
       }
@@ -5940,10 +6189,10 @@ export function useAgendaStudioController({
         }>("attachment_read", {
           request_id: createStudioRequestId(),
           root_id: activeRoot.id,
-          version_no: persistedStudioMeta.business_version,
+          version_no: version,
           expected_revision: null,
           ...(explicitTenantId ? { tenant_id: explicitTenantId } : {}),
-          args: { upload_id: uploadId },
+          args,
         });
         if (!res.ok) {
           throw new Error(res.message || `Could not open private attachment "${fileName}".`);
@@ -5976,9 +6225,20 @@ export function useAgendaStudioController({
       msgCopy.privateUploadUnavailable,
       msgCopy.saveConflictOrStale,
       msgCopy.signedUrlPolicyBlocked,
-      persistedStudioMeta.business_version,
       studioRpcClient,
     ],
+  );
+
+  const handlePreviewStagedAttachment = useCallback(
+    (uploadId: string, fileName: string) =>
+      resolvePrivateAgendaAttachment({ upload_id: uploadId }, fileName, persistedStudioMeta.business_version),
+    [resolvePrivateAgendaAttachment, persistedStudioMeta.business_version],
+  );
+
+  const handlePreviewFrozenAttachment = useCallback(
+    (version: number, itemId: string, linkId: string, fileName: string) =>
+      resolvePrivateAgendaAttachment({ item_id: itemId, link_id: linkId }, fileName, version),
+    [resolvePrivateAgendaAttachment],
   );
 
   const linkDocWithAck = async (
@@ -5993,8 +6253,8 @@ export function useAgendaStudioController({
     const capturedRoot = activeRoot;
     const capturedRootId = capturedRoot?.id ?? null;
     const capturedMeta = persistedStudioMeta;
-    const isStudioTree = Boolean(capturedRoot && isStudioManagedAgendaTree(capturedRoot, registry.items));
-    const path = agendaBuilderPath(targetAgendaId, registry.items);
+    const isStudioTree = Boolean(capturedRoot && isStudioManagedAgendaTree(capturedRoot, editorRows));
+    const path = agendaBuilderPath(targetAgendaId, editorRows);
     if (!path || !agendaBuilderCanEdit(path) || (capturedRootId && path[0]?.id !== capturedRootId)) {
       if (reportError) toast.error("Reopen this agenda before modifying attachments.");
       return false;
@@ -6208,7 +6468,7 @@ export function useAgendaStudioController({
           ) {
             throw new Error(msgCopy.saveConflictOrStale);
           }
-          recordAuthoritativeRevisions(readbackTree.revisions);
+          recordAuthoritativeTree(readbackTree);
         }
 
         invalidateTemplateConfirmationLocally(capturedRootId, capturedMeta.business_version);
@@ -6304,7 +6564,7 @@ export function useAgendaStudioController({
     const capturedRoot = activeRoot;
     const capturedRootId = capturedRoot?.id ?? null;
     const capturedMeta = persistedStudioMeta;
-    const isStudioTree = Boolean(capturedRoot && isStudioManagedAgendaTree(capturedRoot, registry.items));
+    const isStudioTree = Boolean(capturedRoot && isStudioManagedAgendaTree(capturedRoot, editorRows));
 
     if (capturedRoot) {
       const actorScope = deriveActorScopeForAgenda(
@@ -6314,7 +6574,7 @@ export function useAgendaStudioController({
         access,
         capturedMeta,
       );
-      const path = agendaBuilderPath(targetAgendaId, registry.items);
+      const path = agendaBuilderPath(targetAgendaId, editorRows);
       if (!actorScope.canEditDraft || !path || path[0]?.id !== capturedRoot.id || !agendaBuilderCanEdit(path)) {
         toast.error("Reopen this agenda before modifying attachments.");
         return;
@@ -6456,7 +6716,7 @@ export function useAgendaStudioController({
           ) {
             throw new Error(msgCopy.saveConflictOrStale);
           }
-          recordAuthoritativeRevisions(readbackTree.revisions);
+          recordAuthoritativeTree(readbackTree);
         }
 
         invalidateTemplateConfirmationLocally(capturedRootId, capturedMeta.business_version);
@@ -6532,7 +6792,7 @@ export function useAgendaStudioController({
     linkId?: string,
     explicitVersionId?: string,
   ) => {
-    const path = agendaBuilderPath(targetAgendaId, registry.items);
+    const path = agendaBuilderPath(targetAgendaId, editorRows);
     if (!path || !agendaBuilderCanEdit(path)) {
       toast.error("Reopen this agenda before modifying attachments.");
       return;
@@ -6756,7 +7016,7 @@ export function useAgendaStudioController({
     canUseStudioC07 &&
       backendCapabilities.c08DecideAvailable &&
       backendCapabilities.c07SelfApproveAvailable &&
-      backendCapabilities.studioRpcOperations.includes("self_approve"),
+      (backendCapabilities.studioRpcOperations.includes("self_approve") || backendCapabilities.c07AtomicSelfApproveAvailable === true),
   );
   const canUseStudioC08 = Boolean(
     backendCapabilities.rpcAvailable &&
@@ -6785,6 +7045,18 @@ export function useAgendaStudioController({
     return n;
   };
 
+  // A changed cover is part of the template hash. Save it and refresh the
+  // confirmed preview before allowing a Studio submission.
+  const confirmUpdatedSendCover = async (subject: string, message: string): Promise<boolean> => {
+    if (subject === activeStudioMeta.subject.trim() && message === activeStudioMeta.message.trim()) return true;
+    const saved = await flushAllDirtyDrafts({ showSuccessToast: false, coverOverride: { subject, message } });
+    if (saved.ok) {
+      toast.info("Cover saved. Review the updated preview before sending.");
+      await goToFinalPreviewFromTemplates();
+    }
+    return false;
+  };
+
   const handleSendForApproval = async () => {
     if (!activeRoot || saving || writeInFlight.current) return;
     const isStudioTree = isStudioManagedAgendaTree(activeRoot, registry.items);
@@ -6798,8 +7070,8 @@ export function useAgendaStudioController({
       return;
     }
 
-    const effectiveSubject = (sendSubject || activeStudioMeta.subject || activeRoot.agenda_title || "").trim();
-    const effectiveMessage = (sendMessage || activeStudioMeta.message || "").trim();
+    const effectiveSubject = (sendSubject || activeStudioMeta.subject || buildDefaultAgendaSubject(activeRoot.agenda_title || "")).trim();
+    const effectiveMessage = (sendCoverDirty ? sendMessage : sendMessage || activeStudioMeta.message || "").trim();
     if (countTextCodePoints(effectiveSubject) < 1 || countTextCodePoints(effectiveSubject) > 180) {
       const msg = "Cover subject is required and must be 180 characters or fewer.";
       setActionError(msg);
@@ -6813,25 +7085,29 @@ export function useAgendaStudioController({
       return;
     }
 
-    const readiness = validateFinalSendReadiness({
-      root: activeRoot,
-      allAgendas: registry.items,
-      docLinks: linkReg.items,
-      documents: docReg.items,
-      versions: versionReg.items,
-      activeUsers,
-      access,
-      currentUserId: currentUser.id,
-      subject: effectiveSubject,
-      composerManager,
-      studioOverride: activeStudioMeta,
-      tenantId: explicitTenantId ?? (activeRoot as { tenant_id?: string } | null)?.tenant_id,
-    });
-    if (!readiness.ready) {
-      const msg = readiness.blockingReasons.join(" ");
-      setActionError(msg);
-      toast.error(readiness.blockingReasons[0] ?? "Resolve blocking issues before sending.");
-      return;
+    if (isStudioTree && !(await confirmUpdatedSendCover(effectiveSubject, effectiveMessage))) return;
+
+    if (!isStudioTree) {
+      const readiness = validateFinalSendReadiness({
+        root: activeRoot,
+        allAgendas: editorRows,
+        docLinks: linkReg.items,
+        documents: docReg.items,
+        versions: versionReg.items,
+        activeUsers,
+        access,
+        currentUserId: currentUser.id,
+        subject: effectiveSubject,
+        composerManager,
+        studioOverride: activeStudioMeta,
+        tenantId: explicitTenantId ?? (activeRoot as { tenant_id?: string } | null)?.tenant_id,
+      });
+      if (!readiness.ready) {
+        const msg = readiness.blockingReasons.join(" ");
+        setActionError(msg);
+        toast.error(readiness.blockingReasons[0] ?? "Resolve blocking issues before sending.");
+        return;
+      }
     }
 
     if (isStudioTree) {
@@ -6870,6 +7146,11 @@ export function useAgendaStudioController({
           return;
         }
 
+        const scopedEligibility = await loadScopedEligibility(
+          (freshRoot as { governance_body_id?: string }).governance_body_id || null,
+          effectiveAgendaConfidentiality([freshRoot.confidentiality, ...freshKids.map((item) => item.confidentiality)]),
+        );
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return;
         const readinessAfterAwait = validateFinalSendReadiness({
           root: freshRoot,
           allAgendas: authTree.items,
@@ -6883,6 +7164,7 @@ export function useAgendaStudioController({
           composerManager,
           studioOverride: freshMeta,
           tenantId: explicitTenantId ?? (freshRoot as { tenant_id?: string | null }).tenant_id ?? undefined,
+          scopedEligibility,
         });
         if (!readinessAfterAwait.ready) {
           const msg = readinessAfterAwait.blockingReasons.join(" ");
@@ -7054,6 +7336,7 @@ export function useAgendaStudioController({
           if (!subjectMatches || !messageMatches || !templateMatches || !shaMatches || !setsMatch) {
             return { verified: false, value: false };
           }
+          recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
           return { verified: true, value: true };
         };
 
@@ -7080,6 +7363,7 @@ export function useAgendaStudioController({
             library_link_ids: expectedLibraryLinkIds,
             staged_upload_ids: expectedStagedUploadIds,
             self_approve_mode: null,
+            submission_locale: locale,
           },
           buildArgs: () => ({
             subject: effectiveSubject,
@@ -7093,6 +7377,7 @@ export function useAgendaStudioController({
             library_link_ids: expectedLibraryLinkIds,
             staged_upload_ids: expectedStagedUploadIds,
             self_approve_mode: null,
+            submission_locale: locale,
           }),
           verifyCapturedAck: async (ack) => (await verifySubmitAck(ack, true)).verified,
         });
@@ -7134,7 +7419,7 @@ export function useAgendaStudioController({
         const msg = error instanceof Error ? error.message : "Failed to submit agenda.";
         setActionError(msg);
         toast.error(msg);
-        await registry.refresh?.().catch(() => undefined);
+        await Promise.resolve(registry.refresh?.()).catch(() => undefined);
       } finally {
         writeInFlight.current = false;
         setSaving(false);
@@ -7325,27 +7610,29 @@ export function useAgendaStudioController({
       return;
     }
 
-    const effectiveSubject = (sendSubject || activeStudioMeta.subject || activeRoot.agenda_title || "").trim();
-    const effectiveMessage = (sendMessage || activeStudioMeta.message || "").trim();
-    const readiness = validateFinalSendReadiness({
-      root: activeRoot,
-      allAgendas: registry.items,
-      docLinks: linkReg.items,
-      documents: docReg.items,
-      versions: versionReg.items,
-      activeUsers,
-      access,
-      currentUserId: currentUser.id,
-      subject: effectiveSubject,
-      composerManager,
-      studioOverride: activeStudioMeta,
-      tenantId: explicitTenantId ?? (activeRoot as { tenant_id?: string } | null)?.tenant_id,
-    });
-    if (!readiness.ready) {
-      const msg = readiness.blockingReasons.join(" ");
-      setActionError(msg);
-      toast.error(readiness.blockingReasons[0] ?? "Resolve blocking issues before sending.");
-      return;
+    const effectiveSubject = (sendSubject || activeStudioMeta.subject || buildDefaultAgendaSubject(activeRoot.agenda_title || "")).trim();
+    const effectiveMessage = (sendCoverDirty ? sendMessage : sendMessage || activeStudioMeta.message || "").trim();
+    if (!isStudioTree) {
+      const readiness = validateFinalSendReadiness({
+        root: activeRoot,
+        allAgendas: editorRows,
+        docLinks: linkReg.items,
+        documents: docReg.items,
+        versions: versionReg.items,
+        activeUsers,
+        access,
+        currentUserId: currentUser.id,
+        subject: effectiveSubject,
+        composerManager,
+        studioOverride: activeStudioMeta,
+        tenantId: explicitTenantId ?? (activeRoot as { tenant_id?: string } | null)?.tenant_id,
+      });
+      if (!readiness.ready) {
+        const msg = readiness.blockingReasons.join(" ");
+        setActionError(msg);
+        toast.error(readiness.blockingReasons[0] ?? "Resolve blocking issues before sending.");
+        return;
+      }
     }
 
     const verifiedMode = resolveAdminSelfApprovalMode(
@@ -7357,6 +7644,8 @@ export function useAgendaStudioController({
       toast.error("Self-approval requires both Maker + Checker permissions and explicit To selection.");
       return;
     }
+
+    if (isStudioTree && !(await confirmUpdatedSendCover(effectiveSubject, effectiveMessage))) return;
 
     if (isStudioTree) {
       writeInFlight.current = true;
@@ -7377,6 +7666,11 @@ export function useAgendaStudioController({
         const freshKids = collectAgendaRegisterDescendants(freshRoot.id, authTree.items).filter(
           (d) => d.approval_status !== "Archived" && !d.archived_at,
         );
+        const scopedEligibility = await loadScopedEligibility(
+          (freshRoot as { governance_body_id?: string }).governance_body_id || null,
+          effectiveAgendaConfidentiality([freshRoot.confidentiality, ...freshKids.map((item) => item.confidentiality)]),
+        );
+        if (actorEpochRef.current !== startActorEpoch || rootSwitchEpochRef.current !== startRootEpoch) return;
         const readinessAfterAwait = validateFinalSendReadiness({
           root: freshRoot,
           allAgendas: authTree.items,
@@ -7390,6 +7684,7 @@ export function useAgendaStudioController({
           composerManager,
           studioOverride: freshMeta,
           tenantId: explicitTenantId ?? (freshRoot as { tenant_id?: string | null }).tenant_id ?? undefined,
+          scopedEligibility,
         });
         if (!readinessAfterAwait.ready) {
           const msg = readinessAfterAwait.blockingReasons.join(" ");
@@ -7558,6 +7853,7 @@ export function useAgendaStudioController({
             ) {
               return { verified: false, value: { ok: false, selfApprovalPending: false } };
             }
+            recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
             return { verified: true, value: { ok: true, selfApprovalPending: true } };
           }
           if (
@@ -7582,6 +7878,7 @@ export function useAgendaStudioController({
           ) {
             return { verified: false, value: { ok: false, selfApprovalPending: false } };
           }
+          recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
           return { verified: true, value: { ok: true, selfApprovalPending: false } };
         };
 
@@ -7607,6 +7904,7 @@ export function useAgendaStudioController({
             library_link_ids: expectedLibraryLinkIds,
             staged_upload_ids: expectedStagedUploadIds,
             self_approve_mode: mode,
+            submission_locale: locale,
           },
           buildArgs: () => ({
             subject: effectiveSubject,
@@ -7620,6 +7918,7 @@ export function useAgendaStudioController({
             library_link_ids: expectedLibraryLinkIds,
             staged_upload_ids: expectedStagedUploadIds,
             self_approve_mode: mode,
+            submission_locale: locale,
           }),
           verifyCapturedAck: async (ack) => (await verifySelfApproveAck(ack, true)).verified,
         });
@@ -7855,7 +8154,9 @@ export function useAgendaStudioController({
       return false;
     }
 
-    if (decision === "approved") {
+    // Studio decisions are checked against the frozen assignment and current
+    // server grants by the decision RPC. Legacy registry identities differ.
+    if (decision === "approved" && !isStudioTree) {
       const ineligible = findIneligibleRoundApprovers(
         activeStudioMeta,
         activeUsers,
@@ -7988,6 +8289,7 @@ export function useAgendaStudioController({
           ) {
             return { verified: false, value: null as string | null };
           }
+          recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
           return { verified: true, value: rootStatus };
         };
 
@@ -8285,6 +8587,7 @@ export function useAgendaStudioController({
               (c.parent_comment_id ?? null) === (input.parentCommentId ?? null) &&
               c.body.trim() === trimmedBody,
           );
+          if (found) recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
           return { verified: found, value: found };
         };
 
@@ -8541,6 +8844,7 @@ export function useAgendaStudioController({
           ) {
             return { verified: false, value: null as number | null };
           }
+          recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
           return { verified: true, value: verifiedMeta.business_version };
         };
 
@@ -8759,6 +9063,7 @@ export function useAgendaStudioController({
           verifyTree.root.approval_status === "Reopened" &&
           verifiedMeta.business_version >= prevVersion + 1 &&
           verifiedMeta.snapshots.length >= prevSnapshotCount;
+        if (ok) recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
         return { verified: ok, value: ok };
       };
 
@@ -8805,6 +9110,12 @@ export function useAgendaStudioController({
   const handleArchiveAgenda = async (reason = "", targetRootOverride?: AgendaSubmission): Promise<boolean> => {
     const targetRoot = targetRootOverride ?? activeRoot;
     if (!targetRoot || saving || writeInFlight.current) return false;
+    if (!reason.trim() || Array.from(reason.trim()).length > 4000) {
+      const msg = "Enter an archive reason of up to 4,000 characters.";
+      setActionError(msg);
+      toast.error(msg);
+      return false;
+    }
     const targetMeta = readAgendaStudioMetadata(targetRoot);
     if (!canUseStudioC10Lifecycle) {
       const msg = msgCopy.c10LifecycleUnavailable;
@@ -8862,6 +9173,7 @@ export function useAgendaStudioController({
           return { verified: false, value: false };
         }
         const ok = Boolean(verifyTree.root.archived_at || verifyTree.root.approval_status === "Archived");
+        if (ok) recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
         return { verified: ok, value: ok };
       };
 
@@ -8959,6 +9271,7 @@ export function useAgendaStudioController({
           return { verified: false, value: false };
         }
         const ok = !verifyTree.root.archived_at && verifyTree.root.approval_status !== "Archived";
+        if (ok) recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
         return { verified: ok, value: ok };
       };
 
@@ -9367,6 +9680,7 @@ export function useAgendaStudioController({
     goToSendFromFinalPreview,
     goToSendFromTemplates,
     setupMode,
+    setupRecipientConfidentiality,
     activeRoot,
     activeDescendants,
     activeStudioMeta,
@@ -9400,6 +9714,9 @@ export function useAgendaStudioController({
     backendCapabilities,
     retryCapabilitiesProbe,
     searchScopedRecipients,
+    loadGovernanceCandidates,
+    loadRecipientCandidates,
+    getDecimalRevision,
     studioRpcClient,
     explicitTenantId,
     uploaderOpen,
@@ -9443,6 +9760,7 @@ export function useAgendaStudioController({
     handleUploadStagedDocument,
     handleUnlinkStagedAttachment,
     handlePreviewStagedAttachment,
+    handlePreviewFrozenAttachment,
     linkDocWithAck,
     requireAgendaDocumentLinkAck,
     unlinkDocWithAck,

@@ -497,6 +497,19 @@ export const convayAuth = {
     return result;
   },
 
+  /** Tenant-owned temporary source. SQL derives actor, meeting, tenant and body;
+   * no fallback to the legacy null-tenant batch path on a denial. */
+  async createTenantTemporaryAgenda(input: {meetingId:string;sessionId:string;agendaId:string;interactionId:string;title:string;description:string}): Promise<number> {
+    const res=await this.authenticatedRequest("/rest/v1/rpc/convay_create_temporary_agenda",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({p_meeting_id:input.meetingId,p_session_id:input.sessionId,p_agenda_id:input.agendaId,p_interaction_id:input.interactionId,p_title:input.title,p_description:input.description}),
+    });
+    if(!res.ok) throw new Error(errorMessage(await responseBody(res),"Temporary agenda creation was rejected by SQL."));
+    const result=await res.json();
+    if(result!==3) throw new Error("The exact temporary agenda and interaction were not confirmed by SQL.");
+    return result;
+  },
+
   /** Atomic agenda review/archive with per-record SQL revision checks.
    * Never fall back to the generic batch method on a conflict. */
   async applyAgendaBatch(operations: Array<{

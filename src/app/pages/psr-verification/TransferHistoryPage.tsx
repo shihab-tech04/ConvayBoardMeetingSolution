@@ -72,7 +72,12 @@ export function TransferHistoryPage() {
     drawerActions:EDIT,
     drawerTitle:"Position Details",
     drawerCols:DESIGNATION_DRAWER_COLS,
-    rows,kpis,
+    rows,
+    dataLoading:Boolean(registry.loading||govReg.loading),
+    dataError:registry.error??govReg.error??null,
+    dataErrorTitle:"Designations and positions could not be loaded",
+    onDataRetry:async()=>{await Promise.all([registry.refresh?.(),govReg.refresh?.()]);},
+    kpis:registry.loading||govReg.loading||registry.error||govReg.error?undefined:kpis,
     entryBtn:"Add Designation",
     formFields:dynamicFields,
     extraBtns:[{

@@ -34,7 +34,7 @@ import {
   countUnicodeCodePoints,
   createSessionScopedAiTransport,
   failClosedAiCapability,
-  plainTextToSafeParagraphHtml,
+  isAiPermittedConfidentiality,
   resolveEffectiveAiCapabilities,
   validateAgendaAiRequestLimits,
   type AgendaAiAction,
@@ -42,6 +42,7 @@ import {
   type AgendaAiContextScope,
   type AgendaAiTransport,
 } from "./agendaAiAdapter";
+import { aiMarkdownToSafeHtml } from "./agendaAiMarkdown";
 import {
   appendHtmlParagraphs,
   computeContentDigest,
@@ -64,11 +65,16 @@ export interface AgendaComposerWorkspaceProps {
   agendaId: string;
   businessVersion: number;
   selectedItem: AgendaSubmission;
+  /** Lossless SQL revision for the selected item, obtained from the scoped readback. */
+  authoritativeRevision?: string | null;
   selectedSerial: string;
   isRootSelected: boolean;
   editable: boolean;
   locale: AgendaUiLocale;
   allOutlineText: string;
+  rootConfidentiality?: string;
+  fullAgendaAiEligible?: boolean;
+  agendaContextFingerprint?: string;
   activeUsers: readonly BmsUser[];
   governanceBodyOptions: readonly string[];
   governanceBodies?: readonly AgendaGovernanceBodyOption[];
@@ -103,11 +109,15 @@ export function AgendaComposerWorkspace({
   agendaId,
   businessVersion,
   selectedItem,
+  authoritativeRevision,
   selectedSerial,
   isRootSelected,
   editable,
   locale,
   allOutlineText,
+  rootConfidentiality,
+  fullAgendaAiEligible = true,
+  agendaContextFingerprint,
   activeUsers,
   governanceBodyOptions,
   governanceBodies,
@@ -242,6 +252,7 @@ export function AgendaComposerWorkspace({
   const instructionModeRef = useRef(instructionMode);
   instructionModeRef.current = instructionMode;
   const lastLoadedItemRef = useRef<string>(`${agendaId}:${businessVersion}:${selectedItem.id}`);
+  const lastSyncedWriteHtmlRef = useRef<string>(writeHtml || "");
   const isProgrammaticSyncRef = useRef(false);
 
   const editor = useEditor({
@@ -253,8 +264,9 @@ export function AgendaComposerWorkspace({
     ],
     editable,
     content: writeHtml || "",
-    onUpdate: ({ editor: ed }) => {
+    onUpdate: ({ editor: ed, transaction }) => {
       if (isProgrammaticSyncRef.current) return;
+      if (transaction && !transaction.docChanged) return;
       const binding = currentItemBindingRef.current;
       const activeKey = `${binding.agendaId}:${binding.businessVersion}:${binding.itemId}`;
       if (lastLoadedItemRef.current !== activeKey) return;
@@ -296,6 +308,7 @@ export function AgendaComposerWorkspace({
       // Normal manual rich-text edit: update manual buffer, scoped write draft, and live preview
       localEditSeqRef.current += 1;
       lastManualHtmlRef.current = nextHtml;
+      lastSyncedWriteHtmlRef.current = nextHtml;
       capturedSelectionRef.current = {
         from: ed.state.selection.from,
         to: ed.state.selection.to,
@@ -318,17 +331,19 @@ export function AgendaComposerWorkspace({
 
   useEffect(() => {
     if (!editor) return;
-    editor.setEditable(editable);
+    editor.setEditable(editable, false);
   }, [editor, editable]);
 
   useEffect(() => {
     if (!editor) return;
     if (instructionMode) return;
     const key = `${agendaId}:${businessVersion}:${selectedItem.id}`;
-    if (lastLoadedItemRef.current !== key || editor.getHTML() !== writeHtml) {
+    const nextTarget = writeHtml || "";
+    if (lastLoadedItemRef.current !== key || lastSyncedWriteHtmlRef.current !== nextTarget) {
       lastLoadedItemRef.current = key;
+      lastSyncedWriteHtmlRef.current = nextTarget;
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(writeHtml || "");
+      editor.commands.setContent(nextTarget, { emitUpdate: false });
       isProgrammaticSyncRef.current = false;
     }
   }, [editor, agendaId, businessVersion, selectedItem.id, writeHtml, instructionMode]);
@@ -369,7 +384,7 @@ export function AgendaComposerWorkspace({
     setInstructionText("/ai ");
     setEditorText("/ai ");
     isProgrammaticSyncRef.current = true;
-    editor.commands.setContent("<p>/ai </p>");
+    editor.commands.setContent("<p>/ai </p>", { emitUpdate: false });
     isProgrammaticSyncRef.current = false;
     editor.chain().focus("end", { scrollIntoView: false }).run();
   };
@@ -402,8 +417,9 @@ export function AgendaComposerWorkspace({
     );
     onLiveDescriptionChange?.(selectedItem.id, restoredHtml);
     if (editor) {
+      lastSyncedWriteHtmlRef.current = restoredHtml || "";
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(restoredHtml || "");
+      editor.commands.setContent(restoredHtml || "", { emitUpdate: false });
       isProgrammaticSyncRef.current = false;
       if (restoredSel) {
         const docSize = editor.state.doc.content.size;
@@ -445,10 +461,11 @@ export function AgendaComposerWorkspace({
     slotVisitGenMapRef.current.set(activeItemSlotKey, nextGen);
   }
 
+  // updated_at is a display timestamp and cannot bind an AI request to a SQL revision.
   const currentExpectedRevision =
-    composerManager.getBaselineRevision(agendaId, businessVersion, selectedItem.id, composerScope) ??
-    selectedItem.updated_at ??
-    null;
+    typeof authoritativeRevision === "string" && /^[1-9][0-9]{0,18}$/.test(authoritativeRevision)
+      ? authoritativeRevision
+      : null;
 
   const handleSaveWriteDescription = async () => {
     if (!editable) return;
@@ -553,8 +570,9 @@ export function AgendaComposerWorkspace({
     setWriteHtml(prev);
     setEditorText(htmlToPlainCommandText(prev));
     if (editor) {
+      lastSyncedWriteHtmlRef.current = prev || "";
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(prev || "");
+      editor.commands.setContent(prev || "", { emitUpdate: false });
       isProgrammaticSyncRef.current = false;
     }
     onLiveDescriptionChange?.(capturedItemId, prev);
@@ -588,14 +606,14 @@ export function AgendaComposerWorkspace({
     contextScope === "full_agenda" || contextScope === "attachments_authorized";
   const scopeContentFingerprint = useMemo(() => {
     if (contextScope === "full_agenda") {
-      return `outline:${computeContentDigest(allOutlineText)}`;
+      return `outline:${computeContentDigest(agendaContextFingerprint ?? allOutlineText)}`;
     }
     if (contextScope === "attachments_authorized") {
       const sortedIds = [...linkedDocIds].map((id) => id.trim()).filter(Boolean).sort();
       return `docs:${computeContentDigest(sortedIds.join(","))}`;
     }
     return "item";
-  }, [allOutlineText, contextScope, linkedDocIds]);
+  }, [allOutlineText, agendaContextFingerprint, contextScope, linkedDocIds]);
   const currentConsentKey = `${threadKey}::${contextScope}::${scopeContentFingerprint}`;
   const contextDisclosureConfirmed =
     !contextDisclosureRequired || consentedScopeKey === currentConsentKey;
@@ -694,10 +712,29 @@ export function AgendaComposerWorkspace({
   const sendAiPrompt = async (
     action: AgendaAiAction,
     messageText: string,
-    opts?: { restoreProtectedOnDone?: boolean; consentConfirmedOverride?: boolean },
+    opts?: {
+      restoreProtectedOnDone?: boolean;
+      consentConfirmedOverride?: boolean;
+      contextScopeOverride?: AgendaAiContextScope;
+      expectedModelKey?: string;
+    },
   ) => {
     const cleanMsg = messageText.trim();
     if (!cleanMsg || streaming) return;
+    if (!isAiPermittedConfidentiality(rootConfidentiality) || !isAiPermittedConfidentiality(selectedItem.confidentiality)) {
+      toast.error(
+        locale === "bn"
+          ? `এই আইটেমের গোপনীয়তা স্তর (${selectedItem.confidentiality}) AI খসড়ার জন্য অনুমোদিত নয়। শুধুমাত্র Public বা Internal আইটেমে AI ব্যবহার করুন।`
+          : `AI drafting is disabled for ${selectedItem.confidentiality} items by workspace confidentiality policy.`,
+      );
+      if (opts?.restoreProtectedOnDone || instructionMode) exitAiInstructionModeAndRestore();
+      return;
+    }
+    if (!currentExpectedRevision) {
+      toast.error("The saved item revision is unavailable. Save or reopen the draft before using AI.");
+      if (opts?.restoreProtectedOnDone || instructionMode) exitAiInstructionModeAndRestore();
+      return;
+    }
     if (!effectiveCap.available || effectiveCap.models.length === 0) {
       toast.error(effectiveCap.reason || "Live AI assistant backend is not configured.");
       if (opts?.restoreProtectedOnDone || instructionMode) {
@@ -723,11 +760,15 @@ export function AgendaComposerWorkspace({
       return;
     }
 
-    const activeScope = effectiveCap.permittedContextScopes.includes(contextScope)
-      ? contextScope
-      : effectiveCap.permittedContextScopes[0];
-    if (!activeScope || !effectiveCap.permittedContextScopes.includes(activeScope)) {
-      toast.error("No AI context scope is permitted by this workspace's server policy.");
+    const requestedScope = opts?.contextScopeOverride ?? contextScope;
+    const activeScope = requestedScope;
+    if (activeScope === "full_agenda" && !fullAgendaAiEligible) {
+      toast.error(locale === "bn" ? "সম্পূর্ণ এজেন্ডার কিছু আইটেম AI-এর জন্য অনুমোদিত নয়।" : "Some agenda items cannot be shared with AI. Select the current item.");
+      if (opts?.restoreProtectedOnDone || instructionMode) exitAiInstructionModeAndRestore();
+      return;
+    }
+    if (!effectiveCap.permittedContextScopes.includes(activeScope)) {
+      toast.error(locale === "bn" ? "এই প্রেক্ষাপট আর অনুমোদিত নয়। নতুন পরিসর নির্বাচন করুন।" : "This context is no longer permitted. Select an available scope.");
       if (opts?.restoreProtectedOnDone || instructionMode) {
         exitAiInstructionModeAndRestore();
       }
@@ -741,7 +782,7 @@ export function AgendaComposerWorkspace({
       activeScope === "full_agenda" || activeScope === "attachments_authorized";
     const activeConsentKey = `${threadKey}::${activeScope}::${
       activeScope === "full_agenda"
-        ? `outline:${computeContentDigest(allOutlineText)}`
+        ? `outline:${computeContentDigest(agendaContextFingerprint ?? allOutlineText)}`
         : `docs:${computeContentDigest([...linkedDocIds].map((id) => id.trim()).filter(Boolean).sort().join(","))}`
     }`;
     const isScopeConsented = !scopeRequiresConsent || consentedScopeKey === activeConsentKey;
@@ -756,12 +797,14 @@ export function AgendaComposerWorkspace({
       return;
     }
 
-    const chosenModel =
-      effectiveCap.models.find((m) => `${m.provider}:${m.model}` === selectedModel) ??
-      effectiveCap.models.find((m) => m.isDefault) ??
-      effectiveCap.models[0];
+    if (opts?.expectedModelKey && opts.expectedModelKey !== selectedModel) {
+      toast.error(locale === "bn" ? "আবার চেষ্টা করতে মূল AI মডেল নির্বাচন করুন।" : "Select the original AI model before retrying.");
+      if (opts?.restoreProtectedOnDone || instructionMode) exitAiInstructionModeAndRestore();
+      return;
+    }
+    const chosenModel = effectiveCap.models.find((m) => `${m.provider}:${m.model}` === selectedModel);
     if (!chosenModel) {
-      toast.error("No permitted AI model is available.");
+      toast.error(locale === "bn" ? "অনুমোদিত একটি AI মডেল নির্বাচন করুন।" : "Select a currently permitted AI model.");
       if (opts?.restoreProtectedOnDone || instructionMode) {
         exitAiInstructionModeAndRestore();
       }
@@ -833,7 +876,7 @@ export function AgendaComposerWorkspace({
             text: "",
             streaming: false,
             error: preflightErr,
-            requestPayload: { action, message: cleanMsg, contextScope },
+            requestPayload: { action, message: cleanMsg, contextScope: activeScope, modelKey: selectedModel },
           },
         ],
       }));
@@ -856,7 +899,7 @@ export function AgendaComposerWorkspace({
       role: "assistant",
       text: "",
       streaming: true,
-      requestPayload: { action, message: cleanMsg, contextScope },
+      requestPayload: { action, message: cleanMsg, contextScope: activeScope, modelKey: selectedModel },
     };
 
     setThreadsByKey((prev) => ({
@@ -900,9 +943,7 @@ export function AgendaComposerWorkspace({
         );
       }
 
-      const safeHtml = sanitizeAgendaHtml(
-        response.html || plainTextToSafeParagraphHtml(response.text),
-      );
+      const safeHtml = sanitizeAgendaHtml(aiMarkdownToSafeHtml(response.text));
       const binding: PendingAiSuggestionBinding = {
         id: requestId,
         agendaId,
@@ -1004,7 +1045,7 @@ export function AgendaComposerWorkspace({
     ) {
       // Selection-aware insertion inside the TipTap document at the captured range
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(currentManual);
+      editor.commands.setContent(currentManual, { emitUpdate: false });
       const docSize = editor.state.doc.content.size;
       const from = Math.max(0, Math.min(sug.capturedSelection.from, docSize));
       const to = Math.max(from, Math.min(sug.capturedSelection.to, docSize));
@@ -1085,11 +1126,16 @@ export function AgendaComposerWorkspace({
     setEditorText(htmlToPlainCommandText(sanitized));
     onLiveDescriptionChange?.(capturedItemId, sanitized);
     if (editor) {
+      lastSyncedWriteHtmlRef.current = sanitized || "";
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(sanitized || "");
+      editor.commands.setContent(sanitized || "", { emitUpdate: false });
       isProgrammaticSyncRef.current = false;
     }
-    toast.success(behavior === "replace" ? "Suggestion applied to description." : "Suggestion inserted.");
+    toast.success(
+      behavior === "replace"
+        ? (locale === "bn" ? "পরামর্শ বিবরণে প্রয়োগ ও সংরক্ষিত হয়েছে।" : "Suggestion applied and saved to draft.")
+        : (locale === "bn" ? "পরামর্শ বিবরণে যুক্ত ও সংরক্ষিত হয়েছে।" : "Suggestion inserted and saved to draft."),
+    );
   };
 
   const handleDiscardSuggestion = (turnId: string) => {
@@ -1147,6 +1193,8 @@ export function AgendaComposerWorkspace({
         currentExpectedRevision={currentExpectedRevision}
         editable={editable}
         locale={locale}
+        itemConfidentiality={!isAiPermittedConfidentiality(rootConfidentiality) ? rootConfidentiality : selectedItem.confidentiality}
+        fullAgendaAiEligible={fullAgendaAiEligible}
         writeHtml={effectiveManualHtml}
         aiCap={aiCap}
         aiCapLoaded={aiCapLoaded}
@@ -1175,7 +1223,9 @@ export function AgendaComposerWorkspace({
         }}
         onApplySuggestion={(turn, behavior, opts) => void handleApplySuggestion(turn, behavior, opts)}
         onDiscardSuggestion={handleDiscardSuggestion}
-        onRetryRequest={(action, msg) => void sendAiPrompt(action, msg, { restoreProtectedOnDone: true })}
+        onRetryRequest={(action, msg, scope, modelKey) =>
+          void sendAiPrompt(action, msg, { restoreProtectedOnDone: true, contextScopeOverride: scope, expectedModelKey: modelKey })
+        }
       />
 
       {/* ── Single Persistent Unified Rich-Text & Ask AI Composer ──────────── */}
@@ -1189,8 +1239,7 @@ export function AgendaComposerWorkspace({
           padding: "10px 12px 12px",
           display: "flex",
           flexDirection: "column",
-          flex: messages.length === 0 && !streaming ? "1 1 0%" : "0 0 auto",
-          minHeight: messages.length === 0 && !streaming ? 190 : undefined,
+          flex: "0 0 auto",
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6, flexWrap: "wrap", flexShrink: 0 }}>
@@ -1229,7 +1278,7 @@ export function AgendaComposerWorkspace({
             backgroundColor: "var(--color-input-background)",
             display: "flex",
             flexDirection: "column",
-            flex: messages.length === 0 && !streaming ? "1 1 0%" : "0 0 auto",
+            flex: "0 0 auto",
             minHeight: 0,
           }}
         >
@@ -1339,9 +1388,8 @@ export function AgendaComposerWorkspace({
               }
             }}
             style={{
-              flex: messages.length === 0 && !streaming ? "1 1 0%" : undefined,
-              minHeight: 110,
-              maxHeight: messages.length > 0 || streaming ? 160 : undefined,
+              minHeight: 88,
+              maxHeight: 180,
               overflowY: "auto",
               padding: "10px 12px",
               fontSize: "0.84rem",
@@ -1374,8 +1422,9 @@ export function AgendaComposerWorkspace({
                       );
                       onLiveDescriptionChange?.(selectedItem.id, current);
                       if (editor) {
+                        lastSyncedWriteHtmlRef.current = current || "";
                         isProgrammaticSyncRef.current = true;
-                        editor.commands.setContent(current || "");
+                        editor.commands.setContent(current || "", { emitUpdate: false });
                         isProgrammaticSyncRef.current = false;
                       }
                     }}
@@ -1401,10 +1450,11 @@ export function AgendaComposerWorkspace({
                   variant="primary"
                   size="sm"
                   leadingIcon={Send}
+                  aria-label={copy.sendAction}
                   disabled={!effectiveCap.canAsk || !aiCommandPrompt || !editable || saving}
                   onClick={() => void sendAiPrompt("ask", aiCommandPrompt, { restoreProtectedOnDone: true })}
                 >
-                  {copy.askAiMode}
+                  {copy.sendAction}
                 </Button>
               ) : (
                 <Button

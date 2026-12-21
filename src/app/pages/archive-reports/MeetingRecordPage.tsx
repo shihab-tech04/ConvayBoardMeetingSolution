@@ -1116,8 +1116,11 @@ export function MeetingRecordPage() {
                               return;
                             }
                             // Verify persisted readback of BOTH original temp record and promoted Studio Draft before clearing requestId.
-                            let readbackVerified = false;
+                            // C16 immutable promotion already re-read the exact source receipt and maker-only Studio draft.
+                            // The legacy registry must never be widened to expose a private Studio draft.
+                            let readbackVerified = result.immutableSourceVerified === true;
                             try {
+                              if (!readbackVerified) {
                               const persistedRes = await convayAuth.registry<TemporaryAgendaWithProvenance>(
                                 "bms.agendas",
                                 "list",
@@ -1145,6 +1148,7 @@ export function MeetingRecordPage() {
                                   persistedPromoted.is_temporary !== true &&
                                   (promotedStatus === "Draft" || promotedStatus === "Incomplete"),
                               );
+                              }
                             } catch {
                               readbackVerified = false;
                             }
