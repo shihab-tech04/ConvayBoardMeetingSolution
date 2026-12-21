@@ -113,6 +113,27 @@ describe("Convay SQL-backed role permissions in frontend", () => {
     await reloadAccessSnapshot();
     expect(mayVisitPath(path)).toBe(false); expect(leaf()).toBeUndefined();
   });
+  it("requires both archive and source permissions for each register and revokes access", async () => {
+    const registers = [["resolution", "res_view"], ["decision", "dec_view"],
+      ["action", "act_view"], ["attendance", "mtg_view"]] as const;
+    const path = (kind: string) => "/archive-reports/registers/" + kind + "-register";
+    const leaves = () => getVisibleNav().find(m => m.id === "archive-reports")
+      ?.children.find(s => s.id === "registers")?.children?.map(c => c.id) ?? [];
+    mockAccess(["arc_view"]);
+    await convayAuth.signIn(userEmail, "not-a-real-password", false);
+    await reloadAccessSnapshot();
+    for (const [kind] of registers) expect(mayVisitPath(path(kind))).toBe(false);
+    for (const [kind, permission] of registers) {
+      mockAccess(["arc_view", permission]);
+      await reloadAccessSnapshot();
+      expect(mayVisitPath(path(kind))).toBe(true);
+      expect(leaves()).toContain(kind + "-register");
+      mockAccess([permission]);
+      await reloadAccessSnapshot();
+      expect(mayVisitPath(path(kind))).toBe(false);
+      expect(leaves()).not.toContain(kind + "-register");
+    }
+  });
   it("allows the single authenticated Super Admin to use every phase-1 navigation item", async () => {
     mockAccess([], true);
     await convayAuth.signIn(userEmail, "not-a-real-password", false);

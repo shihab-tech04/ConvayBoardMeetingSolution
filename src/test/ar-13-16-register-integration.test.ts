@@ -15,7 +15,7 @@ describe("AR-13/14/15/16 restored live register integration", () => {
     ["AttendanceRegisterPage", "ConflictRegisterPage", "buildAttendanceRegisterFilters"],
   ] as const)("wires scoped filters and honest server state in %s", (start, stop, helper) => {
     const part = section(start, stop);
-    expect(part).toContain(`filters: ${helper}(rows)`);
+    expect(part).toContain(`filters: withRegisterOptions(${helper}(rows), registry.options)`);
     expect(part).toContain("dataLoading: registry.loading");
     expect(part).toContain("dataError: registry.error");
     expect(part).toContain("onDataRetry: registry.refresh");
@@ -33,7 +33,7 @@ describe("AR-13/14/15/16 restored live register integration", () => {
 
   it("preserves Resolution Register UI while adding the AR-12 scoped SQL read state", () => {
     const part = section("ResolutionRegisterPage", "DecisionRegisterPage");
-    expect(part).toContain("filters: buildResolutionRegisterFilters(rows)");
+    expect(part).toContain("filters: withRegisterOptions(buildResolutionRegisterFilters(rows), registry.options)");
     expect(part).toContain("dataLoading: registry.loading");
     expect(part).toContain("dataError: registry.error");
     expect(part).toContain("onDataRetry: registry.refresh");

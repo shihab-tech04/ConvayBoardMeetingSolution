@@ -1,0 +1,41 @@
+name: Convay scoped archive registers PostgreSQL verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/convay-scoped-archive-registers.yml'
+      - 'supabase/migrations/*_convay_scoped_archive_registers.sql'
+      - 'supabase/tests/scoped_archive_registers/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scoped-archive-registers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify on disposable PostgreSQL 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name convay-register-db -e POSTGRES_PASSWORD=isolated-fixture-only \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for attempt in $(seq 1 45); do
+            if docker exec convay-register-db pg_isready -U postgres >/dev/null; then break; fi
+            sleep 2
+          done
+          for file in supabase/tests/au01_scoped_audit/fixture.sql \
+            supabase/migrations/20261221160339_convay_au01_scoped_audit_readback.sql \
+            supabase/migrations/20261221181641_convay_scoped_analytics_reports.sql \
+            supabase/tests/scoped_archive_export/fixture.sql \
+            supabase/migrations/20261221185649_convay_scoped_archive_record_export.sql \
+            supabase/migrations/20261221191000_convay_scoped_archive_registers.sql \
+            supabase/tests/scoped_archive_registers/assertions.sql; do
+            docker exec convay-register-db psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
+          done
+      - name: Remove disposable database
+        if: always()
+        run: docker rm -f convay-register-db || true
