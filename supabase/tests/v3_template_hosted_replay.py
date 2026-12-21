@@ -235,7 +235,18 @@ def verify_batch(migrations,sql):
         return False
     assert len(matched)==1
     assert batch_source_hash(matched[0])==BATCH_GIT_BLOB
+    # The versioned communication migration wraps the premeeting worker.
+    # Pin its source and verify both the public wrapper and private base,
+    # including their exact ACL and owner, against the hosted catalog.
+    communication = [file for file in migrations if file.name == "20261221200817_convay_versioned_communication_templates.sql"]
+    if communication:
+        assert len(communication) == 1
+        assert batch_source_hash(communication[0]) == "766fc0cf330196456cc639a0e602716864d96272"
+        base_sig = "convay_private.premeeting_delivery_worker_base(text,text,jsonb)"
+        assert metadata(sql, base_sig) == ["b8d5554eb16276b3171e2d99604cfb7b", "{postgres=X/postgres}", "postgres"]
     for sig,expected in BATCH_EXPECTED.items():
+        if communication and sig == "public.convay_premeeting_delivery_worker(text,text,jsonb)":
+            expected = ["75fcc27ea3179509be943b9d90ff468e", "{postgres=X/postgres,service_role=X/postgres}", "postgres"]
         assert metadata(sql,sig)==expected,(sig,metadata(sql,sig))
     for tab in BATCH_TABLES:
         assert sql("select relrowsecurity from pg_class where oid='"+tab+"'::regclass;",tuples=True)=="t"

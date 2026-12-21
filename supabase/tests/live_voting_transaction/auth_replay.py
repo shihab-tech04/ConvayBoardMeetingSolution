@@ -145,6 +145,7 @@ WHERE singleton;
     sql(source)
 print("SOURCE_MIGRATION_REPLAY_PASS", len(migrations), flush=True)
 # The current source must include the exact installed Widget SQL10 stack.
+# Verify both the versioned communication worker and its private base when installed.
 # Verify actual catalog definitions, grants, tables, triggers and source hashes
 # before proceeding with this owner-specific Auth/REST acceptance.
 assert hosted_template["verify_runtime"](migrations, sql)
