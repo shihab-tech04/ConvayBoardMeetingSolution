@@ -91,5 +91,5 @@ it("shows the authenticated library and exact links when the general registry om
   await waitFor(() => expect(result.current.activeDocuments).toEqual([document]));
   expect(result.current.activeDocumentVersions).toEqual([version]);
   expect(result.current.activeDocLinks).toEqual([link]);
-  expect(invoke).toHaveBeenCalledWith("attachment_list_library", expect.objectContaining({ root_id: root.id }), expect.anything());
+  expect(invoke).toHaveBeenCalledWith("attachment_list_library", expect.objectContaining({ root_id: root.id }));
 });
