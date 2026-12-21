@@ -1,6 +1,7 @@
 import React from "react";
 import { useRegularMeetingVoting } from "./useRegularMeetingVoting";
 import { ScopedVotingPanel } from "./ScopedVotingPanel";
+import { requiresScopedVoting, blocksMeetingEndForVoting } from "./votingIntegrationGates";
 import { LIVE_MEETINGS_RELEASED } from "../../services/liveMeetingReleaseGate";
 import "../../../styles/live-meeting-responsive.css";
 import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
@@ -592,7 +593,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const votingSessionId = votingSessions.length === 1 && access.loaded && !access.error ? votingSessions[0].id : "";
   const votingAccessKey = JSON.stringify([access.loaded, !!access.error, access.is_super_admin, [...access.effective_permissions].sort(), [...access.user_role_ids].sort(), [...(access.company_admin_tenant_ids ?? [])].sort()]);
   const scopedVoting = useRegularMeetingVoting(votingRelease, meetingId ?? "", votingSessionId, currentUser.id, votingAccessKey);
-  const scopedVotingRequired = votingRelease && scopedVoting.mode !== "legacy";
+  const scopedVotingRequired = requiresScopedVoting(votingRelease, scopedVoting.mode);
   const [legacyMotions, setMotions] = useState<LiveMotion[]>(initSession.motions);
   const motions = scopedVotingRequired ? EMPTY_LIVE_MOTIONS : legacyMotions;
   // Online attendance is never restored from browser-local session cache.
@@ -1281,7 +1282,14 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   // unreviewed browser notes/votes must not be promoted to official evidence.
   const endRequest = useRef<Promise<boolean> | null>(null);
   const handleEnd = useCallback((): Promise<boolean> => {
-    if (scopedVotingRequired && (hasUnavailableStudioSnapshots || !scopedVoting.workspace || scopedVoting.busy || scopedVoting.pending || scopedVoting.workspace.rounds.some(round => round.state === "Open"))) {
+    if (blocksMeetingEndForVoting({
+      required: scopedVotingRequired,
+      hasUnavailableStudioSnapshots,
+      workspaceAvailable: !!scopedVoting.workspace,
+      busy: scopedVoting.busy,
+      pending: !!scopedVoting.pending,
+      hasOpenRound: scopedVoting.workspace?.rounds.some(round => round.state === "Open") ?? false,
+    })) {
       toast.error("Confirm voting status and close all open rounds before ending the meeting.");
       return Promise.resolve(false);
     }
