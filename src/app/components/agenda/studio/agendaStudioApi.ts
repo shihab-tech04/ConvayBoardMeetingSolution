@@ -1,4 +1,5 @@
 import { convayAuth } from "../../../services/supabase/convayAuth";
+import { waitForAgendaRenderer } from "./agendaStudioRendererReadiness";
 import type { AgendaDocumentLink, AgendaSubmission } from "../../../data/boardMeetingData";
 import type { AccessSnapshot } from "../../../services/supabase/convayAccess";
 import type {
@@ -1150,12 +1151,13 @@ const DEFINITIVE_NONCOMMIT_LOOKUP_STATUSES = new Set([
 const UNRESOLVED_LOOKUP_STATUSES = new Set(["not_found", "pending", "unknown", "in_flight"]);
 
 export function createAgendaStudioRpcClient(
-  rpcPathOrConfig: string | { baseUrl?: string; rpcPath?: string } = "/rest/v1/rpc/convay_agenda_studio",
+  rpcPathOrConfig: string | { baseUrl?: string; rpcPath?: string; onRendererPreparing?: (waiting: boolean) => void } = "/rest/v1/rpc/convay_agenda_studio",
 ): AgendaStudioRpcTransport {
   const rpcPath =
     typeof rpcPathOrConfig === "string"
       ? rpcPathOrConfig
       : `${(rpcPathOrConfig.baseUrl ?? "").replace(/\/+$/, "")}${rpcPathOrConfig.rpcPath ?? "/rest/v1/rpc/convay_agenda_studio"}`;
+  const onRendererPreparing = typeof rpcPathOrConfig === "object" ? rpcPathOrConfig.onRendererPreparing : undefined;
   const capCache = new Map<string, AgendaStudioBackendCapabilities>();
   const inflightCap = new Map<string, Promise<AgendaStudioBackendCapabilities>>();
   const inflightControllers = new Map<string, AbortController>();
@@ -1264,6 +1266,26 @@ export function createAgendaStudioRpcClient(
       const { submission_locale: submissionLocale, ...wireRequest } = request;
       if (trustedSubmit && submissionLocale !== "en" && submissionLocale !== "bn") {
         return { ok: false, request_id: request.request_id, code: "VALIDATION", message: "Explicit frozen submission locale is required.", retryable: false, classification: "pre_dispatch_validation", authoritative_noncommit: true };
+      }
+      if (trustedSubmit) {
+        const readiness = await waitForAgendaRenderer({
+          request: (probeSignal) => convayAuth.authenticatedRequest(
+            "/functions/v1/convay-agenda-submit?action=renderer_readiness",
+            { method: "GET", signal: probeSignal },
+          ),
+          signal,
+          onWaiting: onRendererPreparing,
+        });
+        if (readiness !== "ready") {
+          return {
+            ok: false, request_id: request.request_id,
+            code: readiness === "auth" ? "FORBIDDEN" : "NETWORK",
+            message: readiness === "auth" ? "Sign in again before sending this agenda."
+              : readiness === "aborted" ? "Submission was cancelled before dispatch."
+              : "The document renderer is unavailable or still starting. Your draft remains saved. Please retry.",
+            retryable: true, classification: "pre_dispatch_validation", authoritative_noncommit: true,
+          };
+        }
       }
       const endpoint = trustedSubmit ? "/functions/v1/convay-agenda-submit"
         : verifiedTransfer && defaultRpc ? "/functions/v1/convay-agenda-verify" : rpcPath;

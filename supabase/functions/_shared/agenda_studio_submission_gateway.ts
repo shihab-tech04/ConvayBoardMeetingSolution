@@ -2,9 +2,10 @@
 // No browser PDF, user-selected storage URL, or client-supplied actor.
 import {submitCertifiedAgenda} from "./agenda_studio_submission.ts";
 import {AgendaRendererError} from "./agenda_studio_submission_renderer_transport.ts";
+import type {AgendaRendererReadiness} from "./agenda_studio_renderer_readiness.ts";
 type Json=Record<string,unknown>;
 type Deps=Parameters<typeof submitCertifiedAgenda>[0];
-type Config={origin:string;serviceKey:string;allowedOrigin:string;render:Deps["render"];fetcher?:typeof fetch};
+type Config={origin:string;serviceKey:string;allowedOrigin:string;render:Deps["render"];readiness?:()=>Promise<AgendaRendererReadiness>;fetcher?:typeof fetch};
 const object=(x:unknown):x is Json=>!!x&&typeof x==="object"&&!Array.isArray(x);
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const artifact=/^[0-9a-f-]{36}\/(?:[0-9a-f]{2}){1,720}\/[1-9][0-9]{0,8}\/[0-9a-f]{64}\/print\.pdf$/;
@@ -45,11 +46,12 @@ export function createAgendaSubmissionServer(config:Config):(request:Request)=>P
  return async(req)=>{
   const origin=req.headers.get("origin");
   const headers:Record<string,string>={"Cache-Control":"no-store","Content-Type":"application/json","Vary":"Origin"};
-  if(origin===allowed.origin){headers["Access-Control-Allow-Origin"]=origin;headers["Access-Control-Allow-Headers"]="authorization,apikey,content-type,x-client-info";headers["Access-Control-Allow-Methods"]="POST,OPTIONS";}
+  if(origin===allowed.origin){headers["Access-Control-Allow-Origin"]=origin;headers["Access-Control-Allow-Headers"]="authorization,apikey,content-type,x-client-info";headers["Access-Control-Allow-Methods"]="GET,POST,OPTIONS";}
   const reply=(status:number,body:Json)=>new Response(JSON.stringify(body),{status,headers});
   if(origin&&origin!==allowed.origin)return reply(403,{ok:false,code:"ORIGIN_DENIED"});
   if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
-  if(req.method!=="POST")return reply(405,{ok:false,code:"METHOD_NOT_ALLOWED"});
+  const readinessRequest=req.method==="GET"&&new URL(req.url).searchParams.get("action")==="renderer_readiness";
+  if(req.method!=="POST"&&!readinessRequest)return reply(405,{ok:false,code:"METHOD_NOT_ALLOWED"});
   const bearer=req.headers.get("authorization");
   if(!bearer||!/^Bearer [^\s]+$/i.test(bearer)||bearer.length>16384)return reply(401,{ok:false,code:"AUTH_REQUIRED"});
   let actor:string;
@@ -58,6 +60,10 @@ export function createAgendaSubmissionServer(config:Config):(request:Request)=>P
    if(!u.ok){await u.body?.cancel();return reply(401,{ok:false,code:"AUTH_REQUIRED"});}
    const data=await json(u,65536);if(!object(data)||typeof data.id!=="string"||!uuid.test(data.id))return reply(401,{ok:false,code:"AUTH_REQUIRED"});actor=data.id;
   }catch{return reply(503,{ok:false,code:"AUTH_UNAVAILABLE"});}
+  if(readinessRequest){
+   const status=config.readiness?await config.readiness().catch(()=>"starting" as const):"unavailable";
+   return reply(200,{status});
+  }
   let input:unknown;
   try{input=await json(req,262144);}catch{return reply(400,{ok:false,code:"INVALID_REQUEST"});}
   if(!object(input)||Object.keys(input).some(k=>!["p_operation","p_request","p_locale"].includes(k))||input.p_operation!=="send_submit"||!object(input.p_request)||!(input.p_locale==="en"||input.p_locale==="bn")||Object.keys(input.p_request).some(k=>!["request_id","root_id","version_no","expected_revision","tenant_id","args"].includes(k)))return reply(400,{ok:false,code:"INVALID_REQUEST"});

@@ -59,3 +59,25 @@ Deno.test("C07 reports only the failed processing stage",async()=>{
  }catch{failed=true;}
  assert(failed&&stages.join(",")==="request_validation,resolve,claim_validation,render","unexpected diagnostic stages");
 });
+
+Deno.test("C07 readiness requires an authenticated user and cannot mutate an agenda",async()=>{
+ let probes=0,other=0;
+ const fetcher:typeof fetch=async(url,init)=>{
+  assert(String(url)==="https://project.example/auth/v1/user","unexpected upstream");
+  return new Headers(init?.headers).get("authorization")==="Bearer user-token"
+   ? Response.json({id:actor}) : new Response(null,{status:401});
+ };
+ const handler=createAgendaSubmissionServer({
+  origin:"https://project.example",allowedOrigin:"https://app.example",serviceKey:"service-key",fetcher,
+  readiness:async()=>{probes++;return "starting";},render:async()=>{other++;throw Error("unexpected render");}
+ });
+ const call=(token:string,origin="https://app.example",action="renderer_readiness")=>handler(new Request(
+  "https://edge.example/submit?action="+action,{method:"GET",headers:{authorization:"Bearer "+token,origin}}
+ ));
+ assert((await call("bad")).status===401,"unauthorized probe");
+ assert((await call("user-token","https://evil.example")).status===403,"foreign origin");
+ assert((await call("user-token","https://app.example","other")).status===405,"unexpected GET");
+ const result=await call("user-token");
+ assert(result.status===200&&(await result.json()).status==="starting","readiness missing");
+ assert(probes===1&&other===0,"readiness caused a side effect");
+});

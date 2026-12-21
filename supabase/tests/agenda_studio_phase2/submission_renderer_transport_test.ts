@@ -77,3 +77,23 @@ Deno.test("C07 stops cold-start polling at the deadline and on failed certificat
   assert(posts===1&&category===(state==="checking"?"renderer_starting":"configuration"),"unsafe or unbounded cold-start retry");
  }
 });
+
+import {createAgendaRendererReadiness} from "../../functions/_shared/agenda_studio_renderer_readiness.ts";
+Deno.test("C07 readiness probe is fixed-origin, bounded, and credential-free",async()=>{
+ for(const [status,http,expected] of [
+  ["ready",200,"ready"],["checking",503,"starting"],["certification_failed",503,"unavailable"],
+  ["configuration_required",503,"unavailable"],["ready",503,"starting"],
+ ] as const){
+  const fetcher:typeof fetch=async(url,init)=>{
+   assert(String(url)==="https://renderer.example/readyz","untrusted readiness URL");
+   assert(init?.method==="GET"&&init.redirect==="error"&&!init?.body&&!new Headers(init?.headers).has("authorization"),"private data sent");
+   return Response.json({status},{status:http});
+  };
+  assert(await createAgendaRendererReadiness({origin:"https://renderer.example",fetcher})()===expected,"incorrect readiness");
+ }
+ let rejected=false;
+ try{createAgendaRendererReadiness({origin:"https://renderer.example/path"});}catch{rejected=true;}
+ assert(rejected,"unsafe origin accepted");
+ const fetcher:typeof fetch=async()=>new Response("x".repeat(4097),{headers:{"Content-Type":"application/json"}});
+ assert(await createAgendaRendererReadiness({origin:"https://renderer.example",fetcher})()==="unavailable","oversized response accepted");
+});
