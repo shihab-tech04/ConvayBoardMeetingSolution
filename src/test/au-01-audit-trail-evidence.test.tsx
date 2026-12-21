@@ -1,84 +1,98 @@
 import React from "react";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
-import { unverifiedAuditTrailView } from "../app/pages/archive-reports/auditTrailEvidence";
+import { Provider } from "react-redux";
+import { store } from "../app/store/store";
 
-const accessState = vi.hoisted(() => ({
-  loaded: true,
-  is_super_admin: false,
-  permissions: [] as string[],
+const state = vi.hoisted(() => ({
+  loaded: true, allowed: false, request: vi.fn(),
+}));
+vi.mock("../app/services/supabase/convayAccess", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../app/services/supabase/convayAccess")>(),
+  useAccessSnapshot: () => ({ loaded: state.loaded }),
+  hasAccess: () => state.loaded && state.allowed,
+}));
+vi.mock("../app/services/supabase/convayAuth", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../app/services/supabase/convayAuth")>(),
+  convayAuth: { authenticatedRequest: state.request },
 }));
 
-vi.mock("../app/services/supabase/convayAccess", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../app/services/supabase/convayAccess")>();
-  return {
-    ...actual,
-    useAccessSnapshot: () => ({
-      loaded: accessState.loaded,
-      is_super_admin: accessState.is_super_admin,
-      permissions: accessState.permissions,
-    }),
-    hasAccess: (perm: string, snap?: { loaded?: boolean; is_super_admin?: boolean; permissions?: string[] }) => {
-      const target = snap ?? accessState;
-      if (!target.loaded) return false;
-      if (target.is_super_admin) return true;
-      return (target.permissions ?? []).includes(perm);
-    },
-  };
-});
-
 import { AuditTrailPage } from "../app/pages/archive-reports/AuditTrailPage";
+import { listAuditScopes, readAuditPage } from "../app/pages/archive-reports/auditTrailEvidence";
 
-const read = (path: string) => readFileSync(resolve(process.cwd(), path), "utf8");
+const tenantA = "11111111-1111-4111-8111-111111111111";
+const tenantB = "22222222-2222-4222-8222-222222222222";
+const actor = "33333333-3333-4333-8333-333333333333";
+const event = { event_id: "registry:8", occurred_at: "2026-12-21T10:00:00Z",
+  actor_id: actor, actor_name: "Test actor", action: "UPDATE",
+  entity_type: "bms.meetings", entity_id: "meeting-1", revision: "2" };
+const response = (body: unknown, ok = true) => ({ ok, json: async () => body });
+const mount = () => render(<Provider store={store}><MemoryRouter><AuditTrailPage /></MemoryRouter></Provider>);
 
-describe("AU-01 / AD-07 fail-closed Audit Trail", () => {
+describe("AU-01 scoped audit trail", () => {
   beforeEach(() => {
-    accessState.loaded = true;
-    accessState.is_super_admin = false;
-    accessState.permissions = [];
+    state.loaded = true;
+    state.allowed = false;
+    state.request.mockReset();
   });
 
-  it("removes fabricated @nccbank.com.bd users and static IPs from modulePageConfigs", () => {
-    const configsSource = read("src/app/data/modulePageConfigs.ts");
-    const routesSource = read("src/app/routes.tsx");
-
-    expect(configsSource).not.toContain("@nccbank.com.bd");
-    expect(configsSource).not.toContain("192.168.1.101");
-    expect(configsSource).not.toContain("Md. Rafiqul Islam");
-    expect(routesSource).toContain("function AuditTrailRoute()              { return <AuditTrailPage />; }");
-    expect(routesSource).toContain('loader: async () => redirect("/archive-reports/audit-trail")');
-  });
-
-  it("keeps unverifiedAuditTrailView rows empty and explicit", () => {
-    const evidence = unverifiedAuditTrailView();
-    expect(evidence.rows).toEqual([]);
-    expect(evidence.unavailableReason).toContain("no fabricated users");
-  });
-
-  it("fails closed when user lacks admin_audit_log permission", () => {
-    render(
-      <MemoryRouter>
-        <AuditTrailPage />
-      </MemoryRouter>,
-    );
-
+  it("denies access without requesting audit records", () => {
+    mount();
     expect(screen.getByText("Audit trail access denied")).toBeInTheDocument();
-    expect(screen.getByText(/admin_audit_log permission/i)).toBeInTheDocument();
-    expect(screen.queryByText(/nccbank/i)).not.toBeInTheDocument();
+    expect(state.request).not.toHaveBeenCalled();
   });
 
-  it("shows honest unavailable state when authorized until tenant-wide SQL feed is connected", () => {
-    accessState.permissions = ["admin_audit_log"];
-    render(
-      <MemoryRouter>
-        <AuditTrailPage />
-      </MemoryRouter>,
-    );
+  it("loads the selected workspace and renders real event metadata", async () => {
+    state.allowed = true;
+    state.request.mockImplementation(async (path: string, init: RequestInit) => {
+      if (path.endsWith("convay_audit_scopes")) return response([
+        { tenant_id: tenantA, label: "Workspace A" }, { tenant_id: tenantB, label: "Workspace B" },
+      ]);
+      const body = JSON.parse(String(init.body));
+      return response({ tenant_id: body.p_tenant_id, events: body.p_tenant_id === tenantA ? [event] : [],
+        next_cursor: null });
+    });
+    mount();
+    const selector = await screen.findByLabelText("Audit workspace");
+    expect(state.request).toHaveBeenCalledTimes(1);
+    await userEvent.selectOptions(selector, tenantA);
+    expect((await screen.findAllByText("Test actor")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Updated").length).toBeGreaterThan(0);
+    await userEvent.selectOptions(selector, tenantB);
+    await waitFor(() => expect(screen.queryAllByText("Test actor")).toHaveLength(0));
+  });
 
-    expect(screen.getByText("Tenant-wide audit trail unavailable")).toBeInTheDocument();
-    expect(screen.getByText(/no fabricated users/i)).toBeInTheDocument();
+  it("rejects mismatched scope and malformed event data", async () => {
+    state.request.mockResolvedValue(response({ tenant_id: tenantB, events: [event], next_cursor: null }));
+    await expect(readAuditPage(tenantA)).rejects.toThrow("Invalid audit event response");
+    state.request.mockResolvedValue(response({ tenant_id: tenantA, events: [{ ...event, actor_id: "bad" }], next_cursor: null }));
+    await expect(readAuditPage(tenantA)).rejects.toThrow("Invalid audit event response");
+    state.request.mockResolvedValue(response([{ tenant_id: tenantA, label: "A" }, { tenant_id: tenantA, label: "A" }]));
+    await expect(listAuditScopes()).rejects.toThrow("Invalid audit workspace response");
+  });
+
+  it("passes the exact cursor and workspace to the server", async () => {
+    state.request.mockResolvedValue(response({ tenant_id: tenantA, events: [], next_cursor: null }));
+    await readAuditPage(tenantA, event);
+    expect(JSON.parse(String(state.request.mock.calls[0][1].body))).toMatchObject({
+      p_tenant_id: tenantA, p_before: event.occurred_at, p_before_id: event.event_id,
+    });
+  });
+
+  it("surfaces a failed read and allows a retry", async () => {
+    state.allowed = true;
+    let fail = true;
+    state.request.mockImplementation(async (path: string) => {
+      if (path.endsWith("convay_audit_scopes")) return response([{ tenant_id: null, label: "Legacy workspace" }]);
+      return fail ? response({ message: "Unavailable" }, false)
+        : response({ tenant_id: null, events: [event], next_cursor: null });
+    });
+    mount();
+    expect(await screen.findByText("Audit trail unavailable")).toBeInTheDocument();
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "Retry loading" }));
+    expect((await screen.findAllByText("Test actor")).length).toBeGreaterThan(0);
   });
 });
