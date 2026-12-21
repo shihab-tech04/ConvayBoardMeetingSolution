@@ -397,6 +397,7 @@ export function AgendaVersionsView({
           isWorkingChoice ? (activeMeta.staged_attachments ?? []) : [],
           itemIds,
           documents,
+          versions,
         );
         return (
           <div data-frozen-agenda-view={isWorkingChoice ? undefined : "true"}>

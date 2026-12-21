@@ -231,8 +231,9 @@ export function AgendaReviewWorkspace({
       frozenSnapshot ? [] : (displayMeta.staged_attachments ?? []),
       treeIds,
       documents,
+      versions,
     ),
-    [frozenSnapshot, displayDocLinks, displayMeta.staged_attachments, treeIds, documents],
+    [frozenSnapshot, displayDocLinks, displayMeta.staged_attachments, treeIds, documents, versions],
   );
   const frozenProjections = useMemo(
     () => frozenSnapshot ? reviewAttachmentProjections(reviewAttachments) : undefined,

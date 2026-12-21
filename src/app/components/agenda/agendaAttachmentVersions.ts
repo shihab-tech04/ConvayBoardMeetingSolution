@@ -13,6 +13,12 @@ export function resolveAgendaLibraryTenant(serverTenant: unknown, hint?: string 
 export function agendaLibraryTenantMatches(rowTenant: unknown, expected: string | null): boolean {
   return typeof rowTenant === "string" && !!expected && rowTenant.toLowerCase() === expected.toLowerCase();
 }
+/** Display a version number without exposing an opaque document identifier. */
+export function formatAgendaDocumentVersion(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const number = value.trim().replace(/^v/i, "");
+  return /^\d+(?:\.\d+)*$/.test(number) ? `v${number}` : "";
+}
 const owns = (doc: Doc, version: Version) => version.document_id === doc.id || version.document_id === doc.doc_id;
 export function resolvePinnedAgendaPreview<T extends Version>(doc: Doc, versionId: string, versions: readonly T[]): T | undefined {
   if (!versionId.trim()) return undefined;
