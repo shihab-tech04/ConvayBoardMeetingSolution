@@ -62,6 +62,7 @@ import {
   type AgendaStudioRpcTransport,
 } from "../../components/agenda/studio/agendaStudioApi";
 import { useAgendaStudioController } from "../../components/agenda/studio/useAgendaStudioController";
+import { openStagedAgendaPreview } from "../../components/agenda/studio/agendaStagedPreview";
 import { Button } from "../../components/buttons/Button";
 import { StatusBadge } from "../../components/badges/StatusBadge";
 import { AppTextField } from "../../components/forms/AppTextField";
@@ -2915,9 +2916,12 @@ export function Register4ListPage({
             onUnlinkStagedAttachment={(itemId, linkId, uploadId) =>
               void studio.handleUnlinkStagedAttachment(itemId, linkId, uploadId)
             }
-            onPreviewStagedAttachment={(uploadId, fileName) =>
-              void studio.handlePreviewStagedAttachment(uploadId, fileName)
-            }
+            onPreviewStagedAttachment={(uploadId, fileName) => {
+              void openStagedAgendaPreview(() => studio.handlePreviewStagedAttachment(uploadId, fileName))
+                .then((result) => {
+                  if (result === "blocked") toast.error("Allow pop-ups to preview this attachment.");
+                });
+            }}
             onDirtyChange={studio.setDirtyComposer}
             onMetaDirtyChange={studio.handleMetaDirtyChange}
           />
