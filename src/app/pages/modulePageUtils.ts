@@ -57,6 +57,14 @@ export interface PageCfg {
   dataErrorTitle?: string;
   dataErrorDescription?: string;
   onDataRetry?: () => void | Promise<void>;
+  /** Opt in to server-side search and applied filters. */
+  onRemoteQueryChange?: (search: string, filters: Record<string, string>) => void;
+  remoteSearchMaxLength?: number;
+  /** Optional report actions preserve the default behavior on other pages. */
+  onExport?: () => void;
+  onPrint?: () => void;
+  showExport?: boolean;
+  showPrint?: boolean;
   kpis?: KpiDef[];
   entryBtn?: string;
   extraBtns?: {

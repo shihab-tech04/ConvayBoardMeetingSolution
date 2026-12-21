@@ -11,6 +11,9 @@ export type AuditEvent = AuditCursor & {
   entity_id: string;
   revision: string | null;
 };
+export type AuditQuery = { search: string; from: string; to: string };
+export type AuditPurpose = "read" | "export" | "print";
+export const EMPTY_AUDIT_QUERY: AuditQuery = { search: "", from: "", to: "" };
 export type AuditPage = {
   tenant_id: string | null;
   events: AuditEvent[];
@@ -50,11 +53,17 @@ export async function listAuditScopes(): Promise<AuditScope[]> {
   return result as AuditScope[];
 }
 
-export async function readAuditPage(tenantId: string | null, before: AuditCursor | null = null): Promise<AuditPage> {
+export async function readAuditPage(tenantId: string | null, before: AuditCursor | null = null,
+  query: AuditQuery = EMPTY_AUDIT_QUERY, purpose: AuditPurpose = "read"): Promise<AuditPage> {
   if (!tenant(tenantId) || (before !== null && !cursor(before))) throw new Error("Invalid audit scope or cursor");
-  const result = await rpc("convay_audit_read", {
-    p_tenant_id: tenantId, p_before: before?.occurred_at ?? null,
-    p_before_id: before?.event_id ?? null, p_limit: 100,
+  if (query.search.length > 200 || (query.from && !/^\d{4}-\d{2}-\d{2}$/.test(query.from))
+    || (query.to && !/^\d{4}-\d{2}-\d{2}$/.test(query.to))
+    || (query.from && query.to && query.from > query.to)) throw new Error("Invalid audit search or date range");
+  const result = await rpc("convay_audit_query", {
+    p_tenant_id: tenantId, p_search: query.search.trim() || null,
+    p_from: query.from || null, p_to: query.to || null, p_purpose: purpose,
+    p_before: before?.occurred_at ?? null, p_before_id: before?.event_id ?? null,
+    p_limit: purpose === "read" ? 100 : 200,
   });
   const ids = new Set<string>();
   if (!object(result) || result.tenant_id !== tenantId || !Array.isArray(result.events)
