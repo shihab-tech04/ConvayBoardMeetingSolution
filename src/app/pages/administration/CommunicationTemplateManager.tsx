@@ -33,6 +33,8 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
   const access = useAccessSnapshot();
   const [epoch, setEpoch] = useState(getAuthSessionEpoch);
   const [scopes, setScopes] = useState<ReportScope[] | null>(null);
+  const [scopeContext, setScopeContext] = useState("");
+  const [rowsContext, setRowsContext] = useState("");
   const [selected, setSelected] = useState("");
   const [rows, setRows] = useState<TemplateRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -44,8 +46,10 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
   const pending = useRef<{ signature: string; id: string } | null>(null);
   const allowed = hasAccess(permission(surface), access);
   const canWrite = allowed && access.is_super_admin;
-  const chosen = scopes?.find(s => scopeKey(s) === selected);
+  const visibleScopes = allowed && scopeContext === surface + ":" + epoch ? scopes : null;
+  const chosen = visibleScopes?.find(s => scopeKey(s) === selected);
   const context = surface + ":" + epoch + ":" + selected;
+  const visibleRows = rowsContext === context ? rows : null;
   const contextRef = useRef(context);
   contextRef.current = context;
   const permitted = () => hasAccess(permission(surface), readAccessSnapshot());
@@ -54,10 +58,10 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
   useEffect(() => {
     let cancelled = false;
     generation.current++; pending.current = null;
-    setScopes(null); setSelected(""); setRows(null); setError(null); setDialog(null); setBusy(false);
+    setScopes(null); setScopeContext(""); setSelected(""); setRows(null); setRowsContext(""); setError(null); setDialog(null); setBusy(false);
     if (access.loaded && allowed) void templateScopes(surface).then(items => {
       if (cancelled) return;
-      setScopes(items);
+      setScopes(items); setScopeContext(surface + ":" + epoch);
       if (items.length === 1) setSelected(scopeKey(items[0]));
     }).catch(e => { if (!cancelled) setError(message(e)); });
     return () => { cancelled = true; };
@@ -66,7 +70,7 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
     let cancelled = false;
     setRows(null); setError(null); setDialog(null); pending.current = null; generation.current++;
     if (chosen && allowed) void listTemplates(surface, chosen.tenant_id).then(items => {
-      if (!cancelled && permitted()) setRows(items);
+      if (!cancelled && permitted() && contextRef.current === context) { setRows(items); setRowsContext(context); }
     }).catch(e => { if (!cancelled && permitted()) setError(message(e)); });
     return () => { cancelled = true; };
   }, [chosen?.tenant_id, selected, surface, epoch, allowed, retry]);
@@ -137,7 +141,7 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
       toast.success(mode === "test" ? "Test notification saved to your inbox." : "Template change saved.");
       try {
         const updated = await listTemplates(surface, chosen.tenant_id);
-        if (active.current && contextRef.current === key && permitted()) setRows(updated);
+        if (active.current && contextRef.current === key && permitted()) { setRows(updated); setRowsContext(key); }
       } catch {
         if (active.current && contextRef.current === key) { setRows(null); setError("Change saved. Refresh to reload the template list."); }
       }
@@ -157,9 +161,9 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
     });
   }
   if (access.loaded && !allowed) return <p role="alert">Communication template access denied.</p>;
-  if (!access.loaded || (!scopes && !error)) return <p role="status">Loading template workspaces…</p>;
+  if (!access.loaded || (!visibleScopes && !error)) return <p role="status">Loading template workspaces…</p>;
   if (error) return <section role="alert">{error} <SecondaryButton onClick={() => setRetry(n => n + 1)}>Retry</SecondaryButton></section>;
-  if (!scopes?.length) return <p role="status">No authorized template workspace is available.</p>;
+  if (!visibleScopes?.length) return <p role="status">No authorized template workspace is available.</p>;
   const title = surface === "templates" ? "Communication Templates" : "Message Templates";
   const cfg: PageCfg = {
     title, desc: "Manage versioned communication content in the selected workspace.",
@@ -173,8 +177,8 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
       dg("Version", [{ key: "version", label: "Current Version" }, { key: "active_revision", label: "Active Version" },
         { key: "created_at", label: "Created At" }, { key: "updated_at", label: "Last Updated" }]),
     ],
-    drawerTitle: "Template Details", actions: ROW_VIEW, filters: BASE_FILTERS, rows: rows ?? [],
-    dataLoading: !rows, showExport: false, showPrint: false,
+    drawerTitle: "Template Details", actions: ROW_VIEW, filters: BASE_FILTERS, rows: visibleRows ?? [],
+    dataLoading: !visibleRows, showExport: false, showPrint: false,
     mobileCardMapping: { primary: "template_name", identifier: "template_id", meta: ["channel", "language", "version"], status: "status" },
     entryBtn: canWrite ? "Create Template" : undefined, onEntryBtnClick: () => void open("create"),
     drawerActionsResolver: row => [
@@ -203,7 +207,7 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
   return <>
     <label>Workspace <select aria-label="Template workspace" value={selected} disabled={busy} onChange={e => setSelected(e.target.value)}>
       <option value="" disabled>Select a workspace</option>
-      {scopes.map(s => <option key={scopeKey(s)} value={scopeKey(s)}>{s.label}</option>)}
+      {visibleScopes.map(s => <option key={scopeKey(s)} value={scopeKey(s)}>{s.label}</option>)}
     </select></label>
     {!chosen ? <p role="status">Select a workspace to view its templates.</p> : <GenPage key={selected} cfg={cfg} />}
     {dialog && <AppModal open title={dialog.mode === "create" ? "Create template" :
@@ -240,7 +244,7 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
         {dialog.mode === "history" && dialog.versions?.map(v => <div key={v.revision}>
           <span>Version {v.revision} · {v.name} · {v.created_at}</span>{" "}
           <SecondaryButton size="sm" onClick={() => {
-            const row = rows?.find(r => r.id === dialog.content?.id);
+            const row = visibleRows?.find(r => r.id === dialog.content?.id);
             if (row) void open("preview", row, v.revision);
           }}>Preview version</SecondaryButton>
         </div>)}

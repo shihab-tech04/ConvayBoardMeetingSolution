@@ -131,4 +131,22 @@ describe("Versioned communication templates", () => {
     state.request.mockResolvedValueOnce(response({ templates: [{ id: "bad" }] }));
     await expect(listTemplates("templates", tenant)).rejects.toThrow("Invalid template list");
   });
+  it("clears the previous workspace before the next list responds", async () => {
+    const other = "33333333-3333-4333-8333-333333333333";
+    let resolveSecond: (v: ReturnType<typeof response>) => void = () => {};
+    const second = new Promise<ReturnType<typeof response>>(resolve => { resolveSecond = resolve; });
+    state.request.mockImplementation(async (path: string, init: RequestInit) => {
+      if (path.endsWith("_scopes")) return response([{ tenant_id: tenant, label: "A" }, { tenant_id: other, label: "B" }]);
+      const b = body(init);
+      return b.p_tenant_id === tenant ? response({ templates: [row] }) : second;
+    });
+    render(<CommunicationTemplatesPage />);
+    const workspace = await screen.findByLabelText("Template workspace");
+    fireEvent.change(workspace, { target: { value: tenant } });
+    await screen.findByText("Board notice");
+    fireEvent.change(workspace, { target: { value: other } });
+    expect(screen.queryByText("Board notice")).toBeNull();
+    resolveSecond(response({ templates: [] }));
+    await waitFor(() => expect(screen.getByTestId("rows")).toHaveTextContent("0"));
+  });
 });
