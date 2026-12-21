@@ -2,6 +2,17 @@ import type { BoardDocument, DocumentVersion } from "../../data/boardMeetingData
 
 type Doc = Pick<BoardDocument, "id" | "doc_id" | "version" | "current_version_id" | "content_type">;
 type Version = Pick<DocumentVersion, "id" | "version_id" | "document_id" | "version_number">;
+// Studio can resolve a single authorized tenant for an administrator who has
+// no directory tenant hint. Use the authenticated RPC envelope for library scope.
+export function resolveAgendaLibraryTenant(serverTenant: unknown, hint?: string | null): string | null {
+  if (typeof serverTenant !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(serverTenant)) return null;
+  if (hint && hint.toLowerCase() !== serverTenant.toLowerCase()) return null;
+  return serverTenant.toLowerCase();
+}
+export function agendaLibraryTenantMatches(rowTenant: unknown, expected: string | null): boolean {
+  return typeof rowTenant === "string" && !!expected && rowTenant.toLowerCase() === expected.toLowerCase();
+}
 const owns = (doc: Doc, version: Version) => version.document_id === doc.id || version.document_id === doc.doc_id;
 export function resolvePinnedAgendaPreview<T extends Version>(doc: Doc, versionId: string, versions: readonly T[]): T | undefined {
   if (!versionId.trim()) return undefined;
