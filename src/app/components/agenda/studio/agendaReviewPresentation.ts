@@ -1,4 +1,5 @@
-import type { AgendaDocumentLink, BoardDocument } from "../../../data/boardMeetingData";
+import type { AgendaDocumentLink, BoardDocument, DocumentVersion } from "../../../data/boardMeetingData";
+import { formatAgendaDocumentVersion, resolvePinnedAgendaPreview } from "../agendaAttachmentVersions";
 import type { AgendaAttachmentProjection, AgendaStagedAttachmentLink } from "./agendaStudioTypes";
 
 type ReviewAttachment =
@@ -13,6 +14,7 @@ export function projectAgendaReviewAttachments(
   stagedLinks: readonly AgendaStagedAttachmentLink[],
   itemIds: ReadonlySet<string>,
   documents: readonly BoardDocument[],
+  versions: readonly DocumentVersion[] = [],
 ): ReviewAttachment[] {
   const result: ReviewAttachment[] = [];
   const seen = new Set<string>();
@@ -37,10 +39,14 @@ export function projectAgendaReviewAttachments(
     } else {
       const documentId = text(raw.document_id);
       if (!documentId) continue;
-      const doc = documents.find((entry) => entry.id === documentId || entry.doc_id === documentId);
+      const matchingDocs = documents.filter((entry) => entry.id === documentId || entry.doc_id === documentId);
+      const doc = matchingDocs.length === 1 ? matchingDocs[0] : undefined;
+      const versionId = text(raw.document_version_id);
+      const pinned = doc && versionId ? resolvePinnedAgendaPreview(doc, versionId, versions) : undefined;
       const fileName = text(raw.file_name) || doc?.doc_name || doc?.file_name || documentId;
       const link = { ...raw, id: linkId, agenda_id: itemId, document_id: documentId } as unknown as AgendaDocumentLink;
-      result.push({ kind: "library", itemId, linkId, fileName, link, versionLabel: text(raw.version_label), mimeType: text(raw.mime_type) || undefined });
+      const versionLabel = formatAgendaDocumentVersion(raw.version_label) || formatAgendaDocumentVersion(pinned?.version_number);
+      result.push({ kind: "library", itemId, linkId, fileName, link, versionLabel, mimeType: text(raw.mime_type) || undefined });
     }
     seen.add(linkId);
   }
@@ -55,7 +61,7 @@ export function reviewAttachmentProjections(attachments: readonly ReviewAttachme
         document_id: attachment.link.document_id,
         document_version_id: attachment.link.document_version_id ?? "",
         file_name: attachment.fileName,
-        version_label: attachment.versionLabel || attachment.link.document_version_id || "v1",
+        version_label: attachment.versionLabel,
         mime_type: attachment.mimeType,
       });
 }

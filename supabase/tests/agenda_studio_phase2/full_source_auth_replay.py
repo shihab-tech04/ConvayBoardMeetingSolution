@@ -40,7 +40,7 @@ assert len(register_files) == 1
 register_sql = register_files[0].read_text()
 # These migrations depend on the Studio tables and must follow the foundation.
 late_sql = []
-for pattern in ("*_convay_agenda_direct_template.sql", "*_convay_agenda_frozen_history.sql", "*_convay_agenda_ai_stream_check.sql", "*_convay_agenda_library_version_projection.sql"):
+for pattern in ("*_convay_agenda_direct_template.sql", "*_convay_agenda_frozen_history.sql", "*_convay_agenda_ai_stream_check.sql", "*_convay_agenda_library_version_projection.sql", "*_convay_agenda_frozen_library_version_label.sql", "*_convay_agenda_render_current_v4.sql"):
     files = list((candidate / "supabase/migrations").glob(pattern))
     assert len(files) == 1
     late_sql.append(files[0].read_text())
@@ -111,6 +111,32 @@ END $test$;
 ROLLBACK;
 """)
 print("STUDIO_STAGED_PIN_PRINT_CERTIFICATION_V3_REPLAY_PASS", flush=True)
+
+# Verify the exact measured current image pair and repeatability without changing other tenants.
+v4_files = list((candidate / "supabase/migrations").glob("*_convay_agenda_render_current_v4.sql"))
+assert len(v4_files) == 1
+v4_sql = v4_files[0].read_text()
+v3_assets = {**v2_assets, "bundle_sha256": staged_print_sql.split("new_bundle constant text := '", 1)[1].split("'", 1)[0]}
+sql(f"""
+BEGIN;
+INSERT INTO convay_private.studio_render_certifications
+ (tenant_id,locale,renderer_revision,organization,assets,enabled)
+SELECT '{tenant}', l, 'convay-agenda-print-v3', '{{"name":"Fixture"}}', '{json.dumps(v3_assets)}'::jsonb, true
+FROM unnest(ARRAY['en','bn']) l;
+{v4_sql}
+{v4_sql}
+DO $test$ BEGIN
+ IF (SELECT count(*) FROM convay_private.studio_render_certifications
+     WHERE tenant_id='{tenant}' AND enabled AND renderer_revision='convay-agenda-print-v4'
+       AND assets->>'bundle_sha256'='2f64dc872a84b38e0f5ef951215816ec99295ca65aeb8de7956ec3b7c7a5a8f2'
+       AND assets->>'css_sha256'='80767f182bd45544fbf41266afeb4fe4ca577b582f26ead8300a0abe7c28b557'
+       AND organization='{{"name":"Fixture"}}'::jsonb)<>2
+ THEN RAISE EXCEPTION 'Current print certification replay failed'; END IF;
+END $test$;
+ROLLBACK;
+""")
+print("STUDIO_CURRENT_PRINT_CERTIFICATION_V4_REPLAY_PASS", flush=True)
+
 
 
 # Rehearse the exact Library type policy against a disposable active tenant.

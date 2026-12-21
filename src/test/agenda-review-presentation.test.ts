@@ -4,7 +4,8 @@ import {
   projectAgendaReviewAttachments,
   reviewAttachmentProjections,
 } from "../app/components/agenda/studio/agendaReviewPresentation";
-import type { BoardDocument } from "../app/data/boardMeetingData";
+import type { BoardDocument, DocumentVersion } from "../app/data/boardMeetingData";
+import { buildAgendaAttachmentProjections } from "../app/components/agenda/studio/agendaStudioTypes";
 
 const hash = "a".repeat(64);
 const staged = {
@@ -48,6 +49,26 @@ describe("agenda review presentation", () => {
       { id: "link", agenda_id: "root", document_id: "legacy" },
     ], [], ids, docs);
     expect(attachments[0].fileName).toBe("Annual report");
+  });
+
+  it("uses the exact pinned version for legacy snapshots without exposing identifiers", () => {
+    const docs = [{ id: "doc", doc_id: "doc", version: "2.0" }] as BoardDocument[];
+    const versions = [
+      { id: "old", version_id: "old", document_id: "doc", version_number: "1.0" },
+      { id: "new", version_id: "new", document_id: "doc", version_number: "2.0" },
+      { id: "foreign", version_id: "foreign", document_id: "other", version_number: "9.0" },
+    ] as DocumentVersion[];
+    const link = { ...library, document_version_id: "old", version_label: undefined };
+    const project = (row: unknown, catalog = versions) => reviewAttachmentProjections(
+      projectAgendaReviewAttachments([row], [], ids, docs, catalog),
+    )[0];
+    expect(project(link)).toMatchObject({ document_version_id: "old", version_label: "v1.0" });
+    expect(project({ ...link, version_label: "v1.1" })).toMatchObject({ version_label: "v1.1" });
+    expect(project({ ...link, document_version_id: "foreign" })).toMatchObject({ version_label: "" });
+    expect(project({ ...link, version_label: "DV-private-id" }, [])).toMatchObject({ version_label: "" });
+    expect(project(link, [versions[0], versions[0]])).toMatchObject({ version_label: "" });
+    expect(buildAgendaAttachmentProjections({ docLinks: [link as never], documents: docs, versions })[0]).toMatchObject({ version_label: "v1.0" });
+    expect(buildAgendaAttachmentProjections({ docLinks: [link as never], documents: docs, versions: [] })[0]).toMatchObject({ version_label: "" });
   });
 
   it("uses the server freeze date in Dhaka only when a submission date is absent", () => {

@@ -171,7 +171,9 @@ export function AgendaDocumentRenderer({
             >
               <FileText size={11} aria-hidden="true" />
               <p style={{ margin: 0 }}>{att.file_name}</p>
-              <p style={{ margin: 0, fontVariantNumeric: "tabular-nums", opacity: 0.8 }}>({att.version_label})</p>
+              <p style={{ margin: 0, fontVariantNumeric: "tabular-nums", opacity: 0.8 }}>
+                {att.version_label ? `(${att.version_label})` : locale === "bn" ? "সংস্করণ পাওয়া যাচ্ছে না" : "Version unavailable"}
+              </p>
             </div>
           );
         })}
