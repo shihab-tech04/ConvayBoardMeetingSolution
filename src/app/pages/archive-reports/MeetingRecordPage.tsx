@@ -3,6 +3,7 @@ import { ArchiveRecordActions } from "./ArchiveRecordActions";
 import React from "react";
 import { useRef, useState } from "react";
 import { recordListState } from "./recordListState";
+import { entityWorkspace, findArchiveMeeting, sameEntityWorkspace } from "../../hooks/entityRecordScope";
 import { normalizeRecordedQuorum } from "./recordedQuorumStatus";
 import {
   buildMinutesRevisionRequest, canArchiveMinutes, canEditMinutesContent,
@@ -112,6 +113,12 @@ function SectionCard({ title, children }: { title: string; children: React.React
   );
 }
 
+function relatedCount(count: number, ...registries: Array<{ loading?: boolean; error?: unknown }>): string {
+  if (registries.some(r => r.error)) return "Unavailable";
+  if (registries.some(r => r.loading)) return "Loading…";
+  return String(count);
+}
+
 function KV({ label, value }: { label: string; value?: string | number | null }) {
   return (
     <div style={{ display: "flex", gap: "0.5rem", marginBottom: "0.4rem", fontSize: "0.82rem" }}>
@@ -156,9 +163,13 @@ function SavedRecordTemplate({ meeting }: { meeting: SavedMeetingTemplateRecord 
   const agendaRegistry = useAgendaRegistry();
   if (!mayViewSavedTemplate(meeting, actor.id, access)) return null;
   const linkedOptions = buildPhaseLinkedOptions({
-    governanceBodies: govRegistry.items,
-    bmsUsers: bmsUserRegistry.items,
-    allAgendas: agendaRegistry.items,
+    governanceBodies: govRegistry.items.filter(row => sameEntityWorkspace(meeting, row)),
+    bmsUsers: bmsUserRegistry.items.filter(user => {
+      const references = [meeting.created_by, meeting.chairperson, meeting.secretary, meeting.organizer,
+        meeting.chairperson_user_id, meeting.secretary_user_id, meeting.organizer_user_id];
+      return references.includes(user.id);
+    }),
+    allAgendas: agendaRegistry.items.filter(row => sameEntityWorkspace(meeting, row)),
   });
   return (
     <SectionCard title="Saved workflow">
@@ -191,24 +202,24 @@ export function MeetingRecordPage() {
   const tempPromoReqIdsRef = useRef<Record<string, string>>({});
 
   const meetingReg     = useMeetingRegistry();
-  const participantReg = useParticipantRegistry();
-  const attendanceReg  = useAttendanceRegistry();
-  const quorumEventReg = useQuorumEventRegistry();
-  const agendaReg      = useAgendaRegistry();
-  const agendaLinks    = useMeetingAgendaLinkRegistry();
-  const agendaDocLinks = useAgendaDocumentLinkRegistry();
-  const documentReg    = useDocumentRegistry();
-  const motionReg      = useMotionRegistry();
-  const voteReg        = useVoteRegistry();
-  const decisionReg    = useDecisionRegistry();
-  const resolutionReg  = useResolutionRegistry();
-  const actionReg      = useActionItemRegistry();
-  const minutesReg     = useMinutesRegistry();
-  const auditReg       = useAuditEventRegistry();
-  const interactionReg = useMeetingInteractionRegistry();
-  const sessionReg     = useLiveMeetingSessionRegistry();
+  const participantRegAll = useParticipantRegistry();
+  const attendanceRegAll  = useAttendanceRegistry();
+  const quorumEventRegAll = useQuorumEventRegistry();
+  const agendaRegAll      = useAgendaRegistry();
+  const agendaLinksAll    = useMeetingAgendaLinkRegistry();
+  const agendaDocLinksAll = useAgendaDocumentLinkRegistry();
+  const documentRegAll    = useDocumentRegistry();
+  const motionRegAll      = useMotionRegistry();
+  const voteRegAll        = useVoteRegistry();
+  const decisionRegAll    = useDecisionRegistry();
+  const resolutionRegAll  = useResolutionRegistry();
+  const actionRegAll      = useActionItemRegistry();
+  const minutesRegAll     = useMinutesRegistry();
+  const auditRegAll       = useAuditEventRegistry();
+  const interactionRegAll = useMeetingInteractionRegistry();
+  const sessionRegAll     = useLiveMeetingSessionRegistry();
 
-  const meeting = meetingReg.items.find(m => m.id === meetingId || m.meeting_id === meetingId);
+  const meeting = findArchiveMeeting(meetingReg.items, meetingId);
 
   // A pending/failed SQL list is not evidence that a meeting does not exist.
   if (meetingReg.loading) {
@@ -256,6 +267,34 @@ export function MeetingRecordPage() {
       </div>
     );
   }
+
+  // Related records may share a human-readable meeting reference across workspaces.
+  // SQL workspace metadata, never a payload field, determines the join boundary.
+  if (entityWorkspace(meeting) === undefined) {
+    return <div role="alert"><h2>Meeting workspace unavailable</h2>
+      <p>Refresh the authorized meeting record before opening its history.</p>
+      <button type="button" onClick={() => { void Promise.resolve(meetingReg.refresh?.()).catch(() => toast.error("Unable to refresh the meeting.")); }}>Retry loading</button>
+    </div>;
+  }
+  const scoped = <T extends { items: object[] }>(registry: T): T => ({
+    ...registry, items: registry.items.filter(row => sameEntityWorkspace(meeting, row)),
+  });
+  const participantReg = scoped(participantRegAll);
+  const attendanceReg = scoped(attendanceRegAll);
+  const quorumEventReg = scoped(quorumEventRegAll);
+  const agendaReg = scoped(agendaRegAll);
+  const agendaLinks = scoped(agendaLinksAll);
+  const agendaDocLinks = scoped(agendaDocLinksAll);
+  const documentReg = scoped(documentRegAll);
+  const motionReg = scoped(motionRegAll);
+  const voteReg = scoped(voteRegAll);
+  const decisionReg = scoped(decisionRegAll);
+  const resolutionReg = scoped(resolutionRegAll);
+  const actionReg = scoped(actionRegAll);
+  const minutesReg = scoped(minutesRegAll);
+  const auditReg = scoped(auditRegAll);
+  const interactionReg = scoped(interactionRegAll);
+  const sessionReg = scoped(sessionRegAll);
 
   // Use one SQL transaction for the minutes + meeting status transition.
   const archiveMinutes = async (minutesId: string) => {
@@ -323,19 +362,19 @@ export function MeetingRecordPage() {
         <KV label="Status"        value={meeting.approval_status} />
         <KV label="Date"          value={fmtDate(meeting.meeting_date)} />
         <KV label="Start / End"   value={`${meeting.start_time ?? "—"} — ${meeting.end_time ?? "—"}`} />
-        <KV label="Mode"          value={meeting.meeting_mode} />
+        <KV label="Mode"          value={meeting.meeting_mode || meeting.mode} />
         <KV label="Venue"         value={meeting.venue} />
       </SectionCard>
       <SectionCard title="Governance">
         <KV label="Chairperson"       value={meeting.chairperson} />
-        <KV label="Secretary"         value={meeting.company_secretary} />
-        <KV label="Governance Body"   value={meeting.governance_body} />
-        <KV label="Participants"      value={meeting.participant_count} />
+        <KV label="Secretary"         value={meeting.company_secretary || meeting.secretary} />
+        <KV label="Governance Body"   value={meeting.governance_body || meeting.committee} />
+        <KV label="Participants"      value={relatedCount(new Set(meetingParticipants.map(p => p.user_id || p.participant_id || p.id)).size, participantReg)} />
         <KV label="Quorum Required"   value={meeting.quorum_required} />
-        <KV label="Agenda Items"      value={String(meetingAgendas.length)} />
-        <KV label="Minutes Records"   value={String(meetingMinutes.length)} />
-        <KV label="Decisions"         value={String(meetingDecisions.length)} />
-        <KV label="Actions"           value={String(meetingActions.length)} />
+        <KV label="Agenda Items"      value={relatedCount(meetingAgendas.length, agendaLinks, agendaReg)} />
+        <KV label="Minutes Records"   value={relatedCount(meetingMinutes.length, minutesReg)} />
+        <KV label="Decisions"         value={relatedCount(meetingDecisions.length, decisionReg)} />
+        <KV label="Actions"           value={relatedCount(meetingActions.length, actionReg)} />
       </SectionCard>
       {meetingSessions.length > 0 && (
         <SectionCard title="Live Session">
