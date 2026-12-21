@@ -258,5 +258,6 @@ describe("Agenda Studio UX polish regressions", () => {
     expect(header).toBeTruthy();
     expect(header.style.flexWrap).toBe("nowrap");
     expect(screen.getByRole("button", { name: "Close modal" })).toBeTruthy();
+    expect(screen.getByRole("complementary", { name: "Preview · v1" })).toBeTruthy();
   });
 });
