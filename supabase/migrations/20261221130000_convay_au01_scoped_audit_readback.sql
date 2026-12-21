@@ -91,8 +91,13 @@ BEGIN
   END IF;
   WITH events AS (
     SELECT 'registry:'||c.change_id::text AS event_id,c.happened_at AS occurred_at,
-      c.actor_id,c.operation AS action,c.entity_key AS entity_type,c.record_id AS entity_id,
-      c.revision::text AS revision
+      CASE WHEN c.entity_key IN ('bms.votes','bms.notes','bms.qresponses','bms.conflicts')
+        THEN NULL::uuid ELSE c.actor_id END AS actor_id,
+      c.operation AS action,c.entity_key AS entity_type,
+      CASE WHEN c.entity_key IN ('bms.votes','bms.notes','bms.qresponses','bms.conflicts')
+        THEN 'Restricted' ELSE c.record_id END AS entity_id,
+      CASE WHEN c.entity_key IN ('bms.votes','bms.notes','bms.qresponses','bms.conflicts')
+        THEN NULL::text ELSE c.revision::text END AS revision
     FROM convay_private.entity_changes c
     WHERE c.scope_recorded AND c.tenant_id IS NOT DISTINCT FROM p_tenant_id
     UNION ALL
@@ -121,7 +126,7 @@ BEGIN
   )
   SELECT coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
       'event_id',r.event_id,'occurred_at',r.occurred_at,'actor_id',r.actor_id,
-      'actor_name',u.display_name,'action',r.action,'entity_type',r.entity_type,
+      'actor_name',CASE WHEN r.entity_id='Restricted' THEN 'Restricted' ELSE u.display_name END,'action',r.action,'entity_type',r.entity_type,
       'entity_id',r.entity_id,'revision',r.revision)
       ORDER BY r.occurred_at DESC,r.event_id DESC) FILTER (WHERE r.rn<=v_limit),'[]'::jsonb),
     CASE WHEN count(*)>v_limit THEN (

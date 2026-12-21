@@ -20,7 +20,8 @@ SELECT set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111'
 INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,payload) VALUES
  ('bms.meetings','a-1','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','{"secret":"private-a"}'),
  ('bms.meetings','b-1','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','{"secret":"private-b"}'),
- ('bms.meetings','legacy-1',null,'{"secret":"private-legacy"}');
+ ('bms.meetings','legacy-1',null,'{"secret":"private-legacy"}'),
+ ('bms.votes','confidential-ballot','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','{"secret":"private-vote"}');
 UPDATE public.convay_entity_records SET payload='{"secret":"updated-private-a","fixture_revision":7}' WHERE record_id='a-1';
 DO $test$ BEGIN
   IF (SELECT revision FROM public.convay_entity_records WHERE record_id='a-1')<>7 THEN
@@ -63,11 +64,16 @@ BEGIN
     v:=public.convay_audit_read('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       (c->>'occurred_at')::timestamptz,c->>'event_id',2);
   END LOOP;
-  IF jsonb_array_length(all_events)<>6 THEN RAISE EXCEPTION 'Missing events: %',all_events; END IF;
-  IF (SELECT count(DISTINCT x->>'event_id') FROM jsonb_array_elements(all_events) x)<>6 THEN
+  IF jsonb_array_length(all_events)<>7 THEN RAISE EXCEPTION 'Missing events: %',all_events; END IF;
+  IF (SELECT count(DISTINCT x->>'event_id') FROM jsonb_array_elements(all_events) x)<>7 THEN
     RAISE EXCEPTION 'Duplicate events';
   END IF;
-  IF all_events::text LIKE '%private%' OR all_events::text LIKE '%b-1%'
+  IF EXISTS(SELECT 1 FROM jsonb_array_elements(all_events) x
+    WHERE x->>'entity_type'='bms.votes' AND
+      (x->>'actor_id' IS NOT NULL OR x->>'entity_id'<>'Restricted' OR x->>'revision' IS NOT NULL)) THEN
+    RAISE EXCEPTION 'Confidential ballot metadata leaked';
+  END IF;
+  IF all_events::text LIKE '%confidential-ballot%' OR all_events::text LIKE '%private%' OR all_events::text LIKE '%b-1%'
     OR all_events::text LIKE '%old-unknown%' OR all_events::text LIKE '%legacy-1%' THEN
     RAISE EXCEPTION 'Unexpected payload or scope in events: %',all_events;
   END IF;
