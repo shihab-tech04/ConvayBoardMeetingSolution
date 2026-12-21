@@ -43,7 +43,7 @@ describe("RP-01 — historical quorum must be recorded, not forecast", () => {
   });
   it("binds the meeting report to the scoped SQL projection", () => {
     const pages = readFileSync("src/app/pages/archive-reports/AnalyticsPages.tsx", "utf8");
-    const sql = readFileSync("supabase/migrations/20261221190000_convay_scoped_analytics_reports.sql", "utf8");
+    const sql = readFileSync("supabase/migrations/20261221181641_convay_scoped_analytics_reports.sql", "utf8");
     expect(pages).toContain('<ScopedAnalyticsPage report="meeting_performance" />');
     expect(sql).toContain("FROM records WHERE entity_key='bms.quorum'");
     expect(sql).toContain("LEFT JOIN quorum_summary");

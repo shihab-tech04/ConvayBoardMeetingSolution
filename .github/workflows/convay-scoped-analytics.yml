@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/convay-scoped-analytics.yml'
-      - 'supabase/migrations/20261221190000_convay_scoped_analytics_reports.sql'
+      - 'supabase/migrations/20261221181641_convay_scoped_analytics_reports.sql'
       - 'supabase/tests/scoped_analytics/**'
   workflow_dispatch:
 permissions:
@@ -28,7 +28,7 @@ jobs:
             sleep 2
           done
           for file in supabase/tests/au01_scoped_audit/fixture.sql \
-            supabase/migrations/20261221190000_convay_scoped_analytics_reports.sql \
+            supabase/migrations/20261221181641_convay_scoped_analytics_reports.sql \
             supabase/tests/scoped_analytics/assertions.sql; do
             docker exec convay-reports-db psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
           done

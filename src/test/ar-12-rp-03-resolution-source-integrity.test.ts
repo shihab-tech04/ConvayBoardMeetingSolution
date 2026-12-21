@@ -52,7 +52,7 @@ describe("WS-C AR-12 / RP-03 — resolution source meeting readback", () => {
     expect(resolutionPart).toContain("filters: buildResolutionRegisterFilters(rows)");
     expect(resolutionPart).toContain("drawerCols: RESOLUTION_DRAWER_COLS");
     const pages = readFileSync("src/app/pages/archive-reports/AnalyticsPages.tsx", "utf8");
-    const sql = readFileSync("supabase/migrations/20261221190000_convay_scoped_analytics_reports.sql", "utf8");
+    const sql = readFileSync("supabase/migrations/20261221181641_convay_scoped_analytics_reports.sql", "utf8");
     expect(pages).toContain('<ScopedAnalyticsPage report="governance" />');
     expect(sql).toContain("convay_private.report_source_meeting(r.payload)");
     expect(sql).toContain("lower(r.payload->>'approval_status')='adopted'");
