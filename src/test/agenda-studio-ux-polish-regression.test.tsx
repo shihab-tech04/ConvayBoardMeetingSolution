@@ -120,7 +120,7 @@ describe("Agenda Studio UX polish regressions", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Governance Fields" }));
+    fireEvent.click(screen.getByRole("button", { name: "Item details" }));
     expect(screen.getByText("Presenter *")).toBeTruthy();
 
     rerender(

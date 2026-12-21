@@ -33,7 +33,6 @@ import { AgendaSetupView } from "../../components/agenda/studio/AgendaSetupView"
 import { AgendaGovernanceManager } from "../../components/agenda/studio/AgendaGovernanceManager";
 import { useAgendaGovernanceCatalog } from "../../components/agenda/studio/useAgendaGovernanceCatalog";
 import { AgendaThreeColumnBuilder } from "../../components/agenda/studio/AgendaThreeColumnBuilder";
-import { AgendaGovernanceStageView } from "../../components/agenda/studio/AgendaGovernanceStageView";
 import { AgendaTemplateGalleryView } from "../../components/agenda/studio/AgendaTemplateGalleryView";
 import { AgendaFinalPreviewView } from "../../components/agenda/studio/AgendaFinalPreviewView";
 import { AgendaSendReviewView } from "../../components/agenda/studio/AgendaSendReviewView";
@@ -2546,7 +2545,6 @@ export function Register4ListPage({
 
   const isFullPageStudio =
     studio.stage === "builder" ||
-    studio.stage === "governance" ||
     studio.stage === "templates" ||
     studio.stage === "final_preview" ||
     studio.stage === "send" ||
@@ -2998,7 +2996,6 @@ export function Register4ListPage({
             onBackToSetup={() => studio.openEditSetup(studio.activeRoot!.id)}
             onBackToRegister={studio.returnToRegister}
             onSaveDraft={() => void studio.handleHeaderSaveDraft()}
-            onProceedToGovernance={() => void studio.goToGovernance()}
             onGoToTemplates={() => void studio.goToTemplates()}
             onAddItem={(pid) => studio.handleAddItem(pid)}
             onRenameItem={(id, title) => void studio.handleRenameItem(id, title)}
@@ -3029,37 +3026,6 @@ export function Register4ListPage({
           />
         )}
 
-        {studio.stage === "governance" && studio.activeRoot && (
-          <AgendaGovernanceStageView
-            loadGovernanceCandidates={studio.loadGovernanceCandidates}
-            root={studio.activeRoot}
-            childItems={studio.activeDescendants}
-            studioMeta={studio.activeStudioMeta}
-            activeUsers={activeUsers}
-            governanceBodyOptions={governanceBodyOptions}
-            governanceBodies={governanceBodies}
-            locale={locale}
-            selectedItemId={studio.selectedItemId || studio.activeRoot.id}
-            saving={studio.saving}
-            saveStatusText={
-              studio.hasUnsavedBuilderChanges
-                ? AGENDA_STUDIO_COPY[locale].builder.unsavedChanges
-                : studio.saveStatusText
-            }
-            errorMessage={studio.actionError}
-            validationFocus={studio.validationFocus}
-            composerScope={studio.composerScope}
-            composerManager={studio.composerManager}
-            onSelectItem={studio.setSelectedItemId}
-            onBackToBuilder={() => studio.setStage("builder")}
-            onBackToRegister={studio.returnToRegister}
-            onSaveDraft={() => void studio.handleHeaderSaveDraft()}
-            onSaveAndProceedToTemplates={() => void studio.goToTemplates()}
-            onSaveItemFields={studio.handleSaveItemFields}
-            onMetaDirtyChange={studio.handleMetaDirtyChange}
-          />
-        )}
-
         {studio.stage === "templates" && studio.activeRoot && (
           <AgendaTemplateGalleryView
             root={studio.activeRoot}
@@ -3073,7 +3039,7 @@ export function Register4ListPage({
             errorMessage={studio.actionError}
             resolveUserName={resolveUserName}
             onSelectTemplate={(key) => void studio.handleSelectTemplate(key)}
-            onBackToBuilder={() => studio.setStage("governance")}
+            onBackToBuilder={() => studio.setStage("builder")}
             onContinueToSend={() => void studio.goToFinalPreviewFromTemplates()}
             onCloseModal={studio.returnToRegister}
           />

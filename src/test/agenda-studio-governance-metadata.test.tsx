@@ -27,7 +27,7 @@ function renderPanel(presenterId: string) {
       onUnlinkDocument={vi.fn()} onPreviewDocument={vi.fn()}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Governance Fields" }));
+  fireEvent.click(screen.getByRole("button", { name: "Item details" }));
   return save;
 }
 

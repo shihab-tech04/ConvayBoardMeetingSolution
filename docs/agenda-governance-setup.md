@@ -1,17 +1,11 @@
-# Agenda governance setup
+# Agenda preparation and governance
 
-Agenda Maker uses active, company-scoped governance bodies and canonical user
-memberships. Global legacy body labels cannot establish membership and are
-excluded from the selector.
+Create an agenda with a name and at least one authorized approver. CC recipients are optional. Add and edit the agenda items in the preparation view, then choose **Save and proceed to next** to open the document format gallery. There is no separate root governance step.
 
-An administrator with the existing governance management permission can open
-**Manage governance** in the Agenda Register. Create a body, then add the
-maker, each checker and any CC participants as members. Existing agenda
-permissions still determine which people can approve or receive an agenda.
-The selector only shows bodies in which the current user has an active
-membership. A body is unavailable until that membership is added.
+Item details remain available in the preparation view. Duration is optional. When supplied, it must be between 1 and 480 minutes. Items for a decision or approval, and items requiring a vote, still need a proposed decision. The document format is confirmed against the saved agenda content before final preview and submission.
 
-The setup retains existing records and does not adopt or delete unscoped
-legacy records. Use a distinct name when creating a replacement body for
-a simulation. The service resolves the authorized company from the signed-in
-session and refuses ambiguous or foreign company contexts.
+Governance bodies remain available for existing scoped agendas and can be managed by authorized administrators. An explicitly selected body continues to scope its recipients. New agendas can proceed without selecting a body. Existing records and approval history are preserved.
+
+## Verification
+
+Run `npm run typecheck`, `npm run build` and `npm test` for the frontend. The SQL integration test in `supabase/tests/agenda_studio_phase2/direct_template_flow.sql` exercises creation, item saving, template confirmation, submission and review decisions. It uses synthetic identities and a simulated printable artifact in a transaction that rolls back. Run it against a test database with the latest migrations installed. It does not verify the external renderer or real sign-in sessions.

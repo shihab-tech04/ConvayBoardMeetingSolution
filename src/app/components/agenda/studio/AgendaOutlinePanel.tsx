@@ -210,6 +210,14 @@ export function AgendaOutlinePanel({
       <nav ref={navRef} aria-label={copy.outlineTitle} style={{ flex: 1, overflowY: "auto", padding: "8px 6px" }}>
         {visibleNodes.map((node) => {
           const isRoot = node.level === 1;
+          if (isRoot) {
+            return (
+              <div key={node.item.id} style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 6px", color: "var(--color-text-secondary)", fontSize: "0.78rem", fontWeight: 600 }}>
+                <FolderOpen size={14} aria-hidden="true" />
+                <span>{node.item.agenda_title || (locale === "bn" ? "এজেন্ডা" : "Agenda")}</span>
+              </div>
+            );
+          }
           const isSelected = selectedItemId === node.item.id;
           const isCollapsed = collapsedIds.has(node.item.id);
           const isMenuOpen = menuOpenId === node.item.id;

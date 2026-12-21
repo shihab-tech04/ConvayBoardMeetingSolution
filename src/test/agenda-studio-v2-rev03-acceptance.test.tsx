@@ -1391,7 +1391,7 @@ describe("Convay Agenda Maker Phase 1 Gemini Closure Master — Rev03 Final", ()
       />,
     );
     expect(screen.getByLabelText("নির্বাচিত আইটেমের শিরোনাম")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "গভর্ন্যান্স ফিল্ডসমূহ" }));
+    fireEvent.click(screen.getByRole("button", { name: "আইটেমের তথ্য" }));
     fireEvent.click(screen.getByRole("button", { name: "আইটেম মেটাডেটা সংরক্ষণ করুন" }));
     expect(screen.getByText("উদ্দেশ্য নির্বাচন করা আবশ্যক।")).toBeTruthy();
 
