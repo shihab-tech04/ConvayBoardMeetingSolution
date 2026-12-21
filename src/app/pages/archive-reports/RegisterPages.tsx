@@ -14,18 +14,13 @@ import {
   ACTION_DRAWER_COLS,
   ATTENDANCE_DRAWER_COLS,
 } from "../boardMeetingDrawerSchemas";
-import {
-  useResolutionRegistry,
-  useDecisionRegistry,
-  useActionItemRegistry,
-  useMeetingRegistry,
-  useAttendanceRegistry,
-} from "../../data/boardMeetingData";
+import { ScopedArchiveRegisterFrame, useScopedArchiveRegister } from "./ScopedArchiveRegisterFrame";
+import { withRegisterOptions } from "./scopedArchiveRegisters";
 
 // ─── Resolution Register ────────────────────────────────────────────────────
 
 export function ResolutionRegisterPage() {
-  const registry = useResolutionRegistry();
+  const registry = useScopedArchiveRegister("resolutions");
 
   const rows: TableRow[] = registry.items.map(r => ({ ...r, source_meeting: resolutionSourceMeetingId(r), id: r.id }));
 
@@ -54,8 +49,16 @@ export function ResolutionRegisterPage() {
       status:     "approval_status",
       date:       "effective_date",
     },
-    filters: buildResolutionRegisterFilters(rows),
-    dataLoading: registry.loading,
+    filters: withRegisterOptions(buildResolutionRegisterFilters(rows), registry.options),
+    dataLoading: registry.loading && !registry.options,
+    tableRefreshing: registry.loading,
+    hideStatusTabs: true,
+    onRemoteQueryChange: registry.onQuery,
+    remoteSearchMaxLength: 200,
+    showExport: registry.canExport,
+    showPrint: registry.canPrint,
+    onExport: () => void registry.prepare("export", cfg.title, cfg.cols),
+    onPrint: () => void registry.prepare("print", cfg.title, cfg.cols),
     dataError: registry.error,
     onDataRetry: registry.refresh,
     actions: ROW_VIEW,
@@ -65,13 +68,13 @@ export function ResolutionRegisterPage() {
     kpis: registry.loading || registry.error ? [] : kpis,
     searchPlaceholder: "Search resolutions",
   };
-  return <GenPage cfg={cfg} />;
+  return <ScopedArchiveRegisterFrame state={registry}><GenPage cfg={cfg} /></ScopedArchiveRegisterFrame>;
 }
 
 // ─── Decision Register ──────────────────────────────────────────────────────
 
 export function DecisionRegisterPage() {
-  const registry = useDecisionRegistry();
+  const registry = useScopedArchiveRegister("decisions");
 
   const rows: TableRow[] = registry.items.map(d => ({ ...d, id: d.id }));
 
@@ -99,8 +102,16 @@ export function DecisionRegisterPage() {
       status:     "implementation_status",
       date:       "effective_date",
     },
-    filters: buildDecisionRegisterFilters(rows),
-    dataLoading: registry.loading,
+    filters: withRegisterOptions(buildDecisionRegisterFilters(rows), registry.options),
+    dataLoading: registry.loading && !registry.options,
+    tableRefreshing: registry.loading,
+    hideStatusTabs: true,
+    onRemoteQueryChange: registry.onQuery,
+    remoteSearchMaxLength: 200,
+    showExport: registry.canExport,
+    showPrint: registry.canPrint,
+    onExport: () => void registry.prepare("export", cfg.title, cfg.cols),
+    onPrint: () => void registry.prepare("print", cfg.title, cfg.cols),
     dataError: registry.error,
     onDataRetry: registry.refresh,
     actions: ROW_VIEW,
@@ -110,13 +121,13 @@ export function DecisionRegisterPage() {
     kpis: registry.loading || registry.error ? [] : kpis,
     searchPlaceholder: "Search decisions",
   };
-  return <GenPage cfg={cfg} />;
+  return <ScopedArchiveRegisterFrame state={registry}><GenPage cfg={cfg} /></ScopedArchiveRegisterFrame>;
 }
 
 // ─── Action Register ────────────────────────────────────────────────────────
 
 export function ActionRegisterPage() {
-  const registry = useActionItemRegistry();
+  const registry = useScopedArchiveRegister("actions");
   const today = todayInLocalTime(new Date());
 
   const rows: TableRow[] = registry.items.map(a => ({ ...a, id: a.id }));
@@ -148,8 +159,16 @@ export function ActionRegisterPage() {
       status:     "implementation_status",
       date:       "due_date",
     },
-    filters: buildActionRegisterFilters(rows),
-    dataLoading: registry.loading,
+    filters: withRegisterOptions(buildActionRegisterFilters(rows), registry.options),
+    dataLoading: registry.loading && !registry.options,
+    tableRefreshing: registry.loading,
+    hideStatusTabs: true,
+    onRemoteQueryChange: registry.onQuery,
+    remoteSearchMaxLength: 200,
+    showExport: registry.canExport,
+    showPrint: registry.canPrint,
+    onExport: () => void registry.prepare("export", cfg.title, cfg.cols),
+    onPrint: () => void registry.prepare("print", cfg.title, cfg.cols),
     dataError: registry.error,
     onDataRetry: registry.refresh,
     actions: ROW_VIEW,
@@ -159,13 +178,13 @@ export function ActionRegisterPage() {
     kpis: registry.loading || registry.error ? [] : kpis,
     searchPlaceholder: "Search actions",
   };
-  return <GenPage cfg={cfg} />;
+  return <ScopedArchiveRegisterFrame state={registry}><GenPage cfg={cfg} /></ScopedArchiveRegisterFrame>;
 }
 
 // ─── Attendance Register ────────────────────────────────────────────────────
 
 export function AttendanceRegisterPage() {
-  const registry = useAttendanceRegistry();
+  const registry = useScopedArchiveRegister("attendance");
 
   const rows: TableRow[] = registry.items.map(a => ({ ...a }));
 
@@ -194,8 +213,16 @@ export function AttendanceRegisterPage() {
       status:     "signed",
       date:       "check_in_time",
     },
-    filters: buildAttendanceRegisterFilters(rows),
-    dataLoading: registry.loading,
+    filters: withRegisterOptions(buildAttendanceRegisterFilters(rows), registry.options),
+    dataLoading: registry.loading && !registry.options,
+    tableRefreshing: registry.loading,
+    hideStatusTabs: true,
+    onRemoteQueryChange: registry.onQuery,
+    remoteSearchMaxLength: 200,
+    showExport: registry.canExport,
+    showPrint: registry.canPrint,
+    onExport: () => void registry.prepare("export", cfg.title, cfg.cols),
+    onPrint: () => void registry.prepare("print", cfg.title, cfg.cols),
     dataError: registry.error,
     onDataRetry: registry.refresh,
     actions: ROW_VIEW,
@@ -205,7 +232,7 @@ export function AttendanceRegisterPage() {
     kpis: registry.loading || registry.error ? [] : kpis,
     searchPlaceholder: "Search attendance records",
   };
-  return <GenPage cfg={cfg} />;
+  return <ScopedArchiveRegisterFrame state={registry}><GenPage cfg={cfg} /></ScopedArchiveRegisterFrame>;
 }
 
 // ─── Conflict Register ──────────────────────────────────────────────────────

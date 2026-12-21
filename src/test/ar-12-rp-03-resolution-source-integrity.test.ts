@@ -49,7 +49,7 @@ describe("WS-C AR-12 / RP-03 — resolution source meeting readback", () => {
 
   it("retains register readback and uses the scoped SQL report", () => {
     expect(resolutionPart).toContain("source_meeting: resolutionSourceMeetingId(r)");
-    expect(resolutionPart).toContain("filters: buildResolutionRegisterFilters(rows)");
+    expect(resolutionPart).toContain("filters: withRegisterOptions(buildResolutionRegisterFilters(rows), registry.options)");
     expect(resolutionPart).toContain("drawerCols: RESOLUTION_DRAWER_COLS");
     const pages = readFileSync("src/app/pages/archive-reports/AnalyticsPages.tsx", "utf8");
     const sql = readFileSync("supabase/migrations/20261221181641_convay_scoped_analytics_reports.sql", "utf8");

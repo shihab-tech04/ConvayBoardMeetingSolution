@@ -249,6 +249,11 @@ export function mayVisitPath(path: string, state: AccessSnapshot = current) {
   }
   if (/^\/archive-reports\/registers\/conflict-register(?:\/|$)/.test(normalizedPath))
     return hasAccess("arc_view", state) && hasAccess("mtg_view", state);
+  const archiveRegister = normalizedPath.match(/^\/archive-reports\/registers\/(resolution|decision|action|attendance)-register(?:\/|$)/);
+  if (archiveRegister) {
+    const permission = { resolution: "res_view", decision: "dec_view", action: "act_view", attendance: "mtg_view" }[archiveRegister[1]];
+    return hasAccess("arc_view", state) && !!permission && hasAccess(permission, state);
+  }
   const required = permissionForCanonicalPath(clean);
   return !!required && hasAccess(required, state);
 }
