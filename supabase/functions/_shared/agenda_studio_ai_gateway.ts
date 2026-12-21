@@ -173,7 +173,7 @@ export function createAgendaAiHandler(deps:Dependencies){
     const streamActor=actor,streamLease=lease;
     let streamFinished=false;
     streamOwnsLease=true;
-    return streamAgendaSuggestion({response:providerResponse,provider:p.provider,requestId:p.requestId,abort,
+    return streamAgendaSuggestion({response:providerResponse,provider:chosen.provider,requestId:p.requestId,abort,
      check:()=>deps.rpc("convay_agenda_ai_check",{p_actor:streamActor,p_request:streamLease},abort.signal),
      finish:async()=>{const result=await deps.rpc("convay_agenda_ai_finish",{p_actor:streamActor,p_request:streamLease,p_verify:true},abort.signal);streamFinished=result===true;return result;},
      cleanup:async()=>{
