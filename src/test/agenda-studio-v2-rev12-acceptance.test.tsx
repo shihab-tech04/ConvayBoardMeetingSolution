@@ -880,6 +880,40 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
     );
   });
 
+  it("shows the live archive state and restore action while preserving the approved snapshot", () => {
+    const baseRoot = makeStudioRoot({ approval_status: "Approved" });
+    const child = makeStudioChild({ approval_status: "Approved" });
+    const root: AgendaExtendedSubmission = {
+      ...baseRoot,
+      agenda_studio: createDefaultStudioMetadata({
+        ...readAgendaStudioMetadata(baseRoot),
+        approved_version: 1,
+        snapshots: [makeFrozenSnapshot(baseRoot, [child], 1, "Approved")],
+      }),
+    };
+    const onRestoreAgenda = vi.fn().mockResolvedValue(true);
+    const props = {
+      root, childItems: [child], allAgendas: [root, child], studioMeta: readAgendaStudioMetadata(root),
+      docLinks: [], documents: [], versions: [], activeUsers: sampleUsers, locale: "en" as const,
+      currentUserId: "USR-MKR", currentUserName: "Farhan Maker", access: mockRegisterState.access,
+      busy: false, canLifecycleManage: true, resolveUserName: (id: string) => id,
+      onBackToRegister: vi.fn(), onEditDraft: vi.fn(), onCreateNewVersion: vi.fn(),
+      onApprove: vi.fn().mockResolvedValue(true), onRequestRevision: vi.fn().mockResolvedValue(true),
+      onReject: vi.fn().mockResolvedValue(true), onPostComment: vi.fn().mockResolvedValue(true),
+      onPreviewDocument: vi.fn(), onReopenAgenda: vi.fn(), onArchiveAgenda: vi.fn(), onRestoreAgenda,
+    };
+    const { rerender } = render(<AgendaReviewWorkspace {...props} />);
+    expect(screen.getByRole("button", { name: AGENDA_STUDIO_COPY.en.review.archiveAgenda })).toBeInTheDocument();
+    const archivedRoot = { ...root, archived_at: "2026-06-11T00:00:00Z" };
+    rerender(<AgendaReviewWorkspace {...props} root={archivedRoot} />);
+    expect(screen.getAllByText("Archived").some((el) => el.classList.contains("badge"))).toBe(true);
+    expect(screen.queryByRole("button", { name: AGENDA_STUDIO_COPY.en.review.archiveAgenda })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: AGENDA_STUDIO_COPY.en.review.reopenAgenda })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: AGENDA_STUDIO_COPY.en.review.restoreAgenda }));
+    expect(onRestoreAgenda).toHaveBeenCalledTimes(1);
+    expect(root.agenda_studio?.snapshots[0].approval_status).toBe("Approved");
+  });
+
   it("Batch 3 C14/C15 consumers: notificationDestinationPath enforces query sanitization and meetingAgendaSelection + AgendaDocumentStep reject corrupt approved snapshots", () => {
     // Valid Studio notification path retains exact query params
     expect(
