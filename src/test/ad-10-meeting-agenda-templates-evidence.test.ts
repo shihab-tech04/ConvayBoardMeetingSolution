@@ -60,6 +60,7 @@ describe("AD-10 meeting and agenda template evidence state", () => {
     expect(pageSource).toContain("unverifiedMeetingAgendaTemplatesView");
     expect(pageSource).toContain("unverifiedDocumentTemplatesView");
     expect(pageSource).not.toContain("docTemplateRows");
-    expect(pageSource).toContain("const commTemplateRows: TableRow[] = gen(24");
+    expect(pageSource).not.toContain("commTemplateRows");
+    expect(pageSource).toContain('<CommunicationTemplateManager surface="templates" />');
   });
 });
