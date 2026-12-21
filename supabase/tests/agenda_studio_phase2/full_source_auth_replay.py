@@ -381,9 +381,11 @@ assert sql("select count(*) from public.convay_entity_records where entity_key='
 print("STUDIO_GOVERNANCE_SETUP_AUTH_AND_ROLLBACK_PASS", flush=True)
 
 # Frozen register rows use the existing participant and classification checks.
+# The governance catalog migration was rehearsed and rolled back above.
 # Seed only disposable transaction-local data and roll it all back.
 sql(f"""
 BEGIN;
+{governance_sql}
 UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true,phase2_workflow_enabled=true WHERE singleton;
 UPDATE convay_private.studio_tenant_activation SET enabled=true WHERE tenant_id='{tenant}';
 UPDATE convay_private.tenant_memberships SET membership_role='tenant_admin' WHERE tenant_id='{tenant}' AND user_id='{maker_id}';
