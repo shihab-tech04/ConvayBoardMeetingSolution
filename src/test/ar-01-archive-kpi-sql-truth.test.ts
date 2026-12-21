@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 const page = readFileSync("src/app/pages/archive-reports/MeetingArchivePage.tsx", "utf8");
-const sql = readFileSync("supabase/migrations/20261221194000_convay_scoped_meeting_archive.sql", "utf8");
+const sql = readFileSync("supabase/migrations/20261221192602_convay_scoped_meeting_archive.sql", "utf8");
 describe("AR-01 Meeting Archive SQL-backed summary truth", () => {
   it("uses an authorized scoped SQL projection and only archived states", () => {
     expect(page).toContain("collectMeetingArchive(chosen.tenant_id");

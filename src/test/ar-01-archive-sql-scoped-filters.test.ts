@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { buildMeetingRegisterFilters } from "../app/pages/return-register/meetingRegisterReadiness";
 
 const page = readFileSync("src/app/pages/archive-reports/MeetingArchivePage.tsx", "utf8");
-const sql = readFileSync("supabase/migrations/20261221194000_convay_scoped_meeting_archive.sql", "utf8");
+const sql = readFileSync("supabase/migrations/20261221192602_convay_scoped_meeting_archive.sql", "utf8");
 
 describe("AR-01 Meeting Archive — actual SQL-scoped filter options", () => {
   const archived = [
