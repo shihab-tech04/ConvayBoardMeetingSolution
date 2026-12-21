@@ -858,7 +858,15 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
 
     const archiveBtn = screen.getByRole("button", { name: AGENDA_STUDIO_COPY.en.review.archiveAgenda });
     fireEvent.click(archiveBtn);
+    expect(onArchiveAgenda).not.toHaveBeenCalled();
+    const archiveDialog = screen.getByRole("dialog", { name: AGENDA_STUDIO_COPY.en.review.archiveAgenda });
+    const archiveReason = within(archiveDialog).getByRole("textbox", { name: "Archive reason" });
+    const confirmArchive = within(archiveDialog).getByRole("button", { name: AGENDA_STUDIO_COPY.en.review.archiveAgenda });
+    expect(confirmArchive).toBeDisabled();
+    fireEvent.change(archiveReason, { target: { value: "Completed test agenda" } });
+    fireEvent.click(confirmArchive);
     expect(onArchiveAgenda).toHaveBeenCalledTimes(1);
+    expect(onArchiveAgenda).toHaveBeenCalledWith("Completed test agenda");
 
     // Switch to Versions tab & click v1 -> triggers onFetchExactHistoricalSnapshot and shows error banner on failure
     fireEvent.click(screen.getByRole("tab", { name: /^Versions/i }));
@@ -1086,7 +1094,11 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
     fireEvent.click(moreBtn);
     const archiveMenuItem = await screen.findByRole("menuitem", { name: "Archive Agenda" });
     fireEvent.click(archiveMenuItem);
-    const confirmArchiveBtn = await screen.findByRole("button", {
+    const archiveDialog = await screen.findByRole("dialog", { name: AGENDA_STUDIO_COPY.en.review.archiveAgenda });
+    fireEvent.change(within(archiveDialog).getByRole("textbox", { name: "Archive reason" }), {
+      target: { value: "Completed agenda" },
+    });
+    const confirmArchiveBtn = within(archiveDialog).getByRole("button", {
       name: AGENDA_STUDIO_COPY.en.review.archiveAgenda,
     });
     fireEvent.click(confirmArchiveBtn);

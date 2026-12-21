@@ -572,6 +572,22 @@ export function useAgendaStudioController({
     [recordAuthoritativeRevisions],
   );
 
+  // Review must render the same verified readback used to confirm a write.
+  // The general register can refresh while this scoped tree still holds a draft.
+  const recordCurrentVerifiedTree = useCallback(
+    (
+      tree: { root: AgendaSubmission; items: AgendaSubmission[]; revisions: Map<string, string> },
+      deferred: boolean,
+      actorEpoch: number,
+      rootEpoch: number,
+    ) => {
+      if (!deferred && actorEpochRef.current === actorEpoch && rootSwitchEpochRef.current === rootEpoch) {
+        recordAuthoritativeTree(tree);
+      }
+    },
+    [recordAuthoritativeTree],
+  );
+
   const getDecimalRevision = useCallback(
     (id: string): string | null => {
       const authDec = authoritativeDecimalRevisionsRef.current.get(id);
@@ -7320,6 +7336,7 @@ export function useAgendaStudioController({
           if (!subjectMatches || !messageMatches || !templateMatches || !shaMatches || !setsMatch) {
             return { verified: false, value: false };
           }
+          recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
           return { verified: true, value: true };
         };
 
@@ -7836,6 +7853,7 @@ export function useAgendaStudioController({
             ) {
               return { verified: false, value: { ok: false, selfApprovalPending: false } };
             }
+            recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
             return { verified: true, value: { ok: true, selfApprovalPending: true } };
           }
           if (
@@ -7860,6 +7878,7 @@ export function useAgendaStudioController({
           ) {
             return { verified: false, value: { ok: false, selfApprovalPending: false } };
           }
+          recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
           return { verified: true, value: { ok: true, selfApprovalPending: false } };
         };
 
@@ -8270,6 +8289,7 @@ export function useAgendaStudioController({
           ) {
             return { verified: false, value: null as string | null };
           }
+          recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
           return { verified: true, value: rootStatus };
         };
 
@@ -8567,6 +8587,7 @@ export function useAgendaStudioController({
               (c.parent_comment_id ?? null) === (input.parentCommentId ?? null) &&
               c.body.trim() === trimmedBody,
           );
+          if (found) recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
           return { verified: found, value: found };
         };
 
@@ -8823,6 +8844,7 @@ export function useAgendaStudioController({
           ) {
             return { verified: false, value: null as number | null };
           }
+          recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
           return { verified: true, value: verifiedMeta.business_version };
         };
 
@@ -9041,6 +9063,7 @@ export function useAgendaStudioController({
           verifyTree.root.approval_status === "Reopened" &&
           verifiedMeta.business_version >= prevVersion + 1 &&
           verifiedMeta.snapshots.length >= prevSnapshotCount;
+        if (ok) recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
         return { verified: ok, value: ok };
       };
 
@@ -9087,6 +9110,12 @@ export function useAgendaStudioController({
   const handleArchiveAgenda = async (reason = "", targetRootOverride?: AgendaSubmission): Promise<boolean> => {
     const targetRoot = targetRootOverride ?? activeRoot;
     if (!targetRoot || saving || writeInFlight.current) return false;
+    if (!reason.trim() || Array.from(reason.trim()).length > 4000) {
+      const msg = "Enter an archive reason of up to 4,000 characters.";
+      setActionError(msg);
+      toast.error(msg);
+      return false;
+    }
     const targetMeta = readAgendaStudioMetadata(targetRoot);
     if (!canUseStudioC10Lifecycle) {
       const msg = msgCopy.c10LifecycleUnavailable;
@@ -9144,6 +9173,7 @@ export function useAgendaStudioController({
           return { verified: false, value: false };
         }
         const ok = Boolean(verifyTree.root.archived_at || verifyTree.root.approval_status === "Archived");
+        if (ok) recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
         return { verified: ok, value: ok };
       };
 
@@ -9241,6 +9271,7 @@ export function useAgendaStudioController({
           return { verified: false, value: false };
         }
         const ok = !verifyTree.root.archived_at && verifyTree.root.approval_status !== "Archived";
+        if (ok) recordCurrentVerifiedTree(verifyTree, deferRevisionRecord, startActorEpoch, startRootEpoch);
         return { verified: ok, value: ok };
       };
 

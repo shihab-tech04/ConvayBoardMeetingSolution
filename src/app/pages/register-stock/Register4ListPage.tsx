@@ -37,6 +37,7 @@ import { AgendaTemplateGalleryView } from "../../components/agenda/studio/Agenda
 import { AgendaFinalPreviewView } from "../../components/agenda/studio/AgendaFinalPreviewView";
 import { AgendaSendReviewView } from "../../components/agenda/studio/AgendaSendReviewView";
 import { AgendaReviewWorkspace } from "../../components/agenda/studio/AgendaReviewWorkspace";
+import { AgendaArchiveDialog } from "../../components/agenda/studio/AgendaArchiveDialog";
 import { AGENDA_STUDIO_COPY, type AgendaUiLocale } from "../../components/agenda/studio/agendaLocalization";
 import {
   deriveActorScopeForAgenda,
@@ -381,6 +382,7 @@ export function Register4ListPage({
     title: string; message: string; onConfirm: () => void;
     confirmLabel?: string; danger?: boolean;
   } | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<AgendaSubmission | null>(null);
 
   // ── Approval dialog ───────────────────────────────────────────────────────
   const [approvalDialog, setApprovalDialog] = useState<{
@@ -1070,18 +1072,11 @@ export function Register4ListPage({
         toast.error(copy.messages.c10UnauthorizedLifecycle);
         return;
       }
-      setConfirmDialog({
-        title: copy.review.archiveAgenda,
-        message: `Archive "${rootItem.agenda_title}"? Approval and version history will be preserved read-only.`,
-        confirmLabel: copy.review.archiveAgenda,
-        danger: true,
-        onConfirm: () => {
-          setConfirmDialog(null);
-          void studio.handleArchiveAgenda("", rootItem).then((ok) => {
-            if (ok) closeDrawer();
-          });
-        },
-      });
+      if (!["Approved", "Rejected", "Revision Requested"].includes(rootItem.approval_status || "")) {
+        toast.error("Only completed agenda versions can be archived.");
+        return;
+      }
+      setArchiveTarget(rootItem);
       return;
     }
     if (!hasPermission("archive") || !localReviewContext(item).ready) {
@@ -3136,7 +3131,7 @@ export function Register4ListPage({
               previewAgendaAttachment(() => studio.handlePreviewStagedAttachment(uploadId, fileName), fileName);
             }}
             onReopenAgenda={() => studio.handleReopenAgenda()}
-            onArchiveAgenda={() => studio.handleArchiveAgenda()}
+            onArchiveAgenda={(reason) => studio.handleArchiveAgenda(reason)}
             onRestoreAgenda={() => studio.handleRestoreAgenda()}
             onFetchExactHistoricalSnapshot={(vNo) =>
               studio.fetchHistoricalVersionSnapshot(studio.activeRoot!.id, vNo)
@@ -3169,6 +3164,19 @@ export function Register4ListPage({
       />
 
       {/* ── Confirmation dialog ─────────────────────────────────────── */}
+      {archiveTarget && (
+        <AgendaArchiveDialog
+          title={archiveTarget.agenda_title}
+          locale={locale}
+          busy={studio.saving}
+          onClose={() => setArchiveTarget(null)}
+          onConfirm={async (reason) => {
+            const ok = await studio.handleArchiveAgenda(reason, archiveTarget);
+            if (ok) closeDrawer();
+            return ok;
+          }}
+        />
+      )}
       {confirmDialog && (
         <SConfirmModal
           title={confirmDialog.title}
