@@ -29,7 +29,7 @@ jobs:
           done
           for file in supabase/tests/au01_scoped_audit/fixture.sql \
             supabase/tests/communication_templates/fixture.sql \
-            supabase/migrations/20261221200000_convay_versioned_communication_templates.sql \
+            supabase/migrations/20261221200817_convay_versioned_communication_templates.sql \
             supabase/tests/communication_templates/assertions.sql; do
             docker exec convay-template-db psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
           done
