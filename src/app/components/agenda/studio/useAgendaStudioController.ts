@@ -6259,10 +6259,14 @@ export function useAgendaStudioController({
     ],
   );
 
-  const handlePreviewStagedAttachment = useCallback(
-    async (uploadId: string, fileName: string): Promise<{ ok: boolean; downloadUrl?: string; error?: string }> => {
+  const resolvePrivateAgendaAttachment = useCallback(
+    async (
+      args: { upload_id: string } | { item_id: string; link_id: string },
+      fileName: string,
+      version: number,
+    ): Promise<{ ok: boolean; downloadUrl?: string; error?: string }> => {
       if (!activeRoot) return { ok: false, error: "No active agenda selected." };
-      if (!backendCapabilities.privateUploadStagingAvailable) {
+      if ("upload_id" in args && !backendCapabilities.privateUploadStagingAvailable) {
         toast.error(msgCopy.privateUploadUnavailable);
         return { ok: false, error: msgCopy.privateUploadUnavailable };
       }
@@ -6277,10 +6281,10 @@ export function useAgendaStudioController({
         }>("attachment_read", {
           request_id: createStudioRequestId(),
           root_id: activeRoot.id,
-          version_no: persistedStudioMeta.business_version,
+          version_no: version,
           expected_revision: null,
           ...(explicitTenantId ? { tenant_id: explicitTenantId } : {}),
-          args: { upload_id: uploadId },
+          args,
         });
         if (!res.ok) {
           throw new Error(res.message || `Could not open private attachment "${fileName}".`);
@@ -6313,9 +6317,20 @@ export function useAgendaStudioController({
       msgCopy.privateUploadUnavailable,
       msgCopy.saveConflictOrStale,
       msgCopy.signedUrlPolicyBlocked,
-      persistedStudioMeta.business_version,
       studioRpcClient,
     ],
+  );
+
+  const handlePreviewStagedAttachment = useCallback(
+    (uploadId: string, fileName: string) =>
+      resolvePrivateAgendaAttachment({ upload_id: uploadId }, fileName, persistedStudioMeta.business_version),
+    [resolvePrivateAgendaAttachment, persistedStudioMeta.business_version],
+  );
+
+  const handlePreviewFrozenAttachment = useCallback(
+    (version: number, itemId: string, linkId: string, fileName: string) =>
+      resolvePrivateAgendaAttachment({ item_id: itemId, link_id: linkId }, fileName, version),
+    [resolvePrivateAgendaAttachment],
   );
 
   const linkDocWithAck = async (
@@ -9823,6 +9838,7 @@ export function useAgendaStudioController({
     handleUploadStagedDocument,
     handleUnlinkStagedAttachment,
     handlePreviewStagedAttachment,
+    handlePreviewFrozenAttachment,
     linkDocWithAck,
     requireAgendaDocumentLinkAck,
     unlinkDocWithAck,

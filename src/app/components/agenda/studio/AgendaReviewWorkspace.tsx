@@ -40,6 +40,8 @@ import {
 } from "./agendaPermissionsAndApproval";
 import type { AgendaStudioMetadata, AgendaVersionSnapshot } from "./agendaStudioTypes";
 import { AgendaTimelineView, AgendaVersionsView } from "./AgendaVersionsAndTimeline";
+import { frozenAgendaSubmissionDate, projectAgendaReviewAttachments, reviewAttachmentProjections } from "./agendaReviewPresentation";
+import "./agendaReviewPresentation.css";
 
 export interface AgendaReviewWorkspaceProps {
   root: AgendaSubmission;
@@ -78,6 +80,8 @@ export interface AgendaReviewWorkspaceProps {
     parentCommentId?: string | null;
   }) => Promise<boolean>;
   onPreviewDocument: (docId: string, versionId?: string) => void;
+  onPreviewFrozenAttachment?: (version: number, itemId: string, linkId: string, fileName: string) => void;
+  onPreviewStagedAttachment?: (uploadId: string, fileName: string) => void;
   onReopenAgenda?: () => Promise<boolean> | void;
   onArchiveAgenda?: () => Promise<boolean> | void;
   onRestoreAgenda?: () => Promise<boolean> | void;
@@ -128,6 +132,8 @@ export function AgendaReviewWorkspace({
   onReject,
   onPostComment,
   onPreviewDocument,
+  onPreviewFrozenAttachment,
+  onPreviewStagedAttachment,
   onReopenAgenda,
   onArchiveAgenda,
   onRestoreAgenda,
@@ -215,9 +221,19 @@ export function AgendaReviewWorkspace({
     () => new Set([displayRoot.id, ...displayItems.map((i) => i.id)]),
     [displayRoot.id, displayItems],
   );
-  const treeLinks = useMemo(
-    () => displayDocLinks.filter((l) => treeIds.has(l.agenda_id)),
-    [displayDocLinks, treeIds],
+  const frozenSnapshot = !isEditableDraft ? projection.activeSnapshot : null;
+  const reviewAttachments = useMemo(
+    () => projectAgendaReviewAttachments(
+      frozenSnapshot?.attachment_links ?? displayDocLinks,
+      frozenSnapshot ? [] : (displayMeta.staged_attachments ?? []),
+      treeIds,
+      documents,
+    ),
+    [frozenSnapshot, displayDocLinks, displayMeta.staged_attachments, treeIds, documents],
+  );
+  const frozenProjections = useMemo(
+    () => frozenSnapshot ? reviewAttachmentProjections(reviewAttachments) : undefined,
+    [frozenSnapshot, reviewAttachments],
   );
 
   const roundDecisions = displayMeta.round_decisions.filter(
@@ -968,7 +984,7 @@ export function AgendaReviewWorkspace({
             </div>
           ) : (
             <>
-              {treeLinks.length > 0 && (
+              {reviewAttachments.length > 0 && (
                 <div
                   style={{
                     padding: "10px 14px",
@@ -978,17 +994,29 @@ export function AgendaReviewWorkspace({
                   }}
                 >
                   <div style={{ fontSize: "0.78rem", fontWeight: 700, color: "var(--color-text-secondary)", marginBottom: 6 }}>
-                    Supporting Documents ({treeLinks.length})
+                    {locale === "bn" ? "সহায়ক নথি" : "Supporting documents"} ({reviewAttachments.length})
                   </div>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    {treeLinks.map((link) => {
-                      const doc = documents.find((d) => d.id === link.document_id || d.doc_id === link.document_id);
+                    {reviewAttachments.map((attachment) => {
+                      const canOpen = frozenSnapshot
+                        ? Boolean(onPreviewFrozenAttachment) && (attachment.kind === "staged" || canReadDocs)
+                        : attachment.kind === "staged" ? Boolean(onPreviewStagedAttachment) : canReadDocs;
+                      const openAttachment = () => {
+                        if (!canOpen) return;
+                        if (frozenSnapshot) {
+                          onPreviewFrozenAttachment?.(projection.displayedVersionNumber, attachment.itemId, attachment.linkId, attachment.fileName);
+                        } else if (attachment.kind === "staged") {
+                          onPreviewStagedAttachment?.(attachment.staged.upload_id, attachment.fileName);
+                        } else {
+                          onPreviewDocument(attachment.link.document_id, attachment.link.document_version_id);
+                        }
+                      };
                       return (
                         <button
-                          key={link.id}
+                          key={attachment.linkId}
                           type="button"
-                          disabled={!canReadDocs}
-                          onClick={() => onPreviewDocument(link.document_id, link.document_version_id)}
+                          disabled={!canOpen}
+                          onClick={openAttachment}
                           style={{
                             display: "inline-flex",
                             alignItems: "center",
@@ -997,14 +1025,14 @@ export function AgendaReviewWorkspace({
                             borderRadius: 6,
                             border: "1px solid var(--color-border)",
                             backgroundColor: "var(--color-surface-secondary)",
-                            color: canReadDocs ? "var(--color-text-primary)" : "var(--color-text-muted)",
+                            color: canOpen ? "var(--color-text-primary)" : "var(--color-text-muted)",
                             fontSize: "0.76rem",
-                            cursor: canReadDocs ? "pointer" : "not-allowed",
+                            cursor: canOpen ? "pointer" : "not-allowed",
                           }}
                         >
                           <FileText size={12} aria-hidden="true" />
-                          <span>{doc?.doc_name ?? doc?.file_name ?? link.document_id}</span>
-                          {canReadDocs && <Eye size={12} aria-hidden="true" />}
+                          <span>{attachment.fileName}</span>
+                          {canOpen && <Eye size={12} aria-hidden="true" />}
                         </button>
                       );
                     })}
@@ -1106,6 +1134,7 @@ export function AgendaReviewWorkspace({
               </div>
 
               <div
+                data-frozen-agenda-view={frozenSnapshot ? "true" : undefined}
                 data-testid="review-document-zoom-frame"
                 data-zoom={String(docZoom)}
                 style={{
@@ -1114,8 +1143,9 @@ export function AgendaReviewWorkspace({
                 }}
               >
                 <AgendaDocumentRenderer
-                  root={displayRoot}
+                  root={frozenSnapshot ? { ...displayRoot, submission_date: frozenAgendaSubmissionDate(displayRoot.submission_date, frozenSnapshot.frozen_at) } : displayRoot}
                   items={displayItems}
+                  frozenAttachmentProjections={frozenProjections}
                   docLinks={displayDocLinks}
                   documents={documents}
                   versions={versions}
