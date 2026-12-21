@@ -404,12 +404,13 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
 
   // Auto-detect the badge field key from cols, unless cfg.statusTabField is set
   const statusTabField = useMemo(() => {
+    if (cfg.hideStatusTabs) return null;
     if (cfg.statusTabField) return cfg.statusTabField;
     for (const c of cfg.cols) {
       if (c.type === "col" && c.col.badge) return c.col.key;
     }
     return null;
-  }, [cfg.cols, cfg.statusTabField]);
+  }, [cfg.cols, cfg.statusTabField, cfg.hideStatusTabs]);
 
   // Returns true when a row's status field matches a tab definition.
   // Respects the tab's optional `values` array and `match` function.
@@ -1061,8 +1062,8 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
         perPage={PER}
         onPageChange={setPage}
         mobileCardMapping={cfg.mobileCardMapping}
-        emptyLabel={`No ${entityPlural} found.`}
-        filteredEmptyLabel={`No matching ${entityPlural}. Try adjusting your search or filters.`}
+        emptyLabel={cfg.tableRefreshing ? "Loading report…" : `No ${entityPlural} found.`}
+        filteredEmptyLabel={cfg.tableRefreshing ? "Loading report…" : `No matching ${entityPlural}. Try adjusting your search or filters.`}
         tabs={tabDefs.length > 1 ? tabDefs : undefined}
         activeTab={tabDefs.length > 1 ? activeStatusTab : undefined}
         onTabChange={tabDefs.length > 1 ? (id) => { setActiveStatusTab(id); setPage(1); } : undefined}

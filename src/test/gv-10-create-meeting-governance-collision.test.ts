@@ -95,7 +95,7 @@ describe("GV-10 / MT-04 governance-body concurrency and Create Meeting recovery"
     expect(page).toContain('entityPlural: "governance bodies"');
     expect(table).toContain("const entityPlural = cfg.entityPlural ??");
     expect(table).toContain("countLabel={entityPlural}");
-    expect(table).toContain("emptyLabel={`No ${entityPlural} found.`}");
+    expect(table).toContain('emptyLabel={cfg.tableRefreshing ? "Loading report…" : `No ${entityPlural} found.`}');
     expect(table).toContain("Search ${entityPlural}");
   });
 

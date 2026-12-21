@@ -3,9 +3,7 @@ import { describe, expect, it } from "vitest";
 import { resolutionSourceMeetingId, resolutionBelongsToMeeting } from "../app/pages/archive-reports/resolutionRegisterView";
 
 const register = readFileSync("src/app/pages/archive-reports/RegisterPages.tsx", "utf8");
-const analytics = readFileSync("src/app/pages/archive-reports/AnalyticsPages.tsx", "utf8");
 const resolutionPart = register.slice(register.indexOf("export function ResolutionRegisterPage()"), register.indexOf("export function DecisionRegisterPage()"));
-const reportPart = analytics.slice(analytics.indexOf("export function GovernanceReportPage()"), analytics.indexOf("export function DecisionsActionsAnalyticsPage()"));
 
 describe("WS-C AR-12 / RP-03 — resolution source meeting readback", () => {
   it("shows a trusted legacy meeting_id when source_meeting was never written", () => {
@@ -49,14 +47,14 @@ describe("WS-C AR-12 / RP-03 — resolution source meeting readback", () => {
     expect(record.vote_result).toBe("");
   });
 
-  it("wires the register row and governance per-body count to the same verified source resolver", () => {
+  it("retains register readback and uses the scoped SQL report", () => {
     expect(resolutionPart).toContain("source_meeting: resolutionSourceMeetingId(r)");
     expect(resolutionPart).toContain("filters: buildResolutionRegisterFilters(rows)");
     expect(resolutionPart).toContain("drawerCols: RESOLUTION_DRAWER_COLS");
-    expect(resolutionPart).toContain('r.approval_status === "Adopted"');
-    expect(reportPart).toContain("bodyMeetings.some(m => resolutionBelongsToMeeting(r, m.meeting_id))");
-    expect(reportPart).toContain('r.approval_status === "Adopted"');
-    expect(reportPart).toContain("resolutionReg.loading");
-    expect(reportPart).toContain("resolutionReg.error");
+    const pages = readFileSync("src/app/pages/archive-reports/AnalyticsPages.tsx", "utf8");
+    const sql = readFileSync("supabase/migrations/20261221181641_convay_scoped_analytics_reports.sql", "utf8");
+    expect(pages).toContain('<ScopedAnalyticsPage report="governance" />');
+    expect(sql).toContain("convay_private.report_source_meeting(r.payload)");
+    expect(sql).toContain("lower(r.payload->>'approval_status')='adopted'");
   });
 });
