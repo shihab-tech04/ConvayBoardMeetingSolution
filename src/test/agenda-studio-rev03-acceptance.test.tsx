@@ -11,13 +11,10 @@ import {
   type AgendaAiCapabilityStatus,
 } from "../app/components/agenda/studio/agendaAiAdapter";
 import { AgendaAiConversationPanel, type ChatTurn } from "../app/components/agenda/studio/AgendaAiConversationPanel";
-import { AgendaGovernanceStageView } from "../app/components/agenda/studio/AgendaGovernanceStageView";
 import { AgendaFinalPreviewView } from "../app/components/agenda/studio/AgendaFinalPreviewView";
 import { AgendaItemContextPanel } from "../app/components/agenda/studio/AgendaItemContextPanel";
-import { ScopedComposerStateManager } from "../app/components/agenda/studio/agendaComposerStore";
 import { createDefaultStudioMetadata } from "../app/components/agenda/studio/agendaStudioTypes";
 import {
-  GOVERNANCE_STAGE_FIELD_KEYS,
   validateBuilderStage,
   validatePreparationStage,
 } from "../app/components/agenda/studio/agendaValidationAndReadiness";
@@ -151,9 +148,9 @@ describe("Rev03: Confidentiality policy helper", () => {
 });
 
 describe("Rev03: Split preparation vs governance validation", () => {
-  it("allows advancing from Prepare Agenda without governance fields, while validateBuilderStage still enforces them", () => {
+  it("allows advancing to templates without root governance fields or item duration", () => {
     const root = makeRoot();
-    const child = makeChild({ proposed_decision: "", estimated_duration: "" });
+    const child = makeChild({ purpose: "For Discussion", proposed_decision: "", estimated_duration: "" });
 
     const prep = validatePreparationStage({
       root,
@@ -171,8 +168,7 @@ describe("Rev03: Split preparation vs governance validation", () => {
       docLinks: [],
       documents: [],
     });
-    expect(full.valid).toBe(false);
-    expect(full.issues.some((i) => i.fieldKey && GOVERNANCE_STAGE_FIELD_KEYS.has(i.fieldKey))).toBe(true);
+    expect(full.valid).toBe(true);
   });
 
   it("blocks preparation stage when a non-root item lacks description, depth exceeds 3, or link target is missing", () => {
@@ -218,109 +214,15 @@ describe("Rev03: Split preparation vs governance validation", () => {
   });
 });
 
-describe("Rev03: Governance stage & stage_link mode", () => {
-  it("renders Governance stage link in stage_link mode instead of inline drawer", () => {
-    const onOpenGovernanceStage = vi.fn();
-    render(
-      <AgendaItemContextPanel
-        agendaId="root-1"
-        businessVersion={1}
-        selectedItem={makeRoot()}
-        selectedSerial="0"
-        isRootSelected
-        editable
-        locale="en"
-        governanceMode="stage_link"
-        onOpenGovernanceStage={onOpenGovernanceStage}
-        activeUsers={USERS}
-        governanceBodyOptions={["Board"]}
-        itemLinks={[]}
-        documents={[]}
-        versions={[]}
-        saving={false}
-        docBusy={false}
-        onSaveItemFields={vi.fn().mockResolvedValue(true)}
-        onUploadDocument={vi.fn()}
-        onToggleDocumentLink={vi.fn()}
-        onUnlinkDocument={vi.fn()}
-        onPreviewDocument={vi.fn()}
-      />,
-    );
-
-    expect(screen.queryByRole("button", { name: "Governance Fields" })).toBeNull();
-    fireEvent.click(screen.getByTestId("open-governance-stage-link"));
-    expect(onOpenGovernanceStage).toHaveBeenCalledTimes(1);
-  });
-
-  it("validates duration range and conditional Proposed Decision in AgendaGovernanceStageView (EN & BN)", async () => {
-    const root = makeRoot({
-      committee: "Board",
-      meeting_type: "Regular",
-      submitting_division: "Finance",
-      owner_user_id: "u-owner",
-      presenter_user_id: "u-presenter",
-    } as Partial<AgendaSubmission>);
-    const child = makeChild({
-      purpose: "For Decision",
-      voting_required: "Yes",
-      estimated_duration: "15 min",
-      proposed_decision: "",
-    });
-    const manager = new ScopedComposerStateManager();
-    const saveItem = vi.fn().mockResolvedValue(true);
-
-    const { rerender } = render(
-      <AgendaGovernanceStageView
-        root={root}
-        childItems={[child]}
-        studioMeta={createDefaultStudioMetadata()}
-        activeUsers={USERS}
-        governanceBodyOptions={["Board"]}
-        governanceBodies={[{ id: "body-1", name: "Board" }]}
-        locale="en"
-        selectedItemId="item-1"
-        saving={false}
-        saveStatusText="Saved"
-        composerManager={manager}
-        onSelectItem={vi.fn()}
-        onBackToBuilder={vi.fn()}
-        onBackToRegister={vi.fn()}
-        onSaveDraft={vi.fn()}
-        onSaveAndProceedToTemplates={vi.fn()}
-        onSaveItemFields={saveItem}
-      />,
-    );
-
-    expect(screen.getByTestId("agenda-governance-stage")).toBeTruthy();
-    expect(screen.getByText(/Proposed Decision \*/)).toBeTruthy();
-
-    fireEvent.change(screen.getByDisplayValue("15"), { target: { value: "481" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save Item Details" }));
-    await waitFor(() => expect(saveItem).not.toHaveBeenCalled());
-    expect(screen.getAllByText(/1.*480|between 1 and 480/i).length).toBeGreaterThan(0);
-
-    rerender(
-      <AgendaGovernanceStageView
-        root={root}
-        childItems={[child]}
-        studioMeta={createDefaultStudioMetadata()}
-        activeUsers={USERS}
-        governanceBodyOptions={["Board"]}
-        governanceBodies={[{ id: "body-1", name: "Board" }]}
-        locale="bn"
-        selectedItemId="root-1"
-        saving={false}
-        saveStatusText="সংরক্ষিত"
-        composerManager={manager}
-        onSelectItem={vi.fn()}
-        onBackToBuilder={vi.fn()}
-        onBackToRegister={vi.fn()}
-        onSaveDraft={vi.fn()}
-        onSaveAndProceedToTemplates={vi.fn()}
-        onSaveItemFields={saveItem}
-      />,
-    );
-    expect(screen.getByText("মূল এজেন্ডার গভর্ন্যান্স তথ্য")).toBeTruthy();
+describe("Agenda item validation", () => {
+  it("validates supplied durations and decision text on items", () => {
+    const root = makeRoot();
+    const child = makeChild({ purpose: "For Decision", voting_required: "Yes", estimated_duration: "481 min", proposed_decision: "" });
+    const result = validateBuilderStage({ root, activeChildren: [child], businessVersion: 1, docLinks: [], documents: [] });
+    expect(result.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ itemId: "item-1", fieldKey: "duration_mins" }),
+      expect.objectContaining({ itemId: "item-1", fieldKey: "proposed_decision" }),
+    ]));
   });
 });
 
@@ -680,48 +582,17 @@ describe("Rev03: AI retry scope, empty-state gating, clipboard safety, and Gover
     }
   });
 
-  it("renders numeric inputMode on duration and code-point counters on Governance textareas", () => {
-    const root = makeRoot({
-      committee: "Board",
-      meeting_type: "Regular",
-      submitting_division: "Finance",
-      owner_user_id: "u-owner",
-      presenter_user_id: "u-presenter",
-      confidentiality: "Confidential",
-    } as Partial<AgendaSubmission>);
-    const child = makeChild({
-      purpose: "For Discussion",
-      estimated_duration: "20 mins",
-      confidentiality: "Internal",
-    });
-
+  it("renders an optional numeric duration in the item details", () => {
+    const child = makeChild({ purpose: "For Discussion", estimated_duration: "20 min" });
     const { container } = render(
-      <AgendaGovernanceStageView
-        root={root}
-        childItems={[child]}
-        studioMeta={createDefaultStudioMetadata()}
-        activeUsers={USERS}
-        governanceBodyOptions={["Board"]}
-        governanceBodies={[{ id: "body-1", name: "Board" }]}
-        locale="en"
-        selectedItemId="item-1"
-        saving={false}
-        saveStatusText="Saved"
-        composerManager={new ScopedComposerStateManager()}
-        onSelectItem={vi.fn()}
-        onBackToBuilder={vi.fn()}
-        onBackToRegister={vi.fn()}
-        onSaveDraft={vi.fn()}
-        onSaveAndProceedToTemplates={vi.fn()}
-        onSaveItemFields={vi.fn().mockResolvedValue(true)}
-      />,
+      <AgendaItemContextPanel agendaId="root-1" businessVersion={1} selectedItem={child}
+        selectedSerial="1" isRootSelected={false} editable locale="en" activeUsers={USERS}
+        governanceBodyOptions={["Board"]} itemLinks={[]} documents={[]} versions={[]}
+        saving={false} docBusy={false} onSaveItemFields={vi.fn().mockResolvedValue(true)}
+        onUploadDocument={vi.fn()} onToggleDocumentLink={vi.fn()} onUnlinkDocument={vi.fn()} onPreviewDocument={vi.fn()} />
     );
-
-    const durInput = container.querySelector('input[data-field-key="duration_mins"]');
-    expect(durInput?.getAttribute("inputmode")).toBe("numeric");
-    expect(screen.getAllByText(/^\d+\/\d+$/).length).toBeGreaterThanOrEqual(2);
-    // Child tab has lower confidentiality than Confidential root -> warning icon shown instead of check circle
-    const childTab = screen.getByTestId("governance-item-tab-item-1");
-    expect(childTab.querySelector("svg.lucide-circle-alert")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Item details" }));
+    const input = container.querySelector('input[data-field-key="duration_mins"]');
+    expect(input?.getAttribute("inputmode")).toBe("numeric");
   });
 });

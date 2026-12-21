@@ -91,8 +91,6 @@ export interface AgendaComposerWorkspaceProps {
   capabilityScopeKey?: string;
   composerManager: ScopedComposerStateManager;
   aiTransport: AgendaAiTransport;
-  governanceMode?: "inline" | "stage_link";
-  onOpenGovernanceStage?: () => void;
   onEditRecipients?: () => void;
   onDirtyChange: (hasUnsaved: boolean) => void;
   onLiveDescriptionChange?: (itemId: string, html: string) => void;
@@ -135,8 +133,6 @@ export function AgendaComposerWorkspace({
   capabilityScopeKey,
   composerManager,
   aiTransport,
-  governanceMode,
-  onOpenGovernanceStage,
   onEditRecipients,
   onDirtyChange,
   onLiveDescriptionChange,
@@ -1178,8 +1174,6 @@ export function AgendaComposerWorkspace({
         composerManager={composerManager}
         composerScope={composerScope}
         validationFocus={validationFocus}
-        governanceMode={governanceMode}
-        onOpenGovernanceStage={onOpenGovernanceStage}
         onEditRecipients={onEditRecipients}
         onMetaDirtyChange={onMetaDirtyChange}
         onSaveItemFields={onSaveItemFields}

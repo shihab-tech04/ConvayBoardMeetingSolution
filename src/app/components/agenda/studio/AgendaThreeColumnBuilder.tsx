@@ -60,7 +60,6 @@ export interface AgendaThreeColumnBuilderProps {
   onBackToSetup: () => void;
   onBackToRegister: () => void;
   onSaveDraft: () => void;
-  onProceedToGovernance?: () => void;
   onGoToTemplates: () => void;
   onAddItem: (parentId: string) => Promise<boolean>;
   onRenameItem: (itemId: string, nextTitle: string) => void;
@@ -110,7 +109,6 @@ export function AgendaThreeColumnBuilder({
   onBackToSetup,
   onBackToRegister,
   onSaveDraft,
-  onProceedToGovernance,
   onGoToTemplates,
   onAddItem,
   onRenameItem,
@@ -292,7 +290,14 @@ export function AgendaThreeColumnBuilder({
   );
 
   const selectedNode =
-    outlineNodes.find((n) => n.item.id === selectedItemId) ?? outlineNodes[0];
+    outlineNodes.find((n) => n.level > 1 && n.item.id === selectedItemId) ??
+    outlineNodes.find((n) => n.level > 1) ?? outlineNodes[0];
+
+  useEffect(() => {
+    if (selectedNode.level > 1 && selectedNode.item.id !== selectedItemId) {
+      onSelectItem(selectedNode.item.id);
+    }
+  }, [selectedNode.level, selectedNode.item.id, selectedItemId, onSelectItem]);
 
   const allOutlineText = useMemo(
     () =>
@@ -457,6 +462,14 @@ export function AgendaThreeColumnBuilder({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: isCompactHeader ? 4 : 8, flexShrink: 0 }}>
+          <button
+            type="button"
+            onClick={onBackToSetup}
+            disabled={saving}
+            style={{ border: "1px solid var(--color-border)", borderRadius: 6, background: "var(--color-surface)", color: "var(--color-primary)", padding: "6px 8px", fontSize: "0.75rem", cursor: "pointer" }}
+          >
+            {locale === "bn" ? "প্রাপক সম্পাদনা" : "Edit recipients"}
+          </button>
           <Button
             variant="secondary"
             size="sm"
@@ -472,7 +485,7 @@ export function AgendaThreeColumnBuilder({
             variant="primary"
             size="sm"
             trailingIcon={ArrowRight}
-            onClick={onProceedToGovernance ?? onGoToTemplates}
+            onClick={onGoToTemplates}
             disabled={saving}
             aria-label={copy.saveAndProceed}
           >
@@ -646,13 +659,20 @@ export function AgendaThreeColumnBuilder({
               backgroundColor: "var(--color-surface)",
             }}
           >
-            <AgendaComposerWorkspace
+            {selectedNode.level === 1 ? (
+              <div style={{ padding: 24, color: "var(--color-text-secondary)" }}>
+                <p>{locale === "bn" ? "এজেন্ডা তৈরি করতে প্রথম আইটেম যোগ করুন।" : "Add your first item to prepare the agenda."}</p>
+                <Button variant="primary" size="sm" onClick={() => void onAddItem(root.id)} disabled={saving}>
+                  {locale === "bn" ? "আইটেম যোগ করুন" : "Add item"}
+                </Button>
+              </div>
+            ) : <AgendaComposerWorkspace
               agendaId={root.id}
               businessVersion={studioMeta.business_version}
               selectedItem={selectedNode.item}
               authoritativeRevision={getItemRevision?.(selectedNode.item.id) ?? null}
               selectedSerial={selectedNode.serial}
-              isRootSelected={selectedNode.level === 1}
+              isRootSelected={false}
               editable={selectedNode.editable}
               locale={locale}
               allOutlineText={allOutlineText}
@@ -676,8 +696,6 @@ export function AgendaThreeColumnBuilder({
               composerScope={composerScope}
               composerManager={composerManager}
               aiTransport={aiTransport}
-              governanceMode="stage_link"
-              onOpenGovernanceStage={onProceedToGovernance ?? onGoToTemplates}
               onEditRecipients={onBackToSetup}
               onDirtyChange={onDirtyChange}
               onLiveDescriptionChange={handleLiveDescriptionChange}
@@ -690,7 +708,7 @@ export function AgendaThreeColumnBuilder({
               onPreviewDocument={onPreviewDocument}
               onUnlinkStagedAttachment={onUnlinkStagedAttachment}
               onPreviewStagedAttachment={onPreviewStagedAttachment}
-            />
+            />}
           </main>
         )}
 
