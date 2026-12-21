@@ -1,4 +1,5 @@
 import { legacyNamedArchiveVotes, recordedVoteCount } from "./legacyArchiveVoteView";
+import { ArchiveRecordActions } from "./ArchiveRecordActions";
 import React from "react";
 import { useRef, useState } from "react";
 import { recordListState } from "./recordListState";
@@ -1244,7 +1245,7 @@ export function MeetingRecordPage() {
       {/* Header */}
       <div style={{
         background: "var(--color-card)", borderBottom: "1px solid var(--color-border)",
-        padding: "0.85rem 1.5rem", display: "flex", alignItems: "center", gap: "1rem",
+        padding: "0.85rem 1.5rem", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "1rem",
         position: "sticky", top: 0, zIndex: 20,
       }}>
         <button
@@ -1266,6 +1267,8 @@ export function MeetingRecordPage() {
             <StatusPill value={meeting.approval_status} />
           </p>
         </div>
+        {["Completed", "Archived", "Minutes Approved", "Awaiting Minutes", "Closed"].includes(meeting.approval_status) &&
+          <ArchiveRecordActions key={meeting.id} recordId={meeting.id} />}
         <span style={{ fontSize: "0.75rem", color: "var(--color-muted-foreground)", display: "flex", alignItems: "center", gap: "0.3rem" }}>
           <Calendar size={12} />
           {fmtDate(meeting.meeting_date)}
