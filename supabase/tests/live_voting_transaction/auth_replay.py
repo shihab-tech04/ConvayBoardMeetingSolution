@@ -157,7 +157,7 @@ assert hosted_template["verify_lifecycle"](migrations, sql)
 
 # Install staged voting files only in this isolated full-schema replay.
 # No synthetic replacement of Auth, registry, tenant, permission, or RLS functions.
-for name in ("attendance_dependency_fixture.sql","candidate.sql","policy_proposals.sql","release_guard.sql","projections.sql","gateway.sql"):
+for name in ("attendance_dependency_fixture.sql","candidate.sql","release_guard.sql","projections.sql","gateway.sql"):
     sql((ROOT/"supabase/tests/live_voting_transaction"/name).read_text())
 sql("NOTIFY pgrst,'reload schema';")
 rt=login(root)
