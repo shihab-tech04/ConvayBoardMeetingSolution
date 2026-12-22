@@ -1,7 +1,8 @@
 import React from "react";
 import { useRegularMeetingVoting } from "./useRegularMeetingVoting";
 import { ScopedVotingPanel } from "./ScopedVotingPanel";
-import { requiresScopedVoting, blocksMeetingEndForVoting } from "./votingIntegrationGates";
+import { requiresScopedVoting, blocksMeetingEndForVoting, unverifiedLocalRecusals } from "./votingIntegrationGates";
+import { newVotingRequestId } from "../../services/supabase/regularMeetingVoting";
 import { LIVE_MEETINGS_RELEASED } from "../../services/liveMeetingReleaseGate";
 import "../../../styles/live-meeting-responsive.css";
 import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
@@ -208,7 +209,7 @@ const PFILTER = ["All", "Present", "Not Joined", "Temporarily Away", "Left", "Ex
 type PFilter = typeof PFILTER[number];
 type PEntry = { id: string; name: string; role: string; category: "quorum" | "general"; isRequired: boolean; votingEligible: boolean; initials: string };
 
-function ParticipantPanel({ entries, attendanceMap, activeStates, quorumMet, quorumLabel, eligibleCount, requiredCount, canUpdate, isEnded, onSetAttendance, agendaKey, agendaRecusedIds, onToggleAgendaRecusal }: {
+function ParticipantPanel({ entries, attendanceMap, activeStates, quorumMet, quorumLabel, eligibleCount, requiredCount, canUpdate, isEnded, onSetAttendance, agendaKey, agendaRecusedIds, onToggleAgendaRecusal, scopedRecusal, recusalBusy, retryDisabled, unverifiedAgendaRecusedIds, actorId, canRecuseSelf, retryRecusal }: {
   entries: PEntry[];
   attendanceMap: Record<string, string>;
   activeStates: string[];
@@ -222,6 +223,13 @@ function ParticipantPanel({ entries, attendanceMap, activeStates, quorumMet, quo
   agendaKey: string;
   agendaRecusedIds: Set<string>;
   onToggleAgendaRecusal: (userId: string) => void;
+  scopedRecusal: boolean;
+  recusalBusy: boolean;
+  retryDisabled: boolean;
+  unverifiedAgendaRecusedIds: Set<string>;
+  actorId: string;
+  canRecuseSelf: boolean;
+  retryRecusal?: () => void;
 }) {
   const [filter, setFilter] = useState<PFilter>("All");
   const filtered = entries.filter(e => filter === "All" || (attendanceMap[e.id] ?? "Not Joined") === filter);
@@ -231,6 +239,7 @@ function ParticipantPanel({ entries, attendanceMap, activeStates, quorumMet, quo
     const status = attendanceMap[e.id] ?? "Not Joined";
     const active = activeStates.includes(status);
     const isAgendaRecused = agendaRecusedIds.has(e.id);
+    const needsConfirmation = unverifiedAgendaRecusedIds.has(e.id) && !isAgendaRecused;
     return (
       <div key={e.id} style={{ padding: "0.45rem 0.5rem", borderRadius: "6px", background: "#1e293b", border: `1px solid ${isAgendaRecused ? "#7c3aed" : "#334155"}`, display: "flex", alignItems: "center", gap: "0.4rem" }}>
         <div style={{ width: 28, height: 28, borderRadius: "50%", background: active ? "#22c55e" : "#334155", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "0.65rem", fontWeight: 700, color: "#fff", flexShrink: 0 }}>{e.initials}</div>
@@ -239,16 +248,18 @@ function ParticipantPanel({ entries, attendanceMap, activeStates, quorumMet, quo
           <p style={{ margin: 0, fontSize: "0.62rem", color: "#64748b" }}>
             {e.role}{e.isRequired ? " · Required" : ""}{e.votingEligible ? " · Voting" : ""}
             {isAgendaRecused && <span style={{ marginLeft: "0.3rem", color: "#a78bfa", fontWeight: 700 }}>· Agenda-Recused</span>}
+            {needsConfirmation && <span style={{ marginLeft: "0.3rem", color: "#fbbf24", fontWeight: 700 }}>· Recusal needs confirmation</span>}
           </p>
         </div>
-        {agendaKey && canUpdate && !isEnded && (
+        {agendaKey && (canUpdate || (scopedRecusal && canRecuseSelf && e.id === actorId)) && !isEnded && (
           <button
             type="button"
-            title={isAgendaRecused ? "Restore voting rights for this agenda item" : "Recuse from this agenda item only"}
+            disabled={scopedRecusal && (recusalBusy || isAgendaRecused)}
+            title={isAgendaRecused && scopedRecusal ? "Restoration requires an approved review policy" : isAgendaRecused ? "Restore voting rights for this agenda item" : "Recuse from this agenda item only"}
             onClick={() => onToggleAgendaRecusal(e.id)}
             style={{ fontSize: "0.6rem", padding: "0.12rem 0.35rem", borderRadius: "4px", border: `1px solid ${isAgendaRecused ? "#7c3aed" : "#475569"}`, background: isAgendaRecused ? "#4c1d95" : "transparent", color: isAgendaRecused ? "#c4b5fd" : "#64748b", cursor: "pointer", flexShrink: 0, whiteSpace: "nowrap" }}
           >
-            {isAgendaRecused ? "Restore" : "Recuse"}
+            {isAgendaRecused ? "Restore" : needsConfirmation ? "Confirm recusal" : "Recuse"}
           </button>
         )}
         <select value={status} onChange={ev => onSetAttendance(e.id, ev.target.value)} disabled={isEnded || !canUpdate} style={{ fontSize: "0.66rem", padding: "0.15rem 0.25rem", borderRadius: "4px", border: "1px solid #334155", background: "#0f172a", color: "#94a3b8", cursor: "pointer" }}>
@@ -263,6 +274,7 @@ function ParticipantPanel({ entries, attendanceMap, activeStates, quorumMet, quo
         <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.02em", margin: 0 }}>Participants ({entries.length})</p>
         <p style={{ margin: 0, fontSize: "0.68rem", padding: "0.12rem 0.4rem", borderRadius: 9999, background: quorumMet ? "#14532d" : "#7f1d1d", color: quorumMet ? "#22c55e" : "#ef4444", fontWeight: 600 }}>{quorumLabel}</p>
       </div>
+      {retryRecusal && <button type="button" disabled={retryDisabled} onClick={retryRecusal}>Retry same recusal request</button>}
       <p style={{ fontSize: "0.65rem", color: "#64748b", margin: 0 }}>Present eligible: {eligibleCount} · Required: {requiredCount}</p>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.25rem", margin: "0.2rem 0" }}>
         {PFILTER.map(f => <button key={f} type="button" onClick={() => setFilter(f)} style={{ padding: "0.15rem 0.4rem", borderRadius: 9999, fontSize: "0.65rem", fontWeight: filter === f ? 700 : 400, background: filter === f ? "var(--color-primary)" : "#334155", color: filter === f ? "var(--color-text-on-primary, #fff)" : "#94a3b8", border: "none", cursor: "pointer" }}>{f}</button>)}
@@ -643,6 +655,11 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const activeVote = scopedVotingRequired ? null : legacyActiveVote;
   const [timeline,       setTimeline]         = useState<Record<string, string>>(initSession.timeline);
   const [agendaRecusals, setAgendaRecusals]   = useState<Record<string, string[]>>(initSession.agendaRecusals);
+  const unverifiedRecusals = useMemo(
+    () => scopedVotingRequired ? unverifiedLocalRecusals(agendaRecusals, scopedVoting.workspace?.recusals ?? []) : {},
+    [agendaRecusals, scopedVoting.workspace, scopedVotingRequired],
+  );
+  const hasUnverifiedRecusals = Object.keys(unverifiedRecusals).length > 0;
   const applyVerifiedAttendance = useCallback((snapshot: LiveAttendanceSnapshot, ticket: AttendanceReadbackTicket) => {
     const gate = activeAttendanceGate.current;
     if (!gate || !gate.accept(ticket, snapshot.meetingId, snapshot.quorum.revision)) return;
@@ -1285,6 +1302,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     if (blocksMeetingEndForVoting({
       required: scopedVotingRequired,
       hasUnavailableStudioSnapshots,
+      hasUnverifiedRecusals,
       workspaceAvailable: !!scopedVoting.workspace,
       busy: scopedVoting.busy,
       pending: !!scopedVoting.pending,
@@ -1334,7 +1352,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     endRequest.current = request;
     void request.finally(() => { endRequest.current = null; });
     return request;
-  }, [meeting, meetingId, liveSessions, currentUser.id, refreshMeetings, refreshLiveSessions, scopedVotingRequired, scopedVoting.workspace, scopedVoting.busy, scopedVoting.pending, hasUnavailableStudioSnapshots]);
+  }, [meeting, meetingId, liveSessions, currentUser.id, refreshMeetings, refreshLiveSessions, scopedVotingRequired, scopedVoting.workspace, scopedVoting.busy, scopedVoting.pending, hasUnavailableStudioSnapshots, hasUnverifiedRecusals]);
 
   const closureAllChecked = CLOSURE_CHECKLIST.every(i => closureChecked[i.key]);
 
@@ -2037,7 +2055,18 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
   // Agenda-specific recusal for active agenda item (Section 14)
   const activeAgendaKey = agendaItems[activeIdx]?.key ?? "";
-  const agendaRecusedIds = new Set(agendaRecusals[activeAgendaKey] ?? []);
+  const agendaRecusedIds = new Set(scopedVotingRequired
+    ? (scopedVoting.workspace?.recusals ?? []).filter(r => r.agendaId === activeAgendaKey).map(r => r.voterId)
+    : agendaRecusals[activeAgendaKey] ?? []);
+  const unverifiedAgendaRecusedIds = new Set(unverifiedRecusals[activeAgendaKey] ?? []);
+  const confirmRecusal = async (command: {action:"recuse"; agendaId:string; voterId:string; requestId:string}) => {
+    if (await scopedVoting.execute(command)) {
+      setAgendaRecusals(previous => {
+        if (!previous || typeof previous !== "object" || !Array.isArray(previous[command.agendaId])) return previous;
+        return { ...previous, [command.agendaId]: previous[command.agendaId].filter(id => id !== command.voterId) };
+      });
+    }
+  };
 
   // ── Canonical live-form option lists (fix-dropdowns spec §12) ────────────────
   // Present participants eligible to propose/second a motion
@@ -3424,7 +3453,20 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                     onSetAttendance={(id, st) => setAttendance(id, st as AttendanceStatus)}
                     agendaKey={activeAgendaKey}
                     agendaRecusedIds={agendaRecusedIds}
+                    unverifiedAgendaRecusedIds={unverifiedAgendaRecusedIds}
+                    scopedRecusal={scopedVotingRequired}
+                    recusalBusy={!scopedVoting.workspace || scopedVoting.busy || !!scopedVoting.pending || hasUnavailableStudioSnapshots}
+                    retryDisabled={!scopedVoting.workspace || scopedVoting.busy || hasUnavailableStudioSnapshots}
+                    actorId={currentUser.id}
+                    canRecuseSelf={hasGrant("mtg_join")}
+                    retryRecusal={scopedVoting.pending?.action === "recuse" ? () => { if (scopedVoting.pending?.action === "recuse") void confirmRecusal(scopedVoting.pending); } : undefined}
                     onToggleAgendaRecusal={(userId) => {
+                      if (scopedVotingRequired) {
+                        if (agendaRecusedIds.has(userId)) { toast.error("Restoration requires an approved review policy."); return; }
+                        if (!scopedVoting.workspace || scopedVoting.busy || scopedVoting.pending || hasUnavailableStudioSnapshots) return;
+                        void confirmRecusal({ action: "recuse", agendaId: activeAgendaKey, voterId: userId, requestId: newVotingRequestId() });
+                        return;
+                      }
                       setAgendaRecusals(prev => {
                         const existing = prev[activeAgendaKey] ?? [];
                         const updated = existing.includes(userId)
@@ -3441,6 +3483,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
               {panelTab === "motions" && scopedVotingRequired && (
                 hasUnavailableStudioSnapshots
                   ? <p role="alert">Unavailable bound Studio agenda snapshot blocks voting until verified.</p>
+                  : hasUnverifiedRecusals
+                  ? <p role="alert">Confirm previous local recusals in Participants before voting.</p>
                   : <ScopedVotingPanel key={JSON.stringify([meetingId, votingSessionId, currentUser.id, votingAccessKey])} voting={scopedVoting} agendaId={agendaItems[activeIdx]?.key ?? ""} actorId={currentUser.id} actorName={currentUser.name} participants={baseParticipants.map(p => ({ value: p.id, label: p.name }))} />
               )}
               {panelTab === "motions" && !scopedVotingRequired && (

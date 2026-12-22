@@ -22,6 +22,7 @@ declare action text; allowed text[]; required text[]; result jsonb; rid uuid;beg
  end if;
  case action
  when 'motion' then allowed:=array['action','agendaId','title','wording','seconderId','notes','requestId','amendments','votingRequired'];required:=array['action','agendaId','title','wording','requestId'];
+ when 'recuse' then allowed:=array['action','agendaId','voterId','requestId'];required:=allowed;
  when 'open' then required:=array['action','motionId','policyId','policyVersion','requestId'];allowed:=required||array['voteTitle','voteNotes'];
  when 'cast' then allowed:=array['action','roundId','choice','requestId'];required:=allowed;
  when 'close' then allowed:=array['action','roundId','requestId'];required:=allowed;
@@ -35,6 +36,7 @@ declare action text; allowed text[]; required text[]; result jsonb; rid uuid;beg
  perform pg_catalog.set_config('request.jwt.claim.sub',p_actor_id::text,true);
  case action
  when 'motion' then rid:=convay_private.vote_create_motion(p_tenant_id,p_meeting_id,p_session_id,p_command->>'agendaId',p_command->>'title',p_command->>'wording',(p_command->>'seconderId')::uuid,p_command->>'notes',p_command->>'requestId',coalesce(p_command->>'amendments',''),coalesce((p_command->>'votingRequired')::boolean,true));result:=jsonb_build_object('motionId',rid);
+ when 'recuse' then result:=convay_private.vote_recuse(p_tenant_id,p_meeting_id,p_session_id,p_command->>'agendaId',(p_command->>'voterId')::uuid,p_command->>'requestId');
  when 'open' then rid:=convay_private.vote_open(p_tenant_id,p_meeting_id,p_session_id,(p_command->>'motionId')::uuid,p_command->>'policyId',(p_command->>'policyVersion')::integer,p_command->>'requestId',null,null,coalesce(p_command->>'voteTitle',''),coalesce(p_command->>'voteNotes',''));result:=jsonb_build_object('roundId',rid);
  when 'reopen' then rid:=convay_private.vote_open(p_tenant_id,p_meeting_id,p_session_id,(p_command->>'motionId')::uuid,p_command->>'policyId',(p_command->>'policyVersion')::integer,p_command->>'requestId',(p_command->>'priorRoundId')::uuid,p_command->>'reason',coalesce(p_command->>'voteTitle',''),coalesce(p_command->>'voteNotes',''));result:=jsonb_build_object('roundId',rid);
  when 'cast' then result:=convay_private.vote_cast(p_tenant_id,p_meeting_id,p_session_id,(p_command->>'roundId')::uuid,p_command->>'choice',p_command->>'requestId');
