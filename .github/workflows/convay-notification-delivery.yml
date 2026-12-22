@@ -1,0 +1,41 @@
+name: Convay delivery log verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/convay-notification-delivery.yml'
+      - 'supabase/migrations/*_convay_scoped_delivery_logs.sql'
+      - 'supabase/tests/notification_delivery/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  delivery-logs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify on disposable PostgreSQL 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name convay-delivery-db -e POSTGRES_PASSWORD=isolated-fixture-only \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for attempt in $(seq 1 45); do
+            if docker exec convay-delivery-db pg_isready -U postgres >/dev/null; then break; fi
+            sleep 2
+          done
+          mapfile -t rules < <(find supabase/migrations -maxdepth 1 -name '*_convay_scoped_notification_rules.sql')
+          mapfile -t logs < <(find supabase/migrations -maxdepth 1 -name '*_convay_scoped_delivery_logs.sql')
+          test "${#rules[@]}" -eq 1
+          test "${#logs[@]}" -eq 1
+          for file in supabase/tests/notification_rules/fixture.sql supabase/tests/notification_rules/renderer_fixture.sql \
+            "${rules[0]}" supabase/tests/notification_rules/assertions.sql \
+            supabase/tests/notification_delivery/fixture.sql "${logs[0]}" supabase/tests/notification_delivery/assertions.sql; do
+            docker exec convay-delivery-db psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
+          done
+      - name: Remove disposable database
+        if: always()
+        run: docker rm -f convay-delivery-db || true
