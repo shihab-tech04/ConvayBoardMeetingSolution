@@ -1,5 +1,10 @@
 -- Synthetic policy values only. Nothing in this transaction is approved.
 begin;
+create table auth.sessions(id uuid primary key,user_id uuid not null,not_after timestamptz);
+insert into auth.sessions values
+ ('44444444-4444-4444-8444-444444444444','11111111-1111-4111-8111-111111111111',null),
+ ('55555555-5555-4555-8555-555555555555','22222222-2222-4222-8222-222222222222',null),
+ ('66666666-6666-4666-8666-666666666666','11111111-1111-4111-8111-111111111111',clock_timestamp()-interval '1 minute');
 update public.user_profiles set account_role='super_admin' where user_id='11111111-1111-4111-8111-111111111111';
 set local role authenticated;
 do $test$
@@ -9,8 +14,17 @@ declare a uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';b uuid:='bbbbbbbb-bbbb-4b
  x jsonb;n integer:=0;
 begin
  perform set_config('request.jwt.claim.sub',v::text,true);
+ perform set_config('request.jwt.claims','{"session_id":"55555555-5555-4555-8555-555555555555"}',true);
  begin perform public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00001',p);raise exception 'Non-root policy proposal accepted';exception when insufficient_privilege then n:=n+1;end;
  perform set_config('request.jwt.claim.sub',h::text,true);
+ begin perform public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00001',p);raise exception 'Other user session accepted';exception when insufficient_privilege then n:=n+1;end;
+ perform set_config('request.jwt.claims','{}',true);
+ begin perform public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00001',p);raise exception 'Missing session accepted';exception when insufficient_privilege then n:=n+1;end;
+ perform set_config('request.jwt.claims','{"session_id":"not-a-uuid"}',true);
+ begin perform public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00001',p);raise exception 'Malformed session accepted';exception when insufficient_privilege then n:=n+1;end;
+ perform set_config('request.jwt.claims','{"session_id":"66666666-6666-4666-8666-666666666666"}',true);
+ begin perform public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00001',p);raise exception 'Expired session accepted';exception when insufficient_privilege then n:=n+1;end;
+ perform set_config('request.jwt.claims','{"session_id":"44444444-4444-4444-8444-444444444444"}',true);
  begin perform public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00001',p||'{"method":"Unsupported"}'::jsonb);raise exception 'Untested method accepted';exception when invalid_parameter_value then n:=n+1;end;
  begin perform public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00001',p||'{"visible_live_tally":true}'::jsonb);raise exception 'Secret live tally accepted';exception when invalid_parameter_value then n:=n+1;end;
  begin perform public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00001',p||'{"approval_ref":"forged"}'::jsonb);raise exception 'Caller injected approval';exception when invalid_parameter_value then n:=n+1;end;

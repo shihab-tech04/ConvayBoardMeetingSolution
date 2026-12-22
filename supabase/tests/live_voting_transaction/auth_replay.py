@@ -231,6 +231,8 @@ ROLLBACK;
 # Revocation is checked against the actual Auth session row, even if a previously
 # verified actor/session receipt is replayed. No hosted users are touched.
 sql(f"delete from auth.sessions where id='{hs}' and user_id='{root['id']}';",local_restore_admin=True)
+revoked=rpc("convay_prepare_voting_policy",rt,proposal,expected=(403,))
+assert revoked.get("code")=="42501" and "Authenticated session unavailable" in revoked.get("message","")
 deny(args,"Authenticated session unavailable")
 assert sql("select (select count(*) from convay_private.vote_participation)+(select count(*) from convay_private.vote_named_ballots)+(select count(*) from convay_private.vote_rounds);",tuples=True)=="0"
 print("VT_EXACT_SCHEMA_REAL_AUTH_BOUNDARY_PASS: source migration replay, genuine sessions, browser denial, default-off, tenant denial, direct SQL logging guard, session revocation, zero writes",flush=True)
