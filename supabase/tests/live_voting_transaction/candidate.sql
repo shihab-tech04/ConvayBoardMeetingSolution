@@ -330,4 +330,9 @@ create function convay_private.vote_immutable_version() returns trigger language
  raise exception 'Voting policy versions are immutable' using errcode='42501';
 end$$;
 create trigger vote_policy_immutable before update or delete on convay_private.vote_policy_versions for each row execute function convay_private.vote_immutable_version();
+create function convay_private.vote_immutable_recusal_receipt() returns trigger language plpgsql set search_path='' as $$begin
+ raise exception 'Recusal receipts are immutable' using errcode='42501';
+end$$;
+create trigger vote_recusal_receipt_immutable before update or delete on convay_private.vote_recusal_receipts for each row execute function convay_private.vote_immutable_recusal_receipt();
+revoke all on function convay_private.vote_immutable_recusal_receipt() from public,anon,authenticated,service_role;
 revoke all on function convay_private.vote_immutable_version() from public,anon,authenticated,service_role;

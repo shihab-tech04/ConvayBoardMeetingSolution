@@ -13,6 +13,7 @@ begin
  if x->>'recorded'<>'true' or x->>'replayed'<>'false' then raise exception 'Recusal did not record';end if;n:=n+1;
  x:=convay_private.vote_recuse(a,'MTG-SHARED','SES-A','AG-1',v,'recusal_request_00001');
  if x->>'replayed'<>'true' or (select count(*) from convay_private.vote_recusal_receipts where tenant_id=a)<>1 then raise exception 'Recusal retry duplicated';end if;n:=n+1;
+ begin update convay_private.vote_recusal_receipts set agenda_id='AG-OTHER' where tenant_id=a and request_id='recusal_request_00001';raise exception 'Recusal receipt mutation accepted';exception when insufficient_privilege then n:=n+1;end;
  begin perform convay_private.vote_recuse(a,'MTG-SHARED','SES-A','AG-1',h,'recusal_request_00001');raise exception 'Changed request accepted';exception when unique_violation then n:=n+1;end;
  begin perform convay_private.vote_recuse(a,'MTG-SHARED','SES-A','AG-2',v,'recusal_request_00002');raise exception 'Foreign agenda accepted';exception when insufficient_privilege then n:=n+1;end;
  perform set_config('request.jwt.claim.sub',v::text,true);
