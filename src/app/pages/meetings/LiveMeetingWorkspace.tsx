@@ -1,4 +1,7 @@
 import React from "react";
+import { useRegularMeetingVoting } from "./useRegularMeetingVoting";
+import { ScopedVotingPanel } from "./ScopedVotingPanel";
+import { requiresScopedVoting, blocksMeetingEndForVoting } from "./votingIntegrationGates";
 import { LIVE_MEETINGS_RELEASED } from "../../services/liveMeetingReleaseGate";
 import "../../../styles/live-meeting-responsive.css";
 import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
@@ -84,6 +87,8 @@ type MeetingCtrlStatus = "not-started" | "in-progress" | "paused" | "on-break" |
 // Spec-aligned attendance states (Section 6)
 type AttendanceStatus  = "Not Joined" | "Present" | "Temporarily Away" | "Left" | "Excused" | "Recused";
 const EMPTY_ATTENDANCE: Record<string, AttendanceStatus> = Object.freeze({});
+const EMPTY_LIVE_MOTIONS: LiveMotion[] = [];
+const EMPTY_LOCAL_BALLOTS: Record<string, Record<string, "For" | "Against" | "Abstain">> = Object.freeze({});
 type AgendaStatus      = "Not Started" | "In Discussion" | "Completed" | "Deferred" | "Skipped";
 type ViewMode          = "speaker" | "grid" | "document";
 type PanelTab          = "agenda" | "documents" | "participants" | "motions" | "decisions" | "minutes" | "template";
@@ -583,7 +588,14 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const [activeIdx,      setActiveIdx]        = useState(initSession.activeIdx);
   const [agendaStatuses, setAgendaStatuses]   = useState<Record<number, AgendaStatus>>(initSession.agendaStatuses);
   const [notes,          setNotes]            = useState<Record<number, string>>(initSession.notes);
-  const [motions,        setMotions]          = useState<LiveMotion[]>(initSession.motions);
+  const votingRelease = import.meta.env.VITE_CONVAY_TRANSACTIONAL_VOTING_ENABLED === "true";
+  const votingSessions = liveSessions.filter(session => session.meeting_id === meetingId && ["active", "paused"].includes(session.session_status));
+  const votingSessionId = votingSessions.length === 1 && access.loaded && !access.error ? votingSessions[0].id : "";
+  const votingAccessKey = JSON.stringify([access.loaded, !!access.error, access.is_super_admin, [...access.effective_permissions].sort(), [...access.user_role_ids].sort(), [...(access.company_admin_tenant_ids ?? [])].sort()]);
+  const scopedVoting = useRegularMeetingVoting(votingRelease, meetingId ?? "", votingSessionId, currentUser.id, votingAccessKey);
+  const scopedVotingRequired = requiresScopedVoting(votingRelease, scopedVoting.mode);
+  const [legacyMotions, setMotions] = useState<LiveMotion[]>(initSession.motions);
+  const motions = scopedVotingRequired ? EMPTY_LIVE_MOTIONS : legacyMotions;
   // Online attendance is never restored from browser-local session cache.
   const [physicalAttendance, setAttendanceMap] = useState<Record<string, AttendanceStatus>>(isOnlineMeeting ? {} : initSession.attendance);
   const onlineRosterKey = meetingLinks.map(link => link.user_id).join("|");
@@ -627,7 +639,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   // Confirmed LiveKit transitions can arrive before the preceding SQL ACK.
   // Never discard a later Left/rejoin while Present is still pending.
   const attendanceQueue = useMemo(() => new RegularAttendanceTransitionQueue(), [attendanceGate, meetingId, currentUser.id]);
-  const [activeVote,     setActiveVote]       = useState<ActiveVote | null>(initSession.activeVote);
+  const [legacyActiveVote, setActiveVote] = useState<ActiveVote | null>(initSession.activeVote);
+  const activeVote = scopedVotingRequired ? null : legacyActiveVote;
   const [timeline,       setTimeline]         = useState<Record<string, string>>(initSession.timeline);
   const [agendaRecusals, setAgendaRecusals]   = useState<Record<string, string[]>>(initSession.agendaRecusals);
   const applyVerifiedAttendance = useCallback((snapshot: LiveAttendanceSnapshot, ticket: AttendanceReadbackTicket) => {
@@ -770,8 +783,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   // ── Persist to localStorage on every state change ─────────────────────────
   useEffect(() => {
     if (!meetingId) return;
-    saveSession(meetingId, { ctrlStatus, elapsed, activeIdx, agendaStatuses, notes, motions, attendance: isOnlineMeeting ? EMPTY_ATTENDANCE : attendanceMap, activeVote, timeline, agendaRecusals });
-  }, [meetingId, ctrlStatus, elapsed, activeIdx, agendaStatuses, notes, motions, attendanceMap, activeVote, timeline, agendaRecusals, isOnlineMeeting]);
+    // Preserve legacy session data while scoped ballots remain server-only.
+    saveSession(meetingId, { ctrlStatus, elapsed, activeIdx, agendaStatuses, notes, motions: legacyMotions, attendance: isOnlineMeeting ? EMPTY_ATTENDANCE : attendanceMap, activeVote: legacyActiveVote, timeline, agendaRecusals });
+  }, [meetingId, ctrlStatus, elapsed, activeIdx, agendaStatuses, notes, legacyMotions, attendanceMap, legacyActiveVote, timeline, agendaRecusals, isOnlineMeeting]);
 
   // ── UI state (not persisted — transient display only) ─────────────────────
   // "readiness" → only for start_meeting with not-started status
@@ -990,9 +1004,11 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     return byAgenda;
   }, [interactionItems, meetingId]);
   const [agendaCommentInputs, setAgendaCommentInputs] = useState<Record<string, string>>({});
-  const [agendaItemMotions, setAgendaItemMotions] = useState<LiveMotion[]>([]);
+  const [localAgendaItemMotions, setAgendaItemMotions] = useState<LiveMotion[]>([]);
+  const agendaItemMotions = scopedVotingRequired ? EMPTY_LIVE_MOTIONS : localAgendaItemMotions;
   const [agendaMotionForms, setAgendaMotionForms] = useState<Record<string, { open: boolean; text: string; proposedBy: string; secondedBy: string }>>({});
-  const [agendaMotionVotes, setAgendaMotionVotes] = useState<Record<string, Record<string, "For" | "Against" | "Abstain">>>({});
+  const [localAgendaMotionVotes, setAgendaMotionVotes] = useState<Record<string, Record<string, "For" | "Against" | "Abstain">>>({});
+  const agendaMotionVotes = scopedVotingRequired ? EMPTY_LOCAL_BALLOTS : localAgendaMotionVotes;
   const [activeSpeakerId, setActiveSpeakerId] = useState<string>("");
   const [docSidebarTab,  setDocSidebarTab]  = useState<"comments" | "motions" | "voting">("comments");
   const [agendaSidebarTab, setAgendaSidebarTab] = useState<"comments" | "motions" | "voting">("comments");
@@ -1021,6 +1037,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     return () => window.removeEventListener("keydown", closeOnEscape, { capture: true });
   }, [panelOpen]);
   const [panelTab, setPanelTab]       = useState<PanelTab>("agenda");
+  const redirectScopedVoting = () => { setPanelTab("motions"); setPanelOpen(true); };
+  const setGuardedAgendaItemMotions: typeof setAgendaItemMotions = value => { if (scopedVotingRequired) redirectScopedVoting(); else setAgendaItemMotions(value); };
+  const setGuardedAgendaMotionVotes: typeof setAgendaMotionVotes = value => { if (scopedVotingRequired) redirectScopedVoting(); else setAgendaMotionVotes(value); };
   const canViewTemplate = hasSavedTemplateMetadata(meeting) && mayViewSavedTemplate(meeting, currentUser.id, access);
   useEffect(() => { if (!canViewTemplate && panelTab === "template") setPanelTab("agenda"); }, [canViewTemplate, panelTab]);
   const [chatOpen, setChatOpen]       = useState(false);
@@ -1263,6 +1282,17 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   // unreviewed browser notes/votes must not be promoted to official evidence.
   const endRequest = useRef<Promise<boolean> | null>(null);
   const handleEnd = useCallback((): Promise<boolean> => {
+    if (blocksMeetingEndForVoting({
+      required: scopedVotingRequired,
+      hasUnavailableStudioSnapshots,
+      workspaceAvailable: !!scopedVoting.workspace,
+      busy: scopedVoting.busy,
+      pending: !!scopedVoting.pending,
+      hasOpenRound: scopedVoting.workspace?.rounds.some(round => round.state === "Open") ?? false,
+    })) {
+      toast.error("Confirm voting status and close all open rounds before ending the meeting.");
+      return Promise.resolve(false);
+    }
     if (endRequest.current) return endRequest.current;
     const request = (async () => {
       const session = liveSessions.find(item => item.meeting_id === meetingId && (item.session_status === "active" || item.session_status === "paused"));
@@ -1304,7 +1334,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     endRequest.current = request;
     void request.finally(() => { endRequest.current = null; });
     return request;
-  }, [meeting, meetingId, liveSessions, currentUser.id, refreshMeetings, refreshLiveSessions]);
+  }, [meeting, meetingId, liveSessions, currentUser.id, refreshMeetings, refreshLiveSessions, scopedVotingRequired, scopedVoting.workspace, scopedVoting.busy, scopedVoting.pending, hasUnavailableStudioSnapshots]);
 
   const closureAllChecked = CLOSURE_CHECKLIST.every(i => closureChecked[i.key]);
 
@@ -1411,6 +1441,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   // ── Vote lifecycle ─────────────────────────────────────────────────────────
 
   const openVoteForMotion = (motion: LiveMotion, voteType: string, threshold: string) => {
+    if (scopedVotingRequired) { redirectScopedVoting(); return; }
     if (hasUnavailableStudioSnapshots) {
       toast.error("Unavailable bound Studio agenda snapshot blocks opening a formal vote until verified.");
       return;
@@ -1610,6 +1641,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
   // ── Record creators ────────────────────────────────────────────────────────
   const handleMotionSubmit = async (values: Record<string, EntryFormValue>) => {
+    if (scopedVotingRequired) { redirectScopedVoting(); return; }
     const motion: LiveMotion = {
       id: `MOT-${crypto.randomUUID()}`, title: String(values.motion_title ?? "Motion"),
       proposedBy: String(values.proposed_by ?? ""), secondedBy: String(values.seconded_by ?? ""),
@@ -1625,6 +1657,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   };
 
   const handleVoteSubmit = (values: Record<string, EntryFormValue>) => {
+    if (scopedVotingRequired) { redirectScopedVoting(); return; }
     if (!canManageVotes) { toast.error("Voting management permission required."); return; }
     const motionId = String(values.related_motion ?? "");
     const motion   = motions.find(m => m.id === motionId) ?? { id: "", title: String(values.vote_title ?? "Vote"), proposedBy: "", secondedBy: "", status: "Proposed" as const };
@@ -2366,8 +2399,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                                 currentUserName={currentUser.name}
                                 motionVotes={agendaMotionVotes}
                                 onFormPatch={patch => setAgendaMotionForms(p => ({ ...p, [docAKey]: { ...(p[docAKey] ?? { open: false, text: "", proposedBy: "", secondedBy: "" }), ...patch } }))}
-                                onSubmitMotion={m => setAgendaItemMotions(p => [...p, m])}
-                                onCastVote={(id, opt) => setAgendaMotionVotes(p => ({ ...p, [id]: { ...(p[id] ?? {}), [currentUser.name]: opt } }))}
+                                onSubmitMotion={m => setGuardedAgendaItemMotions(p => [...p, m])}
+                                onCastVote={(id, opt) => setGuardedAgendaMotionVotes(p => ({ ...p, [id]: { ...(p[id] ?? {}), [currentUser.name]: opt } }))}
                               />
                             )}
 
@@ -2381,7 +2414,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                                 notInProgress={ctrlStatus !== "in-progress"}
                                 canRecordMeeting={canRecordMeeting}
                                 showMeta
-                                onCast={v => { if (canCastOwnBallot) setAgendaMotionVotes(p => ({ ...p, [docQvKey]: { ...(p[docQvKey] ?? {}), [currentUser.name]: v } })); }}
+                                onCast={v => { if (canCastOwnBallot) setGuardedAgendaMotionVotes(p => ({ ...p, [docQvKey]: { ...(p[docQvKey] ?? {}), [currentUser.name]: v } })); }}
                               />
                             )}
                           </div>
@@ -2653,8 +2686,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                               currentUserName={currentUser.name}
                               motionVotes={agendaMotionVotes}
                               onFormPatch={patch => setAgendaMotionForms(p => ({ ...p, [aKey]: { ...(p[aKey] ?? { open: false, text: "", proposedBy: "", secondedBy: "" }), ...patch } }))}
-                              onSubmitMotion={m => setAgendaItemMotions(p => [...p, m])}
-                              onCastVote={(id, opt) => setAgendaMotionVotes(p => ({ ...p, [id]: { ...(p[id] ?? {}), [currentUser.name]: opt } }))}
+                              onSubmitMotion={m => setGuardedAgendaItemMotions(p => [...p, m])}
+                              onCastVote={(id, opt) => setGuardedAgendaMotionVotes(p => ({ ...p, [id]: { ...(p[id] ?? {}), [currentUser.name]: opt } }))}
                             />
                             <div style={{ padding: "0 0.75rem 0.75rem" }}>
                               <LiveDecisionsOutcomes agendaKey={aKey} decisions={decisionItems} resolutions={resolutionItems} actions={actionItems} />
@@ -2669,7 +2702,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                             canVote={canCastOwnBallot}
                             notInProgress={ctrlStatus !== "in-progress"}
                             canRecordMeeting={canRecordMeeting}
-                            onCast={v => { if (canCastOwnBallot) setAgendaMotionVotes(p => ({ ...p, [qvKey]: { ...(p[qvKey] ?? {}), [currentUser.name]: v } })); }}
+                            onCast={v => { if (canCastOwnBallot) setGuardedAgendaMotionVotes(p => ({ ...p, [qvKey]: { ...(p[qvKey] ?? {}), [currentUser.name]: v } })); }}
                           />
                         )}
                       </div>
@@ -2984,8 +3017,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                               currentUserName={currentUser.name}
                               motionVotes={agendaMotionVotes}
                               onFormPatch={dSetForm}
-                              onSubmitMotion={m => setAgendaItemMotions(p => [...p, m])}
-                              onCastVote={(id, opt) => setAgendaMotionVotes(p => ({ ...p, [id]: { ...(p[id] ?? {}), [currentUser.name]: opt } }))}
+                              onSubmitMotion={m => setGuardedAgendaItemMotions(p => [...p, m])}
+                              onCastVote={(id, opt) => setGuardedAgendaMotionVotes(p => ({ ...p, [id]: { ...(p[id] ?? {}), [currentUser.name]: opt } }))}
                               headerTitle={
                                 <p className="clw-label" style={{ margin: 0, color: "#f59e0b", display: "flex", alignItems: "center", gap: "0.3rem" }}>
                                   <Gavel size={9} /> Motions{dItemMotions.length > 0 ? ` (${dItemMotions.length})` : ""}
@@ -3405,7 +3438,12 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
               })()}
 
               {/* ── MOTIONS & VOTING TAB ─────────────────────────────────── */}
-              {panelTab === "motions" && (
+              {panelTab === "motions" && scopedVotingRequired && (
+                hasUnavailableStudioSnapshots
+                  ? <p role="alert">Unavailable bound Studio agenda snapshot blocks voting until verified.</p>
+                  : <ScopedVotingPanel key={JSON.stringify([meetingId, votingSessionId, currentUser.id, votingAccessKey])} voting={scopedVoting} agendaId={agendaItems[activeIdx]?.key ?? ""} actorId={currentUser.id} actorName={currentUser.name} participants={baseParticipants.map(p => ({ value: p.id, label: p.name }))} />
+              )}
+              {panelTab === "motions" && !scopedVotingRequired && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", flexShrink: 0 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.25rem" }}>
                     <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.02em", margin: 0 }}>Motions & Voting</p>
@@ -3745,7 +3783,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
       )}
 
       {/* ── MODALS ───────────────────────────────────────────────────────────── */}
-      {motionOpen && (
+      {motionOpen && !scopedVotingRequired && (
         <LiveEntryModal
           title="Add Motion"
           formId="live-motion-form"
@@ -3761,7 +3799,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
         />
       )}
 
-      {voteOpen && (
+      {voteOpen && !scopedVotingRequired && (
         <LiveEntryModal
           title="Open Vote"
           formId="live-vote-form"
@@ -3906,7 +3944,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
       })()}
 
       {/* Reopen vote modal */}
-      {reopenOpen && (
+      {reopenOpen && !scopedVotingRequired && (
         <AppModal open title="Reopen Vote" onClose={() => setReopenOpen(false)} footer={
           <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.5rem" }}>
             <Button type="button" variant="ghost" size="lg" onClick={() => setReopenOpen(false)}>Cancel</Button>
