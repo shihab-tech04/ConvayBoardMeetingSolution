@@ -1004,11 +1004,11 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     return byAgenda;
   }, [interactionItems, meetingId]);
   const [agendaCommentInputs, setAgendaCommentInputs] = useState<Record<string, string>>({});
-  const [legacyAgendaItemMotions, setLegacyAgendaItemMotions] = useState<LiveMotion[]>([]);
-  const agendaItemMotions = scopedVotingRequired ? EMPTY_LIVE_MOTIONS : legacyAgendaItemMotions;
+  const [localAgendaItemMotions, setAgendaItemMotions] = useState<LiveMotion[]>([]);
+  const agendaItemMotions = scopedVotingRequired ? EMPTY_LIVE_MOTIONS : localAgendaItemMotions;
   const [agendaMotionForms, setAgendaMotionForms] = useState<Record<string, { open: boolean; text: string; proposedBy: string; secondedBy: string }>>({});
-  const [legacyAgendaMotionVotes, setLegacyAgendaMotionVotes] = useState<Record<string, Record<string, "For" | "Against" | "Abstain">>>({});
-  const agendaMotionVotes = scopedVotingRequired ? EMPTY_LOCAL_BALLOTS : legacyAgendaMotionVotes;
+  const [localAgendaMotionVotes, setAgendaMotionVotes] = useState<Record<string, Record<string, "For" | "Against" | "Abstain">>>({});
+  const agendaMotionVotes = scopedVotingRequired ? EMPTY_LOCAL_BALLOTS : localAgendaMotionVotes;
   const [activeSpeakerId, setActiveSpeakerId] = useState<string>("");
   const [docSidebarTab,  setDocSidebarTab]  = useState<"comments" | "motions" | "voting">("comments");
   const [agendaSidebarTab, setAgendaSidebarTab] = useState<"comments" | "motions" | "voting">("comments");
@@ -1038,8 +1038,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   }, [panelOpen]);
   const [panelTab, setPanelTab]       = useState<PanelTab>("agenda");
   const redirectScopedVoting = () => { setPanelTab("motions"); setPanelOpen(true); };
-  const setAgendaItemMotions: typeof setLegacyAgendaItemMotions = value => { if (scopedVotingRequired) redirectScopedVoting(); else setLegacyAgendaItemMotions(value); };
-  const setAgendaMotionVotes: typeof setLegacyAgendaMotionVotes = value => { if (scopedVotingRequired) redirectScopedVoting(); else setLegacyAgendaMotionVotes(value); };
+  const setGuardedAgendaItemMotions: typeof setAgendaItemMotions = value => { if (scopedVotingRequired) redirectScopedVoting(); else setAgendaItemMotions(value); };
+  const setGuardedAgendaMotionVotes: typeof setAgendaMotionVotes = value => { if (scopedVotingRequired) redirectScopedVoting(); else setAgendaMotionVotes(value); };
   const canViewTemplate = hasSavedTemplateMetadata(meeting) && mayViewSavedTemplate(meeting, currentUser.id, access);
   useEffect(() => { if (!canViewTemplate && panelTab === "template") setPanelTab("agenda"); }, [canViewTemplate, panelTab]);
   const [chatOpen, setChatOpen]       = useState(false);
@@ -2399,8 +2399,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                                 currentUserName={currentUser.name}
                                 motionVotes={agendaMotionVotes}
                                 onFormPatch={patch => setAgendaMotionForms(p => ({ ...p, [docAKey]: { ...(p[docAKey] ?? { open: false, text: "", proposedBy: "", secondedBy: "" }), ...patch } }))}
-                                onSubmitMotion={m => setAgendaItemMotions(p => [...p, m])}
-                                onCastVote={(id, opt) => setAgendaMotionVotes(p => ({ ...p, [id]: { ...(p[id] ?? {}), [currentUser.name]: opt } }))}
+                                onSubmitMotion={m => setGuardedAgendaItemMotions(p => [...p, m])}
+                                onCastVote={(id, opt) => setGuardedAgendaMotionVotes(p => ({ ...p, [id]: { ...(p[id] ?? {}), [currentUser.name]: opt } }))}
                               />
                             )}
 
@@ -2414,7 +2414,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                                 notInProgress={ctrlStatus !== "in-progress"}
                                 canRecordMeeting={canRecordMeeting}
                                 showMeta
-                                onCast={v => { if (canCastOwnBallot) setAgendaMotionVotes(p => ({ ...p, [docQvKey]: { ...(p[docQvKey] ?? {}), [currentUser.name]: v } })); }}
+                                onCast={v => { if (canCastOwnBallot) setGuardedAgendaMotionVotes(p => ({ ...p, [docQvKey]: { ...(p[docQvKey] ?? {}), [currentUser.name]: v } })); }}
                               />
                             )}
                           </div>
@@ -2686,8 +2686,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                               currentUserName={currentUser.name}
                               motionVotes={agendaMotionVotes}
                               onFormPatch={patch => setAgendaMotionForms(p => ({ ...p, [aKey]: { ...(p[aKey] ?? { open: false, text: "", proposedBy: "", secondedBy: "" }), ...patch } }))}
-                              onSubmitMotion={m => setAgendaItemMotions(p => [...p, m])}
-                              onCastVote={(id, opt) => setAgendaMotionVotes(p => ({ ...p, [id]: { ...(p[id] ?? {}), [currentUser.name]: opt } }))}
+                              onSubmitMotion={m => setGuardedAgendaItemMotions(p => [...p, m])}
+                              onCastVote={(id, opt) => setGuardedAgendaMotionVotes(p => ({ ...p, [id]: { ...(p[id] ?? {}), [currentUser.name]: opt } }))}
                             />
                             <div style={{ padding: "0 0.75rem 0.75rem" }}>
                               <LiveDecisionsOutcomes agendaKey={aKey} decisions={decisionItems} resolutions={resolutionItems} actions={actionItems} />
@@ -2702,7 +2702,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                             canVote={canCastOwnBallot}
                             notInProgress={ctrlStatus !== "in-progress"}
                             canRecordMeeting={canRecordMeeting}
-                            onCast={v => { if (canCastOwnBallot) setAgendaMotionVotes(p => ({ ...p, [qvKey]: { ...(p[qvKey] ?? {}), [currentUser.name]: v } })); }}
+                            onCast={v => { if (canCastOwnBallot) setGuardedAgendaMotionVotes(p => ({ ...p, [qvKey]: { ...(p[qvKey] ?? {}), [currentUser.name]: v } })); }}
                           />
                         )}
                       </div>
@@ -3017,8 +3017,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                               currentUserName={currentUser.name}
                               motionVotes={agendaMotionVotes}
                               onFormPatch={dSetForm}
-                              onSubmitMotion={m => setAgendaItemMotions(p => [...p, m])}
-                              onCastVote={(id, opt) => setAgendaMotionVotes(p => ({ ...p, [id]: { ...(p[id] ?? {}), [currentUser.name]: opt } }))}
+                              onSubmitMotion={m => setGuardedAgendaItemMotions(p => [...p, m])}
+                              onCastVote={(id, opt) => setGuardedAgendaMotionVotes(p => ({ ...p, [id]: { ...(p[id] ?? {}), [currentUser.name]: opt } }))}
                               headerTitle={
                                 <p className="clw-label" style={{ margin: 0, color: "#f59e0b", display: "flex", alignItems: "center", gap: "0.3rem" }}>
                                   <Gavel size={9} /> Motions{dItemMotions.length > 0 ? ` (${dItemMotions.length})` : ""}
