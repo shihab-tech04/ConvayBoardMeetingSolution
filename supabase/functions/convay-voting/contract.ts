@@ -3,6 +3,7 @@ export type Scope = { tenantId: string; meetingId: string; sessionId: string };
 export type Choice = 'For' | 'Against' | 'Abstain';
 export type Command =
   | { action: 'motion'; agendaId: string; title: string; wording: string; seconderId?: string | null; notes?: string; amendments?: string; votingRequired?: boolean; requestId: string }
+  | { action: 'recuse'; agendaId: string; voterId: string; requestId: string }
   | { action: 'open'; motionId: string; policyId: string; policyVersion: number; voteTitle?:string; voteNotes?:string; requestId: string }
   | { action: 'reopen'; motionId: string; policyId: string; policyVersion: number; priorRoundId: string; reason: string; voteTitle?:string; voteNotes?:string; requestId: string }
   | { action: 'cast'; roundId: string; choice: Choice; requestId: string }
@@ -29,6 +30,7 @@ export function parseRequest(raw: unknown): { scope: Scope; command: Command } |
   let valid=false;
   switch(c.action) {
     case 'motion': valid=keys(c,['action','agendaId','title','wording','seconderId','notes','requestId','amendments','votingRequired']) && identity(c.agendaId) && wording(c.title,500) && wording(c.wording,20000) && (c.seconderId===undefined || c.seconderId===null || uuid(c.seconderId)) && (c.notes===undefined || (typeof c.notes==='string' && c.notes.length<=20000)) && (c.amendments===undefined||(typeof c.amendments==='string'&&c.amendments.length<=20000)) && (c.votingRequired===undefined||typeof c.votingRequired==='boolean') && requestId(c.requestId); break;
+    case 'recuse': valid=keys(c,['action','agendaId','voterId','requestId']) && identity(c.agendaId) && uuid(c.voterId) && requestId(c.requestId); break;
     case 'open': case 'reopen': valid=keys(c,c.action==='open'?['action','motionId','policyId','policyVersion','requestId','voteTitle','voteNotes']:['action','motionId','policyId','policyVersion','priorRoundId','reason','requestId','voteTitle','voteNotes']) && uuid(c.motionId) && identity(c.policyId) && integer(c.policyVersion) && c.policyVersion>0 && (c.voteTitle===undefined||wording(c.voteTitle,500)) && (c.voteNotes===undefined||(typeof c.voteNotes==='string'&&c.voteNotes.length<=20000)) && requestId(c.requestId) && (c.action==='open' || (uuid(c.priorRoundId) && wording(c.reason,2000))); break;
     case 'cast': valid=keys(c,['action','roundId','choice','requestId']) && uuid(c.roundId) && choice(c.choice) && requestId(c.requestId); break;
     case 'close': valid=keys(c,['action','roundId','requestId']) && uuid(c.roundId) && requestId(c.requestId); break;
@@ -56,6 +58,7 @@ export function projectReceipt(raw: unknown, scope: Scope, c: Command): Record<s
   if(c.action==='workspace') return projectWorkspace(raw,scope);
   if(c.action==='archive') return projectArchive(raw,scope);
   if(c.action==='motion') return uuid(raw.motionId)?{...base,motionId:raw.motionId}:null;
+  if(c.action==='recuse') return raw.agendaId===c.agendaId && raw.voterId===c.voterId && raw.recorded===true && typeof raw.replayed==='boolean'?{...base,agendaId:c.agendaId,voterId:c.voterId,recorded:true,replayed:raw.replayed}:null;
   if(c.action==='open'||c.action==='reopen') return uuid(raw.roundId)?{...base,roundId:raw.roundId}:null;
   if(raw.roundId!==c.roundId) return null;
   if(c.action==='cast') return raw.recorded===true && typeof raw.replayed==='boolean'?{...base,roundId:c.roundId,recorded:true,replayed:raw.replayed}:null;
@@ -82,7 +85,7 @@ export function projectReceipt(raw: unknown, scope: Scope, c: Command): Record<s
 export type MotionView={motionId:string;agendaId:string;title:string;wording:string;proposerId:string;seconderId:string|null;notes:string;amendments:string;votingRequired:boolean;createdAt:string};
 export type PolicyView={policyId:string;version:number;method:'Open'|'Secret Ballot';numerator:number;denominator:number;basis:'decisive'|'cast'|'electorate';comparison:'gt'|'gte';seconderRequired:boolean;reopenAllowed:boolean};
 export type RoundView={roundId:string;motionId:string;round:number;state:'Open'|'Closed';method:'Open'|'Secret Ballot';policyId:string;policyVersion:number;priorRound:string|null;reopenReason:string|null;myRecorded:boolean;voteTitle?:string;voteNotes?:string;canCast:boolean;reopenAllowed:boolean;for?:number;against?:number;abstain?:number;outcome?:'Passed'|'Rejected'|null;ballots?:{voter:string;choice:Choice}[]};
-export type WorkspaceView=Scope&{motions:MotionView[];rounds:RoundView[];policies:PolicyView[];eligibleAgendaIds:string[];canManage:boolean;quorumMet:boolean};
+export type WorkspaceView=Scope&{motions:MotionView[];rounds:RoundView[];policies:PolicyView[];recusals:{agendaId:string;voterId:string}[];eligibleAgendaIds:string[];canManage:boolean;quorumMet:boolean};
 const string=(x:unknown):x is string=>typeof x==='string';
 const date=(x:unknown):x is string=>string(x)&&Number.isFinite(Date.parse(x));
 function policy(x:unknown):PolicyView|null {
@@ -97,7 +100,9 @@ function motion(x:unknown):MotionView|null {
 const nestedScopeMatches=(row:Record<string,unknown>,scope:Scope):boolean =>
  (['tenantId','meetingId','sessionId'] as const).every(key=>!Object.prototype.hasOwnProperty.call(row,key)||row[key]===scope[key]);
 function projectWorkspace(raw:Record<string,unknown>,scope:Scope):WorkspaceView|null {
- if(!Array.isArray(raw.motions)||!Array.isArray(raw.rounds)||!Array.isArray(raw.policies)||typeof raw.canManage!=='boolean'||typeof raw.quorumMet!=='boolean'||!Array.isArray(raw.eligibleAgendaIds)||!raw.eligibleAgendaIds.every(identity))return null;
+ if(!Array.isArray(raw.motions)||!Array.isArray(raw.rounds)||!Array.isArray(raw.policies)||!Array.isArray(raw.recusals)||!raw.recusals.every(r=>record(r)&&nestedScopeMatches(r,scope)&&identity(r.agendaId)&&uuid(r.voterId))||typeof raw.canManage!=='boolean'||typeof raw.quorumMet!=='boolean'||!Array.isArray(raw.eligibleAgendaIds)||!raw.eligibleAgendaIds.every(identity))return null;
+ const recusals=raw.recusals.map(r=>({agendaId:r.agendaId as string,voterId:r.voterId as string}));
+ if(!unique(recusals.map(r=>`${r.agendaId}:${r.voterId.toLowerCase()}`)))return null;
  if(!raw.motions.every(m=>record(m)&&nestedScopeMatches(m,scope))||!raw.policies.every(p=>record(p)&&nestedScopeMatches(p,scope)))return null;
  const motions=raw.motions.map(motion),policies=raw.policies.map(policy);
  if(motions.some(x=>!x)||policies.some(x=>!x))return null;
@@ -111,7 +116,7 @@ function projectWorkspace(raw:Record<string,unknown>,scope:Scope):WorkspaceView|
  if(rounds.some(x=>!x)||rounds.filter(r=>r?.state==='Open').length>1||rounds.some(r=>!motions.some(m=>m?.motionId===r?.motionId)))return null;
  const verifiedRounds=rounds as RoundView[];
  if(!unique(verifiedRounds.map(r=>r.roundId.toLowerCase()))||!unique(verifiedRounds.map(r=>`${r.motionId.toLowerCase()}:${r.round}`)))return null;
- return {...scope,motions:motions as MotionView[],policies:policies as PolicyView[],rounds:rounds as RoundView[],eligibleAgendaIds:raw.eligibleAgendaIds as string[],canManage:raw.canManage,quorumMet:raw.quorumMet};
+ return {...scope,motions:motions as MotionView[],policies:policies as PolicyView[],rounds:rounds as RoundView[],recusals,eligibleAgendaIds:raw.eligibleAgendaIds as string[],canManage:raw.canManage,quorumMet:raw.quorumMet};
 }
 function projectArchive(raw:Record<string,unknown>,scope:Scope):Record<string,unknown>|null {
  if(!Array.isArray(raw.rounds))return null;
@@ -140,6 +145,7 @@ export function confirmsVotingMutation(scope:Scope,actorId:string,command:Voting
   const m=workspace.motions.find(m=>m.motionId===receipt.motionId);
   return !!m&&m.proposerId===actorId&&m.agendaId===command.agendaId&&m.title===command.title&&m.wording===command.wording&&m.seconderId===(command.seconderId??null)&&m.notes===(command.notes??'')&&m.amendments===(command.amendments??'')&&m.votingRequired===(command.votingRequired??true);
  }
+ if(command.action==='recuse')return receipt.recorded===true&&workspace.recusals.some(r=>r.agendaId===command.agendaId&&r.voterId===command.voterId);
  const r=workspace.rounds.find(r=>r.roundId===receipt.roundId);
  if(!r)return false;
  if(command.action==='cast')return r.roundId===command.roundId&&receipt.recorded===true&&r.myRecorded;

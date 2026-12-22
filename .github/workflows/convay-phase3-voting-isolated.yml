@@ -37,6 +37,7 @@ jobs:
       - name: Execute independent concurrent PostgreSQL sessions
         run: |
           docker exec convay-voting psql -X -v ON_ERROR_STOP=1 -U postgres -d fixture -f /workspace/supabase/tests/live_voting_transaction/race_setup.sql
+          docker exec convay-voting psql -X -v ON_ERROR_STOP=1 -U postgres -d fixture -f /workspace/supabase/tests/live_voting_transaction/recusal_matrix.sql
           bash supabase/tests/live_voting_transaction/races.sh
       - name: Execute service-only scoped voting RPC with synthetic Auth sessions
         run: docker exec convay-voting psql -X -v ON_ERROR_STOP=1 -U postgres -d fixture -f /workspace/supabase/tests/live_voting_transaction/gateway_matrix.sql

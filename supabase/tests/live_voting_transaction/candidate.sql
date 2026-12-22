@@ -22,6 +22,14 @@ create table convay_private.vote_recusal_scope (
   agenda_id text not null, voter_id uuid not null,
   primary key(tenant_id,meeting_id,session_id,agenda_id,voter_id)
 );
+-- Recusal requests are append-only receipts. A retry must not create a second
+-- event, and a request ID cannot be repurposed for another participant/agenda.
+create table convay_private.vote_recusal_receipts (
+  tenant_id uuid not null, actor_id uuid not null, request_id text not null,
+  meeting_id text not null, session_id text not null, agenda_id text not null,
+  voter_id uuid not null, created_at timestamptz not null default clock_timestamp(),
+  primary key(tenant_id,actor_id,request_id)
+);
 create table convay_private.vote_motions (
   tenant_id uuid not null, meeting_id text not null, session_id text not null,
   motion_id uuid not null default gen_random_uuid(), agenda_id text not null,
@@ -73,7 +81,7 @@ create table convay_private.vote_named_ballots (
   primary key(tenant_id,round_id,voter_id),
   foreign key(tenant_id,round_id,voter_id) references convay_private.vote_participation(tenant_id,round_id,voter_id)
 );
-do $$declare t text; begin foreach t in array array['vote_policy_versions','vote_recusal_scope','vote_motions','vote_rounds','vote_electorate','vote_participation','vote_named_ballots'] loop
+do $$declare t text; begin foreach t in array array['vote_policy_versions','vote_recusal_scope','vote_recusal_receipts','vote_motions','vote_rounds','vote_electorate','vote_participation','vote_named_ballots'] loop
   execute format('alter table convay_private.%I enable row level security',t);
   execute format('revoke all on convay_private.%I from public,anon,authenticated,service_role',t);
 end loop; end$$;
@@ -124,6 +132,93 @@ $$;
 create function convay_private.vote_request(p_request text) returns void language plpgsql set search_path='' as $$begin
  if p_request is null or p_request !~ '^[A-Za-z0-9_-]{16,128}$' then raise exception 'Invalid request identity' using errcode='22023';end if;
 end$$;
+-- A meeting-wide quorum is not sufficient for an agenda from which members
+-- have recused. Retain the existing configured threshold and deduct present
+-- recused quorum members. Do not infer missing role or quorum rules.
+create function convay_private.vote_agenda_quorum(p_tenant uuid,p_meeting text,p_session text,p_agenda text)
+returns boolean language plpgsql stable security definer set search_path='' as $$
+declare q convay_private.live_quorum_snapshots%rowtype; meeting jsonb; rule jsonb;
+  excluded integer; required_roles text[] := array[]::text[]; role_name text;
+begin
+ select * into q from convay_private.live_quorum_snapshots
+   where tenant_id=p_tenant and meeting_id=p_meeting and session_id=p_session and met=true;
+ if not found or q.required<=0 then return false;end if;
+ if not exists(select 1 from convay_private.vote_recusal_scope r where r.tenant_id=p_tenant
+   and r.meeting_id=p_meeting and r.session_id=p_session and r.agenda_id=p_agenda) then return true;end if;
+ select x.payload into meeting from public.convay_entity_records x where x.tenant_id=p_tenant
+   and x.entity_key='bms.meetings' and coalesce(nullif(x.payload->>'meeting_id',''),x.record_id)=p_meeting;
+ select x.payload into rule from public.convay_entity_records x where x.tenant_id=p_tenant
+   and x.entity_key='bms.quorumrules' and x.payload->>'status'='Active'
+   and (x.payload->>'meeting_id'=p_meeting or (nullif(x.payload->>'meeting_id','') is null and
+     (x.payload->>'governance_body_id'=meeting->>'committee' or x.payload->>'body_name'=meeting->>'committee'
+       or exists(select 1 from public.convay_entity_records g where g.tenant_id=p_tenant
+         and g.entity_key='bms.governanceBodies' and x.payload->>'governance_body_id' in (g.record_id,g.payload->>'body_id')
+         and meeting->>'committee' in (g.record_id,g.payload->>'body_id',g.payload->>'body_name')))))
+   order by (x.payload->>'meeting_id'=p_meeting) desc,x.record_id limit 1;
+ if rule is null or rule->>'rule_type'='role_based' then return false;end if;
+ select count(distinct r.voter_id) into excluded from convay_private.vote_recusal_scope r
+ join public.convay_entity_records l on l.tenant_id=p_tenant and l.entity_key='bms.meetingParticipantLinks'
+   and l.payload->>'meeting_id'=p_meeting and l.payload->>'user_id'=r.voter_id::text and l.payload->>'quorum_eligible'='true'
+ join public.convay_entity_records a on a.tenant_id=p_tenant and a.entity_key='bms.attendance'
+   and a.payload->>'meeting_id'=p_meeting and a.payload->>'live_session_id'=p_session and a.payload->>'participant_id'=r.voter_id::text
+ where r.tenant_id=p_tenant and r.meeting_id=p_meeting and r.session_id=p_session and r.agenda_id=p_agenda
+   and a.payload->>'attendance_status' in ('Present','Temporarily Away')
+   and (rule->>'count_virtual_attendance' is distinct from 'false' or a.payload->>'attendance_mode'='In-Person');
+ if pg_catalog.jsonb_typeof(rule->'required_roles')='array' then
+   select coalesce(pg_catalog.array_agg(value),array[]::text[]) into required_roles
+     from pg_catalog.jsonb_array_elements_text(rule->'required_roles') as roles(value);
+ elsif pg_catalog.jsonb_typeof(rule->'required_roles')='string' then
+   required_roles:=pg_catalog.string_to_array(rule->>'required_roles',',');
+ end if;
+ foreach role_name in array required_roles loop
+   if pg_catalog.btrim(role_name)<>'' and not exists(
+     select 1 from public.convay_entity_records l
+     join public.convay_entity_records a on a.tenant_id=p_tenant and a.entity_key='bms.attendance'
+       and a.payload->>'meeting_id'=p_meeting and a.payload->>'live_session_id'=p_session and a.payload->>'participant_id'=l.payload->>'user_id'
+       and a.payload->>'attendance_status' in ('Present','Temporarily Away')
+     where l.tenant_id=p_tenant and l.entity_key='bms.meetingParticipantLinks' and l.payload->>'meeting_id'=p_meeting
+       and l.payload->>'participant_type'=pg_catalog.btrim(role_name)
+       and not exists(select 1 from convay_private.vote_recusal_scope r where r.tenant_id=p_tenant and r.meeting_id=p_meeting
+         and r.session_id=p_session and r.agenda_id=p_agenda and r.voter_id::text=l.payload->>'user_id')
+   ) then return false;end if;
+ end loop;
+ return q.present-excluded>=q.required;
+end$$;
+
+-- Only the participant or an assigned attendance manager can record a
+-- recusal. Restoration remains unavailable until its review policy exists.
+create function convay_private.vote_recuse(p_tenant uuid,p_meeting text,p_session text,p_agenda text,p_voter uuid,p_request text)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare mid text; actor uuid:=auth.uid(); m public.convay_entity_records%rowtype;
+  prior convay_private.vote_recusal_receipts%rowtype;
+begin
+ perform convay_private.vote_request(p_request);
+ mid:=convay_private.vote_scope(p_tenant,p_meeting,p_session,false,false);
+ select * into strict m from public.convay_entity_records x where x.tenant_id=p_tenant and x.entity_key='bms.meetings'
+   and coalesce(nullif(x.payload->>'meeting_id',''),x.record_id)=mid;
+ if p_voter is null or (actor<>p_voter and (convay_private.has_permission('mtg_attendance') is distinct from true
+   or convay_private.is_meeting_leader(actor,m.payload,m.created_by) is distinct from true)) then
+   raise exception 'Recusal permission denied' using errcode='42501';end if;
+ if (select count(*) from public.convay_entity_records l where l.tenant_id=p_tenant and l.entity_key='bms.meetingParticipantLinks'
+     and l.payload->>'meeting_id'=mid and l.payload->>'user_id'=p_voter::text)<>1
+   or not exists(select 1 from convay_private.tenant_memberships tm join public.user_profiles u on u.user_id=tm.user_id
+     where tm.tenant_id=p_tenant and tm.user_id=p_voter and tm.membership_state='active' and tm.revoked_at is null and u.account_status='active')
+   or not exists(select 1 from public.convay_entity_records l where l.tenant_id=p_tenant and l.entity_key='bms.meetingAgendaLinks'
+     and l.payload->>'meeting_id'=mid and l.payload->>'agenda_id'=p_agenda)
+   or not exists(select 1 from public.convay_entity_records a where a.tenant_id=p_tenant and a.entity_key='bms.agenda'
+     and (a.record_id=p_agenda or a.payload->>'agenda_id'=p_agenda)) then
+   raise exception 'Recusal scope unavailable' using errcode='42501';end if;
+ select * into prior from convay_private.vote_recusal_receipts where tenant_id=p_tenant and actor_id=actor and request_id=p_request;
+ if found then
+   if (prior.meeting_id,prior.session_id,prior.agenda_id,prior.voter_id) is distinct from (mid,p_session,p_agenda,p_voter)
+     then raise exception 'Request already used' using errcode='23505';end if;
+   return jsonb_build_object('agendaId',p_agenda,'voterId',p_voter,'recorded',true,'replayed',true);
+ end if;
+ insert into convay_private.vote_recusal_scope values(p_tenant,mid,p_session,p_agenda,p_voter) on conflict do nothing;
+ insert into convay_private.vote_recusal_receipts(tenant_id,actor_id,request_id,meeting_id,session_id,agenda_id,voter_id)
+   values(p_tenant,actor,p_request,mid,p_session,p_agenda,p_voter);
+ return jsonb_build_object('agendaId',p_agenda,'voterId',p_voter,'recorded',true,'replayed',false);
+end$$;
 create function convay_private.vote_create_motion(p_tenant uuid,p_meeting text,p_session text,p_agenda text,p_title text,p_wording text,p_seconder uuid,p_notes text,p_request text,p_amendments text default '',p_voting_required boolean default true) returns uuid
 language plpgsql security definer set search_path='' as $$
 declare mid text; m convay_private.vote_motions%rowtype; actor uuid:=auth.uid();begin
@@ -134,6 +229,7 @@ declare mid text; m convay_private.vote_motions%rowtype; actor uuid:=auth.uid();
   if found then
     if (m.agenda_id,m.title,m.wording,m.seconder,m.notes,m.amendments,m.voting_required) is distinct from (p_agenda,p_title,p_wording,p_seconder,coalesce(p_notes,''),coalesce(p_amendments,''),p_voting_required) then raise exception 'Request already used' using errcode='23505';end if;return m.motion_id;
   end if;
+  if not convay_private.vote_agenda_quorum(p_tenant,mid,p_session,p_agenda) then raise exception 'Agenda quorum required' using errcode='42501';end if;
   insert into convay_private.vote_motions(tenant_id,meeting_id,session_id,agenda_id,title,wording,proposer,seconder,notes,create_request,amendments,voting_required)
   values(p_tenant,mid,p_session,p_agenda,p_title,p_wording,actor,p_seconder,coalesce(p_notes,''),p_request,coalesce(p_amendments,''),p_voting_required) returning * into m;return m.motion_id;
 end$$;
@@ -148,6 +244,7 @@ declare mid text; m convay_private.vote_motions%rowtype; p convay_private.vote_p
   if not found then raise exception 'Approved versioned policy required' using errcode='42501';end if;
   select * into r from convay_private.vote_rounds where tenant_id=p_tenant and meeting_id=mid and session_id=p_session and opened_by=actor and open_request=p_request;
   if found then if (r.motion_id,r.policy_id,r.policy_version,r.prior_round,r.reopen_reason,r.vote_title,r.vote_notes) is distinct from (p_motion,p_policy,p_version,p_prior,p_reason,coalesce(nullif(p_vote_title,''),m.title),coalesce(p_vote_notes,'')) then raise exception 'Request already used' using errcode='23505';end if;return r.round_id;end if;
+  if not convay_private.vote_agenda_quorum(p_tenant,mid,p_session,m.agenda_id) then raise exception 'Agenda quorum required' using errcode='42501';end if;
   if p.seconder_required and m.seconder is null then raise exception 'Seconding required by policy' using errcode='23514';end if;
   if p_prior is not null then
     select * into prior from convay_private.vote_rounds where tenant_id=p_tenant and motion_id=p_motion and round_id=p_prior and meeting_id=mid and session_id=p_session for update;
@@ -178,6 +275,7 @@ declare mid text; r convay_private.vote_rounds%rowtype; m convay_private.vote_mo
     return jsonb_build_object('roundId',p_round,'recorded',true,'replayed',true);
   end if;
   perform convay_private.vote_scope(p_tenant,p_meeting,p_session,false,true);
+  if not convay_private.vote_agenda_quorum(p_tenant,mid,p_session,m.agenda_id) then raise exception 'Agenda quorum required' using errcode='42501';end if;
   if r.state<>'Open' then raise exception 'Round closed' using errcode='23514';end if;
   insert into convay_private.vote_participation values(p_tenant,p_round,actor,p_request);
   if p.method='Open' then insert into convay_private.vote_named_ballots(tenant_id,round_id,voter_id,choice) values(p_tenant,p_round,actor,p_choice);end if;
@@ -193,8 +291,16 @@ declare mid text; r convay_private.vote_rounds%rowtype; p convay_private.vote_po
   if r.state='Closed' then if r.close_request=p_request and r.closed_by=actor then return r.outcome;end if;raise exception 'Round already closed' using errcode='23514';end if;
   perform convay_private.vote_scope(p_tenant,p_meeting,p_session,true,true);
   select * into p from convay_private.vote_policy_versions where tenant_id=p_tenant and policy_id=r.policy_id and version=r.policy_version;
+  select agenda_id into strict agenda from convay_private.vote_motions where tenant_id=p_tenant and motion_id=r.motion_id;
+  if not convay_private.vote_agenda_quorum(p_tenant,mid,p_session,agenda) then raise exception 'Agenda quorum required' using errcode='42501';end if;
+  -- A recusal recorded after a ballot must never silently contribute to an
+  -- outcome. Reconciliation needs an approved policy; do not guess or alter
+  -- a secret ballot. This applies even when other rechecks are disabled.
+  if exists(select 1 from convay_private.vote_participation b join convay_private.vote_recusal_scope x
+    on x.tenant_id=b.tenant_id and x.meeting_id=mid and x.session_id=p_session and x.agenda_id=agenda and x.voter_id=b.voter_id
+    where b.tenant_id=p_tenant and b.round_id=p_round) then
+    raise exception 'Recorded ballot requires recusal review' using errcode='42501';end if;
   if p.recheck_at_close then
-    select agenda_id into strict agenda from convay_private.vote_motions where tenant_id=p_tenant and motion_id=r.motion_id;
     if exists(select 1 from convay_private.vote_participation b where b.tenant_id=p_tenant and b.round_id=p_round and not convay_private.vote_eligible(p_tenant,mid,p_session,agenda,b.voter_id)) then raise exception 'Previously recorded voter no longer eligible; policy review required' using errcode='42501';end if;
   end if;
   total:=r.for_count+r.against_count+r.abstain_count;
@@ -217,7 +323,7 @@ declare mid text; r convay_private.vote_rounds%rowtype; p convay_private.vote_po
   return result;
 end$$;
 -- Do not expose private candidate via any browser, service-role or Data API.
-do $$declare f record;begin for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='convay_private' and p.proname in ('vote_scope','vote_eligible','vote_request','vote_create_motion','vote_open','vote_cast','vote_close','vote_read') loop execute format('revoke all on function %s from public,anon,authenticated,service_role',f.sig);end loop;end$$;
+do $$declare f record;begin for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='convay_private' and p.proname in ('vote_scope','vote_eligible','vote_request','vote_agenda_quorum','vote_recuse','vote_create_motion','vote_open','vote_cast','vote_close','vote_read') loop execute format('revoke all on function %s from public,anon,authenticated,service_role',f.sig);end loop;end$$;
 -- Immutable policy versions and closed rounds. Administrative issuance is a
 -- separate protected contract, not an inferred policy approval.
 create function convay_private.vote_immutable_version() returns trigger language plpgsql set search_path='' as $$begin
