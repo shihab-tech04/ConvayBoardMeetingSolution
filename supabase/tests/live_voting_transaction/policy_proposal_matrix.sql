@@ -22,11 +22,11 @@ begin
  begin perform public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00002',p);raise exception 'Stale revision accepted';exception when serialization_failure then n:=n+1;end;
  x:=public.convay_prepare_voting_policy(a,'POLICY-1',1,'proposal_request_00002',p||'{"min_cast":2}'::jsonb);
  if x->>'revision'<>'2' or x->>'status'<>'Draft' then raise exception 'Next proposal revision missing';end if;n:=n+1;
- if has_table_privilege('authenticated','convay_private.vote_policy_proposals','select') or has_function_privilege('anon','public.convay_prepare_voting_policy(uuid,text,integer,text,jsonb)','execute') then raise exception 'Policy proposal authority exposed';end if;n:=n+1;
  raise notice '% policy proposal checks PASS',n;
 end $test$;
 reset role;
 do $$begin
+ if has_table_privilege('authenticated','convay_private.vote_policy_proposals','select') or has_function_privilege('anon','public.convay_prepare_voting_policy(uuid,text,integer,text,jsonb)','execute') then raise exception 'Policy proposal authority exposed';end if;
  if exists(select 1 from convay_private.vote_policy_versions where policy_id='POLICY-1') then raise exception 'Unsigned proposal became an approved policy';end if;
  if (select count(*) from convay_private.vote_policy_proposals where policy_id='POLICY-1')<>2 then raise exception 'Proposal history missing';end if;
  begin update convay_private.vote_policy_proposals set parameters='{}'::jsonb where policy_id='POLICY-1';raise exception 'Proposal mutation accepted';exception when insufficient_privilege then null;end;
