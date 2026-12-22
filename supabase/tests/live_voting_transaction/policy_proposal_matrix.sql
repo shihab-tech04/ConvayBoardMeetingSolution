@@ -5,7 +5,7 @@ set local role authenticated;
 do $test$
 declare a uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';b uuid:='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
  h uuid:='11111111-1111-4111-8111-111111111111';v uuid:='22222222-2222-4222-8222-222222222222';
- p jsonb:='{"method":"Secret Ballot","numerator":1,"denominator":2,"basis":"cast","comparison":"gt","min_cast":1,"reopen_allowed":false,"seconder_required":true,"recheck_at_close":true,"visible_live_tally":false,"visible_named_ballots":false}';
+ p jsonb:='{"method":"Secret Ballot","numerator":1,"denominator":2,"basis":"cast","comparison":"gt","min_cast":1,"reopen_allowed":false,"seconder_required":true,"recheck_at_close":true,"visible_live_tally":false,"visible_named_ballots":false,"applicable_to":"Fixture board","eligible_voters":"Fixture eligible members"}';
  x jsonb;n integer:=0;
 begin
  perform set_config('request.jwt.claim.sub',v::text,true);
@@ -14,6 +14,7 @@ begin
  begin perform public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00001',p||'{"method":"Unsupported"}'::jsonb);raise exception 'Untested method accepted';exception when invalid_parameter_value then n:=n+1;end;
  begin perform public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00001',p||'{"visible_live_tally":true}'::jsonb);raise exception 'Secret live tally accepted';exception when invalid_parameter_value then n:=n+1;end;
  begin perform public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00001',p||'{"approval_ref":"forged"}'::jsonb);raise exception 'Caller injected approval';exception when invalid_parameter_value then n:=n+1;end;
+ begin perform public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00001',p- 'eligible_voters');raise exception 'Missing eligibility accepted';exception when invalid_parameter_value then n:=n+1;end;
  x:=public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00001',p);
  if x->>'status'<>'Draft' or x->>'revision'<>'1' or x->>'replayed'<>'false' then raise exception 'Proposal not saved as draft';end if;n:=n+1;
  x:=public.convay_prepare_voting_policy(a,'POLICY-1',0,'proposal_request_00001',p);

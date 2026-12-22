@@ -1,6 +1,8 @@
 -- Disposable candidate only. A proposal is not an approved voting policy.
 -- No proposal is copied into vote_policy_versions, selected by a ballot, or
 -- treated as signed governance evidence. Issuance needs a verified approval.
+-- Applicability and eligible-voter text is preserved for review only; it is
+-- never interpreted as an enforceable rule by this draft-only candidate.
 create table convay_private.vote_policy_proposals (
   tenant_id uuid not null, policy_id text not null, revision integer not null check(revision>0),
   submitted_by uuid not null, request_id text not null, expected_revision integer not null,
@@ -15,7 +17,7 @@ for each row execute function convay_private.vote_immutable_version();
 create function public.convay_prepare_voting_policy(p_tenant uuid,p_policy text,p_expected_revision integer,p_request text,p_parameters jsonb)
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare actor uuid:=auth.uid(); prior convay_private.vote_policy_proposals%rowtype;
- current_revision integer; next_revision integer; required text[]:=array['method','numerator','denominator','basis','comparison','min_cast','reopen_allowed','seconder_required','recheck_at_close','visible_live_tally','visible_named_ballots'];
+ current_revision integer; next_revision integer; required text[]:=array['method','numerator','denominator','basis','comparison','min_cast','reopen_allowed','seconder_required','recheck_at_close','visible_live_tally','visible_named_ballots','applicable_to','eligible_voters'];
 begin
  if actor is null or (select count(*) from public.user_profiles u where u.account_role='super_admin' and u.account_status='active')<>1 then
    raise exception 'Sole active platform administrator required' using errcode='42501';end if;
@@ -27,7 +29,8 @@ begin
    raise exception 'Invalid voting policy proposal' using errcode='22023';end if;
  if p_parameters->>'method' not in ('Open','Secret Ballot') or p_parameters->>'basis' not in ('decisive','cast','electorate')
    or p_parameters->>'comparison' not in ('gt','gte')
-   or exists(select 1 from unnest(array['method','basis','comparison']) k where jsonb_typeof(p_parameters->k)<>'string')
+   or exists(select 1 from unnest(array['method','basis','comparison','applicable_to','eligible_voters']) k where jsonb_typeof(p_parameters->k)<>'string')
+   or length(btrim(p_parameters->>'applicable_to')) not between 1 and 500 or length(btrim(p_parameters->>'eligible_voters')) not between 1 and 500
    or exists(select 1 from unnest(array['numerator','denominator','min_cast']) k where jsonb_typeof(p_parameters->k)<>'number' or p_parameters->>k !~ '^[0-9]{1,5}$')
    or exists(select 1 from unnest(array['reopen_allowed','seconder_required','recheck_at_close','visible_live_tally','visible_named_ballots']) k where jsonb_typeof(p_parameters->k)<>'boolean') then
    raise exception 'Unsupported voting policy proposal' using errcode='22023';end if;

@@ -193,7 +193,7 @@ for table in ("vote_participation","vote_named_ballots","vote_rounds"):
 # save a proposal. A proposal never creates an approved voting version.
 policy_tenant=rid()
 sql(f"insert into convay_private.tenants(id,display_name,lifecycle_state) values ('{policy_tenant}','Local policy fixture','active');")
-proposal={"p_tenant":policy_tenant,"p_policy":"LOCAL-POLICY","p_expected_revision":0,"p_request":"local_policy_request_01","p_parameters":{"method":"Open","numerator":1,"denominator":2,"basis":"cast","comparison":"gt","min_cast":1,"reopen_allowed":False,"seconder_required":False,"recheck_at_close":True,"visible_live_tally":False,"visible_named_ballots":False}}
+proposal={"p_tenant":policy_tenant,"p_policy":"LOCAL-POLICY","p_expected_revision":0,"p_request":"local_policy_request_01","p_parameters":{"method":"Open","numerator":1,"denominator":2,"basis":"cast","comparison":"gt","min_cast":1,"reopen_allowed":False,"seconder_required":False,"recheck_at_close":True,"visible_live_tally":False,"visible_named_ballots":False,"applicable_to":"Local fixture board","eligible_voters":"Local fixture members"}}
 denied=rpc("convay_prepare_voting_policy",at,proposal,expected=(403,))
 assert denied.get("code")=="42501"
 saved=rpc("convay_prepare_voting_policy",rt,proposal)
