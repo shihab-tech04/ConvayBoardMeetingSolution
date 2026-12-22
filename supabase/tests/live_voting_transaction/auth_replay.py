@@ -157,7 +157,7 @@ assert hosted_template["verify_lifecycle"](migrations, sql)
 
 # Install staged voting files only in this isolated full-schema replay.
 # No synthetic replacement of Auth, registry, tenant, permission, or RLS functions.
-for name in ("attendance_dependency_fixture.sql","candidate.sql","release_guard.sql","projections.sql","gateway.sql"):
+for name in ("attendance_dependency_fixture.sql","candidate.sql","policy_proposals.sql","release_guard.sql","projections.sql","gateway.sql"):
     sql((ROOT/"supabase/tests/live_voting_transaction"/name).read_text())
 sql("NOTIFY pgrst,'reload schema';")
 rt=login(root)
@@ -189,6 +189,20 @@ for token in (rt,at,anon):
     assert e.get("code") in ("42501","PGRST202"), "Direct browser command unexpectedly exposed"
 for table in ("vote_participation","vote_named_ballots","vote_rounds"):
     assert sql(f"select has_table_privilege('authenticated','convay_private.{table}','SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('service_role','convay_private.{table}','SELECT,INSERT,UPDATE,DELETE');",tuples=True)=="f"
+# Real local Auth, not a synthetic JWT: only the active platform root can
+# save a proposal. A proposal never creates an approved voting version.
+policy_tenant=rid()
+sql(f"insert into convay_private.tenants(id,display_name,lifecycle_state) values ('{policy_tenant}','Local policy fixture','active');")
+proposal={"p_tenant":policy_tenant,"p_policy":"LOCAL-POLICY","p_expected_revision":0,"p_request":"local_policy_request_01","p_parameters":{"method":"Open","numerator":1,"denominator":2,"basis":"cast","comparison":"gt","min_cast":1,"reopen_allowed":False,"seconder_required":False,"recheck_at_close":True,"visible_live_tally":False,"visible_named_ballots":False}}
+denied=rpc("convay_prepare_voting_policy",at,proposal,expected=(403,))
+assert denied.get("code")=="42501"
+saved=rpc("convay_prepare_voting_policy",rt,proposal)
+assert saved["status"]=="Draft" and saved["revision"]==1 and saved["replayed"] is False
+retry=rpc("convay_prepare_voting_policy",rt,proposal)
+assert retry["revision"]==1 and retry["replayed"] is True
+assert sql(f"select count(*) from convay_private.vote_policy_versions where tenant_id='{policy_tenant}' and policy_id='LOCAL-POLICY';",tuples=True)=="0"
+assert sql("select has_table_privilege('authenticated','convay_private.vote_policy_proposals','SELECT,INSERT,UPDATE,DELETE');",tuples=True)=="f"
+print("VT_POLICY_DRAFT_REAL_AUTH_PASS: root-only draft, idempotent retry, no approved policy",flush=True)
 deny({**args,"p_auth_session_id":vs},"Authenticated session unavailable")
 deny(args,"Transactional voting not activated")
 # A read uses the real persisted Auth identity and the actual tenant membership

@@ -12,7 +12,9 @@ begin
  select count(*) into row_count from convay_private.vote_participation where tenant_id=t and round_id=r;
  if row_count<>2 then raise exception 'Durable participation mismatch';end if;
  if exists(select 1 from convay_private.vote_named_ballots where tenant_id=t and round_id=r) then raise exception 'Persisted secret choice leak';end if;
- foreach tbl in array array['vote_policy_versions','vote_recusal_scope','vote_motions','vote_rounds','vote_electorate','vote_participation','vote_named_ballots'] loop
+ if not exists(select 1 from convay_private.vote_recusal_scope where tenant_id=t and meeting_id='MTG-SHARED' and session_id='SES-A' and agenda_id='AG-1' and voter_id='33333333-3333-4333-8333-333333333333')
+   or not exists(select 1 from convay_private.vote_recusal_receipts where tenant_id=t and request_id='bridge_recusal_000001') then raise exception 'Durable recusal or receipt missing';end if;
+ foreach tbl in array array['vote_policy_versions','vote_policy_proposals','vote_recusal_scope','vote_recusal_receipts','vote_motions','vote_rounds','vote_electorate','vote_participation','vote_named_ballots'] loop
   if not exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='convay_private' and c.relname=tbl and c.relrowsecurity) then raise exception 'Private ballot RLS absent';end if;
   foreach role_name in array array['anon','authenticated','service_role'] loop
     if has_table_privilege(role_name,'convay_private.'||tbl,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE') then raise exception 'Direct private ballot privilege';end if;
