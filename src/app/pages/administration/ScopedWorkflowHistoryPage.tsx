@@ -84,7 +84,8 @@ export function ScopedWorkflowHistoryPage() {
   if (scopeError) return <section role="alert">{scopeError} <button onClick={() => setScopeRetry(v => v + 1)}>Retry</button></section>;
   if (!scopes?.length) return <p role="status">No authorized workflow workspace is available.</p>;
   const cfg: PageCfg = {
-    title: "Workflow History", desc: "Recorded configuration changes and authorized Agenda review events. Dates use UTC.",
+    title: "Workflow History", entityPlural: "workflow events",
+    desc: "Recorded configuration changes and authorized Agenda review events. Dates use UTC.",
     cols: [fc("history_id", "Event ID"), fc("workflow_name", "Workflow"), fc("entity_type", "Entity"),
       fc("entity_id", "Subject"), fc("actor", "Performed By"), fc("action_date", "Date & Time"),
       fc("action", "Action"), BADGE("status", "Status")],

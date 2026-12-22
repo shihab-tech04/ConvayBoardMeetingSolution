@@ -12,8 +12,8 @@ vi.mock("../app/pages/administration/workflowHistoryEvidence", async importOrigi
   workflowHistoryScopes: mock.scopes, workflowHistoryPage: mock.page,
 }));
 vi.mock("../app/components/pages/GeneratedTablePage", () => ({
-  GenPage: ({ cfg }: { cfg: { rows: { workflow_name: string }[]; dataError?: string } }) =>
-    <section>{cfg.dataError && <p role="alert">{cfg.dataError}</p>}
+  GenPage: ({ cfg }: { cfg: { rows: { workflow_name: string }[]; dataError?: string; entityPlural?: string } }) =>
+    <section><span data-testid="event-count-label">{cfg.entityPlural}</span>{cfg.dataError && <p role="alert">{cfg.dataError}</p>}
       {cfg.rows.map((r, i) => <p key={i}>{r.workflow_name}</p>)}</section>,
 }));
 import { ScopedWorkflowHistoryPage } from "../app/pages/administration/ScopedWorkflowHistoryPage";
@@ -26,6 +26,12 @@ beforeEach(() => {
   mock.access = { loaded: true, allowed: true }; mock.scopes.mockReset(); mock.page.mockReset();
 });
 describe("AD-04 workflow history page", () => {
+  it("uses the workflow event count label", async () => {
+    mock.scopes.mockResolvedValue([{ tenant_id: a, label: "A" }]);
+    mock.page.mockResolvedValue({ tenant_id: a, events: [], next_cursor: null });
+    render(<ScopedWorkflowHistoryPage />);
+    expect(await screen.findByTestId("event-count-label")).toHaveTextContent("workflow events");
+  });
   it("does not request data when permission is absent", () => {
     mock.access = { loaded: true, allowed: false };
     render(<ScopedWorkflowHistoryPage />);
