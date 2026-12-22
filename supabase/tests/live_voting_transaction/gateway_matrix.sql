@@ -29,6 +29,15 @@ begin
  x:=public.convay_vote_command_scoped(h,hs,a,'MTG-SHARED','SES-A',jsonb_build_object('action','read','roundId',r));if x ?| array['for','against','abstain','ballots','outcome'] then raise exception 'Sealed vote leaked';end if;n:=n+1;
  x:=public.convay_vote_command_scoped(h,hs,a,'MTG-SHARED','SES-A',jsonb_build_object('action','close','roundId',r,'requestId','gateway_close_000001'));if x->>'outcome'<>'Passed' then raise exception 'Bad result';end if;n:=n+1;
  x:=public.convay_vote_command_scoped(h,hs,a,'MTG-SHARED','SES-A',jsonb_build_object('action','read','roundId',r));if x->>'for'<>'1' or x?'ballots' then raise exception 'Bad secret result';end if;n:=n+1;
+ cmd:=jsonb_build_object('action','recuse','agendaId','AG-1','voterId',v,'requestId','gateway_recusal_00001');
+ begin perform public.convay_vote_command_scoped(h,vs,a,'MTG-SHARED','SES-A',cmd);raise exception 'Mismatched recusal session accepted';exception when insufficient_privilege then n:=n+1;end;
+ begin perform public.convay_vote_command_scoped(v,vs,a,'MTG-SHARED','SES-A',cmd||jsonb_build_object('voterId',h));raise exception 'Participant recused another';exception when insufficient_privilege then n:=n+1;end;
+ x:=public.convay_vote_command_scoped(h,hs,a,'MTG-SHARED','SES-A',cmd);
+ if x->>'recorded'<>'true' or x->>'voterId'<>v::text or x->>'agendaId'<>'AG-1' then raise exception 'Wrong recusal receipt';end if;n:=n+1;
+ x:=public.convay_vote_command_scoped(h,hs,a,'MTG-SHARED','SES-A',cmd);
+ if x->>'replayed'<>'true' then raise exception 'Recusal retry not idempotent';end if;n:=n+1;
+ x:=public.convay_vote_command_scoped(h,hs,a,'MTG-SHARED','SES-A',jsonb_build_object('action','workspace'));
+ if not (x->'recusals' @> jsonb_build_array(jsonb_build_object('agendaId','AG-1','voterId',v))) then raise exception 'Missing authoritative recusal readback';end if;n:=n+1;
  raise notice '% service-role voting gateway checks PASS',n;
 end $gateway$;
 rollback;

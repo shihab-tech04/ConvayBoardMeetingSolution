@@ -58,7 +58,7 @@ export function projectReceipt(raw: unknown, scope: Scope, c: Command): Record<s
   if(c.action==='workspace') return projectWorkspace(raw,scope);
   if(c.action==='archive') return projectArchive(raw,scope);
   if(c.action==='motion') return uuid(raw.motionId)?{...base,motionId:raw.motionId}:null;
-  if(c.action==='recuse') return raw.agendaId===c.agendaId && raw.voterId===c.voterId && raw.recorded===true && typeof raw.replayed==='boolean'?{...base,agendaId:c.agendaId,voterId:c.voterId,recorded:true,replayed:raw.replayed}:null;
+  if(c.action==='recuse') return raw.agendaId===c.agendaId && uuid(raw.voterId) && raw.voterId.toLowerCase()===c.voterId.toLowerCase() && raw.recorded===true && typeof raw.replayed==='boolean'?{...base,agendaId:c.agendaId,voterId:c.voterId,recorded:true,replayed:raw.replayed}:null;
   if(c.action==='open'||c.action==='reopen') return uuid(raw.roundId)?{...base,roundId:raw.roundId}:null;
   if(raw.roundId!==c.roundId) return null;
   if(c.action==='cast') return raw.recorded===true && typeof raw.replayed==='boolean'?{...base,roundId:c.roundId,recorded:true,replayed:raw.replayed}:null;
@@ -145,7 +145,7 @@ export function confirmsVotingMutation(scope:Scope,actorId:string,command:Voting
   const m=workspace.motions.find(m=>m.motionId===receipt.motionId);
   return !!m&&m.proposerId===actorId&&m.agendaId===command.agendaId&&m.title===command.title&&m.wording===command.wording&&m.seconderId===(command.seconderId??null)&&m.notes===(command.notes??'')&&m.amendments===(command.amendments??'')&&m.votingRequired===(command.votingRequired??true);
  }
- if(command.action==='recuse')return receipt.recorded===true&&workspace.recusals.some(r=>r.agendaId===command.agendaId&&r.voterId===command.voterId);
+ if(command.action==='recuse')return receipt.recorded===true&&workspace.recusals.some(r=>r.agendaId===command.agendaId&&r.voterId.toLowerCase()===command.voterId.toLowerCase());
  const r=workspace.rounds.find(r=>r.roundId===receipt.roundId);
  if(!r)return false;
  if(command.action==='cast')return r.roundId===command.roundId&&receipt.recorded===true&&r.myRecorded;
