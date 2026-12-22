@@ -45,6 +45,18 @@ describe("Regular meeting voting session isolation", () => {
     expect(discover).toHaveBeenCalledTimes(2);
   });
 
+  it("starts a new session even if the previous discovery never returns", async () => {
+    discover.mockImplementationOnce(() => new Promise(() => {}));
+    const { result, rerender } = renderHook(
+      ({ session }) => useRegularMeetingVoting(true, "MEETING-1", session, "actor-1", "permissions"),
+      { initialProps: { session: "SESSION-1" } },
+    );
+    expect(discover).toHaveBeenCalledTimes(1);
+    rerender({ session: "SESSION-2" });
+    await waitFor(() => expect(result.current.workspace?.sessionId).toBe("SESSION-2"));
+    expect(discover).toHaveBeenCalledWith("MEETING-1", "SESSION-2", expect.any(Function));
+  });
+
   it("starts discovery for a new session even while the previous command is unresolved", async () => {
     submit.mockReturnValue(new Promise(() => {}));
     const { result, rerender } = renderHook(
