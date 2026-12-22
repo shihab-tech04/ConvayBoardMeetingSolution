@@ -19,7 +19,7 @@ revoke all on function convay_private.vote_policy_proposal_immutable() from publ
 create trigger vote_policy_proposal_immutable before update or delete on convay_private.vote_policy_proposals
 for each row execute function convay_private.vote_policy_proposal_immutable();
 
-create function public.convay_prepare_voting_policy(p_tenant uuid,p_policy text,p_expected_revision integer,p_request text,p_parameters jsonb)
+create function convay_private.prepare_voting_policy_proposal(p_tenant uuid,p_policy text,p_expected_revision integer,p_request text,p_parameters jsonb)
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare actor uuid:=auth.uid(); session_text text; session_id uuid; prior convay_private.vote_policy_proposals%rowtype;
  current_revision integer; next_revision integer; required text[]:=array['method','numerator','denominator','basis','comparison','min_cast','reopen_allowed','seconder_required','recheck_at_close','visible_live_tally','visible_named_ballots','applicable_to','eligible_voters'];
@@ -76,12 +76,18 @@ begin
  values(p_tenant,p_policy,next_revision,actor,p_request,p_expected_revision,p_parameters);
  return jsonb_build_object('tenantId',p_tenant,'policyId',p_policy,'revision',next_revision,'status','Draft','replayed',false);
 end$$;
+revoke all on function convay_private.prepare_voting_policy_proposal(uuid,text,integer,text,jsonb) from public,anon,authenticated,service_role;
+grant execute on function convay_private.prepare_voting_policy_proposal(uuid,text,integer,text,jsonb) to authenticated;
+create function public.convay_prepare_voting_policy(p_tenant uuid,p_policy text,p_expected_revision integer,p_request text,p_parameters jsonb)
+returns jsonb language sql security invoker set search_path='' as $$
+ select convay_private.prepare_voting_policy_proposal(p_tenant,p_policy,p_expected_revision,p_request,p_parameters)
+$$;
 revoke all on function public.convay_prepare_voting_policy(uuid,text,integer,text,jsonb) from public,anon,authenticated,service_role;
 grant execute on function public.convay_prepare_voting_policy(uuid,text,integer,text,jsonb) to authenticated;
 
 -- Read back the exact immutable draft after refresh or an uncertain response.
 -- This is not an approval and is never used by the voting engine.
-create function public.convay_read_voting_policy_proposal(p_tenant uuid,p_policy text,p_revision integer default null)
+create function convay_private.read_voting_policy_proposal(p_tenant uuid,p_policy text,p_revision integer)
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare actor uuid:=auth.uid(); session_text text; session_id uuid; proposal convay_private.vote_policy_proposals%rowtype;
 begin
@@ -110,5 +116,11 @@ begin
  return jsonb_build_object('tenantId',proposal.tenant_id,'policyId',proposal.policy_id,'revision',proposal.revision,
   'status','Draft','parameters',proposal.parameters,'createdAt',proposal.created_at);
 end$$;
+revoke all on function convay_private.read_voting_policy_proposal(uuid,text,integer) from public,anon,authenticated,service_role;
+grant execute on function convay_private.read_voting_policy_proposal(uuid,text,integer) to authenticated;
+create function public.convay_read_voting_policy_proposal(p_tenant uuid,p_policy text,p_revision integer default null)
+returns jsonb language sql security invoker set search_path='' as $$
+ select convay_private.read_voting_policy_proposal(p_tenant,p_policy,p_revision)
+$$;
 revoke all on function public.convay_read_voting_policy_proposal(uuid,text,integer) from public,anon,authenticated,service_role;
 grant execute on function public.convay_read_voting_policy_proposal(uuid,text,integer) to authenticated;
