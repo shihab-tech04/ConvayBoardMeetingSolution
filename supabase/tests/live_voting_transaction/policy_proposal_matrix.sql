@@ -1,5 +1,6 @@
 -- Synthetic policy values only. Nothing in this transaction is approved.
 begin;
+grant usage on schema convay_private to authenticated;
 create table auth.sessions(id uuid primary key,user_id uuid not null,not_after timestamptz);
 insert into auth.sessions values
  ('44444444-4444-4444-8444-444444444444','11111111-1111-4111-8111-111111111111',null),
@@ -49,6 +50,7 @@ begin
 end $test$;
 reset role;
 do $$begin
+ if exists(select 1 from pg_proc where oid in ('public.convay_prepare_voting_policy(uuid,text,integer,text,jsonb)'::regprocedure,'public.convay_read_voting_policy_proposal(uuid,text,integer)'::regprocedure) and prosecdef) then raise exception 'Public proposal wrapper has definer privileges';end if;
  if has_table_privilege('authenticated','convay_private.vote_policy_proposals','select') or has_function_privilege('anon','public.convay_prepare_voting_policy(uuid,text,integer,text,jsonb)','execute') or has_function_privilege('anon','public.convay_read_voting_policy_proposal(uuid,text,integer)','execute') then raise exception 'Policy proposal authority exposed';end if;
  if exists(select 1 from convay_private.vote_policy_versions where policy_id='POLICY-1') then raise exception 'Unsigned proposal became an approved policy';end if;
  if (select count(*) from convay_private.vote_policy_proposals where policy_id='POLICY-1')<>2 then raise exception 'Proposal history missing';end if;
