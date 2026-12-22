@@ -7,6 +7,7 @@ export function useRegularMeetingVoting(enabled:boolean,meetingId:string,session
  const current=useRef<typeof epoch|null>(epoch);current.current=epoch;
  useEffect(()=>{current.current=epoch;return()=>{if(current.current===epoch)current.current=null;};},[epoch]);
  const sequence=useRef(0);const inFlight=useRef<{epoch:typeof epoch}|null>(null);
+ const pollInFlight=useRef<{epoch:typeof epoch}|null>(null);
  const [saved,setSaved]=useState<{epoch:typeof epoch;data:VotingDiscovery|null;error:string|null}>({epoch,data:null,error:null});
  const [pending,setPending]=useState<{epoch:typeof epoch;command:VotingMutation}|null>(null);
  const [busy,setBusy]=useState<object|null>(null);
@@ -21,7 +22,7 @@ export function useRegularMeetingVoting(enabled:boolean,meetingId:string,session
    try{const result=await discoverScopedVoting(meetingId,sessionId,isCurrent);if(!isCurrent()||id!==sequence.current)return null;setSaved({epoch,data:result,error:null});return result;}
    catch{if(isCurrent()&&id===sequence.current)setSaved({epoch,data:null,error:'Voting could not be verified. Refresh before continuing.'});return null;}
  },[enabled,meetingId,sessionId,actorId,isCurrent,epoch]);
- useEffect(()=>{if(!enabled||!sessionId||!actorId)return;let stopped=false;const tick=async()=>{if(!stopped&&inFlight.current?.epoch!==epoch)await refresh();};void tick();const interval=setInterval(()=>void tick(),4000);return()=>{stopped=true;clearInterval(interval);};},[enabled,sessionId,actorId,refresh]);
+ useEffect(()=>{if(!enabled||!sessionId||!actorId)return;let stopped=false;const tick=async()=>{if(stopped||inFlight.current?.epoch===epoch||pollInFlight.current?.epoch===epoch)return;const token={epoch};pollInFlight.current=token;try{await refresh();}finally{if(pollInFlight.current===token)pollInFlight.current=null;}};void tick();const interval=setInterval(()=>void tick(),4000);return()=>{stopped=true;clearInterval(interval);};},[enabled,sessionId,actorId,refresh,epoch]);
  const execute=useCallback(async(command:VotingMutation)=>{
    if(!isCurrent()||data?.kind!=='company'||inFlight.current?.epoch===epoch|| (unresolved&&JSON.stringify(unresolved)!==JSON.stringify(command)))return false;
    const token={epoch};inFlight.current=token;setBusy(epoch);setPending({epoch,command});
