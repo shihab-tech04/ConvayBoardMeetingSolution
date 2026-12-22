@@ -16,9 +16,23 @@ for each row execute function convay_private.vote_immutable_version();
 
 create function public.convay_prepare_voting_policy(p_tenant uuid,p_policy text,p_expected_revision integer,p_request text,p_parameters jsonb)
 returns jsonb language plpgsql security definer set search_path='' as $$
-declare actor uuid:=auth.uid(); prior convay_private.vote_policy_proposals%rowtype;
+declare actor uuid:=auth.uid(); session_text text; session_id uuid; prior convay_private.vote_policy_proposals%rowtype;
  current_revision integer; next_revision integer; required text[]:=array['method','numerator','denominator','basis','comparison','min_cast','reopen_allowed','seconder_required','recheck_at_close','visible_live_tally','visible_named_ballots','applicable_to','eligible_voters'];
 begin
+ -- A valid JWT can outlive its server-side session. Check the actual Auth
+ -- session in the same transaction as the proposal; do not trust a caller-
+ -- supplied session parameter or let a signed-out administrator keep writing.
+ begin
+   session_text:=nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'session_id';
+   session_id:=session_text::uuid;
+ exception when invalid_text_representation then
+   raise exception 'Authenticated session unavailable' using errcode='42501';
+ end;
+ if actor is null or session_id is null then
+   raise exception 'Authenticated session unavailable' using errcode='42501';end if;
+ perform 1 from auth.sessions s where s.id=session_id and s.user_id=actor
+   and (s.not_after is null or s.not_after>clock_timestamp()) for share;
+ if not found then raise exception 'Authenticated session unavailable' using errcode='42501';end if;
  if actor is null or (select count(*) from public.user_profiles u where u.account_role='super_admin' and u.account_status='active')<>1 then
    raise exception 'Sole active platform administrator required' using errcode='42501';end if;
  perform 1 from public.user_profiles u where u.user_id=actor and u.account_role='super_admin' and u.account_status='active' for share;
