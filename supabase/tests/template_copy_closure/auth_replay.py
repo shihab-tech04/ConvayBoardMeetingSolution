@@ -1,0 +1,74 @@
+"""Isolated local Supabase Auth/REST regression. Never targets hosted data."""
+from pathlib import Path
+import copy
+import runpy
+
+ROOT = Path(__file__).resolve().parents[3]
+fixture = runpy.run_path(str(ROOT / 'supabase/tests/v3_template_version_metadata/auth_replay.py'))
+sql, manage, write, read, rid = (fixture[x] for x in ('sql', 'manage', 'write', 'read', 'rid'))
+root, admin, other, anon = (fixture[x] for x in ('rt', 'lt', 'ot', 'anon'))
+tid, tenant_id, tenant2_id = (fixture[x] for x in ('tid', 'tenant_id', 'tenant2_id'))
+definition = fixture['definition']
+edited = {'steps': [
+    {'id': 'details', 'title': 'Edited details', 'fields': [
+        {'id': 'category', 'type': 'select', 'label': 'Category', 'options': ['Board', 'Committee'], 'required': True},
+        {'id': 'title', 'type': 'text', 'label': 'Edited meeting title'},
+    ]},
+    {'id': 'closing', 'title': 'Closing step', 'fields': [
+        {'id': 'notes', 'type': 'textarea', 'label': 'Closing notes'},
+    ]},
+]}
+base = {'tenant_id': tenant_id, 'source_template_id': tid, 'source_template_revision': 2,
+        'title': 'Edited copy', 'description': 'Edited description', 'definition': edited}
+
+# Prove the bug against the unmodified baseline in an isolated tenant.
+old = manage(admin, 'copy', {**base, 'request_id': rid(), 'template_key': 'copy-before-fix'})
+assert read(old['template_id'], 1, admin)['definition'] == definition
+assert read(old['template_id'], 1, admin)['definition'] != edited
+print('BASELINE_COPY_DISCARDS_EDITS_REPRODUCED', flush=True)
+
+# Install candidate in this disposable local stack only.
+sql((ROOT / 'supabase/tests/template_copy_closure/candidate.sql').read_text())
+request_id = rid()
+payload = {**base, 'request_id': request_id, 'template_key': 'copy-after-fix'}
+result = manage(admin, 'copy', payload)
+assert result['action'] == 'copy' and result['request_id'] == request_id
+assert result['tenant_id'] == tenant_id and result['revision'] == 1
+copy_id = result['template_id']
+assert copy_id != tid
+saved = read(copy_id, 1, admin)
+assert saved['definition'] == edited and saved['title'] == 'Edited copy'
+assert saved['description'] == 'Edited description'
+assert saved['source_template_id'] == tid and saved['source_template_revision'] == 2
+assert read(tid, 2)['definition'] == definition
+# Retrying a lost response yields the same ID and does not duplicate a copy.
+assert manage(admin, 'copy', payload) == result
+assert sql(f"select count(*) from convay_private.meeting_template_events where template_id='{copy_id}' and operation='copy';", tuples=True) == '1'
+changed = manage(admin, 'copy', {**payload, 'title': 'Changed request'}, (400, 409))
+assert changed.get('code') == '23505'
+# Invalid edited definitions, wrong tenant, anonymous and missing pin fail.
+invalid = {**base, 'request_id': rid(), 'template_key': 'copy-invalid', 'definition': {'steps': []}}
+assert manage(admin, 'copy', invalid, (400, 409)).get('code') == '22023'
+wrong_scope = {**base, 'request_id': rid(), 'template_key': 'copy-wrong-tenant', 'tenant_id': tenant2_id}
+assert manage(admin, 'copy', wrong_scope, (401, 403)).get('code') == '42501'
+manage(anon, 'copy', {**base, 'request_id': rid(), 'template_key': 'copy-anon'}, (401, 403))
+no_pin = {k: v for k, v in base.items() if k != 'source_template_revision'}
+assert manage(admin, 'copy', {**no_pin, 'request_id': rid(), 'template_key': 'copy-no-pin'}, (400, 409)).get('code') == '22023'
+missing = {**base, 'source_template_id': rid(), 'request_id': rid(), 'template_key': 'copy-missing'}
+assert manage(admin, 'copy', missing, (400, 404)).get('code') == 'P0002'
+# Legacy callers omitting both definition and revision retain their exact copy.
+legacy = {k: v for k, v in no_pin.items() if k != 'definition'}
+legacy_result = manage(admin, 'copy', {**legacy, 'request_id': rid(), 'template_key': 'copy-legacy'})
+legacy_read = read(legacy_result['template_id'], 1, admin)
+assert legacy_read['definition'] == definition and legacy_read['source_template_revision'] == 2
+# A newer publication invalidates an uncommitted request pinned to v2; a prior
+# successful request remains replayable even after the source changes.
+write('publish', {'template_id': tid, 'expected_revision': 3}, token=root)
+stale = manage(admin, 'copy', {**base, 'request_id': rid(), 'template_key': 'copy-stale'}, (400, 409))
+assert stale.get('code') == '40001'
+assert manage(admin, 'copy', payload) == result
+assert read(copy_id, 1, admin)['definition'] == edited
+fresh = manage(admin, 'copy', {**base, 'source_template_revision': 3, 'request_id': rid(), 'template_key': 'copy-fresh'})
+assert read(fresh['template_id'], 1, admin)['source_template_revision'] == 3
+assert sql("select has_function_privilege('anon','public.convay_meeting_template_manage(text,jsonb)','execute');", tuples=True) == 'f'
+print('TEMPLATE_COPY_PINNED_EDITS_AUTH_REPLAY_PASS', flush=True)
