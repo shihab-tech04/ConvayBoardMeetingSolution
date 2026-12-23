@@ -237,7 +237,7 @@ export function PermissionListPage() {
       <div className="table-page__header">
         <div>
           <h1 className="table-page__title">{"Permission List"}</h1>
-          <p className="table-page__desc">{"Manage API permissions and assign them to existing permission groups."}</p>
+
         </div>
         <div className="table-page__actions">
           <button

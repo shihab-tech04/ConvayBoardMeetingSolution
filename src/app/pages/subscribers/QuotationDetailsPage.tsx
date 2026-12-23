@@ -353,9 +353,7 @@ export function QuotationDetailsPage({
             <span>Back to Subscriptions</span>
           </button>
           <h1 className="table-page__title">Quotation Details</h1>
-          <p className="table-page__desc">
-            Review itemized resource allocations, pricing totals, and quotation billing actions.
-          </p>
+
         </div>
 
         <div className="sub-quote-actions">

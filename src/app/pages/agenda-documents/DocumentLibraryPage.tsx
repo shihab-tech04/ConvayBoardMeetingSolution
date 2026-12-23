@@ -493,9 +493,7 @@ export function DocumentLibraryPage() {
       <div className="table-page__header">
         <div>
           <h1 className="table-page__title">Document Library</h1>
-          <p className="table-page__desc">
-            Create, organize, review, approve, and collaborate on board documents.
-          </p>
+
         </div>
         <div className="table-page__actions">
           <Button variant="primary" size="lg" leadingIcon={FilePlus} disabled={docDataLoading || Boolean(docDataError)} onClick={() => setComposerOpen(true)}>Add Document</Button>

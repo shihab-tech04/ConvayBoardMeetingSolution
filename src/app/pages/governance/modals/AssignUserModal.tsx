@@ -12,7 +12,8 @@ import React from "react";
 
 import { useState, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
-import { X, UserCheck, Search, AlertTriangle, CheckCircle, ArrowRight } from "lucide-react";
+import { X, UserCheck, AlertTriangle, CheckCircle, ArrowRight } from "lucide-react";
+import { AppSearchField } from "../../../components/forms/AppSearchField";
 
 import type { OrgUnit } from "../../../data/boardMeetingData";
 import type { BmsUser } from "../../../data/bmsUsers";
@@ -182,17 +183,13 @@ export function AssignUserModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
             {/* Search */}
             <div className="px-5 py-3 border-b border-border flex-shrink-0">
-              <div className="relative">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search by name, email, ID, position…"
-                  className="w-full pl-8 pr-3 py-2 text-sm rounded-lg border border-border bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-                  autoFocus
-                />
-              </div>
+              <AppSearchField
+                label="Search users"
+                value={search}
+                onChange={setSearch}
+                placeholder="Search by name, email, ID, position…"
+                size="standard"
+              />
             </div>
 
             {/* User list */}

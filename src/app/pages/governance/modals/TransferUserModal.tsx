@@ -15,7 +15,8 @@ import React from "react";
 
 import { useState, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
-import { X, ArrowRight, AlertTriangle, Search, CheckCircle, Users } from "lucide-react";
+import { X, ArrowRight, AlertTriangle, CheckCircle, Users } from "lucide-react";
+import { AppSearchField } from "../../../components/forms/AppSearchField";
 
 import type { OrgUnit } from "../../../data/boardMeetingData";
 import { useBmsUserRegistry } from "../../../data/bmsUsers";
@@ -214,15 +215,13 @@ export function TransferUserModal({ unit, allUnits, onClose, onSuccess, initialU
           {/* Step 0: Select user */}
           {step === 0 && (
             <div className="space-y-3">
-              <div className="relative">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                <input
-                  type="text" value={search} onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search by name, email, ID…"
-                  className="w-full pl-8 pr-3 py-2 text-sm rounded-lg border border-border bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-                  autoFocus
-                />
-              </div>
+              <AppSearchField
+                label="Search users"
+                value={search}
+                onChange={setSearch}
+                placeholder="Search by name, email, ID…"
+                size="standard"
+              />
               <div className="border border-border rounded-lg divide-y divide-border max-h-72 overflow-y-auto">
                 {filteredUsers.map((u) => {
                   const unitName = allUnits.find((ou) => ou.id === u.primary_org_unit_id)?.unit_name;
@@ -255,14 +254,13 @@ export function TransferUserModal({ unit, allUnits, onClose, onSuccess, initialU
                 <ArrowRight size={14} className="text-muted-foreground flex-shrink-0" />
                 <span className="font-medium text-primary truncate flex-1 text-right">{destPath}</span>
               </div>
-              <div className="relative">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                <input
-                  type="text" value={unitSearch} onChange={(e) => setUnitSearch(e.target.value)}
-                  placeholder="Search destination unit…"
-                  className="w-full pl-8 pr-3 py-2 text-sm rounded-lg border border-border bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-                />
-              </div>
+              <AppSearchField
+                label="Search destination unit"
+                value={unitSearch}
+                onChange={setUnitSearch}
+                placeholder="Search destination unit…"
+                size="standard"
+              />
               <div className="border border-border rounded-lg divide-y divide-border max-h-64 overflow-y-auto">
                 {availableDests.map((u) => (
                   <button

@@ -410,9 +410,7 @@ export function SubscriptionConfigPage({ onCancel, onSaved }: SubscriptionConfig
             <span>Back to Subscriptions</span>
           </button>
           <h1 className="table-page__title">Subscription Configuration</h1>
-          <p className="table-page__desc">
-            Configure company subscription allowances, optional features, and pricing summary in BDT (৳).
-          </p>
+          <p className="table-page__desc">BDT (৳)</p>
         </div>
       </div>
 

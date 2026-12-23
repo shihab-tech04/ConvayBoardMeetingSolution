@@ -19,7 +19,8 @@ import React from "react";
 
 import { useState, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
-import { X, Crown, Search, CheckCircle, UserMinus, Plus, Clock } from "lucide-react";
+import { X, Crown, CheckCircle, UserMinus, Plus, Clock } from "lucide-react";
+import { AppSearchField } from "../../../components/forms/AppSearchField";
 
 import type { OrgUnit, UnitHeadAssignment } from "../../../data/boardMeetingData";
 import { useUnitHeadRegistry } from "../../../data/boardMeetingData";
@@ -367,14 +368,13 @@ export function ManageHeadModal({ unit, onClose, onSuccess }: Props) {
               {/* User picker */}
               <div>
                 <p className="text-xs font-medium text-muted-foreground mb-2">Select User</p>
-                <div className="relative mb-2">
-                  <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                  <input
-                    type="text"
+                <div className="mb-2">
+                  <AppSearchField
+                    label="Search users"
                     value={search}
-                    onChange={(e) => setSearch(e.target.value)}
+                    onChange={setSearch}
                     placeholder="Search users…"
-                    className="w-full pl-8 pr-3 py-2 text-sm rounded-lg border border-border bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                    size="compact"
                   />
                 </div>
                 <div className="max-h-44 overflow-y-auto border border-border rounded-lg divide-y divide-border">

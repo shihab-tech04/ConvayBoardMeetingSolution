@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 const sql = readFileSync("supabase/migrations/20261124011100_convay_gv360_org_unit_history.sql", "utf8");
 const page = readFileSync("src/app/pages/governance/OrganizationStructurePage.tsx", "utf8");
+const drawer = readFileSync("src/app/pages/governance/components/UnitDetailDrawer.tsx", "utf8");
 const auth = readFileSync("src/app/services/supabase/convayAuth.ts", "utf8");
 
 describe("GV-360 Organization unit audit and membership provenance", () => {
@@ -34,10 +35,12 @@ describe("GV-360 Organization unit audit and membership provenance", () => {
   });
   it("loads history from SQL with loading/error/retry rather than falsely displaying no history", () => {
     expect(auth).toContain('"/rest/v1/rpc/convay_org_unit_history"');
-    expect(page).toContain("void convayAuth.orgUnitHistory(unit.id)");
-    expect(page).toContain("Loading verified SQL audit history");
-    expect(page).toContain("Retry audit history");
-    expect(page).toContain("No SQL audit events for this unit");
-    expect(page).toContain('import.meta.env.MODE === "test"');
+    expect(page).toContain('from "./components/UnitDetailDrawer"');
+    expect(page).toContain("<UnitDetailDrawer");
+    expect(drawer).toContain("void convayAuth.orgUnitHistory(unit.id)");
+    expect(drawer).toContain("Loading verified SQL audit history");
+    expect(drawer).toContain("Retry audit history");
+    expect(drawer).toContain("No SQL audit events for this unit");
+    expect(drawer).toContain('import.meta.env.MODE === "test"');
   });
 });

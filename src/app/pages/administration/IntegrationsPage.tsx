@@ -8,6 +8,7 @@ import { useState } from "react";
 import { useIntegrationConnectionKpis } from "./useIntegrationConnectionKpis";
 import { VerifiedIntegrationKpis } from "./VerifiedIntegrationKpis";
 import { filterVerifiedIntegrations } from "./filterVerifiedIntegrations";
+import { AppSearchField } from "../../components/forms/AppSearchField";
 import {
   Link2, Mail, MessageSquare, Calendar, Cloud, Database, Shield,
   CheckCircle, XCircle, RefreshCw, Settings, ExternalLink, AlertTriangle,
@@ -185,11 +186,8 @@ export function IntegrationsPage() {
     <div style={{ minHeight: "100vh", background: "var(--background)", color: "var(--foreground)" }}>
 
       {/* ── Page header ─────────────────────────────────────────────────────── */}
-      <div style={{ padding: "1.5rem 2rem 0", borderBottom: "1px solid var(--border)", background: "var(--card)" }}>
-        <h1 style={{ fontSize: "1.25rem", fontWeight: 700, margin: "0 0 0.25rem" }}>Integrations</h1>
-        <p style={{ fontSize: "0.85rem", color: "var(--muted-foreground)", margin: "0 0 1.25rem" }}>
-          Connect your Board Meeting System with external platforms, calendars, communication tools, and enterprise systems.
-        </p>
+      <div style={{ padding: "1.25rem clamp(1rem, 3vw, 2rem) 0", borderBottom: "1px solid var(--border)", background: "var(--card)" }}>
+        <h1 style={{ fontSize: "1.25rem", fontWeight: 700, margin: "0 0 1rem" }}>Integrations</h1>
 
         {/* NI-15 authoritative KPI strip; preserves existing design tokens */}
         {allowed && <VerifiedIntegrationKpis read={read} onRetry={refresh} />}
@@ -220,29 +218,18 @@ export function IntegrationsPage() {
       </div>
 
       {/* ── Search + grid ────────────────────────────────────────────────────── */}
-      <div style={{ padding: "1.5rem 2rem" }}>
+      <div style={{ padding: "clamp(1rem, 3vw, 1.5rem) clamp(1rem, 3vw, 2rem)" }}>
         {/* Search */}
         <div style={{ marginBottom: "1.25rem", display: "flex", gap: "0.75rem", flexWrap: "wrap", alignItems: "center" }}>
-          <input
-            type="text"
-            aria-label="Search integrations"
-            placeholder="Search integrations…"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            style={{
-              width: "100%",
-              maxWidth: 400,
-              flex: "1 1 240px",
-              padding: "0.5rem 0.75rem",
-              borderRadius: 8,
-              border: "1px solid var(--border)",
-              background: "var(--card)",
-              color: "var(--foreground)",
-              fontSize: "0.85rem",
-              outline: "none",
-              boxSizing: "border-box",
-            }}
-          />
+          <div style={{ width: "100%", maxWidth: 400, flex: "1 1 240px", minWidth: 0 }}>
+            <AppSearchField
+              label="Search integrations"
+              placeholder="Search integrations…"
+              value={search}
+              onChange={setSearch}
+              size="standard"
+            />
+          </div>
           <select
             aria-label="Filter by connection status"
             disabled={!allowed || read.state !== "ready"}

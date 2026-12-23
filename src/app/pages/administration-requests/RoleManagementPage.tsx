@@ -209,7 +209,7 @@ export function RoleManagementPage() {
       <div className="table-page__header">
         <div>
           <h1 className="table-page__title">{"Role Management"}</h1>
-          <p className="table-page__desc">{"Create roles and assign permissions by module."}</p>
+
         </div>
         <div className="table-page__actions">
           <button

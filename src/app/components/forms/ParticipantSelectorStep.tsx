@@ -6,9 +6,10 @@
  */
 import React, { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import {
-  Search, X, Users, Building2, User, Network,
+  X, Users, Building2, User, Network,
   AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, ShieldCheck,
 } from "lucide-react";
+import { AppSearchField } from "./AppSearchField";
 import type { BmsUser } from "../../data/bmsUsers";
 import type { OrgUnit, GovernanceBody } from "../../data/boardMeetingData";
 import type { GovernanceMembership, MembershipRole } from "../../data/governanceMemberships";
@@ -729,17 +730,13 @@ export function ParticipantSelectorStep({
                       </Button>
                     )}
                   </div>
-                  <div className="relative">
-                    <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]" />
-                    <input
-                      type="text"
-                      placeholder="Search members…"
-                      value={search}
-                      onChange={e => setSearch(e.target.value)}
-                      className="studio-input"
-                      style={{ paddingLeft: 34 }}
-                    />
-                  </div>
+                  <AppSearchField
+                    label="Search quorum members"
+                    placeholder="Search members…"
+                    value={search}
+                    onChange={setSearch}
+                    size="compact"
+                  />
                   <div className="max-h-52 overflow-y-auto space-y-0.5">
                     {filteredQuorumUsers.length > 0 ? (
                       filteredQuorumUsers.map(({ user, membership: m }) => (
@@ -786,11 +783,13 @@ export function ParticipantSelectorStep({
                       </Button>
                     )}
                   </div>
-                  <div className="relative">
-                    <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]" />
-                    <input type="text" placeholder="Search members…" value={search} onChange={e => setSearch(e.target.value)}
-                      className="studio-input" style={{ paddingLeft: 34 }} />
-                  </div>
+                  <AppSearchField
+                    label="Search general members"
+                    placeholder="Search members…"
+                    value={search}
+                    onChange={setSearch}
+                    size="compact"
+                  />
                   <div className="max-h-52 overflow-y-auto space-y-0.5">
                     {filteredGeneralUsers.length > 0 ? (
                       filteredGeneralUsers.map(({ user, membership: m }) => (
@@ -826,11 +825,13 @@ export function ParticipantSelectorStep({
                 </div>
               ) : (
                 <>
-                  <div className="relative">
-                    <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]" />
-                    <input type="text" placeholder="Filter divisions…" value={search} onChange={e => setSearch(e.target.value)}
-                      className="studio-input" style={{ paddingLeft: 34 }} />
-                  </div>
+                  <AppSearchField
+                    label="Filter divisions"
+                    placeholder="Filter divisions…"
+                    value={search}
+                    onChange={setSearch}
+                    size="compact"
+                  />
                   <div className="max-h-64 overflow-y-auto space-y-1">
                     {divisionUnits.filter(u => !search.trim() || u.unit_name.toLowerCase().includes(search.toLowerCase())).map(unit => {
                       const uid = unit.id ?? unit.unit_id ?? "";
@@ -858,11 +859,13 @@ export function ParticipantSelectorStep({
                 </div>
               ) : (
                 <>
-                  <div className="relative">
-                    <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]" />
-                    <input type="text" placeholder="Filter departments…" value={search} onChange={e => setSearch(e.target.value)}
-                      className="studio-input" style={{ paddingLeft: 34 }} />
-                  </div>
+                  <AppSearchField
+                    label="Filter departments"
+                    placeholder="Filter departments…"
+                    value={search}
+                    onChange={setSearch}
+                    size="compact"
+                  />
                   <div className="max-h-64 overflow-y-auto space-y-1">
                     {departmentUnits.filter(u => !search.trim() || u.unit_name.toLowerCase().includes(search.toLowerCase())).map(unit => {
                       const uid = unit.id ?? unit.unit_id ?? "";
@@ -884,12 +887,13 @@ export function ParticipantSelectorStep({
           {/* Individual tab */}
           {activeTab === "individual" && (
             <>
-              <div className="relative">
-                <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]" />
-                <input type="text" placeholder="Search by name, designation, or email…"
-                  value={search} onChange={e => setSearch(e.target.value)}
-                  className="studio-input" style={{ paddingLeft: 34 }} />
-              </div>
+              <AppSearchField
+                label="Search users"
+                placeholder="Search by name, designation, or email…"
+                value={search}
+                onChange={setSearch}
+                size="compact"
+              />
               <div className="max-h-52 overflow-y-auto space-y-0.5">
                 {filteredIndividualUsers.length === 0 ? (
                   <div className="flex flex-col items-center py-8 gap-2 text-center">

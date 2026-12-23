@@ -103,9 +103,7 @@ export function SubscribersPage({ onAddNew, initialDirectory }: SubscribersPageP
       <div className="table-page__header">
         <div>
           <h1 className="table-page__title">Subscriptions</h1>
-          <p className="table-page__desc">
-            Manage subscriber plans, billing status, and platform subscription configurations.
-          </p>
+
         </div>
 
         <div className="table-page__actions">

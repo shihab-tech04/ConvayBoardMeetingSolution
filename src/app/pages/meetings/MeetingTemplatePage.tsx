@@ -554,14 +554,11 @@ export function MeetingTemplatePage() {
       <div className="table-page__header">
         <div>
           <h1 className="table-page__title">Meeting Template</h1>
-          <p className="table-page__desc">
-            Create, customize, and publish reusable meeting workflow templates.
-          </p>
         </div>
 
-        <div className="table-page__actions" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div className="table-page__actions" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           {scopeOptions.length > 1 && (
-            <div style={{ minWidth: 230 }}>
+            <div style={{ flex: "1 1 220px", minWidth: 0, maxWidth: "100%" }}>
               <AppSelectField
                 id="template-directory-scope"
                 label="Template Workspace"
