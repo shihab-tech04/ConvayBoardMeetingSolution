@@ -157,7 +157,7 @@ DO $tracker$ BEGIN
  THEN RAISE EXCEPTION 'Audit tracker was not restored exactly'; END IF;
 END $tracker$;
 """
-sql("BEGIN;\n"+historical_tracker+"\n"+"\n".join(production_sql)+"\n"+current_tracker+"\n"+tracker_gate+"\n"+production_gate+"\nROLLBACK;")
+sql("BEGIN;\n"+historical_tracker+"\n"+"\n".join(production_sql)+"\n"+current_tracker+"\n;\n"+tracker_gate+"\n"+production_gate+"\nROLLBACK;")
 assert sql(inventory, tuples=True)==before,"Versioned production migrations changed baseline on rollback"
 assert sql("select count(*) from storage.buckets where id in ('agenda-staging','agenda-artifacts');",tuples=True)=="0"
 print("STUDIO_EXACT_VERSIONED_PRODUCTION_INSTALL_ROLLBACK_PASS",flush=True)
