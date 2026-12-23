@@ -11,6 +11,11 @@ fixture_path = ROOT / 'supabase/tests/v3_template_version_metadata/auth_replay.p
 newer_path = ROOT / 'supabase/tests/v3_template_definition_validation/auth_replay.py'
 source = fixture_path.read_text()
 newer = newer_path.read_text()
+selector = 'migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))'
+assert source.count(selector) == 1
+# Replay the historical baseline first so this test can reproduce the defect;
+# the exact registered release migration is applied below after that assertion.
+source = source.replace(selector, 'migrations = [file for file in sorted((ROOT / "supabase/migrations").glob("*.sql")) if not file.name.endswith("_convay_meeting_template_copy_revision_pin.sql")]')
 start = newer.index('    if file.name == "20261219153932_convay_agenda_c05_browser_activation.sql":')
 end = newer.index('    if index == 0:', start)
 anchor = '    source = file.read_text()\n    if index == 0:'
@@ -55,7 +60,10 @@ baseline_function = sql("select pg_get_functiondef('public.convay_meeting_templa
 baseline_fingerprint = sql("select md5(pg_get_functiondef('public.convay_meeting_template_manage(text,jsonb)'::regprocedure));", tuples=True)
 baseline_acl = sql("select proacl::text from pg_proc where oid='public.convay_meeting_template_manage(text,jsonb)'::regprocedure;", tuples=True)
 baseline_owner = sql("select pg_get_userbyid(proowner) from pg_proc where oid='public.convay_meeting_template_manage(text,jsonb)'::regprocedure;", tuples=True)
-sql((ROOT / 'supabase/tests/template_copy_closure/candidate.sql').read_text())
+migration_files = list((ROOT / 'supabase/migrations').glob('*_convay_meeting_template_copy_revision_pin.sql'))
+assert len(migration_files) == 1, 'The exact registered migration must be present'
+assert migration_files[0].read_bytes() == (ROOT / 'supabase/tests/template_copy_closure/candidate.sql').read_bytes()
+sql(migration_files[0].read_text())
 request_id = rid()
 payload = {**base, 'request_id': request_id, 'template_key': 'copy-after-fix'}
 result = manage(admin, 'copy', payload)
