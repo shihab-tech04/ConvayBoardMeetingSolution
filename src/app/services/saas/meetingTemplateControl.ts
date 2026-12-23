@@ -188,7 +188,22 @@ export async function saveTemplateVersion(
     throw new Error("Invalid meeting template key");
   }
   if (data.definition !== undefined) validateMeetingTemplateDefinition(data.definition);
+  const existing = action === "revise" || action === "publish";
+  if (existing && (typeof data.template_id !== "string" || !UUID.test(data.template_id)
+    || typeof data.expected_revision !== "number" || !Number.isSafeInteger(data.expected_revision)
+    || data.expected_revision < 1 || data.expected_revision > 9999999)) {
+    throw new Error("A valid template identity and expected revision are required");
+  }
   const receipt = await templateAction<MeetingTemplateMutationReceipt>(action, data);
+  const expectedRevision = existing
+    ? (data.expected_revision as number) + (action === "revise" ? 1 : 0)
+    : 1;
+  if (receipt.action !== action || receipt.request_id !== data.request_id
+    || receipt.tenant_id !== (data.tenant_id ?? null) || receipt.revision !== expectedRevision
+    || (existing && receipt.template_id !== data.template_id)
+    || (action === "publish" && receipt.published_revision !== expectedRevision)) {
+    throw new Error("Template mutation receipt does not match the requested operation. Refresh before retrying.");
+  }
   const after = await readManagedTemplate(receipt.template_id, receipt.revision);
   return assertTemplateMutationReadback(receipt, after, {
     action, request_id: data.request_id, tenant_id: data.tenant_id ?? null,
