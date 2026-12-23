@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { SecondaryButton } from "../../components/buttons/SecondaryButton";
 import { GenPage } from "../../components/pages/GeneratedTablePage";
 import { ROW_VIEW } from "../../data/modulePageConfigs";
 import { hasAccess, readAccessSnapshot, useAccessSnapshot } from "../../services/supabase/convayAccess";
@@ -79,10 +80,10 @@ export function ScopedWorkflowHistoryPage() {
     }
   }
 
-  if (access.loaded && !allowed) return <p role="alert">Workflow history access denied.</p>;
-  if (!access.loaded || (!scopes && !scopeError) || (scopeAccess !== access && !scopeError)) return <p role="status">Loading workflow workspaces…</p>;
-  if (scopeError) return <section role="alert">{scopeError} <button onClick={() => setScopeRetry(v => v + 1)}>Retry</button></section>;
-  if (!scopes?.length) return <p role="status">No authorized workflow workspace is available.</p>;
+  if (access.loaded && !allowed) return <p role="alert" className="px-4 py-4 text-sm text-[var(--color-error)] sm:px-6">Workflow history access denied.</p>;
+  if (!access.loaded || (!scopes && !scopeError) || (scopeAccess !== access && !scopeError)) return <p role="status" className="px-4 py-4 text-sm text-[var(--muted-foreground)] sm:px-6">Loading workflow workspaces…</p>;
+  if (scopeError) return <section role="alert" className="flex flex-wrap items-center gap-3 px-4 py-4 text-sm text-[var(--color-error)] sm:px-6">{scopeError} <SecondaryButton onClick={() => setScopeRetry(v => v + 1)}>Retry</SecondaryButton></section>;
+  if (!scopes?.length) return <p role="status" className="px-4 py-4 text-sm text-[var(--muted-foreground)] sm:px-6">No authorized workflow workspace is available.</p>;
   const cfg: PageCfg = {
     title: "Workflow History", entityPlural: "workflow events",
     desc: "Recorded configuration changes and authorized Agenda review events. Dates use UTC.",
@@ -107,7 +108,7 @@ export function ScopedWorkflowHistoryPage() {
     showExport: false, showPrint: false,
   };
   return <>
-    <div className="flex flex-wrap items-center gap-3 px-6 pt-4 pb-1">
+    <div className="flex flex-wrap items-center gap-3 px-4 pt-4 pb-1 sm:px-6">
       <label className="inline-flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">Workspace <select
         aria-label="Workflow workspace"
         value={selected}
@@ -118,12 +119,12 @@ export function ScopedWorkflowHistoryPage() {
         {scopes.map(s => <option key={scopeKey(s)} value={scopeKey(s)}>{s.label}</option>)}
       </select></label>
     </div>
-    {!chosen ? <p role="status" className="px-6 py-4 text-sm text-[var(--muted-foreground)]">Select a workspace to view its history.</p> : <>
-      {!valid && <p role="alert" className="px-6 text-sm text-[var(--color-error)]">The start date must be on or before the end date.</p>}
+    {!chosen ? <p role="status" className="px-4 py-4 text-sm text-[var(--muted-foreground)] sm:px-6">Select a workspace to view its history.</p> : <>
+      {!valid && <p role="alert" className="px-4 text-sm text-[var(--color-error)] sm:px-6">The start date must be on or before the end date.</p>}
       <GenPage key={selected} cfg={cfg} />
-      {visible?.error && visible.events.length > 0 && <p role="alert" className="px-6 text-sm text-[var(--color-error)]">{visible.error}</p>}
-      {visible?.cursor && <div className="px-6 pb-4"><button disabled={visible.loading} onClick={() => void loadOlder()} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm font-medium text-[var(--foreground)] disabled:opacity-50">
-        {visible.loading ? "Loading…" : "Load older events"}</button></div>}
+      {visible?.error && visible.events.length > 0 && <p role="alert" className="px-4 text-sm text-[var(--color-error)] sm:px-6">{visible.error}</p>}
+      {visible?.cursor && <div className="px-4 pb-4 sm:px-6"><SecondaryButton disabled={visible.loading} onClick={() => void loadOlder()}>
+        {visible.loading ? "Loading…" : "Load older events"}</SecondaryButton></div>}
     </>}
   </>;
 }

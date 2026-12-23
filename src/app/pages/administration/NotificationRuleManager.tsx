@@ -3,6 +3,7 @@ import { Archive, CheckCircle, History, Pause, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import { GenPage } from "../../components/pages/GeneratedTablePage";
 import { AppModal } from "../../components/modals/AppModal";
+import { SConfirmModal } from "../../components/modals/SConfirmModal";
 import { AppTextField } from "../../components/forms/AppTextField";
 import { AppSelectField } from "../../components/forms/AppSelectField";
 import { PrimaryButton } from "../../components/buttons/PrimaryButton";
@@ -16,7 +17,7 @@ import { listNotificationRules, listRuleTemplates, notificationRuleHistory, noti
   writeNotificationRule, type NotificationRule, type RuleHistory, type RuleTemplate } from "./notificationRules";
 
 type Mode = "create" | "revise" | "activate" | "deactivate" | "archive" | "history";
-type Dialog = { mode: Mode; row?: NotificationRule; name: string; template: string; templates?: RuleTemplate[];
+type Dialog = { context: string; mode: Mode; row?: NotificationRule; name: string; template: string; templates?: RuleTemplate[];
   history?: RuleHistory; error?: string; loading?: boolean };
 const keyOf = (s: ReportScope) => s.tenant_id ?? "legacy";
 const message = (e: unknown) => e instanceof Error ? e.message : "Notification rules are unavailable.";
@@ -30,6 +31,7 @@ export function NotificationRuleManager() {
   const [rows, setRows] = useState<{ context: string; items: NotificationRule[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(0);
   const [scopeRetry, setScopeRetry] = useState(0);
@@ -47,7 +49,7 @@ export function NotificationRuleManager() {
   useEffect(() => subscribeAuthSessionChange(() => setEpoch(getAuthSessionEpoch())), []);
   useEffect(() => {
     let cancelled = false; generation.current++; pending.current = null;
-    setScopes(null); setSelected(""); setRows(null); setDialog(null); setError(null); setBusy(false);
+    setScopes(null); setSelected(""); setRows(null); setDialog(null); setConfirmDiscard(false); setError(null); setBusy(false);
     if (canUse) void notificationRuleScopes().then(items => {
       if (cancelled || !allowed() || getAuthSessionEpoch() !== epoch) return;
       setScopes({ epoch, items }); if (items.length === 1) setSelected(keyOf(items[0]));
@@ -57,7 +59,7 @@ export function NotificationRuleManager() {
   useEffect(() => {
     if (!chosen || !canUse) return;
     const seq = ++generation.current, key = context;
-    setRows(null); setDialog(null); setError(null); pending.current = null; setBusy(false);
+    setRows(null); setDialog(d => d && d.context === key ? d : null); setConfirmDiscard(false); setError(null); pending.current = null; setBusy(false);
     void listNotificationRules(chosen.tenant_id).then(items => {
       if (current(key, seq)) setRows({ context: key, items });
     }).catch(e => { if (current(key, seq)) setError(message(e)); });
@@ -68,7 +70,7 @@ export function NotificationRuleManager() {
   async function open(mode: Mode, row?: NotificationRule) {
     if (!chosen || !allowed()) return;
     const key = context, seq = ++generation.current;
-    setDialog({ mode, row, name: row?.name ?? "", template: row?.template_id ?? "", loading: mode === "create" || mode === "revise" || mode === "history" });
+    setDialog({ context: key, mode, row, name: row?.name ?? "", template: row?.template_id ?? "", loading: mode === "create" || mode === "revise" || mode === "history" });
     pending.current = null;
     try {
       if (mode === "create" || mode === "revise") {
@@ -79,6 +81,26 @@ export function NotificationRuleManager() {
         if (current(key, seq)) setDialog(d => d && { ...d, history, loading: false });
       }
     } catch (e) { if (current(key, seq)) setDialog(d => d && { ...d, loading: false, error: message(e) }); }
+  }
+
+  function forceClose() {
+    setConfirmDiscard(false);
+    generation.current++;
+    setDialog(null);
+    pending.current = null;
+  }
+
+  function closeDialog() {
+    if (busy) return;
+    if (dialog && (dialog.mode === "create" || dialog.mode === "revise") && !dialog.loading) {
+      const originalName = dialog.row?.name ?? "";
+      const originalTemplate = dialog.row?.template_id ?? "";
+      if (dialog.name !== originalName || dialog.template !== originalTemplate) {
+        setConfirmDiscard(true);
+        return;
+      }
+    }
+    forceClose();
   }
 
   async function save(runId?: string) {
@@ -157,13 +179,13 @@ export function NotificationRuleManager() {
       void open(action as Mode, row as unknown as NotificationRule); },
     searchPlaceholder: "Search notification rules",
   };
-  if (access.loaded && !canUse) return <p role="alert">Notification rule access denied.</p>;
-  if (!access.loaded || (!visibleScopes && !error)) return <p role="status">Loading notification workspaces…</p>;
-  if (!visibleScopes && error) return <section role="alert">{error} <button onClick={() => setScopeRetry(v => v + 1)}>Retry</button></section>;
-  if (!visibleScopes?.length) return <p role="status">No authorized notification workspace is available.</p>;
+  if (access.loaded && !canUse) return <p role="alert" className="px-4 py-4 text-sm text-[var(--color-error)] sm:px-6">Notification rule access denied.</p>;
+  if (!access.loaded || (!visibleScopes && !error)) return <p role="status" className="px-4 py-4 text-sm text-[var(--muted-foreground)] sm:px-6">Loading notification workspaces…</p>;
+  if (!visibleScopes && error) return <section role="alert" className="flex flex-wrap items-center gap-3 px-4 py-4 text-sm text-[var(--color-error)] sm:px-6">{error} <SecondaryButton onClick={() => setScopeRetry(v => v + 1)}>Retry</SecondaryButton></section>;
+  if (!visibleScopes?.length) return <p role="status" className="px-4 py-4 text-sm text-[var(--muted-foreground)] sm:px-6">No authorized notification workspace is available.</p>;
   const editing = dialog?.mode === "create" || dialog?.mode === "revise";
   return <>
-    <div className="flex flex-wrap items-center gap-3 px-6 pt-4 pb-1">
+    <div className="flex flex-wrap items-center gap-3 px-4 pt-4 pb-1 sm:px-6">
       <label className="inline-flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">Workspace <select
         aria-label="Notification workspace"
         value={selected}
@@ -175,12 +197,12 @@ export function NotificationRuleManager() {
         {visibleScopes.map(s => <option key={keyOf(s)} value={keyOf(s)}>{s.label}</option>)}
       </select></label>
     </div>
-    {!chosen ? <p role="status" className="px-6 py-4 text-sm text-[var(--muted-foreground)]">Select a workspace to view its rules.</p> : <GenPage key={context} cfg={cfg} />}
-    {dialog && <AppModal open size="lg" layer="top" title={dialog.mode === "create" ? "Create notification rule"
+    {!chosen ? <p role="status" className="px-4 py-4 text-sm text-[var(--muted-foreground)] sm:px-6">Select a workspace to view its rules.</p> : <GenPage key={context} cfg={cfg} />}
+    {dialog && dialog.context === context && <AppModal open size="lg" layer="top" title={dialog.mode === "create" ? "Create notification rule"
       : dialog.mode === "revise" ? "Edit notification rule" : dialog.mode === "history" ? "Rule history"
       : dialog.mode[0].toUpperCase() + dialog.mode.slice(1) + " notification rule"}
-      onClose={() => { if (!busy) { generation.current++; setDialog(null); pending.current = null; } }}
-      footer={<><SecondaryButton disabled={busy} onClick={() => { generation.current++; setDialog(null); pending.current = null; }}>Close</SecondaryButton>
+      onClose={closeDialog}
+      footer={<><SecondaryButton disabled={busy} onClick={closeDialog}>Close</SecondaryButton>
         {dialog.mode !== "history" && <PrimaryButton loading={busy}
           disabled={dialog.loading || Boolean(editing && (!dialog.name.trim() || !dialog.templates?.some(t => t.id === dialog.template)))}
           onClick={() => void save()}>{editing ? "Save version" : "Confirm"}</PrimaryButton>}</>}>
@@ -207,5 +229,16 @@ export function NotificationRuleManager() {
       </div>}
       {["activate", "deactivate", "archive"].includes(dialog.mode) && <p>Confirm this rule change. Existing delivery records remain available.</p>}
     </AppModal>}
+    {confirmDiscard && (
+      <SConfirmModal
+        title="Discard unsaved changes?"
+        message="You have unsaved changes. Close this notification rule?"
+        confirmLabel="Discard Changes"
+        danger
+        layer="top"
+        onClose={() => setConfirmDiscard(false)}
+        onConfirm={forceClose}
+      />
+    )}
   </>;
 }

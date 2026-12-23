@@ -22,7 +22,7 @@ import type { ReportScope } from "../archive-reports/scopedAnalytics";
 
 type Mode = "create" | "revise" | "preview" | "test" | "history" | "activate" | "deactivate" | "archive";
 type Form = { name: string; channel: string; trigger_event: string; language: string; subject: string; body: string };
-type Dialog = { mode: Mode; content: TemplateContent | null; form: Form; values: Record<string, string>;
+type Dialog = { context: string; mode: Mode; content: TemplateContent | null; form: Form; values: Record<string, string>;
   versions?: TemplateVersion[]; preview?: { subject: string; body: string }; error?: string; loading?: boolean };
 const blank = (): Form => ({ name: "", channel: "Email", trigger_event: "Meeting Scheduled", language: "English", subject: "", body: "" });
 const scopeKey = (s: ReportScope) => s.tenant_id ?? "legacy";
@@ -70,7 +70,7 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
   }, [surface, epoch, access.loaded, allowed, retry]);
   useEffect(() => {
     let cancelled = false;
-    setRows(null); setError(null); setDialog(null); pending.current = null; generation.current++;
+    setRows(null); setError(null); setDialog(d => d && d.context === context ? d : null); pending.current = null; generation.current++;
     if (chosen && allowed) void listTemplates(surface, chosen.tenant_id).then(items => {
       if (!cancelled && permitted() && contextRef.current === context) { setRows(items); setRowsContext(context); }
     }).catch(e => { if (!cancelled && permitted()) setError(message(e)); });
@@ -103,18 +103,18 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
     if (!chosen || !permitted() || (mode !== "preview" && mode !== "history" && !readAccessSnapshot().is_super_admin)) return;
     const serial = ++generation.current, key = context;
     pending.current = null;
-    if (mode === "create") { setDialog({ mode, content: null, form: blank(), values: {} }); return; }
+    if (mode === "create") { setDialog({ context: key, mode, content: null, form: blank(), values: {} }); return; }
     if (!row) return;
-    setDialog({ mode, content: null, form: blank(), values: {}, loading: true });
+    setDialog({ context: key, mode, content: null, form: blank(), values: {}, loading: true });
     try {
       const content = await templateContent(surface, chosen.tenant_id, row.id, version);
       const versions = mode === "history" ? await templateHistory(surface, chosen.tenant_id, row.id) : undefined;
       if (!current(key, serial)) return;
       const form: Form = { name: content.name, channel: content.channel, trigger_event: content.trigger_event,
         language: content.language, subject: content.subject, body: content.body };
-      setDialog({ mode, content, form, values: Object.fromEntries(variables(form).map(v => [v, ""])), versions });
+      setDialog({ context: key, mode, content, form, values: Object.fromEntries(variables(form).map(v => [v, ""])), versions });
     } catch (e) {
-      if (current(key, serial)) setDialog({ mode, content: null, form: blank(), values: {}, error: message(e) });
+      if (current(key, serial)) setDialog({ context: key, mode, content: null, form: blank(), values: {}, error: message(e) });
     }
   }
   async function showPreview() {
@@ -177,10 +177,10 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
         form: { ...d.form, name: (d.form.name + " copy").slice(0, 160) } } : d);
     });
   }
-  if (access.loaded && !allowed) return <p role="alert">Communication template access denied.</p>;
-  if (!access.loaded || (!visibleScopes && !error)) return <p role="status">Loading template workspaces…</p>;
-  if (error) return <section role="alert">{error} <SecondaryButton onClick={() => setRetry(n => n + 1)}>Retry</SecondaryButton></section>;
-  if (!visibleScopes?.length) return <p role="status">No authorized template workspace is available.</p>;
+  if (access.loaded && !allowed) return <p role="alert" className="px-4 py-4 text-sm text-[var(--color-error)] sm:px-6">Communication template access denied.</p>;
+  if (!access.loaded || (!visibleScopes && !error)) return <p role="status" className="px-4 py-4 text-sm text-[var(--muted-foreground)] sm:px-6">Loading template workspaces…</p>;
+  if (error) return <section role="alert" className="flex flex-wrap items-center gap-3 px-4 py-4 text-sm text-[var(--color-error)] sm:px-6">{error} <SecondaryButton onClick={() => setRetry(n => n + 1)}>Retry</SecondaryButton></section>;
+  if (!visibleScopes?.length) return <p role="status" className="px-4 py-4 text-sm text-[var(--muted-foreground)] sm:px-6">No authorized template workspace is available.</p>;
   const title = surface === "templates" ? "Communication Templates" : "Message Templates";
   const cfg: PageCfg = {
     title, desc: "Manage versioned communication content in the selected workspace.",
@@ -222,7 +222,7 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
   const rendering = dialog?.mode === "preview" || dialog?.mode === "test";
   const confirmation = dialog && ["activate", "deactivate", "archive"].includes(dialog.mode);
   return <>
-    <div className="flex flex-wrap items-center gap-3 px-6 pt-4 pb-1">
+    <div className="flex flex-wrap items-center gap-3 px-4 pt-4 pb-1 sm:px-6">
       <label className="inline-flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">Workspace <select
         aria-label="Template workspace"
         value={selected}
@@ -234,8 +234,8 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
         {visibleScopes.map(s => <option key={scopeKey(s)} value={scopeKey(s)}>{s.label}</option>)}
       </select></label>
     </div>
-    {!chosen ? <p role="status" className="px-6 py-4 text-sm text-[var(--muted-foreground)]">Select a workspace to view its templates.</p> : <GenPage key={selected} cfg={cfg} />}
-    {dialog && <AppModal open title={dialog.mode === "create" ? "Create template" :
+    {!chosen ? <p role="status" className="px-4 py-4 text-sm text-[var(--muted-foreground)] sm:px-6">Select a workspace to view its templates.</p> : <GenPage key={selected} cfg={cfg} />}
+    {dialog && dialog.context === context && <AppModal open title={dialog.mode === "create" ? "Create template" :
       dialog.mode === "revise" ? "Edit template" : dialog.mode === "history" ? "Template version history" :
       dialog.mode === "preview" ? "Preview template" : dialog.mode === "test" ? "Send test to my inbox" :
       dialog.mode[0].toUpperCase() + dialog.mode.slice(1) + " template"}

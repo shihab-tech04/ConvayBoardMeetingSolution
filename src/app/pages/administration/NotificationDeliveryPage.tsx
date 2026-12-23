@@ -165,7 +165,7 @@ export function NotificationDeliveryPage() {
           setActionError(null);
           setFilters({ ...draft });
         }}>
-          <div className="grid min-w-[200px] flex-1 gap-1 text-xs font-medium text-[var(--muted-foreground)] sm:flex-none sm:w-56">
+          <div className="grid min-w-[min(100%,200px)] flex-1 gap-1 text-xs font-medium text-[var(--muted-foreground)] sm:flex-none sm:w-56">
             <span>Search</span>
             <AppSearchField
               id="delivery-log-search"

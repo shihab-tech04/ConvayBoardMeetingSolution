@@ -197,6 +197,19 @@ describe("Frontend closure SQL-parity validation and modal safety", () => {
 
     fireEvent.change(screen.getByLabelText(/Rule name/i), { target: { value: "Valid rule" } });
     expect(screen.queryByRole("alert")).toBeNull();
+
+    // Closing a dirty rule dialog opens SConfirmModal and preserves draft on Cancel.
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(await screen.findByRole("dialog", { name: "Discard unsaved changes?" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Discard unsaved changes?" })).toBeNull());
+    expect((screen.getByLabelText(/Rule name/i) as HTMLInputElement).value).toBe("Valid rule");
+
+    // Confirming discard closes the rule dialog.
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+    fireEvent.click(screen.getByRole("button", { name: "Discard Changes" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("validates inverted and out-of-range delivery log date filters before calling RPC", async () => {
