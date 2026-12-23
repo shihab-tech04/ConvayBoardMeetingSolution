@@ -1,5 +1,5 @@
 import{readFileSync}from'node:fs';import{describe,expect,it}from'vitest';
-const s=readFileSync('supabase/migrations/20261123174000_convay_tenant_control_plane_provisioning.sql','utf8');
+const s=readFileSync('supabase/migrations/20261123113801_convay_tenant_control_plane_provisioning.sql','utf8');
 describe('TEN secure control plane without unauthorized activation',()=>{
 it('keeps every tenant provisioning and checks root security',()=>{
 expect(s).toContain("values(btrim(p_display_name),'provisioning')");

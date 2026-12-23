@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 const sql = readFileSync(
-  "supabase/migrations/20261124083000_convay_final_agenda_ancestor_consistency.sql",
+  "supabase/migrations/20261124022747_convay_final_agenda_ancestor_consistency.sql",
   "utf8"
 );
 describe("AG-368 final committed Agenda lifecycle consistency", () => {

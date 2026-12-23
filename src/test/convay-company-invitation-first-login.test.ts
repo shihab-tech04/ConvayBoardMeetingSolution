@@ -101,7 +101,7 @@ describe("TEN-ONB-03: pending company invitation to verified SQL membership",()=
       .rejects.toThrow("Platform Super Admin required");
   });
   it("enforces role/identity checks, private RLS, and a service-role-only claim",()=>{
-    const sql=readFileSync("supabase/migrations/20261124093000_convay_pending_company_invitation_claim.sql","utf8");
+    const sql=readFileSync("supabase/migrations/20261124034920_convay_pending_company_invitation_claim.sql","utf8");
     expect(sql).toContain("convay_private.pending_company_invites ENABLE ROW LEVEL SECURITY");
     expect(sql).toContain("REVOKE ALL ON TABLE convay_private.pending_company_invites FROM PUBLIC,anon,authenticated");
     expect(sql).toContain("p.account_role='super_admin' AND p.account_status='active'");
@@ -131,7 +131,7 @@ describe("TEN-ONB-03: pending company invitation to verified SQL membership",()=
     expect(hook).toContain("listPendingCompanyInvitations(tenantId)");
   });
   it("keeps deletion and prior roles safe when a user has company membership history",()=>{
-    const cleanup=readFileSync("supabase/migrations/20261124094000_convay_pending_company_invites_user_cleanup.sql","utf8");
+    const cleanup=readFileSync("supabase/migrations/20261124035427_convay_pending_company_invites_user_cleanup.sql","utf8");
     expect(cleanup).toContain("ON DELETE CASCADE");
     expect(cleanup).toContain("convay_user_deletion_readiness");
     expect(cleanup).toContain("FROM convay_private.tenant_memberships");

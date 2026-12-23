@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 
-const sql=readFileSync("supabase/migrations/20261124112000_convay_tenant_owned_meeting_draft_snapshot.sql","utf8");
+const sql=readFileSync("supabase/migrations/20261124052823_convay_tenant_owned_meeting_draft_snapshot.sql","utf8");
 const ui=readFileSync("src/app/pages/company/CompanyMeetingDraftWizard.tsx","utf8");
 const company=readFileSync("src/app/pages/company/CompanyAdminWorkspacePage.tsx","utf8");
 const api=readFileSync("src/app/services/saas/companyMeetingDrafts.ts","utf8");

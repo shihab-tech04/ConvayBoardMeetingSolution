@@ -31,7 +31,7 @@ jobs:
       - name: Execute scoped attendance baseline and voting rehearsal
         run: |
           set -euo pipefail
-          for f in supabase/tests/live_attendance_scoped/bootstrap.sql supabase/migrations/20261122173000_convay_authoritative_live_attendance.sql supabase/migrations/20261123101000_convay_quorum_snapshot_safeupdate.sql supabase/tests/live_voting_transaction/attendance_dependency_fixture.sql supabase/tests/live_voting_transaction/candidate.sql supabase/tests/live_voting_transaction/policy_proposals.sql supabase/tests/live_voting_transaction/matrix.sql; do
+          for f in supabase/tests/live_attendance_scoped/bootstrap.sql supabase/migrations/20261123011852_convay_authoritative_live_attendance.sql supabase/migrations/20261123094219_convay_quorum_snapshot_safeupdate.sql supabase/tests/live_voting_transaction/attendance_dependency_fixture.sql supabase/tests/live_voting_transaction/candidate.sql supabase/tests/live_voting_transaction/policy_proposals.sql supabase/tests/live_voting_transaction/matrix.sql; do
             docker exec convay-voting psql -X -v ON_ERROR_STOP=1 -U postgres -d fixture -f "/workspace/$f"
           done
       - name: Execute independent concurrent PostgreSQL sessions

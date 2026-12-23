@@ -135,10 +135,38 @@ DO $installed$ BEGIN
  THEN RAISE EXCEPTION 'Production disabled install mismatch';END IF;
 END $installed$;
 """
-sql("BEGIN;\n"+"\n".join(production_sql)+"\n"+production_gate+"\nROLLBACK;")
+# The bootstrap replays later non-Studio migrations, including the audited
+# tracker replacement. The historical Studio installer patches the original
+# tracker, so reconstruct that original only inside this rollback transaction.
+# Reapply and check the exact newer tracker before the transaction ends; this
+# keeps the audit-aware function and its ACL in the tested final state.
+tracker_oid = "convay_private.track_entity_change()"
+current_tracker = sql(f"select pg_get_functiondef('{tracker_oid}'::regprocedure);", tuples=True)
+current_tracker_hash = sql(f"select md5(pg_get_functiondef('{tracker_oid}'::regprocedure));", tuples=True)
+current_tracker_acl = sql(f"select coalesce(proacl::text,'<default>') from pg_proc where oid='{tracker_oid}'::regprocedure;", tuples=True)
+assert 'studio_revision_intent_target' in current_tracker and 'scope_recorded' in current_tracker
+original_source = (base_root / 'supabase/migrations/20261103184748_convay_shared_entity_records_rls.sql').read_text()
+tracker_matches = re.findall(r'(?is)create\s+function\s+convay_private\.track_entity_change\(\).*?\$\$;', original_source)
+assert len(tracker_matches) == 1
+historical_tracker = re.sub(r'(?i)^create\s+function', 'CREATE OR REPLACE FUNCTION', tracker_matches[0], count=1)
+assert 'new.revision:=old.revision+1;' in historical_tracker
+tracker_gate = f"""
+DO $tracker$ BEGIN
+ IF md5(pg_get_functiondef('{tracker_oid}'::regprocedure)) <> '{current_tracker_hash}'
+ OR coalesce((SELECT proacl::text FROM pg_proc WHERE oid='{tracker_oid}'::regprocedure),'<default>') <> '{current_tracker_acl}'
+ THEN RAISE EXCEPTION 'Audit tracker was not restored exactly'; END IF;
+END $tracker$;
+"""
+sql("BEGIN;\n"+historical_tracker+"\n"+"\n".join(production_sql)+"\n"+current_tracker+"\n;\n"+tracker_gate+"\n"+production_gate+"\nROLLBACK;")
 assert sql(inventory, tuples=True)==before,"Versioned production migrations changed baseline on rollback"
 assert sql("select count(*) from storage.buckets where id in ('agenda-staging','agenda-artifacts');",tuples=True)=="0"
 print("STUDIO_EXACT_VERSIONED_PRODUCTION_INSTALL_ROLLBACK_PASS",flush=True)
+# Phase 1 predates the audit tracker and cannot yet resolve its Phase 2 helper.
+# Continue the disposable Phase 1 journey using the exact historical tracker;
+# Phase 2 restores and checks the saved audited tracker after installing the
+# helper. Production and the exported release SQL are never changed here.
+sql(historical_tracker)
+before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + install + "\nCOMMIT;")
 after = sql(inventory, tuples=True)
 assert set(before.splitlines()).issubset(set(after.splitlines())), "Existing application object changed by candidate installation"

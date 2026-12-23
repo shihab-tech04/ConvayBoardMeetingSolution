@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-const sql = readFileSync("supabase/migrations/20261124040000_convay_agenda_hierarchy_sql_integrity.sql", "utf8");
+const sql = readFileSync("supabase/migrations/20261124020920_convay_agenda_hierarchy_sql_integrity.sql", "utf8");
 const modal = readFileSync("src/app/components/agenda/AgendaFormModal.tsx", "utf8");
 describe("AG-365 SQL-enforced Agenda hierarchy and meeting readiness", () => {
   it("forbids adding a Draft descendant to a submitted, approved, or archived parent", () => {

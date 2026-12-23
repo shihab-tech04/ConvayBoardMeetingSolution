@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, it, expect } from "vitest";
 const sql = readFileSync(resolve(process.cwd(),
-  "supabase/migrations/20261123170000_convay_draft_meeting_secure_deletion.sql"),"utf8");
+  "supabase/migrations/20261123110039_convay_draft_meeting_secure_deletion.sql"),"utf8");
 describe("MT-27 secure backend draft deletion", () => {
  it("requires authorized active actor, role permission and creator or Super Admin", () => {
   expect(sql).toContain("v_actor uuid := auth.uid()");

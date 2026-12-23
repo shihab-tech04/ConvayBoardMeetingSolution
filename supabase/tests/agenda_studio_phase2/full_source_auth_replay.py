@@ -14,8 +14,8 @@ exec(compile(phase1.read_text(), str(phase1), "exec"), ns)
 sql, inventory, public_studio = (ns[x] for x in ("sql", "inventory", "public_studio"))
 tenant, foreign, mt, ct, ot, rt, anon, rid, rootid, scoped = (ns[x] for x in ("tenant", "foreign", "mt", "ct", "ot", "rt", "anon", "rid", "rootid", "scoped"))
 
-# No fixture trigger substitutions. The actual legacy functions and tracker
-# must accept the narrowly scoped compatibility changes or the test fails.
+# The actual historical tracker must accept the narrowly scoped compatibility
+# changes. The saved current audit tracker is then restored and checked exactly.
 names = ["frozen_round", "comments_history", "history_inbox", "submit_vote", "lifecycle", "revision", "revision_legacy_compat", "ai", "public_boundary", "transfer_gateway"]
 install = "\n".join((candidate / f"supabase/sql/agenda_studio_phase2_{name}.sql").read_text() for name in names) + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_pin.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_wire.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_transfer.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_c05_browser.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_notification_delivery.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_frozen_attachment.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_meeting_binding_rpc.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_draft_archive.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_verified_submission.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase2_publication.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_temporary_promotion.sql").read_text() + "\n" + (candidate / "supabase/sql/agenda_studio_phase3_temporary_lifecycle.sql").read_text()
 # Phase 1 already installed the setup migration. Phase 2's C05 wire replay
@@ -45,10 +45,11 @@ for pattern in ("*_convay_agenda_direct_template.sql", "*_convay_agenda_frozen_h
     assert len(files) == 1
     late_sql.append(files[0].read_text())
 release_sql = "\n".join([install, setup_dispatcher_sql, classification_sql, print_sql, staged_print_sql, register_sql, *late_sql, "NOTIFY pgrst, 'reload schema';\n"])
+replay_sql = release_sql + "\n" + ns["current_tracker"] + "\n;\n" + ns["tracker_gate"]
 before = sql(inventory, tuples=True)
-sql("BEGIN;\n" + release_sql + "\nROLLBACK;")
+sql("BEGIN;\n" + replay_sql + "\nROLLBACK;")
 assert sql(inventory, tuples=True) == before, "Phase 2 catalog rollback changed original schema"
-sql("BEGIN;\n" + release_sql + "\nCOMMIT;")
+sql("BEGIN;\n" + replay_sql + "\nCOMMIT;")
 after = sql(inventory, tuples=True)
 # Every runtime enable flag must be false on the exact installed release SQL.
 assert sql("select count(*) from convay_private.studio_runtime_contract c cross join lateral jsonb_each(to_jsonb(c)) f where f.key like '%_enabled' and f.value is distinct from 'false'::jsonb;", tuples=True) == "0"

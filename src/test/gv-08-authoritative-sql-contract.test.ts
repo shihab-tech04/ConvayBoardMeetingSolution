@@ -1,5 +1,5 @@
 import {readFileSync} from 'node:fs';import {describe,it,expect} from 'vitest';
-const s=readFileSync('supabase/migrations/20261123172100_convay_gv08_atomic_unit_head.sql','utf8');
+const s=readFileSync('supabase/migrations/20261123112533_convay_gv08_atomic_unit_head.sql','utf8');
 describe('GV-08 trusted head assignment',()=>{
 it('authorizes actor & verified actual account role, never UI claims',()=>{
 expect(s).toContain("auth.uid()");expect(s).toContain("convay_user_roles");

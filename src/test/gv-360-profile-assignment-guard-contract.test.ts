@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const sql = readFileSync("supabase/migrations/20261124012300_convay_gv360_guard_profile_org_assignment.sql", "utf8");
+const sql = readFileSync("supabase/migrations/20261123193610_convay_gv360_guard_profile_org_assignment.sql", "utf8");
 
 describe("GV-360-02 authoritative primary organization assignment write guard", () => {
   it("guards both profile creation and mutations of the five synchronized assignment fields", () => {
