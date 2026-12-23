@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { Palette, X } from "lucide-react";
 import { ThemeOptionCard, type ThemeId, type ThemeConfig } from "./ThemeOptionCard";
@@ -21,6 +21,14 @@ export function AppearanceSettingsPanel({ onClose, isMobile }: AppearanceSetting
   const { themeId, fontId, fontSizeId } = useSettings();
   const { setThemeId, setFontId, setFontSizeId } = useAppearance();
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const panelContent = (
     <div
       role="dialog"
@@ -38,6 +46,7 @@ export function AppearanceSettingsPanel({ onClose, isMobile }: AppearanceSetting
           </h2>
         </div>
         <button
+          type="button"
           onClick={onClose}
           className={`${isMobile ? "mobile-modal-close" : ""} modal-form-header__close`}
           aria-label="Close appearance panel"

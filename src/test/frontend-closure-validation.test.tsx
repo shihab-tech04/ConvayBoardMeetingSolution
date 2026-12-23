@@ -49,11 +49,19 @@ vi.mock("../app/components/pages/GeneratedTablePage", () => ({
   ),
 }));
 
+vi.mock("../app/hooks/useSettings", () => ({
+  useSettings: () => ({ themeId: "gov-blue", fontId: "inter", fontSizeId: "standard" }),
+}));
+vi.mock("../app/hooks/useAppearance", () => ({
+  useAppearance: () => ({ setThemeId: vi.fn(), setFontId: vi.fn(), setFontSizeId: vi.fn() }),
+}));
+
 import { CommunicationTemplateManager } from "../app/pages/administration/CommunicationTemplateManager";
 import { NotificationRuleManager } from "../app/pages/administration/NotificationRuleManager";
 import { NotificationDeliveryPage } from "../app/pages/administration/NotificationDeliveryPage";
 import { AppModal } from "../app/components/modals/AppModal";
 import { FullScreenWorkspaceShell } from "../app/components/shared/FullScreenWorkspaceShell";
+import { AppearanceSettingsPanel } from "../app/components/appearance/AppearanceSettingsPanel";
 
 const tenant = "11111111-1111-4111-8111-111111111111";
 const templateId = "22222222-2222-4222-8222-222222222222";
@@ -282,5 +290,16 @@ describe("Frontend closure SQL-parity validation and modal safety", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(confirmSpy).not.toHaveBeenCalled();
     confirmSpy.mockRestore();
+  });
+
+  it("closes AppearanceSettingsPanel on Escape and uses type='button' on the close control", () => {
+    const onClose = vi.fn();
+    render(<AppearanceSettingsPanel onClose={onClose} isMobile={false} />);
+
+    const closeBtn = screen.getByRole("button", { name: "Close appearance panel" });
+    expect(closeBtn.getAttribute("type")).toBe("button");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

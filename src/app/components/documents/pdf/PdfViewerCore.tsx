@@ -422,8 +422,13 @@ export function PdfViewerCore({
     try {
       const file = await resolveDocumentFile(sourceRef.current);
       const url  = URL.createObjectURL(file);
-      const w    = window.open(url);
-      w?.addEventListener("load", () => { w.print(); URL.revokeObjectURL(url); });
+      const w    = window.open(url, "_blank");
+      if (!w) {
+        URL.revokeObjectURL(url);
+        toast.error("Pop-up blocked. Allow pop-ups to print this PDF.");
+        return;
+      }
+      w.addEventListener("load", () => { w.print(); URL.revokeObjectURL(url); });
       const aid = `AUD-${Date.now()}`;
       auditReg.add({
         id: aid, event_id: aid, entity_type: "Document", entity_id: docId,
