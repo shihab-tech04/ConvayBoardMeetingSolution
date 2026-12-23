@@ -1,32 +1,17 @@
 import React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowDown,
-  ArrowLeft,
-  ArrowRight,
-  ArrowUp,
-  ArrowUpDown,
-  CheckCircle2,
-  ChevronRight,
   Eye,
-  FolderPlus,
-  Layers,
   LayoutTemplate,
-  Pencil,
-  Plus,
   RefreshCw,
   Send,
   Settings2,
-  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppModal } from "../../../components/modals/AppModal";
 import { SConfirmModal } from "../../../components/modals/SConfirmModal";
 import { Button } from "../../../components/buttons/Button";
-import { IconButton } from "../../../components/buttons/IconButton";
 import { AppTextField } from "../../../components/forms/AppTextField";
-import { AppSelectField } from "../../../components/forms/AppSelectField";
-import { AppSearchField } from "../../../components/forms/AppSearchField";
 import {
   readManagedTemplate,
   saveTemplateVersion,
@@ -38,7 +23,6 @@ import {
   buildClassicBoardMeetingDefinition,
 } from "../templateEngine/meetingStepCatalog";
 import {
-  PHASE_LABELS,
   createUniqueId,
   hydrateFromSqlDefinition,
   insertArrayItemAt,
@@ -58,7 +42,10 @@ import { AddStepModal } from "./AddStepModal";
 import { ReorderStepsModal } from "./ReorderStepsModal";
 import { EditSectionModal } from "./EditSectionModal";
 import { EditFieldModal } from "./EditFieldModal";
-import { resolveTemplateIcon } from "./templateIcons";
+import { StarterTemplatesModal } from "./StarterTemplatesModal";
+import { TemplateBuilderAdvancedPanel } from "./TemplateBuilderAdvancedPanel";
+import { TemplateBuilderStepper } from "./TemplateBuilderStepper";
+import { TemplateStepEditor } from "./TemplateStepEditor";
 
 export interface CopyStarterConfig {
   sourceTemplateId: string | null;
@@ -1070,160 +1057,45 @@ export function TemplateBuilderModal({
 
           {/* Collapsible Advanced Configuration (technical metadata preserved cleanly) */}
           {advancedOpen && (
-            <div className="tpl-builder__panel" role="region" aria-label="Advanced template configuration">
-              <div className="tpl-builder__panel-head">
-                <span className="tpl-builder__panel-title">Advanced Configuration</span>
-                <span className="tpl-builder__panel-meta">
-                  {statusSummary}
-                  {sourceTemplateId && sourceTemplateRevision !== null
-                    ? ` · Source starter v${sourceTemplateRevision}`
-                    : ""}
-                  {` · ${builderDef.steps.length} step${builderDef.steps.length === 1 ? "" : "s"}`}
-                </span>
-              </div>
-              <div className="tpl-builder__advanced-grid">
-                <AppTextField
-                  id="v3-template-key"
-                  label="Template Key"
-                  required
-                  placeholder="e.g. board_meeting"
-                  helper={activeVersion ? "Immutable after creation" : "Lowercase SQL identifier"}
-                  value={templateKey}
-                  disabled={isReadOnly || Boolean(activeVersion)}
-                  onChange={(v) => {
-                    setKeyTouched(true);
-                    setTemplateKey(v);
-                    setFormError("");
-                  }}
-                />
-                {scopeOptions.length > 1 && (
-                  <AppSelectField
-                    id="v3-template-scope"
-                    label="Owner Scope"
-                    value={scopeValue}
-                    disabled={isReadOnly || Boolean(activeVersion)}
-                    onChange={setScopeValue}
-                    options={scopeOptions}
-                  />
-                )}
-                <AppTextField
-                  id="v3-template-description"
-                  label="Description"
-                  placeholder="Summarize when organizers should select this template"
-                  value={description}
-                  disabled={isReadOnly}
-                  onChange={setDescription}
-                />
-              </div>
-              {activeVersion && activeVersion.current_revision >= 1 && (
-                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: 10 }}>
-                  <div style={{ minWidth: 220, flex: "0 1 280px" }}>
-                    <AppSelectField
-                      id="v3-template-revision-history"
-                      label="Revision History"
-                      value={selectedRevision || String(activeVersion.revision)}
-                      disabled={busy || loadingRevision}
-                      onChange={setSelectedRevision}
-                      options={Array.from({ length: activeVersion.current_revision }, (_, i) => {
-                        const revNum = activeVersion.current_revision - i;
-                        const tags: string[] = [];
-                        if (revNum === activeVersion.published_revision) tags.push("Live");
-                        if (revNum === activeVersion.current_revision) tags.push("Latest");
-                        return {
-                          value: String(revNum),
-                          label: tags.length > 0 ? `v${revNum} (${tags.join(", ")})` : `v${revNum}`,
-                        };
-                      })}
-                    />
-                  </div>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={busy || loadingRevision}
-                    loading={loadingRevision}
-                    onClick={() => void handleLoadRevision()}
-                  >
-                    Load Revision
-                  </Button>
-                </div>
-              )}
-            </div>
+            <TemplateBuilderAdvancedPanel
+              statusSummary={statusSummary}
+              sourceTemplateId={sourceTemplateId}
+              sourceTemplateRevision={sourceTemplateRevision}
+              stepCount={builderDef.steps.length}
+              templateKey={templateKey}
+              description={description}
+              scopeValue={scopeValue}
+              scopeOptions={scopeOptions}
+              activeVersion={activeVersion}
+              isReadOnly={isReadOnly}
+              busy={busy}
+              selectedRevision={selectedRevision}
+              loadingRevision={loadingRevision}
+              onTemplateKeyChange={(v) => {
+                setKeyTouched(true);
+                setTemplateKey(v);
+                setFormError("");
+              }}
+              onDescriptionChange={setDescription}
+              onScopeChange={setScopeValue}
+              onSelectedRevisionChange={setSelectedRevision}
+              onLoadRevision={() => void handleLoadRevision()}
+            />
           )}
 
           {/* Approved Horizontal Stepper + Step Controls */}
-          <nav
-            className="wiz-stepper wiz-stepper--scrollable"
-            aria-label="Template steps"
-          >
-            <div className="tpl-builder__stepper-row">
-              <ol className="wiz-stepper__rail tpl-builder__rail">
-                {builderDef.steps.length === 0 ? (
-                  <li style={{ fontSize: 12.5, color: "var(--color-text-secondary)", padding: "6px 2px" }}>
-                    No steps added yet
-                  </li>
-                ) : (
-                  builderDef.steps.map((step, idx) => {
-                    const isActive = idx === activeStepIndex;
-                    const StepIcon = resolveTemplateIcon(step.iconKey);
-                    const stepperLabel = step.shortTitle.trim() || step.title;
-                    return (
-                      <li key={step.id} className="wiz-stepper__item">
-                        {idx > 0 && (
-                          <span className="wiz-stepper__conn" aria-hidden="true">
-                            <span className="wiz-stepper__conn-line" />
-                            <ChevronRight size={10} strokeWidth={2.5} />
-                            <span className="wiz-stepper__conn-line" />
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          className={`wiz-stepper__card${isActive ? " wiz-stepper__card--active" : ""}`}
-                          onClick={() => {
-                            setActiveStepIndex(idx);
-                            setStepOptionsOpen(false);
-                          }}
-                          aria-current={isActive ? "step" : undefined}
-                          aria-label={`Step ${idx + 1}: ${step.title}`}
-                          title={step.title}
-                        >
-                          <span className="wiz-stepper__icon" aria-hidden="true">
-                            <StepIcon size={13} strokeWidth={2} />
-                          </span>
-                          <span className="wiz-stepper__body">
-                            <span className="wiz-stepper__step-num">Step {idx + 1}</span>
-                            <span className="wiz-stepper__title">{stepperLabel}</span>
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })
-                )}
-              </ol>
-
-              {editorMode !== "view" && (
-                <div className="tpl-builder__stepper-actions">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    leadingIcon={ArrowUpDown}
-                    disabled={builderDef.steps.length < 2 || busy}
-                    onClick={() => setReorderOpen(true)}
-                  >
-                    Reorder Steps
-                  </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    leadingIcon={Plus}
-                    disabled={builderDef.steps.length >= 20 || busy}
-                    onClick={() => setAddStepOpen(true)}
-                  >
-                    Add Step
-                  </Button>
-                </div>
-              )}
-            </div>
-          </nav>
+          <TemplateBuilderStepper
+            steps={builderDef.steps}
+            activeStepIndex={activeStepIndex}
+            editorMode={editorMode}
+            busy={busy}
+            onSelectStep={(idx) => {
+              setActiveStepIndex(idx);
+              setStepOptionsOpen(false);
+            }}
+            onOpenReorder={() => setReorderOpen(true)}
+            onOpenAddStep={() => setAddStepOpen(true)}
+          />
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16, minWidth: 0 }}>
@@ -1277,289 +1149,35 @@ export function TemplateBuilderModal({
           )}
 
           {/* Active Step Full-Width Workspace (selected step only) */}
-          {builderDef.steps.length === 0 ? (
-            <div className="tpl-builder__empty">
-              <Layers size={28} style={{ color: "var(--color-primary)" }} aria-hidden="true" />
-              <div style={{ fontSize: 15.5, fontWeight: 600, color: "var(--color-text-primary)" }}>
-                Start Building Your Meeting Template
-              </div>
-              <p style={{ margin: 0, maxWidth: 480, fontSize: 13, color: "var(--color-text-secondary)", lineHeight: 1.55 }}>
-                This blank template starts with zero steps. Use <strong>Add Step</strong> in the step bar above to pick from the 41-option library, or load a starter layout from <strong>Templates</strong>.
-              </p>
-            </div>
-          ) : activeStep ? (
-            <div className="wiz-form-body">
-              {/* Clean Active Step Header */}
-              <div className="tpl-builder__step-bar">
-                <div className="tpl-builder__step-title-wrap">
-                  <AppTextField
-                    id={`builder-step-title-${activeStep.id}`}
-                    label={`Step ${activeStepIndex + 1} Title`}
-                    required
-                    value={activeStep.title}
-                    disabled={isReadOnly}
-                    onChange={(v) =>
-                      handleUpdateActiveStepMeta({
-                        title: v,
-                        ...(activeStep.shortTitle === activeStep.title || !activeStep.shortTitle
-                          ? { shortTitle: v }
-                          : {}),
-                      })
-                    }
-                  />
-                </div>
-
-                <div className="tpl-builder__step-actions">
-                  <Button
-                    variant={stepOptionsOpen ? "secondary" : "ghost"}
-                    size="sm"
-                    leadingIcon={Settings2}
-                    aria-expanded={stepOptionsOpen}
-                    onClick={() => setStepOptionsOpen((o) => !o)}
-                  >
-                    Step Options
-                  </Button>
-                  {editorMode !== "view" && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      leadingIcon={Trash2}
-                      onClick={handleRemoveActiveStep}
-                    >
-                      Remove Step
-                    </Button>
-                  )}
-                </div>
-              </div>
-
-              {stepOptionsOpen && (
-                <div className="tpl-builder__step-options" role="region" aria-label="Step advanced options">
-                  <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <span className="tpl-builder__panel-title">Step Metadata</span>
-                    <span className="tpl-builder__panel-meta">
-                      {activeStep.catalogId} · {PHASE_LABELS[activeStep.phase]}
-                      {activeStep.capabilityStatus === "partial" ? " · Planning metadata" : ""}
-                    </span>
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
-                    <AppTextField
-                      id={`builder-step-short-${activeStep.id}`}
-                      label="Short Stepper Label"
-                      helper="Shown inside the horizontal step bar (defaults to step title if blank)"
-                      value={activeStep.shortTitle}
-                      disabled={isReadOnly}
-                      onChange={(v) => handleUpdateActiveStepMeta({ shortTitle: v })}
-                    />
-                    <AppTextField
-                      id={`builder-step-desc-${activeStep.id}`}
-                      label="Step Description"
-                      value={activeStep.description}
-                      disabled={isReadOnly}
-                      onChange={(v) => handleUpdateActiveStepMeta({ description: v })}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Integrated interactive component notice */}
-              {COMPONENT_DESCRIPTIONS[activeStep.componentId] && (
-                <div
-                  style={{
-                    border: "1px solid var(--color-border)",
-                    borderRadius: "var(--radius-sm)",
-                    padding: "10px 14px",
-                    background: "var(--color-primary-alpha-6)",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    fontSize: 13,
-                    color: "var(--color-text-primary)",
-                  }}
-                >
-                  <CheckCircle2 size={16} style={{ color: "var(--color-primary)", flexShrink: 0 }} aria-hidden="true" />
-                  <span>{COMPONENT_DESCRIPTIONS[activeStep.componentId]}</span>
-                </div>
-              )}
-
-              {/* Active Step Sections (.wiz-section matching Create Meeting UI) */}
-              {activeStep.sections.map((section, secIdx) => {
-                const SectionIcon = resolveTemplateIcon(section.iconKey);
-                return (
-                  <div key={section.id} className="wiz-section">
-                    <div className="wiz-section__header" style={{ justifyContent: "space-between" }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: "1 1 180px" }}>
-                        <span className="wiz-section__icon" aria-hidden="true">
-                          <SectionIcon size={14} strokeWidth={2} />
-                        </span>
-                        <div style={{ minWidth: 0 }}>
-                          <div className="wiz-section__title">{section.title}</div>
-                          {section.description && <div className="wiz-section__desc">{section.description}</div>}
-                        </div>
-                      </div>
-                      {editorMode !== "view" && (
-                        <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                          <IconButton
-                            icon={ArrowUp}
-                            variant="ghost"
-                            size="xs"
-                            label={`Move section ${section.title} up`}
-                            disabled={secIdx === 0}
-                            onClick={() => handleMoveSection(secIdx, -1)}
-                          />
-                          <IconButton
-                            icon={ArrowDown}
-                            variant="ghost"
-                            size="xs"
-                            label={`Move section ${section.title} down`}
-                            disabled={secIdx === activeStep.sections.length - 1}
-                            onClick={() => handleMoveSection(secIdx, 1)}
-                          />
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            leadingIcon={Pencil}
-                            onClick={() =>
-                              setSectionModalState({
-                                open: true,
-                                mode: "edit",
-                                stepId: activeStep.id,
-                                section,
-                              })
-                            }
-                          >
-                            Edit
-                          </Button>
-                          {activeStep.sections.length > 0 && (
-                            <IconButton
-                              icon={Trash2}
-                              variant="ghost"
-                              size="xs"
-                              label={`Remove section ${section.title}`}
-                              disabled={section.fields.some((f) => f.locked)}
-                              onClick={() => handleRemoveSection(section.id)}
-                            />
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="wiz-section__body">
-                      {section.fields.length === 0 ? (
-                        <div style={{ padding: "12px", borderRadius: "var(--radius-sm)", border: "1px dashed var(--color-border)", color: "var(--color-text-secondary)", fontSize: 12.5 }}>
-                          No form fields in this section yet.
-                        </div>
-                      ) : (
-                        <div className="entry-form__grid">
-                          {section.fields.map((field, fIdx) => (
-                            <div
-                              key={field.id}
-                              className={`tpl-builder__field-card ${field.width === "full" ? "entry-form__field--span" : "entry-form__field"}`}
-                            >
-                              <div className="tpl-builder__field-info">
-                                <div className="tpl-builder__field-label">
-                                  {field.label}
-                                  {field.required && <span style={{ color: "var(--color-error)" }}> *</span>}
-                                </div>
-                                <div className="tpl-builder__field-meta">
-                                  {WIDGET_LABELS[field.uiType] ?? field.uiType}
-                                  {field.helper ? ` · ${field.helper}` : ""}
-                                </div>
-                              </div>
-
-                              {editorMode !== "view" && (
-                                <div className="tpl-builder__field-actions">
-                                  <IconButton
-                                    icon={ArrowLeft}
-                                    variant="ghost"
-                                    size="xs"
-                                    label={`Move ${field.label} earlier`}
-                                    disabled={fIdx === 0}
-                                    onClick={() => handleMoveFieldInSection(section.id, fIdx, -1)}
-                                  />
-                                  <IconButton
-                                    icon={ArrowRight}
-                                    variant="ghost"
-                                    size="xs"
-                                    label={`Move ${field.label} later`}
-                                    disabled={fIdx === section.fields.length - 1}
-                                    onClick={() => handleMoveFieldInSection(section.id, fIdx, 1)}
-                                  />
-                                  <IconButton
-                                    icon={Pencil}
-                                    variant="ghost"
-                                    size="xs"
-                                    label={`Edit field ${field.label}`}
-                                    onClick={() =>
-                                      setFieldModalState({
-                                        open: true,
-                                        mode: "edit",
-                                        stepId: activeStep.id,
-                                        sectionId: section.id,
-                                        field,
-                                      })
-                                    }
-                                  />
-                                  <IconButton
-                                    icon={Trash2}
-                                    variant="ghost"
-                                    size="xs"
-                                    label={`Remove field ${field.label}`}
-                                    disabled={Boolean(field.locked)}
-                                    onClick={() => handleRemoveField(section.id, field.id)}
-                                  />
-                                </div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {editorMode !== "view" && (
-                        <div>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            leadingIcon={Plus}
-                            onClick={() =>
-                              setFieldModalState({
-                                open: true,
-                                mode: "create",
-                                stepId: activeStep.id,
-                                sectionId: section.id,
-                                field: null,
-                              })
-                            }
-                          >
-                            Add Field
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {editorMode !== "view" && (
-                <div>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    leadingIcon={FolderPlus}
-                    onClick={() =>
-                      setSectionModalState({
-                        open: true,
-                        mode: "create",
-                        stepId: activeStep.id,
-                        section: null,
-                      })
-                    }
-                  >
-                    Add Section
-                  </Button>
-                </div>
-              )}
-            </div>
-          ) : null}
+          <TemplateStepEditor
+            stepCount={builderDef.steps.length}
+            activeStep={activeStep}
+            activeStepIndex={activeStepIndex}
+            editorMode={editorMode}
+            isReadOnly={isReadOnly}
+            stepOptionsOpen={stepOptionsOpen}
+            componentDescriptions={COMPONENT_DESCRIPTIONS}
+            widgetLabels={WIDGET_LABELS}
+            onToggleStepOptions={() => setStepOptionsOpen((o) => !o)}
+            onUpdateActiveStepMeta={handleUpdateActiveStepMeta}
+            onRemoveActiveStep={handleRemoveActiveStep}
+            onMoveSection={handleMoveSection}
+            onEditSection={(stepId, section) =>
+              setSectionModalState({ open: true, mode: "edit", stepId, section })
+            }
+            onCreateSection={(stepId) =>
+              setSectionModalState({ open: true, mode: "create", stepId, section: null })
+            }
+            onRemoveSection={handleRemoveSection}
+            onMoveField={handleMoveFieldInSection}
+            onEditField={(stepId, sectionId, field) =>
+              setFieldModalState({ open: true, mode: "edit", stepId, sectionId, field })
+            }
+            onCreateField={(stepId, sectionId) =>
+              setFieldModalState({ open: true, mode: "create", stepId, sectionId, field: null })
+            }
+            onRemoveField={handleRemoveField}
+          />
         </div>
       </AppModal>
 
@@ -1602,143 +1220,21 @@ export function TemplateBuilderModal({
         onSave={handleSaveField}
       />
 
-      <AppModal
+      <StarterTemplatesModal
         open={templatesTrayOpen && editorMode !== "view"}
-        title="Starter Templates"
-        size="md"
-        layer="top"
+        busy={busy}
+        templateSearch={templateSearch}
+        onTemplateSearchChange={setTemplateSearch}
+        availableTemplates={availableTemplates}
+        filteredTemplates={filteredStarterTemplates}
+        templateScopeLabels={templateScopeLabels}
+        templatesLoading={templatesLoading}
+        templatesError={templatesError}
+        onRetryTemplates={onRetryTemplates}
         onClose={() => setTemplatesTrayOpen(false)}
-        footer={
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%" }}>
-            <span style={{ fontSize: 12, color: "var(--color-text-secondary)" }}>
-              {templatesLoading
-                ? "Loading authorized templates…"
-                : templatesError && availableTemplates.length === 0
-                  ? "Unable to load authorized templates"
-                  : `${availableTemplates.length} authorized template${availableTemplates.length === 1 ? "" : "s"}`}
-            </span>
-            <Button variant="secondary" size="sm" onClick={() => setTemplatesTrayOpen(false)}>
-              Close
-            </Button>
-          </div>
-        }
-      >
-        <div style={{ display: "grid", gap: 12, padding: 2 }}>
-          <div className="tpl-builder__starter-item tpl-builder__starter-item--featured">
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--color-text-primary)" }}>
-                Standard 5-Step Board Workflow
-              </div>
-              <div style={{ fontSize: 12, color: "var(--color-text-secondary)", marginTop: 2 }}>
-                Details, Participants, Agendas, Mode &amp; Quorum, and Review.
-              </div>
-            </div>
-            <Button variant="primary" size="sm" disabled={busy} onClick={handleApplyClassicStarter}>
-              Board Meeting (5-Step Classic)
-            </Button>
-          </div>
-
-          <AppSearchField
-            label="Search authorized templates"
-            placeholder="Search by template name, key, or workspace…"
-            value={templateSearch}
-            onChange={setTemplateSearch}
-            size="standard"
-          />
-
-          {templatesError && (
-            <div
-              role="alert"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 10,
-                padding: "10px 12px",
-                borderRadius: "var(--radius-sm)",
-                background: "var(--color-error-bg)",
-                color: "var(--color-error)",
-                border: "1px solid var(--color-error)",
-                fontSize: 12.5,
-              }}
-            >
-              <span>{templatesError}</span>
-              {onRetryTemplates && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  leadingIcon={RefreshCw}
-                  disabled={templatesLoading}
-                  onClick={onRetryTemplates}
-                >
-                  Retry
-                </Button>
-              )}
-            </div>
-          )}
-
-          <div className="tpl-builder__starter-list">
-            {templatesLoading && availableTemplates.length === 0 ? (
-              <div style={{ padding: 20, textAlign: "center", fontSize: 13, color: "var(--color-text-secondary)" }}>
-                Loading authorized templates…
-              </div>
-            ) : filteredStarterTemplates.length === 0 ? (
-              templatesError && availableTemplates.length === 0 ? null : (
-                <div
-                  style={{
-                    padding: 20,
-                    textAlign: "center",
-                    fontSize: 13,
-                    color: "var(--color-text-secondary)",
-                    border: "1px dashed var(--color-border)",
-                    borderRadius: "var(--radius-sm)",
-                  }}
-                >
-                  {availableTemplates.length === 0
-                    ? "No saved templates available in your authorized scopes yet."
-                    : "No authorized templates match your search."}
-                </div>
-              )
-            ) : (
-              filteredStarterTemplates.map((tpl) => {
-                const scopeKey = tpl.tenant_id ?? "__global__";
-                const scopeLabel =
-                  templateScopeLabels?.[scopeKey] ??
-                  (tpl.tenant_id ? "Company Workspace" : "Global Starter");
-                const verNum = tpl.published_revision ?? tpl.revision;
-                const statusLabel = tpl.published_revision !== null ? `Published v${verNum}` : `Draft v${verNum}`;
-                return (
-                  <div key={tpl.id} className="tpl-builder__starter-item">
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--color-text-primary)" }}>
-                        {tpl.title}
-                      </div>
-                      <div style={{ fontSize: 12, color: "var(--color-text-secondary)", marginTop: 2 }}>
-                        {scopeLabel} · {statusLabel}
-                        {typeof tpl.step_count === "number" ? ` · ${tpl.step_count} step${tpl.step_count === 1 ? "" : "s"}` : ""}
-                      </div>
-                      {tpl.description && (
-                        <div style={{ fontSize: 12, color: "var(--color-text-muted)", marginTop: 3 }}>
-                          {tpl.description}
-                        </div>
-                      )}
-                    </div>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={busy}
-                      aria-label={`Use template ${tpl.title}`}
-                      onClick={() => void handleApplyExistingStarter(tpl)}
-                    >
-                      Use Template
-                    </Button>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-      </AppModal>
+        onApplyClassicStarter={handleApplyClassicStarter}
+        onApplyExistingStarter={(tpl) => void handleApplyExistingStarter(tpl)}
+      />
 
       {previewOpen && (
         <DynamicMeetingWizard

@@ -4,6 +4,7 @@ import { InputBase } from "@mui/material";
 import { Search, X } from "lucide-react";
 
 interface AppSearchFieldProps {
+  id?: string;
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
@@ -14,6 +15,7 @@ interface AppSearchFieldProps {
   onBlur?: () => void;
   size?: "compact" | "standard";
   clearable?: boolean;
+  maxLength?: number;
 }
 
 const HEIGHT = { compact: "36px", standard: "40px" };
@@ -23,6 +25,7 @@ const ICON = { compact: 13, standard: 15 };
 const ICON_LEFT = { compact: "10px", standard: "12px" };
 
 export function AppSearchField({
+  id,
   value,
   onChange,
   placeholder,
@@ -33,6 +36,7 @@ export function AppSearchField({
   onBlur,
   size = "compact",
   clearable = true,
+  maxLength,
 }: AppSearchFieldProps) {
   const internalRef = useRef<HTMLInputElement>(null);
   const ref = (externalRef ?? internalRef) as RefObject<HTMLInputElement>;
@@ -71,10 +75,12 @@ export function AppSearchField({
         onBlur={onBlur}
         placeholder={placeholder ?? label}
         inputProps={{
+          ...(id ? { id } : {}),
           "aria-label": label,
           type: "search",
           autoComplete: "off",
           spellCheck: false,
+          ...(maxLength !== undefined ? { maxLength } : {}),
         }}
         sx={{
           width: "100%",

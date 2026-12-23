@@ -130,7 +130,7 @@ function OrgUnitFormModal({ open, unit, units, onClose, onSave }: OrgUnitFormMod
       icon={<Building2 size={15} />}
       size="lg"
       footer={
-        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", width: "100%" }}>
+        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", width: "100%", flexWrap: "wrap" }}>
           <Button variant="secondary" size="md" onClick={onClose}>Cancel</Button>
           <Button variant="primary" size="md" onClick={handleSave}>
             {unit ? "Save Changes" : "Add Unit"}
@@ -139,7 +139,7 @@ function OrgUnitFormModal({ open, unit, units, onClose, onSave }: OrgUnitFormMod
       }
     >
       <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "0.75rem" }}>
           <div>
             <AppTextField id="ouf-name" label="Unit Name" value={unitName} onChange={v => { setUnitName(v); setErrors(e => ({ ...e, unitName: "" })); }} required autoComplete="off" />
             {errors.unitName && <p style={{ color: "var(--color-error)", fontSize: "0.75rem", marginTop: 3 }}>{errors.unitName}</p>}
@@ -188,7 +188,7 @@ function OrgUnitTreeNode({ node, onEdit, onDelete }: { node: TreeNode; onEdit: (
         style={{
           display: "grid", gridTemplateColumns: "1fr 110px 140px 70px 80px 88px",
           alignItems: "center", padding: "0.45rem 0.75rem",
-          paddingLeft: `${0.75 + node.depth * 1.5}rem`,
+          paddingLeft: `${0.75 + Math.min(node.depth, 6) * 1.25}rem`,
           borderBottom: "1px solid var(--color-border)",
           background: "var(--color-card)",
           transition: "background 0.1s",
@@ -199,6 +199,8 @@ function OrgUnitTreeNode({ node, onEdit, onDelete }: { node: TreeNode; onEdit: (
         {/* Name + expander */}
         <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", minWidth: 0 }}>
           <button
+            type="button"
+            aria-label={expanded ? `Collapse ${node.unit_name}` : `Expand ${node.unit_name}`}
             onClick={() => setExpanded(e => !e)}
             style={{ visibility: hasChildren ? "visible" : "hidden", background: "none", border: "none", cursor: "pointer", padding: 2, color: "var(--color-muted-foreground)", flexShrink: 0 }}
           >
@@ -298,11 +300,11 @@ export function ApprovalListPage() {
   const deleteHasChildren = deleteUnit ? units.some(u => u.parent_unit_id === deleteUnit.id) : false;
 
   return (
-    <div style={{ padding: "1.5rem", maxWidth: 1200, margin: "0 auto" }}>
+    <div style={{ padding: "clamp(12px, 3vw, 24px)", maxWidth: 1200, margin: "0 auto" }}>
       {/* Header */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem", flexWrap: "wrap", gap: "0.75rem" }}>
         <h1 style={{ fontSize: "1.1rem", fontWeight: 700, color: "var(--color-text-primary)", margin: 0 }}>Organization Structure</h1>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <div style={{ display: "inline-flex", gap: 4 }}>
             <Button variant={viewMode === "tree" ? "primary" : "secondary"} size="md" leadingIcon={Network} onClick={() => setViewMode("tree")}>
               Tree
@@ -318,7 +320,7 @@ export function ApprovalListPage() {
       </div>
 
       {/* KPI row */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: "0.75rem", marginBottom: "1rem" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 130px), 1fr))", gap: "0.75rem", marginBottom: "1rem" }}>
         {[
           { label: "Total Units", value: total },
           { label: "Active",      value: active },
@@ -336,28 +338,31 @@ export function ApprovalListPage() {
       {/* Content */}
       <div style={{ background: "var(--color-card)", border: "1px solid var(--color-border)", borderRadius: 10, overflow: "hidden" }}>
         {viewMode === "tree" ? (
-          <>
-            {/* Tree header */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 110px 140px 70px 80px 88px", padding: "0.6rem 0.75rem", background: "var(--color-muted)", borderBottom: "1px solid var(--color-border)", fontSize: "0.75rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>
-              <span style={{ paddingLeft: "1.5rem" }}>Unit Name</span>
-              <span>Type</span>
-              <span>Head</span>
-              <span>Members</span>
-              <span>Status</span>
-              <span style={{ textAlign: "right" }}>Actions</span>
-            </div>
-            {tree.length === 0 ? (
-              <div style={{ padding: "2.5rem", textAlign: "center", color: "var(--color-text-secondary)" }}>
-                <Building2 size={32} style={{ margin: "0 auto 0.75rem", opacity: 0.35, display: "block" }} />
-                <p style={{ margin: 0, fontSize: "0.85rem" }}>No organization units yet.</p>
+          <div style={{ overflowX: "auto", minWidth: 0 }}>
+            <div style={{ minWidth: 640 }}>
+              {/* Tree header */}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 110px 140px 70px 80px 88px", padding: "0.6rem 0.75rem", background: "var(--color-muted)", borderBottom: "1px solid var(--color-border)", fontSize: "0.75rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>
+                <span style={{ paddingLeft: "1.5rem" }}>Unit Name</span>
+                <span>Type</span>
+                <span>Head</span>
+                <span>Members</span>
+                <span>Status</span>
+                <span style={{ textAlign: "right" }}>Actions</span>
               </div>
-            ) : tree.map(node => (
-              <OrgUnitTreeNode key={node.id} node={node} onEdit={handleEdit} onDelete={handleDeleteClick} />
-            ))}
-          </>
+              {tree.length === 0 ? (
+                <div style={{ padding: "2.5rem", textAlign: "center", color: "var(--color-text-secondary)" }}>
+                  <Building2 size={32} style={{ margin: "0 auto 0.75rem", opacity: 0.35, display: "block" }} />
+                  <p style={{ margin: 0, fontSize: "0.85rem" }}>No organization units yet.</p>
+                </div>
+              ) : tree.map(node => (
+                <OrgUnitTreeNode key={node.id} node={node} onEdit={handleEdit} onDelete={handleDeleteClick} />
+              ))}
+            </div>
+          </div>
         ) : (
           /* List view */
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.82rem" }}>
+          <div style={{ overflowX: "auto", minWidth: 0 }}>
+          <table style={{ width: "100%", minWidth: 640, borderCollapse: "collapse", fontSize: "0.82rem" }}>
             <thead>
               <tr style={{ background: "var(--color-muted)", borderBottom: "1px solid var(--color-border)" }}>
                 {["Unit Name", "Type", "Parent Unit", "Head", "Members", "Status", "Actions"].map(h => (
@@ -388,6 +393,7 @@ export function ApprovalListPage() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
 

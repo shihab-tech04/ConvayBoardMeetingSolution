@@ -4,6 +4,7 @@ import { GenPage } from "../../components/pages/GeneratedTablePage";
 import { AppModal } from "../../components/modals/AppModal";
 import { PrimaryButton } from "../../components/buttons/PrimaryButton";
 import { SecondaryButton } from "../../components/buttons/SecondaryButton";
+import { AppSearchField } from "../../components/forms/AppSearchField";
 import { ROW_VIEW } from "../../data/modulePageConfigs";
 import { getAuthSessionEpoch, subscribeAuthSessionChange } from "../../services/supabase/convayAuth";
 import { hasAccess, readAccessSnapshot, useAccessSnapshot } from "../../services/supabase/convayAccess";
@@ -108,7 +109,7 @@ export function NotificationDeliveryPage() {
     finally { if (current(key, seq)) setBusy(false); }
   }
   const cfg: PageCfg = {
-    title: "Delivery Logs", desc: "Recorded in-app rule outcomes and meeting invitation events. Times are in UTC. External delivery requires a configured provider.",
+    title: "Delivery Logs", desc: "In-app rule and invitation events (UTC).",
     entityPlural: "delivery events", cols: [fc("source", "Source"), fc("rule_name", "Rule"), fc("recipient_label", "Recipient"),
       fc("time_label", "Date and time"), fc("attempt_label", "Attempt"), BADGE("status", "Status")],
     drawerTitle: "Delivery Event Details", drawerCols: [dg("Delivery event", [
@@ -130,10 +131,10 @@ export function NotificationDeliveryPage() {
   };
   if (access.loaded && !canUse) return <p role="alert">Delivery log access denied.</p>;
   if (!access.loaded || (!visibleScopes && !error)) return <p role="status">Loading delivery workspaces…</p>;
-  if (!visibleScopes) return <section role="alert">{error} <button onClick={() => { setError(null); setScopeRetry(v => v + 1); }}>Retry</button></section>;
-  if (!visibleScopes.length) return <p role="status">No authorized delivery workspace is available.</p>;
+  if (!visibleScopes) return <section role="alert" className="flex flex-wrap items-center gap-3 px-4 py-4 sm:px-6">{error} <SecondaryButton onClick={() => { setError(null); setScopeRetry(v => v + 1); }}>Retry</SecondaryButton></section>;
+  if (!visibleScopes.length) return <p role="status" className="px-4 py-4 text-sm text-[var(--muted-foreground)] sm:px-6">No authorized delivery workspace is available.</p>;
   return <>
-    <div className="flex flex-wrap items-center gap-3 px-6 pt-4 pb-1">
+    <div className="flex flex-wrap items-center gap-3 px-4 pt-4 pb-1 sm:px-6">
       <label className="inline-flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">Workspace <select
         aria-label="Delivery workspace"
         value={selected}
@@ -147,7 +148,7 @@ export function NotificationDeliveryPage() {
       </select></label>
     </div>
     {chosen && <>
-      <div className="flex flex-wrap items-end gap-3 px-6 py-3">
+      <div className="flex flex-wrap items-end gap-3 px-4 py-3 sm:px-6">
         <form noValidate className="flex flex-wrap items-end gap-3" onSubmit={e => {
           e.preventDefault();
           setNotice("");
@@ -164,12 +165,18 @@ export function NotificationDeliveryPage() {
           setActionError(null);
           setFilters({ ...draft });
         }}>
-          <label className="grid gap-1 text-xs font-medium text-[var(--muted-foreground)]">Search <input
-            value={draft.search}
-            maxLength={200}
-            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--foreground)]"
-            onChange={e => setDraft(f => ({ ...f, search: e.target.value }))}
-          /></label>
+          <div className="grid min-w-[200px] flex-1 gap-1 text-xs font-medium text-[var(--muted-foreground)] sm:flex-none sm:w-56">
+            <span>Search</span>
+            <AppSearchField
+              id="delivery-log-search"
+              label="Search"
+              placeholder="Search rule or recipient…"
+              value={draft.search}
+              maxLength={200}
+              onChange={v => setDraft(f => ({ ...f, search: v }))}
+              size="compact"
+            />
+          </div>
           <label className="grid gap-1 text-xs font-medium text-[var(--muted-foreground)]">From (UTC) <input
             type="date"
             min="1900-01-01"
@@ -186,20 +193,16 @@ export function NotificationDeliveryPage() {
             className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--foreground)]"
             onChange={e => { setActionError(null); setDraft(f => ({ ...f, to: e.target.value })); }}
           /></label>
-          <button
-            type="submit"
-            disabled={busy}
-            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm font-medium text-[var(--foreground)] disabled:opacity-50"
-          >Apply filters</button>
+          <SecondaryButton type="submit" disabled={busy}>Apply filters</SecondaryButton>
         </form>
         <SecondaryButton disabled={busy || !visible} onClick={() => void exportRows()}>Export logs</SecondaryButton>
       </div>
-      {actionError && !retryEvent && <p role="alert" className="px-6 text-sm text-[var(--color-error)]">{actionError}</p>}
-      {notice && <p role="status" className="px-6 text-sm text-[var(--muted-foreground)]">{notice}</p>}
+      {actionError && !retryEvent && <p role="alert" className="px-4 text-sm text-[var(--color-error)] sm:px-6">{actionError}</p>}
+      {notice && <p role="status" className="px-4 text-sm text-[var(--muted-foreground)] sm:px-6">{notice}</p>}
       <GenPage key={context} cfg={cfg} />
-      {visible?.cursor && <div className="px-6 pb-4"><SecondaryButton disabled={busy} onClick={() => void more()}>Load older events</SecondaryButton></div>}
+      {visible?.cursor && <div className="px-4 pb-4 sm:px-6"><SecondaryButton disabled={busy} onClick={() => void more()}>Load older events</SecondaryButton></div>}
     </>}
-    {!chosen && <p role="status" className="px-6 py-4 text-sm text-[var(--muted-foreground)]">Select a workspace to view delivery logs.</p>}
+    {!chosen && <p role="status" className="px-4 py-4 text-sm text-[var(--muted-foreground)] sm:px-6">Select a workspace to view delivery logs.</p>}
     {retryEvent && <AppModal open title="Retry in-app delivery" onClose={() => { if (!busy) { setRetryEvent(null); pending.current = null; } }}
       footer={<><SecondaryButton disabled={busy} onClick={() => { setRetryEvent(null); pending.current = null; }}>Cancel</SecondaryButton>
         <PrimaryButton loading={busy} onClick={() => void retryDelivery()}>Confirm retry</PrimaryButton></>}>

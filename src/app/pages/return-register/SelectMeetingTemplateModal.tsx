@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, FilePlus2, Layers, RefreshCw } from "lucide-react";
 import { AppModal } from "../../components/modals/AppModal";
 import { Button } from "../../components/buttons/Button";
-import { AppTextField } from "../../components/forms/AppTextField";
+import { AppSearchField } from "../../components/forms/AppSearchField";
 import {
   listManagedTemplates,
   readManagedTemplate,
@@ -295,12 +295,12 @@ export function SelectMeetingTemplateModal({
         ) : (
           <>
             {templates.length > 3 && (
-              <AppTextField
-                id="select-template-search"
+              <AppSearchField
                 label="Filter templates"
                 placeholder="Search by template name or key..."
                 value={search}
                 onChange={setSearch}
+                size="standard"
               />
             )}
             {directoryCapReached && (
@@ -316,7 +316,7 @@ export function SelectMeetingTemplateModal({
                   fontSize: 12,
                 }}
               >
-                Showing the latest workspace list returned by the API (100-template directory limit reached; {templates.length} published templates shown). Use the filter above to narrow loaded templates; server-side pagination is tracked for backend API expansion.
+                100-template directory limit reached ({templates.length} published templates shown).
               </div>
             )}
             <div style={{ display: "grid", gap: 10, maxHeight: "55vh", overflowY: "auto", paddingRight: 2 }}>

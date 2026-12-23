@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   Copy,
   ExternalLink,
-  Eye,
   Info,
   Laptop,
   MapPin,
@@ -29,6 +28,8 @@ import { QuorumAndAccessPanel } from "../../components/forms/QuorumAndAccessPane
 import { MeetingReviewPanel } from "../../components/forms/MeetingReviewPanel";
 import { AvailabilityCheckPanel } from "../../components/forms/AvailabilityCheckPanel";
 import { PreviousMeetingReviewPanel } from "../../components/forms/PreviousMeetingReviewPanel";
+import { WizardStatusBanners } from "./components/WizardStatusBanners";
+import { WizardAllStepsPreview } from "./components/WizardAllStepsPreview";
 import {
   clearPendingNewMeetingIdentity,
   ensurePendingNewMeetingIdentity,
@@ -1656,235 +1657,39 @@ export function DynamicMeetingWizard({
         </>
       }
     >
-      {isPreview && (
-        <div
-          role="status"
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            marginBottom: 14,
-            padding: "10px 14px",
-            borderRadius: 10,
-            background: "color-mix(in srgb, var(--primary) 8%, transparent)",
-            border: "1px solid color-mix(in srgb, var(--primary) 25%, transparent)",
-            fontSize: 12.5,
-            color: "var(--foreground)",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "flex-start", gap: 8, minWidth: 0, flex: "1 1 280px" }}>
-            <Eye size={15} style={{ color: "var(--primary)", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-            <div style={{ display: "grid", gap: 2 }}>
-              <span>
-                <strong>Preview Mode (Read-Only)</strong> — verify step flow and field layouts safely before publication. Inputs are read-only and no meetings, drafts, or invitations are saved.
-              </span>
-              {previewStats.readinessBlocker && (
-                <span style={{ fontSize: 11.5, color: "#b45309", fontWeight: 500 }}>
-                  Pre-publish check: {previewStats.readinessBlocker}
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
-            {previewStats.conditionalCount > 0 && (
-              <label
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  fontSize: 12,
-                  color: "var(--foreground)",
-                  cursor: "pointer",
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={showConditionalInPreview}
-                  onChange={(e) => setShowConditionalInPreview(e.target.checked)}
-                />
-                Show conditional fields ({previewStats.conditionalCount})
-              </label>
-            )}
-            <div className="seg-radio" role="group" aria-label="Preview layout mode">
-              <button
-                type="button"
-                className={`seg-radio__btn${previewLayoutMode === "step" ? " seg-radio__btn--active" : ""}`}
-                aria-pressed={previewLayoutMode === "step"}
-                onClick={() => setPreviewLayoutMode("step")}
-              >
-                Step-by-Step
-              </button>
-              <button
-                type="button"
-                className={`seg-radio__btn${previewLayoutMode === "all" ? " seg-radio__btn--active" : ""}`}
-                aria-pressed={previewLayoutMode === "all"}
-                onClick={() => setPreviewLayoutMode("all")}
-              >
-                All Steps Layout
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {!isPreview && crossTabActiveSubmit && (
-        <div
-          role="status"
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            gap: 8,
-            marginBottom: 14,
-            padding: "10px 14px",
-            borderRadius: 10,
-            background: "color-mix(in srgb, var(--primary) 8%, transparent)",
-            border: "1px solid color-mix(in srgb, var(--primary) 30%, transparent)",
-            fontSize: 12.5,
-            color: "var(--foreground)",
-          }}
-        >
-          <RefreshCw size={15} style={{ color: "var(--primary)", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-          <span>
-            <strong>Submission in progress in another browser tab</strong> — actions are paused here until that tab finishes and confirms saved state.
-          </span>
-        </div>
-      )}
-
-      {!isPreview && activeIntentState?.status === "rejected" && !activeIntentState.ambiguous && (
-        <div
-          role="alert"
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            gap: 8,
-            marginBottom: 14,
-            padding: "10px 14px",
-            borderRadius: 10,
-            background: "color-mix(in srgb, #f59e0b 12%, transparent)",
-            border: "1px solid color-mix(in srgb, #f59e0b 35%, transparent)",
-            fontSize: 12.5,
-            color: "var(--foreground)",
-          }}
-        >
-          <AlertTriangle size={15} style={{ color: "#d97706", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-          <span>
-            <strong>Submission rejected before save</strong>
-            {activeIntentState.rejectionCode ? ` (${activeIntentState.rejectionCode})` : ""}:{" "}
-            {activeIntentState.errorMessage || "Update your entries and resubmit."} Editing fields will start a clean new request.
-          </span>
-        </div>
-      )}
-
-      {!isPreview && !crossTabActiveSubmit && isLockedUnresolved && (
-        <div
-          role="alert"
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            gap: 8,
-            marginBottom: 14,
-            padding: "10px 14px",
-            borderRadius: 10,
-            background: "color-mix(in srgb, #ef4444 10%, transparent)",
-            border: "1px solid color-mix(in srgb, #ef4444 35%, transparent)",
-            fontSize: 12.5,
-            color: "var(--foreground)",
-          }}
-        >
-          <AlertTriangle size={15} style={{ color: "#dc2626", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-          <span>
-            <strong>Unresolved submission pending recovery ({activeIntentState?.meetingId})</strong> —{" "}
-            {activeIntentState?.errorMessage || "Previous submission status is uncertain."}{" "}
-            Keep the restored values intact and click Schedule Meeting to safely verify or replay without creating duplicates.
-          </span>
-        </div>
-      )}
+      <WizardStatusBanners
+        isPreview={isPreview}
+        previewStats={previewStats}
+        showConditionalInPreview={showConditionalInPreview}
+        onShowConditionalChange={setShowConditionalInPreview}
+        previewLayoutMode={previewLayoutMode}
+        onPreviewLayoutModeChange={setPreviewLayoutMode}
+        crossTabActiveSubmit={crossTabActiveSubmit}
+        activeIntentState={activeIntentState}
+        isLockedUnresolved={isLockedUnresolved}
+      />
 
       {definition.steps.length === 0 ? (
         <div style={{ padding: 24, textAlign: "center", color: "var(--muted-foreground)" }}>
           This template has no steps yet. Return to editing and add at least one step.
         </div>
       ) : isPreview && previewLayoutMode === "all" ? (
-        <div
-          aria-label="Template full structure preview"
-          style={{ display: "grid", gap: 18 }}
-        >
-          {definition.steps.map((step, stepIdx) => {
-            const StepIcon = resolveTemplateIcon(step.iconKey);
-            const stepFieldTotal = collectStepFields(step).length;
-            return (
-              <section
-                key={step.id}
-                aria-label={`Preview Step ${stepIdx + 1}: ${step.title}`}
-                style={{
-                  border: "1px solid var(--border)",
-                  borderRadius: 12,
-                  background: "var(--surface)",
-                  overflow: "hidden",
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    flexWrap: "wrap",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 10,
-                    padding: "12px 16px",
-                    borderBottom: "1px solid var(--border)",
-                    background: "var(--background)",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                    <span className="wiz-stepper__icon" aria-hidden="true">
-                      <StepIcon size={14} strokeWidth={2} />
-                    </span>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 14, fontWeight: 600, color: "var(--foreground)" }}>
-                        Step {stepIdx + 1} of {definition.steps.length}: {step.title}
-                      </div>
-                      <div style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
-                        {PHASE_LABELS[step.phase]} · {step.sections.length} section{step.sections.length === 1 ? "" : "s"} · {stepFieldTotal} field{stepFieldTotal === 1 ? "" : "s"}
-                        {step.description ? ` · ${step.description}` : ""}
-                      </div>
-                    </div>
-                  </div>
-                  <SecondaryButton
-                    type="button"
-                    onClick={() => {
-                      setCurrentStep(stepIdx);
-                      setPreviewLayoutMode("step");
-                    }}
-                  >
-                    Inspect Step {stepIdx + 1}
-                  </SecondaryButton>
-                </div>
-                <div style={{ padding: 16 }}>
-                  <EntryForm
-                    key={`preview-all-${templateMeta?.templateId ?? "draft"}-${step.id}`}
-                    formId={`preview-all-step-${stepIdx}`}
-                    onClose={handleCancelClose}
-                    closeOnSubmit={false}
-                    readOnly
-                    forceShowConditionalFields={showConditionalInPreview}
-                    initialValues={stepValues}
-                    fields={formFields}
-                    sections={formSections}
-                    visibleStep={stepIdx}
-                    isFirstStep={stepIdx === 0}
-                    isLastStep={stepIdx >= definition.steps.length - 1}
-                    tenantId={currentTenant}
-                    actorUserId={currentActorId || null}
-                    customStepRenderer={renderCustomContentForStep(step)}
-                  />
-                </div>
-              </section>
-            );
-          })}
-        </div>
+        <WizardAllStepsPreview
+          steps={definition.steps}
+          templateId={templateMeta?.templateId}
+          stepValues={stepValues}
+          formFields={formFields}
+          formSections={formSections}
+          showConditionalInPreview={showConditionalInPreview}
+          currentTenant={currentTenant}
+          currentActorId={currentActorId}
+          onClose={handleCancelClose}
+          onInspectStep={(stepIdx) => {
+            setCurrentStep(stepIdx);
+            setPreviewLayoutMode("step");
+          }}
+          renderCustomContentForStep={renderCustomContentForStep}
+        />
       ) : (
         <EntryForm
           key={`${templateMeta?.templateId ?? "preview"}-${templateMeta?.templateRevision ?? 0}-${wizardDraftId ?? "new"}-${currentActorId || "no-actor"}-${currentTenant ?? "global"}-${recoveryGeneration}`}
