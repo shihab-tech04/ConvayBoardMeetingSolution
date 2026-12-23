@@ -51,6 +51,9 @@ assert read(old['template_id'], 1, admin)['definition'] != edited
 print('BASELINE_COPY_DISCARDS_EDITS_REPRODUCED', flush=True)
 
 # Install candidate in this disposable local stack only.
+baseline_function = sql("select pg_get_functiondef('public.convay_meeting_template_manage(text,jsonb)'::regprocedure);", tuples=True)
+baseline_fingerprint = sql("select md5(pg_get_functiondef('public.convay_meeting_template_manage(text,jsonb)'::regprocedure));", tuples=True)
+baseline_acl = sql("select proacl::text from pg_proc where oid='public.convay_meeting_template_manage(text,jsonb)'::regprocedure;", tuples=True)
 sql((ROOT / 'supabase/tests/template_copy_closure/candidate.sql').read_text())
 request_id = rid()
 payload = {**base, 'request_id': request_id, 'template_key': 'copy-after-fix'}
@@ -144,3 +147,14 @@ write('revise', {'template_id': copy_id, 'expected_revision': 1,
 write('publish', {'template_id': copy_id, 'expected_revision': 2}, token=admin)
 assert rpc('convay_company_draft_lifecycle', admin, read_args)['draft']['definition'] == edited
 print('TEMPLATE_COPY_TO_MEETING_DRAFT_AUTH_REPLAY_PASS', flush=True)
+
+# Rehearse the narrow function rollback without deleting the added provenance
+# column or any records written after the change. This is not a native backup
+# restore and must not be treated as one or applied to a hosted database.
+sql(baseline_function)
+assert sql("select md5(pg_get_functiondef('public.convay_meeting_template_manage(text,jsonb)'::regprocedure));", tuples=True) == baseline_fingerprint
+assert sql("select proacl::text from pg_proc where oid='public.convay_meeting_template_manage(text,jsonb)'::regprocedure;", tuples=True) == baseline_acl
+assert read(copy_id, 1, admin)['definition'] == edited
+assert rpc('convay_company_draft_lifecycle', admin, read_args)['draft']['values'] == changed_values
+assert sql("select count(*) from information_schema.columns where table_schema='convay_private' and table_name='meeting_template_catalog' and column_name='source_template_revision';", tuples=True) == '1'
+print('TEMPLATE_COPY_FUNCTION_ROLLBACK_REHEARSAL_PASS', flush=True)
