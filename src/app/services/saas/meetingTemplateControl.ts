@@ -35,6 +35,7 @@ export interface MeetingTemplateDirectoryEntry {
   title: string;
   description: string;
   source_template_id: string | null;
+  source_template_revision?: number | null;
   revision: number;
   published_revision: number | null;
   step_count?: number;
@@ -47,6 +48,7 @@ export interface MeetingTemplateVersion {
   title: string;
   description: string;
   source_template_id: string | null;
+  source_template_revision?: number | null;
   revision: number;
   state: "draft" | "published";
   definition: MeetingTemplateDefinition;
@@ -74,6 +76,19 @@ const FIELD_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 const validUuid = (id: string | null): boolean => id === null || UUID.test(id);
+
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length
+      && a.every((value, i) => sameJson(value, b[i]));
+  }
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const left = a as Record<string, unknown>, right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length
+    && keys.every(key => Object.prototype.hasOwnProperty.call(right, key) && sameJson(left[key], right[key]));
+}
 
 export function validateMeetingTemplateDefinition(definition: MeetingTemplateDefinition): void {
   if (!definition || !Array.isArray(definition.steps)
@@ -188,6 +203,12 @@ export async function saveTemplateVersion(
     throw new Error("Invalid meeting template key");
   }
   if (data.definition !== undefined) validateMeetingTemplateDefinition(data.definition);
+  const pinnedCopy = action === "copy" && data.source_template_revision !== undefined;
+  if (pinnedCopy && (typeof data.source_template_id !== "string" || !UUID.test(data.source_template_id)
+    || typeof data.source_template_revision !== "number" || !Number.isSafeInteger(data.source_template_revision)
+    || data.source_template_revision < 1 || data.source_template_revision > 9999999)) {
+    throw new Error("A valid starter identity and revision are required");
+  }
   const existing = action === "revise" || action === "publish";
   if (existing && (typeof data.template_id !== "string" || !UUID.test(data.template_id)
     || typeof data.expected_revision !== "number" || !Number.isSafeInteger(data.expected_revision)
@@ -205,7 +226,16 @@ export async function saveTemplateVersion(
     throw new Error("Template mutation receipt does not match the requested operation. Refresh before retrying.");
   }
   const after = await readManagedTemplate(receipt.template_id, receipt.revision);
-  return assertTemplateMutationReadback(receipt, after, {
+  const confirmed = assertTemplateMutationReadback(receipt, after, {
     action, request_id: data.request_id, tenant_id: data.tenant_id ?? null,
   });
+  // A pinned copy must confirm both provenance and the exact JSON sent to SQL.
+  // Normalize through JSON serialization to match the request payload, which
+  // omits undefined object properties and preserves array order.
+  if (pinnedCopy && (confirmed.source_template_id !== data.source_template_id
+    || confirmed.source_template_revision !== data.source_template_revision
+    || (data.definition !== undefined && !sameJson(confirmed.definition, JSON.parse(JSON.stringify(data.definition)))))) {
+    throw new Error("Copied template content or source revision was not confirmed. Refresh before retrying.");
+  }
+  return confirmed;
 }
