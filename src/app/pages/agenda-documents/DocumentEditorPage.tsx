@@ -30,8 +30,10 @@ import { FullScreenWorkspaceShell } from "../../components/shared/FullScreenWork
 import { DocumentWorkspaceRouter } from "../../components/documents/DocumentWorkspaceRouter";
 import { getDocumentWorkspaceType } from "../../utils/documentFormat";
 import { Button } from "../../components/buttons/Button";
+import { AppModal } from "../../components/modals/AppModal";
 import { StatusBadge } from "../../components/badges/StatusBadge";
 import { AppTextArea } from "../../components/forms/AppTextArea";
+import { AppTextField } from "../../components/forms/AppTextField";
 import {
   useDocumentRegistry,
   useDocumentVersionRegistry,
@@ -155,8 +157,51 @@ function canRedo(editor: NonNullable<ReturnType<typeof useEditor>>): boolean {
   try { return editor.can().redo(); } catch { return false; }
 }
 
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 function EditorToolbar({ editor, disabled }: { editor: ReturnType<typeof useEditor>; disabled?: boolean }) {
+  const [urlPrompt, setUrlPrompt] = useState<"link" | "image" | null>(null);
+  const [urlValue, setUrlValue] = useState("");
+  const [urlError, setUrlError] = useState<string | null>(null);
+
   if (!editor || !editor.view) return null;
+
+  const openUrlPrompt = (kind: "link" | "image") => {
+    setUrlValue("");
+    setUrlError(null);
+    setUrlPrompt(kind);
+  };
+
+  const closeUrlPrompt = () => {
+    setUrlPrompt(null);
+    setUrlValue("");
+    setUrlError(null);
+  };
+
+  const submitUrlPrompt = () => {
+    const trimmed = urlValue.trim();
+    if (!trimmed) {
+      setUrlError("Enter a valid https:// or http:// URL.");
+      return;
+    }
+    if (!isSafeHttpUrl(trimmed)) {
+      setUrlError("Only http:// and https:// URLs are allowed.");
+      return;
+    }
+    if (urlPrompt === "link") {
+      editor.chain().focus().setLink({ href: trimmed }).run();
+    } else if (urlPrompt === "image") {
+      editor.chain().focus().setImage({ src: trimmed }).run();
+    }
+    closeUrlPrompt();
+  };
 
   const headingOptions = [
     { label: "Paragraph", value: 0 },
@@ -212,14 +257,8 @@ function EditorToolbar({ editor, disabled }: { editor: ReturnType<typeof useEdit
 
       <ToolbarDivider />
 
-      <ToolbarBtn label="Insert link" active={editor.isActive("link")} disabled={disabled} onClick={() => {
-        const url = window.prompt("Enter URL");
-        if (url) editor.chain().focus().setLink({ href: url }).run();
-      }}><LinkIcon size={14} strokeWidth={2} /></ToolbarBtn>
-      <ToolbarBtn label="Insert image" active={false} disabled={disabled} onClick={() => {
-        const url = window.prompt("Enter image URL");
-        if (url) editor.chain().focus().setImage({ src: url }).run();
-      }}><ImageIcon size={14} strokeWidth={2} /></ToolbarBtn>
+      <ToolbarBtn label="Insert link" active={editor.isActive("link")} disabled={disabled} onClick={() => openUrlPrompt("link")}><LinkIcon size={14} strokeWidth={2} /></ToolbarBtn>
+      <ToolbarBtn label="Insert image" active={false} disabled={disabled} onClick={() => openUrlPrompt("image")}><ImageIcon size={14} strokeWidth={2} /></ToolbarBtn>
       <ToolbarBtn label="Insert table" active={editor.isActive("table")} disabled={disabled} onClick={() =>
         editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
       }><TableIcon size={14} strokeWidth={2} /></ToolbarBtn>
@@ -228,6 +267,34 @@ function EditorToolbar({ editor, disabled }: { editor: ReturnType<typeof useEdit
 
       <ToolbarBtn label="Undo" active={false} disabled={disabled || !canUndo(editor)} onClick={() => editor.chain().focus().undo().run()}><Undo2 size={14} strokeWidth={2} /></ToolbarBtn>
       <ToolbarBtn label="Redo" active={false} disabled={disabled || !canRedo(editor)} onClick={() => editor.chain().focus().redo().run()}><Redo2 size={14} strokeWidth={2} /></ToolbarBtn>
+
+      {urlPrompt && (
+        <AppModal
+          open
+          size="sm"
+          layer="top"
+          title={urlPrompt === "link" ? "Insert link" : "Insert image"}
+          onClose={closeUrlPrompt}
+          footer={
+            <>
+              <Button variant="secondary" size="md" onClick={closeUrlPrompt}>Cancel</Button>
+              <Button variant="primary" size="md" onClick={submitUrlPrompt}>Insert</Button>
+            </>
+          }
+        >
+          <div className="grid gap-3">
+            <AppTextField
+              id="doc-editor-url-input"
+              label={urlPrompt === "link" ? "Link URL" : "Image URL"}
+              placeholder="https://"
+              value={urlValue}
+              onChange={(val) => { setUrlValue(val); setUrlError(null); }}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitUrlPrompt(); } }}
+            />
+            {urlError && <p role="alert" className="text-sm text-[var(--color-error)]">{urlError}</p>}
+          </div>
+        </AppModal>
+      )}
     </div>
   );
 }
