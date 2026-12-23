@@ -79,8 +79,11 @@ beforeEach(() => {
 describe("NI-01 scoped notification rule evidence", () => {
   it("reports the actual empty workspace rather than generated placeholder rules", async () => {
     render(<NotificationRulesPage />);
-    expect(await screen.findByTestId("rows")).toHaveTextContent("0");
-    expect(state.list).toHaveBeenCalledWith(tenant);
+    await waitFor(() => {
+      expect(state.list).toHaveBeenCalledWith(tenant);
+      expect(state.cfg.dataLoading).toBe(false);
+      expect(screen.getByTestId("rows")).toHaveTextContent("0");
+    });
   });
 
   it("maps authoritative scoped records and exposes authorized lifecycle actions", async () => {
