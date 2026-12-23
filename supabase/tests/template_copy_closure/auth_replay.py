@@ -103,3 +103,44 @@ assert parallel_results[0] == parallel_results[1]
 assert sql(f"select count(*) from convay_private.meeting_template_events where template_id='{parallel_results[0]['template_id']}' and operation='copy';", tuples=True) == '1'
 assert sql("select has_function_privilege('anon','public.convay_meeting_template_manage(text,jsonb)','execute');", tuples=True) == 'f'
 print('TEMPLATE_COPY_PINNED_EDITS_AUTH_REPLAY_PASS', flush=True)
+
+# Continue the copied template into an actual company meeting draft. The
+# fixture and all principals are disposable; this must never use hosted data.
+rpc = fixture['rpc']
+write('publish', {'template_id': copy_id, 'expected_revision': 1}, token=admin)
+draft_request = rid()
+draft_values = {'category': 'Board', 'title': 'Quarterly review', 'notes': 'First draft'}
+draft_payload = {'request_id': draft_request, 'template_id': copy_id,
+                 'template_revision': 1, 'meeting_title': 'Quarterly meeting',
+                 'values': draft_values}
+draft_args = {'p_action': 'create', 'p_tenant_id': tenant_id, 'p_payload': draft_payload}
+draft = rpc('convay_company_meeting_drafts', admin, draft_args)
+assert draft['template_id'] == copy_id and draft['template_revision'] == 1
+assert draft['meeting_activation_enabled'] is False
+assert rpc('convay_company_meeting_drafts', admin, draft_args) == draft
+draft_id = draft['draft_id']
+read_args = {'p_action': 'read', 'p_tenant_id': tenant_id, 'p_payload': {'draft_id': draft_id}}
+snapshot = rpc('convay_company_draft_lifecycle', admin, read_args)['draft']
+assert snapshot['template_id'] == copy_id and snapshot['template_revision'] == 1
+assert snapshot['definition'] == edited and snapshot['values'] == draft_values
+denied = rpc('convay_company_draft_lifecycle', other, read_args, (401, 403))
+assert denied.get('code') == '42501'
+changed_values = {**draft_values, 'notes': 'Updated and reopened'}
+update_payload = {'request_id': rid(), 'draft_id': draft_id, 'expected_revision': snapshot['edit_revision'],
+                  'meeting_title': 'Quarterly meeting', 'values': changed_values}
+update_args = {'p_action': 'update', 'p_tenant_id': tenant_id, 'p_payload': update_payload}
+updated = rpc('convay_company_draft_lifecycle', admin, update_args)
+assert rpc('convay_company_draft_lifecycle', admin, update_args) == updated
+reopened = rpc('convay_company_draft_lifecycle', admin, read_args)['draft']
+assert reopened['definition'] == edited and reopened['values'] == changed_values
+assert reopened['template_id'] == copy_id and reopened['template_revision'] == 1
+assert reopened['edit_revision'] == snapshot['edit_revision'] + 1
+# Later template changes must not mutate an existing draft's snapshot.
+later = deepcopy(edited)
+later['steps'][0]['title'] = 'Later template revision'
+later['approvals']['v3_layout']['steps'][0]['title'] = 'Later template revision'
+write('revise', {'template_id': copy_id, 'expected_revision': 1,
+                 'title': 'Edited copy', 'definition': later}, token=admin)
+write('publish', {'template_id': copy_id, 'expected_revision': 2}, token=admin)
+assert rpc('convay_company_draft_lifecycle', admin, read_args)['draft']['definition'] == edited
+print('TEMPLATE_COPY_TO_MEETING_DRAFT_AUTH_REPLAY_PASS', flush=True)
