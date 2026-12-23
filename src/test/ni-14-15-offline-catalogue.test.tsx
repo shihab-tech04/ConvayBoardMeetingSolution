@@ -27,7 +27,7 @@ describe("NI-14/15 non-delegable integration catalogue states", () => {
     expect(screen.queryByRole("button", { name: "Sync Now" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.getByRole("combobox", { name: "Filter by connection status" }).hasAttribute("disabled")).toBe(true);
-    fireEvent.change(screen.getByRole("textbox", { name: "Search integrations" }), { target: { value: "Zoom" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search integrations" }), { target: { value: "Zoom" } });
     expect(screen.getByRole("heading", { name: "Zoom" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "SMTP Email Server" })).toBeNull();
     fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0]);
@@ -71,12 +71,12 @@ describe("NI-14/15 non-delegable integration catalogue states", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Calendar" }));
     fireEvent.change(screen.getByRole("combobox", { name: "Filter by connection status" }), { target: { value: "Error" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Search integrations" }), { target: { value: "Google" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search integrations" }), { target: { value: "Google" } });
 
     expect(screen.getByText("No integrations match your search.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
 
-    expect((screen.getByRole("textbox", { name: "Search integrations" }) as HTMLInputElement).value).toBe("");
+    expect((screen.getByRole("searchbox", { name: "Search integrations" }) as HTMLInputElement).value).toBe("");
     expect((screen.getByRole("combobox", { name: "Filter by connection status" }) as HTMLSelectElement).value).toBe("All");
     expect(screen.getByRole("heading", { name: "SMTP Email Server" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Google Workspace" })).toBeTruthy();
