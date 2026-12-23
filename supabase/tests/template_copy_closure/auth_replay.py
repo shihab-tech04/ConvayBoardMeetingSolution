@@ -54,6 +54,7 @@ print('BASELINE_COPY_DISCARDS_EDITS_REPRODUCED', flush=True)
 baseline_function = sql("select pg_get_functiondef('public.convay_meeting_template_manage(text,jsonb)'::regprocedure);", tuples=True)
 baseline_fingerprint = sql("select md5(pg_get_functiondef('public.convay_meeting_template_manage(text,jsonb)'::regprocedure));", tuples=True)
 baseline_acl = sql("select proacl::text from pg_proc where oid='public.convay_meeting_template_manage(text,jsonb)'::regprocedure;", tuples=True)
+baseline_owner = sql("select pg_get_userbyid(proowner) from pg_proc where oid='public.convay_meeting_template_manage(text,jsonb)'::regprocedure;", tuples=True)
 sql((ROOT / 'supabase/tests/template_copy_closure/candidate.sql').read_text())
 request_id = rid()
 payload = {**base, 'request_id': request_id, 'template_key': 'copy-after-fix'}
@@ -154,6 +155,9 @@ print('TEMPLATE_COPY_TO_MEETING_DRAFT_AUTH_REPLAY_PASS', flush=True)
 sql(baseline_function)
 assert sql("select md5(pg_get_functiondef('public.convay_meeting_template_manage(text,jsonb)'::regprocedure));", tuples=True) == baseline_fingerprint
 assert sql("select proacl::text from pg_proc where oid='public.convay_meeting_template_manage(text,jsonb)'::regprocedure;", tuples=True) == baseline_acl
+assert sql("select pg_get_userbyid(proowner) from pg_proc where oid='public.convay_meeting_template_manage(text,jsonb)'::regprocedure;", tuples=True) == baseline_owner
+assert sql("select has_function_privilege('anon','public.convay_meeting_template_manage(text,jsonb)','execute');", tuples=True) == 'f'
+assert sql("select has_function_privilege('authenticated','public.convay_meeting_template_manage(text,jsonb)','execute');", tuples=True) == 't'
 assert read(copy_id, 1, admin)['definition'] == edited
 assert rpc('convay_company_draft_lifecycle', admin, read_args)['draft']['values'] == changed_values
 assert sql("select count(*) from information_schema.columns where table_schema='convay_private' and table_name='meeting_template_catalog' and column_name='source_template_revision';", tuples=True) == '1'
