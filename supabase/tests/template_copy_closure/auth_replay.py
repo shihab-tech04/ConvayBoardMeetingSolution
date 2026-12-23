@@ -3,24 +3,15 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 ROOT = Path(__file__).resolve().parents[3]
-# The older SQL-02 replay predates the C05 local prerequisite. Reuse the
-# exact disposable fixture from the newer full-schema template replay so all
-# checked-in migrations and their guards still run without changing either
-# owner lane. Never use this local fixture against the hosted project.
+# Reuse the full-schema SQL-02 fixture, including its local-only C05 setup.
+# Never use this local fixture against the hosted project.
 fixture_path = ROOT / 'supabase/tests/v3_template_version_metadata/auth_replay.py'
-newer_path = ROOT / 'supabase/tests/v3_template_definition_validation/auth_replay.py'
 source = fixture_path.read_text()
-newer = newer_path.read_text()
 selector = 'migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))'
 assert source.count(selector) == 1
 # Replay the historical baseline first so this test can reproduce the defect;
 # the exact registered release migration is applied below after that assertion.
 source = source.replace(selector, 'migrations = [file for file in sorted((ROOT / "supabase/migrations").glob("*.sql")) if not file.name.endswith("_convay_meeting_template_copy_revision_pin.sql")]')
-start = newer.index('    if file.name == "20261219153932_convay_agenda_c05_browser_activation.sql":')
-end = newer.index('    if index == 0:', start)
-anchor = '    source = file.read_text()\n    if index == 0:'
-assert source.count(anchor) == 1
-source = source.replace(anchor, '    source = file.read_text()\n' + newer[start:end] + '    if index == 0:')
 fixture = {'__file__': str(fixture_path), '__name__': '__template_copy_fixture__'}
 exec(compile(source, str(fixture_path), 'exec'), fixture)
 sql, manage, write, read, rid = (fixture[x] for x in ('sql', 'manage', 'write', 'read', 'rid'))
