@@ -3,6 +3,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'supabase/tests/v3_template_hosted_replay.py'
+      - 'supabase/migrations/20261223075936_convay_meeting_template_copy_revision_pin.sql'
       - 'supabase/sql/convay_template_definition_validation.sql'
       - 'supabase/sql/convay_template_runtime_validation.sql'
       - 'supabase/sql/convay_minutes_review_transaction.sql'
