@@ -1,9 +1,11 @@
 import React from "react";
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X, Check, ChevronRight } from "lucide-react";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import { useReturnFocus } from "../../hooks/useReturnFocus";
+import { SecondaryButton } from "../buttons/SecondaryButton";
+import { DangerButton } from "../buttons/DangerButton";
 
 export interface AppModalProps {
   open: boolean;
@@ -109,13 +111,20 @@ export function AppModal({
   const titleId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
 
   const handleClose = () => {
+    if (confirmDiscard) return;
     if (hasUnsavedChanges) {
-      if (!window.confirm("You have unsaved changes. Are you sure you want to close?")) return;
+      setConfirmDiscard(true);
+      return;
     }
     onClose();
   };
+
+  useEffect(() => {
+    if (!open || !hasUnsavedChanges) setConfirmDiscard(false);
+  }, [open, hasUnsavedChanges]);
 
   useFocusTrap(panelRef, open);
   useReturnFocus(open);
@@ -131,7 +140,7 @@ export function AppModal({
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, hasUnsavedChanges, onClose]);
+  }, [open, hasUnsavedChanges, confirmDiscard, onClose]);
 
   // Auto-focus close button (or panel when header is custom)
   useEffect(() => {
@@ -283,6 +292,33 @@ export function AppModal({
         {/* Footer */}
         {footer && <div className="app-modal-footer">{footer}</div>}
       </div>
+      {confirmDiscard && (
+        <AppModal
+          open
+          title="Discard unsaved changes?"
+          onClose={() => setConfirmDiscard(false)}
+          size="sm"
+          layer="top"
+          footer={
+            <>
+              <SecondaryButton onClick={() => setConfirmDiscard(false)} size="md">
+                Cancel
+              </SecondaryButton>
+              <DangerButton
+                onClick={() => {
+                  setConfirmDiscard(false);
+                  onClose();
+                }}
+                size="md"
+              >
+                Discard Changes
+              </DangerButton>
+            </>
+          }
+        >
+          <p className="app-modal-confirm__message">You have unsaved changes. Are you sure you want to close?</p>
+        </AppModal>
+      )}
     </div>,
     document.body
   );

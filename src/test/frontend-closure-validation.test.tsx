@@ -52,6 +52,8 @@ vi.mock("../app/components/pages/GeneratedTablePage", () => ({
 import { CommunicationTemplateManager } from "../app/pages/administration/CommunicationTemplateManager";
 import { NotificationRuleManager } from "../app/pages/administration/NotificationRuleManager";
 import { NotificationDeliveryPage } from "../app/pages/administration/NotificationDeliveryPage";
+import { AppModal } from "../app/components/modals/AppModal";
+import { FullScreenWorkspaceShell } from "../app/components/shared/FullScreenWorkspaceShell";
 
 const tenant = "11111111-1111-4111-8111-111111111111";
 const templateId = "22222222-2222-4222-8222-222222222222";
@@ -228,5 +230,57 @@ describe("Frontend closure SQL-parity validation and modal safety", () => {
     fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("on or before");
     expect(state.deliveryPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses an in-app discard confirmation instead of window.confirm when AppModal has unsaved changes", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm");
+    const onClose = vi.fn();
+    render(
+      <AppModal open hasUnsavedChanges title="Draft dialog" onClose={onClose}>
+        <p>Editing draft</p>
+      </AppModal>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Close modal" }));
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(await screen.findByRole("dialog", { name: "Discard unsaved changes?" })).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Discard unsaved changes?" })).toBeNull());
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close modal" }));
+    await screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+    fireEvent.click(screen.getByRole("button", { name: "Discard Changes" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it("uses SConfirmModal instead of window.confirm when Escape is pressed on FullScreenWorkspaceShell", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm");
+    const onClose = vi.fn();
+    render(
+      <FullScreenWorkspaceShell open title="Live workspace" confirmOnClose="Leave this workspace?" onClose={onClose}>
+        <p>Workspace content</p>
+      </FullScreenWorkspaceShell>,
+    );
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(await screen.findByRole("dialog", { name: "Leave workspace?" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Leave workspace?" })).toBeNull());
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await screen.findByRole("dialog", { name: "Leave workspace?" });
+    fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
   });
 });

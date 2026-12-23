@@ -411,7 +411,7 @@
   .lp-form--mobile .lp-form__logo-mark {
     position: relative;
     z-index: 1;
-    filter: drop-shadow(0 4px 16px rgba(0,0,0,0.25));
+    filter: brightness(0) invert(1) drop-shadow(0 4px 16px rgba(0,0,0,0.25));
   }
 
   .lp-form--mobile .lp-form__brand-text {
