@@ -161,6 +161,12 @@ sql("BEGIN;\n"+historical_tracker+"\n"+"\n".join(production_sql)+"\n"+current_tr
 assert sql(inventory, tuples=True)==before,"Versioned production migrations changed baseline on rollback"
 assert sql("select count(*) from storage.buckets where id in ('agenda-staging','agenda-artifacts');",tuples=True)=="0"
 print("STUDIO_EXACT_VERSIONED_PRODUCTION_INSTALL_ROLLBACK_PASS",flush=True)
+# Phase 1 predates the audit tracker and cannot yet resolve its Phase 2 helper.
+# Continue the disposable Phase 1 journey using the exact historical tracker;
+# Phase 2 restores and checks the saved audited tracker after installing the
+# helper. Production and the exported release SQL are never changed here.
+sql(historical_tracker)
+before = sql(inventory, tuples=True)
 sql("BEGIN;\n" + install + "\nCOMMIT;")
 after = sql(inventory, tuples=True)
 assert set(before.splitlines()).issubset(set(after.splitlines())), "Existing application object changed by candidate installation"
