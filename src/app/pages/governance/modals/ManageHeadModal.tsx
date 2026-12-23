@@ -21,6 +21,8 @@ import { useState, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X, Crown, CheckCircle, UserMinus, Plus, Clock } from "lucide-react";
 import { AppSearchField } from "../../../components/forms/AppSearchField";
+import { AppDateField } from "../../../components/forms/AppDateField";
+import { AppTextArea } from "../../../components/forms/AppTextArea";
 
 import type { OrgUnit, UnitHeadAssignment } from "../../../data/boardMeetingData";
 import { useUnitHeadRegistry } from "../../../data/boardMeetingData";
@@ -396,39 +398,31 @@ export function ManageHeadModal({ unit, onClose, onSuccess }: Props) {
               </div>
 
               {/* Dates */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1.5">Effective From <span className="text-destructive">*</span></label>
-                  <input
-                    type="date"
-                    value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
-                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1.5">End Date (optional)</label>
-                  <input
-                    type="date"
-                    value={endDate}
-                    onChange={(e) => setEndDate(e.target.value)}
-                    min={startDate}
-                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-                  />
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <AppDateField
+                  id="manage-head-start-date"
+                  label="Effective From"
+                  value={startDate}
+                  onChange={setStartDate}
+                  required
+                />
+                <AppDateField
+                  id="manage-head-end-date"
+                  label="End Date (optional)"
+                  value={endDate}
+                  onChange={setEndDate}
+                />
               </div>
 
               {/* Reason */}
-              <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5">Reason (optional)</label>
-                <textarea
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                  rows={2}
-                  placeholder="Reason for assignment…"
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none"
-                />
-              </div>
+              <AppTextArea
+                id="manage-head-reason"
+                label="Reason (optional)"
+                value={reason}
+                onChange={setReason}
+                rows={2}
+                placeholder="Reason for assignment…"
+              />
 
               {error && <p className="text-xs text-destructive">{error}</p>}
             </div>

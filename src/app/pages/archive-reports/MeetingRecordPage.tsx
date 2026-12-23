@@ -702,7 +702,7 @@ export function MeetingRecordPage() {
                   <p style={{ margin: "0 0 0.5rem", fontSize: "var(--text-caption-size)", fontWeight: 700, color: "var(--color-text-secondary)" }}>
                     Individual Votes ({votes.length})
                   </p>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: "0.35rem" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 200px), 1fr))", gap: "0.35rem" }}>
                     {votes.map(v => {
                       const vc = v.vote === "For" ? "#22c55e" : v.vote === "Against" ? "#ef4444" : "#94a3b8";
                       return (

@@ -9,6 +9,7 @@ import { useIntegrationConnectionKpis } from "./useIntegrationConnectionKpis";
 import { VerifiedIntegrationKpis } from "./VerifiedIntegrationKpis";
 import { filterVerifiedIntegrations } from "./filterVerifiedIntegrations";
 import { AppSearchField } from "../../components/forms/AppSearchField";
+import { Button } from "../../components/buttons/Button";
 import {
   Link2, Mail, MessageSquare, Calendar, Cloud, Database, Shield,
   CheckCircle, XCircle, RefreshCw, Settings, ExternalLink, AlertTriangle,
@@ -256,7 +257,7 @@ export function IntegrationsPage() {
                   ? "Verifying connection statuses… Catalogue entries are available, but their status is unverified."
                   : "Integration connection statuses are unavailable. Catalogue entries are visible with unverified status."}
                 {read.state === "error" && (
-                  <button type="button" onClick={refresh} style={{ marginLeft: "0.75rem", color: "var(--primary)", fontWeight: 600 }}>Retry</button>
+                  <Button type="button" variant="ghost" size="sm" onClick={refresh} style={{ marginLeft: "0.75rem", color: "var(--primary)" }}>Retry</Button>
                 )}
               </div>
             )}
@@ -265,31 +266,23 @@ export function IntegrationsPage() {
                 <Link2 size={40} style={{ margin: "0 auto 1rem", opacity: 0.35, display: "block" }} />
                 <p style={{ fontSize: "0.95rem" }}>No integrations match your search.</p>
                 {hasActiveFilters && (
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="sm"
                     onClick={() => {
                       setActiveCategory("All");
                       setActiveStatus("All");
                       setSearch("");
                     }}
-                    style={{
-                      marginTop: "0.25rem",
-                      padding: "0.35rem 0.6rem",
-                      borderRadius: 7,
-                      background: "transparent",
-                      border: "1px solid var(--border)",
-                      color: "var(--primary)",
-                      fontSize: "0.75rem",
-                      fontWeight: 600,
-                      cursor: "pointer",
-                    }}
+                    style={{ marginTop: "0.5rem", color: "var(--primary)" }}
                   >
                     Clear filters
-                  </button>
+                  </Button>
                 )}
               </div>
             ) : (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: "1rem" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 280px), 1fr))", gap: "1rem" }}>
             {filtered.map(itg => {
               const s = STATUS_CONFIG[itg.status];
               const Icon = itg.icon;

@@ -17,6 +17,11 @@ import { useState, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X, ArrowRight, AlertTriangle, CheckCircle, Users } from "lucide-react";
 import { AppSearchField } from "../../../components/forms/AppSearchField";
+import { AppDateField } from "../../../components/forms/AppDateField";
+import { AppTextArea } from "../../../components/forms/AppTextArea";
+import { AppTextField } from "../../../components/forms/AppTextField";
+import { AppSelectField } from "../../../components/forms/AppSelectField";
+import { Button } from "../../../components/buttons/Button";
 
 import type { OrgUnit } from "../../../data/boardMeetingData";
 import { useBmsUserRegistry } from "../../../data/bmsUsers";
@@ -280,33 +285,42 @@ export function TransferUserModal({ unit, allUnits, onClose, onSuccess, initialU
           {/* Step 2: Details */}
           {step === 2 && (
             <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5">Effective Date <span className="text-destructive">*</span></label>
-                <input type="date" value={effectiveDate} onChange={(e) => setEffectiveDate(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30" />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5">Reason <span className="text-destructive">*</span></label>
-                <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3}
-                  placeholder="Reason for transfer…"
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none" />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5">New Designation (optional)</label>
-                <input type="text" value={newDesignation} onChange={(e) => setNewDesignation(e.target.value)}
-                  placeholder="e.g. Senior Officer"
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30" />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5">Handover User (optional)</label>
-                <select value={handoverUserId} onChange={(e) => setHandoverUserId(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30">
-                  <option value="">— None —</option>
-                  {handoverOptions.map((u) => (
-                    <option key={u.id} value={u.id}>{u.display_name ?? u.name} ({u.employee_id})</option>
-                  ))}
-                </select>
-              </div>
+              <AppDateField
+                id="transfer-effective-date"
+                label="Effective Date"
+                value={effectiveDate}
+                onChange={setEffectiveDate}
+                required
+              />
+              <AppTextArea
+                id="transfer-reason"
+                label="Reason"
+                value={reason}
+                onChange={setReason}
+                rows={3}
+                placeholder="Reason for transfer…"
+                required
+              />
+              <AppTextField
+                id="transfer-new-designation"
+                label="New Designation (optional)"
+                value={newDesignation}
+                onChange={setNewDesignation}
+                placeholder="e.g. Senior Officer"
+              />
+              <AppSelectField
+                id="transfer-handover-user"
+                label="Handover User (optional)"
+                value={handoverUserId}
+                onChange={setHandoverUserId}
+                options={[
+                  { value: "", label: "— None —" },
+                  ...handoverOptions.map((u) => ({
+                    value: u.id,
+                    label: `${u.display_name ?? u.name} (${u.employee_id})`,
+                  })),
+                ]}
+              />
             </div>
           )}
 
@@ -368,15 +382,15 @@ export function TransferUserModal({ unit, allUnits, onClose, onSuccess, initialU
         </div>
 
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-t border-border flex-shrink-0">
-          <button onClick={step === 0 ? onClose : back} disabled={saving} className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">
+          <Button variant="secondary" onClick={step === 0 ? onClose : back} disabled={saving}>
             {step === 0 ? "Cancel" : "Back"}
-          </button>
+          </Button>
           {step < STEPS.length - 1 ? (
-            <button onClick={next} className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg">Continue</button>
+            <Button variant="primary" onClick={next}>Continue</Button>
           ) : (
-            <button onClick={handleConfirm} disabled={saving} className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg disabled:opacity-40">
-              {saving ? "Saving…" : "Confirm Transfer"}
-            </button>
+            <Button variant="primary" onClick={handleConfirm} loading={saving} loadingText="Saving…">
+              Confirm Transfer
+            </Button>
           )}
         </div>
       </div>

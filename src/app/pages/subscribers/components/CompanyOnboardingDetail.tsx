@@ -79,7 +79,7 @@ export function CompanyOnboardingDetail(props: CompanyOnboardingDetailProps) {
         {authSummary.activeTenantAccess ? "Enabled" : "Disabled"}
       </p>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 12 }}>
         <div style={sectionBoxStyle}>
           <h4 style={{ fontWeight: 650 }}>Users and access ({profile.members.length})</h4>
           <p style={{ ...noteStyle, marginTop: 6 }}>

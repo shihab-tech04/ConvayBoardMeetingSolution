@@ -119,7 +119,7 @@ describe("SQL-backed dynamic meeting templates UI",()=>{
       description:"",revision:1,published_revision:1,source_template_id:null,updated_at:"2026-11-23T00:00:00Z",
     }]:[]);
     state.save.mockResolvedValue({...empty(),id:ids.template,tenant_id:ids.company,
-      source_template_id:ids.starter,template_key:"alpha_board",title:"Alpha Board"});
+      source_template_id:ids.starter,source_template_revision:1,template_key:"alpha_board",title:"Alpha Board"});
     render(<MeetingTemplateMarketplace/>);
     await screen.findByText("Board Starter");
     fireEvent.change(screen.getByLabelText("Template owner"),{target:{value:ids.company}});
@@ -132,6 +132,7 @@ describe("SQL-backed dynamic meeting templates UI",()=>{
     const [action,payload]=state.save.mock.calls[0];
     expect(action).toBe("copy");
     expect(payload.source_template_id).toBe(ids.starter);
+    expect(payload.source_template_revision).toBe(1);
     expect(payload.tenant_id).toBe(ids.company);
   });
   it("confirms the exact current draft revision before publishing",async()=>{

@@ -20,6 +20,8 @@ import { useState, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X, GitBranch, ArrowRight, AlertTriangle, CheckCircle, Users } from "lucide-react";
 import { AppSearchField } from "../../../components/forms/AppSearchField";
+import { AppDateField } from "../../../components/forms/AppDateField";
+import { AppTextArea } from "../../../components/forms/AppTextArea";
 
 import type { OrgUnit } from "../../../data/boardMeetingData";
 
@@ -292,17 +294,22 @@ export function MoveUnitModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
               {/* Effective date + reason */}
               <div className="space-y-3">
-                <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1.5">Effective Date <span className="text-destructive">*</span></label>
-                  <input type="date" value={effectiveDate} onChange={(e) => { setEffectiveDate(e.target.value); requestId.current = null; }}
-                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30" />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1.5">Reason <span className="text-destructive">*</span></label>
-                  <textarea value={reason} onChange={(e) => { setReason(e.target.value); requestId.current = null; }} rows={3}
-                    placeholder="Reason for moving this unit…"
-                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none" />
-                </div>
+                <AppDateField
+                  id="move-unit-effective-date"
+                  label="Effective Date"
+                  value={effectiveDate}
+                  onChange={(v) => { setEffectiveDate(v); requestId.current = null; }}
+                  required
+                />
+                <AppTextArea
+                  id="move-unit-reason"
+                  label="Reason"
+                  value={reason}
+                  onChange={(v) => { setReason(v); requestId.current = null; }}
+                  rows={3}
+                  placeholder="Reason for moving this unit…"
+                  required
+                />
               </div>
             </>
           )}

@@ -20,6 +20,7 @@ import {
 } from "../../utils/orgHierarchy";
 import { useOrgPermissions } from "../../utils/orgPermissions";
 import { AppSearchField } from "../../components/forms/AppSearchField";
+import { AppSelectField } from "../../components/forms/AppSelectField";
 import { SConfirmModal } from "../../components/modals/SConfirmModal";
 import { PrimaryButton } from "../../components/buttons/PrimaryButton";
 import { StatCard } from "../../components/cards/StatCard";
@@ -399,64 +400,62 @@ export function OrganizationStructurePage() {
 
       {/* Filter panel */}
       {filterOpen && (
-        <div className="rounded-xl border border-border bg-background p-4 grid grid-cols-2 md:grid-cols-4 gap-4">
-          <div>
-            <label className="block text-xs font-medium text-muted-foreground mb-1.5">Unit Type</label>
-            <select
-              value={filters.type}
-              onChange={e => setFilters(f => ({ ...f, type: e.target.value }))}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-            >
-              <option value="">All Types</option>
-              {PHASE1_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-muted-foreground mb-1.5">Status</label>
-            <select
-              value={filters.status}
-              onChange={e => setFilters(f => ({ ...f, status: e.target.value }))}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-            >
-              <option value="">All Statuses</option>
-              {STATUS_OPTIONS.map(s => <option key={s} value={s}>{s}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-muted-foreground mb-1.5">Parent Unit</label>
-            <select
-              value={filters.parent}
-              onChange={e => setFilters(f => ({ ...f, parent: e.target.value }))}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-            >
-              {parentFilterOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-muted-foreground mb-1.5">Has Users</label>
-            <select
-              value={filters.hasUsers === null ? "" : String(filters.hasUsers)}
-              onChange={e => setFilters(f => ({ ...f, hasUsers: e.target.value === "" ? null : e.target.value === "true" }))}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-            >
-              <option value="">Any</option>
-              <option value="true">Has users</option>
-              <option value="false">No users</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-muted-foreground mb-1.5">Has Children</label>
-            <select
-              value={filters.hasChildren === null ? "" : String(filters.hasChildren)}
-              onChange={e => setFilters(f => ({ ...f, hasChildren: e.target.value === "" ? null : e.target.value === "true" }))}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-            >
-              <option value="">Any</option>
-              <option value="true">Has child units</option>
-              <option value="false">No children</option>
-            </select>
-          </div>
-          <div className="col-span-2 md:col-span-4 flex justify-end">
+        <div className="rounded-xl border border-border bg-background p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+          <AppSelectField
+            id="org-filter-type"
+            label="Unit Type"
+            value={filters.type}
+            onChange={(v) => setFilters((f) => ({ ...f, type: v }))}
+            compact
+            options={[
+              { value: "", label: "All Types" },
+              ...PHASE1_TYPES.map((t) => ({ value: t, label: t })),
+            ]}
+          />
+          <AppSelectField
+            id="org-filter-status"
+            label="Status"
+            value={filters.status}
+            onChange={(v) => setFilters((f) => ({ ...f, status: v }))}
+            compact
+            options={[
+              { value: "", label: "All Statuses" },
+              ...STATUS_OPTIONS.map((s) => ({ value: s, label: s })),
+            ]}
+          />
+          <AppSelectField
+            id="org-filter-parent"
+            label="Parent Unit"
+            value={filters.parent}
+            onChange={(v) => setFilters((f) => ({ ...f, parent: v }))}
+            compact
+            options={parentFilterOptions}
+          />
+          <AppSelectField
+            id="org-filter-has-users"
+            label="Has Users"
+            value={filters.hasUsers === null ? "" : String(filters.hasUsers)}
+            onChange={(v) => setFilters((f) => ({ ...f, hasUsers: v === "" ? null : v === "true" }))}
+            compact
+            options={[
+              { value: "", label: "Any" },
+              { value: "true", label: "Has users" },
+              { value: "false", label: "No users" },
+            ]}
+          />
+          <AppSelectField
+            id="org-filter-has-children"
+            label="Has Children"
+            value={filters.hasChildren === null ? "" : String(filters.hasChildren)}
+            onChange={(v) => setFilters((f) => ({ ...f, hasChildren: v === "" ? null : v === "true" }))}
+            compact
+            options={[
+              { value: "", label: "Any" },
+              { value: "true", label: "Has child units" },
+              { value: "false", label: "No children" },
+            ]}
+          />
+          <div className="sm:col-span-2 md:col-span-4 flex justify-end">
             <button
               onClick={() => { setFilters({ type: "", status: "", parent: "", hasUsers: null, hasChildren: null }); setSearch(""); }}
               className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1"

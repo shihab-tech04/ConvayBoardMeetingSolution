@@ -150,12 +150,14 @@ export function MeetingTemplateMarketplace({
       if(!/^[a-z][a-z0-9_-]{2,63}$/.test(draft.key))
         throw new Error("Template key must be 3–64 lowercase letters, digits, dashes or underscores");
       if(action!=="copy")validateMeetingTemplateDefinition(draft.definition);
-      if(action==="copy" && (!tenantId||!sourceId||!starters.some(t=>t.id===sourceId)))
+      const sourceStarter = action === "copy" ? starters.find(t => t.id === sourceId) : undefined;
+      if(action==="copy" && (!tenantId||!sourceStarter||typeof sourceStarter.published_revision!=="number"||!Number.isSafeInteger(sourceStarter.published_revision)||sourceStarter.published_revision<1))
         throw new Error("Select a published Convay starter and a company");
       if(action==="revise"&&(!selected||selected.tenant_id!==tenantId))
         throw new Error("Select a template in this company before editing");
       const data=action==="copy"
         ? {request_id:requestId,tenant_id:tenantId,source_template_id:sourceId,
+           source_template_revision:sourceStarter!.published_revision!,
            template_key:draft.key,title:draft.title.trim(),description:draft.description}
         : action==="revise"
           ? {request_id:requestId,tenant_id:tenantId,template_id:selected!.id,
@@ -205,10 +207,10 @@ export function MeetingTemplateMarketplace({
 
   return <section aria-label="Dynamic meeting templates and marketplace">
     <h2 style={{fontWeight:650,fontSize:19,marginBottom:12}}>Meeting types & template marketplace</h2>
-    <p style={note}>Create or revise meeting types with any number of configured steps and fields, publish immutable versions, and copy published Convay starters to a company. These are administrative configurations only; meeting activation awaits tenant isolation and runtime wizard certification.</p>
+    <p style={note}>Create, revise, publish, or copy meeting templates to a company. Meeting activation awaits tenant isolation certification.</p>
     {error&&<p role="alert" style={{...note,color:"#b91c1c",marginTop:12}}>{error}</p>}
     {loading&&<p role="status" style={{...note,marginTop:12}}>Loading published and draft templates…</p>}
-    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(280px,1fr))",gap:14,marginTop:16}}>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,260px),1fr))",gap:14,marginTop:16}}>
       <section style={panel}>
         <AppSelectField id="saas-template-scope" label="Template owner" value={tenantId??"global"}
           disabled={companyOnly||busy||loading||pendingSave!==null||confirmPublish!==null} onChange={value=>{if(companyOnly||busy||pendingSave!==null||confirmPublish)return;setScope(value);setRequestId(crypto.randomUUID());}}
@@ -315,7 +317,6 @@ export function MeetingTemplateMarketplace({
       <h3 style={{fontWeight:650,fontSize:18}}>Meeting wizard preview</h3>
       <p role="status" style={{...note,margin:"6px 0 14px"}}>
         Configuration preview only: no meeting is created, scheduled or published here.
-        Tenant isolation and the real meeting-wizard runtime are separate release gates.
       </p>
       <nav aria-label="Template preview steps" style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:16}}>
         {draft.definition.steps.map((step,i)=><Button key={step.id} variant={activePreviewStep===i?"primary":"secondary"}
@@ -328,7 +329,7 @@ export function MeetingTemplateMarketplace({
       </h4>
       {draft.definition.steps[activePreviewStep]?.fields.length===0
         ? <p style={note}>This step contains no configured fields.</p>
-        : <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:12}}>
+        : <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,220px),1fr))",gap:12}}>
             {draft.definition.steps[activePreviewStep].fields.map(field=><div key={field.id}
               style={{border:"1px solid var(--border-color,#dce1e8)",borderRadius:10,padding:12}}>
               <strong>{field.label}{field.required?" *":""}</strong>

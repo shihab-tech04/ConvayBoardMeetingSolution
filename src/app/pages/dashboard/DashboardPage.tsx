@@ -120,7 +120,7 @@ function DetailSection({ title, children }: { title: string; children: React.Rea
       }}>
         {title}
       </h3>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: "16px 24px" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 200px), 1fr))", gap: "16px 24px" }}>
         {children}
       </div>
     </div>
@@ -206,7 +206,7 @@ function MeetingDetailModal({ meeting, onClose, navigate, startAction }: Meeting
         <div style={{
           flexShrink: 0,
           background: heroBg,
-          padding: "20px 28px",
+          padding: "clamp(14px, 3vw, 20px) clamp(14px, 3vw, 28px)",
           display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16,
         }}>
           <div style={{ flex: 1, minWidth: 0 }}>

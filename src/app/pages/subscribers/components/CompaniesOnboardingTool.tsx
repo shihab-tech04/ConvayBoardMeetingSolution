@@ -33,14 +33,14 @@ export function CompaniesOnboardingTool({
     <>
       <section aria-label="Company directory and 360 profile" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
         <p style={noteStyle}>
-          Manage company onboarding records, memberships, template versions, and administration history. Creating a provisioning record does not activate a workspace or subscription.
+          Manage company onboarding, memberships, templates, and history. Creating a record does not activate access.
         </p>
         <p role="status" style={noteStyle}>
           Global isolation: {globalStatus.globalIsolationCertified ? "Certified" : "Not certified"} · Payment gateway:{" "}
           {directory.payment_provider_connected ? "Connected" : "Not connected"} · Individual company authorization, subscription activation, and live meeting access remain disabled until authorized per tenant.
         </p>
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 14 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))", gap: 14 }}>
           <div style={sectionBoxStyle}>
             <h3 style={{ fontWeight: 650, marginBottom: 12 }}>Create provisioning company</h3>
             <AppTextField

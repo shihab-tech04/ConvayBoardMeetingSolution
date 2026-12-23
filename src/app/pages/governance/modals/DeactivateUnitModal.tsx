@@ -23,6 +23,7 @@ import React from "react";
  */
 
 import { useState, useMemo, useRef } from "react";
+import { AppTextArea } from "../../../components/forms/AppTextArea";
 import { toast } from "sonner";
 import { unitCanDeactivate } from "./unitDeactivationEligibility";
 import { createPortal } from "react-dom";
@@ -308,16 +309,14 @@ export function DeactivateUnitModal({
 
               {/* Reason */}
               {allResolved && (
-                <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1.5">Deactivation Reason (optional)</label>
-                  <textarea
-                    value={deactivationReason}
-                    onChange={(e) => setDeactivationReason(e.target.value)}
-                    rows={2}
-                    placeholder="Reason for deactivating this unit…"
-                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none"
-                  />
-                </div>
+                <AppTextArea
+                  id="deactivate-unit-reason"
+                  label="Deactivation Reason (optional)"
+                  value={deactivationReason}
+                  onChange={setDeactivationReason}
+                  rows={2}
+                  placeholder="Reason for deactivating this unit…"
+                />
               )}
             </>
           )}
