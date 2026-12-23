@@ -109,7 +109,7 @@ export function NotificationDeliveryPage() {
     finally { if (current(key, seq)) setBusy(false); }
   }
   const cfg: PageCfg = {
-    title: "Delivery Logs", desc: "In-app rule and invitation events (UTC).",
+    title: "Delivery Logs", desc: "Recorded in-app rule outcomes and meeting invitation events. Times are in UTC. External delivery requires a configured provider.",
     entityPlural: "delivery events", cols: [fc("source", "Source"), fc("rule_name", "Rule"), fc("recipient_label", "Recipient"),
       fc("time_label", "Date and time"), fc("attempt_label", "Attempt"), BADGE("status", "Status")],
     drawerTitle: "Delivery Event Details", drawerCols: [dg("Delivery event", [

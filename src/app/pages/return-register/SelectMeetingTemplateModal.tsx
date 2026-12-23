@@ -316,7 +316,7 @@ export function SelectMeetingTemplateModal({
                   fontSize: 12,
                 }}
               >
-                100-template directory limit reached ({templates.length} published templates shown).
+                100-template directory limit reached; {templates.length} published templates shown.
               </div>
             )}
             <div style={{ display: "grid", gap: 10, maxHeight: "55vh", overflowY: "auto", paddingRight: 2 }}>
