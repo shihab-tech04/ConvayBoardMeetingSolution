@@ -3,6 +3,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'supabase/migrations/**'
       - 'supabase/tests/live_voting_transaction/**'
       - 'supabase/functions/convay-voting/**'
       - '.github/workflows/convay-voting-real-auth.yml'

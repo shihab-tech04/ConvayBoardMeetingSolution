@@ -12,7 +12,7 @@ const body = {
 const input = { rule_name: "Board quorum", governance_body_id: "GB-1", rule_type: "percentage",
   minimum_members_count: "2", minimum_percentage: "50" };
 const identity = { id: "QR-1", created_at: "2026-11-23T00:00:00Z" };
-const sql = readFileSync("supabase/migrations/20261123065000_convay_versioned_governance_quorum_rules.sql", "utf8");
+const sql = readFileSync("supabase/migrations/20261123061513_convay_versioned_governance_quorum_rules.sql", "utf8");
 const page = readFileSync("src/app/pages/administration/MeetingConfigPages.tsx", "utf8");
 
 describe("AD-06/MT-04 authoritative quorum-policy creation", () => {

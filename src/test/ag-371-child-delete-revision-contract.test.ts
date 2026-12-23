@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { convayAuth } from "../app/services/supabase/convayAuth";
 
 const sql = readFileSync(
-  "supabase/migrations/20261124102000_convay_agenda_revision_checked_child_delete.sql", "utf8",
+  "supabase/migrations/20261124042023_convay_agenda_revision_checked_child_delete.sql", "utf8",
 );
 const modal = readFileSync("src/app/components/agenda/AgendaFormModal.tsx", "utf8");
 afterEach(() => vi.restoreAllMocks());

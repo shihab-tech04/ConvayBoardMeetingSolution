@@ -31,7 +31,7 @@ describe("LM: audited recovery of an ended LiveKit meeting", () => {
   });
 
   it("requires a server-authorized, audited recovery instead of resurrecting an ended session", () => {
-    const sql = readFileSync("supabase/migrations/20261123230000_convay_audited_meeting_reopen.sql", "utf8");
+    const sql = readFileSync("supabase/migrations/20261123170851_convay_audited_meeting_reopen.sql", "utf8");
     const client = readFileSync("src/app/pages/meetings/LiveMeetingWorkspace.tsx", "utf8");
     expect(sql).toContain("convay_private.meeting_reopen_events");
     expect(sql).toContain("pg_catalog.current_setting('convay.authorized_meeting_reopen',true)");

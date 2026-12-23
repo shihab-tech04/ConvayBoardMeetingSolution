@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import type { ResolvedAction } from "../app/actions/types";
 import { resolveMeetingStartCardState } from "../app/pages/dashboard/liveMeetingCardActions";
 
-const sql = readFileSync("supabase/migrations/20261123171000_convay_superadmin_atomic_force_start.sql", "utf8");
+const sql = readFileSync("supabase/migrations/20261123111514_convay_superadmin_atomic_force_start.sql", "utf8");
 const workspace = readFileSync("src/app/pages/meetings/LiveMeetingWorkspace.tsx", "utf8");
 const lobby = readFileSync("src/app/components/meetings/MeetingPreJoinPanel.tsx", "utf8");
 const transport = readFileSync("src/app/services/supabase/convayAuth.ts", "utf8");

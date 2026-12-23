@@ -28,7 +28,7 @@ const raw=(): CompanyProfile=>({
 const receipt={tenant_id:id,lifecycle_state:"provisioning" as const,
   action:"create" as const,request_id:req,audit_event_id:12,tenant_active:false as const};
 const sql=readFileSync(resolve(process.cwd(),
-  "supabase/migrations/20261123221500_convay_company_directory_360.sql"),"utf8");
+  "supabase/migrations/20261123162239_convay_company_directory_360.sql"),"utf8");
 
 describe("TEN-360-01 authorized company readback and provisioning",()=>{
   it("accepts SQL tenant directory only when isolation is explicitly uncertified",()=>{

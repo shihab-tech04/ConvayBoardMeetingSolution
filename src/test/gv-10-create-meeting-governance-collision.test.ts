@@ -13,7 +13,7 @@ import {
 } from "../app/pages/return-register/meetingCreatePrerequisites";
 
 const migration = readFileSync(
-  "supabase/migrations/20261123063200_convay_governance_body_unique_name_type.sql",
+  "supabase/migrations/20261123065108_convay_governance_body_unique_name_type.sql",
   "utf8",
 );
 const input: Record<string, unknown> = {

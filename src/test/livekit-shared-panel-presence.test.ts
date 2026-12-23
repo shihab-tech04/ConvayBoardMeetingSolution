@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 const panel = readFileSync("src/app/pages/meetings/LiveMeetingWorkspace.tsx", "utf8");
-const signalSql = readFileSync("supabase/migrations/20261123172500_convay_live_participant_signals.sql", "utf8");
+const signalSql = readFileSync("supabase/migrations/20261123113016_convay_live_participant_signals.sql", "utf8");
 const types = readFileSync("src/app/data/boardMeetingData.ts", "utf8");
 describe("LiveKit online panel, every entry gated by SQL and shared participant signals", () => {
   it("does not mount a media room before exactly one authoritative live SQL session", () => {
