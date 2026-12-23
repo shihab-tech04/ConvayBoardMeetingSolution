@@ -29,6 +29,7 @@ import { AppTextField } from "../../components/forms/AppTextField";
 import { AppSelectField } from "../../components/forms/AppSelectField";
 import { AppTextArea } from "../../components/forms/AppTextArea";
 import { AppModal } from "../../components/modals/AppModal";
+import { SConfirmModal } from "../../components/modals/SConfirmModal";
 import { PrimaryButton } from "../../components/buttons/PrimaryButton";
 import { SecondaryButton } from "../../components/buttons/SecondaryButton";
 import { StatCard } from "../../components/cards/StatCard";
@@ -724,14 +725,19 @@ function UnitFormModal({
     }
   }
 
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const isEdit = !!editUnit;
   const isDirty = JSON.stringify(vals) !== JSON.stringify(originalValues.current);
   const requestClose = () => {
     if (saveInFlight.current) return;
-    if (isDirty && !window.confirm("Discard your unsaved unit changes?")) return;
+    if (isDirty) {
+      setConfirmDiscard(true);
+      return;
+    }
     onClose();
   };
   return (
+    <>
     <AppModal
       open
       title={isEdit ? "Edit Unit" : "Create Unit"}
@@ -983,6 +989,21 @@ function UnitFormModal({
         {errors.save && <p role="alert" className="text-sm text-red-600">{errors.save}</p>}
       </div>
     </AppModal>
+    {confirmDiscard && (
+      <SConfirmModal
+        title="Discard unsaved changes?"
+        message="Discard your unsaved unit changes?"
+        confirmLabel="Discard Changes"
+        danger
+        layer="top"
+        onClose={() => setConfirmDiscard(false)}
+        onConfirm={() => {
+          setConfirmDiscard(false);
+          onClose();
+        }}
+      />
+    )}
+    </>
   );
 }
 

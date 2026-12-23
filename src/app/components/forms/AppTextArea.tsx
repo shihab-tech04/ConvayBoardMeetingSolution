@@ -13,11 +13,12 @@ interface AppTextAreaProps {
   required?: boolean;
   disabled?: boolean;
   rows?: number;
+  maxLength?: number;
 }
 
 export function AppTextArea({
   id, label, value, onChange, placeholder, helper, error,
-  required, disabled, rows = 3,
+  required, disabled, rows = 3, maxLength,
 }: AppTextAreaProps) {
   return (
     <TextField
@@ -37,6 +38,7 @@ export function AppTextArea({
       size="small"
       fullWidth
       inputProps={{
+        maxLength,
         "aria-required": required ? "true" : undefined,
         "aria-describedby": (error || helper) ? `${id}-helper` : undefined,
         "aria-invalid": !!error || undefined,
