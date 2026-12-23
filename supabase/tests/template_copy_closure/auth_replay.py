@@ -1,10 +1,21 @@
 """Isolated local Supabase Auth/REST regression. Never targets hosted data."""
 from pathlib import Path
-import copy
-import runpy
-
 ROOT = Path(__file__).resolve().parents[3]
-fixture = runpy.run_path(str(ROOT / 'supabase/tests/v3_template_version_metadata/auth_replay.py'))
+# The older SQL-02 replay predates the C05 local prerequisite. Reuse the
+# exact disposable fixture from the newer full-schema template replay so all
+# checked-in migrations and their guards still run without changing either
+# owner lane. Never use this local fixture against the hosted project.
+fixture_path = ROOT / 'supabase/tests/v3_template_version_metadata/auth_replay.py'
+newer_path = ROOT / 'supabase/tests/v3_template_definition_validation/auth_replay.py'
+source = fixture_path.read_text()
+newer = newer_path.read_text()
+start = newer.index('    if file.name == "20261219153932_convay_agenda_c05_browser_activation.sql":')
+end = newer.index('    if index == 0:', start)
+anchor = '    source = file.read_text()\n    if index == 0:'
+assert source.count(anchor) == 1
+source = source.replace(anchor, '    source = file.read_text()\n' + newer[start:end] + '    if index == 0:')
+fixture = {'__file__': str(fixture_path), '__name__': '__template_copy_fixture__'}
+exec(compile(source, str(fixture_path), 'exec'), fixture)
 sql, manage, write, read, rid = (fixture[x] for x in ('sql', 'manage', 'write', 'read', 'rid'))
 root, admin, other, anon = (fixture[x] for x in ('rt', 'lt', 'ot', 'anon'))
 tid, tenant_id, tenant2_id = (fixture[x] for x in ('tid', 'tenant_id', 'tenant2_id'))
