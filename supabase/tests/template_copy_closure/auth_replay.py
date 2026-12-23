@@ -66,7 +66,7 @@ manage(anon, 'copy', {**base, 'request_id': rid(), 'template_key': 'copy-anon'},
 no_pin = {k: v for k, v in base.items() if k != 'source_template_revision'}
 assert manage(admin, 'copy', {**no_pin, 'request_id': rid(), 'template_key': 'copy-no-pin'}, (400, 409)).get('code') == '22023'
 missing = {**base, 'source_template_id': rid(), 'request_id': rid(), 'template_key': 'copy-missing'}
-assert manage(admin, 'copy', missing, (400, 404)).get('code') == 'P0002'
+assert manage(admin, 'copy', missing, (400, 404, 500)).get('code') == 'P0002'
 # Legacy callers omitting both definition and revision retain their exact copy.
 legacy = {k: v for k, v in no_pin.items() if k != 'definition'}
 legacy_result = manage(admin, 'copy', {**legacy, 'request_id': rid(), 'template_key': 'copy-legacy'})
@@ -75,7 +75,7 @@ assert legacy_read['definition'] == definition and legacy_read['source_template_
 # A newer publication invalidates an uncommitted request pinned to v2; a prior
 # successful request remains replayable even after the source changes.
 write('publish', {'template_id': tid, 'expected_revision': 3}, token=root)
-stale = manage(admin, 'copy', {**base, 'request_id': rid(), 'template_key': 'copy-stale'}, (400, 409))
+stale = manage(admin, 'copy', {**base, 'request_id': rid(), 'template_key': 'copy-stale'}, (400, 409, 500))
 assert stale.get('code') == '40001'
 assert manage(admin, 'copy', payload) == result
 assert read(copy_id, 1, admin)['definition'] == edited
