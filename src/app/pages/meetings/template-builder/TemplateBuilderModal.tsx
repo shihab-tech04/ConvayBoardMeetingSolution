@@ -61,7 +61,7 @@ import { EditFieldModal } from "./EditFieldModal";
 import { resolveTemplateIcon } from "./templateIcons";
 
 export interface CopyStarterConfig {
-  sourceTemplateId: string;
+  sourceTemplateId: string | null;
   definition: TemplateBuilderDefinition;
   suggestedTitle: string;
   suggestedKey: string;
@@ -94,6 +94,20 @@ function buildSnapshot(data: {
   definition: TemplateBuilderDefinition;
 }): string {
   return JSON.stringify(data);
+}
+
+/** Deterministic key-sorted JSON serialization for comparing SQL readback definitions. */
+function canonicalJson(value: unknown): string {
+  if (value === null || value === undefined) return "null";
+  if (typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record)
+    .filter((key) => record[key] !== undefined)
+    .sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
 }
 
 const COMPONENT_DESCRIPTIONS: Record<string, string> = {
@@ -155,7 +169,8 @@ export function TemplateBuilderModal({
   const [activeStepIndex, setActiveStepIndex] = useState(0);
   const [initialSnapshot, setInitialSnapshot] = useState("");
 
-  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
+  const [requestId, setRequestId] = useState<string>(() => crypto.randomUUID());
+  const pendingRequestRef = useRef<{ signature: string; id: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState("");
   const mutationLock = useRef(false);
@@ -209,6 +224,7 @@ export function TemplateBuilderModal({
     setConfirmPublishOpen(false);
     setConfirmLoadRevision(null);
     setRequestId(crypto.randomUUID());
+    pendingRequestRef.current = null;
     mutationLock.current = false;
 
     if (initialTemplate) {
@@ -328,12 +344,13 @@ export function TemplateBuilderModal({
   }, [availableTemplates, templateSearch, templateScopeLabels]);
 
   const requestClose = useCallback(() => {
+    if (busy) return;
     if (hasUnsavedChanges) {
       setConfirmDiscardOpen(true);
     } else {
       onClose();
     }
-  }, [hasUnsavedChanges, onClose]);
+  }, [busy, hasUnsavedChanges, onClose]);
 
   // ── Builder step/section/field mutators ─────────────────────────────────────
 
@@ -369,7 +386,10 @@ export function TemplateBuilderModal({
       if (seq !== loadSeqRef.current) return;
       const hydrated = hydrateFromSqlDefinition(detail.definition);
       setBuilderDef(hydrated);
-      setSourceTemplateId(entry.id);
+      // Only published global starter templates are valid SQL copy sources.
+      setSourceTemplateId(
+        entry.tenant_id === null && entry.published_revision !== null ? entry.id : null,
+      );
       if (editorMode === "create" && !title.trim()) {
         const nextTitle = `${entry.title} Copy`;
         setTitle(nextTitle);
@@ -644,17 +664,15 @@ export function TemplateBuilderModal({
 
       const action: "create" | "copy" | "revise" = activeVersion
         ? "revise"
-        : sourceTemplateId
+        : sourceTemplateId && resolvedTenantId !== null
           ? "copy"
           : "create";
 
-      const payload: Record<string, unknown> & {
-        request_id: string;
+      const payloadWithoutRequestId: Record<string, unknown> & {
         tenant_id?: string | null;
         definition: typeof sqlDef;
       } = activeVersion
         ? {
-            request_id: requestId,
             tenant_id: activeVersion.tenant_id,
             template_id: activeVersion.id,
             expected_revision: activeVersion.current_revision,
@@ -664,7 +682,6 @@ export function TemplateBuilderModal({
           }
         : action === "copy"
           ? {
-              request_id: requestId,
               tenant_id: resolvedTenantId,
               source_template_id: sourceTemplateId,
               template_key: templateKey.trim(),
@@ -673,7 +690,6 @@ export function TemplateBuilderModal({
               definition: sqlDef,
             }
           : {
-              request_id: requestId,
               tenant_id: resolvedTenantId,
               template_key: templateKey.trim(),
               title: cleanTitle,
@@ -681,31 +697,67 @@ export function TemplateBuilderModal({
               definition: sqlDef,
             };
 
+      const signature = canonicalJson({ action, payload: payloadWithoutRequestId });
+      const effectiveRequestId =
+        pendingRequestRef.current && pendingRequestRef.current.signature === signature
+          ? pendingRequestRef.current.id
+          : requestId && !pendingRequestRef.current
+            ? requestId
+            : crypto.randomUUID();
+      pendingRequestRef.current = { signature, id: effectiveRequestId };
+      if (effectiveRequestId !== requestId) {
+        setRequestId(effectiveRequestId);
+      }
+
+      const payload = {
+        request_id: effectiveRequestId,
+        ...payloadWithoutRequestId,
+      };
+
       mutationLock.current = true;
       setBusy(true);
       const saved = await saveTemplateVersion(action, payload);
       const hydratedSaved = hydrateFromSqlDefinition(saved.definition);
+      const savedSnapshot = buildSnapshot({
+        title: saved.title,
+        templateKey: saved.template_key,
+        description: saved.description ?? "",
+        scopeValue: saved.tenant_id ?? "__global__",
+        definition: hydratedSaved,
+      });
+
+      const nextRequestId = crypto.randomUUID();
+      pendingRequestRef.current = null;
+      setRequestId(nextRequestId);
       setActiveVersion(saved);
       setSelectedRevision(String(saved.revision));
       setEditorMode("edit");
-      setBuilderDef(hydratedSaved);
-      setInitialSnapshot(
-        buildSnapshot({
-          title: saved.title,
-          templateKey: saved.template_key,
-          description: saved.description ?? "",
-          scopeValue: saved.tenant_id ?? "__global__",
-          definition: hydratedSaved,
-        }),
-      );
-      setRequestId(crypto.randomUUID());
+      setInitialSnapshot(savedSnapshot);
       onSaved(saved, action);
+
+      if (action === "copy" && canonicalJson(saved.definition) !== canonicalJson(sqlDef)) {
+        // SQL copy currently clones the published starter version and ignores p_payload->'definition'.
+        // Keep the user's edited draft in the editor and keep Publish disabled until saved as v2.
+        const msg =
+          `Template draft v${saved.revision} was created from the starter, but the server returned the original starter layout without your edits. ` +
+          `Your edits are still in the editor—click Save Draft again to save them as revision v${saved.revision + 1}.`;
+        setFormError(msg);
+        toast.error(msg);
+        return;
+      }
+
+      setBuilderDef(hydratedSaved);
       toast.success(`Template draft v${saved.revision} saved.`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Unable to save meeting template.";
       setFormError(msg);
       toast.error(msg);
-      // Preserve requestId intentionally so immediate retry reuses the same idempotency key!
+      if (err instanceof Error && err.name === "TemplateMutationRejected") {
+        // SQL definitively rejected this request; rotate the idempotency key for the next attempt.
+        pendingRequestRef.current = null;
+        setRequestId(crypto.randomUUID());
+      }
+      // Otherwise preserve pendingRequestRef/requestId so an immediate identical retry replays safely.
     } finally {
       mutationLock.current = false;
       setBusy(false);
@@ -719,15 +771,30 @@ export function TemplateBuilderModal({
       if (readinessErrors.length > 0) {
         throw new Error(readinessErrors[0]);
       }
-      mutationLock.current = true;
-      setBusy(true);
-      const published = await saveTemplateVersion("publish", {
-        request_id: requestId,
+      const publishBody = {
         tenant_id: activeVersion.tenant_id,
         template_id: activeVersion.id,
         expected_revision: activeVersion.current_revision,
+      };
+      const signature = canonicalJson({ action: "publish", payload: publishBody });
+      const effectiveRequestId =
+        pendingRequestRef.current && pendingRequestRef.current.signature === signature
+          ? pendingRequestRef.current.id
+          : requestId && !pendingRequestRef.current
+            ? requestId
+            : crypto.randomUUID();
+      pendingRequestRef.current = { signature, id: effectiveRequestId };
+      if (effectiveRequestId !== requestId) {
+        setRequestId(effectiveRequestId);
+      }
+      mutationLock.current = true;
+      setBusy(true);
+      const published = await saveTemplateVersion("publish", {
+        request_id: effectiveRequestId,
+        ...publishBody,
       });
       setConfirmPublishOpen(false);
+      pendingRequestRef.current = null;
       setRequestId(crypto.randomUUID());
       onSaved(published, "publish");
       toast.success(`Template "${published.title}" published (v${published.published_revision}).`);
@@ -740,6 +807,10 @@ export function TemplateBuilderModal({
       const msg = err instanceof Error ? err.message : "Publishing failed. Retry.";
       setFormError(msg);
       toast.error(msg);
+      if (err instanceof Error && err.name === "TemplateMutationRejected") {
+        pendingRequestRef.current = null;
+        setRequestId(crypto.randomUUID());
+      }
       setConfirmPublishOpen(false);
     } finally {
       mutationLock.current = false;
@@ -1532,6 +1603,7 @@ export function TemplateBuilderModal({
 
       {confirmDiscardOpen && (
         <SConfirmModal
+          layer="top"
           title="Discard unsaved changes?"
           message="Are you sure you want to close without saving your meeting template changes?"
           confirmLabel="Discard Changes"
@@ -1546,6 +1618,7 @@ export function TemplateBuilderModal({
 
       {confirmPublishOpen && activeVersion && (
         <SConfirmModal
+          layer="top"
           title="Publish Meeting Template"
           message={`Publish "${activeVersion.title}" draft revision v${activeVersion.current_revision}? Published templates become available when creating new meetings.`}
           confirmLabel="Publish Template"
@@ -1556,6 +1629,7 @@ export function TemplateBuilderModal({
 
       {confirmLoadRevision !== null && activeVersion && (
         <SConfirmModal
+          layer="top"
           title="Replace unsaved changes with revision?"
           message={`Loading revision v${confirmLoadRevision} will replace your unsaved edits to "${activeVersion.title}".`}
           confirmLabel="Load Revision"

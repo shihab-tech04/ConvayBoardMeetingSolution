@@ -34,6 +34,7 @@ import { toast } from "sonner";
 import { SConfirmModal } from "../../components/modals/SConfirmModal";
 import { createVersionedQuorumRule, deactivateQuorumRule, type VersionedQuorumRule, type QuorumRuleGateway } from "./quorumRulePersistence";
 import { unverifiedVotingMethodsView } from "./votingMethodsEvidence";
+import { VotingPolicyDraftPanel } from "./VotingPolicyDraftPanel";
 import { unverifiedStatusConfigurationView } from "./statusConfigurationEvidence";
 import { unverifiedNumberingConfigurationView } from "./numberingConfigurationEvidence";
 
@@ -307,7 +308,12 @@ export function VotingMethodsPage() {
     searchPlaceholder: "Search voting methods",
   };
 
-  return <GenPage cfg={cfg} />;
+  return (
+    <>
+      <GenPage cfg={cfg} />
+      <VotingPolicyDraftPanel />
+    </>
+  );
 }
 
 export function StatusesNumberingPage() {

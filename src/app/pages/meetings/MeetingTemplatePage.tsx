@@ -404,9 +404,11 @@ export function MeetingTemplatePage() {
       const detail = await readManagedTemplate(id, Number.isFinite(rawRev) ? rawRev : 1);
       if (mode === "copy") {
         const baseKey = sanitizeSqlId(`${detail.template_key}_copy`, "custom_meeting");
+        const isEligibleStarter =
+          detail.tenant_id === null && detail.published_revision !== null;
         setSelectedTemplate(null);
         setCopyStarter({
-          sourceTemplateId: detail.id,
+          sourceTemplateId: isEligibleStarter ? detail.id : null,
           definition: hydrateFromSqlDefinition(detail.definition),
           suggestedTitle: `${detail.title} (Company Copy)`,
           suggestedKey: baseKey,
