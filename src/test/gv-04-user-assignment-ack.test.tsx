@@ -62,4 +62,29 @@ describe("GV-04 authoritative SQL member assignment", () => {
     expect(state.write).toHaveBeenCalledTimes(1);
     expect(state.close).not.toHaveBeenCalled();
   });
+  it("exposes accessible dialog semantics and blocks Escape only while saving", async () => {
+    let finishWrite: (v: { member_id: string; new_unit_id: string; revision: number }) => void = () => {};
+    state.write.mockImplementation(() => new Promise(resolve => { finishWrite = resolve; }));
+
+    render(<AssignUserModal unit={unit} allUnits={[unit]} onClose={state.close} onSuccess={state.success} />);
+    const dialog = screen.getByRole("dialog", { name: "Assign User" });
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(screen.getByRole("button", { name: "Close modal" }).getAttribute("type")).toBe("button");
+
+    // Idle Escape closes modal
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(state.close).toHaveBeenCalledTimes(1);
+
+    // Start in-flight save; Escape must not dismiss
+    state.close.mockReset();
+    fireEvent.click(screen.getByText("Assignment Candidate"));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Assignment" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(state.close).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Close modal" })).toBeDisabled();
+
+    finishWrite({ member_id: "user-1", new_unit_id: "unit-1", revision: 1 });
+    await waitFor(() => expect(state.close).toHaveBeenCalledTimes(1));
+  });
 });

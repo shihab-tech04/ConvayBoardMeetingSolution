@@ -17,7 +17,7 @@ import React from "react";
  *  - Unit projection and immutable history updated atomically by SQL only.
  */
 
-import { useState, useMemo, useRef } from "react";
+import { useState, useMemo, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { X, Crown, CheckCircle, UserMinus, Plus, Clock } from "lucide-react";
 import { AppSearchField } from "../../../components/forms/AppSearchField";
@@ -255,22 +255,35 @@ export function ManageHeadModal({ unit, onClose, onSuccess }: Props) {
 
   // ── Render ────────────────────────────────────────────────────────────────────
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saveInFlight.current) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
       onClick={(e) => { if (e.target === e.currentTarget && !saveInFlight.current) onClose(); }}
     >
-      <div className="bg-background border border-border rounded-xl shadow-2xl w-full max-w-lg flex flex-col max-h-[92vh]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="manage-head-modal-title"
+        className="bg-background border border-border rounded-xl shadow-2xl w-full max-w-lg flex flex-col max-h-[92vh]"
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-border flex-shrink-0">
           <div className="flex items-center gap-2">
-            <Crown size={18} className="text-primary" />
+            <Crown size={18} className="text-primary" aria-hidden="true" />
             <div>
-              <p className="font-semibold text-foreground text-sm">Leadership Assignments</p>
+              <h2 id="manage-head-modal-title" className="font-semibold text-foreground text-sm m-0">Leadership Assignments</h2>
               <p className="text-xs text-muted-foreground">{unit.unit_name}</p>
             </div>
           </div>
-          <button type="button" aria-label="Close modal" onClick={onClose} disabled={saving} className="p-1 rounded hover:bg-muted text-muted-foreground"><X size={16} /></button>
+          <button type="button" aria-label="Close modal" onClick={onClose} disabled={saving} className="p-1 rounded hover:bg-muted text-muted-foreground"><X size={16} aria-hidden="true" /></button>
         </div>
 
         {/* List mode */}

@@ -191,16 +191,29 @@ export function UnitDetailDrawer({
     { id: "history",   label: "History",   icon: History },
   ];
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   return createPortal(
     <div className="fixed inset-0 z-[60]">
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
+      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} aria-hidden="true" />
 
-      <div className="absolute right-0 top-0 h-full w-full max-w-xl bg-background border-l border-border flex flex-col overflow-hidden">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="unit-detail-drawer-title"
+        className="absolute right-0 top-0 h-full w-full max-w-xl bg-background border-l border-border flex flex-col overflow-hidden"
+      >
         <div className="flex items-start justify-between px-4 sm:px-6 py-4 border-b border-border flex-shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <Building2 size={20} className="text-primary flex-shrink-0" />
+            <Building2 size={20} className="text-primary flex-shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <p className="font-semibold text-foreground truncate">{unit.unit_name}</p>
+              <h2 id="unit-detail-drawer-title" className="font-semibold text-foreground truncate m-0">{unit.unit_name}</h2>
               <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                 {unit.code && <span className="text-xs font-mono text-muted-foreground">{unit.code}</span>}
                 <TypeBadge type={unit.unit_type} />
@@ -208,8 +221,8 @@ export function UnitDetailDrawer({
               </div>
             </div>
           </div>
-          <button onClick={onClose} aria-label="Close drawer" className="p-1 rounded hover:bg-muted text-muted-foreground flex-shrink-0 ml-2">
-            <X size={18} />
+          <button type="button" onClick={onClose} aria-label="Close drawer" className="p-1 rounded hover:bg-muted text-muted-foreground flex-shrink-0 ml-2">
+            <X size={18} aria-hidden="true" />
           </button>
         </div>
 
@@ -217,12 +230,13 @@ export function UnitDetailDrawer({
           {TABS.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
+              type="button"
               onClick={() => setTab(id)}
               className={`flex items-center gap-1.5 px-3 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
                 tab === id ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"
               }`}
             >
-              <Icon size={14} />
+              <Icon size={14} aria-hidden="true" />
               {label}
             </button>
           ))}

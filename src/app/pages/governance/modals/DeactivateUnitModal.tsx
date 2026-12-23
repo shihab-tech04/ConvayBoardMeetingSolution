@@ -22,7 +22,7 @@ import React from "react";
  *  - Is hidden from new meeting-participant selection
  */
 
-import { useState, useMemo, useRef } from "react";
+import { useState, useMemo, useRef, useEffect } from "react";
 import { AppTextArea } from "../../../components/forms/AppTextArea";
 import { toast } from "sonner";
 import { unitCanDeactivate } from "./unitDeactivationEligibility";
@@ -168,22 +168,35 @@ export function DeactivateUnitModal({
 
   // ── Render ────────────────────────────────────────────────────────────────────
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saveInFlight.current) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
-      onClick={(e) => { if (!saving && e.target === e.currentTarget) onClose(); }}
+      onClick={(e) => { if (!saveInFlight.current && e.target === e.currentTarget) onClose(); }}
     >
-      <div className="bg-background border border-border rounded-xl shadow-2xl w-full max-w-md flex flex-col max-h-[90vh]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="deactivate-unit-modal-title"
+        className="bg-background border border-border rounded-xl shadow-2xl w-full max-w-md flex flex-col max-h-[90vh]"
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-border flex-shrink-0">
           <div className="flex items-center gap-2">
-            <XCircle size={18} className="text-destructive" />
+            <XCircle size={18} className="text-destructive" aria-hidden="true" />
             <div>
-              <p className="font-semibold text-foreground text-sm">Deactivate Unit</p>
+              <h2 id="deactivate-unit-modal-title" className="font-semibold text-foreground text-sm m-0">Deactivate Unit</h2>
               <p className="text-xs text-muted-foreground">{unit.unit_name}</p>
             </div>
           </div>
-          <button type="button" aria-label="Close modal" onClick={onClose} disabled={saving} className="p-1 rounded hover:bg-muted text-muted-foreground"><X size={16} /></button>
+          <button type="button" aria-label="Close modal" onClick={onClose} disabled={saving} className="p-1 rounded hover:bg-muted text-muted-foreground"><X size={16} aria-hidden="true" /></button>
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">

@@ -311,5 +311,6 @@ export const NAV_DISPLAY_LABEL: Record<string, string> = {
   "decisions-followup": "Decisions",
   "governance-org": "Governance",
   "archive-reports": "Records",
+  subscribers: "Subscriptions",
   administration: "Admin",
 };

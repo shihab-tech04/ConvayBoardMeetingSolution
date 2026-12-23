@@ -83,6 +83,7 @@ function FirstLayerNavItem({
   return (
     <>
       <button
+        type="button"
         ref={btnRef}
         onClick={() => onClick(id)}
         aria-label={label}
