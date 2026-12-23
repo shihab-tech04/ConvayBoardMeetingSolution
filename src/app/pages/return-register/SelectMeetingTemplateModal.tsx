@@ -181,8 +181,15 @@ export function SelectMeetingTemplateModal({
     setError("");
     try {
       const version = await readManagedTemplate(entry.id, rev);
-      if (version.revision !== rev) {
-        throw new Error("Template revision readback did not match the selected published version.");
+      if (
+        version.id !== entry.id ||
+        version.state !== "published" ||
+        version.revision !== rev ||
+        version.published_revision !== rev
+      ) {
+        throw new Error(
+          "Template revision readback did not match the selected published version. Retry to refresh.",
+        );
       }
       onSelectTemplate({ directoryEntry: entry, version });
     } catch (err) {
@@ -338,6 +345,9 @@ export function SelectMeetingTemplateModal({
                         </span>
                         <span style={{ fontSize: 11, fontWeight: 600, padding: "2px 7px", borderRadius: 5, background: "var(--surface-raised)", color: "var(--muted-foreground)" }}>
                           v{entry.published_revision}
+                        </span>
+                        <span style={{ fontSize: 11, color: "var(--muted-foreground)" }}>
+                          {entry.template_key}
                         </span>
                         <span style={{ fontSize: 11, color: "var(--muted-foreground)" }}>
                           {entry.tenant_id ? "Company Template" : "Global Starter"}

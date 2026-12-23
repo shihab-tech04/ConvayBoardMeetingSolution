@@ -22,14 +22,14 @@ function makeStarterCopyConfig() {
   return { starterDef, editedDef };
 }
 
-describe("TemplateBuilderModal starter-copy, idempotency, and busy-close guards", () => {
+describe("TemplateBuilderModal starter-copy, provenance, stale recovery, and busy-close guards", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.spyOn(toast, "success").mockImplementation(() => "");
     vi.spyOn(toast, "error").mockImplementation(() => "");
   });
 
-  it("preserves user edits, keeps Publish disabled, emits no success toast, and saves v2 when SQL copy returns unedited starter", async () => {
+  it("pins source_template_revision, preserves user edits, keeps Publish disabled, and saves v2 when SQL copy returns unedited starter", async () => {
     const { starterDef, editedDef } = makeStarterCopyConfig();
     const originalSqlDef = serializeToSqlDefinition(starterDef);
     const editedSqlDef = serializeToSqlDefinition(editedDef);
@@ -73,6 +73,7 @@ describe("TemplateBuilderModal starter-copy, idempotency, and busy-close guards"
         initialTemplate={null}
         initialCopyStarter={{
           sourceTemplateId: STARTER_ID,
+          sourceTemplateRevision: 2,
           definition: editedDef,
           suggestedTitle: "Board Meeting (Company Copy)",
           suggestedKey: "board_copy",
@@ -94,6 +95,7 @@ describe("TemplateBuilderModal starter-copy, idempotency, and busy-close guards"
 
     expect(saveSpy.mock.calls[0][0]).toBe("copy");
     expect(saveSpy.mock.calls[0][1].source_template_id).toBe(STARTER_ID);
+    expect(saveSpy.mock.calls[0][1].source_template_revision).toBe(2);
 
     // Must surface explicit mismatch error and emit NO false success toast.
     await waitFor(() => {
@@ -129,7 +131,7 @@ describe("TemplateBuilderModal starter-copy, idempotency, and busy-close guards"
     expect(screen.getByRole("button", { name: "Publish Template" })).not.toBeDisabled();
   });
 
-  it("completes copy normally with v1 success toast when SQL readback matches submitted edits", async () => {
+  it("completes copy normally with v1 success toast when SQL readback matches submitted edits and source revision", async () => {
     const { editedDef } = makeStarterCopyConfig();
     const editedSqlDef = serializeToSqlDefinition(editedDef);
 
@@ -140,13 +142,14 @@ describe("TemplateBuilderModal starter-copy, idempotency, and busy-close guards"
       title: "Board Copy Fixed",
       description: "Desc",
       source_template_id: STARTER_ID,
+      source_template_revision: 2,
       revision: 1,
       current_revision: 1,
       published_revision: null,
       state: "draft",
       published_at: null,
       definition: editedSqlDef,
-    });
+    } as templateControl.MeetingTemplateVersion);
 
     render(
       <TemplateBuilderModal
@@ -155,6 +158,7 @@ describe("TemplateBuilderModal starter-copy, idempotency, and busy-close guards"
         initialTemplate={null}
         initialCopyStarter={{
           sourceTemplateId: STARTER_ID,
+          sourceTemplateRevision: 2,
           definition: editedDef,
           suggestedTitle: "Board Copy Fixed",
           suggestedKey: "board_copy_fixed",
@@ -173,12 +177,153 @@ describe("TemplateBuilderModal starter-copy, idempotency, and busy-close guards"
       expect(saveSpy).toHaveBeenCalledTimes(1);
       expect(toast.success).toHaveBeenCalledWith("Template draft v1 saved.");
     });
+    expect(saveSpy.mock.calls[0][1].source_template_revision).toBe(2);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Publish Template" })).not.toBeDisabled();
   });
 
-  it("does not set source_template_id when selecting a company-owned or unpublished template from the tray", async () => {
-    const { starterDef } = makeStarterCopyConfig();
+  it("flags provenance mismatch when SQL readback reports a different starter revision", async () => {
+    const { editedDef } = makeStarterCopyConfig();
+    const editedSqlDef = serializeToSqlDefinition(editedDef);
+
+    vi.spyOn(templateControl, "saveTemplateVersion").mockResolvedValueOnce({
+      id: CREATED_ID,
+      tenant_id: TENANT_ID,
+      template_key: "board_copy_drift",
+      title: "Board Copy Drift",
+      description: "",
+      source_template_id: STARTER_ID,
+      source_template_revision: 3,
+      revision: 1,
+      current_revision: 1,
+      published_revision: null,
+      state: "draft",
+      published_at: null,
+      definition: editedSqlDef,
+    } as templateControl.MeetingTemplateVersion);
+
+    render(
+      <TemplateBuilderModal
+        open
+        mode="create"
+        initialTemplate={null}
+        initialCopyStarter={{
+          sourceTemplateId: STARTER_ID,
+          sourceTemplateRevision: 2,
+          definition: editedDef,
+          suggestedTitle: "Board Copy Drift",
+          suggestedKey: "board_copy_drift",
+          description: "",
+        }}
+        ownerScopeTenantId={TENANT_ID}
+        scopeOptions={[{ value: TENANT_ID, label: "Acme Corp" }]}
+        availableTemplates={[]}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Draft" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        /reported starter revision v3 instead of v2/i,
+      );
+    });
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("offers Reload Starter recovery on stale-source rejection while preserving edits and rotating request_id", async () => {
+    const { editedDef } = makeStarterCopyConfig();
+    const editedSqlDef = serializeToSqlDefinition(editedDef);
+
+    const staleErr = new Error("Starter changed; reload before copying");
+    staleErr.name = "TemplateMutationRejected";
+
+    const readSpy = vi.spyOn(templateControl, "readManagedTemplate").mockResolvedValueOnce({
+      id: STARTER_ID,
+      tenant_id: null,
+      template_key: "global_board",
+      title: "Global Board",
+      description: "",
+      source_template_id: null,
+      revision: 3,
+      current_revision: 3,
+      published_revision: 3,
+      state: "published",
+      published_at: "2026-12-23T00:00:00Z",
+      definition: editedSqlDef,
+    });
+
+    const saveSpy = vi
+      .spyOn(templateControl, "saveTemplateVersion")
+      .mockRejectedValueOnce(staleErr)
+      .mockResolvedValueOnce({
+        id: CREATED_ID,
+        tenant_id: TENANT_ID,
+        template_key: "board_copy_reloaded",
+        title: "Board Copy Reloaded",
+        description: "",
+        source_template_id: STARTER_ID,
+        source_template_revision: 3,
+        revision: 1,
+        current_revision: 1,
+        published_revision: null,
+        state: "draft",
+        published_at: null,
+        definition: editedSqlDef,
+      } as templateControl.MeetingTemplateVersion);
+
+    render(
+      <TemplateBuilderModal
+        open
+        mode="create"
+        initialTemplate={null}
+        initialCopyStarter={{
+          sourceTemplateId: STARTER_ID,
+          sourceTemplateRevision: 2,
+          definition: editedDef,
+          suggestedTitle: "Board Copy Reloaded",
+          suggestedKey: "board_copy_reloaded",
+          description: "",
+        }}
+        ownerScopeTenantId={TENANT_ID}
+        scopeOptions={[{ value: TENANT_ID, label: "Acme Corp" }]}
+        availableTemplates={[]}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Draft" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/Starter changed; reload before copying/i);
+    });
+    expect(screen.getByRole("button", { name: "Reload Starter" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Choose Different Template" })).toBeInTheDocument();
+
+    const firstRequestId = saveSpy.mock.calls[0][1].request_id;
+
+    // Reload Starter updates pinned revision to v3 while keeping edited step title intact.
+    fireEvent.click(screen.getByRole("button", { name: "Reload Starter" }));
+    await waitFor(() => {
+      expect(readSpy).toHaveBeenCalledWith(STARTER_ID);
+      expect(toast.success).toHaveBeenCalledWith(
+        expect.stringContaining("Starter updated to published v3"),
+      );
+    });
+    expect(screen.getByRole("button", { name: /Step 1: Edited Board Details/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Draft" }));
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(saveSpy.mock.calls[1][0]).toBe("copy");
+    expect(saveSpy.mock.calls[1][1].source_template_revision).toBe(3);
+    expect(saveSpy.mock.calls[1][1].request_id).not.toBe(firstRequestId);
+  });
+
+  it("clears both source_template_id and source_template_revision when switching to the built-in classic starter or a company template", async () => {
+    const { starterDef, editedDef } = makeStarterCopyConfig();
     const starterSqlDef = serializeToSqlDefinition(starterDef);
     const companyEntry: templateControl.MeetingTemplateDirectoryEntry = {
       id: "55555555-5555-4555-8555-555555555555",
@@ -211,8 +356,8 @@ describe("TemplateBuilderModal starter-copy, idempotency, and busy-close guards"
     const saveSpy = vi.spyOn(templateControl, "saveTemplateVersion").mockResolvedValueOnce({
       id: CREATED_ID,
       tenant_id: TENANT_ID,
-      template_key: "company_custom_template_copy",
-      title: "Company Custom Template Copy",
+      template_key: "switched_tpl",
+      title: "Switched Template",
       description: "",
       source_template_id: null,
       revision: 1,
@@ -228,6 +373,14 @@ describe("TemplateBuilderModal starter-copy, idempotency, and busy-close guards"
         open
         mode="create"
         initialTemplate={null}
+        initialCopyStarter={{
+          sourceTemplateId: STARTER_ID,
+          sourceTemplateRevision: 2,
+          definition: editedDef,
+          suggestedTitle: "Switched Template",
+          suggestedKey: "switched_tpl",
+          description: "",
+        }}
         ownerScopeTenantId={TENANT_ID}
         scopeOptions={[{ value: TENANT_ID, label: "Acme Corp" }]}
         availableTemplates={[companyEntry]}
@@ -240,7 +393,7 @@ describe("TemplateBuilderModal starter-copy, idempotency, and busy-close guards"
     fireEvent.click(screen.getByRole("button", { name: "Use template Company Custom Template" }));
 
     await waitFor(() => {
-      expect(screen.getByLabelText(/Template Name/i)).toHaveValue("Company Custom Template Copy");
+      expect(screen.getByLabelText(/Template Name/i)).toHaveValue("Switched Template");
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Save Draft" }));
@@ -249,6 +402,7 @@ describe("TemplateBuilderModal starter-copy, idempotency, and busy-close guards"
     });
     expect(saveSpy.mock.calls[0][0]).toBe("create");
     expect("source_template_id" in saveSpy.mock.calls[0][1]).toBe(false);
+    expect("source_template_revision" in saveSpy.mock.calls[0][1]).toBe(false);
   });
 
   it("ignores Escape close while save is in flight and rotates request_id after TemplateMutationRejected", async () => {

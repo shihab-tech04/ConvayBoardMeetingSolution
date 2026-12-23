@@ -62,6 +62,7 @@ import { resolveTemplateIcon } from "./templateIcons";
 
 export interface CopyStarterConfig {
   sourceTemplateId: string | null;
+  sourceTemplateRevision?: number | null;
   definition: TemplateBuilderDefinition;
   suggestedTitle: string;
   suggestedKey: string;
@@ -108,6 +109,13 @@ function canonicalJson(value: unknown): string {
     .filter((key) => record[key] !== undefined)
     .sort();
   return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
+}
+
+/** Read PR #447's optional source_template_revision without editing meetingTemplateControl.ts. */
+function readSourceTemplateRevision(version: MeetingTemplateVersion | null | undefined): number | null {
+  if (!version || !version.source_template_id) return null;
+  const raw = (version as { source_template_revision?: unknown }).source_template_revision;
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 ? raw : null;
 }
 
 const COMPONENT_DESCRIPTIONS: Record<string, string> = {
@@ -161,6 +169,11 @@ export function TemplateBuilderModal({
   const [sourceTemplateId, setSourceTemplateId] = useState<string | null>(
     initialCopyStarter?.sourceTemplateId ?? initialTemplate?.source_template_id ?? null,
   );
+  const [sourceTemplateRevision, setSourceTemplateRevision] = useState<number | null>(
+    initialCopyStarter?.sourceTemplateId
+      ? (initialCopyStarter.sourceTemplateRevision ?? null)
+      : readSourceTemplateRevision(initialTemplate),
+  );
   const [title, setTitle] = useState("");
   const [templateKey, setTemplateKey] = useState("");
   const [description, setDescription] = useState("");
@@ -173,6 +186,8 @@ export function TemplateBuilderModal({
   const pendingRequestRef = useRef<{ signature: string; id: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState("");
+  const [staleSourceError, setStaleSourceError] = useState(false);
+  const [reloadingSource, setReloadingSource] = useState(false);
   const mutationLock = useRef(false);
 
   // Sub-modals & UI states
@@ -215,6 +230,8 @@ export function TemplateBuilderModal({
     setEditorMode(mode);
     setActiveVersion(initialTemplate);
     setFormError("");
+    setStaleSourceError(false);
+    setReloadingSource(false);
     setTemplatesTrayOpen(false);
     setTemplateSearch("");
     setAdvancedOpen(false);
@@ -230,13 +247,16 @@ export function TemplateBuilderModal({
     if (initialTemplate) {
       const hydrated = hydrateFromSqlDefinition(initialTemplate.definition);
       const nextScope = initialTemplate.tenant_id ?? "__global__";
+      const validSourceId = initialTemplate.source_template_id ?? null;
+      const validSourceRev = readSourceTemplateRevision(initialTemplate);
       setTitle(initialTemplate.title);
       setTemplateKey(initialTemplate.template_key);
       setKeyTouched(true);
       setDescription(initialTemplate.description ?? "");
       setScopeValue(nextScope);
       setBuilderDef(hydrated);
-      setSourceTemplateId(initialTemplate.source_template_id ?? null);
+      setSourceTemplateId(validSourceId);
+      setSourceTemplateRevision(validSourceRev);
       setSelectedRevision(String(initialTemplate.revision));
       setActiveStepIndex(0);
       setInitialSnapshot(
@@ -250,13 +270,21 @@ export function TemplateBuilderModal({
       );
     } else if (initialCopyStarter) {
       const nextScope = ownerScopeTenantId ?? "__global__";
+      const hasPinnedSource =
+        Boolean(initialCopyStarter.sourceTemplateId) &&
+        typeof initialCopyStarter.sourceTemplateRevision === "number" &&
+        Number.isSafeInteger(initialCopyStarter.sourceTemplateRevision) &&
+        initialCopyStarter.sourceTemplateRevision >= 1;
       setTitle(initialCopyStarter.suggestedTitle);
       setTemplateKey(initialCopyStarter.suggestedKey);
       setKeyTouched(true);
       setDescription(initialCopyStarter.description);
       setScopeValue(nextScope);
       setBuilderDef(initialCopyStarter.definition);
-      setSourceTemplateId(initialCopyStarter.sourceTemplateId);
+      setSourceTemplateId(hasPinnedSource ? initialCopyStarter.sourceTemplateId : null);
+      setSourceTemplateRevision(
+        hasPinnedSource ? (initialCopyStarter.sourceTemplateRevision ?? null) : null,
+      );
       setActiveStepIndex(0);
       setInitialSnapshot(
         buildSnapshot({
@@ -278,6 +306,7 @@ export function TemplateBuilderModal({
       setScopeValue(nextScope);
       setBuilderDef(blank);
       setSourceTemplateId(null);
+      setSourceTemplateRevision(null);
       setActiveStepIndex(0);
       setInitialSnapshot(
         buildSnapshot({
@@ -367,6 +396,10 @@ export function TemplateBuilderModal({
   const handleApplyClassicStarter = () => {
     const starter = buildClassicBoardMeetingDefinition();
     setBuilderDef(starter);
+    setSourceTemplateId(null);
+    setSourceTemplateRevision(null);
+    setStaleSourceError(false);
+    setFormError("");
     if (!title.trim()) setTitle("Board Meeting");
     if (!templateKey.trim() && !activeVersion) setTemplateKey("board_meeting");
     if (!description.trim()) {
@@ -382,14 +415,33 @@ export function TemplateBuilderModal({
     const seq = ++loadSeqRef.current;
     setBusy(true);
     try {
-      const detail = await readManagedTemplate(entry.id, entry.published_revision ?? entry.revision);
+      const isGlobalStarter = entry.tenant_id === null;
+      const publishedRev =
+        isGlobalStarter &&
+        typeof entry.published_revision === "number" &&
+        Number.isSafeInteger(entry.published_revision) &&
+        entry.published_revision >= 1
+          ? entry.published_revision
+          : null;
+      const targetRev = publishedRev ?? entry.published_revision ?? entry.revision;
+      const detail = await readManagedTemplate(entry.id, targetRev);
       if (seq !== loadSeqRef.current) return;
       const hydrated = hydrateFromSqlDefinition(detail.definition);
       setBuilderDef(hydrated);
-      // Only published global starter templates are valid SQL copy sources.
-      setSourceTemplateId(
-        entry.tenant_id === null && entry.published_revision !== null ? entry.id : null,
-      );
+      // Pin both source ID and exact published revision together ONLY for published global starters.
+      const isValidPinnedStarter =
+        detail.id === entry.id &&
+        detail.tenant_id === null &&
+        detail.state === "published" &&
+        publishedRev !== null &&
+        detail.revision === publishedRev &&
+        detail.published_revision === publishedRev;
+      setSourceTemplateId(isValidPinnedStarter ? detail.id : null);
+      setSourceTemplateRevision(isValidPinnedStarter ? detail.revision : null);
+      setStaleSourceError(false);
+      setFormError("");
+      pendingRequestRef.current = null;
+      setRequestId(crypto.randomUUID());
       if (editorMode === "create" && !title.trim()) {
         const nextTitle = `${entry.title} Copy`;
         setTitle(nextTitle);
@@ -406,6 +458,47 @@ export function TemplateBuilderModal({
       }
     } finally {
       if (seq === loadSeqRef.current) setBusy(false);
+    }
+  };
+
+  const handleReloadPinnedStarter = async () => {
+    if (!sourceTemplateId || busy || reloadingSource) return;
+    setReloadingSource(true);
+    try {
+      const latest = await readManagedTemplate(sourceTemplateId);
+      if (
+        latest.id !== sourceTemplateId ||
+        latest.tenant_id !== null ||
+        latest.state !== "published" ||
+        latest.published_revision === null ||
+        latest.revision !== latest.published_revision
+      ) {
+        setSourceTemplateId(null);
+        setSourceTemplateRevision(null);
+        setStaleSourceError(false);
+        setFormError(
+          "The original starter is no longer published. Your edits are still in the editor—save as a new template or choose a different starter.",
+        );
+        return;
+      }
+      setSourceTemplateId(latest.id);
+      setSourceTemplateRevision(latest.revision);
+      setStaleSourceError(false);
+      setFormError("");
+      pendingRequestRef.current = null;
+      setRequestId(crypto.randomUUID());
+      toast.success(
+        `Starter updated to published v${latest.revision}. Your edits remain in the editor—click Save Draft to continue.`,
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Could not refresh starter revision. Choose a different template or retry.";
+      setFormError(msg);
+      toast.error(msg);
+    } finally {
+      setReloadingSource(false);
     }
   };
 
@@ -662,9 +755,14 @@ export function TemplateBuilderModal({
       );
       validateMeetingTemplateDefinition(sqlDef);
 
+      const hasPinnedSource =
+        Boolean(sourceTemplateId) &&
+        typeof sourceTemplateRevision === "number" &&
+        Number.isSafeInteger(sourceTemplateRevision) &&
+        sourceTemplateRevision >= 1;
       const action: "create" | "copy" | "revise" = activeVersion
         ? "revise"
-        : sourceTemplateId && resolvedTenantId !== null
+        : hasPinnedSource && resolvedTenantId !== null
           ? "copy"
           : "create";
 
@@ -684,6 +782,7 @@ export function TemplateBuilderModal({
           ? {
               tenant_id: resolvedTenantId,
               source_template_id: sourceTemplateId,
+              source_template_revision: sourceTemplateRevision,
               template_key: templateKey.trim(),
               title: cleanTitle,
               description: description.trim(),
@@ -716,6 +815,7 @@ export function TemplateBuilderModal({
 
       mutationLock.current = true;
       setBusy(true);
+      setStaleSourceError(false);
       const saved = await saveTemplateVersion(action, payload);
       const hydratedSaved = hydrateFromSqlDefinition(saved.definition);
       const savedSnapshot = buildSnapshot({
@@ -729,18 +829,30 @@ export function TemplateBuilderModal({
       const nextRequestId = crypto.randomUUID();
       pendingRequestRef.current = null;
       setRequestId(nextRequestId);
+      const savedSourceRev = readSourceTemplateRevision(saved);
       setActiveVersion(saved);
+      setSourceTemplateId(saved.source_template_id ?? null);
+      setSourceTemplateRevision(
+        saved.source_template_id ? (savedSourceRev ?? sourceTemplateRevision ?? null) : null,
+      );
       setSelectedRevision(String(saved.revision));
       setEditorMode("edit");
       setInitialSnapshot(savedSnapshot);
       onSaved(saved, action);
 
-      if (action === "copy" && canonicalJson(saved.definition) !== canonicalJson(sqlDef)) {
-        // SQL copy currently clones the published starter version and ignores p_payload->'definition'.
+      const provenanceMismatch =
+        action === "copy" &&
+        savedSourceRev !== null &&
+        savedSourceRev !== sourceTemplateRevision;
+      if (
+        action === "copy" &&
+        (canonicalJson(saved.definition) !== canonicalJson(sqlDef) || provenanceMismatch)
+      ) {
+        // SQL copy either returned the original starter layout without edits or a different source revision.
         // Keep the user's edited draft in the editor and keep Publish disabled until saved as v2.
-        const msg =
-          `Template draft v${saved.revision} was created from the starter, but the server returned the original starter layout without your edits. ` +
-          `Your edits are still in the editor—click Save Draft again to save them as revision v${saved.revision + 1}.`;
+        const msg = provenanceMismatch
+          ? `Template draft v${saved.revision} was created, but the server reported starter revision v${savedSourceRev} instead of v${sourceTemplateRevision}. Your edits are still in the editor—review before publishing.`
+          : `Template draft v${saved.revision} was created from the starter, but the server returned the original starter layout without your edits. Your edits are still in the editor—click Save Draft again to save them as revision v${saved.revision + 1}.`;
         setFormError(msg);
         toast.error(msg);
         return;
@@ -751,6 +863,13 @@ export function TemplateBuilderModal({
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Unable to save meeting template.";
       setFormError(msg);
+      const isStaleSource =
+        !activeVersion &&
+        Boolean(sourceTemplateId) &&
+        /starter changed|starter revision required|published starter revision not found|published convay starter template not found/i.test(
+          msg,
+        );
+      setStaleSourceError(isStaleSource);
       toast.error(msg);
       if (err instanceof Error && err.name === "TemplateMutationRejected") {
         // SQL definitively rejected this request; rotate the idempotency key for the next attempt.
@@ -955,7 +1074,11 @@ export function TemplateBuilderModal({
               <div className="tpl-builder__panel-head">
                 <span className="tpl-builder__panel-title">Advanced Configuration</span>
                 <span className="tpl-builder__panel-meta">
-                  {statusSummary} · {builderDef.steps.length} step{builderDef.steps.length === 1 ? "" : "s"}
+                  {statusSummary}
+                  {sourceTemplateId && sourceTemplateRevision !== null
+                    ? ` · Source starter v${sourceTemplateRevision}`
+                    : ""}
+                  {` · ${builderDef.steps.length} step${builderDef.steps.length === 1 ? "" : "s"}`}
                 </span>
               </div>
               <div className="tpl-builder__advanced-grid">
@@ -1105,7 +1228,7 @@ export function TemplateBuilderModal({
 
         <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16, minWidth: 0 }}>
           {formError && (
-            <p
+            <div
               role="alert"
               style={{
                 margin: 0,
@@ -1115,10 +1238,42 @@ export function TemplateBuilderModal({
                 color: "var(--color-error)",
                 fontSize: 13,
                 border: "1px solid var(--color-error)",
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
               }}
             >
-              {formError}
-            </p>
+              <span style={{ flex: "1 1 280px" }}>{formError}</span>
+              {staleSourceError && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  {sourceTemplateId && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leadingIcon={RefreshCw}
+                      disabled={busy || reloadingSource}
+                      loading={reloadingSource}
+                      onClick={() => void handleReloadPinnedStarter()}
+                    >
+                      Reload Starter
+                    </Button>
+                  )}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy || reloadingSource}
+                    onClick={() => {
+                      setTemplateSearch("");
+                      setTemplatesTrayOpen(true);
+                    }}
+                  >
+                    Choose Different Template
+                  </Button>
+                </div>
+              )}
+            </div>
           )}
 
           {/* Active Step Full-Width Workspace (selected step only) */}

@@ -399,16 +399,39 @@ export function MeetingTemplatePage() {
     const id = String(row.id ?? row.template_id ?? "");
     const rawRev = Number(row.raw_revision ?? 1);
     if (!id || loadingDetail) return;
-    setLoadingDetail(true);
-    try {
-      const detail = await readManagedTemplate(id, Number.isFinite(rawRev) ? rawRev : 1);
-      if (mode === "copy") {
+
+    if (mode === "copy") {
+      const publishedRev =
+        row.published_revision === null || row.published_revision === undefined
+          ? null
+          : Number(row.published_revision);
+      const isGlobalStarter = row.tenant_id === null || row.tenant_id === undefined;
+      if (!isGlobalStarter || publishedRev === null || !Number.isSafeInteger(publishedRev) || publishedRev < 1) {
+        toast.error(
+          "Only published global starter templates can be copied. Publish a starter revision first.",
+        );
+        return;
+      }
+      setLoadingDetail(true);
+      try {
+        const detail = await readManagedTemplate(id, publishedRev);
+        if (
+          detail.id !== id ||
+          detail.tenant_id !== null ||
+          detail.state !== "published" ||
+          detail.revision !== publishedRev ||
+          detail.published_revision !== publishedRev
+        ) {
+          void loadTemplates();
+          throw new Error(
+            "Selected starter revision is no longer published or changed. The list has been refreshed—please retry.",
+          );
+        }
         const baseKey = sanitizeSqlId(`${detail.template_key}_copy`, "custom_meeting");
-        const isEligibleStarter =
-          detail.tenant_id === null && detail.published_revision !== null;
         setSelectedTemplate(null);
         setCopyStarter({
-          sourceTemplateId: isEligibleStarter ? detail.id : null,
+          sourceTemplateId: detail.id,
+          sourceTemplateRevision: detail.revision,
           definition: hydrateFromSqlDefinition(detail.definition),
           suggestedTitle: `${detail.title} (Company Copy)`,
           suggestedKey: baseKey,
@@ -416,12 +439,21 @@ export function MeetingTemplatePage() {
         });
         setBuilderMode("create");
         setBuilderOpen(true);
-      } else {
-        setCopyStarter(null);
-        setSelectedTemplate(detail);
-        setBuilderMode(mode);
-        setBuilderOpen(true);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to load published starter revision.");
+      } finally {
+        setLoadingDetail(false);
       }
+      return;
+    }
+
+    setLoadingDetail(true);
+    try {
+      const detail = await readManagedTemplate(id, Number.isFinite(rawRev) ? rawRev : 1);
+      setCopyStarter(null);
+      setSelectedTemplate(detail);
+      setBuilderMode(mode);
+      setBuilderOpen(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Unable to load template details.");
     } finally {
@@ -608,7 +640,7 @@ export function MeetingTemplatePage() {
           cols={cols}
           rows={visibleRows.slice((page - 1) * 10, page * 10)}
           actions={actions}
-          onViewRow={(row: TableRow) => void handleOpenTemplate(row, "view")}
+          onRowClick={(row: TableRow) => void handleOpenTemplate(row, "view")}
           onActionClick={(actionId: string, row: TableRow) => {
             if (actionId === "edit") void handleOpenTemplate(row, "edit");
             else if (actionId === "copy") void handleOpenTemplate(row, "copy");

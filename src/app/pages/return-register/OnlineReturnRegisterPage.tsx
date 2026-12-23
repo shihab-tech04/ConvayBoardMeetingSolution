@@ -2483,8 +2483,15 @@ export function OnlineReturnRegisterPage() {
         }}
         onSelectTemplate={(selected: SelectedMeetingTemplate) => {
           try {
-            const explicitRev = selected.version.published_revision ?? selected.version.revision;
-            if (!selected.version.id || !Number.isSafeInteger(explicitRev) || explicitRev < 1) {
+            const explicitRev = selected.version.published_revision;
+            if (
+              !selected.version.id ||
+              selected.version.state !== "published" ||
+              typeof explicitRev !== "number" ||
+              !Number.isSafeInteger(explicitRev) ||
+              explicitRev < 1 ||
+              selected.version.revision !== explicitRev
+            ) {
               throw new Error("The selected template does not have a valid immutable published revision.");
             }
             const hydratedDef = hydrateFromSqlDefinition(selected.version.definition);
