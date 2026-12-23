@@ -1,5 +1,7 @@
 """Isolated local Supabase Auth/REST regression. Never targets hosted data."""
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 ROOT = Path(__file__).resolve().parents[3]
 # The older SQL-02 replay predates the C05 local prerequisite. Reuse the
 # exact disposable fixture from the newer full-schema template replay so all
@@ -23,12 +25,22 @@ definition = fixture['definition']
 edited = {'steps': [
     {'id': 'details', 'title': 'Edited details', 'fields': [
         {'id': 'category', 'type': 'select', 'label': 'Category', 'options': ['Board', 'Committee'], 'required': True},
-        {'id': 'title', 'type': 'text', 'label': 'Edited meeting title'},
+        {'id': 'title', 'type': 'text', 'label': 'Edited meeting title', 'required': False},
     ]},
     {'id': 'closing', 'title': 'Closing step', 'fields': [
-        {'id': 'notes', 'type': 'textarea', 'label': 'Closing notes'},
+        {'id': 'notes', 'type': 'textarea', 'label': 'Closing notes', 'required': False},
     ]},
 ]}
+edited['approvals'] = {'v3_layout': {'version': 3, 'steps': [
+    {'id': 'details', 'title': 'Edited details', 'sections': [{'fields': [
+        {'id': 'category', 'key': 'category', 'uiType': 'select', 'label': 'Category', 'options': ['Board', 'Committee'], 'required': True},
+        {'id': 'title', 'key': 'title', 'uiType': 'text', 'label': 'Edited meeting title', 'required': False,
+         'condition': {'fieldKey': 'category', 'operator': 'equals', 'value': 'Board'}},
+    ]}]},
+    {'id': 'closing', 'title': 'Closing step', 'sections': [{'fields': [
+        {'id': 'notes', 'key': 'notes', 'uiType': 'textarea', 'label': 'Closing notes', 'required': False},
+    ]}]},
+]}}
 base = {'tenant_id': tenant_id, 'source_template_id': tid, 'source_template_revision': 2,
         'title': 'Edited copy', 'description': 'Edited description', 'definition': edited}
 
@@ -60,6 +72,9 @@ assert changed.get('code') == '23505'
 # Invalid edited definitions, wrong tenant, anonymous and missing pin fail.
 invalid = {**base, 'request_id': rid(), 'template_key': 'copy-invalid', 'definition': {'steps': []}}
 assert manage(admin, 'copy', invalid, (400, 409)).get('code') == '22023'
+invalid_condition = deepcopy(edited)
+invalid_condition['approvals']['v3_layout']['steps'][0]['sections'][0]['fields'][1]['condition']['fieldKey'] = 'missing-field'
+assert manage(admin, 'copy', {**base, 'request_id': rid(), 'template_key': 'copy-invalid-condition', 'definition': invalid_condition}, (400, 409)).get('code') == '22023'
 wrong_scope = {**base, 'request_id': rid(), 'template_key': 'copy-wrong-tenant', 'tenant_id': tenant2_id}
 assert manage(admin, 'copy', wrong_scope, (401, 403)).get('code') == '42501'
 manage(anon, 'copy', {**base, 'request_id': rid(), 'template_key': 'copy-anon'}, (401, 403))
@@ -81,5 +96,10 @@ assert manage(admin, 'copy', payload) == result
 assert read(copy_id, 1, admin)['definition'] == edited
 fresh = manage(admin, 'copy', {**base, 'source_template_revision': 3, 'request_id': rid(), 'template_key': 'copy-fresh'})
 assert read(fresh['template_id'], 1, admin)['source_template_revision'] == 3
+parallel = {**base, 'source_template_revision': 3, 'request_id': rid(), 'template_key': 'copy-parallel'}
+with ThreadPoolExecutor(max_workers=2) as pool:
+    parallel_results = list(pool.map(lambda _: manage(admin, 'copy', parallel), range(2)))
+assert parallel_results[0] == parallel_results[1]
+assert sql(f"select count(*) from convay_private.meeting_template_events where template_id='{parallel_results[0]['template_id']}' and operation='copy';", tuples=True) == '1'
 assert sql("select has_function_privilege('anon','public.convay_meeting_template_manage(text,jsonb)','execute');", tuples=True) == 'f'
 print('TEMPLATE_COPY_PINNED_EDITS_AUTH_REPLAY_PASS', flush=True)
