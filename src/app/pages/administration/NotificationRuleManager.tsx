@@ -20,7 +20,7 @@ type Dialog = { mode: Mode; row?: NotificationRule; name: string; template: stri
   history?: RuleHistory; error?: string; loading?: boolean };
 const keyOf = (s: ReportScope) => s.tenant_id ?? "legacy";
 const message = (e: unknown) => e instanceof Error ? e.message : "Notification rules are unavailable.";
-const allowed = () => { const a = readAccessSnapshot(); return a.is_super_admin && hasAccess("admin_notifications", a); };
+const allowed = () => { const a = readAccessSnapshot(); return a.loaded && a.is_super_admin && hasAccess("admin_notifications", a); };
 
 export function NotificationRuleManager() {
   const access = useAccessSnapshot();
@@ -32,9 +32,10 @@ export function NotificationRuleManager() {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [scopeRetry, setScopeRetry] = useState(0);
   const generation = useRef(0);
   const pending = useRef<{ signature: string; id: string } | null>(null);
-  const canUse = access.is_super_admin && hasAccess("admin_notifications", access);
+  const canUse = access.loaded && access.is_super_admin && hasAccess("admin_notifications", access);
   const visibleScopes = canUse && scopes?.epoch === epoch ? scopes.items : null;
   const chosen = visibleScopes?.find(s => keyOf(s) === selected);
   const context = epoch + ":" + selected;
@@ -52,7 +53,7 @@ export function NotificationRuleManager() {
       setScopes({ epoch, items }); if (items.length === 1) setSelected(keyOf(items[0]));
     }).catch(e => { if (!cancelled) setError(message(e)); });
     return () => { cancelled = true; generation.current++; };
-  }, [canUse, epoch, retry]);
+  }, [canUse, epoch, scopeRetry]);
   useEffect(() => {
     if (!chosen || !canUse) return;
     const seq = ++generation.current, key = context;
@@ -84,8 +85,17 @@ export function NotificationRuleManager() {
     if (!chosen || !dialog || busy || !allowed()) return;
     const mode = runId ? "retry" : dialog.mode;
     if (mode === "history") return;
-    if ((mode === "create" || mode === "revise") && (dialog.name.trim().length < 3
-      || !dialog.templates?.some(t => t.id === dialog.template))) return;
+    if (mode === "create" || mode === "revise") {
+      const trimmedName = dialog.name.trim();
+      if (trimmedName.length < 3 || trimmedName.length > 160) {
+        setDialog(d => d && { ...d, error: "Rule name must be between 3 and 160 characters." });
+        return;
+      }
+      if (!dialog.templates?.some(t => t.id === dialog.template)) {
+        setDialog(d => d && { ...d, error: "Select an active in-app template." });
+        return;
+      }
+    }
     const row = dialog.row;
     const payload: Record<string, unknown> = runId ? { run_id: runId } : {
       ...(row ? { id: row.id, expected_revision: row.version, expected_active_revision: row.active_revision } : {}),
@@ -149,16 +159,23 @@ export function NotificationRuleManager() {
   };
   if (access.loaded && !canUse) return <p role="alert">Notification rule access denied.</p>;
   if (!access.loaded || (!visibleScopes && !error)) return <p role="status">Loading notification workspaces…</p>;
-  if (!visibleScopes && error) return <section role="alert">{error} <button onClick={() => setRetry(v => v + 1)}>Retry</button></section>;
+  if (!visibleScopes && error) return <section role="alert">{error} <button onClick={() => setScopeRetry(v => v + 1)}>Retry</button></section>;
   if (!visibleScopes?.length) return <p role="status">No authorized notification workspace is available.</p>;
   const editing = dialog?.mode === "create" || dialog?.mode === "revise";
   return <>
-    <label>Workspace <select aria-label="Notification workspace" value={selected} disabled={busy}
-      onChange={e => { generation.current++; setRows(null); setDialog(null); setError(null); setSelected(e.target.value); }}>
-      <option value="" disabled>Select a workspace</option>
-      {visibleScopes.map(s => <option key={keyOf(s)} value={keyOf(s)}>{s.label}</option>)}
-    </select></label>
-    {!chosen ? <p role="status">Select a workspace to view its rules.</p> : <GenPage key={context} cfg={cfg} />}
+    <div className="flex flex-wrap items-center gap-3 px-6 pt-4 pb-1">
+      <label className="inline-flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">Workspace <select
+        aria-label="Notification workspace"
+        value={selected}
+        disabled={busy}
+        className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--foreground)]"
+        onChange={e => { generation.current++; setRows(null); setDialog(null); setError(null); setSelected(e.target.value); }}
+      >
+        <option value="" disabled>Select a workspace</option>
+        {visibleScopes.map(s => <option key={keyOf(s)} value={keyOf(s)}>{s.label}</option>)}
+      </select></label>
+    </div>
+    {!chosen ? <p role="status" className="px-6 py-4 text-sm text-[var(--muted-foreground)]">Select a workspace to view its rules.</p> : <GenPage key={context} cfg={cfg} />}
     {dialog && <AppModal open size="lg" layer="top" title={dialog.mode === "create" ? "Create notification rule"
       : dialog.mode === "revise" ? "Edit notification rule" : dialog.mode === "history" ? "Rule history"
       : dialog.mode[0].toUpperCase() + dialog.mode.slice(1) + " notification rule"}
@@ -173,10 +190,10 @@ export function NotificationRuleManager() {
         onClick={() => void open("history", dialog.row)}>Reload history</SecondaryButton>}
       {editing && !dialog.loading && <div className="grid gap-4">
         <AppTextField id="notification-rule-name" label="Rule name" required maxLength={160} value={dialog.name}
-          onChange={name => setDialog(d => d && { ...d, name })} />
+          onChange={name => setDialog(d => d && { ...d, name, error: undefined })} />
         <p>Trigger event · Meeting Scheduled</p><p>Audience · Authorized meeting participants</p>
         {dialog.templates?.length ? <AppSelectField id="notification-rule-template" label="Active in-app template"
-          value={dialog.template} onChange={template => setDialog(d => d && { ...d, template })}
+          value={dialog.template} onChange={template => setDialog(d => d && { ...d, template, error: undefined })}
           options={dialog.templates.map(t => ({ value: t.id, label: t.name + " · " + t.channel + " · v" + t.revision }))} />
           : <p role="status">Activate an in-app Meeting Scheduled template in this workspace first.</p>}
       </div>}

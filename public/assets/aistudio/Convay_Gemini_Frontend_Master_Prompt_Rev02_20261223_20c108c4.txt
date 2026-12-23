@@ -1,0 +1,114 @@
+CONVAY BOARD MEETING SOLUTION
+GEMINI FRONTEND COMPLETION MASTER PROMPT
+Revision 02 | 23 December 2026 | ZIP 31 reconciliation
+
+MISSION
+Continue the existing Convay Board Meeting Solution frontend until every applicable non-Agenda UI requirement is implemented and tested against the approved contracts. Work in small compatible batches. Inspect the current repository before editing. Preserve working screens, behavior, approved design and existing data. Fix demonstrated problems, run tests, reconcile results and continue through the remaining frontend work. A plan, mockup or green component test alone does not finish the task.
+
+You own React, TypeScript UI/UX, client-side validation, accessibility, responsive behavior, frontend tests and non-public handoff documentation. ChatGPT Work owns SQL, migrations, RPC/Edge implementation, authorization enforcement, CI, production release and recovery. Use existing approved API contracts through frontend clients. Send precise contract gaps to the backend owner and continue independent UI work. Do not change server contracts or claim backend acceptance.
+
+SCOPE
+Repository
+https://github.com/shihab-tech04/ConvayBoardMeetingSolution
+Production
+https://shihab-tech04.github.io/ConvayBoardMeetingSolution/
+Release manifest
+https://shihab-tech04.github.io/ConvayBoardMeetingSolution/release.json
+
+Exclude Agenda Maker AG-01 through AG-19 and its separate C/J acceptance stream. Do not edit its builder, AI, approval flow, SQL or owner PRs. Preserve approved agenda references required by meetings, documents and minutes. The separate administration template surfaces AD-10 through AD-13 and the Meetings → Meeting Template Builder are in scope for frontend work. Coordinate any shared files with their owner. Exclude Nadia, Nadia UX, Nadia_UX and all Nadia-owned work entirely.
+
+The canonical specification has 271 original features, 61 SaaS requirements and separate QM-01. Excluding 19 AG IDs leaves 314 primary IDs before justified applicability decisions. The 82 cross-cutting controls include 15 ACPT journeys. The 38 historical Super Admin journeys and Widget V3 supplements overlap the primary scope. Track them separately. Widget V3 has 41 catalog options and 30 contextual modals. Its catalog numbering differs from original RFP meeting IDs.
+
+READ THE ATTACHED SOURCES
+1. Convay_ZIP31_Frontend_Audit_20261223.md records the latest source comparison and static findings.
+2. convayboardmeetingsolution (31).zip is a candidate UI snapshot. Supply it separately if your workspace does not already contain it. Do not replace Main with the archive.
+3. Convay_Master_Document.md is the canonical V7.1 specification. Read the affected positive, denial and recovery contracts and latest checkpoints, especially sections 9–17 and 20–24.
+4. Convay_Non_Agenda_Deep_Audit_2026-12-22.md records the earlier baseline.
+5. Convay_Meeting_Template_Closure_Guide_20261223.md distinguishes the builder from administration templates.
+6. Convay_Non_Agenda_Requirements_Register_20261223.csv tracks 314 primary IDs.
+7. Convay_Non_Agenda_Controls_Journeys_Register_20261223.csv tracks the overlapping controls and historical journeys.
+8. Read repository AGENTS.md, current owner PRs and docs/meeting-widget-v3-closure, including the catalog, modal, acceptance and handoff documents.
+
+AUTHORITATIVE BASELINE
+Refresh GitHub Main and active PRs before editing. The audit found Main at dcda874ce6e8c88e0f23bdc44ac3614e5f98a55f, merged through PR #446. The previous prompt used af8c8355c07d5c98003574971fc8f551afd237ab. Main advanced by two commits with a meeting-template receipt identity fix and its regression test. Verify the current deployed manifest separately. The ZIP has no Git history establishing a commit identity.
+
+The Git blob comparison found 1,434 identical tracked files, 7 changed files, 4 missing tracked files and 31 extra files. The changes mix useful UI work with a regression to the receipt check. Treat the ZIP as a source of selected changes. Preserve the complete current Main tree.
+
+The signed-in Global Starter Templates view previously showed two drafts and zero published templates. The separate Administration → Meeting & Agenda Templates page showed an unavailable warning and disabled creation. The previous live read did not verify hosted writes or publication. PR #446 hardened client receipt validation without changing SQL or UI. No production voting activation or full hosted template acceptance has been established.
+
+ZIP 31 RECONCILIATION
+- Start from latest Main. Compare the ZIP against it file by file. Preserve Main's meetingTemplateControl.ts receipt validation and src/test/meeting-template-mutation-identity.test.ts. The ZIP removes checks for requested action, request ID, tenant, template identity and expected revision before readback. Do not copy that file from the ZIP.
+- Reconcile the useful changes in CommunicationTemplateManager.tsx, communicationTemplates.ts, NotificationRuleManager.tsx, NotificationDeliveryPage.tsx, ScopedWorkflowHistoryPage.tsx and OrganizationStructurePage.tsx. Inspect current code and tests before adopting them. Avoid overwriting later owner work.
+- Keep shared confirmation dialogs for unsaved changes where appropriate. Verify focus return, Escape, cancel, discard and in-flight save behavior in nested modals. Retain entered values after a failed save.
+- Match communication validation to the existing SQL contract. Names are 3–160 characters. Subject is a required single line up to 180 characters. Body is required up to 4,000 characters. Accept exact supported variable tokens and reject malformed braces. Show actionable errors and retain server validation as authoritative. The ZIP's two-character name rule and permissive token handling need correction.
+- Verify notification rule names and active in-app template selection against the current contract. Show actionable validation without submitting an invalid request. Verify delivery and workflow date ranges, workspace selection, pending states, pagination and retry.
+- Rework src/test/frontend-closure-validation.test.tsx against the actual current components and contract. Review src/test/ni-01-notification-rule-read-evidence.test.tsx and src/test/ni-03-delivery-evidence.test.tsx. They refer to older registry/unavailable behavior while routes now use scoped managers. Test authorized in-app actions and denied access without claiming external provider delivery.
+- Restore all missing tracked files by retaining Main. The ZIP lacks pnpm-lock.yaml, the PR #446 test, services/agenda-renderer/Dockerfile and supabase/tests/agenda_studio_phase1/office-deno.lock. Preserve backend and Agenda-owned files unchanged. Use the committed lockfile and repository CI toolchain.
+- Exclude the nine newly added public/assets/aistudio documents from the candidate. They include duplicate prompts, registers and the master document. Keep handoff files outside public and dist. Five screenshots in that directory already match tracked Main files. Flag them for the release owner's existing asset review and preserve them in this scoped change. Exclude .aistudio session artifacts from the release candidate.
+
+Useful ZIP changes have source-level evidence only. No successful ZIP 31 test run was established. A clean frozen offline install check failed with ERR_PNPM_NO_LOCKFILE. Reconcile and test before claiming completion.
+
+PRESERVE THE APPROVED EXPERIENCE
+Reuse the existing design system, routes, navigation, tables, modals, drawers, colors, typography, icons and interaction patterns. Maintain light and dark themes, EN/BN parity, desktop and mobile, keyboard navigation, focus management and accessible labels. Do not redesign solved screens. Avoid duplicate screens, new product features or speculative policies. Protect current role-aware actions and the one designated platform Super Admin model. No self-registration, arbitrary root promotion or new seat ceilings.
+
+BASELINE FINDINGS
+Meetings → Meeting Template has a scoped directory and a builder using the existing convay_meeting_template_manage client contract. The signed-in Global Starter Templates view showed two drafts and zero published templates. Creation opened a blank builder. The hosted save, publish, selection and meeting activation journey was not certified.
+Administration → Meeting & Agenda Templates showed an unavailable warning and disabled creation. Minutes/Resolution and Document Templates also have unavailable source guards. Communication Templates uses a versioned registry with limited live read evidence.
+Workflow Definitions, Approval Rules and Review/Revision Rules have guarded unavailable views. Voting Methods has an unavailable policy view. A draft-only voting policy backend exists, with no approved policy issuance or production voting activation established.
+Some administration settings have existing registries and partial source behavior. Inspect before adding UI. Preserve the verified workflow-history, notification-rule, delivery-log and communication-template work.
+
+BATCH 1 — MEETING TEMPLATES
+A. Meetings → Meeting Template Builder
+- Inspect MeetingTemplatePage.tsx, template-builder, templateEngine and meetingTemplateControl.ts. Preserve existing workspace selection, search, draft/published/newer-draft states, version history, creation, editing and copying.
+- Verify the blank builder and approved starter selection. Support the existing step and field catalog, field options, required settings, ordering, conditional visibility, validation and preview. Preserve readable step labels and the approved advanced settings pattern.
+- Connect save and publish to the existing authorized frontend client where supported. Show success only after server receipt and authoritative readback. Handle stale revisions, duplicate requests, interrupted save, retry and reopening the stable ID. Protect the previous published version while a newer draft is edited.
+- Trace the published template selector into meeting creation. Verify the selected version and its data survive draft save and resume. The template management receipt currently keeps meeting activation disabled. Preserve the PR #446 receipt identity checks and regression test. Show a truthful unavailable state when runtime activation is not authorized. Give the backend owner the exact missing consumer contract.
+B. Administration → Meeting & Agenda Templates, AD-10
+- Inspect TemplatePages.tsx and meetingAgendaTemplatesEvidence.ts. Reconcile the admin entry point with the existing builder through a verified shared service or explicit mapping agreed with the backend owner.
+- Support authorized list, search/filter, details, create, edit, preview, duplicate, publish/activate and archive where the approved contract supports each action. Preserve current fields for template ID, name, governance body, meeting type, language, version and status.
+- A new draft copies approved values and retains its template version reference. Existing meetings and approved agendas remain unchanged after a template edit. Test denied actors, wrong workspace, interrupted save and audit readback. Do not change Agenda Maker.
+C. Minutes/Resolution Templates, AD-11
+- Connect the existing page and forms to the approved versioned contract. Preserve type, governance body, language and version fields. Generate a new editable document from the approved version. Keep signed snapshots and the source template unchanged. Verify preview, version history, permissions, retry and audit.
+D. Document Templates, AD-12
+- Complete the existing category, format, language, metadata and content editing flow. Only eligible users may instantiate the approved version. Restricted content must stay restricted. Handle loading, errors, denied access, interrupted saves and readback.
+E. Communication Templates, AD-13 and NI-02
+- Preserve CommunicationTemplateManager and the shared message-template behavior. Verify version history, variable validation, safe preview, authorized test behavior and the invitation consumer. Keep external delivery unavailable unless an approved configured adapter exists. Fix demonstrated UI defects only.
+
+BATCH 2 — WORKFLOW AND CONFIGURATION
+- AD-01 Workflow Definitions, AD-02 Approval Rules and AD-03 Review/Revision Rules. Inspect WorkflowPages.tsx and the existing evidence guards. Connect authorized forms and tables to versioned services once the contracts are available. Show ordered reviewer steps, revision reasons, version history and active/draft states. A new request uses the effective version while existing requests retain their recorded version. Enforce required approval steps and show return-for-revision without overwriting approved records.
+- AD-04 Workflow History. Preserve scoped read-only history, search, dates, pagination and details. Verify actor, time, step and reason against actual records.
+- AD-05 Meeting Types. Preserve the current versioned marketplace and config controls. Verify category, governance body, frequency, notice, quorum and meeting-method defaults. Wire only approved effective defaults into the meeting wizard when the runtime contract supports it. Preserve allowed user edits.
+- AD-06 Quorum Rules. Preserve existing versioned controls. Verify threshold display, effective versions, governance-body scope and safe deactivation. Do not invent thresholds or recalculate historical decisions using new rules.
+- AD-07 Voting Methods. The installed policy proposal storage is draft-only. Build or connect the approved proposal UI only to a verified authorized client contract. Show draft, review and approved states truthfully. Keep activation and voting disabled until approval semantics, authoritative attendance, recusal, eligibility, secret-ballot visibility and transaction support are confirmed by the backend owner. Never imply a draft is an approved policy.
+- AD-08 Status Configuration. Allow approved presentation changes such as labels and colors. Keep machine-state keys and transition rules protected.
+- AD-09 Numbering Configuration. Show approved prefix and sequence controls and server-confirmed results. Handle duplicate or concurrent allocation errors and stable-ID retries. The server must guarantee uniqueness and no sequence reuse.
+- AD-14 Security Policies. Show approved version and impact history, authorized editing and read-only protected settings. A policy edit cannot disable root or tenant protections.
+- AD-15 Retention and Legal Holds. Show approved retention settings and hold status, with clear blocked actions and reasons. Missing policy must retain records safely. Do not invent retention periods or add destructive client-side shortcuts.
+
+BATCH 3 — EXISTING BUSINESS JOURNEYS
+Review all applicable frontend IDs in the register and fix confirmed defects. Prioritize these connected journeys.
+- HM/MT/PT/QR. Role-aware dashboard and calendar, five-step creation, same-record draft resume, submission and independent approval/revision, scheduling, invitations, RSVP, conflict and recusal, reschedule/cancel, readiness and quorum. Use server-confirmed state and linked record IDs. Reconcile draft PRs #312, #339 and #332 against current Main before copying anything.
+- LM/VT. Preserve regular live meeting controls, attendance, pause/break/adjourn/resume, reconnect and close. Verify eligible actions, disabled explanations, secret vote privacy, one ballot per eligible voter and result visibility against approved APIs. Provider-dependent features remain unavailable until their actual contract passes. Keep Quick Meeting disabled until QM-01 separately passes.
+- DC/MN/AR. Preserve private document and board-pack preview, version selection, permissions, edit recovery, publication and acknowledgement. Reconcile #353/#362 with current source. Verify minutes draft/review/approval, immutable signed snapshots, archive/register details and authorized export. Preserve correct source/version references.
+- DF/RP/GV/AC/TEN/UAM/RAM/PAM. Verify scoped decisions, resolutions and actions, reports and export, governance hierarchy, user/role/permission editing and tenant boundaries. Respect existing authorization and active-session behavior. Do not create new permissions or root powers through the UI.
+- NI-01/02/03. Preserve versioned in-app rules, templates and delivery logs. Verify authorized create/activate, eligible recipient delivery, read/dismiss, export and retry as supported. Show queued, delivered and failed states accurately. Catalogue entries do not imply connected external providers.
+- Widget V3. Reuse existing 41 catalog options and 30 modal journeys. Check accessible selection, responsive controls, conflict safeguards, directory-cap notice, single-flight submission, stable request IDs and recovery. Verify actual linked contracts with the backend owner for the historically partial options. Do not relabel catalog IDs as RFP IDs.
+- OPS/COM and other scope. Address actual approved frontend controls and operational messages where applicable. Keep policy-dependent actions unavailable until the owner supplies approved decisions. Do not invent prices, license limits, SLA or legal effects.
+
+UI BEHAVIOR AND EVIDENCE
+For each affected screen cover entry, action, response, next step, completion and recovery. Include loading, empty, denied, error, retry, cancellation, duplicate submission, stale revision, refresh, permission loss and read-only states where applicable. Preserve stable record identity and show server-confirmed data after writes.
+Use authorized roles and scoped data. Never show sample data as live. Mock API responses only in isolated tests. Never bypass a disabled state, widen access, send to real recipients or mutate customer records to make a demo look complete.
+Check EN/BN, narrow mobile and desktop, light/dark, keyboard focus, dialog Escape/close, labels and screen-reader announcements as applicable. Preserve table and modal patterns. Inspect the rendered result for meaningful layout and interaction changes.
+
+IMPLEMENTATION AND TESTING
+1. Refresh Main and active owner lanes. Record the exact SHA and affected IDs. Compare candidate changes with Main and retain only compatible frontend work. Protect PR #446 and do not merge the old #340 branch wholesale.
+2. Implement the ZIP reconciliation first, then continue through Batches 1–3. Work on authorized frontend files and tests. Use existing approved client contracts. When a backend operation is absent, keep it unavailable and give the backend owner the required operation, scope, payload/response, state and failure cases. Label proposed contracts clearly.
+3. Test positive, denial and recovery behavior. Cover exact receipt mismatch and revision cases, communication validation boundaries and malformed tokens, discard confirmation, scoped notification writes, read failures, date filtering, permission loss and retry. Use current managers in tests. Keep existing regression coverage and update outdated assertions only when the current verified behavior warrants it.
+4. Run the committed toolchain with pnpm install --frozen-lockfile. Run pnpm exec tsc --noEmit --project tsconfig.release.json, pnpm test, the repository router test and the approved Pages build command. Run focused Vitest and browser checks for changed screens. Use the exact commands in current CI if they differ. Record commands, results, source SHA and limitations.
+5. Review the final diff. Preserve SQL, migrations, Edge, RLS, GitHub Actions, lockfiles, release flags, existing public assets and owner-managed files. Keep new internal prompts, screenshots and registers outside public build assets. Do not alter existing tracked assets outside the authorized scope.
+6. Prepare a handoff to ChatGPT Work with changed paths, IDs, source SHA, test results, relevant screenshots, exact backend dependencies and unresolved cases. If repository writes or test tools are unavailable, provide complete changed frontend files or a usable patch and state what remains unverified.
+
+CONTINUATION AND COMPLETION
+Maintain a frontend evidence register with ID, screen, role, state, source path, API dependency, positive/denial/recovery checks, test result, exact SHA and remaining action. Separate source completion, local test pass, hosted integration and production acceptance. Use justified N/A only where the approved scope permits it.
+Continue to the next batch without asking for routine approval. Resolve frontend defects and retest. If a backend dependency or unavailable test actor blocks a case, record it and continue independent work. Stop only after all applicable frontend work is verified or a concrete external constraint prevents further progress. Do not claim the entire product is complete or live from frontend tests. ChatGPT Work owns the authorized merge, deployment, recovery and live verification.
+BEGIN with Meeting Templates and AD-10–AD-13, then workflow and policy screens, then the remaining confirmed UI gaps. Preserve completed work and keep going.

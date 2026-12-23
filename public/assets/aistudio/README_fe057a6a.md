@@ -1,0 +1,1 @@
+Start with the Gemini frontend master prompt. Supply the six documents to Gemini alongside the current Convay repository. The canonical master and audit are snapshots. Refresh Main and active owner lanes before changes. The work excludes Agenda Maker and Nadia-owned work.

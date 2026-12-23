@@ -80,3 +80,47 @@ export async function writeTemplate(surface: TemplateSurface, tenant: string | n
     || payload.id && data.id !== payload.id) throw new Error("The server did not confirm the template change. Retry the same request.");
   return { id: data.id, revision: Number(data.revision) };
 }
+const ALLOWED_TEMPLATE_VARS = new Set<string>(TEMPLATE_VARIABLES);
+
+function validateCommunicationText(text: string, label: string): string | null {
+  const unknown = new Set<string>();
+  for (const match of text.matchAll(/\{\{([a-z_]+)\}\}/g)) {
+    const token = match[1];
+    if (!ALLOWED_TEMPLATE_VARS.has(token)) {
+      unknown.add(token);
+    }
+  }
+  if (unknown.size > 0) {
+    return `${label} contains unsupported template variable(s): ${Array.from(unknown).join(", ")}. Allowed variables: ${TEMPLATE_VARIABLES.map(v => `{{${v}}}`).join(", ")}.`;
+  }
+  const remainder = text.replace(/\{\{[a-z_]+\}\}/g, "");
+  if (/[{}]/.test(remainder)) {
+    return `${label} contains invalid template variable syntax. Use exact tokens: ${TEMPLATE_VARIABLES.map(v => `{{${v}}}`).join(", ")}.`;
+  }
+  return null;
+}
+
+export function validateCommunicationTemplateForm(form: {
+  name: string;
+  subject: string;
+  body: string;
+}): string | null {
+  const name = form.name.trim();
+  if (!name) return "Enter a template name.";
+  if (name.length < 3 || name.length > 160) return "Template name must be between 3 and 160 characters.";
+
+  const subject = form.subject.trim();
+  if (!subject) return "Enter a subject.";
+  if (subject.length > 180) return "Subject must be 180 characters or fewer.";
+  if (/[\r\n]/.test(subject)) return "Subject must be a single line.";
+  const subjectError = validateCommunicationText(subject, "Subject");
+  if (subjectError) return subjectError;
+
+  if (!form.body.trim()) return "Enter a message body.";
+  if (form.body.length > 4000) return "Message body must be 4,000 characters or fewer.";
+  const bodyError = validateCommunicationText(form.body, "Message body");
+  if (bodyError) return bodyError;
+
+  return null;
+}
+

@@ -13,14 +13,14 @@ import { notificationRuleScopes, writeNotificationRule } from "./notificationRul
 import { deliveryCsv, deliveryPage, exportDelivery, DeliveryRpcError, type DeliveryCursor, type DeliveryEvent, type DeliveryFilters } from "./notificationDelivery";
 
 const empty: DeliveryFilters = { search: "", from: "", to: "" };
-const allowed = () => { const a = readAccessSnapshot(); return a.is_super_admin && hasAccess("admin_notifications", a); };
+const allowed = () => { const a = readAccessSnapshot(); return a.loaded && a.is_super_admin && hasAccess("admin_notifications", a); };
 const scopeKey = (s: ReportScope) => s.tenant_id ?? "legacy";
 const message = (e: unknown) => e instanceof Error ? e.message : "Delivery logs are unavailable.";
 type Page = { context: string; items: DeliveryEvent[]; cursor: DeliveryCursor | null };
 
 export function NotificationDeliveryPage() {
   const access = useAccessSnapshot();
-  const canUse = access.is_super_admin && hasAccess("admin_notifications", access);
+  const canUse = access.loaded && access.is_super_admin && hasAccess("admin_notifications", access);
   const [epoch, setEpoch] = useState(getAuthSessionEpoch);
   const [scopes, setScopes] = useState<{ epoch: number; items: ReportScope[] } | null>(null);
   const [selected, setSelected] = useState("");
@@ -133,25 +133,73 @@ export function NotificationDeliveryPage() {
   if (!visibleScopes) return <section role="alert">{error} <button onClick={() => { setError(null); setScopeRetry(v => v + 1); }}>Retry</button></section>;
   if (!visibleScopes.length) return <p role="status">No authorized delivery workspace is available.</p>;
   return <>
-    <label>Workspace <select aria-label="Delivery workspace" value={selected} disabled={busy}
-      onChange={e => { generation.current++; setPage(null); setError(null); setActionError(null); setRetryEvent(null);
-        setSelected(e.target.value); setNotice(""); setDraft(empty); setFilters(empty); }}>
-      <option value="" disabled>Select a workspace</option>
-      {visibleScopes.map(s => <option key={scopeKey(s)} value={scopeKey(s)}>{s.label}</option>)}
-    </select></label>
+    <div className="flex flex-wrap items-center gap-3 px-6 pt-4 pb-1">
+      <label className="inline-flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">Workspace <select
+        aria-label="Delivery workspace"
+        value={selected}
+        disabled={busy}
+        className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--foreground)]"
+        onChange={e => { generation.current++; setPage(null); setError(null); setActionError(null); setRetryEvent(null);
+          setSelected(e.target.value); setNotice(""); setDraft(empty); setFilters(empty); }}
+      >
+        <option value="" disabled>Select a workspace</option>
+        {visibleScopes.map(s => <option key={scopeKey(s)} value={scopeKey(s)}>{s.label}</option>)}
+      </select></label>
+    </div>
     {chosen && <>
-      <form onSubmit={e => { e.preventDefault(); setNotice(""); setActionError(null); setFilters({ ...draft }); }}>
-        <label>Search <input value={draft.search} maxLength={200} onChange={e => setDraft(f => ({ ...f, search: e.target.value }))} /></label>
-        <label>From (UTC) <input type="date" value={draft.from} onChange={e => setDraft(f => ({ ...f, from: e.target.value }))} /></label>
-        <label>To (UTC) <input type="date" value={draft.to} onChange={e => setDraft(f => ({ ...f, to: e.target.value }))} /></label>
-        <button type="submit" disabled={busy}>Apply filters</button>
-      </form>
-      <SecondaryButton disabled={busy || !visible} onClick={() => void exportRows()}>Export logs</SecondaryButton>
-      {actionError && !retryEvent && <p role="alert">{actionError}</p>}{notice && <p role="status">{notice}</p>}
+      <div className="flex flex-wrap items-end gap-3 px-6 py-3">
+        <form noValidate className="flex flex-wrap items-end gap-3" onSubmit={e => {
+          e.preventDefault();
+          setNotice("");
+          const validDate = (value: string) =>
+            !value || (/^\d{4}-\d{2}-\d{2}$/.test(value) && value >= "1900-01-01" && value <= "2100-12-31");
+          if (!validDate(draft.from) || !validDate(draft.to)) {
+            setActionError("Dates must be between 1900-01-01 and 2100-12-31.");
+            return;
+          }
+          if (draft.from && draft.to && draft.from > draft.to) {
+            setActionError("From date must be on or before To date.");
+            return;
+          }
+          setActionError(null);
+          setFilters({ ...draft });
+        }}>
+          <label className="grid gap-1 text-xs font-medium text-[var(--muted-foreground)]">Search <input
+            value={draft.search}
+            maxLength={200}
+            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--foreground)]"
+            onChange={e => setDraft(f => ({ ...f, search: e.target.value }))}
+          /></label>
+          <label className="grid gap-1 text-xs font-medium text-[var(--muted-foreground)]">From (UTC) <input
+            type="date"
+            min="1900-01-01"
+            max="2100-12-31"
+            value={draft.from}
+            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--foreground)]"
+            onChange={e => { setActionError(null); setDraft(f => ({ ...f, from: e.target.value })); }}
+          /></label>
+          <label className="grid gap-1 text-xs font-medium text-[var(--muted-foreground)]">To (UTC) <input
+            type="date"
+            min="1900-01-01"
+            max="2100-12-31"
+            value={draft.to}
+            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--foreground)]"
+            onChange={e => { setActionError(null); setDraft(f => ({ ...f, to: e.target.value })); }}
+          /></label>
+          <button
+            type="submit"
+            disabled={busy}
+            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm font-medium text-[var(--foreground)] disabled:opacity-50"
+          >Apply filters</button>
+        </form>
+        <SecondaryButton disabled={busy || !visible} onClick={() => void exportRows()}>Export logs</SecondaryButton>
+      </div>
+      {actionError && !retryEvent && <p role="alert" className="px-6 text-sm text-[var(--color-error)]">{actionError}</p>}
+      {notice && <p role="status" className="px-6 text-sm text-[var(--muted-foreground)]">{notice}</p>}
       <GenPage key={context} cfg={cfg} />
-      {visible?.cursor && <SecondaryButton disabled={busy} onClick={() => void more()}>Load older events</SecondaryButton>}
+      {visible?.cursor && <div className="px-6 pb-4"><SecondaryButton disabled={busy} onClick={() => void more()}>Load older events</SecondaryButton></div>}
     </>}
-    {!chosen && <p role="status">Select a workspace to view delivery logs.</p>}
+    {!chosen && <p role="status" className="px-6 py-4 text-sm text-[var(--muted-foreground)]">Select a workspace to view delivery logs.</p>}
     {retryEvent && <AppModal open title="Retry in-app delivery" onClose={() => { if (!busy) { setRetryEvent(null); pending.current = null; } }}
       footer={<><SecondaryButton disabled={busy} onClick={() => { setRetryEvent(null); pending.current = null; }}>Cancel</SecondaryButton>
         <PrimaryButton loading={busy} onClick={() => void retryDelivery()}>Confirm retry</PrimaryButton></>}>

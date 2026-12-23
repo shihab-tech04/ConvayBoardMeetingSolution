@@ -3,6 +3,7 @@ import { Archive, CheckCircle, Copy, Eye, History, Pause, Pencil, Send } from "l
 import { toast } from "sonner";
 import { GenPage } from "../../components/pages/GeneratedTablePage";
 import { AppModal } from "../../components/modals/AppModal";
+import { SConfirmModal } from "../../components/modals/SConfirmModal";
 import { AppTextField } from "../../components/forms/AppTextField";
 import { AppTextArea } from "../../components/forms/AppTextArea";
 import { AppSelectField } from "../../components/forms/AppSelectField";
@@ -14,7 +15,7 @@ import { getAuthSessionEpoch, subscribeAuthSessionChange } from "../../services/
 import { BADGE, BASE_FILTERS, dg, fc, type PageCfg } from "../modulePageUtils";
 import {
   TEMPLATE_CHANNELS, TEMPLATE_EVENTS, TEMPLATE_LANGUAGES, TEMPLATE_VARIABLES, listTemplates, previewTemplate,
-  templateContent, templateHistory, templateScopes, writeTemplate,
+  templateContent, templateHistory, templateScopes, validateCommunicationTemplateForm, writeTemplate,
   type TemplateContent, type TemplateRow, type TemplateSurface, type TemplateVersion,
 } from "./communicationTemplates";
 import type { ReportScope } from "../archive-reports/scopedAnalytics";
@@ -40,6 +41,7 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const active = useRef(true);
@@ -75,16 +77,24 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
     return () => { cancelled = true; };
   }, [chosen?.tenant_id, selected, surface, epoch, allowed, retry]);
 
+  function forceClose() {
+    setConfirmDiscard(false);
+    generation.current++;
+    pending.current = null;
+    setDialog(null);
+  }
   function close() {
     if (busy) return;
     if (dialog && (dialog.mode === "create" || dialog.mode === "revise")) {
       const original: Form = dialog.content ? { name: dialog.content.name, channel: dialog.content.channel,
         trigger_event: dialog.content.trigger_event, language: dialog.content.language,
         subject: dialog.content.subject, body: dialog.content.body } : blank();
-      if (JSON.stringify(dialog.form) !== JSON.stringify(original) &&
-        !window.confirm("You have unsaved changes. Close this template?")) return;
+      if (JSON.stringify(dialog.form) !== JSON.stringify(original)) {
+        setConfirmDiscard(true);
+        return;
+      }
     }
-    generation.current++; pending.current = null; setDialog(null);
+    forceClose();
   }
   function current(key: string, serial: number) {
     return active.current && contextRef.current === key && generation.current === serial && permitted();
@@ -125,6 +135,13 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
       mode === "activate" || mode === "deactivate" || mode === "archive" ? mode : null;
     if (!action) return;
     if (mode !== "create" && !content) return;
+    if (mode === "create" || mode === "revise") {
+      const validationError = validateCommunicationTemplateForm(form);
+      if (validationError) {
+        setDialog(d => d && { ...d, error: validationError });
+        return;
+      }
+    }
     const payload: Record<string, unknown> = {
       ...(content ? { id: content.id, expected_revision: content.current_revision, expected_active_revision: content.active_revision } : {}),
       ...(mode === "create" || mode === "revise" ? form : {}),
@@ -205,11 +222,19 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
   const rendering = dialog?.mode === "preview" || dialog?.mode === "test";
   const confirmation = dialog && ["activate", "deactivate", "archive"].includes(dialog.mode);
   return <>
-    <label>Workspace <select aria-label="Template workspace" value={selected} disabled={busy} onChange={e => setSelected(e.target.value)}>
-      <option value="" disabled>Select a workspace</option>
-      {visibleScopes.map(s => <option key={scopeKey(s)} value={scopeKey(s)}>{s.label}</option>)}
-    </select></label>
-    {!chosen ? <p role="status">Select a workspace to view its templates.</p> : <GenPage key={selected} cfg={cfg} />}
+    <div className="flex flex-wrap items-center gap-3 px-6 pt-4 pb-1">
+      <label className="inline-flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">Workspace <select
+        aria-label="Template workspace"
+        value={selected}
+        disabled={busy}
+        onChange={e => setSelected(e.target.value)}
+        className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--foreground)]"
+      >
+        <option value="" disabled>Select a workspace</option>
+        {visibleScopes.map(s => <option key={scopeKey(s)} value={scopeKey(s)}>{s.label}</option>)}
+      </select></label>
+    </div>
+    {!chosen ? <p role="status" className="px-6 py-4 text-sm text-[var(--muted-foreground)]">Select a workspace to view its templates.</p> : <GenPage key={selected} cfg={cfg} />}
     {dialog && <AppModal open title={dialog.mode === "create" ? "Create template" :
       dialog.mode === "revise" ? "Edit template" : dialog.mode === "history" ? "Template version history" :
       dialog.mode === "preview" ? "Preview template" : dialog.mode === "test" ? "Send test to my inbox" :
@@ -231,14 +256,14 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
           <AppSelectField id="comm-event" label="Trigger event" value={dialog.form.trigger_event} onChange={v => field("trigger_event", v)} options={[...TEMPLATE_EVENTS]} disabled={dialog.mode === "revise"} />
           <AppSelectField id="comm-language" label="Language" value={dialog.form.language} onChange={v => field("language", v)} options={[...TEMPLATE_LANGUAGES]} disabled={dialog.mode === "revise"} />
           <AppTextField id="comm-subject" label="Subject" value={dialog.form.subject} onChange={v => field("subject", v)} required maxLength={180} />
-          <AppTextArea id="comm-body" label="Message" value={dialog.form.body} onChange={v => field("body", v)} required rows={6}
+          <AppTextArea id="comm-body" label="Message" value={dialog.form.body} onChange={v => field("body", v)} required rows={6} maxLength={4000}
             helper={"Available variables " + TEMPLATE_VARIABLES.map(v => "{{" + v + "}}").join(", ")} />
         </>}
         {rendering && <>
           <p>Version {dialog.content?.revision}. Enter values for the template variables.</p>
           {variables(dialog.form).map(v => <AppTextField key={v} id={"comm-var-" + v} label={v}
             value={dialog.values[v] ?? ""} onChange={value => setDialog(d => d && { ...d, values: { ...d.values, [v]: value }, preview: undefined })} maxLength={512} />)}
-          {dialog.preview && <section aria-label="Rendered preview"><h3>{dialog.preview.subject}</h3><p style={{ whiteSpace: "pre-wrap" }}>{dialog.preview.body}</p></section>}
+          {dialog.preview && <section aria-label="Rendered preview"><h3>{dialog.preview.subject}</h3><p className="whitespace-pre-wrap">{dialog.preview.body}</p></section>}
           {dialog.mode === "test" && <p>The test is delivered only to your own in-app inbox.</p>}
         </>}
         {dialog.mode === "history" && dialog.versions?.map(v => <div key={v.revision}>
@@ -252,5 +277,16 @@ export function CommunicationTemplateManager({ surface }: { surface: TemplateSur
           dialog.mode === "deactivate" ? "Deactivate this template?" : "Archive this template? Its history will be retained."}</p>}
       </div>}
     </AppModal>}
+    {confirmDiscard && (
+      <SConfirmModal
+        title="Discard unsaved changes?"
+        message="You have unsaved changes. Close this template?"
+        confirmLabel="Discard Changes"
+        danger
+        layer="top"
+        onClose={() => setConfirmDiscard(false)}
+        onConfirm={forceClose}
+      />
+    )}
   </>;
 }

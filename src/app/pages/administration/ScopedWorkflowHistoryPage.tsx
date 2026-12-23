@@ -107,17 +107,23 @@ export function ScopedWorkflowHistoryPage() {
     showExport: false, showPrint: false,
   };
   return <>
-    <label>Workspace <select aria-label="Workflow workspace" value={selected}
-      onChange={e => { generation.current++; setPage(null); setSelected(e.target.value); }}>
-      <option value="" disabled>Select a workspace</option>
-      {scopes.map(s => <option key={scopeKey(s)} value={scopeKey(s)}>{s.label}</option>)}
-    </select></label>
-    {!chosen ? <p role="status">Select a workspace to view its history.</p> : <>
-      {!valid && <p role="alert">The start date must be on or before the end date.</p>}
+    <div className="flex flex-wrap items-center gap-3 px-6 pt-4 pb-1">
+      <label className="inline-flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">Workspace <select
+        aria-label="Workflow workspace"
+        value={selected}
+        className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--foreground)]"
+        onChange={e => { generation.current++; setPage(null); setSelected(e.target.value); }}
+      >
+        <option value="" disabled>Select a workspace</option>
+        {scopes.map(s => <option key={scopeKey(s)} value={scopeKey(s)}>{s.label}</option>)}
+      </select></label>
+    </div>
+    {!chosen ? <p role="status" className="px-6 py-4 text-sm text-[var(--muted-foreground)]">Select a workspace to view its history.</p> : <>
+      {!valid && <p role="alert" className="px-6 text-sm text-[var(--color-error)]">The start date must be on or before the end date.</p>}
       <GenPage key={selected} cfg={cfg} />
-      {visible?.error && visible.events.length > 0 && <p role="alert">{visible.error}</p>}
-      {visible?.cursor && <button disabled={visible.loading} onClick={() => void loadOlder()}>
-        {visible.loading ? "Loading…" : "Load older events"}</button>}
+      {visible?.error && visible.events.length > 0 && <p role="alert" className="px-6 text-sm text-[var(--color-error)]">{visible.error}</p>}
+      {visible?.cursor && <div className="px-6 pb-4"><button disabled={visible.loading} onClick={() => void loadOlder()} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm font-medium text-[var(--foreground)] disabled:opacity-50">
+        {visible.loading ? "Loading…" : "Load older events"}</button></div>}
     </>}
   </>;
 }
