@@ -52,7 +52,12 @@ export function MyTasksOverviewSection({ tasks, navigate, onTaskAction }: MyTask
               role="button"
               tabIndex={0}
               onClick={() => onTaskAction(t)}
-              onKeyDown={e => { if (e.key === "Enter") onTaskAction(t); }}
+              onKeyDown={e => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onTaskAction(t);
+                }
+              }}
               className={`dash-compact-row${isLast ? " dash-compact-row--last" : ""}`}
             >
               <div className="dash-compact-row__body">
@@ -133,7 +138,12 @@ export function AgendaProgressPanel({ meetings, agendas, navigate }: AgendaProgr
             role="button"
             tabIndex={0}
             onClick={() => navigate("/agenda-documents/agenda-management")}
-            onKeyDown={e => { if (e.key === "Enter") navigate("/agenda-documents/agenda-management"); }}
+            onKeyDown={e => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                navigate("/agenda-documents/agenda-management");
+              }
+            }}
             className={`dash-compact-row dash-compact-row--agenda${i === items.length - 1 ? " dash-compact-row--last" : ""}`}
           >
             <div className="dash-compact-row__body">
@@ -243,7 +253,12 @@ export function RecentUpdatesPanel({ updates, navigate }: RecentUpdatesPanelProp
               role="button"
               tabIndex={0}
               onClick={() => navigate("/archive-reports/meeting-archive")}
-              onKeyDown={e => { if (e.key === "Enter") navigate("/archive-reports/meeting-archive"); }}
+              onKeyDown={e => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  navigate("/archive-reports/meeting-archive");
+                }
+              }}
               className={`dash-compact-row${isLast ? " dash-compact-row--last" : ""}`}
             >
               <div style={{

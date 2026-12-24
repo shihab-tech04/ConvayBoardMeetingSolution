@@ -193,7 +193,7 @@ export function MeetingRecordPage() {
         <p style={{ color: "var(--color-muted-foreground)", marginBottom: "1.5rem" }}>
           No meeting record found for ID: {meetingId}
         </p>
-        <button onClick={() => navigate(-1)} style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}>
+        <button type="button" onClick={() => navigate(-1)} style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}>
           Go Back
         </button>
       </div>
@@ -908,6 +908,7 @@ export function MeetingRecordPage() {
               />
               <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.5rem" }}>
                 <button
+                  type="button"
                   onClick={async () => {
                     const el = document.getElementById(`min-edit-${m.id}`) as HTMLTextAreaElement | null;
                     if (!el || busyMinutesId !== null) return;
@@ -935,7 +936,7 @@ export function MeetingRecordPage() {
                 >
                   Save
                 </button>
-                <button onClick={() => setEditMinutesId(null)} style={{ padding: "4px 14px", borderRadius: 6, fontSize: "0.8rem", background: "var(--color-muted)", color: "var(--color-foreground)", border: "1px solid var(--color-border)", cursor: "pointer" }}>
+                <button type="button" onClick={() => setEditMinutesId(null)} style={{ padding: "4px 14px", borderRadius: 6, fontSize: "0.8rem", background: "var(--color-muted)", color: "var(--color-foreground)", border: "1px solid var(--color-border)", cursor: "pointer" }}>
                   Cancel
                 </button>
               </div>
@@ -1024,6 +1025,7 @@ export function MeetingRecordPage() {
                           {parentOptions.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
                         </select>
                         <button
+                          type="button"
                           style={{ marginLeft: "0.5rem", padding: "0.3rem 0.75rem", borderRadius: 6, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.78rem", fontWeight: 600 }}
                           onClick={async () => {
                             const tempCandidate: TemporaryAgendaWithProvenance = {
@@ -1147,6 +1149,7 @@ export function MeetingRecordPage() {
                     !isStudioManagedAgendaTree(a, agendaReg.items) && (
                     <div style={{ display: "flex", gap: "0.4rem", flexShrink: 0 }}>
                       <button
+                        type="button"
                         onClick={async () => {
                           if ((a as TemporaryAgendaWithProvenance).promoted_agenda_id || isStudioManagedAgendaTree(a, agendaReg.items)) {
                             toast.error("Promoted or Studio-managed agendas must use the formal Agenda Studio workflow.");
@@ -1160,6 +1163,7 @@ export function MeetingRecordPage() {
                         <CheckCircle size={12} /> Approve
                       </button>
                       <button
+                        type="button"
                         onClick={async () => {
                           if ((a as TemporaryAgendaWithProvenance).promoted_agenda_id || isStudioManagedAgendaTree(a, agendaReg.items)) {
                             toast.error("Promoted or Studio-managed agendas must use the formal Agenda Studio workflow.");
@@ -1173,6 +1177,7 @@ export function MeetingRecordPage() {
                         <RefreshCw size={12} /> Revise
                       </button>
                       <button
+                        type="button"
                         onClick={async () => {
                           if ((a as TemporaryAgendaWithProvenance).promoted_agenda_id || isStudioManagedAgendaTree(a, agendaReg.items)) {
                             toast.error("Promoted or Studio-managed agendas must use the formal Agenda Studio workflow.");
@@ -1220,6 +1225,7 @@ export function MeetingRecordPage() {
         position: "sticky", top: 0, zIndex: 20,
       }}>
         <button
+          type="button"
           onClick={() => navigate(-1)}
           style={{ padding: "6px", borderRadius: 8, background: "transparent", border: "1px solid var(--color-border)", cursor: "pointer", color: "var(--color-foreground)", display: "flex", alignItems: "center" }}
           aria-label="Go back"
@@ -1256,6 +1262,7 @@ export function MeetingRecordPage() {
           const isActive = activeTab === tab.id;
           return (
             <button
+              type="button"
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
               style={{

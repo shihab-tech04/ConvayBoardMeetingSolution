@@ -100,7 +100,7 @@ export function ScopedAnalyticsPage({ report }: { report: ReportId }) {
 
   if (access.loaded && !allowed) return <p role="alert">Report access denied.</p>;
   if (!access.loaded || (!available && !scopeError)) return <p role="status">Loading report workspaces…</p>;
-  if (scopeError) return <section role="alert">{scopeError} <button onClick={() => setRetry(v => v + 1)}>Retry</button></section>;
+  if (scopeError) return <section role="alert">{scopeError} <button type="button" onClick={() => setRetry(v => v + 1)}>Retry</button></section>;
   if (!available?.length) return <p role="status">No authorized report workspace is available.</p>;
 
   // Retain available filter choices while a new query is loading in the same workspace.

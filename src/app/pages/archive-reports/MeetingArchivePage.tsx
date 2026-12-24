@@ -98,7 +98,7 @@ export function MeetingArchivePage() {
   }
   if (access.loaded && !permitted) return <p role="alert">Meeting archive access denied.</p>;
   if (!access.loaded || !scopes && !scopeError) return <p role="status">Loading archive workspaces…</p>;
-  if (scopeError) return <section role="alert">{scopeError} <button onClick={() => setRetry(v => v + 1)}>Retry</button></section>;
+  if (scopeError) return <section role="alert">{scopeError} <button type="button" onClick={() => setRetry(v => v + 1)}>Retry</button></section>;
   if (!scopes?.length) return <p role="status">No authorized archive workspace is available.</p>;
   const options = result?.options ?? (state?.scope === selected ? state.result?.options : undefined);
   const filters = buildMeetingRegisterFilters([]).map(f => f.type === "select"

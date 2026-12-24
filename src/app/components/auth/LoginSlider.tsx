@@ -66,6 +66,7 @@ export function LoginSlider({ slides }: LoginSliderProps) {
         <div className="lp-slider__dots">
           {slides.map((_, idx) => (
             <button
+              type="button"
               key={idx}
               onClick={() => goTo(idx)}
               className={`lp-slider__dot ${idx === current ? "lp-slider__dot--active" : "lp-slider__dot--inactive"}`}

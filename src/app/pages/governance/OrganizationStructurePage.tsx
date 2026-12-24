@@ -369,6 +369,7 @@ export function OrganizationStructurePage() {
 
         {/* Filters button */}
         <button
+          type="button"
           onClick={() => setFilterOpen(v => !v)}
           className={`flex items-center gap-2 px-3 py-2 text-sm rounded-lg border transition-colors ${filterOpen || activeFilterCount > 0 ? "border-primary text-primary bg-primary/5" : "border-border text-muted-foreground hover:text-foreground hover:bg-muted/50"}`}
         >
@@ -382,6 +383,7 @@ export function OrganizationStructurePage() {
         {/* View toggle */}
         <div className="flex items-center border border-border rounded-lg overflow-hidden">
           <button
+            type="button"
             onClick={() => setView("tree")}
             title="Tree View"
             className={`flex items-center gap-1.5 px-3 py-2 text-sm transition-colors ${view === "tree" ? "bg-primary text-white" : "text-muted-foreground hover:bg-muted/50"}`}
@@ -389,6 +391,7 @@ export function OrganizationStructurePage() {
             <FolderTree size={14} /> <span className="hidden sm:inline">Tree</span>
           </button>
           <button
+            type="button"
             onClick={() => setView("list")}
             title="List View"
             className={`flex items-center gap-1.5 px-3 py-2 text-sm transition-colors ${view === "list" ? "bg-primary text-white" : "text-muted-foreground hover:bg-muted/50"}`}
@@ -457,6 +460,7 @@ export function OrganizationStructurePage() {
           />
           <div className="sm:col-span-2 md:col-span-4 flex justify-end">
             <button
+              type="button"
               onClick={() => { setFilters({ type: "", status: "", parent: "", hasUsers: null, hasChildren: null }); setSearch(""); }}
               className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1"
             >
@@ -469,9 +473,9 @@ export function OrganizationStructurePage() {
       {/* Tree expand/collapse controls */}
       {view === "tree" && (
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <button onClick={expandAll} className="flex items-center gap-1 hover:text-foreground transition-colors"><ChevronsUpDown size={12} /> Expand All</button>
+          <button type="button" onClick={expandAll} className="flex items-center gap-1 hover:text-foreground transition-colors"><ChevronsUpDown size={12} /> Expand All</button>
           <span>·</span>
-          <button onClick={collapseAll} className="flex items-center gap-1 hover:text-foreground transition-colors"><ChevronsDownUp size={12} /> Collapse All</button>
+          <button type="button" onClick={collapseAll} className="flex items-center gap-1 hover:text-foreground transition-colors"><ChevronsDownUp size={12} /> Collapse All</button>
           <span className="ml-auto">{filteredUnits.length} unit{filteredUnits.length !== 1 ? "s" : ""}</span>
         </div>
       )}
@@ -483,16 +487,16 @@ export function OrganizationStructurePage() {
         ) : orgReg.error ? (
           <div role="alert" className="flex flex-col items-center gap-3 py-12 px-4 text-center">
             <p className="text-sm text-destructive">Unable to load units: {orgReg.error}</p>
-            <button onClick={() => { void orgReg.refresh?.(); }}
+            <button type="button" onClick={() => { void orgReg.refresh?.(); }}
               className="rounded-lg px-4 py-2 text-sm bg-primary text-primary-foreground">Retry loading</button>
           </div>
         ) : filteredUnits.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-center">
             <Network size={40} className="text-muted-foreground mb-3 opacity-40" />
             <p className="text-sm font-medium text-muted-foreground">{units.length === 0 ? "No organization units yet" : "No units match your filters"}</p>
-            {units.length === 0 && perm.create_units && <button onClick={() => openCreate()} className="mt-3 rounded-lg px-4 py-2 bg-primary text-primary-foreground text-sm">Create first Organization</button>}
+            {units.length === 0 && perm.create_units && <button type="button" onClick={() => openCreate()} className="mt-3 rounded-lg px-4 py-2 bg-primary text-primary-foreground text-sm">Create first Organization</button>}
             {(search || activeFilterCount > 0) && (
-              <button onClick={() => { setSearch(""); setFilters({ type: "", status: "", parent: "", hasUsers: null, hasChildren: null }); }} className="mt-2 text-xs text-primary hover:underline">Clear filters</button>
+              <button type="button" onClick={() => { setSearch(""); setFilters({ type: "", status: "", parent: "", hasUsers: null, hasChildren: null }); }} className="mt-2 text-xs text-primary hover:underline">Clear filters</button>
             )}
           </div>
         ) : view === "tree" ? (
@@ -558,6 +562,7 @@ export function OrganizationStructurePage() {
                         <td className="px-4 py-3 text-muted-foreground">{u.effective_start_at ? u.effective_start_at.slice(0, 10) : "—"}</td>
                         <td className="px-4 py-3 text-right">
                           <button
+                            type="button"
                             onClick={() => setSelectedUnit(u)}
                             className="flex items-center gap-1 px-2 py-1 text-xs font-medium text-primary hover:bg-primary/10 rounded transition-colors ml-auto"
                           >
@@ -578,6 +583,7 @@ export function OrganizationStructurePage() {
                 const cc = recalculateChildCount(u.id, units);
                 return (
                   <button
+                    type="button"
                     key={u.id}
                     onClick={() => setSelectedUnit(u)}
                     className="w-full text-left p-4 hover:bg-muted/30 transition-colors"

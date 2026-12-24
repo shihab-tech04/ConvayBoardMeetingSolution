@@ -44,12 +44,14 @@ function FooterActions({
   return (
     <div className="flex items-center gap-2 px-4 py-3 border-t border-border flex-shrink-0 flex-wrap">
       <button
+        type="button"
         onClick={() => onEdit(unit)}
         className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg transition-colors"
       >
         <Pencil size={13} /> Edit
       </button>
       <button
+        type="button"
         onClick={() => onAddChild(unit.id)}
         className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg transition-colors"
       >
@@ -59,6 +61,7 @@ function FooterActions({
       {hasSecondary && (
         <div className="relative">
           <button
+            type="button"
             onClick={() => setMoreOpen(v => !v)}
             className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg transition-colors"
           >
@@ -70,17 +73,17 @@ function FooterActions({
               onMouseLeave={() => setMoreOpen(false)}
             >
               {onAssignUser && (
-                <button onClick={() => { setMoreOpen(false); onAssignUser(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-foreground flex items-center gap-2">
+                <button type="button" onClick={() => { setMoreOpen(false); onAssignUser(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-foreground flex items-center gap-2">
                   <UserCheck size={13} /> Assign User
                 </button>
               )}
               {onManageHead && (
-                <button onClick={() => { setMoreOpen(false); onManageHead(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-foreground flex items-center gap-2">
+                <button type="button" onClick={() => { setMoreOpen(false); onManageHead(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-foreground flex items-center gap-2">
                   <Crown size={13} /> Manage Head
                 </button>
               )}
               {onMove && (
-                <button onClick={() => { setMoreOpen(false); onMove(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-foreground flex items-center gap-2">
+                <button type="button" onClick={() => { setMoreOpen(false); onMove(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-foreground flex items-center gap-2">
                   <ArrowRight size={13} /> Move Unit
                 </button>
               )}
@@ -92,6 +95,7 @@ function FooterActions({
       <div className="ml-auto">
         {isActive ? (
           <button
+            type="button"
             onClick={() => { onDeactivate(unit); onClose(); }}
             className="px-3 py-1.5 text-sm font-medium text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/20 rounded-lg transition-colors flex items-center gap-1.5"
           >
@@ -99,6 +103,7 @@ function FooterActions({
           </button>
         ) : (
           <button
+            type="button"
             onClick={() => { onActivate(unit); onClose(); }}
             className="px-3 py-1.5 text-sm font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/20 rounded-lg transition-colors flex items-center gap-1.5"
           >

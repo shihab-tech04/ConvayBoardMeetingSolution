@@ -43,6 +43,7 @@ function Accordion({
   return (
     <div className="help-accordion">
       <button
+        type="button"
         className="help-accordion__trigger"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
@@ -73,7 +74,7 @@ function FaqItem({ q, a }: { q: string; a: string }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="help-faq-item">
-      <button className="help-faq-item__question" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+      <button type="button" className="help-faq-item__question" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <HelpCircle size={13} strokeWidth={2} className="help-faq-item__icon" aria-hidden="true" />
         <span>{q}</span>
         <ChevronDown

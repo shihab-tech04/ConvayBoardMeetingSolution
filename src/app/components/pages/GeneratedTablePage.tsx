@@ -996,6 +996,7 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
             })}
             {cfg.kpis && (
               <button
+                type="button"
                 onClick={() => setKpiOpen(o => !o)}
                 className="table-page__kpi-toggle"
                 aria-expanded={kpiOpen}

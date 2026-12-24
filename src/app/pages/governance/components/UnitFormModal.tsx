@@ -172,6 +172,7 @@ export function UnitFormModal({
                 <div className="grid grid-cols-1 gap-2">
                   {PHASE1_TYPES.map(type => (
                     <button
+                      type="button"
                       key={type}
                       onClick={() => {
                         set("unit_type", type);

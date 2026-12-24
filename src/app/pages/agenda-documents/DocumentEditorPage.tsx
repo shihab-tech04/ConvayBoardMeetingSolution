@@ -989,9 +989,23 @@ function DocumentEditorShell({ doc, onClose }: { doc: BoardDocument; onClose: ()
               </Button>
             </>
           )}
-          <Button variant="primary" size="sm" leadingIcon={Share2}>Share</Button>
-          <button type="button" className="doc-editor__head-btn" title="More actions">
-            <MoreHorizontal size={15} strokeWidth={2} />
+          <Button
+            variant="primary"
+            size="sm"
+            leadingIcon={Share2}
+            disabled
+            title="Document sharing is not yet available"
+          >
+            Share
+          </Button>
+          <button
+            type="button"
+            className="doc-editor__head-btn"
+            disabled
+            aria-label="More actions (not yet available)"
+            title="More document actions are not yet available"
+          >
+            <MoreHorizontal size={15} strokeWidth={2} aria-hidden="true" />
           </button>
         </div>
       </div>

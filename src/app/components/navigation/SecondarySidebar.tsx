@@ -124,6 +124,7 @@ function SubNavRow({
   return (
     <div className="secondary-sidebar__sub-row">
       <button
+        type="button"
         onClick={() => {
           if (hasChildren) {
             onThirdSelect(item.children![0].id, item.id);

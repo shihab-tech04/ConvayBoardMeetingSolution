@@ -31,6 +31,7 @@ function rgba(hex: string, alpha: number): string {
 export function ThemeOptionCard({ theme, selected, onSelect }: ThemeOptionCardProps) {
   return (
     <button
+      type="button"
       onClick={() => onSelect(theme.id)}
       aria-pressed={selected}
       aria-label={`Color theme: ${theme.name}`}

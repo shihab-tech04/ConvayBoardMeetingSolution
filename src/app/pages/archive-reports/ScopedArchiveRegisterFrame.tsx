@@ -91,7 +91,7 @@ export type ScopedArchiveRegisterState = ReturnType<typeof useScopedArchiveRegis
 export function ScopedArchiveRegisterFrame({ state, children }: { state: ScopedArchiveRegisterState; children: React.ReactNode }) {
   if (state.accessLoaded && !state.permitted) return <p role="alert">Archive register access denied.</p>;
   if (!state.accessLoaded || !state.scopes && !state.scopeError) return <p role="status">Loading archive workspaces…</p>;
-  if (state.scopeError) return <section role="alert">{state.scopeError} <button onClick={state.refresh}>Retry</button></section>;
+  if (state.scopeError) return <section role="alert">{state.scopeError} <button type="button" onClick={state.refresh}>Retry</button></section>;
   if (!state.scopes?.length) return <p role="status">No authorized archive workspace is available.</p>;
   return <>
     <label>Workspace <select aria-label="Archive workspace" value={state.selected} onChange={e => state.select(e.target.value)}>

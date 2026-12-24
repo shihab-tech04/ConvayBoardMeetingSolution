@@ -33,6 +33,7 @@ export function AppearanceSettingsPanel({ onClose, isMobile }: AppearanceSetting
     <div
       role="dialog"
       aria-label="Appearance Settings"
+      aria-modal={isMobile ? "true" : undefined}
       className={`${isMobile ? "mobile-modal-wrapper mobile-modal-drawer" : ""} appearance-panel ${isMobile ? "appearance-panel--mobile" : "appearance-panel--desktop"}`}
     >
       {/* Fixed header */}

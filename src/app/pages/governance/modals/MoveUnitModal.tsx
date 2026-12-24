@@ -237,6 +237,7 @@ export function MoveUnitModal({ unit, allUnits, onClose, onSuccess }: Props) {
                 )}
                 {candidateParents.map((u) => (
                   <button
+                    type="button"
                     key={u.id}
                     onClick={() => { setNewParentId(u.id); requestId.current = null; setError(""); }}
                     className={`w-full text-left flex items-center gap-3 px-3 py-2.5 hover:bg-muted/40 transition-colors text-sm ${newParentId === u.id ? "bg-primary/5" : ""}`}
@@ -355,19 +356,20 @@ export function MoveUnitModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-t border-border flex-shrink-0">
           <button
+            type="button"
             onClick={step === "select" ? onClose : () => { setError(""); setStep(step === "confirm" ? "impact" : "select"); }}
             className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg"
           >
             {step === "select" ? "Cancel" : "Back"}
           </button>
           {step === "select" && (
-            <button onClick={handleContinue} className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg">Continue</button>
+            <button type="button" onClick={handleContinue} className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg">Continue</button>
           )}
           {step === "impact" && (
-            <button onClick={handleProceedToConfirm} className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg">Review</button>
+            <button type="button" onClick={handleProceedToConfirm} className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg">Review</button>
           )}
           {step === "confirm" && (
-            <button onClick={handleConfirm} disabled={saving} className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg disabled:opacity-40">
+            <button type="button" onClick={handleConfirm} disabled={saving} className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg disabled:opacity-40">
               {saving ? "Moving…" : "Confirm Move"}
             </button>
           )}

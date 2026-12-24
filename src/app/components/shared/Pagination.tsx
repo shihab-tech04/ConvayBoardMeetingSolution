@@ -24,6 +24,7 @@ export function Pagination({ total, page, perPage, onPage }: PaginationProps) {
       </span>
       <div className="pagination__controls" role="group" aria-label="Page navigation">
         <button
+          type="button"
           disabled={page === 1}
           onClick={() => onPage(page - 1)}
           aria-label="Go to previous page"
@@ -34,6 +35,7 @@ export function Pagination({ total, page, perPage, onPage }: PaginationProps) {
         </button>
         {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
           <button
+            type="button"
             key={p}
             onClick={() => onPage(p)}
             aria-label={`Page ${p}`}
@@ -44,6 +46,7 @@ export function Pagination({ total, page, perPage, onPage }: PaginationProps) {
           </button>
         ))}
         <button
+          type="button"
           disabled={page === totalPages}
           onClick={() => onPage(page + 1)}
           aria-label="Go to next page"

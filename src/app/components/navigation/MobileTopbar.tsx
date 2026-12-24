@@ -54,6 +54,7 @@ export function MobileTopbar({ onMenuToggle, onSignOut }: MobileTopbarProps) {
     <header className="mobile-topbar">
       {/* Left: Hamburger */}
       <button
+        type="button"
         onClick={onMenuToggle}
         className="mobile-topbar__menu-btn"
         aria-label="Toggle navigation"
@@ -84,6 +85,7 @@ export function MobileTopbar({ onMenuToggle, onSignOut }: MobileTopbarProps) {
         {/* Notification bell */}
         <div className="mobile-topbar__notification-wrapper" ref={notificationRef}>
           <button
+            type="button"
             onClick={() => setNotificationPanelOpen((o) => !o)}
             className="mobile-topbar__notification-button"
             aria-label={
@@ -128,6 +130,7 @@ export function MobileTopbar({ onMenuToggle, onSignOut }: MobileTopbarProps) {
         {/* User profile */}
         <div className="mobile-topbar__profile-wrapper" ref={profileRef}>
           <button
+            type="button"
             onClick={() => setProfileDropdownOpen((o) => !o)}
             className="mobile-topbar__profile-button"
             aria-label={`User profile: ${currentUser.name}, ${currentUser.designation}`}

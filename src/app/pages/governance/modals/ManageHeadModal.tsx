@@ -176,6 +176,10 @@ export function ManageHeadModal({ unit, onClose, onSuccess }: Props) {
     if (saveInFlight.current) return;
     if (!selectedUserId) { setError("Select a user."); return; }
     if (!startDate) { setError("Effective start date is required."); return; }
+    if (endDate && endDate < startDate) {
+      setError("End date cannot be earlier than the effective start date.");
+      return;
+    }
     if (assignmentType === "Permanent Head" && hasActivePermanentHead) {
       setError("This unit already has an active Permanent Head. End that assignment first.");
       return;
@@ -295,6 +299,7 @@ export function ManageHeadModal({ unit, onClose, onSuccess }: Props) {
                 <div className="flex items-center justify-between mb-2">
                   <p className="text-xs font-medium text-muted-foreground">Active Assignments</p>
                   <button
+                    type="button"
                     onClick={() => { resetForm(); setMode("assign"); }}
                     className="flex items-center gap-1 text-xs text-primary hover:underline"
                   >
@@ -320,6 +325,7 @@ export function ManageHeadModal({ unit, onClose, onSuccess }: Props) {
                           </p>
                         </div>
                         <button
+                          type="button"
                           onClick={() => { setEndingAssignmentId(a.id); setMode("end"); }}
                           className="text-xs text-muted-foreground hover:text-destructive flex items-center gap-1 flex-shrink-0"
                         >
@@ -350,7 +356,7 @@ export function ManageHeadModal({ unit, onClose, onSuccess }: Props) {
             </div>
 
             <div className="flex justify-end px-5 py-4 border-t border-border flex-shrink-0">
-              <button onClick={onClose} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">Close</button>
+              <button type="button" onClick={onClose} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">Close</button>
             </div>
           </>
         )}
@@ -365,7 +371,9 @@ export function ManageHeadModal({ unit, onClose, onSuccess }: Props) {
                 <div className="flex gap-2">
                   {(["Permanent Head", "Acting Head", "Deputy"] as AssignmentType[]).map((t) => (
                     <button
+                      type="button"
                       key={t}
+                      aria-pressed={assignmentType === t}
                       onClick={() => { setAssignmentType(t); setError(""); }}
                       className={`flex-1 py-2 text-xs font-medium rounded-lg border transition-colors ${assignmentType === t ? "border-primary bg-primary/5 text-primary" : "border-border text-muted-foreground hover:bg-muted"}`}
                     >
@@ -395,6 +403,7 @@ export function ManageHeadModal({ unit, onClose, onSuccess }: Props) {
                 <div className="max-h-44 overflow-y-auto border border-border rounded-lg divide-y divide-border">
                   {filteredUsers.map((u) => (
                     <button
+                      type="button"
                       key={u.id}
                       onClick={() => setSelectedUserId(u.id)}
                       className={`w-full text-left flex items-center gap-3 px-3 py-2.5 hover:bg-muted/40 transition-colors text-sm ${selectedUserId === u.id ? "bg-primary/5" : ""}`}
@@ -437,12 +446,13 @@ export function ManageHeadModal({ unit, onClose, onSuccess }: Props) {
                 placeholder="Reason for assignment…"
               />
 
-              {error && <p className="text-xs text-destructive">{error}</p>}
+              {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
             </div>
 
             <div className="flex items-center justify-between gap-3 px-5 py-4 border-t border-border flex-shrink-0">
-              <button onClick={() => { resetForm(); setMode("list"); }} disabled={saving} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">Back</button>
+              <button type="button" onClick={() => { resetForm(); setMode("list"); }} disabled={saving} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">Back</button>
               <button
+                type="button"
                 onClick={handleAssign}
                 disabled={saving || !selectedUserId || !startDate}
                 className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg disabled:opacity-40"
@@ -460,6 +470,7 @@ export function ManageHeadModal({ unit, onClose, onSuccess }: Props) {
               <p className="text-sm text-muted-foreground">Select the assignment to end:</p>
               {activeAssignments.map((a) => (
                 <button
+                  type="button"
                   key={a.id}
                   onClick={() => setEndingAssignmentId(a.id)}
                   className={`w-full text-left flex items-center gap-3 p-3 rounded-lg border transition-colors ${endingAssignmentId === a.id ? "border-primary bg-primary/5" : "border-border hover:bg-muted/40"}`}
@@ -474,12 +485,13 @@ export function ManageHeadModal({ unit, onClose, onSuccess }: Props) {
                   {endingAssignmentId === a.id && <CheckCircle size={16} className="text-primary" />}
                 </button>
               ))}
-              {error && <p className="text-xs text-destructive">{error}</p>}
+              {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
             </div>
 
             <div className="flex items-center justify-between gap-3 px-5 py-4 border-t border-border flex-shrink-0">
-              <button onClick={() => { resetForm(); setMode("list"); }} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">Back</button>
+              <button type="button" onClick={() => { resetForm(); setMode("list"); }} disabled={saving} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">Back</button>
               <button
+                type="button"
                 onClick={handleEndAssignment}
                 disabled={saving || !endingAssignmentId}
                 className="px-4 py-2 text-sm font-medium text-white bg-destructive hover:bg-destructive/90 rounded-lg disabled:opacity-40"

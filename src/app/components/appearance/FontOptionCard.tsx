@@ -20,6 +20,7 @@ interface FontOptionCardProps {
 export function FontOptionCard({ font, selected, onSelect }: FontOptionCardProps) {
   return (
     <button
+      type="button"
       onClick={() => onSelect(font.id)}
       aria-pressed={selected}
       aria-label={`Font: ${font.name}`}

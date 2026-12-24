@@ -245,6 +245,7 @@ export function TransferUserModal({ unit, allUnits, onClose, onSuccess, initialU
                   const unitName = allUnits.find((ou) => ou.id === u.primary_org_unit_id)?.unit_name;
                   return (
                     <button
+                      type="button"
                       key={u.id}
                       onClick={() => setSelectedUserId(u.id)}
                       className={`w-full text-left flex items-center gap-3 px-3 py-3 hover:bg-muted/40 transition-colors ${selectedUserId === u.id ? "bg-primary/5" : ""}`}
@@ -282,6 +283,7 @@ export function TransferUserModal({ unit, allUnits, onClose, onSuccess, initialU
               <div className="border border-border rounded-lg divide-y divide-border max-h-64 overflow-y-auto">
                 {availableDests.map((u) => (
                   <button
+                    type="button"
                     key={u.id}
                     onClick={() => setDestUnitId(u.id)}
                     className={`w-full text-left flex items-center gap-3 px-3 py-2.5 hover:bg-muted/40 transition-colors text-sm ${destUnitId === u.id ? "bg-primary/5" : ""}`}

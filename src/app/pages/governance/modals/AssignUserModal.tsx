@@ -217,6 +217,7 @@ export function AssignUserModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
                 return (
                   <button
+                    type="button"
                     key={user.id}
                     onClick={() => handleSelectUser(user)}
                     className={`w-full text-left flex items-center gap-3 px-5 py-3 hover:bg-muted/40 transition-colors ${isSelected ? "bg-primary/5 border-l-2 border-primary" : ""}`}
@@ -257,12 +258,14 @@ export function AssignUserModal({ unit, allUnits, onClose, onSuccess }: Props) {
                 </p>
                 <div className="flex gap-2">
                   <button
+                    type="button"
                     onClick={() => setOperationType("assign")}
                     className={`flex-1 py-2 text-xs font-medium rounded-lg border transition-colors ${operationType === "assign" ? "border-primary bg-primary text-white" : "border-border hover:bg-muted"}`}
                   >
                     Add assignment
                   </button>
                   <button
+                    type="button"
                     onClick={() => setOperationType("transfer")}
                     className={`flex-1 py-2 text-xs font-medium rounded-lg border transition-colors ${operationType === "transfer" ? "border-primary bg-primary text-white" : "border-border hover:bg-muted"}`}
                   >
@@ -277,8 +280,9 @@ export function AssignUserModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
             {/* Footer */}
             <div className="flex items-center justify-end gap-3 px-5 py-4 border-t border-border flex-shrink-0">
-              <button onClick={onClose} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">Cancel</button>
+              <button type="button" onClick={onClose} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">Cancel</button>
               <button
+                type="button"
                 onClick={handleContinue}
                 disabled={!selectedUserId || alreadyInThisUnit}
                 className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
@@ -318,8 +322,9 @@ export function AssignUserModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
             {error && <p role="alert" className="px-5 pb-2 text-xs text-destructive">{error}</p>}
             <div className="flex items-center justify-between gap-3 px-5 py-4 border-t border-border flex-shrink-0">
-              <button disabled={saving} onClick={() => setConfirming(false)} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">Back</button>
+              <button type="button" disabled={saving} onClick={() => setConfirming(false)} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">Back</button>
               <button
+                type="button"
                 onClick={handleConfirm}
                 disabled={saving}
                 className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg disabled:opacity-40"

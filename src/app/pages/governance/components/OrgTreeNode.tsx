@@ -41,18 +41,33 @@ export function OrgTreeNode({
   return (
     <>
       <div
-        className="group flex items-center gap-2 py-2 px-3 hover:bg-muted/50 rounded-lg transition-colors cursor-pointer"
+        className="group flex items-center gap-2 py-2 px-3 hover:bg-muted/50 rounded-lg transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-primary"
         style={{ paddingLeft: `${12 + Math.min(depth, 6) * 20}px` }}
         onClick={() => onSelect(unit)}
+        onKeyDown={e => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onSelect(unit);
+          } else if (e.key === "ArrowRight" && hasChildren && !isExpanded) {
+            e.preventDefault();
+            onToggle(unit.id);
+          } else if (e.key === "ArrowLeft" && hasChildren && isExpanded) {
+            e.preventDefault();
+            onToggle(unit.id);
+          }
+        }}
         role="treeitem"
+        tabIndex={0}
         aria-expanded={hasChildren ? isExpanded : undefined}
       >
         <button
+          type="button"
           onClick={e => { e.stopPropagation(); if (hasChildren) onToggle(unit.id); }}
           className={`flex-shrink-0 w-5 h-5 flex items-center justify-center rounded text-muted-foreground hover:text-foreground transition-colors ${!hasChildren ? "opacity-0 pointer-events-none" : ""}`}
           aria-label={isExpanded ? "Collapse" : "Expand"}
         >
-          {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          {isExpanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
         </button>
 
         <Building2 size={15} className="flex-shrink-0 text-muted-foreground" />
@@ -92,40 +107,51 @@ export function OrgTreeNode({
           onClick={e => e.stopPropagation()}
         >
           <button
+            type="button"
             onClick={() => onAddChild(unit.id)}
             className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
             title="Add child unit"
             aria-label={`Add child unit to ${unit.unit_name}`}
           >
-            <Plus size={13} />
+            <Plus size={13} aria-hidden="true" />
           </button>
           <button
+            type="button"
             onClick={() => onEdit(unit)}
             className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
             title="Edit unit"
             aria-label={`Edit ${unit.unit_name}`}
           >
-            <Pencil size={13} />
+            <Pencil size={13} aria-hidden="true" />
           </button>
           <div className="relative">
             <button
+              type="button"
               onClick={() => setMenuOpen(v => !v)}
               className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
               title="More actions"
               aria-label={`More actions for ${unit.unit_name}`}
+              aria-expanded={menuOpen}
+              aria-haspopup="menu"
             >
-              <MoreHorizontal size={13} />
+              <MoreHorizontal size={13} aria-hidden="true" />
             </button>
             {menuOpen && (
-              <div className="absolute right-0 top-full mt-1 z-30 bg-background border border-border rounded-lg shadow-lg py-1 w-52" onMouseLeave={() => setMenuOpen(false)}>
-                <button onClick={() => { setMenuOpen(false); onSelect(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-foreground">View Details</button>
-                {onAssignUser && <button onClick={() => { setMenuOpen(false); onAssignUser(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-foreground flex items-center gap-2"><UserCheck size={13} /> Assign User</button>}
-                {onManageHead && <button onClick={() => { setMenuOpen(false); onManageHead(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-foreground flex items-center gap-2"><Crown size={13} /> Manage Head</button>}
-                {onMove && <button onClick={() => { setMenuOpen(false); onMove(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-foreground flex items-center gap-2"><ArrowRight size={13} /> Move Unit</button>}
-                <div className="my-1 border-t border-border" />
+              <div
+                role="menu"
+                aria-label={`Actions for ${unit.unit_name}`}
+                className="absolute right-0 top-full mt-1 z-30 bg-background border border-border rounded-lg shadow-lg py-1 w-52"
+                onMouseLeave={() => setMenuOpen(false)}
+                onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); setMenuOpen(false); } }}
+              >
+                <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onSelect(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-foreground">View Details</button>
+                {onAssignUser && <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onAssignUser(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-foreground flex items-center gap-2"><UserCheck size={13} aria-hidden="true" /> Assign User</button>}
+                {onManageHead && <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onManageHead(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-foreground flex items-center gap-2"><Crown size={13} aria-hidden="true" /> Manage Head</button>}
+                {onMove && <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onMove(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-foreground flex items-center gap-2"><ArrowRight size={13} aria-hidden="true" /> Move Unit</button>}
+                <div className="my-1 border-t border-border" role="separator" />
                 {isActive
-                  ? <button onClick={() => { setMenuOpen(false); onDeactivate(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-amber-600 flex items-center gap-2"><XCircle size={13} /> Deactivate</button>
-                  : <button onClick={() => { setMenuOpen(false); onActivate(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-emerald-600">Activate</button>
+                  ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onDeactivate(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-amber-600 flex items-center gap-2"><XCircle size={13} aria-hidden="true" /> Deactivate</button>
+                  : <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onActivate(unit); }} className="w-full text-left px-3 py-2 text-sm hover:bg-muted text-emerald-600">Activate</button>
                 }
               </div>
             )}

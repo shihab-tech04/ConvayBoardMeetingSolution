@@ -73,7 +73,7 @@ export function reportDrawer(presentation: Presentation): ColDef[] {
 export function reportFilters(report: ReportId, options?: ReportResult["options"]): FilterDef[] {
   const select = (key: string, label: string, values: string[] = []): FilterDef => ({ key, label, type: "select", options: ["All", ...values] });
   return [select("body_scope", "Governance Body", options?.bodies),
-    ...ANALYTICS_PRESENTATION[report].dimensions.map(d => select(d.key, d.label, options?.dimensions[d.key])),
+    ...ANALYTICS_PRESENTATION[report].dimensions.map(d => select(d.key, d.label, options?.dimensions?.[d.key])),
     { key: "from", label: "From Date", type: "date" }, { key: "to", label: "To Date", type: "date" }];
 }
 

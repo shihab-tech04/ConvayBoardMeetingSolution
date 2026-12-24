@@ -236,12 +236,14 @@ export function DeactivateUnitModal({
                             {dep.key === "users" && (
                               <>
                                 <button
+                                  type="button"
                                   onClick={() => { onTransferUsers?.(unit.id); }}
                                   className="text-xs px-2.5 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
                                 >
                                   Transfer Users
                                 </button>
                                 <button
+                                  type="button"
                                   disabled title="This dependency is only resolved after the registry confirms zero active records."
                                   className="text-xs px-2.5 py-1 rounded-lg border border-border hover:bg-muted text-muted-foreground transition-colors"
                                 >
@@ -253,6 +255,7 @@ export function DeactivateUnitModal({
                               <>
                                 {childUnits.slice(0, 3).map((child) => (
                                   <button
+                                    type="button"
                                     key={child.id}
                                     onClick={() => { onMoveUnit?.(child); }}
                                     className="text-xs px-2.5 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
@@ -261,6 +264,7 @@ export function DeactivateUnitModal({
                                   </button>
                                 ))}
                                 <button
+                                  type="button"
                                   disabled title="This dependency is only resolved after the registry confirms zero active records."
                                   className="text-xs px-2.5 py-1 rounded-lg border border-border hover:bg-muted text-muted-foreground transition-colors"
                                 >
@@ -271,12 +275,14 @@ export function DeactivateUnitModal({
                             {dep.key === "heads" && (
                               <>
                                 <button
+                                  type="button"
                                   onClick={() => { onManageHead?.(unit); }}
                                   className="text-xs px-2.5 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
                                 >
                                   Manage Leadership
                                 </button>
                                 <button
+                                  type="button"
                                   disabled title="This dependency is only resolved after the registry confirms zero active records."
                                   className="text-xs px-2.5 py-1 rounded-lg border border-border hover:bg-muted text-muted-foreground transition-colors"
                                 >
@@ -356,6 +362,7 @@ export function DeactivateUnitModal({
         {error && <p role="alert" className="px-5 pb-2 text-sm text-red-600">{error}</p>}
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-t border-border flex-shrink-0">
           <button
+            type="button"
             onClick={step === "inspect" ? onClose : () => setStep("inspect")}
             disabled={saving}
             className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg"
@@ -364,6 +371,7 @@ export function DeactivateUnitModal({
           </button>
           {step === "inspect" && (
             <button
+              type="button"
               onClick={() => setStep("confirm")}
               disabled={!allResolved}
               className="px-4 py-2 text-sm font-medium text-white bg-destructive hover:bg-destructive/90 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
@@ -373,6 +381,7 @@ export function DeactivateUnitModal({
           )}
           {step === "confirm" && (
             <button
+              type="button"
               onClick={handleDeactivate}
               disabled={saving}
               className="px-4 py-2 text-sm font-medium text-white bg-destructive hover:bg-destructive/90 rounded-lg disabled:opacity-40"
