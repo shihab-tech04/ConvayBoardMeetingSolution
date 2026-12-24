@@ -285,7 +285,7 @@ export function MeetingRecordPage() {
   // ── tab renderers ───────────────────────────────────────────────────────────
 
   const renderOverview = () => (
-    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: "1rem" }}>
       <SectionCard title="Meeting Information">
         <KV label="Meeting ID"    value={meeting.meeting_id} />
         <KV label="Title"         value={meeting.meeting_title} />
@@ -507,7 +507,7 @@ export function MeetingRecordPage() {
                 });
         return (
           <SectionCard key={a.id} title={a.agenda_title}>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem", marginBottom: "0.75rem" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "0.75rem", marginBottom: "0.75rem" }}>
               <div>
                 <KV label="Agenda ID"    value={a.agenda_id} />
                 <KV label="Status"       value={pinnedVer !== undefined ? `${a.approval_status} (v${pinnedVer})` : a.approval_status} />
@@ -658,7 +658,7 @@ export function MeetingRecordPage() {
               </div>
 
               {/* Meta grid */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.25rem 1.5rem", marginBottom: "1rem" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "0.25rem 1.5rem", marginBottom: "1rem" }}>
                 <KV label="Proposed By"  value={motion.proposed_by} />
                 <KV label="Seconded By"  value={motion.seconded_by || "—"} />
                 <KV label="Agenda Item"  value={motion.agenda_item || "—"} />
@@ -1017,6 +1017,7 @@ export function MeetingRecordPage() {
                       <div style={{ marginTop: "0.5rem" }}>
                         <label style={{ fontSize: "0.75rem", fontWeight: 600, display: "block", marginBottom: "0.25rem" }}>Place under parent agenda:</label>
                         <select
+                          aria-label="Place under parent agenda"
                           value={tempAgendaParent[a.id] ?? ""}
                           onChange={e => setTempAgendaParent(p => ({ ...p, [a.id]: e.target.value }))}
                           style={{ padding: "0.3rem 0.5rem", fontSize: "0.8rem", borderRadius: 6, border: "1px solid var(--color-border)", background: "var(--color-background)", color: "var(--color-foreground)" }}
@@ -1253,16 +1254,21 @@ export function MeetingRecordPage() {
       </div>
 
       {/* Tab bar */}
-      <div style={{
-        background: "var(--color-card)", borderBottom: "1px solid var(--color-border)",
-        overflowX: "auto", display: "flex", padding: "0 1rem",
-      }}>
+      <div
+        role="group"
+        aria-label="Meeting record sections"
+        style={{
+          background: "var(--color-card)", borderBottom: "1px solid var(--color-border)",
+          overflowX: "auto", display: "flex", padding: "0 1rem",
+        }}
+      >
         {TABS.map(tab => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
           return (
             <button
               type="button"
+              aria-pressed={isActive}
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
               style={{

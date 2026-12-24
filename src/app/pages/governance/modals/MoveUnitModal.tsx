@@ -262,14 +262,14 @@ export function MoveUnitModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
               {/* Validation warnings */}
               {hasCycle && (
-                <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 flex items-start gap-2 text-sm text-destructive">
-                  <AlertTriangle size={14} className="flex-shrink-0 mt-0.5" />
+                <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 flex items-start gap-2 text-sm text-destructive">
+                  <AlertTriangle size={14} className="flex-shrink-0 mt-0.5" aria-hidden="true" />
                   <span>Circular reference detected — this move is not allowed.</span>
                 </div>
               )}
               {newParentId && !parentTypeValid && !hasCycle && (
-                <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 flex items-start gap-2 text-sm text-destructive">
-                  <AlertTriangle size={14} className="flex-shrink-0 mt-0.5" />
+                <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 flex items-start gap-2 text-sm text-destructive">
+                  <AlertTriangle size={14} className="flex-shrink-0 mt-0.5" aria-hidden="true" />
                   <span>Invalid parent type — {unit.unit_type} cannot be placed under {newParent?.unit_type}.</span>
                 </div>
               )}
@@ -351,14 +351,15 @@ export function MoveUnitModal({ unit, allUnits, onClose, onSuccess }: Props) {
             </>
           )}
 
-          {error && <p className="text-xs text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
         </div>
 
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-t border-border flex-shrink-0">
           <button
             type="button"
+            disabled={saving}
             onClick={step === "select" ? onClose : () => { setError(""); setStep(step === "confirm" ? "impact" : "select"); }}
-            className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg"
+            className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg disabled:opacity-40"
           >
             {step === "select" ? "Cancel" : "Back"}
           </button>

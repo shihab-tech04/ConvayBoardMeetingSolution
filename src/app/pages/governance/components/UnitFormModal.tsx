@@ -197,7 +197,7 @@ export function UnitFormModal({
                     </button>
                   ))}
                 </div>
-                {errors.unit_type && <p className="text-xs text-destructive">{errors.unit_type}</p>}
+                {errors.unit_type && <p role="alert" className="text-xs text-destructive">{errors.unit_type}</p>}
               </div>
             </section>
           )}

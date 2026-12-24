@@ -296,7 +296,7 @@ export function ParticipantSelectorStep({
       {/* Source panel */}
       <fieldset disabled={disabled} className="border border-[var(--border)] rounded-xl overflow-hidden bg-[var(--surface)] shadow-sm m-0 p-0 min-w-0">
         {/* Tab bar */}
-        <div className="grid border-b-2 border-[var(--border)] bg-[var(--background)]" style={{ gridTemplateColumns: `repeat(${SOURCE_TABS.length}, 1fr)` }}>
+        <div role="group" aria-label="Participant sources" className="grid border-b-2 border-[var(--border)] bg-[var(--background)]" style={{ gridTemplateColumns: `repeat(${SOURCE_TABS.length}, 1fr)` }}>
           {SOURCE_TABS.map(tab => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -304,6 +304,7 @@ export function ParticipantSelectorStep({
               <button
                 key={tab.id}
                 type="button"
+                aria-pressed={isActive}
                 onClick={() => switchTab(tab.id)}
                 className="relative flex flex-col items-center justify-center gap-1.5 py-3 px-2 transition-all"
                 style={isActive ? { color: "var(--color-primary)", background: "rgba(75,86,148,.06)" } : { color: "#626981" }}

@@ -172,6 +172,7 @@ export function AddConflictDeclarationModal({ meeting, onClose }: { meeting: Tab
         <Field label="Declared By *">
           {localParticipants.length > 0 ? (
             <select
+              aria-label="Declared By"
               className="entry-form__select"
               disabled={action.saving}
               value={selectedParticipantId}
@@ -203,6 +204,7 @@ export function AddConflictDeclarationModal({ meeting, onClose }: { meeting: Tab
             />
           ) : (
             <select
+              aria-label="Agenda Item"
               className="entry-form__select"
               disabled={action.saving || Boolean(agendaReg.loading)}
               value={selectedAgendaId}
@@ -357,6 +359,7 @@ export function RecordAttendanceModal({ meeting, onClose }: { meeting: TableRow;
         {localParticipants.length > 0 ? (
           <Field label="Participant *">
             <select
+              aria-label="Participant"
               className="entry-form__select"
               disabled={action.saving}
               value={selectedParticipantId}

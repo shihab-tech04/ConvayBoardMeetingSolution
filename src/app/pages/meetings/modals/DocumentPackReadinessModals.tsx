@@ -507,7 +507,7 @@ export function PublishBoardPackModal({ meeting, onClose }: { meeting: TableRow;
             Freeze &amp; publish the selected board pack in SQL ({attachedCount} linked document{attachedCount === 1 ? "" : "s"}).
           </p>
           <Field label="Board Pack">
-            <select className="entry-form__select" disabled={action.saving} value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>
+            <select aria-label="Board Pack" className="entry-form__select" disabled={action.saving} value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>
               {drafts.map((bp) => <option key={bp.id} value={bp.id}>{bp.pack_title} ({bp.version}) — {bp.approval_status}</option>)}
             </select>
           </Field>
@@ -583,7 +583,7 @@ export function UploadNewVersionModal({ meeting, onClose }: { meeting: TableRow;
         <div className="mcm-stack">
           <p className="mcm-muted--md">Select a document to increment its version number. The document will revert to Draft status for re-approval.</p>
           <Field label="Document">
-            <select className="entry-form__select" disabled={action.saving} value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>
+            <select aria-label="Document" className="entry-form__select" disabled={action.saving} value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>
               {local.map((d) => <option key={d.id} value={d.id}>{d.doc_name} (v{d.version}) — {d.approval_status}</option>)}
             </select>
           </Field>

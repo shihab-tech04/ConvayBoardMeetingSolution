@@ -55,7 +55,11 @@ export function ManageParticipantsModal({ meeting, onClose }: { meeting: TableRo
   const [req, setReq] = useState("Mandatory");
 
   const handleAdd = useCallback(async () => {
-    if (!name.trim()) { toast.error("Name is required."); return; }
+    if (!name.trim()) {
+      action.setError("Name is required.");
+      toast.error("Name is required.");
+      return;
+    }
     await action.run(
       async (requestId) => {
         const pId = stableRecordId("PRT", meetingId, requestId);
@@ -101,11 +105,11 @@ export function ManageParticipantsModal({ meeting, onClose }: { meeting: TableRo
   return (
     <AppModal
       open
-      onClose={onClose}
+      onClose={action.saving ? () => undefined : onClose}
       title="Manage Participants"
       icon={<Users size={16} />}
       size="lg"
-      footer={<SecondaryButton onClick={onClose}>Close</SecondaryButton>}
+      footer={<SecondaryButton onClick={onClose} disabled={action.saving}>Close</SecondaryButton>}
     >
       <div className="mcm-stack mcm-stack--lg">
         <div className="mcm-toolbar">
@@ -409,11 +413,11 @@ export function ManageRSVPModal({ meeting, onClose }: { meeting: TableRow; onClo
   return (
     <AppModal
       open
-      onClose={onClose}
+      onClose={action.saving ? () => undefined : onClose}
       title="Manage RSVP"
       icon={<UserCheck size={16} />}
       size="lg"
-      footer={<SecondaryButton onClick={onClose}>Close</SecondaryButton>}
+      footer={<SecondaryButton onClick={onClose} disabled={action.saving}>Close</SecondaryButton>}
     >
       <div className="mcm-stack">
         {myRsvpStatus && (
@@ -427,14 +431,16 @@ export function ManageRSVPModal({ meeting, onClose }: { meeting: TableRow; onClo
             <Textarea
               aria-label="Reason for Declining"
               value={declinePrompt.reason}
+              disabled={action.saving}
               onChange={(e) => setDeclinePrompt((prev) => (prev ? { ...prev, reason: e.target.value } : null))}
               placeholder="Enter reason for declining"
               rows={2}
             />
             <div style={{ display: "flex", gap: "0.5rem", justifyContent: "flex-end" }}>
-              <SecondaryButton onClick={() => setDeclinePrompt(null)}>Cancel</SecondaryButton>
+              <SecondaryButton onClick={() => setDeclinePrompt(null)} disabled={action.saving}>Cancel</SecondaryButton>
               <PrimaryButton
                 disabled={!declinePrompt.reason.trim() || action.saving}
+                loading={action.saving}
                 onClick={() => { void commitChange(declinePrompt.id, "Declined", declinePrompt.reason); }}
               >
                 Confirm Decline
