@@ -212,8 +212,31 @@
 }
 
 .account-dropdown__signout-button {
-  width: calc(100% - 1rem);
-  margin: 0.5rem;
+  width: 100%;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.5625rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: var(--text-body-sm-size);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard);
+}
+
+.account-dropdown__signout-button:hover {
+  background: var(--color-surface-hover);
+  border-color: var(--color-border-strong, var(--color-border));
+}
+
+.account-dropdown__signout-button:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
 }
 
 /* Appearance Panel */

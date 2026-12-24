@@ -1,5 +1,5 @@
 import React from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   BellDot, BadgeCheck, CheckCircle, UserCheck, FilePen, Receipt,
@@ -50,6 +50,16 @@ export function NotificationDropdown({
   const unreadCount = notifications.filter(n => !n.isRead).length;
   const [activeFilter, setActiveFilter] = useState<string>("all");
 
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
   const filteredNotifications = notifications.filter(n => {
     if (activeFilter === "all") return true;
     if (activeFilter === "unread") return !n.isRead;
@@ -69,6 +79,9 @@ export function NotificationDropdown({
 
   const dropdownContent = (
     <div
+      role="dialog"
+      aria-label="Notifications"
+      aria-modal={isMobile ? true : undefined}
       className={isMobile ? "notification-dropdown notification-dropdown--bottom-sheet" : "notification-dropdown dropdown-enter"}
       style={isMobile ? undefined : { width: "min(420px, calc(100vw - 32px))", maxHeight: "calc(100vh - 120px)" }}
     >
@@ -84,18 +97,19 @@ export function NotificationDropdown({
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
           {unreadCount > 0 && (
-            <button onClick={onMarkAllRead} className="notification-dropdown__mark-read">
+            <button type="button" onClick={onMarkAllRead} className="notification-dropdown__mark-read">
               Mark all as read
             </button>
           )}
           {isMobile && (
             <button
+              type="button"
               onClick={onClose}
               className="mobile-modal-close"
               aria-label="Close notifications"
               style={{ width: "40px", height: "40px", display: "flex", alignItems: "center", justifyContent: "center" }}
             >
-              <X size={20} strokeWidth={2} />
+              <X size={20} strokeWidth={2} aria-hidden="true" />
             </button>
           )}
         </div>
@@ -105,7 +119,9 @@ export function NotificationDropdown({
       <div className="notification-dropdown__filters">
         {filters.map((filter) => (
           <button
+            type="button"
             key={filter.id}
+            aria-pressed={activeFilter === filter.id}
             onClick={() => setActiveFilter(filter.id)}
             className={`notification-dropdown__filter-chip${activeFilter === filter.id ? " notification-dropdown__filter-chip--active" : ""}`}
           >
@@ -141,6 +157,7 @@ export function NotificationDropdown({
             const Icon = getNotificationIcon(notification.type);
             return (
               <button
+                type="button"
                 key={notification.id}
                 onClick={() => onNotificationClick(notification)}
                 className={`notification-dropdown__item${notification.isRead ? "" : " notification-dropdown__item--unread"}`}
@@ -173,7 +190,7 @@ export function NotificationDropdown({
       {/* Footer */}
       {onSeeAll && (
         <div className="notification-dropdown__footer">
-          <button onClick={onSeeAll} className="notification-dropdown__see-all">
+          <button type="button" onClick={onSeeAll} className="notification-dropdown__see-all">
             See all notifications
           </button>
         </div>

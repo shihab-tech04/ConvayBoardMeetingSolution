@@ -9,6 +9,7 @@ interface AppearanceIconButtonProps {
 export function AppearanceIconButton({ onClick, open }: AppearanceIconButtonProps) {
   return (
     <button
+      type="button"
       onClick={onClick}
       title="Appearance settings"
       aria-label="Appearance settings"

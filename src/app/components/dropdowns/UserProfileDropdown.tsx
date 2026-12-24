@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { User, Settings, History, Lock, Smartphone, ShieldCheck as ShieldCheckIcon, LogOut, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useDispatch } from "react-redux";
@@ -17,6 +17,16 @@ export function UserProfileDropdown({ onClose: _onClose }: UserProfileDropdownPr
   const currentUser = useCurrentUser();
   const { isDesktop } = useUIState();
 
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        _onClose();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [_onClose]);
+
   const menuItems = [
     { id: "view-profile", label: "View Profile", icon: User },
     { id: "account-settings", label: "Account Settings", icon: Settings },
@@ -31,6 +41,9 @@ export function UserProfileDropdown({ onClose: _onClose }: UserProfileDropdownPr
 
   const dropdownContent = (
     <div
+      role="dialog"
+      aria-label="User profile"
+      aria-modal={!isDesktop ? true : undefined}
       className="account-dropdown dropdown-enter"
       style={{ width: "min(380px, calc(100vw - 32px))" }}
     >
@@ -38,6 +51,7 @@ export function UserProfileDropdown({ onClose: _onClose }: UserProfileDropdownPr
       <div className="account-dropdown__header">
         {!isDesktop && (
           <button
+            type="button"
             onClick={_onClose}
             className="mobile-modal-close"
             aria-label="Close profile"
@@ -53,7 +67,7 @@ export function UserProfileDropdown({ onClose: _onClose }: UserProfileDropdownPr
               zIndex: 1
             }}
           >
-            <X size={20} strokeWidth={2} />
+            <X size={20} strokeWidth={2} aria-hidden="true" />
           </button>
         )}
         <div className="account-dropdown__header-content">
@@ -81,7 +95,9 @@ export function UserProfileDropdown({ onClose: _onClose }: UserProfileDropdownPr
           </div>
           <div>
             <span className="account-dropdown__summary-item-label">Governance Body</span>
-            <p className="account-dropdown__summary-item-value">{currentUser.zone} · {currentUser.circle}</p>
+            <p className="account-dropdown__summary-item-value">
+              {[currentUser.zone, currentUser.circle].filter(Boolean).join(" · ") || "—"}
+            </p>
           </div>
           <div>
             <span className="account-dropdown__summary-item-label">Last Login</span>
@@ -97,7 +113,7 @@ export function UserProfileDropdown({ onClose: _onClose }: UserProfileDropdownPr
           {menuItems.map((item) => {
             const Icon = item.icon;
             return (
-              <button key={item.id} className="account-dropdown__menu-item">
+              <button type="button" key={item.id} className="account-dropdown__menu-item">
                 <Icon size={18} strokeWidth={1.75} className="account-dropdown__menu-item-icon" aria-hidden="true" />
                 <span className="account-dropdown__menu-item-label">{item.label}</span>
               </button>
@@ -113,7 +129,7 @@ export function UserProfileDropdown({ onClose: _onClose }: UserProfileDropdownPr
           {securityItems.map((item) => {
             const Icon = item.icon;
             return (
-              <button key={item.id} className="account-dropdown__menu-item">
+              <button type="button" key={item.id} className="account-dropdown__menu-item">
                 <Icon size={18} strokeWidth={1.75} className="account-dropdown__menu-item-icon" aria-hidden="true" />
                 <span className="account-dropdown__menu-item-label">{item.label}</span>
               </button>
@@ -125,6 +141,7 @@ export function UserProfileDropdown({ onClose: _onClose }: UserProfileDropdownPr
       {/* Footer — Sign Out */}
       <div className="account-dropdown__footer">
         <button
+          type="button"
           onClick={() => {
             _onClose();
             dispatch(logout());

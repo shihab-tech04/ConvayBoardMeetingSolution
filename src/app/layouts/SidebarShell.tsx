@@ -47,6 +47,7 @@ export function SidebarShell({
 
       {/* Mobile Sidebar — Unified Navigation Drawer */}
       <aside
+        aria-hidden={!mobileDrawerOpen}
         className={[
           "app-sidebar-shell",
           "app-sidebar-shell--mobile",
@@ -54,6 +55,7 @@ export function SidebarShell({
         ].join(" ")}
       >
         <MobileNavigationDrawer
+          isOpen={mobileDrawerOpen}
           onLogoClick={onLogoClick}
           onMainNavClick={onMainNavClick}
           onSubNavClick={onSubNavClick}

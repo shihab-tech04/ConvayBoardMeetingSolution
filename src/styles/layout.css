@@ -50,11 +50,13 @@
   background: var(--color-surface);
   box-shadow: var(--shadow-lg);
   transform: translateX(-100%);
-  transition: transform var(--duration-normal) var(--ease-emphasized);
+  visibility: hidden;
+  transition: transform var(--duration-normal) var(--ease-emphasized), visibility var(--duration-normal) var(--ease-emphasized);
 }
 
 .app-sidebar-shell--mobile.app-sidebar-shell--open {
   transform: translateX(0);
+  visibility: visible;
 }
 
 .app-mobile-backdrop {

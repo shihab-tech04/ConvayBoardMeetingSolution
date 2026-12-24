@@ -1,6 +1,6 @@
 import React from "react";
 import { useAccessSnapshot } from "../../services/supabase/convayAccess";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronRight, Palette } from "lucide-react";
 import { getVisibleNav } from "../../data/navigation";
 import { useRouteNav } from "../../hooks/useRouteNav";
@@ -20,6 +20,7 @@ interface SubNavDef {
 }
 
 interface MobileNavigationDrawerProps {
+  isOpen?: boolean;
   onLogoClick: () => void;
   onMainNavClick: (id: string) => void;
   onSubNavClick: (mainId: string, subId: string) => void;
@@ -29,6 +30,7 @@ interface MobileNavigationDrawerProps {
 
 // Active state and accordion expansion derived entirely from URL via useRouteNav.
 export function MobileNavigationDrawer({
+  isOpen = true,
   onLogoClick,
   onMainNavClick,
   onSubNavClick,
@@ -41,6 +43,17 @@ export function MobileNavigationDrawer({
   const visibleNav = getVisibleNav();
   const [expandedMain, setExpandedMain] = useState<string | null>(activeMain);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || appearanceOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, appearanceOpen, onClose]);
 
   const getMainLabel = (item: typeof visibleNav[0]): string => item.label;
 
@@ -88,6 +101,7 @@ export function MobileNavigationDrawer({
             <div key={mainItem.id} className="mobile-nav-drawer__section">
               {/* 1st Layer - Main Navigation Item */}
               <button
+                type="button"
                 onClick={() => handleMainItemClick(mainItem)}
                 className={[
                   "mobile-nav-drawer__main-item",
@@ -135,6 +149,7 @@ export function MobileNavigationDrawer({
                     return (
                       <div key={subItem.id} className="mobile-nav-drawer__sub-section">
                         <button
+                          type="button"
                           onClick={() => handleSubItemClick(mainItem.id, subItem)}
                           className={[
                             "mobile-nav-drawer__sub-item",
@@ -169,6 +184,7 @@ export function MobileNavigationDrawer({
       {/* Footer: Appearance */}
       <div className="mobile-nav-drawer__footer">
         <button
+          type="button"
           onClick={() => setAppearanceOpen(true)}
           className="mobile-nav-drawer__main-item"
           aria-label="Appearance settings"
