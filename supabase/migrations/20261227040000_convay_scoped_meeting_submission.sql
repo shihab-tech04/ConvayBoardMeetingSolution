@@ -312,3 +312,20 @@ BEGIN
  WHERE entity_key='bms.meetings' AND record_id=m.record_id AND tenant_id IS NOT DISTINCT FROM m.tenant_id;
  RETURN approved_payload;
 END $$;
+
+-- Several existing lifecycle RPCs run with definer rights. Enforce the active
+-- company boundary at the row as well, including reject, revise and cancel.
+CREATE FUNCTION convay_private.guard_scoped_meeting_actor()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+BEGIN
+ IF OLD.entity_key='bms.meetings' AND OLD.tenant_id IS NOT NULL
+  AND auth.uid() IS NOT NULL AND convay_private.tenant_member_active(OLD.tenant_id) IS NOT TRUE THEN
+  RAISE EXCEPTION 'Meeting company access denied' USING errcode='42501'; END IF;
+ IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION convay_private.guard_scoped_meeting_actor() FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER convay_a0b_scoped_meeting_actor
+ BEFORE UPDATE OR DELETE ON public.convay_entity_records
+ FOR EACH ROW WHEN (OLD.entity_key='bms.meetings' AND OLD.tenant_id IS NOT NULL)
+ EXECUTE FUNCTION convay_private.guard_scoped_meeting_actor();

@@ -219,6 +219,8 @@ approval_ops=[{"entity_key":"bms.meetings","action":"create","payload":{
     "id":approval_id,"meeting_id":approval_id,"approval_status":"Pending Approval","request_id":approval_req}}]
 assert rpc("convay_apply_scoped_meeting_submission",at,{"p_request_id":approval_req,"p_tenant_id":ta,"p_ops":approval_ops})["state"]=="committed"
 rpc("convay_approve_meeting",bt,{"p_record_id":approval_id},expected=(403,))
+rpc("convay_reject_meeting",bt,{"p_record_id":approval_id,"p_rejection_reason":"Not authorized"},expected=(403,))
+rpc("convay_request_meeting_revision",bt,{"p_record_id":approval_id,"p_revision_instructions":"Not authorized"},expected=(403,))
 assert rpc("convay_approve_meeting",at,{"p_record_id":approval_id,"p_approval_remark":"Reviewed"})["approval_status"]=="Approved"
 rpc("convay_approve_meeting",at,{"p_record_id":approval_id},expected=(400,409,500))
 # A direct insert with a valid tenant membership is still denied.
