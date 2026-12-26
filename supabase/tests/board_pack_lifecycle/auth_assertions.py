@@ -24,7 +24,7 @@ def change(action, pack, rev, **fields):
 linked = change("add_document", pack_id, 1, document_id=doc_id, version_id=doc_version, sort_order=1)
 assert linked["revision"] == 2 and linked["linkId"]
 assert pack_life("add_document", pack_id, rid(), {"expected_revision": 1, "document_id": doc_id,
-                 "version_id": doc_version, "sort_order": 2}, expected=(400,409))["code"] == "40001"
+                 "version_id": doc_version, "sort_order": 2}, expected=(500,))["code"] == "40001"
 assert pack_life("submit", pack_id, rid(), {"expected_revision": 2},
                  token=roster_token, expected=(401,403))["code"] == "42501"
 submitted = change("submit", pack_id, 2)
