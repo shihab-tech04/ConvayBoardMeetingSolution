@@ -39,6 +39,8 @@ jobs:
           test -f supabase/migrations/20261123193000_convay_subscription_audit_readback.sql
           test -f supabase/migrations/20261123210000_convay_meeting_template_versioning.sql
           grep -Fq 'COPY_RPC_MD5 = "c37cc13d9b1488807817406513be466c"' supabase/tests/v3_template_hosted_replay.py
+          test "$(git hash-object supabase/migrations/20261123193000_convay_subscription_audit_readback.sql)" = "2157fb60f596334d0bcbb28cff19f2cf53ec52be"
+          test "$(git hash-object supabase/migrations/20261123210000_convay_meeting_template_versioning.sql)" = "28bc995dbb071cfece024a1016acb92ad2f6a447"
           grep -Fq '20261123193000' .github/workflows/convay-migration-history-repair.yml
           grep -Fq '20261123210000' .github/workflows/convay-migration-history-repair.yml
           grep -Fq '20261106062035' .github/workflows/convay-migration-history-repair.yml
@@ -106,7 +108,7 @@ jobs:
                ) THEN
               RAISE EXCEPTION 'Quick Meeting is a separate unapplied migration and is not in this repair';
             END IF;
-          END
+          END;
           $preflight$;
           SQL
           supabase db query --project-ref "$SUPABASE_PROJECT_REF" --file "$RUNNER_TEMP/convay-migration-preflight.sql"
@@ -144,7 +146,7 @@ jobs:
                OR pg_catalog.to_regclass('public.convay_quick_meetings') IS NOT NULL THEN
               RAISE EXCEPTION 'Quick Meeting state changed during unrelated history repair';
             END IF;
-          END
+          END;
           $postflight$;
           SQL
           supabase db query --project-ref "$SUPABASE_PROJECT_REF" --file "$RUNNER_TEMP/convay-migration-postflight.sql"
