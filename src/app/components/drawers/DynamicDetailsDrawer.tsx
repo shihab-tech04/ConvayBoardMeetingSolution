@@ -14,6 +14,7 @@ interface ColumnDef {
   labelKey?: string;
   groupLabel?: string;
   groupLabelKey?: string;
+  renderCell?: (value: any, row: TableRow) => ReactNode;
 }
 
 import type { TableRow } from "../../pages/modulePageUtils";
@@ -440,7 +441,7 @@ export function DynamicDetailsDrawer({
           </div>
           {statusCol && (
             <div className="drawer-summary__status">
-              <StatusBadge value={String(rowData[statusCol.key])} />
+              {statusCol.renderCell ? statusCol.renderCell(rowData[statusCol.key], rowData) : <StatusBadge value={String(rowData[statusCol.key])} />}
             </div>
           )}
         </div>
@@ -471,7 +472,7 @@ export function DynamicDetailsDrawer({
                   >
                     <span className="drawer-field__label">{getLabel(col)}</span>
                     <div className="drawer-field__value">
-                      {isStatusKey(col.key) ? (
+                      {col.renderCell ? col.renderCell(rowData[col.key], rowData) : isStatusKey(col.key) ? (
                         <StatusBadge value={String(rowData[col.key])} />
                       ) : (
                         <div className="drawer-field__value-row">
