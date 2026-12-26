@@ -1586,3 +1586,9 @@ finally:
 print("SQL09_SCOPED_COMPANY_ONLINE_ADJOURN_TWO_ACTORS_TWO_TENANTS_REPLAY_PASS",flush=True)
 
 assert native_recovery_ok and lane_result.returncode==0 and all(checks.values()), "Native recovery or SQL10 frontend contract/durable readback failed; see individual markers"
+
+# Run this additive lifecycle lane last. Its published packs intentionally
+# change the document-reminder audience for the disposable meeting.
+if os.environ.get("CONVAY_PACK_LIFECYCLE_AUTH_TEST") == "1":
+    exec(compile((ROOT/"supabase/tests/board_pack_lifecycle/auth_assertions.py").read_text(),
+        "board_pack_lifecycle/auth_assertions.py", "exec"), globals())
