@@ -1,0 +1,150 @@
+name: Convay verified migration history repair
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/convay-migration-history-repair.yml'
+      - 'supabase/migrations/20261123193000_convay_subscription_audit_readback.sql'
+      - 'supabase/migrations/20261123210000_convay_meeting_template_versioning.sql'
+      - 'supabase/tests/v3_template_hosted_replay.py'
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Read-only verification or repair the two preflight-verified history entries
+        required: true
+        type: choice
+        options:
+          - verify-only
+          - repair-two-verified-entries
+        default: verify-only
+permissions:
+  contents: read
+jobs:
+  migration-history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@v2
+        with:
+          version: 2.122.1
+      - name: Validate pinned source and CLI on pull requests
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(supabase --version)" = "2.122.1"
+          test -f supabase/migrations/20261123193000_convay_subscription_audit_readback.sql
+          test -f supabase/migrations/20261123210000_convay_meeting_template_versioning.sql
+          grep -Fq 'COPY_RPC_MD5 = "c37cc13d9b1488807817406513be466c"' supabase/tests/v3_template_hosted_replay.py
+          grep -Fq '20261123193000' .github/workflows/convay-migration-history-repair.yml
+          grep -Fq '20261123210000' .github/workflows/convay-migration-history-repair.yml
+          grep -Fq '20261106062035' .github/workflows/convay-migration-history-repair.yml
+      - name: Require Supabase connection for manual verification
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: cnrueblhgvdonplirlhv
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$SUPABASE_PROJECT_REF" = "cnrueblhgvdonplirlhv"
+          test -n "${SUPABASE_ACCESS_TOKEN:-}" || { echo "Missing repository secret SUPABASE_ACCESS_TOKEN"; exit 1; }
+          test -n "${SUPABASE_DB_PASSWORD:-}" || { echo "Missing repository secret SUPABASE_DB_PASSWORD"; exit 1; }
+      - name: Verify exact hosted objects and unapplied history without writes
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: cnrueblhgvdonplirlhv
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/convay-migration-preflight.sql" <<'SQL'
+          DO $preflight$
+          DECLARE
+            v_template oid := pg_catalog.to_regprocedure('public.convay_meeting_template_manage(text,jsonb)')::oid;
+            v_subscription oid := pg_catalog.to_regprocedure('public.convay_subscription_audit_read(uuid)')::oid;
+          BEGIN
+            IF v_template IS NULL OR v_subscription IS NULL THEN
+              RAISE EXCEPTION 'Expected template or subscription function is absent; stop without repairing history';
+            END IF;
+            IF pg_catalog.md5(pg_catalog.pg_get_functiondef(v_template)) IS DISTINCT FROM 'c37cc13d9b1488807817406513be466c'
+               OR (SELECT p.proacl::text FROM pg_catalog.pg_proc p WHERE p.oid=v_template) IS DISTINCT FROM '{postgres=X/postgres,authenticated=X/postgres}'
+               OR (SELECT pg_catalog.pg_get_userbyid(p.proowner) FROM pg_catalog.pg_proc p WHERE p.oid=v_template) IS DISTINCT FROM 'postgres' THEN
+              RAISE EXCEPTION 'Template RPC differs from the reviewed live source fingerprint or grants';
+            END IF;
+            IF pg_catalog.md5(pg_catalog.pg_get_functiondef(v_subscription)) IS DISTINCT FROM '2da831e62c1109f5c1d243156e9001c5'
+               OR (SELECT p.proacl::text FROM pg_catalog.pg_proc p WHERE p.oid=v_subscription) IS DISTINCT FROM '{postgres=X/postgres,authenticated=X/postgres}'
+               OR (SELECT pg_catalog.pg_get_userbyid(p.proowner) FROM pg_catalog.pg_proc p WHERE p.oid=v_subscription) IS DISTINCT FROM 'postgres' THEN
+              RAISE EXCEPTION 'Subscription readback differs from the reviewed live source fingerprint or grants';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM (VALUES
+                ('convay_private.meeting_template_catalog'),
+                ('convay_private.meeting_template_versions'),
+                ('convay_private.meeting_template_events'),
+                ('convay_private.meeting_template_receipts')
+              ) AS expected(name)
+              WHERE pg_catalog.to_regclass(expected.name) IS NULL
+                 OR NOT (SELECT c.relrowsecurity FROM pg_catalog.pg_class c WHERE c.oid=pg_catalog.to_regclass(expected.name))
+            ) THEN
+              RAISE EXCEPTION 'Template private objects/RLS are incomplete; stop without repairing history';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM pg_catalog.unnest(ARRAY['20261123193000','20261123210000']) AS expected(version)
+              JOIN supabase_migrations.schema_migrations AS applied USING (version)
+            ) THEN
+              RAISE EXCEPTION 'One or both history entries changed since the audit; refresh before repair';
+            END IF;
+            IF pg_catalog.to_regclass('public.convay_quick_meetings') IS NOT NULL
+               OR EXISTS (
+                 SELECT 1 FROM supabase_migrations.schema_migrations
+                 WHERE version='20261106062035'
+               ) THEN
+              RAISE EXCEPTION 'Quick Meeting is a separate unapplied migration and is not in this repair';
+            END IF;
+          END
+          $preflight$;
+          SQL
+          supabase db query --project-ref "$SUPABASE_PROJECT_REF" --file "$RUNNER_TEMP/convay-migration-preflight.sql"
+      - name: Repair only the two verified history rows
+        if: github.event_name == 'workflow_dispatch' && inputs.operation == 'repair-two-verified-entries'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: cnrueblhgvdonplirlhv
+        shell: bash
+        run: |
+          set -euo pipefail
+          supabase migration repair 20261123193000 20261123210000 \
+            --status applied --project-ref "$SUPABASE_PROJECT_REF" \
+            --password "$SUPABASE_DB_PASSWORD" --yes
+      - name: Verify repaired history and preserve Quick Meeting as pending
+        if: github.event_name == 'workflow_dispatch' && inputs.operation == 'repair-two-verified-entries'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: cnrueblhgvdonplirlhv
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/convay-migration-postflight.sql" <<'SQL'
+          DO $postflight$
+          BEGIN
+            IF EXISTS (
+              SELECT 1 FROM pg_catalog.unnest(ARRAY['20261123193000','20261123210000']) AS expected(version)
+              LEFT JOIN supabase_migrations.schema_migrations AS applied USING (version)
+              WHERE applied.version IS NULL
+            ) THEN
+              RAISE EXCEPTION 'History repair did not record both verified entries';
+            END IF;
+            IF EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version='20261106062035')
+               OR pg_catalog.to_regclass('public.convay_quick_meetings') IS NOT NULL THEN
+              RAISE EXCEPTION 'Quick Meeting state changed during unrelated history repair';
+            END IF;
+          END
+          $postflight$;
+          SQL
+          supabase db query --project-ref "$SUPABASE_PROJECT_REF" --file "$RUNNER_TEMP/convay-migration-postflight.sql"
