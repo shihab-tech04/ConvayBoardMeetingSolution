@@ -1,5 +1,5 @@
 -- DC-21/23/24 staged candidate: exact draft-pack document membership.
--- NOT an automatic migration; no publication activation or hosted execution.
+-- Versioned migration owns installation; this copy is retained for review.
 -- Existing RLS and actor checks remain mandatory; this adds relationship checks.
 -- Do not activate before inventorying legacy display-label pins and orphan links.
 create or replace function convay_private.enforce_board_pack_link_integrity()

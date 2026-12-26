@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'supabase/release-candidates/dc21_board_pack_link_integrity.sql'
+      - 'supabase/migrations/20261227010000_convay_board_pack_link_integrity.sql'
       - 'supabase/tests/dc21_board_pack/**'
       - '.github/workflows/convay-dc21-board-pack-auth.yml'
   workflow_dispatch:

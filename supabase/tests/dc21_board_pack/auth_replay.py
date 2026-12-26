@@ -191,9 +191,11 @@ VALUES ('bms.documents','{doc_id}','{fixture_payload}'::jsonb);
 COMMIT;
 """)
 assert len(call(pack_registry+"?entity_key=eq.bms.documents&record_id=eq."+doc_id,rt))==1
-# DC-21/23/24: staged link guard on the disposable full schema, real Auth/PostgREST.
-# Production migration/activation is not authorized by this local rehearsal.
-sql((ROOT/"supabase/release-candidates/dc21_board_pack_link_integrity.sql").read_text())
+# The versioned migration was applied in the full-source replay above. Verify
+# the reviewed candidate is exactly the SQL appended to that migration.
+candidate=(ROOT/"supabase/release-candidates/dc21_board_pack_link_integrity.sql").read_text()
+installed=(ROOT/"supabase/migrations/20261227010000_convay_board_pack_link_integrity.sql").read_text()
+assert installed.endswith(candidate), "Candidate and migration differ"
 pack_registry="/rest/v1/convay_entity_records"
 pack_id="local-pack-"+rid(); version_id="local-version-"+rid(); link_id="local-link-"+rid()
 pack_ref="BPK-local-"+rid()
