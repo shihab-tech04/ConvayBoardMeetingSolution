@@ -7,6 +7,7 @@ This is a source replay, not a native backup of production data or a release.
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import runpy
 import io
 import zipfile
@@ -1012,6 +1013,9 @@ print("BATCH_B_SQL07_EXISTING_TENANT_FINALIZATION_AUTH_REST_PASS",flush=True)
 # SQL08: existing active-tenant approved material and pack snapshot only;
 # actual authenticated HTTP Storage reupload, not a claimed provider delivery.
 hosted_template["batch_apply_or_verify"](migrations, sql, ROOT, "convay_board_pack_batch")
+if os.environ.get("CONVAY_FROZEN_PACK_AUTH_TEST") == "1":
+    sql((ROOT/"supabase/migrations/20261227050000_convay_frozen_pack_authority.sql").read_text())
+
 sql("NOTIFY pgrst,'reload schema';")
 for attempt in range(30):
     if "/rpc/convay_manage_meeting_pack" in call("/rest/v1/",rt).get("paths",{}): break
