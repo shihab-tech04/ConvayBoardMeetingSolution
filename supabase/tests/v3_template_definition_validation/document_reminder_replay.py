@@ -111,3 +111,7 @@ print("SQL09_MULTI_ACTOR_TWO_FROZEN_PACKS_ACK_SCOPE_AUTH_REST_PASS",flush=True)
 if __import__("os").environ.get("CONVAY_FROZEN_PACK_AUTH_TEST") == "1":
     exec(compile((ROOT/"supabase/tests/frozen_pack_authority/auth_assertions.py").read_text(),
         "frozen_pack_authority/auth_assertions.py", "exec"), globals())
+
+if __import__("os").environ.get("CONVAY_PACK_LIFECYCLE_AUTH_TEST") == "1":
+    exec(compile((ROOT/"supabase/tests/board_pack_lifecycle/auth_assertions.py").read_text(),
+        "board_pack_lifecycle/auth_assertions.py", "exec"), globals())
