@@ -28,6 +28,7 @@ export interface MobileCardMapping {
   identifier?: string;
   meta?: string[];
   status?: string;
+  renderStatus?: (row: TableRow) => React.ReactNode;
   date?: string;
   amount?: string;
 }

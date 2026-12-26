@@ -394,11 +394,11 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
   const sourceForDrawer = cfg.drawerCols ?? cfg.cols;
   const drawerColumns = useMemo(() => sourceForDrawer.flatMap(col => {
     if (col.type === "col") {
-      return [{ key: col.col.key, label: col.col.label, labelKey: col.col.headerKey }];
+      return [{ key: col.col.key, label: col.col.label, labelKey: col.col.headerKey, renderCell: col.col.renderCell }];
     }
     return col.group.cols.map(subCol => ({
       key: subCol.key, label: subCol.label,
-      labelKey: subCol.headerKey,
+      labelKey: subCol.headerKey, renderCell: subCol.renderCell,
       groupLabel: col.group.label, groupLabelKey: col.group.groupKey,
     }));
   }), [sourceForDrawer]);

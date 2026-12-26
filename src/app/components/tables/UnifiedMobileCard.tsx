@@ -1,7 +1,7 @@
 import React from "react";
 import { memo, useMemo, useCallback } from "react";
 import { StatusBadge } from "../badges/StatusBadge";
-import type { ColDef, RowAction, TableRow, TableCellValue } from "../../pages/modulePageUtils";
+import type { ColDef, RowAction, TableRow, TableCellValue, MobileCardMapping } from "../../pages/modulePageUtils";
 import { isAttachmentArray } from "../attachments/attachmentTypes";
 
 // Support both report columns and standard columns
@@ -18,14 +18,7 @@ interface UnifiedMobileCardProps {
   onView?: (row: TableRow, trigger: HTMLElement) => void;
   actions?: RowAction[];
   onActionClick?: (actionId: string) => void;
-  mobileCardMapping?: {
-    primary?: string;
-    identifier?: string;
-    meta?: string[];
-    status?: string;
-    date?: string;
-    amount?: string;
-  };
+  mobileCardMapping?: MobileCardMapping;
 }
 
 interface FieldData {
@@ -210,7 +203,7 @@ export const UnifiedMobileCard = memo(function UnifiedMobileCard({
           <div className="mobile-table-card__divider" aria-hidden="true" />
           <div className="mobile-table-card__footer">
             <div className="mobile-table-card__status">
-              {statusField && <StatusBadge value={String(statusField.value)} />}
+              {statusField && (mobileCardMapping?.renderStatus ? mobileCardMapping.renderStatus(row) : <StatusBadge value={String(statusField.value)} />)}
             </div>
             {footerRight && (
               <span className="mobile-table-card__date">

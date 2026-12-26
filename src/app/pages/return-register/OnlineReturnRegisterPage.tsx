@@ -5,6 +5,8 @@ import { useNavigate, useSearchParams } from "react-router";
 import { GenPage } from "../../components/pages/GeneratedTablePage";
 import type { PageCfg, TableRow, StatusTabDef } from "../modulePageUtils";
 import { fc, BADGE } from "../modulePageUtils";
+import { ScopedMeetingStatusBadge } from "../../components/badges/ScopedMeetingStatusBadge";
+import { entityWorkspace } from "../../hooks/entityRecordScope";
 import { buildMeetingRegisterFilters, meetingRegisterSourceState } from "./meetingRegisterReadiness";
 import { normalizeMeetingIdentity, validateMeetingIdentity } from "./meetingIdentity";
 import { normalizeMeetingSchedule, validateMeetingSchedule } from "./meetingSchedule";
@@ -986,6 +988,14 @@ export function OnlineReturnRegisterPage() {
 
   // ── KPIs ────────────────────────────────────────────────────────────────────
   const tableRows = rows as unknown as TableRow[];
+  const workspaces = new Map(registry.items.map(m => [m.id, entityWorkspace(m)]));
+  const renderMeetingStatus = (row: TableRow) => <ScopedMeetingStatusBadge
+    value={String(row.status ?? row.approval_status ?? "")} tenant={workspaces.get(String(row.id))} />;
+  const meetingDrawerCols = MEETING_DRAWER_COLS.map(def => {
+    if (def.type !== "group") return def;
+    return { ...def, group: { ...def.group, cols: def.group.cols.map(col =>
+      col.key === "approval_status" ? { ...col, renderCell: (_value: unknown, row: TableRow) => renderMeetingStatus(row) } : col) } };
+  });
   const kpis = buildPageKpis(tableRows, {
     totalLabel: "Total Meetings",
     statusField: "status",
@@ -1027,13 +1037,14 @@ export function OnlineReturnRegisterPage() {
       fc("meeting_date",     "Date & Time",  { headerKey: "headers.date" }),
       fc("meeting_mode",     "Mode",         { headerKey: "headers.type" }),
       fc("participant_count","Participants", { headerKey: "headers.totalEntry" }),
-      BADGE("status",        "Status"),
+      { type: "col", col: { key: "status", label: "Status", badge: true, renderCell: (_value, row) => renderMeetingStatus(row) } },
     ],
     mobileCardMapping: {
       primary:    "meeting_title",
       identifier: "meeting_id",
       meta:       ["committee", "meeting_type", "submitted_by"],
       status:     "status",
+      renderStatus: renderMeetingStatus,
       date:       "meeting_date",
     },
     filters:       buildMeetingRegisterFilters(tableRows),
@@ -1062,7 +1073,7 @@ export function OnlineReturnRegisterPage() {
           };
         }),
     drawerTitle:   "Meeting Details",
-    drawerCols:    MEETING_DRAWER_COLS,
+    drawerCols:    meetingDrawerCols,
     drawerBodyRenderer: (row, openCustomAction) => hasSavedTemplateMetadata(row) && mayViewSavedTemplate(row, currentActorId, templateAccess)
       ? <SavedMeetingTemplatePanel
           meeting={row}

@@ -36,6 +36,7 @@ import { createVersionedQuorumRule, deactivateQuorumRule, type VersionedQuorumRu
 import { unverifiedVotingMethodsView } from "./votingMethodsEvidence";
 import { VotingPolicyDraftPanel } from "./VotingPolicyDraftPanel";
 import { unverifiedStatusConfigurationView } from "./statusConfigurationEvidence";
+import { MeetingStatusPanel } from "./MeetingStatusPanel";
 import { MeetingNumberingPanel } from "./MeetingNumberingPanel";
 
 // ─── Status and numbering drawer schema ──────────────────────────────────────
@@ -355,5 +356,5 @@ export function StatusesNumberingPage() {
     searchPlaceholder: "Search statuses and numbering",
   };
 
-  return <><MeetingNumberingPanel /><GenPage cfg={cfg} /></>;
+  return <><MeetingStatusPanel /><MeetingNumberingPanel /><GenPage cfg={cfg} /></>;
 }
