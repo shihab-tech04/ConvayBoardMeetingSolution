@@ -1,0 +1,51 @@
+name: Convay MT-26 next meeting SQL
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/convay-mt26-next-meeting.yml'
+      - 'supabase/migrations/*_convay_create_next_meeting.sql'
+      - 'supabase/tests/mt26_next_meeting/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mt26-postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start disposable PostgreSQL 17
+        run: |
+          docker run -d --name convay-mt26-db -e POSTGRES_PASSWORD=disposable-only -e POSTGRES_DB=convay_mt26 -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for attempt in $(seq 1 45); do
+            if docker exec convay-mt26-db pg_isready -U postgres -d convay_mt26 >/dev/null 2>&1; then exit 0; fi
+            sleep 2
+          done
+          docker logs convay-mt26-db
+          exit 1
+      - name: Test authorized creation, denial, retry and provenance
+        run: |
+          set -euo pipefail
+          docker exec convay-mt26-db psql -X -v ON_ERROR_STOP=1 -U postgres -d convay_mt26 \
+            -f /workspace/supabase/tests/mt26_next_meeting/fixture.sql \
+            -f /workspace/supabase/migrations/20261226104000_convay_create_next_meeting.sql \
+            -f /workspace/supabase/tests/mt26_next_meeting/assertions.sql
+      - name: Verify concurrent retries create one meeting
+        run: |
+          set -euo pipefail
+          docker exec convay-mt26-db psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d convay_mt26 -f /workspace/supabase/tests/mt26_next_meeting/concurrent_request.sql > "$RUNNER_TEMP/mt26-first" &
+          first=$!
+          docker exec convay-mt26-db psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d convay_mt26 -f /workspace/supabase/tests/mt26_next_meeting/concurrent_request.sql > "$RUNNER_TEMP/mt26-second" &
+          second=$!
+          wait "$first"
+          wait "$second"
+          first_id="$(grep '^MTG-' "$RUNNER_TEMP/mt26-first")"
+          second_id="$(grep '^MTG-' "$RUNNER_TEMP/mt26-second")"
+          test -n "$first_id" && test "$first_id" = "$second_id"
+          docker exec convay-mt26-db psql -X -v ON_ERROR_STOP=1 -U postgres -d convay_mt26 -c "DO \$\$ BEGIN IF (SELECT count(*) FROM convay_private.next_meeting_receipts WHERE request_id='concurrent-request') <> 1 THEN RAISE EXCEPTION 'duplicate receipts'; END IF; END \$\$;"
+      - name: Remove disposable PostgreSQL
+        if: always()
+        run: docker rm -f convay-mt26-db || true
