@@ -1,59 +1,45 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
-import { unverifiedNumberingConfigurationView } from "../app/pages/administration/numberingConfigurationEvidence";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { convayAuth } from "../app/services/supabase/convayAuth";
+import { readMeetingNumbering, saveMeetingNumbering, validateNumberingIntent,
+  type NumberingIntent } from "../app/pages/administration/meetingNumbering";
 
-const pageSource = readFileSync(
-  resolve(process.cwd(), "src/app/pages/administration/MeetingConfigPages.tsx"),
-  "utf8",
-);
-const statusPage = pageSource
-  .split("export function StatusesNumberingPage() {")[1] ?? "";
-
-describe("AD-09 numbering configuration evidence state", () => {
-  it("does not present sample prefixes, sequences, formats, or counters", () => {
-    const evidence = unverifiedNumberingConfigurationView();
-
-    expect(evidence.rows).toEqual([]);
-    expect(evidence.description).toContain("No sample prefixes");
-    expect(evidence.description).toContain("next-sequence values");
-    expect(pageSource).not.toContain("gen(24");
-    expect(statusPage).toContain("rows:      evidence.rows");
+vi.mock("../app/services/supabase/convayAuth", () => ({
+  convayAuth: { authenticatedRequest: vi.fn() },
+}));
+const intent: NumberingIntent = {
+  tenant: null, expectedRevision: 0, requestId: "10000000-0000-4000-8000-000000000001",
+  prefix: "MTG-", minimumDigits: 4, nextValue: 7,
+};
+const response = (data: unknown, ok = true) => ({ ok, json: async () => data }) as Response;
+const request = vi.mocked(convayAuth.authenticatedRequest);
+beforeEach(() => request.mockReset());
+describe("AD-09 meeting numbering", () => {
+  it("validates configuration before sending a mutation", () => {
+    for (const change of [{ prefix: "" }, { prefix: "lower" }, { minimumDigits: 13 },
+      { nextValue: 0 }, { nextValue: 1.5 }, { expectedRevision: -1 }])
+      expect(() => validateNumberingIntent({ ...intent, ...change })).toThrow();
+    expect(request).not.toHaveBeenCalled();
   });
-
-  it("states that concurrency-safe uniqueness and no-reuse are unverified", () => {
-    const evidence = unverifiedNumberingConfigurationView();
-
-    expect(evidence.unavailableReason).toContain("atomically under concurrent meeting creates");
-    expect(evidence.unavailableReason).toContain("never reuses a sequence");
-    expect(evidence.unavailableReason).toContain("Tenant-authorized, versioned writes");
-    expect(evidence.unavailableReason).toContain("stable-ID retry");
-    expect(evidence.unavailableReason).toContain("durable readback, and audit");
-    expect(evidence.unavailableReason).toContain("disabled");
+  it("requires the exact receipt and authoritative readback, allowing allocated numbers", async () => {
+    request.mockResolvedValueOnce(response({ tenant_id: null, revision: 1, request_id: intent.requestId,
+      prefix: "MTG-", minimum_digits: 4, next_value: 7 }))
+      .mockResolvedValueOnce(response({ tenant_id: null, configured: true, revision: 1,
+        prefix: "MTG-", minimum_digits: 4, next_value: 9 }));
+    expect((await saveMeetingNumbering(intent)).next_value).toBe(9);
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body)).p_request_id).toBe(intent.requestId);
+    expect(request.mock.calls[1][0]).toContain("convay_meeting_numbering_read");
   });
-
-  it("combines the AD-08 and AD-09 guards without changing the approved page structure", () => {
-    expect(statusPage).toContain('title: "Statuses & Numbering"');
-    expect(statusPage).toContain('fc("prefix",       "Number Prefix")');
-    expect(statusPage).toContain('fc("format",       "Number Format")');
-    expect(statusPage).toContain("mobileCardMapping:");
-    expect(statusPage).toContain("filters:      BASE_FILTERS");
-    expect(statusPage).toContain("actions:      ROW_VIEW");
-    expect(statusPage).toContain('drawerTitle:  "Status & Numbering Config"');
-    expect(statusPage).toContain("drawerCols:   STATUS_NUMBERING_DRAWER_COLS");
-    expect(statusPage).toContain('entryBtn:  "Add Status Config"');
-    expect(statusPage).toContain("desc:  `${evidence.description} ${numbering.description}`");
-    expect(statusPage).toContain("dataError: unavailableReason");
-    expect(statusPage).toContain('dataErrorTitle: "Status and numbering configuration are unavailable"');
-    expect(statusPage).toContain("dataErrorDescription: unavailableReason");
+  it("rejects mismatched receipts and changed readback", async () => {
+    request.mockResolvedValueOnce(response({ tenant_id: null, revision: 1, request_id: "other" }));
+    await expect(saveMeetingNumbering(intent)).rejects.toThrow("not confirmed");
+    request.mockResolvedValueOnce(response({ tenant_id: null, revision: 1, request_id: intent.requestId,
+      prefix: "MTG-", minimum_digits: 4, next_value: 7 }))
+      .mockResolvedValueOnce(response({ tenant_id: null, configured: true, revision: 2,
+        prefix: "OTHER-", minimum_digits: 4, next_value: 7 }));
+    await expect(saveMeetingNumbering(intent)).rejects.toThrow("changed");
   });
-
-  it("preserves the shared fail-closed write disablement", () => {
-    const tableSource = readFileSync(
-      resolve(process.cwd(), "src/app/components/pages/GeneratedTablePage.tsx"),
-      "utf8",
-    );
-
-    expect(tableSource).toContain("disabled={Boolean(cfg.dataLoading || cfg.dataError)}");
+  it("rejects a response from another workspace", async () => {
+    request.mockResolvedValueOnce(response({ tenant_id: "foreign", configured: false, revision: 0 }));
+    await expect(readMeetingNumbering(null)).rejects.toThrow("Invalid");
   });
 });
