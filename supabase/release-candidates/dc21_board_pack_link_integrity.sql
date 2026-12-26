@@ -16,6 +16,10 @@ declare
   external_document text;
   version_count bigint;
 begin
+  if tg_op='UPDATE' and (old.entity_key='bms.doc.pack_links' or new.entity_key='bms.doc.pack_links')
+     and (new.entity_key is distinct from old.entity_key or new.record_id is distinct from old.record_id) then
+    raise exception 'Board pack link identity cannot change' using errcode='23514';
+  end if;
   if tg_op = 'DELETE' then
     if old.entity_key <> 'bms.doc.pack_links' then return old; end if;
     p := old.payload; t := old.tenant_id;
@@ -30,6 +34,9 @@ begin
       or new.payload->'document_id' is distinct from old.payload->'document_id'
       or new.tenant_id is distinct from old.tenant_id) then
     raise exception 'Board pack link association cannot change' using errcode='23514';
+  end if;
+  if tg_op<>'DELETE' and (p->>'id' is distinct from new.record_id or p->>'link_id' is distinct from new.record_id) then
+    raise exception 'Board pack link requires its exact record identity' using errcode='23514';
   end if;
   if jsonb_typeof(p->'board_pack_id') is distinct from 'string'
      or nullif(btrim(p->>'board_pack_id'),'') is null

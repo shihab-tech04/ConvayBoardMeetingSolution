@@ -212,6 +212,11 @@ for token in (at,bt,lt,anon):
     call(pack_registry,token,link_body,method="POST",expected=(401,403))
 call(pack_registry,rt,link_body,method="POST")
 assert call(link_path,rt)[0]["payload"]==link_payload
+# Reclassifying or renaming the row must not bypass the link guard.
+for change in ({"entity_key":"bms.documents"}, {"record_id":"forged-link"},
+               {"payload":{**link_payload,"link_id":"forged-link"}}):
+    call(link_path,rt,change,method="PATCH",expected=(400,403,409))
+    assert call(link_path,rt)[0]["payload"]==link_payload
 # Both record and display aliases identify the same pack. A second current
 # link must fail even when its ID and board-pack reference differ.
 for alias in (pack_id,pack_ref):
