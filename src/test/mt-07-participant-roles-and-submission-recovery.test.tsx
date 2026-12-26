@@ -515,7 +515,7 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
   it("capability-gating: falls back safely to applyBatch ONLY on structured PGRST202, never on generic 404", async () => {
     const intent = prepareSubmissionIntent({
       meetingId: "MTG-99",
-      tenantId: "tenant-1",
+      tenantId: null,
       actorUserId: "user-100",
       operations: dummyOps,
       childIds: dummyChildIds,
@@ -540,7 +540,7 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
     resetSubmissionCapabilityCache();
     const freshFallbackIntent = prepareSubmissionIntent({
       meetingId: "MTG-99-FRESH",
-      tenantId: "tenant-1",
+      tenantId: null,
       actorUserId: "user-100",
       operations: dummyOps,
       childIds: dummyChildIds,
@@ -568,13 +568,28 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
     expect(applyBatchSpy).toHaveBeenCalledWith(freshFallbackIntent.operations);
     expect(onRefreshRegistries).toHaveBeenCalled();
     expect(onVerifyReadback).toHaveBeenCalled();
-    expect(getSubmissionIntent("tenant-1", "user-100", "MTG-99-FRESH")).toBeNull();
+    expect(getSubmissionIntent(null, "user-100", "MTG-99-FRESH")).toBeNull();
+  });
+
+  it("never falls back to a global batch for a company-scoped submission", async () => {
+    const intent = prepareSubmissionIntent({
+      meetingId: "MTG-SCOPED", tenantId: "tenant-1", actorUserId: "user-100",
+      operations: dummyOps, childIds: dummyChildIds, rawValues: { meeting_title: "Scoped" },
+    });
+    const applyBatch = vi.spyOn(convayAuth, "applyBatch");
+    await expect(executeDurableMeetingSubmission({
+      intent, onVerifyReadback: vi.fn().mockResolvedValue(true),
+    })).rejects.toThrow(/No legacy batch was sent/i);
+    expect(convayAuth.authenticatedRequest).toHaveBeenCalledWith(
+      "/rest/v1/rpc/convay_apply_scoped_meeting_submission", expect.objectContaining({method:"POST"}),
+    );
+    expect(applyBatch).not.toHaveBeenCalled();
   });
 
   it("prevents concurrent in-flight submissions with the same requestId", async () => {
     const intent = prepareSubmissionIntent({
       meetingId: "MTG-99",
-      tenantId: "tenant-1",
+      tenantId: null,
       actorUserId: "user-100",
       operations: dummyOps,
       childIds: dummyChildIds,
@@ -603,7 +618,7 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
   it("persists failed status and error message on network failure for retry recovery", async () => {
     const intent = prepareSubmissionIntent({
       meetingId: "MTG-99",
-      tenantId: "tenant-1",
+      tenantId: null,
       actorUserId: "user-100",
       operations: dummyOps,
       childIds: dummyChildIds,
@@ -619,7 +634,7 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
       }),
     ).rejects.toThrow(/Network connection dropped/i);
 
-    const persisted = getSubmissionIntent("tenant-1", "user-100", "MTG-99");
+    const persisted = getSubmissionIntent(null, "user-100", "MTG-99");
     expect(persisted).not.toBeNull();
     expect(persisted?.status).toBe("failed");
     expect(persisted?.errorMessage).toBe("Network connection dropped");
@@ -820,7 +835,7 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
     // Verify exact RPC signatures sent to PostgREST
     expect(authReqSpy).toHaveBeenNthCalledWith(
       1,
-      "/rest/v1/rpc/convay_apply_meeting_submission",
+      "/rest/v1/rpc/convay_apply_scoped_meeting_submission",
       expect.objectContaining({ method: "POST" }),
     );
     const applySentBody = JSON.parse(String((authReqSpy.mock.calls[0][1] as RequestInit).body));
@@ -1021,7 +1036,7 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
   it("releases in-flight lock inside try/finally when storage persistence fails before dispatch", async () => {
     const intent = prepareSubmissionIntent({
       meetingId: "MTG-LOCK-1",
-      tenantId: "tenant-1",
+      tenantId: null,
       actorUserId: "user-100",
       operations: dummyOps,
       childIds: dummyChildIds,
@@ -1053,7 +1068,7 @@ describe("Durable Actor-Scoped Meeting Submission Intent & SQL-01 Integration", 
     });
     expect(receipt.success).toBe(true);
     expect(applyBatchSpy).toHaveBeenCalledTimes(1);
-    expect(getSubmissionIntent("tenant-1", "user-100", "MTG-LOCK-1")).toBeNull();
+    expect(getSubmissionIntent(null, "user-100", "MTG-LOCK-1")).toBeNull();
   });
 
   it("blocks legacy applyBatch fallback after any previously ambiguous submission even on PGRST202", async () => {

@@ -388,6 +388,7 @@ const inFlightMeetings = new Set<string>();
 // Capability cache for SQL-01 RPC availability (set false ONLY upon proven PGRST202 missing RPC)
 let sql01CapabilityCache: {
   applyRpcAvailable?: boolean;
+  applyScopedRpcAvailable?: boolean;
   readRpcAvailable?: boolean;
 } = {};
 
@@ -1470,8 +1471,10 @@ export interface ExecuteSubmissionOptions {
   intent: FrozenSubmissionIntent;
   onVerifyReadback: (intent: FrozenSubmissionIntent) => Promise<boolean>;
   onRefreshRegistries?: () => Promise<void>;
-  /** Tenant-scoped Studio scheduling cannot fall back to a legacy global write. */
+  /** Tenant-scoped submissions cannot fall back to a legacy global write. */
   requireAuthoritativeRpc?: boolean;
+  /** Verify the full canonical snapshot even when SQL returns child references. */
+  requireExactReadback?: boolean;
   /** Optional browser-tab identifier override for multi-tab concurrency tests. */
   tabId?: string;
   /** Optional cross-tab lease TTL override (defaults to 30s). */
@@ -1503,6 +1506,7 @@ export async function executeDurableMeetingSubmission(
     onVerifyReadback,
     onRefreshRegistries,
     requireAuthoritativeRpc = false,
+    requireExactReadback = false,
     tabId = CURRENT_TAB_ID,
     leaseTtlMs = DEFAULT_LEASE_TTL_MS,
   } = options;
@@ -1577,7 +1581,9 @@ export async function executeDurableMeetingSubmission(
     dispatchStarted = true;
 
     // ── 1. Capability-gated RPC Attempt: convay_apply_meeting_submission ────────
-    if (sql01CapabilityCache.applyRpcAvailable !== false) {
+    const applyCapability = effectiveTenantId ? "applyScopedRpcAvailable" : "applyRpcAvailable";
+    const applyRpc = effectiveTenantId ? "convay_apply_scoped_meeting_submission" : "convay_apply_meeting_submission";
+    if (sql01CapabilityCache[applyCapability] !== false) {
       let rpcRes: Response | undefined;
       try {
         const rpcPayload = {
@@ -1586,7 +1592,7 @@ export async function executeDurableMeetingSubmission(
           p_ops: intent.operations,
         };
         rpcRes = await convayAuth.authenticatedRequest(
-          "/rest/v1/rpc/convay_apply_meeting_submission",
+          "/rest/v1/rpc/" + applyRpc,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -1601,7 +1607,7 @@ export async function executeDurableMeetingSubmission(
           err,
         );
         if (classified.isMissingRpc) {
-          sql01CapabilityCache.applyRpcAvailable = false;
+          sql01CapabilityCache[applyCapability] = false;
         } else {
           // Never fallback after SQLSTATE, generic 404, 401/403/409/422/5xx, timeout, or ambiguous error
           throw classified.error;
@@ -1615,7 +1621,7 @@ export async function executeDurableMeetingSubmission(
           const verified = verifyCommittedReceipt(body, intent, effectiveTenantId, true);
           appliedCount = verified.appliedCount;
           confirmedViaRpc = true;
-          sql01CapabilityCache.applyRpcAvailable = true;
+          sql01CapabilityCache[applyCapability] = true;
         } else {
           const errBody: unknown = await rpcRes.json().catch(() => null);
           const classified = classifyRpcFailure(
@@ -1624,7 +1630,7 @@ export async function executeDurableMeetingSubmission(
             `Meeting submission RPC failed with status ${rpcRes.status}`,
           );
           if (classified.isMissingRpc) {
-            sql01CapabilityCache.applyRpcAvailable = false;
+            sql01CapabilityCache[applyCapability] = false;
           } else {
             throw classified.error;
           }
@@ -1635,12 +1641,13 @@ export async function executeDurableMeetingSubmission(
     // ── 2. Fallback to convayAuth.applyBatch ONLY when RPC proven unavailable via PGRST202
     //       AND there has never been a prior ambiguous attempt for this intent ──────────
     if (!confirmedViaRpc) {
-      if (requireAuthoritativeRpc) throw new Error("Authoritative tenant-scoped meeting submission is unavailable. No legacy batch was sent.");
       if (wasPreviouslyAmbiguous) {
         throw new Error(
           "Previous submission state is uncertain and idempotent SQL-01 recovery is unavailable. Legacy batch retry is blocked to prevent duplicate meeting records.",
         );
       }
+      if (requireAuthoritativeRpc || effectiveTenantId)
+        throw new Error("Authoritative tenant-scoped meeting submission is unavailable. No legacy batch was sent.");
       try {
         appliedCount = await convayAuth.applyBatch(intent.operations);
       } catch (batchErr: unknown) {
@@ -1722,7 +1729,7 @@ export async function executeDurableMeetingSubmission(
     }
 
     // Verify actual persisted parent + child records when read RPC is unavailable via PGRST202
-    if (!readbackChildRefsConfirmed) {
+    if (!readbackChildRefsConfirmed || requireExactReadback) {
       const verified = await onVerifyReadback(intent);
       if (!verified) {
         throw new Error(
