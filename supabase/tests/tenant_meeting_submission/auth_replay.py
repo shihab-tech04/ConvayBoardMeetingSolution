@@ -229,7 +229,8 @@ bad_req=rid(); bad_id="bad-"+rid()
 bad_ops=[{"entity_key":"bms.meetings","action":"create","payload":{"id":bad_id,"meeting_id":bad_id,
           "approval_status":"Draft","request_id":bad_req}},
          {"entity_key":"bms.participants","action":"create","payload":{"id":"bad-child-"+rid(),"meeting_id":meeting}}]
-rpc("convay_apply_scoped_meeting_submission",at,{"p_request_id":bad_req,"p_tenant_id":ta,"p_ops":bad_ops},expected=(403,))
+denied=rpc("convay_apply_scoped_meeting_submission",at,{"p_request_id":bad_req,"p_tenant_id":ta,"p_ops":bad_ops},expected=(400,))
+assert denied["code"]=="22023"
 assert call("/rest/v1/convay_entity_records?record_id=eq."+bad_id,at)==[]
 # The existing legacy path must remain usable by a separately authorized actor.
 legacy_req=rid(); legacy_id="legacy-"+rid()
