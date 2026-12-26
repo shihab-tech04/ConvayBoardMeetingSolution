@@ -286,3 +286,29 @@ end $$;
 REVOKE ALL ON FUNCTION public.convay_apply_scoped_meeting_submission(uuid,uuid,jsonb)
  FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.convay_apply_scoped_meeting_submission(uuid,uuid,jsonb) TO authenticated;
+
+-- The existing approval RPC is privileged. Bind its target to the same active
+-- company/legacy boundary used by meeting submissions before changing state.
+CREATE OR REPLACE FUNCTION convay_private.approve_meeting_request(
+ p_record_id text,p_approval_remark text DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $$
+DECLARE m public.convay_entity_records%ROWTYPE; approved_payload jsonb;
+ clean_remark text:=nullif(btrim(coalesce(p_approval_remark,'')),'');
+BEGIN
+ IF auth.uid() IS NULL OR convay_private.has_permission('mtg_approve') IS NOT TRUE THEN
+  RAISE EXCEPTION 'Meeting approval permission required' USING errcode='42501'; END IF;
+ IF nullif(btrim(coalesce(p_record_id,'')),'') IS NULL THEN
+  RAISE EXCEPTION 'A meeting ID is required' USING errcode='22023'; END IF;
+ SELECT * INTO m FROM public.convay_entity_records
+ WHERE entity_key='bms.meetings' AND record_id=btrim(p_record_id) FOR UPDATE NOWAIT;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Meeting unavailable' USING errcode='42501'; END IF;
+ PERFORM convay_private.premeeting_actor(m.tenant_id,'mtg_approve');
+ IF lower(btrim(coalesce(m.payload->>'approval_status',''))) <> 'pending approval' THEN
+  RAISE EXCEPTION 'Meeting is no longer pending approval' USING errcode='40001'; END IF;
+ approved_payload:=jsonb_set(m.payload,'{approval_status}',to_jsonb('Approved'::text),true);
+ IF clean_remark IS NOT NULL THEN
+  approved_payload:=jsonb_set(approved_payload,'{approval_remark}',to_jsonb(clean_remark),true); END IF;
+ UPDATE public.convay_entity_records SET payload=approved_payload
+ WHERE entity_key='bms.meetings' AND record_id=m.record_id AND tenant_id IS NOT DISTINCT FROM m.tenant_id;
+ RETURN approved_payload;
+END $$;

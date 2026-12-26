@@ -162,7 +162,7 @@ INSERT INTO public.user_profiles(user_id,username,display_name,account_role,acco
 INSERT INTO public.convay_roles(id,name,description) VALUES ('{role}','Scoped meeting fixture','Disposable Auth test');
 INSERT INTO public.convay_role_permissions(role_id,permission_id)
  VALUES ('{role}','mtg_view'),('{role}','mtg_create'),('{role}','mtg_update'),
- ('{role}','mtg_participants'),('{role}','mtg_rsvp');
+ ('{role}','mtg_participants'),('{role}','mtg_rsvp'),('{role}','mtg_approve');
 INSERT INTO public.convay_user_roles(user_id,role_id,assigned_by)
  VALUES ('{a['id']}','{role}','{root['id']}'),('{b['id']}','{role}','{root['id']}');
 NOTIFY pgrst,'reload schema';
@@ -213,6 +213,14 @@ update_args={"p_request_id":update_req,"p_tenant_id":ta,"p_ops":updated}
 assert rpc("convay_apply_scoped_meeting_submission",at,update_args)["state"]=="committed"
 assert rpc("convay_apply_scoped_meeting_submission",at,update_args)["replayed"] is True
 rpc("convay_apply_scoped_meeting_submission",bt,update_args,expected=(401,403))
+# The privileged approval RPC must enforce the same company boundary.
+approval_req=rid(); approval_id="approval-"+rid()
+approval_ops=[{"entity_key":"bms.meetings","action":"create","payload":{
+    "id":approval_id,"meeting_id":approval_id,"approval_status":"Pending Approval","request_id":approval_req}}]
+assert rpc("convay_apply_scoped_meeting_submission",at,{"p_request_id":approval_req,"p_tenant_id":ta,"p_ops":approval_ops})["state"]=="committed"
+rpc("convay_approve_meeting",bt,{"p_record_id":approval_id},expected=(403,))
+assert rpc("convay_approve_meeting",at,{"p_record_id":approval_id,"p_approval_remark":"Reviewed"})["approval_status"]=="Approved"
+rpc("convay_approve_meeting",at,{"p_record_id":approval_id},expected=(400,409,500))
 # A direct insert with a valid tenant membership is still denied.
 forged="direct-"+rid()
 call("/rest/v1/convay_entity_records",at,{"entity_key":"bms.meetings","record_id":forged,"tenant_id":ta,
