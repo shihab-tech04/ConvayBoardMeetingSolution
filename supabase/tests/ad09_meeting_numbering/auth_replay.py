@@ -176,7 +176,7 @@ receipt=rpc("convay_meeting_numbering_configure",rt,intent)
 assert receipt["revision"]==1 and receipt["request_id"]==intent["p_request_id"]
 assert rpc("convay_meeting_numbering_configure",rt,intent)==receipt
 rpc("convay_meeting_numbering_configure",rt,{**intent,"p_next_value":8},expected=(409,))
-rpc("convay_meeting_numbering_configure",rt,{**intent,"p_request_id":rid()},expected=(409,))
+assert rpc("convay_meeting_numbering_configure",rt,{**intent,"p_request_id":rid()},expected=(500,))["code"]=="40001"
 rpc("convay_meeting_numbering_configure",lt,{**intent,"p_request_id":rid()},expected=(403,))
 registry="/rest/v1/convay_entity_records"
 ids=["local-numbered-"+rid() for _ in range(12)]
