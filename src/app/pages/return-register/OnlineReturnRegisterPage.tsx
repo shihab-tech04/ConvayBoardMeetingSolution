@@ -1418,16 +1418,21 @@ export function OnlineReturnRegisterPage() {
       const draftOrg = leadership.names.organizer;
       const relationships = normalizeDraftRelationships(values, !existingDraftId);
       const draftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
+      const savedSnapshot = draftTarget ? await readCurrentDraft(draftTarget.recordId,draftTarget.meetingId) : undefined;
+      if (savedSnapshot) assertResumedDraftRevision(savedSnapshot,values.draft_revision);
       const pendingNewMeetingId =
         typeof values._pending_meeting_id === "string" && values._pending_meeting_id.trim()
           ? values._pending_meeting_id.trim()
           : "";
       const templateContext = values._template_context && typeof values._template_context === "object"
         ? values._template_context as Record<string, unknown> : undefined;
-      const tenantId = typeof values.tenant_id === "string" && values.tenant_id.trim()
+      const requestedTenantId = typeof values.tenant_id === "string" && values.tenant_id.trim()
         ? values.tenant_id.trim()
         : typeof templateContext?.tenant_id === "string" && templateContext.tenant_id.trim()
           ? templateContext.tenant_id.trim() : null;
+      if (savedSnapshot && requestedTenantId && savedSnapshot.tenantId !== requestedTenantId)
+        throw new Error("The saved draft belongs to a different company context. Reopen it.");
+      const tenantId = savedSnapshot?.tenantId ?? requestedTenantId;
       const actorId = typeof currentUser?.id === "string" ? currentUser.id.trim() : "";
       if (tenantId && !actorId) throw new Error("Verify your authenticated session before saving a company draft.");
       const templateScope = {
@@ -1491,8 +1496,6 @@ export function OnlineReturnRegisterPage() {
         updated_at: now,
       };
 
-      const savedSnapshot = draftTarget ? await readCurrentDraft(draftTarget.recordId,draftTarget.meetingId) : undefined;
-      if (savedSnapshot) assertResumedDraftRevision(savedSnapshot,values.draft_revision);
       if (draftTarget && savedSnapshot) {
         batch.push({ entity_key: "bms.meetings", action: "update", record_id: draftTarget.recordId, payload: meetingPayload });
         savedSnapshot.participants.forEach(l => batch.push({ entity_key: "bms.meetingParticipantLinks", action: "delete", record_id: l.id }));
@@ -1572,7 +1575,7 @@ export function OnlineReturnRegisterPage() {
           },
         });
         await executeDurableMeetingSubmission({
-          intent, requireAuthoritativeRpc: true,
+          intent, requireAuthoritativeRpc: true, requireExactReadback: true,
           onVerifyReadback: async frozen => {
             const verified = await readCurrentDraft(draftTarget?.recordId ?? frozen.meetingId, frozen.meetingId, false);
             if (verified.tenantId !== tenantId || (verified.meeting as unknown as Record<string, unknown>).request_id !== frozen.requestId) return false;
@@ -1768,6 +1771,10 @@ export function OnlineReturnRegisterPage() {
       const draftTarget = currentDraftTarget;
       const savedSnapshot = draftTarget ? await readCurrentDraft(draftTarget.recordId,draftTarget.meetingId) : undefined;
       if (savedSnapshot) {
+        if (savedSnapshot.tenantId !== explicitTenantId) {
+          toast.error("The saved draft belongs to a different company context. Reopen it.");
+          return false;
+        }
         assertResumedDraftRevision(savedSnapshot,values.draft_revision);
         const persistedBlocker = meetingApprovalSchedulingBlocker(
           values,
@@ -2098,6 +2105,7 @@ export function OnlineReturnRegisterPage() {
       await executeDurableMeetingSubmission({
         intent,
         requireAuthoritativeRpc: Boolean(explicitTenantId) || studioAgendaBindings.length > 0,
+        requireExactReadback: Boolean(explicitTenantId),
         onRefreshRegistries: async () => {
           await Promise.all([
             registry.refresh?.(), participantLinkRegistry.refresh?.(),

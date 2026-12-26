@@ -159,8 +159,10 @@ export class Sql01BehavioralEngine {
         return sqlErrorResponse("42501", "JWT required", 401);
       }
 
-      if (url.pathname.endsWith("/rest/v1/rpc/convay_apply_meeting_submission")) {
+      const scopedApply = url.pathname.endsWith("/rest/v1/rpc/convay_apply_scoped_meeting_submission");
+      if (scopedApply || url.pathname.endsWith("/rest/v1/rpc/convay_apply_meeting_submission")) {
         const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        if (scopedApply && !body.p_tenant_id) return sqlErrorResponse("42501", "Company scope required", 403);
         const keys = Object.keys(body).sort();
         if (JSON.stringify(keys) !== JSON.stringify(["p_ops", "p_request_id", "p_tenant_id"])) {
           return sqlErrorResponse(

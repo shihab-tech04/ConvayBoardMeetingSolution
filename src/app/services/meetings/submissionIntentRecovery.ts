@@ -1471,8 +1471,10 @@ export interface ExecuteSubmissionOptions {
   intent: FrozenSubmissionIntent;
   onVerifyReadback: (intent: FrozenSubmissionIntent) => Promise<boolean>;
   onRefreshRegistries?: () => Promise<void>;
-  /** Tenant-scoped Studio scheduling cannot fall back to a legacy global write. */
+  /** Tenant-scoped submissions cannot fall back to a legacy global write. */
   requireAuthoritativeRpc?: boolean;
+  /** Verify the full canonical snapshot even when SQL returns child references. */
+  requireExactReadback?: boolean;
   /** Optional browser-tab identifier override for multi-tab concurrency tests. */
   tabId?: string;
   /** Optional cross-tab lease TTL override (defaults to 30s). */
@@ -1504,6 +1506,7 @@ export async function executeDurableMeetingSubmission(
     onVerifyReadback,
     onRefreshRegistries,
     requireAuthoritativeRpc = false,
+    requireExactReadback = false,
     tabId = CURRENT_TAB_ID,
     leaseTtlMs = DEFAULT_LEASE_TTL_MS,
   } = options;
@@ -1638,12 +1641,13 @@ export async function executeDurableMeetingSubmission(
     // ── 2. Fallback to convayAuth.applyBatch ONLY when RPC proven unavailable via PGRST202
     //       AND there has never been a prior ambiguous attempt for this intent ──────────
     if (!confirmedViaRpc) {
-      if (requireAuthoritativeRpc || effectiveTenantId) throw new Error("Authoritative tenant-scoped meeting submission is unavailable. No legacy batch was sent.");
       if (wasPreviouslyAmbiguous) {
         throw new Error(
           "Previous submission state is uncertain and idempotent SQL-01 recovery is unavailable. Legacy batch retry is blocked to prevent duplicate meeting records.",
         );
       }
+      if (requireAuthoritativeRpc || effectiveTenantId)
+        throw new Error("Authoritative tenant-scoped meeting submission is unavailable. No legacy batch was sent.");
       try {
         appliedCount = await convayAuth.applyBatch(intent.operations);
       } catch (batchErr: unknown) {
@@ -1725,7 +1729,7 @@ export async function executeDurableMeetingSubmission(
     }
 
     // Verify actual persisted parent + child records when read RPC is unavailable via PGRST202
-    if (!readbackChildRefsConfirmed) {
+    if (!readbackChildRefsConfirmed || requireExactReadback) {
       const verified = await onVerifyReadback(intent);
       if (!verified) {
         throw new Error(

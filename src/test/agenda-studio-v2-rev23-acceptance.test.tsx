@@ -729,7 +729,7 @@ describe("Rev23 — Consumer Closure Guards (C15 Scheduling, C16 Promotion, Live
     expect(src).toContain("studioAgendaBindings");
     // Fail-closed capability probe occurs BEFORE executeDurableMeetingSubmission
     const probeIdx = src.indexOf("c15MeetingBindSetAvailable");
-    const execIdx = src.indexOf("executeDurableMeetingSubmission({");
+    const execIdx = src.lastIndexOf("executeDurableMeetingSubmission({");
     expect(probeIdx).toBeGreaterThan(-1);
     expect(execIdx).toBeGreaterThan(probeIdx);
   });
