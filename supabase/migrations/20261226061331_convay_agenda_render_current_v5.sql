@@ -33,5 +33,5 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'No complete Agenda print certification pair matches the built renderer image';
   END IF;
-END
+END;
 $migration$;
