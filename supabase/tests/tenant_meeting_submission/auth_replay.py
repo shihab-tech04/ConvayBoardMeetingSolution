@@ -170,7 +170,7 @@ NOTIFY pgrst,'reload schema';
 rt,at,bt,lt=(login(u) for u in (root,a,b,legacy))
 for attempt in range(30):
     try:
-        rpc("convay_tenant_admin",rt,{"p_action":"list","p_request_id":rid()})
+        rpc("convay_meeting_numbering_scopes",rt,{})
         break
     except AssertionError:
         if attempt==29: raise
