@@ -7,7 +7,8 @@ import type { ColDef } from "./modulePageUtils";
 // ─── Meeting Details ─────────────────────────────────────────────────────────
 export const MEETING_DRAWER_COLS: ColDef[] = [
   dg("Overview", [
-    { key: "meeting_id",       label: "Reference" },
+    { key: "meeting_id",       label: "Record ID" },
+    { key: "meeting_reference", label: "Meeting reference" },
     { key: "meeting_title",    label: "Title" },
     { key: "meeting_type",     label: "Type" },
     { key: "committee",        label: "Governance Body" },

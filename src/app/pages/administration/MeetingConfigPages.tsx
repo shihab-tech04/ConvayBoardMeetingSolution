@@ -36,7 +36,7 @@ import { createVersionedQuorumRule, deactivateQuorumRule, type VersionedQuorumRu
 import { unverifiedVotingMethodsView } from "./votingMethodsEvidence";
 import { VotingPolicyDraftPanel } from "./VotingPolicyDraftPanel";
 import { unverifiedStatusConfigurationView } from "./statusConfigurationEvidence";
-import { unverifiedNumberingConfigurationView } from "./numberingConfigurationEvidence";
+import { MeetingNumberingPanel } from "./MeetingNumberingPanel";
 
 // ─── Status and numbering drawer schema ──────────────────────────────────────
 
@@ -318,12 +318,11 @@ export function VotingMethodsPage() {
 
 export function StatusesNumberingPage() {
   const evidence = unverifiedStatusConfigurationView();
-  const numbering = unverifiedNumberingConfigurationView();
-  const unavailableReason = `${evidence.unavailableReason} ${numbering.unavailableReason}`;
+  const unavailableReason = evidence.unavailableReason;
 
   const cfg: PageCfg = {
     title: "Statuses & Numbering",
-    desc:  `${evidence.description} ${numbering.description}`,
+    desc:  evidence.description,
     cols: [
       fc("config_id",    "Config ID"),
       fc("entity_type",  "Entity Type"),
@@ -356,5 +355,5 @@ export function StatusesNumberingPage() {
     searchPlaceholder: "Search statuses and numbering",
   };
 
-  return <GenPage cfg={cfg} />;
+  return <><MeetingNumberingPanel /><GenPage cfg={cfg} /></>;
 }
