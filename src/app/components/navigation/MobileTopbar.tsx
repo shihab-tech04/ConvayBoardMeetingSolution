@@ -54,6 +54,7 @@ export function MobileTopbar({ onMenuToggle, onSignOut }: MobileTopbarProps) {
     <header className="mobile-topbar">
       {/* Left: Hamburger */}
       <button
+        type="button"
         onClick={onMenuToggle}
         className="mobile-topbar__menu-btn"
         aria-label="Toggle navigation"
@@ -75,7 +76,7 @@ export function MobileTopbar({ onMenuToggle, onSignOut }: MobileTopbarProps) {
             />
           </div>
         ) : (
-          <span className="mobile-topbar__system-name">Convay Board Meeting</span>
+          <p className="mobile-topbar__system-name">Convay Board Meeting</p>
         )}
       </div>
 
@@ -84,6 +85,7 @@ export function MobileTopbar({ onMenuToggle, onSignOut }: MobileTopbarProps) {
         {/* Notification bell */}
         <div className="mobile-topbar__notification-wrapper" ref={notificationRef}>
           <button
+            type="button"
             onClick={() => setNotificationPanelOpen((o) => !o)}
             className="mobile-topbar__notification-button"
             aria-label={
@@ -95,9 +97,9 @@ export function MobileTopbar({ onMenuToggle, onSignOut }: MobileTopbarProps) {
             <Bell size={18} strokeWidth={1.75} className="mobile-topbar__notification-button-icon" aria-hidden="true" />
             {unreadCount > 0 && (
               unreadCount > 9 ? (
-                <span className="mobile-topbar__notification-badge">
+                <p className="mobile-topbar__notification-badge">
                   {unreadCount > 99 ? "99+" : unreadCount}
-                </span>
+                </p>
               ) : (
                 <span className="mobile-topbar__notification-dot" aria-hidden="true" />
               )
@@ -128,13 +130,14 @@ export function MobileTopbar({ onMenuToggle, onSignOut }: MobileTopbarProps) {
         {/* User profile */}
         <div className="mobile-topbar__profile-wrapper" ref={profileRef}>
           <button
+            type="button"
             onClick={() => setProfileDropdownOpen((o) => !o)}
             className="mobile-topbar__profile-button"
             aria-label={`User profile: ${currentUser.name}, ${currentUser.designation}`}
             aria-expanded={profileDropdownOpen}
           >
             <div className="mobile-topbar__profile-avatar">
-              <span>{currentUser.shortName}</span>
+              <p>{currentUser.shortName}</p>
             </div>
           </button>
           {profileDropdownOpen && (

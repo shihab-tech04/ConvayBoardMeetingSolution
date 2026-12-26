@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 
 const sql=readFileSync(
-  "supabase/migrations/20261124041000_convay_tenant_registry_storage_boundary.sql",
+  "supabase/migrations/20261124041253_convay_tenant_registry_storage_boundary.sql",
   "utf8",
 );
 

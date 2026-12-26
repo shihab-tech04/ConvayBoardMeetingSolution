@@ -172,7 +172,7 @@ function ScopedCompanyWorkspace({allowedIds,allowedKey,canUse}:{
       </div>
     </section>}
     {canUse&&profile&&profile.company.id===selectedId&&<div style={{display:"grid",
-      gridTemplateColumns:"repeat(auto-fit,minmax(270px,1fr))",gap:16,marginTop:16}}>
+      gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,250px),1fr))",gap:16,marginTop:16}}>
       <section style={surface} aria-label="Company profile and subscription">
         <h2 style={{fontSize:17,fontWeight:650}}>{profile.company.display_name}</h2>
         <p style={{...note,marginTop:10}}>Company lifecycle: <strong>{profile.company.lifecycle_state}</strong></p>
@@ -183,7 +183,7 @@ function ScopedCompanyWorkspace({allowedIds,allowedKey,canUse}:{
       </section>
       <section style={surface} aria-label="Company members">
         <h2 style={{fontSize:17,fontWeight:650}}>Company users ({profile.members.length})</h2>
-        <p style={{...note,marginTop:8}}>Add an existing verified Convay user as a member. Company Super Admin appointments and new email invitations are handled by the Platform Super Admin.</p>
+        <p style={{...note,marginTop:8}}>Add an existing verified Convay user. New email invites are managed by Platform Super Admin.</p>
         <div style={{marginTop:14}}>
           <AppTextField id="my-company-member-email" label="Verified user email" required
             value={email} disabled={working||loading}

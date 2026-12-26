@@ -567,6 +567,8 @@ async (page) => {
   // 5. Real Dark Mode toggle via Topbar Appearance Settings + Token contract check (R08)
   await page.getByRole("button", { name: "Appearance settings" }).click();
   await page.getByRole("button", { name: /Dark Mode/i }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog", { name: "Appearance Settings" }).waitFor({ state: "hidden", timeout: 5000 });
   await page.waitForTimeout(200);
   const darkTokens = await page.evaluate(() => {
     const cs = getComputedStyle(document.documentElement);
@@ -601,6 +603,8 @@ async (page) => {
   // Restore Light theme (Indigo Blue) before All Meetings flow
   await page.getByRole("button", { name: "Appearance settings" }).click();
   await page.getByRole("button", { name: /Indigo Blue/i }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog", { name: "Appearance Settings" }).waitFor({ state: "hidden", timeout: 5000 });
   await page.waitForTimeout(150);
 
   // 6. All Meetings — Quick Meeting OFF, Error+Retry, Classic & Custom Creation + Draft Save + Readback (R05/R07)

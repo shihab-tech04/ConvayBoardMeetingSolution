@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import { convayAuth } from "../services/supabase/convayAuth";
+import { bindEntityWorkspace, entityWorkspace } from "./entityRecordScope";
 
 export interface EntityRecord {
   id: string;
@@ -84,7 +85,7 @@ export function createEntityRegistry<T extends { id: string }>(
       return [
         ...custom.filter(x => !oldIds.has(x.id)),
         ...mockData.map(x => byId.get(x.id) ?? x),
-      ];
+      ].map(x => bindEntityWorkspace(x, null));
     }
     function save(items: T[]) {
       localStorage.setItem(storageKey, JSON.stringify(items));
@@ -164,11 +165,11 @@ export function createEntityRegistry<T extends { id: string }>(
             typeof x.record_id === "string" && x.record_id.trim()
               ? x.record_id.trim()
               : x.payload.id;
-          return {
+          return bindEntityWorkspace({
             ...x.payload,
             id: canonicalId,
             ...(storageKey === "bms.agenda" && x.updated_at ? { updated_at: x.updated_at } : {}),
-          };
+          }, x.tenant_id);
         });
         state.versions = new Map(
           result.records.map((x) => [
@@ -225,6 +226,7 @@ export function createEntityRegistry<T extends { id: string }>(
       const full = action === "update" ? { ...previous!, ...patch, id: item.id } :
         action === "create" ? item as T : { id: item.id } as T;
       const result = await convayAuth.registry<T>(storageKey, action, full, revision);
+      if (action === "update") bindEntityWorkspace(full, entityWorkspace(previous));
       // An already-sent network request can finish, but must never update the
       // following account's cached records or report an accepted UI mutation.
       if (!isCurrent()) return false;

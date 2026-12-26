@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { Palette, X } from "lucide-react";
 import { ThemeOptionCard, type ThemeId, type ThemeConfig } from "./ThemeOptionCard";
@@ -21,10 +21,19 @@ export function AppearanceSettingsPanel({ onClose, isMobile }: AppearanceSetting
   const { themeId, fontId, fontSizeId } = useSettings();
   const { setThemeId, setFontId, setFontSizeId } = useAppearance();
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const panelContent = (
     <div
       role="dialog"
       aria-label="Appearance Settings"
+      aria-modal={isMobile ? "true" : undefined}
       className={`${isMobile ? "mobile-modal-wrapper mobile-modal-drawer" : ""} appearance-panel ${isMobile ? "appearance-panel--mobile" : "appearance-panel--desktop"}`}
     >
       {/* Fixed header */}
@@ -33,11 +42,12 @@ export function AppearanceSettingsPanel({ onClose, isMobile }: AppearanceSetting
           <div className="modal-form-header__icon">
             <Palette size={14} strokeWidth={2} />
           </div>
-          <span className="text-[14px] font-semibold text-[var(--color-text-primary)]">
+          <h2 className="text-[0.875rem] font-semibold text-[var(--color-text-primary)] m-0">
             Appearance
-          </span>
+          </h2>
         </div>
         <button
+          type="button"
           onClick={onClose}
           className={`${isMobile ? "mobile-modal-close" : ""} modal-form-header__close`}
           aria-label="Close appearance panel"
@@ -88,7 +98,7 @@ export function AppearanceSettingsPanel({ onClose, isMobile }: AppearanceSetting
         </div>
 
         <div className="pt-1 pb-1">
-          <p className="text-[12px] leading-relaxed text-[var(--color-text-secondary)]">
+          <p className="text-[0.75rem] leading-relaxed text-[var(--color-text-secondary)]">
             Changes apply immediately across the application.
           </p>
         </div>

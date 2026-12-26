@@ -5,19 +5,21 @@ const source = readFileSync(
   "src/app/pages/governance/OrganizationStructurePage.tsx",
   "utf8",
 );
-const wizard = source.slice(
-  source.indexOf("function UnitFormModal("),
-  source.indexOf("// ── Filter panel"),
+const wizard = readFileSync(
+  "src/app/pages/governance/components/UnitFormModal.tsx",
+  "utf8",
 );
 
 describe("GV-01 approved UI parity with shared Convay page/form components", () => {
   it("uses the existing full-page AppModal and its five-step wizard, not a private overlay", () => {
+    expect(source).toContain('from "./components/UnitFormModal"');
+    expect(source).toContain("<UnitFormModal");
     expect(wizard).toContain("<AppModal");
     expect(wizard).toContain("fullPage");
     expect(wizard).toContain("steps={FORM_STEPS}");
     expect(wizard).toContain("currentStep={step}");
     expect(wizard).not.toContain("return createPortal(");
-    expect(source).toContain('const FORM_STEPS = ["Unit Type", "Basic Info", "Parent & Path", "Leadership", "Review"]');
+    expect(wizard).toContain('const FORM_STEPS = ["Unit Type", "Basic Info", "Parent & Path", "Leadership", "Review"]');
   });
 
   it("uses existing form section cards and the approved responsive two-column grid", () => {

@@ -109,8 +109,8 @@
 .app-modal-close,
 .mobile-modal-close,
 .modal-form-header__close {
-  width: 32px;
-  height: 32px;
+  width: 2rem;
+  height: 2rem;
   border-radius: var(--radius-sm);
   border: none;
   background: transparent;
@@ -133,7 +133,7 @@
 .mobile-modal-body {
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: 20px 24px;
+  padding: 1.25rem 1.5rem;
 }
 
 .app-modal-body--flush {
@@ -147,13 +147,13 @@
 .app-modal-footer,
 .mobile-modal-footer,
 .modal-form-footer {
-  padding: 14px 24px;
+  padding: 0.875rem 1.5rem;
   border-top: 1px solid var(--color-border);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 0.625rem;
   flex-shrink: 0;
   background: var(--color-surface);
 }
@@ -176,8 +176,8 @@
 .crm-stepper {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 24px;
+  gap: 0.75rem;
+  padding: 0.75rem 1.5rem;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-background-subtle);
   flex-wrap: wrap;
@@ -186,16 +186,16 @@
 .crm-stepper__node {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 0.5rem;
 }
 
 .crm-stepper__dot {
-  width: 24px;
-  height: 24px;
+  width: 1.5rem;
+  height: 1.5rem;
   border-radius: 999px;
   background: var(--color-surface-secondary);
   border: 1px solid var(--color-border-strong);
-  font-size: 12px;
+  font-size: var(--text-caption-size);
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -215,7 +215,7 @@
 }
 
 .crm-stepper__label {
-  font-size: 13px;
+  font-size: var(--text-body-sm-size);
   font-weight: 500;
   color: var(--color-text-secondary);
 }
@@ -229,7 +229,7 @@
 .crm-body {
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: 20px 24px;
+  padding: 1.25rem 1.5rem;
 }
 
 .crm-body--center {

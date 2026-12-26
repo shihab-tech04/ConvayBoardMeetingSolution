@@ -7,10 +7,10 @@ import {
 import type { GovernanceBody } from "../app/data/boardMeetingData";
 
 const migration = readFileSync(
-  "supabase/migrations/20261123101000_convay_quorum_snapshot_safeupdate.sql", "utf8",
+  "supabase/migrations/20261123094219_convay_quorum_snapshot_safeupdate.sql", "utf8",
 );
 const previousGuard = readFileSync(
-  "supabase/migrations/20261123065000_convay_versioned_governance_quorum_rules.sql", "utf8",
+  "supabase/migrations/20261123061513_convay_versioned_governance_quorum_rules.sql", "utf8",
 );
 
 const body = {

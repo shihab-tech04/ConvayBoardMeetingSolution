@@ -41,7 +41,7 @@ describe("AR-12 — Resolution Register SQL-backed list accuracy", () => {
     expect(buildResolutionRegisterFilters([resolution]).filter(f => f.type === "date").map(f => f.key)).toEqual(["from", "to"]);
   });
   it("reports loading, error and retry without false zero totals", () => {
-    expect(resolutionSection).toContain("filters: buildResolutionRegisterFilters(rows)");
+    expect(resolutionSection).toContain("filters: withRegisterOptions(buildResolutionRegisterFilters(rows), registry.options)");
     expect(resolutionSection).toContain("dataLoading: registry.loading");
     expect(resolutionSection).toContain("dataError: registry.error");
     expect(resolutionSection).toContain("onDataRetry: registry.refresh");

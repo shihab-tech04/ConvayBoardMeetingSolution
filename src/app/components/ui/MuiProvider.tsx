@@ -14,32 +14,37 @@ function buildMuiTheme(isDark: boolean) {
     palette: {
       mode: isDark ? "dark" : "light",
     },
+    typography: {
+      fontFamily: "var(--font-family-base)",
+    },
     components: {
       MuiPaper: {
         styleOverrides: {
           root: {
             border: "1px solid var(--color-border)",
             boxShadow: "var(--shadow-md, 0 4px 16px rgba(0,0,0,0.08))",
-            borderRadius: "var(--radius-md, 8px)",
+            borderRadius: "var(--radius-md, 0.5rem)",
             backgroundColor: isDark ? "var(--color-surface-raised, #272B36)" : "var(--color-surface)",
             backgroundImage: "none",
             color: "var(--color-text-primary)",
+            fontFamily: "var(--font-family-base)",
           },
         },
       },
       MuiMenu: {
         styleOverrides: {
-          paper: { marginTop: "4px" },
-          list: { padding: "4px" },
+          paper: { marginTop: "0.25rem" },
+          list: { padding: "0.25rem" },
         },
       },
       MuiMenuItem: {
         styleOverrides: {
           root: {
-            fontSize: "13px",
+            fontFamily: "var(--font-family-base)",
+            fontSize: "0.8125rem",
             color: "var(--color-text-primary)",
-            borderRadius: "var(--radius-sm, 6px)",
-            minHeight: "36px",
+            borderRadius: "var(--radius-sm, 0.375rem)",
+            minHeight: "2.25rem",
             "&:hover": {
               backgroundColor: "var(--color-primary-alpha-6)",
               color: "var(--color-primary)",
@@ -57,10 +62,11 @@ function buildMuiTheme(isDark: boolean) {
       MuiOutlinedInput: {
         styleOverrides: {
           root: {
-            borderRadius: "var(--radius-md, 8px)",
+            fontFamily: "var(--font-family-base)",
+            borderRadius: "var(--radius-md, 0.5rem)",
             backgroundColor: isDark ? "var(--color-input-background, #20232D)" : "var(--color-surface)",
             color: "var(--color-text-primary)",
-            fontSize: "14px",
+            fontSize: "0.875rem",
             "&:hover .MuiOutlinedInput-notchedOutline": {
               borderColor: isDark ? "var(--color-border-strong, #4A5060)" : "var(--color-primary)",
             },
@@ -76,8 +82,9 @@ function buildMuiTheme(isDark: boolean) {
       MuiInputLabel: {
         styleOverrides: {
           root: {
+            fontFamily: "var(--font-family-base)",
             color: "var(--color-text-secondary)",
-            fontSize: "14px",
+            fontSize: "0.875rem",
             "&.Mui-focused": { color: "var(--color-primary)" },
             "&.Mui-error": { color: "var(--color-error)" },
           },
@@ -86,7 +93,8 @@ function buildMuiTheme(isDark: boolean) {
       MuiFormHelperText: {
         styleOverrides: {
           root: {
-            fontSize: "12px",
+            fontFamily: "var(--font-family-base)",
+            fontSize: "0.75rem",
             marginLeft: 0,
             color: "var(--color-text-secondary)",
             "&.Mui-error": { color: "var(--color-error)" },

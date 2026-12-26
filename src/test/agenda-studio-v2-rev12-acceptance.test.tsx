@@ -581,6 +581,17 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
         return { ok: false as const, code: "UNKNOWN_COMMIT", message: "pending", retryable: false };
       }),
       invoke: vi.fn(async (op, req) => {
+        if (op === "recipients_search") {
+          const kind = (req.args as { kind?: string })?.kind;
+          const eligible = kind === "to" ? sampleUsers.filter((u) => u.id === "USR-CHK-1") : sampleUsers;
+          return {
+            ok: true as const,
+            request_id: req.request_id,
+            operation: op,
+            revision: null,
+            data: { recipients: eligible.map((u) => ({ user_id: u.id, name: u.name, role: u.role })), cursor: null },
+          };
+        }
         if (op === "draft_read") {
           return {
             ok: true as const,
@@ -847,7 +858,15 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
 
     const archiveBtn = screen.getByRole("button", { name: AGENDA_STUDIO_COPY.en.review.archiveAgenda });
     fireEvent.click(archiveBtn);
+    expect(onArchiveAgenda).not.toHaveBeenCalled();
+    const archiveDialog = screen.getByRole("dialog", { name: AGENDA_STUDIO_COPY.en.review.archiveAgenda });
+    const archiveReason = within(archiveDialog).getByRole("textbox", { name: "Archive reason" });
+    const confirmArchive = within(archiveDialog).getByRole("button", { name: AGENDA_STUDIO_COPY.en.review.archiveAgenda });
+    expect(confirmArchive).toBeDisabled();
+    fireEvent.change(archiveReason, { target: { value: "Completed test agenda" } });
+    fireEvent.click(confirmArchive);
     expect(onArchiveAgenda).toHaveBeenCalledTimes(1);
+    expect(onArchiveAgenda).toHaveBeenCalledWith("Completed test agenda");
 
     // Switch to Versions tab & click v1 -> triggers onFetchExactHistoricalSnapshot and shows error banner on failure
     fireEvent.click(screen.getByRole("tab", { name: /^Versions/i }));
@@ -859,6 +878,40 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
     expect(await screen.findByTestId("historical-snapshot-server-error-banner")).toHaveTextContent(
       "Server snapshot verification failed for v1",
     );
+  });
+
+  it("shows the live archive state and restore action while preserving the approved snapshot", () => {
+    const baseRoot = makeStudioRoot({ approval_status: "Approved" });
+    const child = makeStudioChild({ approval_status: "Approved" });
+    const root: AgendaExtendedSubmission = {
+      ...baseRoot,
+      agenda_studio: createDefaultStudioMetadata({
+        ...readAgendaStudioMetadata(baseRoot),
+        approved_version: 1,
+        snapshots: [makeFrozenSnapshot(baseRoot, [child], 1, "Approved")],
+      }),
+    };
+    const onRestoreAgenda = vi.fn().mockResolvedValue(true);
+    const props = {
+      root, childItems: [child], allAgendas: [root, child], studioMeta: readAgendaStudioMetadata(root),
+      docLinks: [], documents: [], versions: [], activeUsers: sampleUsers, locale: "en" as const,
+      currentUserId: "USR-MKR", currentUserName: "Farhan Maker", access: mockRegisterState.access,
+      busy: false, canLifecycleManage: true, resolveUserName: (id: string) => id,
+      onBackToRegister: vi.fn(), onEditDraft: vi.fn(), onCreateNewVersion: vi.fn(),
+      onApprove: vi.fn().mockResolvedValue(true), onRequestRevision: vi.fn().mockResolvedValue(true),
+      onReject: vi.fn().mockResolvedValue(true), onPostComment: vi.fn().mockResolvedValue(true),
+      onPreviewDocument: vi.fn(), onReopenAgenda: vi.fn(), onArchiveAgenda: vi.fn(), onRestoreAgenda,
+    };
+    const { rerender } = render(<AgendaReviewWorkspace {...props} />);
+    expect(screen.getByRole("button", { name: AGENDA_STUDIO_COPY.en.review.archiveAgenda })).toBeInTheDocument();
+    const archivedRoot = { ...root, archived_at: "2026-06-11T00:00:00Z" };
+    rerender(<AgendaReviewWorkspace {...props} root={archivedRoot} />);
+    expect(screen.getAllByText("Archived").some((el) => el.classList.contains("badge"))).toBe(true);
+    expect(screen.queryByRole("button", { name: AGENDA_STUDIO_COPY.en.review.archiveAgenda })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: AGENDA_STUDIO_COPY.en.review.reopenAgenda })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: AGENDA_STUDIO_COPY.en.review.restoreAgenda }));
+    expect(onRestoreAgenda).toHaveBeenCalledTimes(1);
+    expect(root.agenda_studio?.snapshots[0].approval_status).toBe("Approved");
   });
 
   it("Batch 3 C14/C15 consumers: notificationDestinationPath enforces query sanitization and meetingAgendaSelection + AgendaDocumentStep reject corrupt approved snapshots", () => {
@@ -1075,7 +1128,11 @@ describe("Rev12 Integration-First Multi-Phase Closure", () => {
     fireEvent.click(moreBtn);
     const archiveMenuItem = await screen.findByRole("menuitem", { name: "Archive Agenda" });
     fireEvent.click(archiveMenuItem);
-    const confirmArchiveBtn = await screen.findByRole("button", {
+    const archiveDialog = await screen.findByRole("dialog", { name: AGENDA_STUDIO_COPY.en.review.archiveAgenda });
+    fireEvent.change(within(archiveDialog).getByRole("textbox", { name: "Archive reason" }), {
+      target: { value: "Completed agenda" },
+    });
+    const confirmArchiveBtn = within(archiveDialog).getByRole("button", {
       name: AGENDA_STUDIO_COPY.en.review.archiveAgenda,
     });
     fireEvent.click(confirmArchiveBtn);

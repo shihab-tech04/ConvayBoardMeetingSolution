@@ -1,7 +1,9 @@
 import { legacyNamedArchiveVotes, recordedVoteCount } from "./legacyArchiveVoteView";
+import { ArchiveRecordActions } from "./ArchiveRecordActions";
 import React from "react";
 import { useRef, useState } from "react";
 import { recordListState } from "./recordListState";
+import { entityWorkspace, findArchiveMeeting, sameEntityWorkspace } from "../../hooks/entityRecordScope";
 import { normalizeRecordedQuorum } from "./recordedQuorumStatus";
 import {
   buildMinutesRevisionRequest, canArchiveMinutes, canEditMinutesContent,
@@ -54,79 +56,17 @@ import {
   useLiveMeetingSessionRegistry,
 } from "../../data/boardMeetingData";
 
-// ── helpers ───────────────────────────────────────────────────────────────────
-
-function fmt(iso?: string) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return iso;
-  return d.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
-}
-
-function fmtDate(iso?: string) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString("en-GB", { dateStyle: "medium" });
-}
-
-function StatusPill({ value }: { value?: string }) {
-  if (!value) return null;
-  const color: Record<string, string> = {
-    Approved: "#22c55e", Completed: "#22c55e", Signed: "#22c55e", "Minutes Approved": "#22c55e",
-    "Met": "#22c55e", Passed: "#22c55e",
-    "In Progress": "#3b82f6", "Awaiting Minutes": "#f59e0b",
-    Rejected: "#ef4444", "Not Met": "#ef4444", Failed: "#ef4444",
-    "Revision Requested": "#f59e0b", Abstained: "#f59e0b",
-    Draft: "#94a3b8", Pending: "#94a3b8", "Pending Review": "#f59e0b",
-    Archived: "#6b7280",
-  };
-  const bg = color[value] ?? "#94a3b8";
-  return (
-    <span style={{
-      display: "inline-block", padding: "2px 8px", borderRadius: 999,
-      fontSize: "0.7rem", fontWeight: 600, background: bg + "22", color: bg,
-      border: `1px solid ${bg}44`,
-    }}>
-      {value}
-    </span>
-  );
-}
-
-function EmptyState({ icon: Icon, message }: { icon: React.ElementType; message: string }) {
-  return (
-    <div style={{ textAlign: "center", padding: "3rem 2rem", color: "var(--color-muted-foreground)" }}>
-      <Icon size={40} style={{ margin: "0 auto 1rem", opacity: 0.4, display: "block" }} />
-      <p style={{ fontSize: "0.9rem" }}>{message}</p>
-    </div>
-  );
-}
-
-function SectionCard({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div style={{ background: "var(--color-card)", border: "1px solid var(--color-border)", borderRadius: 10, padding: "1.25rem", marginBottom: "1rem" }}>
-      <h3 style={{ fontSize: "0.78rem", fontWeight: 700, color: "var(--color-muted-foreground)", marginBottom: "0.85rem", textTransform: "uppercase", letterSpacing: "0.06em" }}>{title}</h3>
-      {children}
-    </div>
-  );
-}
-
-function KV({ label, value }: { label: string; value?: string | number | null }) {
-  return (
-    <div style={{ display: "flex", gap: "0.5rem", marginBottom: "0.4rem", fontSize: "0.82rem" }}>
-      <span style={{ color: "var(--color-muted-foreground)", minWidth: 160, flexShrink: 0 }}>{label}</span>
-      <span style={{ color: "var(--color-foreground)", fontWeight: 500 }}>{value ?? "—"}</span>
-    </div>
-  );
-}
-
-function TH({ children }: { children: string }) {
-  return <th style={{ padding: "0.5rem", textAlign: "left", color: "var(--color-muted-foreground)", fontWeight: 600, fontSize: "0.78rem", borderBottom: "1px solid var(--color-border)" }}>{children}</th>;
-}
-
-function TD({ children, style }: { children: React.ReactNode; style?: React.CSSProperties }) {
-  return <td style={{ padding: "0.5rem", fontSize: "0.82rem", borderBottom: "1px solid var(--color-border)", ...style }}>{children}</td>;
-}
+import {
+  fmt,
+  fmtDate,
+  StatusPill,
+  EmptyState,
+  SectionCard,
+  relatedCount,
+  KV,
+  TH,
+  TD,
+} from "./components/MeetingRecordPrimitives";
 
 // ── tab definitions ───────────────────────────────────────────────────────────
 
@@ -155,9 +95,13 @@ function SavedRecordTemplate({ meeting }: { meeting: SavedMeetingTemplateRecord 
   const agendaRegistry = useAgendaRegistry();
   if (!mayViewSavedTemplate(meeting, actor.id, access)) return null;
   const linkedOptions = buildPhaseLinkedOptions({
-    governanceBodies: govRegistry.items,
-    bmsUsers: bmsUserRegistry.items,
-    allAgendas: agendaRegistry.items,
+    governanceBodies: govRegistry.items.filter(row => sameEntityWorkspace(meeting, row)),
+    bmsUsers: bmsUserRegistry.items.filter(user => {
+      const references = [meeting.created_by, meeting.chairperson, meeting.secretary, meeting.organizer,
+        meeting.chairperson_user_id, meeting.secretary_user_id, meeting.organizer_user_id];
+      return references.includes(user.id);
+    }),
+    allAgendas: agendaRegistry.items.filter(row => sameEntityWorkspace(meeting, row)),
   });
   return (
     <SectionCard title="Saved workflow">
@@ -190,24 +134,24 @@ export function MeetingRecordPage() {
   const tempPromoReqIdsRef = useRef<Record<string, string>>({});
 
   const meetingReg     = useMeetingRegistry();
-  const participantReg = useParticipantRegistry();
-  const attendanceReg  = useAttendanceRegistry();
-  const quorumEventReg = useQuorumEventRegistry();
-  const agendaReg      = useAgendaRegistry();
-  const agendaLinks    = useMeetingAgendaLinkRegistry();
-  const agendaDocLinks = useAgendaDocumentLinkRegistry();
-  const documentReg    = useDocumentRegistry();
-  const motionReg      = useMotionRegistry();
-  const voteReg        = useVoteRegistry();
-  const decisionReg    = useDecisionRegistry();
-  const resolutionReg  = useResolutionRegistry();
-  const actionReg      = useActionItemRegistry();
-  const minutesReg     = useMinutesRegistry();
-  const auditReg       = useAuditEventRegistry();
-  const interactionReg = useMeetingInteractionRegistry();
-  const sessionReg     = useLiveMeetingSessionRegistry();
+  const participantRegAll = useParticipantRegistry();
+  const attendanceRegAll  = useAttendanceRegistry();
+  const quorumEventRegAll = useQuorumEventRegistry();
+  const agendaRegAll      = useAgendaRegistry();
+  const agendaLinksAll    = useMeetingAgendaLinkRegistry();
+  const agendaDocLinksAll = useAgendaDocumentLinkRegistry();
+  const documentRegAll    = useDocumentRegistry();
+  const motionRegAll      = useMotionRegistry();
+  const voteRegAll        = useVoteRegistry();
+  const decisionRegAll    = useDecisionRegistry();
+  const resolutionRegAll  = useResolutionRegistry();
+  const actionRegAll      = useActionItemRegistry();
+  const minutesRegAll     = useMinutesRegistry();
+  const auditRegAll       = useAuditEventRegistry();
+  const interactionRegAll = useMeetingInteractionRegistry();
+  const sessionRegAll     = useLiveMeetingSessionRegistry();
 
-  const meeting = meetingReg.items.find(m => m.id === meetingId || m.meeting_id === meetingId);
+  const meeting = findArchiveMeeting(meetingReg.items, meetingId);
 
   // A pending/failed SQL list is not evidence that a meeting does not exist.
   if (meetingReg.loading) {
@@ -249,12 +193,40 @@ export function MeetingRecordPage() {
         <p style={{ color: "var(--color-muted-foreground)", marginBottom: "1.5rem" }}>
           No meeting record found for ID: {meetingId}
         </p>
-        <button onClick={() => navigate(-1)} style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}>
+        <button type="button" onClick={() => navigate(-1)} style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}>
           Go Back
         </button>
       </div>
     );
   }
+
+  // Related records may share a human-readable meeting reference across workspaces.
+  // SQL workspace metadata, never a payload field, determines the join boundary.
+  if (entityWorkspace(meeting) === undefined) {
+    return <div role="alert"><h2>Meeting workspace unavailable</h2>
+      <p>Refresh the authorized meeting record before opening its history.</p>
+      <button type="button" onClick={() => { void Promise.resolve(meetingReg.refresh?.()).catch(() => toast.error("Unable to refresh the meeting.")); }}>Retry loading</button>
+    </div>;
+  }
+  const scoped = <T extends { items: object[] }>(registry: T): T => ({
+    ...registry, items: registry.items.filter(row => sameEntityWorkspace(meeting, row)),
+  });
+  const participantReg = scoped(participantRegAll);
+  const attendanceReg = scoped(attendanceRegAll);
+  const quorumEventReg = scoped(quorumEventRegAll);
+  const agendaReg = scoped(agendaRegAll);
+  const agendaLinks = scoped(agendaLinksAll);
+  const agendaDocLinks = scoped(agendaDocLinksAll);
+  const documentReg = scoped(documentRegAll);
+  const motionReg = scoped(motionRegAll);
+  const voteReg = scoped(voteRegAll);
+  const decisionReg = scoped(decisionRegAll);
+  const resolutionReg = scoped(resolutionRegAll);
+  const actionReg = scoped(actionRegAll);
+  const minutesReg = scoped(minutesRegAll);
+  const auditReg = scoped(auditRegAll);
+  const interactionReg = scoped(interactionRegAll);
+  const sessionReg = scoped(sessionRegAll);
 
   // Use one SQL transaction for the minutes + meeting status transition.
   const archiveMinutes = async (minutesId: string) => {
@@ -313,7 +285,7 @@ export function MeetingRecordPage() {
   // ── tab renderers ───────────────────────────────────────────────────────────
 
   const renderOverview = () => (
-    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: "1rem" }}>
       <SectionCard title="Meeting Information">
         <KV label="Meeting ID"    value={meeting.meeting_id} />
         <KV label="Title"         value={meeting.meeting_title} />
@@ -322,19 +294,19 @@ export function MeetingRecordPage() {
         <KV label="Status"        value={meeting.approval_status} />
         <KV label="Date"          value={fmtDate(meeting.meeting_date)} />
         <KV label="Start / End"   value={`${meeting.start_time ?? "—"} — ${meeting.end_time ?? "—"}`} />
-        <KV label="Mode"          value={meeting.meeting_mode} />
+        <KV label="Mode"          value={meeting.meeting_mode || meeting.mode} />
         <KV label="Venue"         value={meeting.venue} />
       </SectionCard>
       <SectionCard title="Governance">
         <KV label="Chairperson"       value={meeting.chairperson} />
-        <KV label="Secretary"         value={meeting.company_secretary} />
-        <KV label="Governance Body"   value={meeting.governance_body} />
-        <KV label="Participants"      value={meeting.participant_count} />
+        <KV label="Secretary"         value={meeting.company_secretary || meeting.secretary} />
+        <KV label="Governance Body"   value={meeting.governance_body || meeting.committee} />
+        <KV label="Participants"      value={relatedCount(new Set(meetingParticipants.map(p => p.user_id || p.participant_id || p.id)).size, participantReg)} />
         <KV label="Quorum Required"   value={meeting.quorum_required} />
-        <KV label="Agenda Items"      value={String(meetingAgendas.length)} />
-        <KV label="Minutes Records"   value={String(meetingMinutes.length)} />
-        <KV label="Decisions"         value={String(meetingDecisions.length)} />
-        <KV label="Actions"           value={String(meetingActions.length)} />
+        <KV label="Agenda Items"      value={relatedCount(meetingAgendas.length, agendaLinks, agendaReg)} />
+        <KV label="Minutes Records"   value={relatedCount(meetingMinutes.length, minutesReg)} />
+        <KV label="Decisions"         value={relatedCount(meetingDecisions.length, decisionReg)} />
+        <KV label="Actions"           value={relatedCount(meetingActions.length, actionReg)} />
       </SectionCard>
       {meetingSessions.length > 0 && (
         <SectionCard title="Live Session">
@@ -535,7 +507,7 @@ export function MeetingRecordPage() {
                 });
         return (
           <SectionCard key={a.id} title={a.agenda_title}>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem", marginBottom: "0.75rem" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "0.75rem", marginBottom: "0.75rem" }}>
               <div>
                 <KV label="Agenda ID"    value={a.agenda_id} />
                 <KV label="Status"       value={pinnedVer !== undefined ? `${a.approval_status} (v${pinnedVer})` : a.approval_status} />
@@ -551,12 +523,12 @@ export function MeetingRecordPage() {
             </div>
             {pinnedDocBadges.length > 0 && (
               <div>
-                <p style={{ fontSize: "0.72rem", fontWeight: 700, color: "var(--color-muted-foreground)", marginBottom: "0.4rem", textTransform: "uppercase", letterSpacing: "0.05em" }}>Attached Documents</p>
+                <p style={{ fontSize: "var(--text-caption-size)", fontWeight: 700, color: "var(--color-text-secondary)", marginBottom: "0.4rem" }}>Attached Documents</p>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
                   {pinnedDocBadges.map(b => (
-                    <span key={b.key} style={{ fontSize: "0.75rem", padding: "2px 10px", borderRadius: 6, background: "var(--color-muted)", border: "1px solid var(--color-border)" }}>
+                    <p key={b.key} style={{ fontSize: "0.75rem", padding: "0.125rem 0.625rem", borderRadius: "var(--radius-sm)", background: "var(--color-surface-secondary)", border: "1px solid var(--color-border)" }}>
                       {b.label}
-                    </span>
+                    </p>
                   ))}
                 </div>
               </div>
@@ -686,7 +658,7 @@ export function MeetingRecordPage() {
               </div>
 
               {/* Meta grid */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.25rem 1.5rem", marginBottom: "1rem" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "0.25rem 1.5rem", marginBottom: "1rem" }}>
                 <KV label="Proposed By"  value={motion.proposed_by} />
                 <KV label="Seconded By"  value={motion.seconded_by || "—"} />
                 <KV label="Agenda Item"  value={motion.agenda_item || "—"} />
@@ -695,7 +667,7 @@ export function MeetingRecordPage() {
 
               {/* Vote progress */}
               <div style={{ background: "var(--color-muted)", borderRadius: 8, padding: "0.85rem 1rem", marginBottom: votes.length > 0 ? "0.85rem" : 0 }}>
-                <p style={{ margin: "0 0 0.65rem", fontSize: "0.7rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--color-muted-foreground)" }}>
+                <p style={{ margin: "0 0 0.65rem", fontSize: "var(--text-caption-size)", fontWeight: 700, color: "var(--color-text-secondary)" }}>
                   Vote Results — {totalsKnown ? `${total} vote${total !== 1 ? "s" : ""} cast` : "Recorded totals unavailable"}
                 </p>
                 {totalsKnown && [
@@ -727,10 +699,10 @@ export function MeetingRecordPage() {
               {/* Individual voter breakdown */}
               {votes.length > 0 && (
                 <div>
-                  <p style={{ margin: "0 0 0.5rem", fontSize: "0.7rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--color-muted-foreground)" }}>
+                  <p style={{ margin: "0 0 0.5rem", fontSize: "var(--text-caption-size)", fontWeight: 700, color: "var(--color-text-secondary)" }}>
                     Individual Votes ({votes.length})
                   </p>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: "0.35rem" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 200px), 1fr))", gap: "0.35rem" }}>
                     {votes.map(v => {
                       const vc = v.vote === "For" ? "#22c55e" : v.vote === "Against" ? "#ef4444" : "#94a3b8";
                       return (
@@ -936,6 +908,7 @@ export function MeetingRecordPage() {
               />
               <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.5rem" }}>
                 <button
+                  type="button"
                   onClick={async () => {
                     const el = document.getElementById(`min-edit-${m.id}`) as HTMLTextAreaElement | null;
                     if (!el || busyMinutesId !== null) return;
@@ -963,7 +936,7 @@ export function MeetingRecordPage() {
                 >
                   Save
                 </button>
-                <button onClick={() => setEditMinutesId(null)} style={{ padding: "4px 14px", borderRadius: 6, fontSize: "0.8rem", background: "var(--color-muted)", color: "var(--color-foreground)", border: "1px solid var(--color-border)", cursor: "pointer" }}>
+                <button type="button" onClick={() => setEditMinutesId(null)} style={{ padding: "4px 14px", borderRadius: 6, fontSize: "0.8rem", background: "var(--color-muted)", color: "var(--color-foreground)", border: "1px solid var(--color-border)", cursor: "pointer" }}>
                   Cancel
                 </button>
               </div>
@@ -1044,6 +1017,7 @@ export function MeetingRecordPage() {
                       <div style={{ marginTop: "0.5rem" }}>
                         <label style={{ fontSize: "0.75rem", fontWeight: 600, display: "block", marginBottom: "0.25rem" }}>Place under parent agenda:</label>
                         <select
+                          aria-label="Place under parent agenda"
                           value={tempAgendaParent[a.id] ?? ""}
                           onChange={e => setTempAgendaParent(p => ({ ...p, [a.id]: e.target.value }))}
                           style={{ padding: "0.3rem 0.5rem", fontSize: "0.8rem", borderRadius: 6, border: "1px solid var(--color-border)", background: "var(--color-background)", color: "var(--color-foreground)" }}
@@ -1052,6 +1026,7 @@ export function MeetingRecordPage() {
                           {parentOptions.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
                         </select>
                         <button
+                          type="button"
                           style={{ marginLeft: "0.5rem", padding: "0.3rem 0.75rem", borderRadius: 6, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.78rem", fontWeight: 600 }}
                           onClick={async () => {
                             const tempCandidate: TemporaryAgendaWithProvenance = {
@@ -1116,8 +1091,11 @@ export function MeetingRecordPage() {
                               return;
                             }
                             // Verify persisted readback of BOTH original temp record and promoted Studio Draft before clearing requestId.
-                            let readbackVerified = false;
+                            // C16 immutable promotion already re-read the exact source receipt and maker-only Studio draft.
+                            // The legacy registry must never be widened to expose a private Studio draft.
+                            let readbackVerified = result.immutableSourceVerified === true;
                             try {
+                              if (!readbackVerified) {
                               const persistedRes = await convayAuth.registry<TemporaryAgendaWithProvenance>(
                                 "bms.agendas",
                                 "list",
@@ -1145,6 +1123,7 @@ export function MeetingRecordPage() {
                                   persistedPromoted.is_temporary !== true &&
                                   (promotedStatus === "Draft" || promotedStatus === "Incomplete"),
                               );
+                              }
                             } catch {
                               readbackVerified = false;
                             }
@@ -1171,6 +1150,7 @@ export function MeetingRecordPage() {
                     !isStudioManagedAgendaTree(a, agendaReg.items) && (
                     <div style={{ display: "flex", gap: "0.4rem", flexShrink: 0 }}>
                       <button
+                        type="button"
                         onClick={async () => {
                           if ((a as TemporaryAgendaWithProvenance).promoted_agenda_id || isStudioManagedAgendaTree(a, agendaReg.items)) {
                             toast.error("Promoted or Studio-managed agendas must use the formal Agenda Studio workflow.");
@@ -1184,6 +1164,7 @@ export function MeetingRecordPage() {
                         <CheckCircle size={12} /> Approve
                       </button>
                       <button
+                        type="button"
                         onClick={async () => {
                           if ((a as TemporaryAgendaWithProvenance).promoted_agenda_id || isStudioManagedAgendaTree(a, agendaReg.items)) {
                             toast.error("Promoted or Studio-managed agendas must use the formal Agenda Studio workflow.");
@@ -1197,6 +1178,7 @@ export function MeetingRecordPage() {
                         <RefreshCw size={12} /> Revise
                       </button>
                       <button
+                        type="button"
                         onClick={async () => {
                           if ((a as TemporaryAgendaWithProvenance).promoted_agenda_id || isStudioManagedAgendaTree(a, agendaReg.items)) {
                             toast.error("Promoted or Studio-managed agendas must use the formal Agenda Studio workflow.");
@@ -1240,10 +1222,11 @@ export function MeetingRecordPage() {
       {/* Header */}
       <div style={{
         background: "var(--color-card)", borderBottom: "1px solid var(--color-border)",
-        padding: "0.85rem 1.5rem", display: "flex", alignItems: "center", gap: "1rem",
+        padding: "0.85rem 1.5rem", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "1rem",
         position: "sticky", top: 0, zIndex: 20,
       }}>
         <button
+          type="button"
           onClick={() => navigate(-1)}
           style={{ padding: "6px", borderRadius: 8, background: "transparent", border: "1px solid var(--color-border)", cursor: "pointer", color: "var(--color-foreground)", display: "flex", alignItems: "center" }}
           aria-label="Go back"
@@ -1262,6 +1245,8 @@ export function MeetingRecordPage() {
             <StatusPill value={meeting.approval_status} />
           </p>
         </div>
+        {["Completed", "Archived", "Minutes Approved", "Awaiting Minutes", "Closed"].includes(meeting.approval_status) &&
+          <ArchiveRecordActions key={meeting.id} recordId={meeting.id} />}
         <span style={{ fontSize: "0.75rem", color: "var(--color-muted-foreground)", display: "flex", alignItems: "center", gap: "0.3rem" }}>
           <Calendar size={12} />
           {fmtDate(meeting.meeting_date)}
@@ -1269,15 +1254,21 @@ export function MeetingRecordPage() {
       </div>
 
       {/* Tab bar */}
-      <div style={{
-        background: "var(--color-card)", borderBottom: "1px solid var(--color-border)",
-        overflowX: "auto", display: "flex", padding: "0 1rem",
-      }}>
+      <div
+        role="group"
+        aria-label="Meeting record sections"
+        style={{
+          background: "var(--color-card)", borderBottom: "1px solid var(--color-border)",
+          overflowX: "auto", display: "flex", padding: "0 1rem",
+        }}
+      >
         {TABS.map(tab => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
           return (
             <button
+              type="button"
+              aria-pressed={isActive}
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
               style={{

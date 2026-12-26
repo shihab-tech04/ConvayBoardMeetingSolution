@@ -395,17 +395,17 @@ export function PreMeetingReadinessPanel({ meetingId, onClose, onStartMeeting }:
       <header className="pre-meeting-readiness__header">
         <div style={{ display: "flex", alignItems: "flex-start", gap: "1rem" }}>
           <div style={{ flex: 1 }}>
-            <p style={{ margin: "0 0 0.15rem", fontSize: "0.7rem", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--muted-foreground)" }}>Pre-Meeting Readiness</p>
+            <p style={{ margin: "0 0 0.15rem", fontSize: "0.75rem", fontWeight: 600, color: "var(--muted-foreground)" }}>Pre-Meeting Readiness</p>
             <h1 style={{ margin: "0 0 0.25rem", fontSize: "1.15rem", fontWeight: 700 }}>{meeting?.meeting_title ?? "Board Meeting"}</h1>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
-              <span style={{ fontSize: "0.73rem", color: "var(--muted-foreground)" }}>{meeting?.meeting_id}</span>
-              <span style={{ fontSize: "0.73rem", color: "var(--muted-foreground)" }}>·</span>
-              <span style={{ fontSize: "0.73rem", color: "var(--muted-foreground)" }}>{meeting?.meeting_date} {meeting?.start_time}</span>
-              <span style={{ fontSize: "0.73rem", color: "var(--muted-foreground)" }}>·</span>
-              <span style={{ fontSize: "0.73rem", color: "var(--muted-foreground)" }}>{meeting?.mode ?? "In-Person"}</span>
-              <span style={{ padding: "0.15rem 0.5rem", borderRadius: 9999, fontSize: "0.68rem", fontWeight: 700, background: `${approvalStatusColor(meeting?.approval_status ?? "")}22`, color: approvalStatusColor(meeting?.approval_status ?? "") }}>
+              <p style={{ fontSize: "0.75rem", color: "var(--muted-foreground)" }}>{meeting?.meeting_id}</p>
+              <p style={{ fontSize: "0.75rem", color: "var(--muted-foreground)" }}>·</p>
+              <p style={{ fontSize: "0.75rem", color: "var(--muted-foreground)" }}>{meeting?.meeting_date} {meeting?.start_time}</p>
+              <p style={{ fontSize: "0.75rem", color: "var(--muted-foreground)" }}>·</p>
+              <p style={{ fontSize: "0.75rem", color: "var(--muted-foreground)" }}>{meeting?.mode ?? "In-Person"}</p>
+              <p style={{ padding: "0.15rem 0.5rem", borderRadius: 9999, fontSize: "0.75rem", fontWeight: 700, background: `${approvalStatusColor(meeting?.approval_status ?? "")}22`, color: approvalStatusColor(meeting?.approval_status ?? "") }}>
                 {meeting?.approval_status ?? "Scheduled"}
-              </span>
+              </p>
             </div>
           </div>
           <button type="button" aria-label="Close meeting readiness" onClick={() => { if (!attendanceSaveInFlight.current && !startRequested.current) onClose(); }} disabled={savingAttendance || startingMeeting} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--muted-foreground)", padding: "0.5rem" }}>
@@ -458,7 +458,7 @@ export function PreMeetingReadinessPanel({ meetingId, onClose, onStartMeeting }:
           {/* Quorum member attendance */}
           {quorumLinks.length > 0 && (
             <div style={{ marginBottom: "0.5rem" }}>
-              <p style={{ fontSize: "0.72rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--muted-foreground)", margin: "0 0 0.4rem" }}>Quorum Members</p>
+              <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "var(--muted-foreground)", margin: "0 0 0.4rem" }}>Quorum Members</p>
               {quorumLinks.map(link => {
                 const user   = resolveUser(link.user_id);
                 const status = attendanceMap[link.user_id] ?? "Not Joined";
@@ -490,7 +490,7 @@ export function PreMeetingReadinessPanel({ meetingId, onClose, onStartMeeting }:
           {/* General member attendance */}
           {generalLinks.length > 0 && (
             <div>
-              <p style={{ fontSize: "0.72rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--muted-foreground)", margin: "0.5rem 0 0.4rem" }}>General Members</p>
+              <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "var(--muted-foreground)", margin: "0.5rem 0 0.4rem" }}>General Members</p>
               {generalLinks.map(link => {
                 const user   = resolveUser(link.user_id);
                 const status = attendanceMap[link.user_id] ?? "Not Joined";

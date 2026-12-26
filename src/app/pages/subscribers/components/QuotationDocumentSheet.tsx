@@ -15,7 +15,7 @@ export function QuotationDocumentSheet({ model }: { model: QuotationDocumentMode
     <article className="sub-card sub-quote-sheet" aria-label={`Quotation ${model.quotationNumber}`}>
       <header className="sub-quote-sheet__head">
         <div>
-          <span className="sub-quote-brand">CONVAY ENTERPRISE SUBSCRIPTION</span>
+          <p className="sub-quote-brand">Convay Enterprise Subscription</p>
           <h2 className="sub-quote-number">{model.quotationNumber}</h2>
           <p className="sub-card__subtitle">
             Revision {model.revision} ·{" "}
@@ -26,17 +26,17 @@ export function QuotationDocumentSheet({ model }: { model: QuotationDocumentMode
         </div>
         <div className="sub-quote-status-group">
           <div className="sub-quote-badge-row">
-            <span className="sub-quote-meta-label">Quotation Status</span>
+            <p className="sub-quote-meta-label">Quotation Status</p>
             <StatusBadge value={model.statusLabel} />
           </div>
           <div className="sub-quote-badge-row">
-            <span className="sub-quote-meta-label">
+            <p className="sub-quote-meta-label">
               {model.invoiceNumber ? `Invoice (${model.invoiceNumber})` : "Invoice Status"}
-            </span>
+            </p>
             {model.invoiceStatus ? (
               <StatusBadge value={model.invoiceStatus} />
             ) : (
-              <span className="sub-quote-meta-label" style={{ fontWeight: 600 }}>Not generated</span>
+              <p className="sub-quote-meta-label" style={{ fontWeight: 600 }}>Not generated</p>
             )}
           </div>
           <div className="sub-quote-badge-row">

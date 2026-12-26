@@ -16,9 +16,12 @@ import React from "react";
  *  - Creates audit event
  */
 
-import { useState, useMemo, useRef } from "react";
+import { useState, useMemo, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
-import { X, GitBranch, ArrowRight, AlertTriangle, Search, CheckCircle, Users } from "lucide-react";
+import { X, GitBranch, ArrowRight, AlertTriangle, CheckCircle, Users } from "lucide-react";
+import { AppSearchField } from "../../../components/forms/AppSearchField";
+import { AppDateField } from "../../../components/forms/AppDateField";
+import { AppTextArea } from "../../../components/forms/AppTextArea";
 
 import type { OrgUnit } from "../../../data/boardMeetingData";
 
@@ -170,22 +173,35 @@ export function MoveUnitModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
   // ── Render ────────────────────────────────────────────────────────────────────
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saveInFlight.current) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      onClick={(e) => { if (!saveInFlight.current && e.target === e.currentTarget) onClose(); }}
     >
-      <div className="bg-background border border-border rounded-xl shadow-2xl w-full max-w-lg flex flex-col max-h-[92vh]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="move-unit-modal-title"
+        className="bg-background border border-border rounded-xl shadow-2xl w-full max-w-lg flex flex-col max-h-[92vh]"
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-border flex-shrink-0">
           <div className="flex items-center gap-2">
-            <GitBranch size={18} className="text-primary" />
+            <GitBranch size={18} className="text-primary" aria-hidden="true" />
             <div>
-              <p className="font-semibold text-foreground text-sm">Move Unit</p>
+              <h2 id="move-unit-modal-title" className="font-semibold text-foreground text-sm m-0">Move Unit</h2>
               <p className="text-xs text-muted-foreground">{unit.unit_name}</p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1 rounded hover:bg-muted text-muted-foreground"><X size={16} /></button>
+          <button type="button" aria-label="Close modal" onClick={onClose} disabled={saving} className="p-1 rounded hover:bg-muted text-muted-foreground"><X size={16} aria-hidden="true" /></button>
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
@@ -206,15 +222,13 @@ export function MoveUnitModal({ unit, allUnits, onClose, onSuccess }: Props) {
               )}
 
               {/* Search */}
-              <div className="relative">
-                <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                <input
-                  type="text" value={search} onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search parent units…"
-                  className="w-full pl-8 pr-3 py-2 text-sm rounded-lg border border-border bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-                  autoFocus
-                />
-              </div>
+              <AppSearchField
+                label="Search parent units"
+                value={search}
+                onChange={setSearch}
+                placeholder="Search parent units…"
+                size="compact"
+              />
 
               {/* Parent list */}
               <div className="border border-border rounded-lg divide-y divide-border max-h-56 overflow-y-auto">
@@ -223,6 +237,7 @@ export function MoveUnitModal({ unit, allUnits, onClose, onSuccess }: Props) {
                 )}
                 {candidateParents.map((u) => (
                   <button
+                    type="button"
                     key={u.id}
                     onClick={() => { setNewParentId(u.id); requestId.current = null; setError(""); }}
                     className={`w-full text-left flex items-center gap-3 px-3 py-2.5 hover:bg-muted/40 transition-colors text-sm ${newParentId === u.id ? "bg-primary/5" : ""}`}
@@ -247,14 +262,14 @@ export function MoveUnitModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
               {/* Validation warnings */}
               {hasCycle && (
-                <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 flex items-start gap-2 text-sm text-destructive">
-                  <AlertTriangle size={14} className="flex-shrink-0 mt-0.5" />
+                <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 flex items-start gap-2 text-sm text-destructive">
+                  <AlertTriangle size={14} className="flex-shrink-0 mt-0.5" aria-hidden="true" />
                   <span>Circular reference detected — this move is not allowed.</span>
                 </div>
               )}
               {newParentId && !parentTypeValid && !hasCycle && (
-                <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 flex items-start gap-2 text-sm text-destructive">
-                  <AlertTriangle size={14} className="flex-shrink-0 mt-0.5" />
+                <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 flex items-start gap-2 text-sm text-destructive">
+                  <AlertTriangle size={14} className="flex-shrink-0 mt-0.5" aria-hidden="true" />
                   <span>Invalid parent type — {unit.unit_type} cannot be placed under {newParent?.unit_type}.</span>
                 </div>
               )}
@@ -293,17 +308,22 @@ export function MoveUnitModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
               {/* Effective date + reason */}
               <div className="space-y-3">
-                <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1.5">Effective Date <span className="text-destructive">*</span></label>
-                  <input type="date" value={effectiveDate} onChange={(e) => { setEffectiveDate(e.target.value); requestId.current = null; }}
-                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30" />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1.5">Reason <span className="text-destructive">*</span></label>
-                  <textarea value={reason} onChange={(e) => { setReason(e.target.value); requestId.current = null; }} rows={3}
-                    placeholder="Reason for moving this unit…"
-                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none" />
-                </div>
+                <AppDateField
+                  id="move-unit-effective-date"
+                  label="Effective Date"
+                  value={effectiveDate}
+                  onChange={(v) => { setEffectiveDate(v); requestId.current = null; }}
+                  required
+                />
+                <AppTextArea
+                  id="move-unit-reason"
+                  label="Reason"
+                  value={reason}
+                  onChange={(v) => { setReason(v); requestId.current = null; }}
+                  rows={3}
+                  placeholder="Reason for moving this unit…"
+                  required
+                />
               </div>
             </>
           )}
@@ -331,24 +351,26 @@ export function MoveUnitModal({ unit, allUnits, onClose, onSuccess }: Props) {
             </>
           )}
 
-          {error && <p className="text-xs text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
         </div>
 
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-t border-border flex-shrink-0">
           <button
+            type="button"
+            disabled={saving}
             onClick={step === "select" ? onClose : () => { setError(""); setStep(step === "confirm" ? "impact" : "select"); }}
-            className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg"
+            className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg disabled:opacity-40"
           >
             {step === "select" ? "Cancel" : "Back"}
           </button>
           {step === "select" && (
-            <button onClick={handleContinue} className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg">Continue</button>
+            <button type="button" onClick={handleContinue} className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg">Continue</button>
           )}
           {step === "impact" && (
-            <button onClick={handleProceedToConfirm} className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg">Review</button>
+            <button type="button" onClick={handleProceedToConfirm} className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg">Review</button>
           )}
           {step === "confirm" && (
-            <button onClick={handleConfirm} disabled={saving} className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg disabled:opacity-40">
+            <button type="button" onClick={handleConfirm} disabled={saving} className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg disabled:opacity-40">
               {saving ? "Moving…" : "Confirm Move"}
             </button>
           )}

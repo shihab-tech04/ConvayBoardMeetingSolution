@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 
 const sql = readFileSync(
-  "supabase/migrations/20261124081000_convay_agenda_tenant_rls_document_scope.sql", "utf8"
+  "supabase/migrations/20261124021656_convay_agenda_tenant_rls_document_scope.sql", "utf8"
 );
 
 describe("AG-366 Agenda tenant isolation and document-link authorization", () => {

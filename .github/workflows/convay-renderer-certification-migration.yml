@@ -1,0 +1,153 @@
+name: Convay renderer certification SQL release
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/convay-renderer-certification-migration.yml'
+      - 'supabase/migrations/20261226061331_convay_agenda_render_current_v5.sql'
+      - 'scripts/agenda-renderer/verify-release-assets.mjs'
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Read-only verification or apply the isolated v5 certification migration
+        required: true
+        type: choice
+        options:
+          - verify-only
+          - apply-v5-certification
+        default: verify-only
+permissions:
+  contents: read
+jobs:
+  renderer-certification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@v2
+        with:
+          version: 2.122.1
+      - name: Validate exact migration source and CLI
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(supabase --version)" = "2.122.1"
+          test "$(git hash-object supabase/migrations/20261226061331_convay_agenda_render_current_v5.sql)" = "5d5e8b3c40c0e5ba8a0ac26bfe7d97c72033eb4a"
+          grep -Fq '_convay_agenda_render_current_v5.sql' scripts/agenda-renderer/verify-release-assets.mjs
+          grep -Fq '0a6a81b5762d40d30dc2b069e0f06d168e54f064c1519489d76f8ef80ba8b485' supabase/migrations/20261226061331_convay_agenda_render_current_v5.sql
+      - name: Require existing hosted database access
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: cnrueblhgvdonplirlhv
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${SUPABASE_ACCESS_TOKEN:-}" || { echo "Missing repository secret SUPABASE_ACCESS_TOKEN"; exit 1; }
+          test -n "${SUPABASE_DB_PASSWORD:-}" || { echo "Missing repository secret SUPABASE_DB_PASSWORD"; exit 1; }
+      - name: Verify hosted renderer certifications without writes
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: cnrueblhgvdonplirlhv
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/renderer-certification-preflight.sql" <<'SQL'
+          DO $preflight$
+          DECLARE
+            old_assets constant jsonb := '{"bundle_sha256":"2f64dc872a84b38e0f5ef951215816ec99295ca65aeb8de7956ec3b7c7a5a8f2","css_sha256":"80767f182bd45544fbf41266afeb4fe4ca577b582f26ead8300a0abe7c28b557","font_css_sha256":"ed7be96c178a0a4db12dd35bea03c35f2092fb41dfc7631fed69609033477573","chromium_version":"141.0.7390.37"}'::jsonb;
+            new_assets constant jsonb := '{"bundle_sha256":"2f64dc872a84b38e0f5ef951215816ec99295ca65aeb8de7956ec3b7c7a5a8f2","css_sha256":"0a6a81b5762d40d30dc2b069e0f06d168e54f064c1519489d76f8ef80ba8b485","font_css_sha256":"ed7be96c178a0a4db12dd35bea03c35f2092fb41dfc7631fed69609033477573","chromium_version":"141.0.7390.37"}'::jsonb;
+          BEGIN
+            IF pg_catalog.to_regclass('convay_private.studio_render_certifications') IS NULL THEN
+              RAISE EXCEPTION 'Renderer certification table is absent';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM convay_private.studio_render_certifications
+              WHERE enabled AND renderer_revision='convay-agenda-print-v4' AND assets @> old_assets
+              GROUP BY tenant_id
+              HAVING count(*)<>2 OR count(*) FILTER (WHERE locale IN ('en','bn'))<>2
+            ) OR EXISTS (
+              SELECT 1 FROM convay_private.studio_render_certifications
+              WHERE enabled AND renderer_revision='convay-agenda-print-v4' AND assets @> new_assets
+              GROUP BY tenant_id
+              HAVING count(*)<>2 OR count(*) FILTER (WHERE locale IN ('en','bn'))<>2
+            ) THEN
+              RAISE EXCEPTION 'Renderer certification locale pair is incomplete';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM convay_private.studio_render_certifications
+              WHERE enabled AND renderer_revision='convay-agenda-print-v4'
+                AND (assets @> old_assets OR assets @> new_assets)
+              GROUP BY tenant_id
+              HAVING count(*)=2 AND count(*) FILTER (WHERE locale IN ('en','bn'))=2
+            ) THEN
+              RAISE EXCEPTION 'No reviewed v4 renderer certification pair is available';
+            END IF;
+          END;
+          $preflight$;
+          SQL
+          supabase db query --project-ref "$SUPABASE_PROJECT_REF" --file "$RUNNER_TEMP/renderer-certification-preflight.sql"
+      - name: Apply only the v5 renderer certification migration
+        if: github.event_name == 'workflow_dispatch' && inputs.operation == 'apply-v5-certification'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: cnrueblhgvdonplirlhv
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object supabase/migrations/20261226061331_convay_agenda_render_current_v5.sql)" = "5d5e8b3c40c0e5ba8a0ac26bfe7d97c72033eb4a"
+          stage="$RUNNER_TEMP/convay-renderer-certification-migration"
+          mkdir -p "$stage/supabase/migrations"
+          cp supabase/config.toml "$stage/supabase/config.toml"
+          cp supabase/migrations/20261226061331_convay_agenda_render_current_v5.sql "$stage/supabase/migrations/"
+          supabase db push --include-all --project-ref "$SUPABASE_PROJECT_REF" \
+            --password "$SUPABASE_DB_PASSWORD" --yes --workdir "$stage"
+      - name: Verify renderer certification and migration history
+        if: github.event_name == 'workflow_dispatch' && inputs.operation == 'apply-v5-certification'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: cnrueblhgvdonplirlhv
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/renderer-certification-postflight.sql" <<'SQL'
+          DO $postflight$
+          DECLARE
+            expected constant jsonb := '{"bundle_sha256":"2f64dc872a84b38e0f5ef951215816ec99295ca65aeb8de7956ec3b7c7a5a8f2","css_sha256":"0a6a81b5762d40d30dc2b069e0f06d168e54f064c1519489d76f8ef80ba8b485","font_css_sha256":"ed7be96c178a0a4db12dd35bea03c35f2092fb41dfc7631fed69609033477573","chromium_version":"141.0.7390.37"}'::jsonb;
+          BEGIN
+            IF NOT EXISTS (
+              SELECT 1 FROM supabase_migrations.schema_migrations
+              WHERE version='20261226061331'
+            ) THEN
+              RAISE EXCEPTION 'Renderer certification migration history is missing';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM convay_private.studio_render_certifications
+              WHERE enabled AND renderer_revision='convay-agenda-print-v4'
+                AND assets @> '{"css_sha256":"80767f182bd45544fbf41266afeb4fe4ca577b582f26ead8300a0abe7c28b557"}'::jsonb
+            ) THEN
+              RAISE EXCEPTION 'Stale renderer CSS certification remains';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM convay_private.studio_render_certifications
+              WHERE enabled AND renderer_revision='convay-agenda-print-v4' AND assets @> expected
+              GROUP BY tenant_id
+              HAVING count(*)<>2 OR count(*) FILTER (WHERE locale IN ('en','bn'))<>2
+            ) OR NOT EXISTS (
+              SELECT 1 FROM convay_private.studio_render_certifications
+              WHERE enabled AND renderer_revision='convay-agenda-print-v4' AND assets @> expected
+              GROUP BY tenant_id
+              HAVING count(*)=2 AND count(*) FILTER (WHERE locale IN ('en','bn'))=2
+            ) THEN
+              RAISE EXCEPTION 'Current renderer certification pair is incomplete';
+            END IF;
+          END;
+          $postflight$;
+          SQL
+          supabase db query --project-ref "$SUPABASE_PROJECT_REF" --file "$RUNNER_TEMP/renderer-certification-postflight.sql"

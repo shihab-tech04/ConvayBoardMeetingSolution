@@ -22,7 +22,8 @@ import React from "react";
  *  - Is hidden from new meeting-participant selection
  */
 
-import { useState, useMemo, useRef } from "react";
+import { useState, useMemo, useRef, useEffect } from "react";
+import { AppTextArea } from "../../../components/forms/AppTextArea";
 import { toast } from "sonner";
 import { unitCanDeactivate } from "./unitDeactivationEligibility";
 import { createPortal } from "react-dom";
@@ -167,22 +168,35 @@ export function DeactivateUnitModal({
 
   // ── Render ────────────────────────────────────────────────────────────────────
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saveInFlight.current) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
-      onClick={(e) => { if (!saving && e.target === e.currentTarget) onClose(); }}
+      onClick={(e) => { if (!saveInFlight.current && e.target === e.currentTarget) onClose(); }}
     >
-      <div className="bg-background border border-border rounded-xl shadow-2xl w-full max-w-md flex flex-col max-h-[90vh]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="deactivate-unit-modal-title"
+        className="bg-background border border-border rounded-xl shadow-2xl w-full max-w-md flex flex-col max-h-[90vh]"
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-border flex-shrink-0">
           <div className="flex items-center gap-2">
-            <XCircle size={18} className="text-destructive" />
+            <XCircle size={18} className="text-destructive" aria-hidden="true" />
             <div>
-              <p className="font-semibold text-foreground text-sm">Deactivate Unit</p>
+              <h2 id="deactivate-unit-modal-title" className="font-semibold text-foreground text-sm m-0">Deactivate Unit</h2>
               <p className="text-xs text-muted-foreground">{unit.unit_name}</p>
             </div>
           </div>
-          <button onClick={onClose} disabled={saving} className="p-1 rounded hover:bg-muted text-muted-foreground"><X size={16} /></button>
+          <button type="button" aria-label="Close modal" onClick={onClose} disabled={saving} className="p-1 rounded hover:bg-muted text-muted-foreground"><X size={16} aria-hidden="true" /></button>
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
@@ -222,12 +236,14 @@ export function DeactivateUnitModal({
                             {dep.key === "users" && (
                               <>
                                 <button
+                                  type="button"
                                   onClick={() => { onTransferUsers?.(unit.id); }}
                                   className="text-xs px-2.5 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
                                 >
                                   Transfer Users
                                 </button>
                                 <button
+                                  type="button"
                                   disabled title="This dependency is only resolved after the registry confirms zero active records."
                                   className="text-xs px-2.5 py-1 rounded-lg border border-border hover:bg-muted text-muted-foreground transition-colors"
                                 >
@@ -239,6 +255,7 @@ export function DeactivateUnitModal({
                               <>
                                 {childUnits.slice(0, 3).map((child) => (
                                   <button
+                                    type="button"
                                     key={child.id}
                                     onClick={() => { onMoveUnit?.(child); }}
                                     className="text-xs px-2.5 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
@@ -247,6 +264,7 @@ export function DeactivateUnitModal({
                                   </button>
                                 ))}
                                 <button
+                                  type="button"
                                   disabled title="This dependency is only resolved after the registry confirms zero active records."
                                   className="text-xs px-2.5 py-1 rounded-lg border border-border hover:bg-muted text-muted-foreground transition-colors"
                                 >
@@ -257,12 +275,14 @@ export function DeactivateUnitModal({
                             {dep.key === "heads" && (
                               <>
                                 <button
+                                  type="button"
                                   onClick={() => { onManageHead?.(unit); }}
                                   className="text-xs px-2.5 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
                                 >
                                   Manage Leadership
                                 </button>
                                 <button
+                                  type="button"
                                   disabled title="This dependency is only resolved after the registry confirms zero active records."
                                   className="text-xs px-2.5 py-1 rounded-lg border border-border hover:bg-muted text-muted-foreground transition-colors"
                                 >
@@ -308,16 +328,14 @@ export function DeactivateUnitModal({
 
               {/* Reason */}
               {allResolved && (
-                <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1.5">Deactivation Reason (optional)</label>
-                  <textarea
-                    value={deactivationReason}
-                    onChange={(e) => setDeactivationReason(e.target.value)}
-                    rows={2}
-                    placeholder="Reason for deactivating this unit…"
-                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none"
-                  />
-                </div>
+                <AppTextArea
+                  id="deactivate-unit-reason"
+                  label="Deactivation Reason (optional)"
+                  value={deactivationReason}
+                  onChange={setDeactivationReason}
+                  rows={2}
+                  placeholder="Reason for deactivating this unit…"
+                />
               )}
             </>
           )}
@@ -344,6 +362,7 @@ export function DeactivateUnitModal({
         {error && <p role="alert" className="px-5 pb-2 text-sm text-red-600">{error}</p>}
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-t border-border flex-shrink-0">
           <button
+            type="button"
             onClick={step === "inspect" ? onClose : () => setStep("inspect")}
             disabled={saving}
             className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg"
@@ -352,6 +371,7 @@ export function DeactivateUnitModal({
           </button>
           {step === "inspect" && (
             <button
+              type="button"
               onClick={() => setStep("confirm")}
               disabled={!allResolved}
               className="px-4 py-2 text-sm font-medium text-white bg-destructive hover:bg-destructive/90 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
@@ -361,6 +381,7 @@ export function DeactivateUnitModal({
           )}
           {step === "confirm" && (
             <button
+              type="button"
               onClick={handleDeactivate}
               disabled={saving}
               className="px-4 py-2 text-sm font-medium text-white bg-destructive hover:bg-destructive/90 rounded-lg disabled:opacity-40"

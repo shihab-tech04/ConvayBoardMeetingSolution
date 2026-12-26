@@ -23,7 +23,7 @@ export function PlatformUsageTool({ directory }: { directory: SubscriptionDirect
         <h3 style={{ fontSize: 18, fontWeight: 650 }}>Usage, add-ons and approval policies</h3>
       </div>
       <p style={noteStyle}>
-        Quoted seats, meeting time, recording, storage, and participant-minutes are contractual allowances. Hard/soft limits, usage metering, approved meeting workflows, transcripts, AI summaries, document sign-off, renewals, and refunds are governed by platform billing and usage policies.
+        Contractual allowances (seats, meeting time, recording, storage) follow platform billing and usage policies.
       </p>
       <p role="status" style={{ ...noteStyle, marginTop: 14 }}>
         Usage metering: {directory.usage_metering_activated ? "Active" : "Not activated"}.

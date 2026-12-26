@@ -1,31 +1,15 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { ANALYTICS_PRESENTATION, reportFilters, reportKpis } from "../app/pages/archive-reports/analyticsPresentation";
+import type { ReportResult } from "../app/pages/archive-reports/scopedAnalytics";
 
-const source = readFileSync("src/app/pages/archive-reports/AnalyticsPages.tsx", "utf8");
-const start = source.indexOf("export function ParticipationAnalyticsPage()");
-const stop = source.indexOf("export function GovernanceReportPage()");
-const page = source.slice(start, stop);
-
-describe("RP-02 participation analytics SQL read-state integrity", () => {
-  it("keeps the permission-scoped meeting registry and existing data fields", () => {
-    expect(page).toContain("const registry = useMeetingRegistry()");
-    for (const field of ["participant_count", "quorum_forecast", "approval_status", "mode", "meeting_date"]) {
-      expect(page).toContain(field);
-    }
-    expect(page).not.toContain("gen(");
+describe("RP-02 participation report", () => {
+  it("uses recorded counts and excludes unverified meetings from the average", () => {
+    const data = { total: 4, metrics: { participants: 6, unknown_participation: 1, in_person: 2, virtual: 1 } } as ReportResult;
+    expect(reportKpis("participation", data).map(k => k.value)).toEqual(["4", "6", "2", "2", "1"]);
+    expect(reportKpis("participation", { ...data, metrics: { ...data.metrics, unknown_participation: 4 } })[2].value).toBe("Unverified");
   });
-  it("blocks misleading empty results and KPI totals until SQL read succeeds", () => {
-    expect(page).toContain("dataLoading: Boolean(registry.loading)");
-    expect(page).toContain("dataError: registry.error ?? null");
-    expect(page).toContain("onDataRetry: registry.refresh");
-    expect(page).toContain("kpis: registry.loading || registry.error ? [] : kpis");
-  });
-  it("retains existing report columns, filters, drawer and mobile fields", () => {
-    for (const name of ["Total Meetings", "Total Participants", "Avg Per Meeting", "In-Person", "Virtual", "Participation Analytics"]) {
-      expect(page).toContain(name);
-    }
-    expect(page).toContain("filters:    BASE_FILTERS");
-    expect(page).toContain("drawerCols:  MEETING_DRAWER_COLS");
-    expect(page).toContain("mobileCardMapping:");
+  it("offers mode and date filters and displays recorded quorum", () => {
+    expect(reportFilters("participation").map(f => f.key)).toContain("mode");
+    expect(ANALYTICS_PRESENTATION.participation.cols.flatMap(c => c.type === "col" ? [c.col.key] : [])).toContain("quorum_observed");
   });
 });

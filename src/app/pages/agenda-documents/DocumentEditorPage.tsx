@@ -30,8 +30,10 @@ import { FullScreenWorkspaceShell } from "../../components/shared/FullScreenWork
 import { DocumentWorkspaceRouter } from "../../components/documents/DocumentWorkspaceRouter";
 import { getDocumentWorkspaceType } from "../../utils/documentFormat";
 import { Button } from "../../components/buttons/Button";
+import { AppModal } from "../../components/modals/AppModal";
 import { StatusBadge } from "../../components/badges/StatusBadge";
 import { AppTextArea } from "../../components/forms/AppTextArea";
+import { AppTextField } from "../../components/forms/AppTextField";
 import {
   useDocumentRegistry,
   useDocumentVersionRegistry,
@@ -155,8 +157,51 @@ function canRedo(editor: NonNullable<ReturnType<typeof useEditor>>): boolean {
   try { return editor.can().redo(); } catch { return false; }
 }
 
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 function EditorToolbar({ editor, disabled }: { editor: ReturnType<typeof useEditor>; disabled?: boolean }) {
+  const [urlPrompt, setUrlPrompt] = useState<"link" | "image" | null>(null);
+  const [urlValue, setUrlValue] = useState("");
+  const [urlError, setUrlError] = useState<string | null>(null);
+
   if (!editor || !editor.view) return null;
+
+  const openUrlPrompt = (kind: "link" | "image") => {
+    setUrlValue("");
+    setUrlError(null);
+    setUrlPrompt(kind);
+  };
+
+  const closeUrlPrompt = () => {
+    setUrlPrompt(null);
+    setUrlValue("");
+    setUrlError(null);
+  };
+
+  const submitUrlPrompt = () => {
+    const trimmed = urlValue.trim();
+    if (!trimmed) {
+      setUrlError("Enter a valid https:// or http:// URL.");
+      return;
+    }
+    if (!isSafeHttpUrl(trimmed)) {
+      setUrlError("Only http:// and https:// URLs are allowed.");
+      return;
+    }
+    if (urlPrompt === "link") {
+      editor.chain().focus().setLink({ href: trimmed }).run();
+    } else if (urlPrompt === "image") {
+      editor.chain().focus().setImage({ src: trimmed }).run();
+    }
+    closeUrlPrompt();
+  };
 
   const headingOptions = [
     { label: "Paragraph", value: 0 },
@@ -212,14 +257,8 @@ function EditorToolbar({ editor, disabled }: { editor: ReturnType<typeof useEdit
 
       <ToolbarDivider />
 
-      <ToolbarBtn label="Insert link" active={editor.isActive("link")} disabled={disabled} onClick={() => {
-        const url = window.prompt("Enter URL");
-        if (url) editor.chain().focus().setLink({ href: url }).run();
-      }}><LinkIcon size={14} strokeWidth={2} /></ToolbarBtn>
-      <ToolbarBtn label="Insert image" active={false} disabled={disabled} onClick={() => {
-        const url = window.prompt("Enter image URL");
-        if (url) editor.chain().focus().setImage({ src: url }).run();
-      }}><ImageIcon size={14} strokeWidth={2} /></ToolbarBtn>
+      <ToolbarBtn label="Insert link" active={editor.isActive("link")} disabled={disabled} onClick={() => openUrlPrompt("link")}><LinkIcon size={14} strokeWidth={2} /></ToolbarBtn>
+      <ToolbarBtn label="Insert image" active={false} disabled={disabled} onClick={() => openUrlPrompt("image")}><ImageIcon size={14} strokeWidth={2} /></ToolbarBtn>
       <ToolbarBtn label="Insert table" active={editor.isActive("table")} disabled={disabled} onClick={() =>
         editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
       }><TableIcon size={14} strokeWidth={2} /></ToolbarBtn>
@@ -228,6 +267,34 @@ function EditorToolbar({ editor, disabled }: { editor: ReturnType<typeof useEdit
 
       <ToolbarBtn label="Undo" active={false} disabled={disabled || !canUndo(editor)} onClick={() => editor.chain().focus().undo().run()}><Undo2 size={14} strokeWidth={2} /></ToolbarBtn>
       <ToolbarBtn label="Redo" active={false} disabled={disabled || !canRedo(editor)} onClick={() => editor.chain().focus().redo().run()}><Redo2 size={14} strokeWidth={2} /></ToolbarBtn>
+
+      {urlPrompt && (
+        <AppModal
+          open
+          size="sm"
+          layer="top"
+          title={urlPrompt === "link" ? "Insert link" : "Insert image"}
+          onClose={closeUrlPrompt}
+          footer={
+            <>
+              <Button variant="secondary" size="md" onClick={closeUrlPrompt}>Cancel</Button>
+              <Button variant="primary" size="md" onClick={submitUrlPrompt}>Insert</Button>
+            </>
+          }
+        >
+          <div className="grid gap-3">
+            <AppTextField
+              id="doc-editor-url-input"
+              label={urlPrompt === "link" ? "Link URL" : "Image URL"}
+              placeholder="https://"
+              value={urlValue}
+              onChange={(val) => { setUrlValue(val); setUrlError(null); }}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitUrlPrompt(); } }}
+            />
+            {urlError && <p role="alert" className="text-sm text-[var(--color-error)]">{urlError}</p>}
+          </div>
+        </AppModal>
+      )}
     </div>
   );
 }
@@ -478,23 +545,23 @@ function RightPanelApprovals({ doc, caps }: { doc: BoardDocument; caps: EditorCa
     <div style={{ padding: "0.75rem 0.5rem", display: "flex", flexDirection: "column", gap: "0.875rem" }}>
       {/* Current status */}
       <div>
-        <div style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--color-text-secondary)", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "0.375rem" }}>
+        <p style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--color-text-secondary)", marginBottom: "0.375rem" }}>
           Current Stage
-        </div>
+        </p>
         <StatusBadge value={currentStatus} />
         {doc.is_locked && (
-          <div style={{ display: "flex", alignItems: "center", gap: "0.375rem", marginTop: "0.375rem", fontSize: "0.75rem", color: "var(--color-warning,#d97706)" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.375rem", marginTop: "0.375rem", fontSize: "0.75rem", color: "var(--color-warning)" }}>
             <Lock size={11} strokeWidth={2} />
-            <span>Locked for approval — editing is disabled.</span>
+            <p>Locked for approval — editing is disabled.</p>
           </div>
         )}
       </div>
 
       {/* Stage progress */}
       <div>
-        <div style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--color-text-secondary)", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: "0.375rem" }}>
+        <p style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--color-text-secondary)", marginBottom: "0.375rem" }}>
           Workflow Progress
-        </div>
+        </p>
         <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
           {APPROVAL_STAGE_ORDER.map((s, i) => {
             const isDone   = i < stageIdx;
@@ -502,19 +569,19 @@ function RightPanelApprovals({ doc, caps }: { doc: BoardDocument; caps: EditorCa
             return (
               <div key={s} style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
                 <div style={{
-                  width: 8, height: 8, borderRadius: "50%", flexShrink: 0,
-                  background: isDone ? "var(--color-success,#10b981)" : isActive ? "var(--color-primary)" : "var(--color-border)",
+                  width: "0.5rem", height: "0.5rem", borderRadius: "50%", flexShrink: 0,
+                  background: isDone ? "var(--color-success)" : isActive ? "var(--color-primary)" : "var(--color-border)",
                   border: isActive ? "2px solid var(--color-primary)" : "2px solid transparent",
                   boxSizing: "content-box",
                 }} />
-                <span style={{
+                <p style={{
                   fontSize: "0.75rem",
                   fontWeight: isActive ? 600 : 400,
-                  color: isActive ? "var(--color-text)" : isDone ? "var(--color-text-secondary)" : "var(--color-text-disabled,var(--color-text-secondary))",
+                  color: isActive ? "var(--color-text-primary)" : isDone ? "var(--color-text-secondary)" : "var(--color-text-muted)",
                   opacity: i > stageIdx + 1 ? 0.5 : 1,
                 }}>
                   {s}
-                </span>
+                </p>
               </div>
             );
           })}
@@ -922,9 +989,23 @@ function DocumentEditorShell({ doc, onClose }: { doc: BoardDocument; onClose: ()
               </Button>
             </>
           )}
-          <Button variant="primary" size="sm" leadingIcon={Share2}>Share</Button>
-          <button type="button" className="doc-editor__head-btn" title="More actions">
-            <MoreHorizontal size={15} strokeWidth={2} />
+          <Button
+            variant="primary"
+            size="sm"
+            leadingIcon={Share2}
+            disabled
+            title="Document sharing is not yet available"
+          >
+            Share
+          </Button>
+          <button
+            type="button"
+            className="doc-editor__head-btn"
+            disabled
+            aria-label="More actions (not yet available)"
+            title="More document actions are not yet available"
+          >
+            <MoreHorizontal size={15} strokeWidth={2} aria-hidden="true" />
           </button>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { applyFixtureHierarchyMutation } from "./helpers/agendaStudioHierarchyFixture";
 import React from "react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within, renderHook, act } from "@testing-library/react";
@@ -391,8 +392,8 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
 
     const { rerender } = render(
       <AgendaThreeColumnBuilder
-        root={draftRoot}
-        childItems={[childL2]}
+        root={{ ...draftRoot, confidentiality: "Internal" }}
+        childItems={[{ ...childL2, confidentiality: "Internal" }]}
         studioMeta={createDefaultStudioMetadata()}
         docLinks={frozenLinks}
         documents={docs}
@@ -406,6 +407,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
         saveStatusText="Saved"
         composerScope={{ userId: "USR-MKR" }}
         composerManager={composerManager}
+        getItemRevision={() => "2"}
         aiTransport={unconfiguredAi}
         resolveUserName={(id) => users.find((u) => u.id === id)?.name ?? id}
         onSelectItem={vi.fn()}
@@ -480,8 +482,8 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
 
     rerender(
       <AgendaThreeColumnBuilder
-        root={draftRoot}
-        childItems={[childL2]}
+        root={{ ...draftRoot, confidentiality: "Internal" }}
+        childItems={[{ ...childL2, confidentiality: "Internal" }]}
         studioMeta={createDefaultStudioMetadata()}
         docLinks={frozenLinks}
         documents={docs}
@@ -495,6 +497,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
         saveStatusText="Saved"
         composerScope={{ userId: "USR-MKR" }}
         composerManager={composerManager}
+        getItemRevision={() => "2"}
         aiTransport={configuredAi}
         resolveUserName={(id) => users.find((u) => u.id === id)?.name ?? id}
         onSelectItem={vi.fn()}
@@ -730,7 +733,7 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
       return undefined as never;
     });
 
-    const duplicatedBatches: Array<Array<{ record_id: string; action: string; payload: Record<string, unknown> }>> = [];
+    const duplicatedBatches: Array<{ args: Record<string, unknown>; createdIds: string[] }> = [];
     const rpcDouble = {
       invoke: vi.fn().mockImplementation(async (op: string, req: { request_id: string; args?: Record<string, unknown> }) => {
         if (op === "draft_read") {
@@ -768,33 +771,16 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
             data: { revision: String(revMap.get("AGD-R1") ?? 2) },
           };
         }
-        if (op === "item_mutate" && req.args?.sub_action === "duplicate") {
-          const ops = (req.args.operations as Array<{ record_id?: string; action: string; payload: Record<string, unknown> }>) ?? [];
-          duplicatedBatches.push(ops as Array<{ record_id: string; action: string; payload: Record<string, unknown> }>);
-          let firstCreatedId = "";
-          for (const u of ops) {
-            const recId = u.record_id || String(u.payload?.id ?? "");
-            if (u.action === "create" || u.action === "insert") {
-              if (!firstCreatedId) firstCreatedId = recId;
-              currentItems = [...currentItems, u.payload as unknown as AgendaSubmission];
-              if (recId) revMap.set(recId, 1);
-            } else if (u.action === "update") {
-              currentItems = currentItems.map((it) =>
-                it.id === recId ? ({ ...it, ...(u.payload ?? {}) } as AgendaSubmission) : it,
-              );
-              if (recId) revMap.set(recId, (revMap.get(recId) ?? 2) + 1);
-            }
-          }
+        if (op === "item_mutate" && req.args?.action === "duplicate") {
+          const mutation = applyFixtureHierarchyMutation(currentItems, req.args);
+          duplicatedBatches.push({ args: req.args, createdIds: mutation.createdIds });
+          currentItems = mutation.items;
           revMap.set("AGD-R1", (revMap.get("AGD-R1") ?? 2) + 1);
+          for (const id of mutation.createdIds) revMap.set(id, 1);
           return {
-            ok: true,
-            request_id: req.request_id,
-            operation: op,
-            root_id: "AGD-R1",
-            version_no: 1,
-            revision: String(revMap.get("AGD-R1") ?? 2),
-            status: "committed",
-            data: { item_id: firstCreatedId, revision: String(revMap.get("AGD-R1") ?? 2) },
+            ok: true, request_id: req.request_id, operation: op, root_id: "AGD-R1", version_no: 1,
+            revision: String(revMap.get("AGD-R1")), status: "committed",
+            data: { created_ids: mutation.createdIds, copy_map: mutation.copyMap },
           };
         }
         if (op === "template_confirm") {
@@ -912,10 +898,13 @@ describe("Convay Agenda Studio V2.1 — Acceptance & Adversarial Regressions", (
     });
     expect(applyBatchSpy).not.toHaveBeenCalled();
     expect(duplicatedBatches).toHaveLength(1);
-    const createdBatch = duplicatedBatches[0];
-    expect(createdBatch).toHaveLength(2);
-    expect(createdBatch[0].payload.agenda_title).toBe("CapEx Tranche A (Copy)");
-    expect(createdBatch[1].payload.parent_agenda_id).toBe(createdBatch[0].payload.id);
+    const receipt = duplicatedBatches[0];
+    expect(receipt.args).toMatchObject({ action: "duplicate", source_id: "AGD-C1" });
+    expect(receipt.createdIds).toHaveLength(2);
+    const copiedParent = currentItems.find((item) => item.id === receipt.createdIds[0]);
+    const copiedChild = currentItems.find((item) => item.id === receipt.createdIds[1]);
+    expect(copiedParent?.agenda_title).toBe("CapEx Tranche A (Copy)");
+    expect(copiedChild?.parent_agenda_id).toBe(copiedParent?.id);
 
     // Progress cleanly builder -> templates -> final_preview -> send (V2.0 B05)
     await act(async () => {

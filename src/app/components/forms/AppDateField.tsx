@@ -58,7 +58,7 @@ export function AppDateField({
       required={required}
       disabled={disabled}
       variant="outlined"
-      size={compact ? "small" : undefined}
+      size="small"
       fullWidth
       InputLabelProps={{ shrink: true }}
       inputProps={{

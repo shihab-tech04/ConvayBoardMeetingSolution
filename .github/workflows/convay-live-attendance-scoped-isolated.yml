@@ -5,8 +5,8 @@ on:
     paths:
       - 'supabase/tests/live_attendance_scoped/**'
       - '.github/workflows/convay-live-attendance-scoped-isolated.yml'
-      - 'supabase/migrations/20261122173000_convay_authoritative_live_attendance.sql'
-      - 'supabase/migrations/20261123101000_convay_quorum_snapshot_safeupdate.sql'
+      - 'supabase/migrations/20261123011852_convay_authoritative_live_attendance.sql'
+      - 'supabase/migrations/20261123094219_convay_quorum_snapshot_safeupdate.sql'
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,7 +26,7 @@ jobs:
       - name: Apply synthetic baseline, original SQL and scoped candidate
         run: |
           set -euo pipefail
-          for f in supabase/tests/live_attendance_scoped/bootstrap.sql supabase/migrations/20261122173000_convay_authoritative_live_attendance.sql supabase/migrations/20261123101000_convay_quorum_snapshot_safeupdate.sql supabase/tests/live_attendance_scoped/activation_candidate.sql supabase/tests/live_attendance_scoped/matrix.sql; do
+          for f in supabase/tests/live_attendance_scoped/bootstrap.sql supabase/migrations/20261123011852_convay_authoritative_live_attendance.sql supabase/migrations/20261123094219_convay_quorum_snapshot_safeupdate.sql supabase/tests/live_attendance_scoped/activation_candidate.sql supabase/tests/live_attendance_scoped/matrix.sql; do
             docker exec convay-scoped-attendance psql -X -v ON_ERROR_STOP=1 -U postgres -d fixture -f "/workspace/$f"
           done
       - name: Destroy disposable PostgreSQL

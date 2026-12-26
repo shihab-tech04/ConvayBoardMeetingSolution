@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, it, expect, vi } from "vitest";
-import { resolveAgendaAttachmentVersion, resolvePinnedAgendaPreview, legacyAgendaAttachmentAllowed, persistInitialAgendaEditor, persistInitialAgendaOriginal } from "../app/components/agenda/agendaAttachmentVersions";
+import { resolveAgendaLibraryTenant, agendaLibraryTenantMatches, resolveAgendaAttachmentVersion, resolvePinnedAgendaPreview, legacyAgendaAttachmentAllowed, persistInitialAgendaEditor, persistInitialAgendaOriginal } from "../app/components/agenda/agendaAttachmentVersions";
 
 const doc = {id:"d",doc_id:"DOC-D",version:"2.0",current_version_id:"v2"};
 const old={id:"v1",version_id:"v1",document_id:"d",version_number:"1.0"};
@@ -64,4 +64,18 @@ it("keeps old library attachments possible without forging a version or acceptin
   expect(legacyAgendaAttachmentAllowed("d",[doc],[current])).toBe(false);
   expect(legacyAgendaAttachmentAllowed("d",[legacy],[current,{...current,id:"duplicate"}])).toBe(false);
   expect(legacyAgendaAttachmentAllowed("d",[],[])).toBe(false);
+});
+
+it("uses the authenticated library tenant when an administrator has no directory hint",()=>{
+  const tenant="8a9c5644-43c4-4570-9482-0293ff749a69";
+  const other="11111111-1111-4111-8111-111111111111";
+  expect(resolveAgendaLibraryTenant(tenant)).toBe(tenant);
+  expect(resolveAgendaLibraryTenant(tenant,tenant)).toBe(tenant);
+  expect(resolveAgendaLibraryTenant(tenant,other)).toBeNull();
+  expect(resolveAgendaLibraryTenant("default")).toBeNull();
+  expect(resolveAgendaLibraryTenant(null)).toBeNull();
+  expect(agendaLibraryTenantMatches(tenant,tenant)).toBe(true);
+  expect(agendaLibraryTenantMatches(other,tenant)).toBe(false);
+  expect(agendaLibraryTenantMatches(undefined,tenant)).toBe(false);
+  expect(agendaLibraryTenantMatches(tenant,null)).toBe(false);
 });

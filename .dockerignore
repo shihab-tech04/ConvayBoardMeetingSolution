@@ -1,0 +1,14 @@
+.git
+node_modules
+**/node_modules
+dist
+**/dist
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+**/__pycache__
+.convay-renderer
+*.bundle

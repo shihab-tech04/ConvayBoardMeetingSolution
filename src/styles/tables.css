@@ -155,8 +155,8 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 11px 14px;
+  gap: 0.5rem;
+  padding: 0.6875rem 0.875rem;
   border: none;
   border-bottom: 2px solid transparent;
   background: transparent;
@@ -179,9 +179,9 @@
 }
 
 .tab-bar__count {
-  padding: 1px 7px;
+  padding: 0.0625rem 0.4375rem;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--text-caption-size);
   font-weight: 600;
   background: var(--color-surface-secondary);
   color: var(--color-text-secondary);
@@ -324,7 +324,7 @@
 }
 
 .card-table__th {
-  padding: 11px 14px;
+  padding: 0.6875rem 0.875rem;
   font-size: var(--text-table-header-size);
   font-weight: 600;
   color: var(--color-text-secondary);
@@ -407,11 +407,11 @@
 }
 
 .expanded-child-row {
-  padding: 12px 20px;
+  padding: 0.75rem 1.25rem;
 }
 
 .card-table__td {
-  padding: 12px 14px;
+  padding: 0.75rem 0.875rem;
   color: var(--color-text-primary);
   vertical-align: middle;
 }

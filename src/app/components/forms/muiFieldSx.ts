@@ -8,6 +8,7 @@ import type { SxProps, Theme } from "@mui/material";
 // ─────────────────────────────────────────────────────────────────────────────
 
 const sharedRoot: SxProps<Theme> = {
+  fontFamily: "var(--font-family-base)",
   borderRadius: "var(--radius-md)",
   backgroundColor: "var(--color-surface)",
   transition: "box-shadow 150ms var(--ease-standard)",
@@ -67,6 +68,7 @@ const sharedRoot: SxProps<Theme> = {
 };
 
 const sharedLabel: SxProps<Theme> = {
+  fontFamily: "var(--font-family-base)",
   color: "var(--color-text-secondary)",
   "&.Mui-focused": { color: "var(--color-primary)" },
   "&.Mui-error": { color: "var(--color-error)" },
@@ -74,8 +76,11 @@ const sharedLabel: SxProps<Theme> = {
 };
 
 const sharedHelper: SxProps<Theme> = {
+  fontFamily: "var(--font-family-base)",
+  fontSize: "0.75rem",
+  color: "var(--color-text-secondary)",
   marginLeft: 0,
-  marginTop: "4px",
+  marginTop: "0.25rem",
   "&.Mui-error": { color: "var(--color-error)" },
 };
 
@@ -89,6 +94,6 @@ export const muiFieldSx: SxProps<Theme> = {
 // Compact filter/search fields — identical styling, slightly smaller font via size="small"
 export const muiFilterSx: SxProps<Theme> = {
   "& .MuiOutlinedInput-root": sharedRoot,
-  "& .MuiInputLabel-root": { ...sharedLabel, fontSize: "13px" },
-  "& .MuiFormHelperText-root": { ...sharedHelper, fontSize: "11px" },
+  "& .MuiInputLabel-root": { ...sharedLabel, fontSize: "0.8125rem" },
+  "& .MuiFormHelperText-root": { ...sharedHelper, fontSize: "0.75rem" },
 };

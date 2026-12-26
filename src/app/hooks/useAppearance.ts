@@ -16,25 +16,35 @@ export function useAppearance() {
   const { themeId, fontId, fontSizeId } = useSettings();
   const dispatch = useSettingsDispatch();
 
-  const t = THEMES[themeId];
-  const fontFamily = FONTS[fontId].family;
+  const t = THEMES[themeId] ?? THEMES["gov-blue"];
+  const fontFamily = (FONTS[fontId] ?? FONTS["inter"]).family;
   const textOnPrimary = themeId === "dark-mode" ? "#171A38" : "#FFFFFF";
 
-  // Sync font family to document.body
-  useEffect(() => {
-    document.body.style.fontFamily = fontFamily;
-    return () => { document.body.style.fontFamily = ""; };
-  }, [fontFamily]);
-
-  // Sync font size to data attribute
+  // Sync font family to root CSS variable and document.body
   useEffect(() => {
     const root = document.documentElement;
+    root.style.setProperty("--font-family-base", fontFamily);
+    document.body.style.fontFamily = fontFamily;
+    return () => {
+      root.style.removeProperty("--font-family-base");
+      document.body.style.fontFamily = "";
+    };
+  }, [fontFamily]);
+
+  // Sync proportional global UI scale (compact = 0.9, standard = 1, large = 1.1)
+  useEffect(() => {
+    const root = document.documentElement;
+    const scale = fontSizeId === "compact" ? "0.9" : fontSizeId === "large" ? "1.1" : "1";
+    root.style.setProperty("--ui-scale", scale);
     if (fontSizeId === "standard") {
       root.removeAttribute("data-font-scale");
     } else {
       root.setAttribute("data-font-scale", fontSizeId);
     }
-    return () => { root.removeAttribute("data-font-scale"); };
+    return () => {
+      root.style.removeProperty("--ui-scale");
+      root.removeAttribute("data-font-scale");
+    };
   }, [fontSizeId]);
 
   // Sync theme colors to CSS custom properties

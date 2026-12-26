@@ -123,6 +123,19 @@ migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))
 assert migrations and migrations[0].name == "20261103170409_bootstrap_single_super_admin_profile.sql"
 for index, file in enumerate(migrations):
     source = file.read_text()
+    if file.name == "20261219153932_convay_agenda_c05_browser_activation.sql":
+        # Match the established local voting replay prerequisites; this is a
+        # disposable tenant and does not change the migration or production.
+        agenda_fixture_tenant = str(uuid.uuid4())
+        sql(f"""
+INSERT INTO convay_private.tenants(id,display_name,lifecycle_state)
+VALUES ('{agenda_fixture_tenant}','Local Agenda replay fixture','active');
+INSERT INTO convay_private.studio_tenant_activation(tenant_id,enabled)
+VALUES ('{agenda_fixture_tenant}',true);
+UPDATE convay_private.studio_runtime_contract
+SET phase1_enabled=true,private_transfer_origin='https://fixture.supabase.co'
+WHERE singleton;
+""")
     if index == 0:
         pattern = r"where id = '[0-9a-f-]{36}'::uuid\s+and lower\(email\) = '[^']+'"
         source, n = re.subn(pattern, "where id = '" + root["id"] + "'::uuid\n    and lower(email) = '" + root["email"] + "'", source)
@@ -1308,7 +1321,29 @@ with tempfile.TemporaryDirectory(prefix="convay-native-fixture-") as recovery:
         assert archive.stat().st_size>0
         digest=hashlib.sha256(archive.read_bytes()).hexdigest()
         sql("CREATE DATABASE convay_native_fixture TEMPLATE template0 OWNER supabase_admin;",local_restore_admin=True)
+        # pg_cron permits CREATE EXTENSION only in cron.database_name. These
+        # operations run only in the disposable CLI container identified above.
+        # Temporarily point its worker at the restore target and restore the
+        # original setting afterwards; no extension or archive entry is omitted.
+        has_cron = sql("select exists(select 1 from pg_extension where extname='pg_cron');",tuples=True,local_restore_admin=True) == "t"
+        cron_reconfigured = False
+        def restart_disposable_database():
+            assert db == "supabase_db_convay-sql03-auth"
+            subprocess.run(["docker","restart",db],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+            for _ in range(45):
+                ready = subprocess.run(["docker","exec",db,"pg_isready","-q","-U","supabase_admin","-d","postgres"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                if ready.returncode == 0:
+                    return
+                time.sleep(1)
+            raise AssertionError("Disposable PostgreSQL did not restart")
         try:
+            if has_cron:
+                original_cron_db = sql("select current_setting('cron.database_name');",tuples=True,local_restore_admin=True)
+                assert original_cron_db == "postgres", "Unexpected disposable pg_cron configuration"
+                sql("ALTER SYSTEM SET cron.database_name = 'convay_native_fixture';",local_restore_admin=True)
+                cron_reconfigured = True
+                restart_disposable_database()
+                assert sql("select current_setting('cron.database_name');",tuples=True,local_restore_admin=True) == "convay_native_fixture"
             # Use a native TOC split so all non-event objects are restored
             # normally, with owner/ACL and FK validation intact. Restore only
             # event triggers and their comments in their original order using
@@ -1350,7 +1385,26 @@ with tempfile.TemporaryDirectory(prefix="convay-native-fixture-") as recovery:
             assert native_target==native_source, "Native restored data fingerprint mismatch"
             print("NATIVE_LOCAL_POSTGRES_AUTH_RECEIPTS_STORAGE_METADATA_RESTORE_PASS",flush=True)
         finally:
+            if cron_reconfigured:
+                sql("ALTER SYSTEM SET cron.database_name = 'postgres';",local_restore_admin=True)
+                restart_disposable_database()
+                assert sql("select current_setting('cron.database_name');",tuples=True,local_restore_admin=True) == "postgres"
             sql("DROP DATABASE convay_native_fixture WITH (FORCE);",local_restore_admin=True)
+            if cron_reconfigured:
+                # The two database restarts invalidate long-lived connections in
+                # the disposable Auth and REST services. Restart both and wait
+                # for Auth health before the remaining authenticated journeys.
+                assert db == "supabase_db_convay-sql03-auth"
+                subprocess.run(["docker","restart","supabase_auth_convay-sql03-auth","supabase_rest_convay-sql03-auth"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                for _ in range(45):
+                    try:
+                        with urlopen(Request(base+"/auth/v1/health",headers={"apikey":anon}),timeout=2) as health:
+                            if health.status == 200:
+                                break
+                    except (HTTPError, OSError):
+                        time.sleep(1)
+                else:
+                    raise AssertionError("Disposable Auth did not recover after PostgreSQL restart")
     except (AssertionError,RuntimeError,subprocess.CalledProcessError) as exc:
         native_recovery_ok=False
         print('NATIVE_LOCAL_POSTGRES_AUTH_RECEIPTS_STORAGE_METADATA_RESTORE_FAIL',str(exc)[:300],flush=True)

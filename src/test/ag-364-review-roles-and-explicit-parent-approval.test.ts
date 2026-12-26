@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 
 const agenda = readFileSync("src/app/pages/register-stock/Register4ListPage.tsx", "utf8");
-const sql = readFileSync("supabase/migrations/20261124025000_convay_agenda_role_and_explicit_parent_approval.sql", "utf8");
+const sql = readFileSync("supabase/migrations/20261123193847_convay_agenda_role_and_explicit_parent_approval.sql", "utf8");
 
 describe("AG-364 separate Agenda author, reviewer, approver and parent signoff", () => {
   it("never silently marks a parent approved when the final child is approved", () => {

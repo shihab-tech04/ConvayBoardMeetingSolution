@@ -32,7 +32,7 @@ const receipt=():CompanyMembershipReceipt=>({
 });
 const expected={tenantId,requestId,action:"add_member" as const,email,role:"tenant_admin" as const};
 const migration=readFileSync(resolve(process.cwd(),
-  "supabase/migrations/20261123225000_convay_company_verified_member_enrollment.sql"),"utf8");
+  "supabase/migrations/20261123165820_convay_company_verified_member_enrollment.sql"),"utf8");
 
 describe("TEN-360-02 Company Super Admin enrollment and revocation readback",()=>{
   it("acknowledges a verified Company Super Admin only after exact SQL membership and audit",()=>{

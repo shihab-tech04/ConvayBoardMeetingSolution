@@ -106,6 +106,7 @@ export function LiveAgendaCommentsPanel({
             style={{ flex: 1 }}
           />
           <button
+            type="button"
             onClick={onPost}
             style={{ padding: "0.35rem 0.6rem", borderRadius: 6, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.7rem", fontWeight: 600 }}
           >Post</button>
@@ -138,6 +139,7 @@ export function LiveAgendaCommentsPanel({
           rows={2}
         />
         <button
+          type="button"
           onClick={onPost}
           disabled={!inputVal.trim()}
           style={{ marginTop: "0.35rem", width: "100%", padding: "0.3rem", borderRadius: 5, background: inputVal.trim() ? "var(--color-primary)" : "#334155", color: inputVal.trim() ? "var(--color-text-on-primary, #fff)" : "#94a3b8", border: "none", cursor: inputVal.trim() ? "pointer" : "default", fontSize: "0.7rem", fontWeight: 600 }}
@@ -164,6 +166,7 @@ export function LiveAgendaMotionsSection({
 }) {
   const toggleBtn = (
     <button
+      type="button"
       onClick={() => onFormPatch({ open: !form.open })}
       style={{ padding: "0.32rem 0.8rem", borderRadius: 6, background: form.open ? "#334155" : "#f59e0b", color: form.open ? "#94a3b8" : "#0f172a", border: form.open ? "1px solid #475569" : "none", cursor: "pointer", fontSize: "0.72rem", fontWeight: 700 }}
     >
@@ -184,6 +187,7 @@ export function LiveAgendaMotionsSection({
       <input className="clw-input" value={form.proposedBy} onChange={e => onFormPatch({ proposedBy: e.target.value })} placeholder="Moved by…" style={{ background: "#1e293b" }} />
       <input className="clw-input" value={form.secondedBy} onChange={e => onFormPatch({ secondedBy: e.target.value })} placeholder="Seconded by… (optional)" style={{ background: "#1e293b" }} />
       <button
+        type="button"
         onClick={() => {
           if (!form.text.trim()) return;
           onSubmitMotion({
@@ -239,6 +243,7 @@ export function LiveAgendaMotionsSection({
                 const Icon = opt === "For" ? ThumbsUp : opt === "Against" ? ThumbsDown : Minus;
                 return (
                   <button
+                    type="button"
                     key={opt}
                     disabled={!mOk}
                     onClick={() => onCastVote(m.id, opt)}
@@ -332,6 +337,7 @@ export function LiveQuickVotePanel({
               const active = myVote === opt;
               return (
                 <button
+                  type="button"
                   key={opt}
                   disabled={!canVote}
                   onClick={() => onCast(opt)}
@@ -506,6 +512,7 @@ export function LiveDocumentsTabPanel({
               </div>
               {entry.available && entry.doc ? (
                 <button
+                  type="button"
                   onClick={() => (onOpenResolvedDoc ? onOpenResolvedDoc(entry) : onOpenDoc(entry.doc!))}
                   style={{ padding: "0.2rem 0.5rem", borderRadius: 4, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.68rem", fontWeight: 600, flexShrink: 0 }}
                 >
@@ -527,7 +534,7 @@ export function LiveDocumentsTabPanel({
                   <p style={{ margin: 0, fontSize: "0.78rem", fontWeight: 600, color: "#f1f5f9", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{docName}</p>
                   <p style={{ margin: 0, fontSize: "0.68rem", color: "#64748b" }}>{doc.doc_type ?? "Document"} · v{doc.version ?? "1.0"} · {doc.confidentiality ?? "Confidential"}</p>
                 </div>
-                <button onClick={() => onOpenDoc(doc)} style={{ padding: "0.2rem 0.5rem", borderRadius: 4, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.68rem", fontWeight: 600, flexShrink: 0 }}>Open</button>
+                <button type="button" onClick={() => onOpenDoc(doc)} style={{ padding: "0.2rem 0.5rem", borderRadius: 4, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.68rem", fontWeight: 600, flexShrink: 0 }}>Open</button>
               </div>
             );
           })}
@@ -573,9 +580,9 @@ export function LiveDecisionsTabPanel({
       {!quorumMet && <div style={{ padding: "0.5rem 0.75rem", borderRadius: 6, background: "#7f1d1d22", border: "1px solid #ef444444", fontSize: "0.75rem", color: "#fca5a5" }}>⚠ Quorum not met — decisions and resolutions are blocked</div>}
       {canCreate && (
         <div style={{ display: "flex", gap: "0.3rem", flexWrap: "wrap" }}>
-          <button onClick={onOpenDecision} disabled={!quorumMet} style={{ padding: "0.2rem 0.5rem", borderRadius: 4, background: quorumMet ? "var(--color-primary)" : "#334155", color: quorumMet ? "var(--color-text-on-primary, #fff)" : "#64748b", border: "none", cursor: quorumMet ? "pointer" : "not-allowed", fontSize: "0.68rem", fontWeight: 600 }}>+ Decision</button>
-          <button onClick={onOpenResolution} disabled={!quorumMet} style={{ padding: "0.2rem 0.5rem", borderRadius: 4, background: quorumMet ? "#1e3a5f" : "#334155", color: quorumMet ? "#60a5fa" : "#64748b", border: "none", cursor: quorumMet ? "pointer" : "not-allowed", fontSize: "0.68rem" }}>+ Resolution</button>
-          <button onClick={onOpenAction} style={{ padding: "0.2rem 0.5rem", borderRadius: 4, background: "#1e293b", color: "#94a3b8", border: "1px solid #334155", cursor: "pointer", fontSize: "0.68rem" }}>+ Action</button>
+          <button type="button" onClick={onOpenDecision} disabled={!quorumMet} style={{ padding: "0.2rem 0.5rem", borderRadius: 4, background: quorumMet ? "var(--color-primary)" : "#334155", color: quorumMet ? "var(--color-text-on-primary, #fff)" : "#64748b", border: "none", cursor: quorumMet ? "pointer" : "not-allowed", fontSize: "0.68rem", fontWeight: 600 }}>+ Decision</button>
+          <button type="button" onClick={onOpenResolution} disabled={!quorumMet} style={{ padding: "0.2rem 0.5rem", borderRadius: 4, background: quorumMet ? "#1e3a5f" : "#334155", color: quorumMet ? "#60a5fa" : "#64748b", border: "none", cursor: quorumMet ? "pointer" : "not-allowed", fontSize: "0.68rem" }}>+ Resolution</button>
+          <button type="button" onClick={onOpenAction} style={{ padding: "0.2rem 0.5rem", borderRadius: 4, background: "#1e293b", color: "#94a3b8", border: "1px solid #334155", cursor: "pointer", fontSize: "0.68rem" }}>+ Action</button>
         </div>
       )}
       {(motions.length > 0 || agendaItemMotions.length > 0) && (

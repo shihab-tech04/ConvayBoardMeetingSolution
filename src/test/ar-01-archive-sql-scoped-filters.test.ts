@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { buildMeetingRegisterFilters } from "../app/pages/return-register/meetingRegisterReadiness";
 
 const page = readFileSync("src/app/pages/archive-reports/MeetingArchivePage.tsx", "utf8");
+const sql = readFileSync("supabase/migrations/20261221192602_convay_scoped_meeting_archive.sql", "utf8");
 
 describe("AR-01 Meeting Archive — actual SQL-scoped filter options", () => {
   const archived = [
@@ -25,20 +26,18 @@ describe("AR-01 Meeting Archive — actual SQL-scoped filter options", () => {
   });
 
   it("derives the archive meeting year from its stored calendar date and never fiscal-year guesses", () => {
-    expect(page).toContain('meeting_year: /^\\d{4}-\\d{2}-\\d{2}(?:$|T)/.test(m.meeting_date)');
-    expect(page).toContain('m.meeting_date.slice(0, 4)');
-    expect(page).toContain('filters:  buildMeetingRegisterFilters(archived)');
-    expect(page).not.toContain('filters:  BASE_FILTERS');
+    expect(sql).toContain("to_char(convay_private.report_day(left(m.payload->>'meeting_date',10)),'YYYY')");
+    expect(page).toContain("buildMeetingRegisterFilters([])");
+    expect(page).toContain("options?.[f.key]");
+    expect(page).not.toContain("BASE_FILTERS");
   });
-
-  it("preserves the previously released SQL/error/metrics and archive record-navigation journey", () => {
-    expect(page).toContain('const registry = useMeetingRegistry()');
-    expect(page).toContain('kpis: registry.loading || registry.error ? [] : kpis');
-    expect(page).toContain('dataError: registry.error ?? null');
-    expect(page).toContain('onDataRetry: async () => { await registry.refresh?.(); }');
-    expect(page).toContain('navigate(archiveRecordPath(row.id ?? row.meeting_id))');
-    for (const field of ['mobileCardMapping:', 'drawerCols: MEETING_DRAWER_COLS', 'approval_status', 'meeting_title']) {
+  it("preserves scoped SQL errors, metrics and record navigation", () => {
+    expect(page).toContain("collectMeetingArchive(chosen.tenant_id");
+    expect(page).toContain("kpis: result ? [");
+    expect(page).toContain("dataError: visible?.error ?? null");
+    expect(page).toContain("onDataRetry: () => setRetry");
+    expect(page).toContain("navigate(archiveRecordPath(row.id ?? row.meeting_id))");
+    for (const field of ["mobileCardMapping:", "drawerCols: MEETING_DRAWER_COLS", "approval_status", "meeting_title"])
       expect(page).toContain(field);
-    }
   });
 });

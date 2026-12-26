@@ -64,6 +64,7 @@ export function Topbar({ onMenuToggle, onSignOut }: TopbarProps) {
       {/* Left: menu toggle, search, assessment year */}
       <div className="topbar__left">
         <button
+          type="button"
           onClick={onMenuToggle}
           className="topbar__icon-button"
           aria-label="Toggle navigation"
@@ -95,6 +96,7 @@ export function Topbar({ onMenuToggle, onSignOut }: TopbarProps) {
         {/* Notification bell */}
         <div className="topbar__notification-wrapper" ref={notificationRef}>
           <button
+            type="button"
             onClick={() => setNotificationPanelOpen((o) => !o)}
             className={`topbar__notification-button${unreadCount > 0 ? " topbar__notification-button--has-unread" : ""}`}
             aria-label={
@@ -102,13 +104,15 @@ export function Topbar({ onMenuToggle, onSignOut }: TopbarProps) {
                 ? `${unreadCount} unread notifications`
                 : "Notifications"
             }
+            aria-expanded={notificationPanelOpen}
+            aria-haspopup="dialog"
           >
             <Bell size={17} strokeWidth={1.75} className="topbar__notification-button-icon" />
             {unreadCount > 0 &&
               (unreadCount > 9 ? (
-                <span className="topbar__notification-badge">
+                <p className="topbar__notification-badge">
                   {unreadCount > 99 ? "99+" : unreadCount}
-                </span>
+                </p>
               ) : (
                 <span className="topbar__notification-dot" aria-hidden="true" />
               ))}
@@ -163,13 +167,15 @@ export function Topbar({ onMenuToggle, onSignOut }: TopbarProps) {
         {/* User profile */}
         <div className="topbar__profile-wrapper" ref={profileRef}>
           <button
+            type="button"
             onClick={() => setProfileDropdownOpen((o) => !o)}
             className="topbar__profile-button"
             aria-label={`User profile of ${currentUser.name}, ${currentUser.designation}`}
             aria-expanded={profileDropdownOpen}
+            aria-haspopup="dialog"
           >
             <div className="topbar__profile-avatar" aria-hidden="true">
-              <span>{currentUser.shortName}</span>
+              <p>{currentUser.shortName}</p>
             </div>
             <div className="topbar__profile-info">
               <p className="topbar__profile-name">{currentUser.name}</p>

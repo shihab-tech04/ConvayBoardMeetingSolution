@@ -32,24 +32,24 @@ export class AgendaStudioErrorBoundary extends React.Component<Props, State> {
         role="alert"
         style={{
           maxWidth: 620,
-          margin: "48px auto",
-          padding: "24px",
-          borderRadius: 10,
+          margin: "3rem auto",
+          padding: "1.5rem",
+          borderRadius: "var(--radius-md)",
           border: "1px solid var(--color-error)",
           background: "var(--color-surface)",
           display: "flex",
           flexDirection: "column",
-          gap: 12,
+          gap: "0.75rem",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--color-error)", fontWeight: 700, fontSize: "1rem" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", color: "var(--color-error)" }}>
           <AlertTriangle size={18} aria-hidden="true" />
-          <span>Agenda Studio encountered an error</span>
+          <h3 style={{ margin: 0, fontWeight: 700, fontSize: "1rem" }}>Agenda Studio encountered an error</h3>
         </div>
         <p style={{ margin: 0, fontSize: "0.85rem", color: "var(--color-text-secondary)" }}>
           {this.state.message}
         </p>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: "0.5rem" }}>
           <Button
             variant="primary"
             size="sm"

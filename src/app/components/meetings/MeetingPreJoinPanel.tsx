@@ -165,7 +165,7 @@ export function MeetingPreJoinPanel({
       {/* ── Header ── */}
       <header className="meeting-prejoin__header">
         <div className="meeting-prejoin__header-inner">
-          <button className="meeting-prejoin__back" onClick={onBack} aria-label="Back to Meetings">
+          <button type="button" className="meeting-prejoin__back" onClick={onBack} aria-label="Back to Meetings">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>
             Back to Meetings
           </button>
@@ -212,6 +212,7 @@ export function MeetingPreJoinPanel({
               {/* Device controls */}
               {canPublishMedia && <div className="meeting-prejoin__device-controls" role="group" aria-label="Device controls">
                 <button
+                  type="button"
                   className={`meeting-prejoin__dev-btn meeting-prejoin__dev-btn--${micOn ? "on" : "off"}`}
                   onClick={() => setMicOn(v => !v)}
                   aria-label={micOn ? "Mute microphone" : "Unmute microphone"}
@@ -220,6 +221,7 @@ export function MeetingPreJoinPanel({
                   {micOn ? <Mic size={19} aria-hidden="true" /> : <MicOff size={19} aria-hidden="true" />}
                 </button>
                 <button
+                  type="button"
                   className={`meeting-prejoin__dev-btn meeting-prejoin__dev-btn--${camOn ? "on" : "off"}`}
                   onClick={() => setCamOn(v => !v)}
                   aria-label={camOn ? "Turn off camera" : "Turn on camera"}

@@ -40,6 +40,7 @@ export function TabBar({ tabs, active, onChange }: TabBarProps) {
         const isActive = tab.id === active;
         return (
           <button
+            type="button"
             key={tab.id}
             ref={el => { btnRefs.current[idx] = el; }}
             role="tab"

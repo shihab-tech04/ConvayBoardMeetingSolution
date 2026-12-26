@@ -11,69 +11,14 @@ import {
   CheckCircle, Pause, Send, Play,
 } from "lucide-react";
 import { GenPage } from "../../components/pages/GeneratedTablePage";
-import type { PageCfg, TableRow, KpiDef, ColDef } from "../modulePageUtils";
-import { fc, BADGE, BASE_FILTERS, gen, CIRCLES_DATA, dg } from "../modulePageUtils";
+import type { PageCfg, ColDef } from "../modulePageUtils";
+import { fc, BADGE, BASE_FILTERS, dg } from "../modulePageUtils";
 import { ROW_VIEW } from "../../data/modulePageConfigs";
 import { TEMPLATE_DRAWER_COLS } from "../boardMeetingDrawerSchemas";
 import { unverifiedMeetingAgendaTemplatesView } from "./meetingAgendaTemplatesEvidence";
 import { unverifiedMinutesResolutionTemplatesView } from "./minutesResolutionTemplatesEvidence";
 import { unverifiedDocumentTemplatesView } from "./documentTemplatesEvidence";
-
-// ─── Local sample data ────────────────────────────────────────────────────────
-
-const COMM_TEMPLATE_NAMES = [
-  "Meeting Invitation Email", "RSVP Reminder", "Agenda Distribution Notice",
-  "Board Pack Ready Notification", "Meeting Minutes Distribution",
-  "Action Item Reminder", "Approval Request Email", "Rejection Notice",
-  "Escalation Alert", "Meeting Cancellation Notice",
-  "Quorum Warning Alert", "Resolution Publication Notice",
-];
-
-const commTemplateRows: TableRow[] = gen(24, i => ({
-  template_id:   `CT-${String(4000 + i).padStart(4, "0")}`,
-  template_name: COMM_TEMPLATE_NAMES[i % 12],
-  template_type: "Communication",
-  channel:       ["Email", "SMS", "System Notification", "Portal Alert"][i % 4],
-  trigger_event: [
-    "Meeting Scheduled", "RSVP Pending", "Agenda Published",
-    "Board Pack Released", "Minutes Distributed", "Action Due Soon",
-  ][i % 6],
-  language:      ["English", "Bengali", "Both"][i % 3],
-  committee:     CIRCLES_DATA[i % 8],
-  status:        ["Active", "Inactive", "Draft"][i % 3],
-  created_by:    ["Company Secretary", "System Admin"][i % 2],
-  created_at:    `2024-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`,
-  updated_at:    `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, "0")}`,
-  version:       `v${(i % 3) + 1}.0`,
-  agenda_count:  "—",
-  document_count: "—",
-  description:   `Communication template for ${COMM_TEMPLATE_NAMES[i % 12]}.`,
-  meeting_type:  "All",
-}));
-
-// ─── Extended drawer schema for communication templates ───────────────────────
-
-const COMM_TEMPLATE_DRAWER_COLS: ColDef[] = [
-  dg("Template", [
-    { key: "template_id",    label: "Template ID" },
-    { key: "template_name",  label: "Template Name" },
-    { key: "template_type",  label: "Type" },
-    { key: "status",         label: "Status", badge: true },
-    { key: "description",    label: "Description" },
-  ]),
-  dg("Delivery Configuration", [
-    { key: "channel",        label: "Delivery Channel" },
-    { key: "trigger_event",  label: "Trigger Event" },
-    { key: "language",       label: "Language" },
-    { key: "committee",      label: "Applies To" },
-  ]),
-  dg("Version & Authorship", [
-    { key: "version",     label: "Version" },
-    { key: "created_by",  label: "Created By" },
-    { key: "created_at",  label: "Created At" },
-    { key: "updated_at",  label: "Last Updated" },
-  ]),
-];
+import { CommunicationTemplateManager } from "./CommunicationTemplateManager";
 
 const DOC_TEMPLATE_DRAWER_COLS: ColDef[] = [
   dg("Template", [
@@ -233,48 +178,5 @@ export function DocumentTemplatesPage() {
 }
 
 export function CommunicationTemplatesPage() {
-  const kpis: KpiDef[] = [
-    { label: "Total Templates",  value: String(commTemplateRows.length),                                          tone: "primary"  },
-    { label: "Active",           value: String(commTemplateRows.filter(r => r.status === "Active").length),       tone: "success"  },
-    { label: "Email",            value: String(commTemplateRows.filter(r => r.channel === "Email").length),       tone: "neutral"  },
-    { label: "Notification",     value: String(commTemplateRows.filter(r => r.channel === "System Notification").length), tone: "primary" },
-  ];
-
-  const cfg: PageCfg = {
-    title: "Communication Templates",
-    desc:  "Manage email, SMS, and notification templates used for meeting invitations, reminders, and governance alerts.",
-    cols: [
-      fc("template_id",   "Template ID"),
-      fc("template_name", "Template Name"),
-      fc("channel",       "Channel"),
-      fc("trigger_event", "Trigger Event"),
-      fc("language",      "Language"),
-      fc("version",       "Version"),
-      BADGE("status",     "Status"),
-    ],
-    mobileCardMapping: {
-      primary:    "template_name",
-      identifier: "template_id",
-      meta:       ["channel", "trigger_event", "language"],
-      status:     "status",
-    },
-    filters:      BASE_FILTERS,
-    actions:      ROW_VIEW,
-    drawerTitle:  "Communication Template Details",
-    drawerCols:   COMM_TEMPLATE_DRAWER_COLS,
-    drawerActions: [
-      { id: "edit",       label: "Edit Template",   icon: Pencil,      color: "#3b82f6" },
-      { id: "preview",    label: "Preview",         icon: Eye,         color: "#8b5cf6" },
-      { id: "test_send",  label: "Send Test",       icon: Send,        color: "#22c55e" },
-      { id: "activate",   label: "Activate",        icon: CheckCircle, color: "#22c55e" },
-      { id: "duplicate",  label: "Duplicate",       icon: Copy,        color: "#6b7280" },
-      { id: "archive",    label: "Archive",         icon: Archive,     color: "#ef4444" },
-    ],
-    rows:      commTemplateRows,
-    kpis,
-    entryBtn:  "Create Communication Template",
-    searchPlaceholder: "Search communication templates",
-  };
-
-  return <GenPage cfg={cfg} />;
+  return <CommunicationTemplateManager surface="templates" />;
 }

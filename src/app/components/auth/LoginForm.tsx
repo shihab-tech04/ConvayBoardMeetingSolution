@@ -54,8 +54,8 @@ export function LoginForm({ isDesktop, onForgotPassword }: LoginFormProps) {
       <div className="lp-form__brand">
         <NCCBankBoardLogo variant="mark" size={38} className="lp-form__logo-mark" />
         <div className="lp-form__brand-text">
-          <span className="lp-form__brand-name">Convay</span>
-          <span className="lp-form__brand-product">Board Meeting</span>
+          <p className="lp-form__brand-name">Convay</p>
+          <p className="lp-form__brand-product">Board Meeting</p>
         </div>
       </div>
 

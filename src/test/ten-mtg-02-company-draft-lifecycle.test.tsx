@@ -178,7 +178,7 @@ describe("MT-03/11/14/27 staged company draft creation and recovery",()=>{
  });
 });
 describe("TEN-MTG-02 SQL safeguards",()=>{
- const sql=readFileSync("supabase/migrations/20261124124000_convay_company_draft_revision_recovery.sql","utf8");
+ const sql=readFileSync("supabase/migrations/20261124061833_convay_company_draft_revision_recovery.sql","utf8");
  it("requires exact tenant Super Admin, SQL row locks, and optimistic revision",()=>{
   expect(sql).toContain("m.tenant_id=p_tenant_id");
   expect(sql).toContain("m.user_id=v_actor");

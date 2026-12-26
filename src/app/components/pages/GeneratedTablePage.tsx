@@ -285,6 +285,7 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
   const [q, setQ]           = useState("");
   const [fVals, setFVals]   = useState<Record<string, string>>({});
   const [applied, setApplied] = useState<Record<string, string>>({});
+  useEffect(() => { cfg.onRemoteQueryChange?.(q, applied); }, [q, applied, cfg.onRemoteQueryChange]);
   const [drawer, setDrawer] = useState<TableRow | null>(null);
   const lastInitialDrawerRowId = useRef<string | null>(null);
   useEffect(() => {
@@ -380,6 +381,7 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
           : null;
   const requestRevisionStatusField = cfg.requestRevisionStatusField ?? "approval_status";
   const [activeStatusTab, setActiveStatusTab] = useState("all");
+  useEffect(() => { cfg.onStatusTabChange?.(activeStatusTab); }, [activeStatusTab, cfg.onStatusTabChange]);
   const [wizardDraftId, setWizardDraftId] = useState<string | null>(null);
   const [resumePending, setResumePending] = useState(false);
   const resumeEpoch = useRef(0);
@@ -403,12 +405,13 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
 
   // Auto-detect the badge field key from cols, unless cfg.statusTabField is set
   const statusTabField = useMemo(() => {
+    if (cfg.hideStatusTabs) return null;
     if (cfg.statusTabField) return cfg.statusTabField;
     for (const c of cfg.cols) {
       if (c.type === "col" && c.col.badge) return c.col.key;
     }
     return null;
-  }, [cfg.cols, cfg.statusTabField]);
+  }, [cfg.cols, cfg.statusTabField, cfg.hideStatusTabs]);
 
   // Returns true when a row's status field matches a tab definition.
   // Respects the tab's optional `values` array and `match` function.
@@ -426,7 +429,7 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
   // Step 1-3: Search + standard filters applied to live rows (no tab filter yet).
   // Tab counts are derived from this result so they reflect current search/filter state.
   const searchFiltered = useMemo(() =>
-    rows.filter(r => {
+    cfg.onRemoteQueryChange ? rows : rows.filter(r => {
       if (q && !Object.values(r).some(v => String(v).toLowerCase().includes(q.toLowerCase()))) return false;
       for (const [key, val] of Object.entries(applied)) {
         if (!val || val === "All") continue;
@@ -442,7 +445,7 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
       }
       return true;
     }),
-    [rows, q, applied]
+    [rows, q, applied, cfg.onRemoteQueryChange]
   );
 
   // Step 4: Tab counts derived from the search+filter result (live, not static config rows).
@@ -496,7 +499,10 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
     if (page > maxPage) setPage(maxPage);
   }, [filtered.length, page]);
 
-  const handleSearchChange = useCallback((value: string) => { setQ(value); setPage(1); }, []);
+  const handleSearchChange = useCallback((value: string) => {
+    setQ(cfg.remoteSearchMaxLength ? value.slice(0, cfg.remoteSearchMaxLength) : value);
+    setPage(1);
+  }, [cfg.remoteSearchMaxLength]);
   const handleFilterChange = useCallback((k: string, v: string) => setFVals(p => ({ ...p, [k]: v })), []);
   const handleFilterApply  = useCallback(() => { setApplied(fVals); setPage(1); }, [fVals]);
   const handleFilterReset  = useCallback(() => { setFVals({}); setApplied({}); }, []);
@@ -928,7 +934,21 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
   }, [rows, entryFields, cfg, entityName]);
 
   const handleExtraBtnSubmit = useCallback((btn: NonNullable<PageCfg["extraBtns"]>[number], fields: FormField[]) =>
-    (values: Record<string, EntryFormValue>) => {
+    async (values: Record<string, EntryFormValue>) => {
+      if (btn.onSubmit) {
+        try {
+          const result = await btn.onSubmit(values as Record<string, unknown>);
+          if (result === false) {
+            throw new Error("Unable to save record. Check your permissions and try again.");
+          }
+          setPage(1);
+          setModal(null);
+          toast.success(btn.successMessage ?? `${btn.label} saved.`);
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : "Unable to save record");
+        }
+        return;
+      }
       if (import.meta.env.MODE !== "test") {
         toast.error("This legacy form is not connected to SQL.");
         return;
@@ -953,7 +973,7 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
         setModal(null);
         toast.success(`${entityName} created.`);
       }
-    }, [rows]);
+    }, [rows, entityName]);
 
   return (
     <div className="table-page">
@@ -976,6 +996,7 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
             })}
             {cfg.kpis && (
               <button
+                type="button"
                 onClick={() => setKpiOpen(o => !o)}
                 className="table-page__kpi-toggle"
                 aria-expanded={kpiOpen}
@@ -1037,14 +1058,14 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
         onFilterChange={handleFilterChange}
         onApplyFilters={handleFilterApply}
         onResetFilters={handleFilterReset}
-        onExport={() => handleExportDisabled("Download/export is currently disabled.")}
-        onPrint={() => window.print()}
+        onExport={cfg.showExport === false ? undefined : cfg.onExport ?? (() => handleExportDisabled("Download/export is currently disabled."))}
+        onPrint={cfg.showPrint === false ? undefined : cfg.onPrint ?? (() => window.print())}
         page={page}
         perPage={PER}
         onPageChange={setPage}
         mobileCardMapping={cfg.mobileCardMapping}
-        emptyLabel={`No ${entityPlural} found.`}
-        filteredEmptyLabel={`No matching ${entityPlural}. Try adjusting your search or filters.`}
+        emptyLabel={cfg.tableRefreshing ? "Loading report…" : `No ${entityPlural} found.`}
+        filteredEmptyLabel={cfg.tableRefreshing ? "Loading report…" : `No matching ${entityPlural}. Try adjusting your search or filters.`}
         tabs={tabDefs.length > 1 ? tabDefs : undefined}
         activeTab={tabDefs.length > 1 ? activeStatusTab : undefined}
         onTabChange={tabDefs.length > 1 ? (id) => { setActiveStatusTab(id); setPage(1); } : undefined}

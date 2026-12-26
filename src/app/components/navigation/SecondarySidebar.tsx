@@ -124,6 +124,7 @@ function SubNavRow({
   return (
     <div className="secondary-sidebar__sub-row">
       <button
+        type="button"
         onClick={() => {
           if (hasChildren) {
             onThirdSelect(item.children![0].id, item.id);
@@ -151,7 +152,7 @@ function SubNavRow({
             />
           </span>
         )}
-        <span className="secondary-sidebar__sub-label">{getLabel()}</span>
+        <p className="secondary-sidebar__sub-label">{getLabel()}</p>
       </button>
     </div>
   );

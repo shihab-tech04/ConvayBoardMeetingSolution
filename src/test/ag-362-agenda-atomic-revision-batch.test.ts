@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 
-const sql = readFileSync("supabase/migrations/20261124005000_convay_agenda_revision_checked_batch.sql", "utf8");
+const sql = readFileSync("supabase/migrations/20261123185023_convay_agenda_revision_checked_batch.sql", "utf8");
 const auth = readFileSync("src/app/services/supabase/convayAuth.ts", "utf8");
 const page = readFileSync("src/app/pages/register-stock/Register4ListPage.tsx", "utf8");
 const cache = readFileSync("src/app/hooks/useEntityRegistry.ts", "utf8");

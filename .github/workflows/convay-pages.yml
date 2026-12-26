@@ -2,7 +2,7 @@ name: Convay Board Meeting — GitHub Pages
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'sql/agenda-studio-phase1-contract-foundation']
   push:
     branches: [main]
   workflow_dispatch:
@@ -74,9 +74,40 @@ jobs:
         with:
           path: dist
 
+  trusted-agenda-renderer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verify trusted renderer with all four templates and EN/BN
+        run: |
+          npm install --prefix "$RUNNER_TEMP/convay-browser" --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/convay-browser/node_modules/.bin/playwright" install chromium
+          # Local fixture fonts only; this is not a production font certification.
+          sudo apt-get update -qq
+          sudo apt-get install -y fonts-noto-core
+          fontfile=$(fc-match -f '%{file}' sans-serif)
+          test -s "$fontfile"
+          bnfont=$(fc-match -f '%{file}' "Noto Sans Bengali")
+          test -s "$bnfont"
+          fc-match -f '%{family}' "Noto Sans Bengali" | grep -q "Noto Sans Bengali"
+          printf '@font-face { font-family: "Fixture Print"; src: url(data:font/ttf;base64,%s); } :root { --font-family-base: "Fixture Print", sans-serif; }\n' "$(base64 -w0 "$fontfile")" > "$RUNNER_TEMP/convay-fixture-font.css"
+          printf '@font-face { font-family: "Noto Sans Bengali"; src: url(data:font/ttf;base64,%s); } :root { --font-family-base: "Fixture Print", "Noto Sans Bengali", sans-serif; }\n' "$(base64 -w0 "$bnfont")" >> "$RUNNER_TEMP/convay-fixture-font.css"
+          node scripts/agenda-renderer/build.mjs "$RUNNER_TEMP/convay-private-renderer"
+          NODE_PATH="$RUNNER_TEMP/convay-browser/node_modules" node scripts/agenda-renderer/renderer.test.mjs "$RUNNER_TEMP/convay-private-renderer" "$RUNNER_TEMP/convay-fixture-font.css"
+
   deploy:
     if: github.event_name != 'pull_request'
-    needs: build-and-test
+    needs: [build-and-test, trusted-agenda-renderer]
     runs-on: ubuntu-24.04
     environment:
       name: github-pages

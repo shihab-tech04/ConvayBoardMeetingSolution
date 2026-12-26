@@ -1,7 +1,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-const sql=readFileSync('supabase/migrations/20261123172000_convay_gv06_atomic_org_unit_move.sql','utf8');
+const sql=readFileSync('supabase/migrations/20261123112529_convay_gv06_atomic_org_unit_move.sql','utf8');
 describe('GV-06 authoritative SQL move',()=>{
  it('is an actor + role bound RPC, not generic batch writes',()=>{
   expect(sql).toContain("auth.uid()");

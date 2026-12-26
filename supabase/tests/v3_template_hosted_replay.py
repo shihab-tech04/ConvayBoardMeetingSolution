@@ -8,6 +8,9 @@ import json
 
 MIGRATION = "20261209041330_convay_widget_sql02_sql03_template_metadata_definition_validation.sql"
 MIGRATION_SHA256 = "86a3c282c95ab18e7d80db5ccab3570274f0fa516257e0cc6525d395febd19cf"
+COPY_MIGRATION = "20261223075936_convay_meeting_template_copy_revision_pin.sql"
+COPY_MIGRATION_SHA256 = "3c5d7e3856fdef3e4adddaeb15fb66e4fc792e7c9e1f88c3e3f0538e715b3dd9"
+COPY_RPC_MD5 = "c37cc13d9b1488807817406513be466c"
 RPC = "public.convay_meeting_template_manage(text,jsonb)"
 OLD_RPC_MD5 = "64f3a7194f8faa8187197729f68c0f7f"
 HOSTED_ACL = "{postgres=X/postgres,authenticated=X/postgres}"
@@ -235,7 +238,18 @@ def verify_batch(migrations,sql):
         return False
     assert len(matched)==1
     assert batch_source_hash(matched[0])==BATCH_GIT_BLOB
+    # The versioned communication migration wraps the premeeting worker.
+    # Pin its source and verify both the public wrapper and private base,
+    # including their exact ACL and owner, against the hosted catalog.
+    communication = [file for file in migrations if file.name == "20261221200817_convay_versioned_communication_templates.sql"]
+    if communication:
+        assert len(communication) == 1
+        assert batch_source_hash(communication[0]) == "766fc0cf330196456cc639a0e602716864d96272"
+        base_sig = "convay_private.premeeting_delivery_worker_base(text,text,jsonb)"
+        assert metadata(sql, base_sig) == ["b8d5554eb16276b3171e2d99604cfb7b", "{postgres=X/postgres}", "postgres"]
     for sig,expected in BATCH_EXPECTED.items():
+        if communication and sig == "public.convay_premeeting_delivery_worker(text,text,jsonb)":
+            expected = ["75fcc27ea3179509be943b9d90ff468e", "{postgres=X/postgres,service_role=X/postgres}", "postgres"]
         assert metadata(sql,sig)==expected,(sig,metadata(sql,sig))
     for tab in BATCH_TABLES:
         assert sql("select relrowsecurity from pg_class where oid='"+tab+"'::regclass;",tuples=True)=="t"
@@ -437,8 +451,15 @@ def apply_or_verify(migrations, sql, root):
     # The non-idempotent candidate is already installed through exact source
     # replay. Assert its actual state instead of reinstalling and defeating its
     # partial-install guard. All subsequent Auth/REST assertions remain intact.
+    copy_matched = [file for file in migrations if file.name == COPY_MIGRATION]
+    if copy_matched:
+        assert len(copy_matched) == 1
+        assert hashlib.sha256(copy_matched[0].read_bytes()).hexdigest() == COPY_MIGRATION_SHA256
+        assert sql("select count(*) from information_schema.columns where table_schema='convay_private' and table_name='meeting_template_catalog' and column_name='source_template_revision' and data_type='integer';", tuples=True) == "1"
+        assert sql("select count(*) from pg_constraint where conrelid='convay_private.meeting_template_catalog'::regclass and conname in ('meeting_template_source_version_fk','meeting_template_source_version_identity') and convalidated;", tuples=True) == "2"
     for sig, expected in EXPECTED.items():
-        assert metadata(sql, sig) == expected, (sig, metadata(sql, sig))
+        wanted = [COPY_RPC_MD5, HOSTED_ACL, "postgres"] if sig == RPC and copy_matched else expected
+        assert metadata(sql, sig) == wanted, (sig, metadata(sql, sig))
     assert sql("select count(*) from information_schema.columns where table_schema='convay_private' and table_name='meeting_template_versions' and column_name in ('version_title','version_description') and data_type='text' and is_nullable='NO';", tuples=True) == "2"
     assert sql("select count(*) from pg_trigger where tgrelid='convay_private.meeting_template_versions'::regclass and not tgisinternal and tgname in ('convay_template_version_metadata','convay_template_version_immutable') and tgenabled='O';", tuples=True) == "2"
     print("HOSTED_SQL02_EXACT_SOURCE_REPLAY_SCHEMA_AND_ACL_PASS", flush=True)

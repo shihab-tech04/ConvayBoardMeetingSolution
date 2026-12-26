@@ -4,6 +4,7 @@ import { InputBase } from "@mui/material";
 import { Search, X } from "lucide-react";
 
 interface AppSearchFieldProps {
+  id?: string;
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
@@ -14,15 +15,17 @@ interface AppSearchFieldProps {
   onBlur?: () => void;
   size?: "compact" | "standard";
   clearable?: boolean;
+  maxLength?: number;
 }
 
-const HEIGHT = { compact: "36px", standard: "48px" };
-const FONT = { compact: "13px", standard: "14px" };
-const PAD = { compact: "0 10px 0 32px", standard: "0 12px 0 40px" };
+const HEIGHT = { compact: "36px", standard: "40px" };
+const FONT = { compact: "13px", standard: "13.5px" };
+const PAD = { compact: "0 10px 0 32px", standard: "0 12px 0 36px" };
 const ICON = { compact: 13, standard: 15 };
 const ICON_LEFT = { compact: "10px", standard: "12px" };
 
 export function AppSearchField({
+  id,
   value,
   onChange,
   placeholder,
@@ -33,6 +36,7 @@ export function AppSearchField({
   onBlur,
   size = "compact",
   clearable = true,
+  maxLength,
 }: AppSearchFieldProps) {
   const internalRef = useRef<HTMLInputElement>(null);
   const ref = (externalRef ?? internalRef) as RefObject<HTMLInputElement>;
@@ -71,10 +75,12 @@ export function AppSearchField({
         onBlur={onBlur}
         placeholder={placeholder ?? label}
         inputProps={{
+          ...(id ? { id } : {}),
           "aria-label": label,
           type: "search",
           autoComplete: "off",
           spellCheck: false,
+          ...(maxLength !== undefined ? { maxLength } : {}),
         }}
         sx={{
           width: "100%",
@@ -82,9 +88,9 @@ export function AppSearchField({
           fontSize: FONT[size],
           color: "var(--color-text-primary)",
           backgroundColor: "var(--color-surface)",
-          borderRadius: "var(--radius-lg)",
+          borderRadius: "var(--radius-md)",
           border: "1px solid var(--color-border)",
-          padding: value && clearable ? `0 32px 0 ${size === "compact" ? "32px" : "40px"}` : PAD[size],
+          padding: value && clearable ? `0 32px 0 ${size === "compact" ? "32px" : "36px"}` : PAD[size],
           transition: "border-color 150ms var(--ease-standard), box-shadow 150ms var(--ease-standard)",
           "& input": {
             padding: 0,

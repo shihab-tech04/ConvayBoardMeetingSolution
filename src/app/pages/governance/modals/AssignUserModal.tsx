@@ -10,9 +10,10 @@ import React from "react";
  * - Creates an audit event.
  */
 
-import { useState, useMemo, useRef } from "react";
+import { useState, useMemo, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
-import { X, UserCheck, Search, AlertTriangle, CheckCircle, ArrowRight } from "lucide-react";
+import { X, UserCheck, AlertTriangle, CheckCircle, ArrowRight } from "lucide-react";
+import { AppSearchField } from "../../../components/forms/AppSearchField";
 
 import type { OrgUnit } from "../../../data/boardMeetingData";
 import type { BmsUser } from "../../../data/bmsUsers";
@@ -151,22 +152,35 @@ export function AssignUserModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
   // ── Render ────────────────────────────────────────────────────────────────────
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saveInFlight.current) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
-      onClick={(e) => { if (!saving && e.target === e.currentTarget) onClose(); }}
+      onClick={(e) => { if (!saveInFlight.current && e.target === e.currentTarget) onClose(); }}
     >
-      <div className="bg-background border border-border rounded-xl shadow-2xl w-full max-w-md flex flex-col max-h-[90vh]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="assign-user-modal-title"
+        className="bg-background border border-border rounded-xl shadow-2xl w-full max-w-md flex flex-col max-h-[90vh]"
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-border flex-shrink-0">
           <div className="flex items-center gap-2">
-            <UserCheck size={18} className="text-primary" />
+            <UserCheck size={18} className="text-primary" aria-hidden="true" />
             <div>
-              <p className="font-semibold text-foreground text-sm">Assign User</p>
+              <h2 id="assign-user-modal-title" className="font-semibold text-foreground text-sm m-0">Assign User</h2>
               <p className="text-xs text-muted-foreground">{unit.unit_name}</p>
             </div>
           </div>
-          <button onClick={onClose} disabled={saving} className="p-1 rounded hover:bg-muted text-muted-foreground"><X size={16} /></button>
+          <button type="button" aria-label="Close modal" onClick={onClose} disabled={saving} className="p-1 rounded hover:bg-muted text-muted-foreground"><X size={16} aria-hidden="true" /></button>
         </div>
 
         {!confirming ? (
@@ -182,17 +196,13 @@ export function AssignUserModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
             {/* Search */}
             <div className="px-5 py-3 border-b border-border flex-shrink-0">
-              <div className="relative">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search by name, email, ID, position…"
-                  className="w-full pl-8 pr-3 py-2 text-sm rounded-lg border border-border bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-                  autoFocus
-                />
-              </div>
+              <AppSearchField
+                label="Search users"
+                value={search}
+                onChange={setSearch}
+                placeholder="Search by name, email, ID, position…"
+                size="standard"
+              />
             </div>
 
             {/* User list */}
@@ -207,6 +217,7 @@ export function AssignUserModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
                 return (
                   <button
+                    type="button"
                     key={user.id}
                     onClick={() => handleSelectUser(user)}
                     className={`w-full text-left flex items-center gap-3 px-5 py-3 hover:bg-muted/40 transition-colors ${isSelected ? "bg-primary/5 border-l-2 border-primary" : ""}`}
@@ -247,12 +258,14 @@ export function AssignUserModal({ unit, allUnits, onClose, onSuccess }: Props) {
                 </p>
                 <div className="flex gap-2">
                   <button
+                    type="button"
                     onClick={() => setOperationType("assign")}
                     className={`flex-1 py-2 text-xs font-medium rounded-lg border transition-colors ${operationType === "assign" ? "border-primary bg-primary text-white" : "border-border hover:bg-muted"}`}
                   >
                     Add assignment
                   </button>
                   <button
+                    type="button"
                     onClick={() => setOperationType("transfer")}
                     className={`flex-1 py-2 text-xs font-medium rounded-lg border transition-colors ${operationType === "transfer" ? "border-primary bg-primary text-white" : "border-border hover:bg-muted"}`}
                   >
@@ -267,8 +280,9 @@ export function AssignUserModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
             {/* Footer */}
             <div className="flex items-center justify-end gap-3 px-5 py-4 border-t border-border flex-shrink-0">
-              <button onClick={onClose} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">Cancel</button>
+              <button type="button" onClick={onClose} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">Cancel</button>
               <button
+                type="button"
                 onClick={handleContinue}
                 disabled={!selectedUserId || alreadyInThisUnit}
                 className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
@@ -308,8 +322,9 @@ export function AssignUserModal({ unit, allUnits, onClose, onSuccess }: Props) {
 
             {error && <p role="alert" className="px-5 pb-2 text-xs text-destructive">{error}</p>}
             <div className="flex items-center justify-between gap-3 px-5 py-4 border-t border-border flex-shrink-0">
-              <button disabled={saving} onClick={() => setConfirming(false)} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">Back</button>
+              <button type="button" disabled={saving} onClick={() => setConfirming(false)} className="px-4 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg">Back</button>
               <button
+                type="button"
                 onClick={handleConfirm}
                 disabled={saving}
                 className="px-4 py-2 text-sm font-medium text-white bg-primary hover:bg-primary/90 rounded-lg disabled:opacity-40"

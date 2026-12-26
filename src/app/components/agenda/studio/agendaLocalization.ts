@@ -90,6 +90,20 @@ export const AGENDA_STUDIO_COPY: Record<
       removeItemConfirmMessage: string;
       unlinkDocConfirmMessage: string;
     };
+    governance: {
+      badge: string;
+      heading: string;
+      subheading: string;
+      rootSectionTitle: string;
+      itemSectionTitle: string;
+      itemSelectorLabel: string;
+      backToPrepare: string;
+      saveAndProceed: string;
+      saveRootDetails: string;
+      saveItemDetails: string;
+      editInGovernanceStage: string;
+      eligibilityNotice: string;
+    };
     templates: {
       heading: string;
       subheading: string;
@@ -166,6 +180,7 @@ export const AGENDA_STUDIO_COPY: Record<
       saveUnknownCommit: string;
       serverReadbackUnavailable: string;
       studioWriteUnavailable: string;
+      createUnavailableNotice: string;
       templateConfirmUnavailableC06: string;
       templateConfirmDrift: string;
       phase1SubmitGuardedC07: string;
@@ -207,7 +222,7 @@ export const AGENDA_STUDIO_COPY: Record<
 > = {
   en: {
     pageTitle: "Agenda Management",
-    pageSubtitle: "Build, review, approve, and manage versioned board agendas and supporting papers.",
+    pageSubtitle: "",
     createAgenda: "Create New Agenda",
     register: {
       colAgenda: "Parent Agenda",
@@ -230,13 +245,13 @@ export const AGENDA_STUDIO_COPY: Record<
     },
     setup: {
       heading: "New Agenda Setup",
-      subheading: "Set the agenda name, required To approvers, and optional CC recipients.",
+      subheading: "",
       agendaName: "Agenda Name",
       approversTo: "Approvers (To)",
-      approversPlaceholder: "Search active eligible approvers…",
-      ccOptional: "CC Recipients (Optional — view & comment only)",
-      ccPlaceholder: "Search active users to copy…",
-      unanimousRule: "Unanimous approval rule: every selected To approver must approve this version individually. Any single rejection or revision request closes the round.",
+      approversPlaceholder: "Search approvers…",
+      ccOptional: "CC Recipients",
+      ccPlaceholder: "Search users…",
+      unanimousRule: "Unanimous approval rule: all selected To approvers must approve.",
       governanceDetailsToggle: "Governance & Classification Details",
       backToRegister: "Back to Register",
       continueToBuilder: "Continue",
@@ -294,63 +309,77 @@ export const AGENDA_STUDIO_COPY: Record<
       removeItemConfirmMessage: "Remove this agenda item and any child items under it?",
       unlinkDocConfirmMessage: "Remove this document link from the agenda item?",
     },
+    governance: {
+      badge: "Governance Details",
+      heading: "Governance Details",
+      subheading: "",
+      rootSectionTitle: "Root Agenda Governance",
+      itemSectionTitle: "Item Governance",
+      itemSelectorLabel: "Select agenda item",
+      backToPrepare: "Back",
+      saveAndProceed: "Save and proceed to next",
+      saveRootDetails: "Save Root Details",
+      saveItemDetails: "Save Item Details",
+      editInGovernanceStage: "Governance details",
+      eligibilityNotice: "Recipients are validated against governance body and classification.",
+    },
     templates: {
       heading: "Select Document Format",
-      subheading: "Presentation formatting changes the layout only. All agenda items, metadata, and attachments remain intact.",
+      subheading: "",
       backToBuilder: "Back",
       continueToPreview: "Continue",
       continueToSend: "Continue",
       items: {
         classic_board: {
           title: "Classic board agenda",
-          summary: "Formal top header, governance summary table, and numbered sections.",
+          summary: "Formal header, summary table, numbered sections.",
         },
         modern_corporate: {
           title: "Modern corporate",
-          summary: "Clean typography, calm borderless sections, and spacious breathing room.",
+          summary: "Minimal borderless sections, clean typography.",
         },
         formal_governance: {
           title: "Formal governance",
-          summary: "Full executive dossier cover block, accountability table, and structured decisions.",
+          summary: "Executive cover block, accountability table.",
         },
         compact_agenda: {
           title: "Compact agenda",
-          summary: "Space-efficient multi-item layout keeping full content and attachments.",
+          summary: "Space-efficient multi-item layout.",
         },
       },
     },
     finalPreview: {
       heading: "Final Preview",
-      subheading: "Review the complete formatted agenda document and recipient summary before proceeding to Send.",
+      subheading: "",
       backToTemplates: "Back",
       continueToSend: "Continue to Send",
       recipientsSummaryLabel: "Recipient Summary",
     },
     send: {
-      heading: "Send Agenda for Approval",
+      heading: "Send Agenda",
       backToFinalPreview: "Back",
-      toLabel: "To (Required Approvers)",
-      ccLabel: "CC (View & Comment Only)",
+      toLabel: "To",
+      ccLabel: "CC",
       subjectLabel: "Subject",
       messageLabel: "Cover Message",
-      messagePlaceholder: "Optional context or summary note for approvers and CC recipients…",
-      unanimousNotice: "Sending freezes this version snapshot, all item content, hierarchy, attachment versions, template format, and recipient list.",
-      approvalRecordingNotice: "Submission records this version and recipient assignments in Convay SQL; outbound email notification delivery requires backend notification webhook configuration.",
-      soleSelfApproveNotice: "You are the sole selected To approver with dual Maker + Checker permissions. Choosing Save draft keeps it as Draft without approving; choosing Send & Approve Own Agenda explicitly records submission and your sole approval.",
-      partialSelfApproveNotice: "You are one of {count} To approvers. Choosing Send & Approve My Part records your approval immediately while remaining approvers stay Pending until unanimous approval.",
+      messagePlaceholder: "Optional note…",
+      unanimousNotice: "",
+      approvalRecordingNotice: "",
+      soleSelfApproveNotice: "",
+      partialSelfApproveNotice: "",
       saveDraft: "Save draft",
       sendForApproval: "Send for approval",
       sendAndApproveOwn: "Send & Approve Own Agenda",
       sendAndApprovePart: "Send & Approve My Part",
-      editRecipientsSetup: "Edit Recipients & Setup",
-      noApproversSelected: "No approvers selected — edit recipients before sending.",
+      editRecipientsSetup: "Edit Recipients",
+      noApproversSelected: "No approvers selected.",
       none: "None",
       youSuffix: " (You)",
       ineligibleApproversPrefix: "Ineligible approver(s) selected (",
       ineligibleApproversSuffix: "). Update recipients in Setup before sending.",
       selfApprovalPartialFailure: "Version v{version} submission succeeded, but your self-approval did not complete: ",
       retryRecordingApproval: "Retry Recording My Approval",
-      versionSnapshotPreview: "Exact Version v{version} Snapshot Preview",
+      versionSnapshotPreview: "Preview · v{version}",
     },
     dirtyClose: {
       title: "Unsaved Changes",
@@ -384,6 +413,7 @@ export const AGENDA_STUDIO_COPY: Record<
       saveUnknownCommit: "Save outcome is uncertain due to a transport or envelope error. Your local edits were preserved; verify before retrying.",
       serverReadbackUnavailable: "Could not verify the latest saved agenda from the server. Retry after refreshing.",
       studioWriteUnavailable: "Agenda Studio authoritative save contract (C01/C02) is unavailable or denied. Studio-managed drafts cannot fall back to legacy writes.",
+      createUnavailableNotice: "Agenda creation is unavailable for this account right now. Workspace activation or access is required; contact your system administrator.",
       templateConfirmUnavailableC06: "Server template confirmation (C06) is not available on this backend yet. Template selection stays local and cannot be confirmed until backend contract C06 is deployed.",
       templateConfirmDrift: "Agenda content changed after template confirmation. Re-confirm the template in the Template Gallery before continuing.",
       phase1SubmitGuardedC07: "Agenda Studio submission (C07) is gated behind Phase 2 backend deployment. Drafts remain safely in Draft status until C07 is active.",
@@ -424,7 +454,7 @@ export const AGENDA_STUDIO_COPY: Record<
   },
   bn: {
     pageTitle: "এজেন্ডা ব্যবস্থাপনা",
-    pageSubtitle: "বোর্ড এজেন্ডা ও সংযুক্ত নথিপত্র তৈরি, পর্যালোচনা, অনুমোদন ও সংস্করণ সংরক্ষণ করুন।",
+    pageSubtitle: "",
     createAgenda: "নতুন এজেন্ডা তৈরি করুন",
     register: {
       colAgenda: "মূল এজেন্ডা",
@@ -447,13 +477,13 @@ export const AGENDA_STUDIO_COPY: Record<
     },
     setup: {
       heading: "নতুন এজেন্ডা সেটআপ",
-      subheading: "এজেন্ডার নাম, অনুমোদনকারী (To) এবং ঐচ্ছিক CC প্রাপক নির্ধারণ করুন।",
+      subheading: "",
       agendaName: "এজেন্ডার নাম",
       approversTo: "অনুমোদনকারী (To)",
-      approversPlaceholder: "সক্রিয় অনুমোদনকারী খুঁজুন…",
-      ccOptional: "সিসি প্রাপক (ঐচ্ছিক — শুধু দেখার ও মন্তব্যের অনুমতি)",
-      ccPlaceholder: "সক্রিয় ব্যবহারকারী খুঁজুন…",
-      unanimousRule: "সর্বসম্মত অনুমোদন নীতি: নির্বাচিত প্রত্যেক To অনুমোদনকারীকে পৃথকভাবে অনুমোদন দিতে হবে। একটি বাতিল বা সংশোধন অনুরোধে ধাপটি বন্ধ হবে।",
+      approversPlaceholder: "অনুমোদনকারী খুঁজুন…",
+      ccOptional: "সিসি প্রাপক",
+      ccPlaceholder: "ব্যবহারকারী খুঁজুন…",
+      unanimousRule: "সর্বসম্মত অনুমোদন নীতি: নির্বাচিত প্রত্যেক To অনুমোদনকারীর অনুমোদন আবশ্যক।",
       governanceDetailsToggle: "গভর্ন্যান্স ও শ্রেণিবিন্যাস তথ্য",
       backToRegister: "তালিকায় ফিরুন",
       continueToBuilder: "এগিয়ে যান",
@@ -511,63 +541,77 @@ export const AGENDA_STUDIO_COPY: Record<
       removeItemConfirmMessage: "এই এজেন্ডা আইটেম এবং এর অধীনস্থ উপ-আইটেমগুলো সরিয়ে ফেলতে চান?",
       unlinkDocConfirmMessage: "এজেন্ডা আইটেম থেকে এই নথির সংযোগ বিচ্ছিন্ন করতে চান?",
     },
+    governance: {
+      badge: "গভর্ন্যান্স তথ্য",
+      heading: "গভর্ন্যান্স তথ্য",
+      subheading: "",
+      rootSectionTitle: "মূল এজেন্ডার গভর্ন্যান্স",
+      itemSectionTitle: "আইটেমের গভর্ন্যান্স",
+      itemSelectorLabel: "আইটেম নির্বাচন করুন",
+      backToPrepare: "ফিরুন",
+      saveAndProceed: "সংরক্ষণ করে পরবর্তী ধাপে যান",
+      saveRootDetails: "মূল তথ্য সংরক্ষণ করুন",
+      saveItemDetails: "আইটেমের তথ্য সংরক্ষণ করুন",
+      editInGovernanceStage: "গভর্ন্যান্স তথ্য",
+      eligibilityNotice: "গভর্ন্যান্স বডি ও গোপনীয়তার বিপরীতে প্রাপকের যোগ্যতা যাচাই করা হয়।",
+    },
     templates: {
       heading: "ডকুমেন্ট ফরম্যাট নির্বাচন করুন",
-      subheading: "টেমপ্লেট শুধুমাত্র উপস্থাপনা পরিবর্তন করে; সব আইটেম, তথ্য ও নথি অপরিবর্তিত থাকে।",
+      subheading: "",
       backToBuilder: "ফিরুন",
       continueToPreview: "এগিয়ে যান",
       continueToSend: "এগিয়ে যান",
       items: {
         classic_board: {
           title: "ক্লাসিক বোর্ড এজেন্ডা",
-          summary: "প্রচলিত শীর্ষ শিরোনাম, গভর্ন্যান্স সারসংক্ষেপ ছক এবং ক্রমিক অনুচ্ছেদ।",
+          summary: "শীর্ষ শিরোনাম, সারসংক্ষেপ ছক ও ক্রমিক অনুচ্ছেদ।",
         },
         modern_corporate: {
           title: "মডার্ন কর্পোরেট",
-          summary: "পরিচ্ছন্ন টাইপোগ্রাফি, সীমানাবিহীন অনুচ্ছেদ এবং সুবিন্যস্ত পরিসর।",
+          summary: "পরিচ্ছন্ন টাইপোগ্রাফি ও সীমানাবিহীন অনুচ্ছেদ।",
         },
         formal_governance: {
           title: "ফরমাল গভর্ন্যান্স",
-          summary: "পূর্ণাঙ্গ নির্বাহী কভার ব্লক, দায়বদ্ধতা সারণি এবং সুসংগঠিত সিদ্ধান্ত।",
+          summary: "নির্বাহী কভার ব্লক ও দায়বদ্ধতা সারণি।",
         },
         compact_agenda: {
           title: "কম্প্যাক্ট এজেন্ডা",
-          summary: "সকল বিষয়বস্তু ও সংযুক্তি অক্ষুণ্ণ রেখে স্থান-সাশ্রয়ী বিন্যাস।",
+          summary: "স্থান-সাশ্রয়ী বহু-আইটেম বিন্যাস।",
         },
       },
     },
     finalPreview: {
       heading: "চূড়ান্ত প্রিভিউ",
-      subheading: "প্রেরণ করার আগে সম্পূর্ণ ফরম্যাট করা এজেন্ডা ডকুমেন্ট এবং প্রাপক তালিকা যাচাই করুন।",
+      subheading: "",
       backToTemplates: "ফিরুন",
       continueToSend: "প্রেরণে এগিয়ে যান",
       recipientsSummaryLabel: "প্রাপক সারসংক্ষেপ",
     },
     send: {
-      heading: "অনুমোদনের জন্য এজেন্ডা পাঠান",
+      heading: "এজেন্ডা পাঠান",
       backToFinalPreview: "ফিরুন",
-      toLabel: "প্রাপক অনুমোদনকারী (To)",
-      ccLabel: "সিসি (শুধু দেখা ও মন্তব্য)",
+      toLabel: "প্রাপক (To)",
+      ccLabel: "সিসি",
       subjectLabel: "বিষয়",
       messageLabel: "বার্তা",
-      messagePlaceholder: "অনুমোদনকারী ও সিসি প্রাপকদের জন্য ঐচ্ছিক নোট লিখুন…",
-      unanimousNotice: "প্রেরণ করলে এই সংস্করণের বিষয়বস্তু, ক্রম, সংযুক্তি সংস্করণ, টেমপ্লেট এবং প্রাপক তালিকা স্থায়ীভাবে ফ্রিজ হবে।",
-      approvalRecordingNotice: "প্রেরণের মাধ্যমে এই সংস্করণ ও প্রাপক তালিকা কনভে SQL-এ সংরক্ষিত হয়; ইমেইল বিজ্ঞপ্তি পাঠাতে ব্যাকএন্ড ওয়েবহুক কনফিগারেশন প্রয়োজন।",
-      soleSelfApproveNotice: "আপনি একমাত্র To অনুমোদনকারী (প্রস্তুতকারক + অনুমোদনকারী)। খসড়া সংরক্ষণ করলে অবস্থা খসড়া থাকবে; পাঠান ও নিজ এজেন্ডা অনুমোদন করুন বেছে নিলে প্রেরণ ও অনুমোদন সংরক্ষিত হবে।",
-      partialSelfApproveNotice: "আপনি {count} জন To অনুমোদনকারীর একজন। পাঠান ও আমার অংশ অনুমোদন করুন বেছে নিলে আপনার অংশ অনুমোদিত হবে এবং বাকিরা বাকি থাকবেন।",
+      messagePlaceholder: "ঐচ্ছিক নোট…",
+      unanimousNotice: "",
+      approvalRecordingNotice: "",
+      soleSelfApproveNotice: "",
+      partialSelfApproveNotice: "",
       saveDraft: "খসড়া সংরক্ষণ",
       sendForApproval: "অনুমোদনের জন্য পাঠান",
       sendAndApproveOwn: "পাঠান ও নিজ এজেন্ডা অনুমোদন করুন",
       sendAndApprovePart: "পাঠান ও আমার অংশ অনুমোদন করুন",
-      editRecipientsSetup: "প্রাপক ও সেটআপ সম্পাদনা",
-      noApproversSelected: "কোনো অনুমোদনকারী নির্বাচিত হয়নি — পাঠানোর আগে প্রাপক নির্বাচন করুন।",
+      editRecipientsSetup: "প্রাপক সম্পাদনা",
+      noApproversSelected: "কোনো অনুমোদনকারী নির্বাচিত হয়নি।",
       none: "নেই",
       youSuffix: " (আপনি)",
       ineligibleApproversPrefix: "অনুপযুক্ত অনুমোদনকারী নির্বাচিত হয়েছে (",
       ineligibleApproversSuffix: ")। পাঠানোর আগে সেটআপে প্রাপক হালনাগাদ করুন।",
       selfApprovalPartialFailure: "সংস্করণ v{version} প্রেরণ সফল হয়েছে, কিন্তু আপনার স্ব-অনুমোদন সম্পন্ন হয়নি: ",
       retryRecordingApproval: "পুনরায় অনুমোদন সংরক্ষণ করুন",
-      versionSnapshotPreview: "সংস্করণ v{version}-এর হুবহু প্রিভিউ",
+      versionSnapshotPreview: "প্রিভিউ · v{version}",
     },
     dirtyClose: {
       title: "অসংরক্ষিত পরিবর্তন",
@@ -601,6 +645,7 @@ export const AGENDA_STUDIO_COPY: Record<
       saveUnknownCommit: "নেটওয়ার্ক বা রেসপন্স ত্রুটির কারণে সংরক্ষণ নিশ্চিত হয়নি। আপনার স্থানীয় পরিবর্তন সুরক্ষিত আছে।",
       serverReadbackUnavailable: "সার্ভার থেকে সর্বশেষ সংরক্ষিত এজেন্ডা যাচাই করা যায়নি। রিফ্রেশ করে আবার চেষ্টা করুন।",
       studioWriteUnavailable: "এজেন্ডা স্টুডিওর অনুমোদিত সংরক্ষণ চুক্তি (C01/C02) উপলব্ধ নয় বা অনুমোদিত নয়। স্টুডিও খসড়া লিগ্যাসি রাইটে স্থানান্তর করা যাবে না।",
+      createUnavailableNotice: "এই অ্যাকাউন্ট থেকে এখন এজেন্ডা তৈরি করা যাচ্ছে না। ওয়ার্কস্পেস সক্রিয়করণ বা অনুমোদিত প্রবেশাধিকার প্রয়োজন। সিস্টেম অ্যাডমিনিস্ট্রেটরের সঙ্গে যোগাযোগ করুন।",
       templateConfirmUnavailableC06: "সার্ভার টেমপ্লেট নিশ্চিতকরণ (C06) এই ব্যাকএন্ডে এখনো চালু হয়নি। C06 চালু না হওয়া পর্যন্ত টেমপ্লেট নিশ্চিত করা যাবে না।",
       templateConfirmDrift: "টেমপ্লেট নিশ্চিতকরণের পর এজেন্ডার বিষয়বস্তু পরিবর্তিত হয়েছে। এগিয়ে যাওয়ার আগে পুনরায় টেমপ্লেট নিশ্চিত করুন।",
       phase1SubmitGuardedC07: "এজেন্ডা স্টুডিও প্রেরণ (C07) ফেজ-২ ব্যাকএন্ড স্থাপনের জন্য সংরক্ষিত। C07 চালু না হওয়া পর্যন্ত খসড়া নিরাপদে সংরক্ষিত থাকবে।",

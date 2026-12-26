@@ -255,6 +255,7 @@ function makeComposerProps(overrides: Partial<React.ComponentProps<typeof Agenda
     agendaId: root.id,
     businessVersion: 1,
     selectedItem: root,
+    authoritativeRevision: "2",
     selectedSerial: "1",
     isRootSelected: true,
     editable: true,
@@ -282,6 +283,40 @@ function makeComposerProps(overrides: Partial<React.ComponentProps<typeof Agenda
 }
 
 const VALID_SHA = "a".repeat(64);
+
+it("binds Gemini requests to the saved decimal revision instead of the display timestamp", async () => {
+  const requests: AgendaAiRequest[] = [];
+  vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (_url, init) => {
+    if ((init?.method ?? "GET").toUpperCase() === "GET") {
+      return Response.json({
+        available: true,
+        models: [{ provider: "gemini", model: "gemini-3.8-flash", label: "Gemini" }],
+        allowedActions: ["draft_description"],
+        allowedContextScopes: ["current_item"],
+      });
+    }
+    const body = JSON.parse(String(init?.body)) as AgendaAiRequest;
+    requests.push(body);
+    return Response.json({ requestId: body.requestId, provider: body.provider, model: body.model,
+      text: "Synthetic suggestion.", html: "<p>Synthetic suggestion.</p>" });
+  });
+  try {
+    const props = makeComposerProps({ authoritativeRevision: null });
+    const { rerender } = render(<AgendaComposerWorkspace {...props} />);
+    const action = await screen.findByRole("button", { name: "Draft description" });
+    fireEvent.click(action);
+    expect(requests).toHaveLength(0);
+    rerender(<AgendaComposerWorkspace {...props} authoritativeRevision="9007199254740993" />);
+    fireEvent.click(screen.getByRole("button", { name: "Draft description" }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0].expectedRevision).toBe("9007199254740993");
+    expect(requests[0].model).toBe("gemini-3.8-flash");
+    expect(await screen.findByText("Synthetic suggestion.")).toBeInTheDocument();
+  } finally {
+    cleanup();
+    vi.restoreAllMocks();
+  }
+});
 
 function makeSnapshot(
   root: AgendaSubmission,
@@ -656,6 +691,7 @@ describe("Rev26 Final — Batch 01 P0 AI Capability Parsing & Consumer Alignment
     expect((screen.getByTestId("composer-ask-ai-trigger") as HTMLButtonElement).disabled).toBe(true);
 
     // Context select contains ONLY full_agenda (no hardcoded current_item, no attachments_authorized despite attachmentAnalysisEnabled:true)
+    fireEvent.click(screen.getByTestId("ai-settings-toggle"));
     const scopeSelect = screen.getByLabelText("AI context scope") as HTMLSelectElement;
     const optionValues = Array.from(scopeSelect.options).map((o) => o.value);
     expect(optionValues).toEqual(["full_agenda"]);
@@ -754,6 +790,33 @@ describe("Rev26 Final — Batch 02 & 03 J01–J06 & C01–C16 Consumer Verificat
       kind: "forbidden",
       error: "Insufficient permission for draft_list",
     });
+  });
+
+  it("validates authoritative draft child counts and tolerates older servers", async () => {
+    const caps: AgendaStudioBackendCapabilities = {
+      ...DEFAULT_FAIL_CLOSED_CAPABILITIES, rpcAvailable: true, draftListAvailable: true,
+    };
+    for (const childCount of [0, 2, null, undefined, -1, 1.5, "2"]) {
+      const rpc: AgendaStudioRpcTransport = {
+        async invoke(_op, req) {
+          return {
+            ok: true, request_id: req.request_id, tenant_id: "TNT-1",
+            data: {
+              total: 1, limit: 20, offset: 0,
+              rows: [{ root_id: "R", version_no: 1, revision: "1", title: "Draft",
+                reference: "R", updated_at: "2027-01-10T09:00:00Z", status: "Draft", child_count: childCount }],
+            },
+          };
+        },
+      };
+      const result = await fetchAuthoritativeDraftList({ rpcClient: rpc, capabilities: caps, tenantId: "TNT-1" });
+      if (typeof childCount === "number" && Number.isSafeInteger(childCount) && childCount >= 0 || childCount == null) {
+        expect(result.ok).toBe(true);
+        if (result.ok) expect(result.rows[0].child_count).toBe(childCount ?? null);
+      } else {
+        expect(result.ok).toBe(false);
+      }
+    }
   });
 
   it("J03 / J04: Eligible Admin self-approval matrix, unanimous vs partial approval, revision cycle, and immutable snapshot identity verification", () => {

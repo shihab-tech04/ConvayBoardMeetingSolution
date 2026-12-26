@@ -260,8 +260,7 @@ export function CompanyMeetingDraftWizard({tenantId}:{tenantId:string}){
       {editing&&<Button size="sm" variant="secondary" disabled={busy} onClick={startNew}>Start new draft</Button>}
     </div>
     <p style={{...note,margin:"8px 0 14px"}}>
-      Choose a published company template, enter its configured fields, and save a SQL-staged draft.
-      This is not a scheduled meeting, paid workspace or LiveKit room. Existing meeting UI remains unchanged.
+      Select a published template to save a SQL-staged draft (does not schedule a meeting or room).
     </p>
     {error&&<p role="alert" style={{color:"#b91c1c",fontSize:13,marginBottom:12}}>{error}</p>}
     {loading&&<p role="status" style={note}>Verifying published company templates and staged drafts…</p>}
@@ -293,7 +292,7 @@ export function CompanyMeetingDraftWizard({tenantId}:{tenantId:string}){
           Step {step+1} of {template.definition.steps.length}: {current?.title}
         </h4>
         {current?.fields.length===0?<p style={note}>No fields configured for this step.</p>:
-          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(230px,1fr))",gap:14}}>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,220px),1fr))",gap:14}}>
             {current?.fields.map(field=><div key={field.id}>{renderField(field)}</div>)}
           </div>}
       </section>

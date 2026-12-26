@@ -43,7 +43,7 @@ export function AppTextField({
       inputRef={inputRef}
       autoComplete={autoComplete ?? "off"}
       variant="outlined"
-      size={compact ? "small" : undefined}
+      size="small"
       fullWidth
       inputProps={{
         readOnly,

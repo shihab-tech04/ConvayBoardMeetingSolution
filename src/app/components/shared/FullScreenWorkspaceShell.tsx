@@ -1,6 +1,7 @@
 import React from "react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { SConfirmModal } from "../modals/SConfirmModal";
 
 interface FullScreenWorkspaceShellProps {
   open: boolean;
@@ -26,6 +27,7 @@ export function FullScreenWorkspaceShell({
 }: FullScreenWorkspaceShellProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   // Body scroll lock
   useEffect(() => {
@@ -35,20 +37,26 @@ export function FullScreenWorkspaceShell({
     return () => { document.body.style.overflow = prev; };
   }, [open]);
 
+  // Reset confirmation when closed or confirmation text removed
+  useEffect(() => {
+    if (!open || !confirmOnClose) setConfirmOpen(false);
+  }, [open, confirmOnClose]);
+
   // Escape key handler
   useEffect(() => {
     if (!open) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (confirmOpen) return;
       if (confirmOnClose) {
-        if (window.confirm(confirmOnClose)) onClose();
+        setConfirmOpen(true);
       } else {
         onClose();
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [open, onClose, confirmOnClose]);
+  }, [open, onClose, confirmOnClose, confirmOpen]);
 
   // Focus management — save previous focus and restore on close
   useEffect(() => {
@@ -92,6 +100,20 @@ export function FullScreenWorkspaceShell({
       >
         {children}
       </div>
+      {confirmOpen && confirmOnClose && (
+        <SConfirmModal
+          title="Leave workspace?"
+          message={confirmOnClose}
+          confirmLabel="Leave"
+          danger
+          layer="top"
+          onClose={() => setConfirmOpen(false)}
+          onConfirm={() => {
+            setConfirmOpen(false);
+            onClose();
+          }}
+        />
+      )}
     </>,
     document.body,
   );

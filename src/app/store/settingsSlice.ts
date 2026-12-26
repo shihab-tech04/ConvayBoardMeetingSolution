@@ -1,6 +1,6 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
-import type { ThemeId } from "../data/themes";
-import type { FontId, FontSizeId } from "../data/fonts";
+import { THEMES, type ThemeId } from "../data/themes";
+import { FONTS, type FontId, type FontSizeId } from "../data/fonts";
 
 // ── Storage keys ────────────────────────────────────────────────────────────
 const STORAGE_KEY = "gov_ui_settings";
@@ -32,10 +32,16 @@ function loadSettings(): SettingsState {
     const raw = typeof window !== "undefined" ? localStorage.getItem(STORAGE_KEY) : null;
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<SettingsState>;
+    const themeId = parsed.themeId && parsed.themeId in THEMES ? parsed.themeId : DEFAULT_SETTINGS.themeId;
+    const fontId = parsed.fontId && parsed.fontId in FONTS ? parsed.fontId : DEFAULT_SETTINGS.fontId;
+    const fontSizeId: FontSizeId =
+      parsed.fontSizeId === "compact" || parsed.fontSizeId === "standard" || parsed.fontSizeId === "large"
+        ? parsed.fontSizeId
+        : DEFAULT_SETTINGS.fontSizeId;
     return {
-      themeId: parsed.themeId ?? DEFAULT_SETTINGS.themeId,
-      fontId: parsed.fontId ?? DEFAULT_SETTINGS.fontId,
-      fontSizeId: parsed.fontSizeId ?? DEFAULT_SETTINGS.fontSizeId,
+      themeId,
+      fontId,
+      fontSizeId,
       assessmentYear: parsed.assessmentYear ?? DEFAULT_SETTINGS.assessmentYear,
       language: parsed.language === "bn" ? "bn" : DEFAULT_SETTINGS.language,
     };

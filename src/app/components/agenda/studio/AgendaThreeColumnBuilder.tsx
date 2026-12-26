@@ -17,10 +17,12 @@ import type {
 } from "../../../data/boardMeetingData";
 import type { BmsUser } from "../../../data/bmsUsers";
 import { Button } from "../../buttons/Button";
+import { IconButton } from "../../buttons/IconButton";
 import { StatusBadge } from "../../badges/StatusBadge";
 import { AgendaOutlinePanel } from "./AgendaOutlinePanel";
 import { AgendaDocumentRenderer } from "./AgendaDocumentRenderer";
 import { AgendaComposerWorkspace } from "./AgendaComposerWorkspace";
+import { isAiPermittedConfidentiality } from "./agendaAiAdapter";
 import { buildStudioOutlineNodes, type DropPlacement } from "./agendaHierarchyEngine";
 import { normalizeComparableHtml, type ScopedComposerStateManager } from "./agendaComposerStore";
 import type { AgendaAiTransport } from "./agendaAiAdapter";
@@ -47,10 +49,12 @@ export interface AgendaThreeColumnBuilderProps {
   saving: boolean;
   docBusy: boolean;
   saveStatusText: string;
+  errorMessage?: string | null;
   backendCapabilities?: AgendaStudioBackendCapabilities;
   validationFocus?: { itemId: string; fieldKey?: string; message?: string; nonce: number } | null;
   composerScope?: { userId?: string; tenantId?: string };
   composerManager: ScopedComposerStateManager;
+  getItemRevision?: (itemId: string) => string | null;
   aiTransport: AgendaAiTransport;
   resolveUserName: (id: string) => string;
   onSelectItem: (itemId: string) => void;
@@ -58,7 +62,7 @@ export interface AgendaThreeColumnBuilderProps {
   onBackToRegister: () => void;
   onSaveDraft: () => void;
   onGoToTemplates: () => void;
-  onAddItem: (parentId: string) => void;
+  onAddItem: (parentId: string) => Promise<boolean>;
   onRenameItem: (itemId: string, nextTitle: string) => void;
   onDuplicateItem: (itemId: string) => void;
   onMoveDrop: (sourceId: string, targetId: string, placement: DropPlacement) => void;
@@ -94,10 +98,12 @@ export function AgendaThreeColumnBuilder({
   saving,
   docBusy,
   saveStatusText,
+  errorMessage,
   backendCapabilities,
   validationFocus,
   composerScope,
   composerManager,
+  getItemRevision,
   aiTransport,
   resolveUserName,
   onSelectItem,
@@ -285,7 +291,14 @@ export function AgendaThreeColumnBuilder({
   );
 
   const selectedNode =
-    outlineNodes.find((n) => n.item.id === selectedItemId) ?? outlineNodes[0];
+    outlineNodes.find((n) => n.level > 1 && n.item.id === selectedItemId) ??
+    outlineNodes.find((n) => n.level > 1) ?? outlineNodes[0];
+
+  useEffect(() => {
+    if (selectedNode.level > 1 && selectedNode.item.id !== selectedItemId) {
+      onSelectItem(selectedNode.item.id);
+    }
+  }, [selectedNode.level, selectedNode.item.id, selectedItemId, onSelectItem]);
 
   const allOutlineText = useMemo(
     () =>
@@ -372,13 +385,13 @@ export function AgendaThreeColumnBuilder({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 10,
-          padding: isCompactHeader ? "8px 10px" : "8px 16px",
+          gap: "0.625rem",
+          padding: isCompactHeader ? "0.5rem 0.625rem" : "0.5rem 1rem",
           backgroundColor: "var(--color-surface)",
           borderBottom: "1px solid var(--color-border)",
           flexShrink: 0,
           flexWrap: "nowrap",
-          minHeight: 48,
+          minHeight: "3rem",
           overflow: "hidden",
         }}
       >
@@ -386,7 +399,7 @@ export function AgendaThreeColumnBuilder({
           style={{
             display: "flex",
             alignItems: "center",
-            gap: isCompactHeader ? 6 : 10,
+            gap: isCompactHeader ? "0.375rem" : "0.625rem",
             minWidth: 0,
             flex: "1 1 auto",
             overflow: "hidden",
@@ -396,8 +409,8 @@ export function AgendaThreeColumnBuilder({
             data-testid="builder-header-title"
             style={{
               margin: 0,
-              padding: "2px 4px",
-              fontSize: isCompactHeader ? "0.82rem" : "0.88rem",
+              padding: "0.125rem 0.25rem",
+              fontSize: isCompactHeader ? "0.84rem" : "0.875rem",
               fontWeight: 700,
               color: "var(--color-text-primary)",
               minWidth: 0,
@@ -410,35 +423,34 @@ export function AgendaThreeColumnBuilder({
           >
             {root.agenda_title || "Untitled Agenda"}
           </h1>
-          <span
+          <p
             style={{
-              fontSize: "0.72rem",
-              fontWeight: 700,
+              margin: 0,
+              fontSize: "0.75rem",
+              fontWeight: 600,
               fontVariantNumeric: "tabular-nums",
               color: "var(--color-text-secondary)",
-              padding: "2px 6px",
-              borderRadius: 4,
-              backgroundColor: "var(--color-surface-secondary)",
               flexShrink: 0,
             }}
           >
-            v{studioMeta.business_version}
-          </span>
+            · v{studioMeta.business_version}
+          </p>
           {!isCompactHeader && (
-            <span style={{ flexShrink: 0 }}>
+            <div style={{ flexShrink: 0 }}>
               <StatusBadge value={root.approval_status ?? "Draft"} />
-            </span>
+            </div>
           )}
-          <span
+          <p
             data-testid="builder-save-status"
             style={{
-              fontSize: "0.73rem",
+              margin: 0,
+              fontSize: "0.75rem",
               color:
                 headerSaveLabel === copy.saveFailedState
                   ? "var(--color-error)"
                   : headerSaveLabel === copy.unsavedChanges
                     ? "var(--color-warning)"
-                    : "var(--color-text-muted)",
+                    : "var(--color-text-secondary)",
               fontWeight: headerSaveLabel === copy.unsavedChanges || headerSaveLabel === copy.saveFailedState ? 600 : 400,
               fontVariantNumeric: "tabular-nums",
               whiteSpace: "nowrap",
@@ -446,10 +458,18 @@ export function AgendaThreeColumnBuilder({
             }}
           >
             {headerSaveLabel}
-          </span>
+          </p>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: isCompactHeader ? 4 : 8, flexShrink: 0 }}>
+          <Button
+            variant="tertiary"
+            size="sm"
+            onClick={onBackToSetup}
+            disabled={saving}
+          >
+            {locale === "bn" ? "প্রাপক সম্পাদনা" : "Edit recipients"}
+          </Button>
           <Button
             variant="secondary"
             size="sm"
@@ -472,18 +492,33 @@ export function AgendaThreeColumnBuilder({
             {isCompactHeader ? copy.saveAndProceedShort : copy.saveAndProceed}
           </Button>
 
-          <button
-            type="button"
-            className="app-modal-close"
+          <IconButton
+            variant="ghost"
+            size="sm"
+            icon={X}
             onClick={onBackToRegister}
-            aria-label={locale === "bn" ? "বন্ধ করুন" : "Close modal"}
+            label={locale === "bn" ? "বন্ধ করুন" : "Close modal"}
             title={locale === "bn" ? "তালিকায় ফিরুন" : "Close modal"}
-            style={{ flexShrink: 0 }}
-          >
-            <X size={16} strokeWidth={2} aria-hidden="true" />
-          </button>
+          />
         </div>
       </header>
+
+      {errorMessage && (
+        <div
+          role="alert"
+          data-testid="agenda-builder-error"
+          style={{
+            padding: "8px 16px",
+            borderBottom: "1px solid var(--color-error)",
+            backgroundColor: "var(--color-error-alpha-8)",
+            color: "var(--color-error)",
+            fontSize: "0.875rem",
+            flexShrink: 0,
+          }}
+        >
+          {errorMessage}
+        </div>
+      )}
 
       {/* ── Mobile / Tablet View Switcher (<1024px): Outline | Writing & AI | Preview ── */}
       {isMobile && (
@@ -545,15 +580,14 @@ export function AgendaThreeColumnBuilder({
               paddingTop: 8,
             }}
           >
-            <button
-              type="button"
-              aria-label={copy.expandOutline}
+            <IconButton
+              variant="default"
+              size="xs"
+              icon={PanelLeftOpen}
+              label={copy.expandOutline}
               title={copy.expandOutline}
               onClick={() => setLeftOpen(true)}
-              style={railBtnStyle}
-            >
-              <PanelLeftOpen size={15} aria-hidden="true" />
-            </button>
+            />
           </div>
         )}
 
@@ -622,15 +656,33 @@ export function AgendaThreeColumnBuilder({
               backgroundColor: "var(--color-surface)",
             }}
           >
-            <AgendaComposerWorkspace
+            {selectedNode.level === 1 ? (
+              <div style={{ padding: 24, color: "var(--color-text-secondary)" }}>
+                <p>{locale === "bn" ? "এজেন্ডা তৈরি করতে প্রথম আইটেম যোগ করুন।" : "Add your first item to prepare the agenda."}</p>
+                <Button variant="primary" size="sm" onClick={() => void onAddItem(root.id)} disabled={saving}>
+                  {locale === "bn" ? "আইটেম যোগ করুন" : "Add item"}
+                </Button>
+              </div>
+            ) : <AgendaComposerWorkspace
               agendaId={root.id}
               businessVersion={studioMeta.business_version}
               selectedItem={selectedNode.item}
+              authoritativeRevision={getItemRevision?.(selectedNode.item.id) ?? null}
               selectedSerial={selectedNode.serial}
-              isRootSelected={selectedNode.level === 1}
+              isRootSelected={false}
               editable={selectedNode.editable}
               locale={locale}
               allOutlineText={allOutlineText}
+              rootConfidentiality={mergedLiveOverrides[root.id]?.confidentiality ?? root.confidentiality}
+              fullAgendaAiEligible={outlineNodes.every((node) =>
+                isAiPermittedConfidentiality(
+                  mergedLiveOverrides[node.item.id]?.confidentiality ?? node.item.confidentiality,
+                ),
+              )}
+              agendaContextFingerprint={JSON.stringify(outlineNodes.map(({ item, level }) => [
+                item.id, level, item.agenda_title, item.description, item.purpose, item.confidentiality,
+                item.proposed_decision, item.financial_impact,
+              ]))}
               activeUsers={activeUsers}
               governanceBodyOptions={governanceBodyOptions}
               governanceBodies={governanceBodies}
@@ -657,7 +709,7 @@ export function AgendaThreeColumnBuilder({
               onPreviewDocument={onPreviewDocument}
               onUnlinkStagedAttachment={onUnlinkStagedAttachment}
               onPreviewStagedAttachment={onPreviewStagedAttachment}
-            />
+            />}
           </main>
         )}
 
@@ -696,57 +748,50 @@ export function AgendaThreeColumnBuilder({
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                padding: "6px 12px",
+                padding: "0.375rem 0.75rem",
                 borderBottom: "1px solid var(--color-border-subtle)",
                 backgroundColor: "var(--color-surface)",
-                fontSize: "0.74rem",
+                fontSize: "0.75rem",
                 color: "var(--color-text-secondary)",
                 flexShrink: 0,
               }}
             >
-              <span style={{ fontWeight: 600 }}>{copy.previewTitle}</span>
-              <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                <button
-                  type="button"
-                  aria-label={copy.zoomOutAria}
+              <h2 style={{ margin: 0, fontWeight: 600, fontSize: "0.8rem" }}>{copy.previewTitle}</h2>
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "0.3125rem" }}>
+                <IconButton
+                  variant="default"
+                  size="xs"
+                  icon={ZoomOut}
+                  label={copy.zoomOutAria}
                   onClick={() => setZoom((z) => Math.max(0.75, +(z - 0.1).toFixed(2)))}
-                  style={topIconBtnStyle}
-                >
-                  <ZoomOut size={13} />
-                </button>
-                <span style={{ fontVariantNumeric: "tabular-nums", minWidth: 36, textAlign: "center" }}>
+                />
+                <p style={{ margin: 0, fontSize: "0.75rem", fontVariantNumeric: "tabular-nums", minWidth: "2.25rem", textAlign: "center", fontWeight: 600 }}>
                   {Math.round(zoom * 100)}%
-                </span>
-                <button
-                  type="button"
-                  aria-label={copy.zoomInAria}
+                </p>
+                <IconButton
+                  variant="default"
+                  size="xs"
+                  icon={ZoomIn}
+                  label={copy.zoomInAria}
                   onClick={() => setZoom((z) => Math.min(1.25, +(z + 0.1).toFixed(2)))}
-                  style={topIconBtnStyle}
-                >
-                  <ZoomIn size={13} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setZoom(1)}
-                  style={{ border: "none", backgroundColor: "transparent", color: "var(--color-primary)", fontSize: "0.72rem", cursor: "pointer", fontWeight: 600 }}
-                >
+                />
+                <Button variant="tertiary" size="xs" onClick={() => setZoom(1)}>
                   {copy.zoomFitLabel}
-                </button>
+                </Button>
                 {!isMobile && (
-                  <button
-                    type="button"
-                    aria-label={copy.collapsePreview}
+                  <IconButton
+                    variant="default"
+                    size="xs"
+                    icon={PanelRightClose}
+                    label={copy.collapsePreview}
                     title={copy.collapsePreview}
                     onClick={() => setRightOpen(false)}
-                    style={topIconBtnStyle}
-                  >
-                    <PanelRightClose size={13} aria-hidden="true" />
-                  </button>
+                  />
                 )}
               </div>
             </div>
 
-            <div style={{ flex: 1, overflowY: "auto", padding: isMobile ? "14px 10px" : "18px 18px" }}>
+            <div style={{ flex: 1, overflowY: "auto", padding: isMobile ? "0.875rem 0.625rem" : "1.125rem 1.125rem" }}>
               <AgendaDocumentRenderer
                 root={root}
                 items={childItems}
@@ -784,15 +829,14 @@ export function AgendaThreeColumnBuilder({
               paddingTop: 8,
             }}
           >
-            <button
-              type="button"
-              aria-label={copy.expandPreview}
+            <IconButton
+              variant="default"
+              size="xs"
+              icon={PanelRightOpen}
+              label={copy.expandPreview}
               title={copy.expandPreview}
               onClick={() => setRightOpen(true)}
-              style={railBtnStyle}
-            >
-              <PanelRightOpen size={15} aria-hidden="true" />
-            </button>
+            />
           </div>
         )}
       </div>
@@ -806,30 +850,4 @@ const dividerStyle: React.CSSProperties = {
   backgroundColor: "transparent",
   flexShrink: 0,
   touchAction: "none",
-};
-
-const topIconBtnStyle: React.CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  width: 26,
-  height: 26,
-  borderRadius: 6,
-  border: "1px solid var(--color-border)",
-  backgroundColor: "var(--color-surface)",
-  color: "var(--color-text-secondary)",
-  cursor: "pointer",
-};
-
-const railBtnStyle: React.CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  width: 28,
-  height: 28,
-  borderRadius: 6,
-  border: "1px solid var(--color-border)",
-  backgroundColor: "var(--color-surface)",
-  color: "var(--color-text-secondary)",
-  cursor: "pointer",
 };

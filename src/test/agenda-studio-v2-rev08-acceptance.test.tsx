@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { applyFixtureHierarchyMutation } from "./helpers/agendaStudioHierarchyFixture";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import type {
@@ -34,6 +35,8 @@ import {
 } from "../app/components/agenda/studio/agendaStudioTypes";
 import { useAgendaStudioController } from "../app/components/agenda/studio/useAgendaStudioController";
 
+const TEST_TENANT_ID = "8a9c5644-43c4-4570-9482-0293ff749a69";
+
 // ── Shared Fixtures ──────────────────────────────────────────────────────────
 
 const users: BmsUser[] = [
@@ -45,7 +48,7 @@ const users: BmsUser[] = [
     role: "Agenda Author",
     account_status: "active",
     role_ids: ["ROLE-MKR"],
-    tenant_id: "T-1",
+    tenant_id: TEST_TENANT_ID,
   } as BmsUser,
   {
     id: "USR-CHK",
@@ -55,7 +58,7 @@ const users: BmsUser[] = [
     role: "Agenda Approver",
     account_status: "active",
     role_ids: ["ROLE-CHK"],
-    tenant_id: "T-1",
+    tenant_id: TEST_TENANT_ID,
   } as BmsUser,
   {
     id: "USR-DUAL",
@@ -65,7 +68,7 @@ const users: BmsUser[] = [
     role: "Admin",
     account_status: "active",
     role_ids: ["ROLE-DUAL"],
-    tenant_id: "T-1",
+    tenant_id: TEST_TENANT_ID,
   } as BmsUser,
 ];
 
@@ -102,7 +105,7 @@ const sampleDocs: BoardDocument[] = [
     version: "2",
     approval_status: "Approved",
     confidentiality: "Internal",
-    tenant_id: "T-1",
+    tenant_id: TEST_TENANT_ID,
   } as unknown as BoardDocument,
 ];
 
@@ -209,7 +212,7 @@ function makeDraftTree(overrides?: Partial<AgendaSubmission>) {
     updated_at: "2026-06-01T09:00:00Z",
     agenda_level: 1,
     display_order: 1,
-    tenant_id: "T-1",
+    tenant_id: TEST_TENANT_ID,
     agenda_studio: studioMeta,
     ...overrides,
   } as unknown as AgendaSubmission;
@@ -261,7 +264,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
       request_id: reqId,
       root_id: "AGD-R1",
       version_no: 1,
-      tenant_id: "T-1",
+      tenant_id: TEST_TENANT_ID,
       expected_revision: "5",
       args: { items: [] },
     });
@@ -285,7 +288,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
       request_id: reqId,
       root_id: "AGD-R1",
       version_no: 1,
-      tenant_id: "T-1",
+      tenant_id: TEST_TENANT_ID,
       expected_revision: "5",
       args: { template_key: "classic-board" },
     });
@@ -314,7 +317,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
       request_id: reqId,
       root_id: "AGD-R1",
       version_no: 1,
-      tenant_id: "T-1",
+      tenant_id: TEST_TENANT_ID,
       expected_revision: null,
       args: { lookup_request_id: reqId, expected_operation: "draft_save_batch" },
     });
@@ -335,7 +338,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
           operation: "draft_save_batch",
           root_id: "AGD-R1",
           version_no: 1,
-          tenant_id: "T-1",
+          tenant_id: TEST_TENANT_ID,
           status: "rejected",
           code: "CONFLICT",
           message: "Revision mismatch",
@@ -348,7 +351,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
       request_id: reqId,
       root_id: "AGD-R1",
       version_no: 1,
-      tenant_id: "T-1",
+      tenant_id: TEST_TENANT_ID,
       expected_revision: "5",
       args: { items: [] },
     });
@@ -370,7 +373,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
           operation: "draft_save_batch",
           root_id: "AGD-R1",
           version_no: 1,
-          tenant_id: "T-1",
+          tenant_id: TEST_TENANT_ID,
           status: "rejected",
           code: "CONFLICT",
           message: "Stale revision rejected",
@@ -382,7 +385,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
       request_id: reqId,
       root_id: "AGD-R1",
       version_no: 1,
-      tenant_id: "T-1",
+      tenant_id: TEST_TENANT_ID,
       expected_revision: null,
       args: { lookup_request_id: reqId, expected_operation: "draft_save_batch" },
     });
@@ -403,7 +406,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
             operation: "draft_save_batch",
             root_id: "AGD-R1",
             version_no: 1,
-            tenant_id: "T-1",
+            tenant_id: TEST_TENANT_ID,
             status: nonTerminalStatus,
             code: "CONFLICT",
             message: "Not terminal",
@@ -415,7 +418,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
         request_id: reqId,
         root_id: "AGD-R1",
         version_no: 1,
-        tenant_id: "T-1",
+        tenant_id: TEST_TENANT_ID,
         expected_revision: null,
         args: { lookup_request_id: reqId, expected_operation: "draft_save_batch" },
       });
@@ -435,7 +438,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
           operation: "draft_save_batch",
           root_id: "AGD-R1",
           version_no: 1,
-          tenant_id: "T-1",
+          tenant_id: TEST_TENANT_ID,
           status: "rejected",
           code: "FORBIDDEN",
           message: "Lookup denied",
@@ -447,7 +450,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
       request_id: reqId,
       root_id: "AGD-R1",
       version_no: 1,
-      tenant_id: "T-1",
+      tenant_id: TEST_TENANT_ID,
       expected_revision: null,
       args: { lookup_request_id: reqId, expected_operation: "draft_save_batch" },
     });
@@ -465,7 +468,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
       request_id: reqId,
       root_id: "AGD-R1",
       version_no: 1,
-      tenant_id: "T-1",
+      tenant_id: TEST_TENANT_ID,
       expected_revision: null,
       args: { lookup_request_id: reqId, expected_operation: "draft_save_batch" },
     });
@@ -478,13 +481,13 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
 
     // Positive 2xx correlation rejects wrong request_id, wrong operation, wrong root_id, wrong version_no, wrong tenant_id, non-decimal revision
     const invalidPositiveEnvelopes = [
-      { ok: true, request_id: "22222222-2222-4222-8222-222222222222", operation: "draft_save_batch", root_id: "AGD-R1", version_no: 1, tenant_id: "T-1", revision: "6", data: {} },
-      { ok: true, request_id: reqId, operation: "item_mutate", root_id: "AGD-R1", version_no: 1, tenant_id: "T-1", revision: "6", data: {} },
-      { ok: true, request_id: reqId, operation: "draft_save_batch", root_id: "AGD-OTHER", version_no: 1, tenant_id: "T-1", revision: "6", data: {} },
-      { ok: true, request_id: reqId, operation: "draft_save_batch", root_id: "AGD-R1", version_no: 2, tenant_id: "T-1", revision: "6", data: {} },
+      { ok: true, request_id: "22222222-2222-4222-8222-222222222222", operation: "draft_save_batch", root_id: "AGD-R1", version_no: 1, tenant_id: TEST_TENANT_ID, revision: "6", data: {} },
+      { ok: true, request_id: reqId, operation: "item_mutate", root_id: "AGD-R1", version_no: 1, tenant_id: TEST_TENANT_ID, revision: "6", data: {} },
+      { ok: true, request_id: reqId, operation: "draft_save_batch", root_id: "AGD-OTHER", version_no: 1, tenant_id: TEST_TENANT_ID, revision: "6", data: {} },
+      { ok: true, request_id: reqId, operation: "draft_save_batch", root_id: "AGD-R1", version_no: 2, tenant_id: TEST_TENANT_ID, revision: "6", data: {} },
       { ok: true, request_id: reqId, operation: "draft_save_batch", root_id: "AGD-R1", version_no: 1, tenant_id: "T-OTHER", revision: "6", data: {} },
-      { ok: true, request_id: reqId, operation: "draft_save_batch", root_id: "AGD-R1", version_no: 1, tenant_id: "T-1", revision: "0", data: {} },
-      { ok: true, request_id: reqId, operation: "draft_save_batch", root_id: "AGD-R1", version_no: 1, tenant_id: "T-1", revision: null, data: {} },
+      { ok: true, request_id: reqId, operation: "draft_save_batch", root_id: "AGD-R1", version_no: 1, tenant_id: TEST_TENANT_ID, revision: "0", data: {} },
+      { ok: true, request_id: reqId, operation: "draft_save_batch", root_id: "AGD-R1", version_no: 1, tenant_id: TEST_TENANT_ID, revision: null, data: {} },
     ];
     for (const env of invalidPositiveEnvelopes) {
       fetchMock.mockResolvedValueOnce(
@@ -494,7 +497,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
         request_id: reqId,
         root_id: "AGD-R1",
         version_no: 1,
-        tenant_id: "T-1",
+        tenant_id: TEST_TENANT_ID,
         expected_revision: "5",
         args: { items: [] },
       });
@@ -507,8 +510,8 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
 
     // Lookup positive envelope with non-terminal status or omitted status (without committed:true) fails closed
     for (const badLookupPos of [
-      { ok: true, request_id: reqId, operation: "draft_save_batch", root_id: "AGD-R1", version_no: 1, tenant_id: "T-1", revision: "6", status: "pending", data: {} },
-      { ok: true, request_id: reqId, operation: "draft_save_batch", root_id: "AGD-R1", version_no: 1, tenant_id: "T-1", revision: "6", data: {} },
+      { ok: true, request_id: reqId, operation: "draft_save_batch", root_id: "AGD-R1", version_no: 1, tenant_id: TEST_TENANT_ID, revision: "6", status: "pending", data: {} },
+      { ok: true, request_id: reqId, operation: "draft_save_batch", root_id: "AGD-R1", version_no: 1, tenant_id: TEST_TENANT_ID, revision: "6", data: {} },
     ]) {
       fetchMock.mockResolvedValueOnce(
         new Response(JSON.stringify(badLookupPos), { status: 200, headers: { "Content-Type": "application/json" } }),
@@ -517,7 +520,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
         request_id: reqId,
         root_id: "AGD-R1",
         version_no: 1,
-        tenant_id: "T-1",
+        tenant_id: TEST_TENANT_ID,
         expected_revision: null,
         args: { lookup_request_id: reqId, expected_operation: "draft_save_batch" },
       });
@@ -531,7 +534,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
       request_id: reqId,
       root_id: "AGD-R1",
       version_no: 1,
-      tenant_id: "T-1",
+      tenant_id: TEST_TENANT_ID,
       expected_revision: "5",
       args: { items: [] },
     });
@@ -549,7 +552,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
       request_id: reqId,
       root_id: "AGD-R1",
       version_no: 1,
-      tenant_id: "T-1",
+      tenant_id: TEST_TENANT_ID,
       expected_revision: "5",
       args: { items: [] },
     });
@@ -575,7 +578,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
         request_id: reqId,
         root_id: "AGD-R1",
         version_no: 1,
-        tenant_id: "T-1",
+        tenant_id: TEST_TENANT_ID,
         expected_revision: null,
         args: {},
       });
@@ -592,7 +595,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
     const coord = new PendingOperationCoordinator();
 
     const setupScope = buildOperationScopeKey({
-      tenantId: "T-1",
+      tenantId: TEST_TENANT_ID,
       userId: "USR-MKR",
       rootId: null,
       versionNo: 1,
@@ -636,7 +639,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
 
     // Different mutation targeting server-assigned AGD-NEW-1 is BLOCKED until setup_create readback verifies!
     const saveNewScope = buildOperationScopeKey({
-      tenantId: "T-1",
+      tenantId: TEST_TENANT_ID,
       userId: "USR-MKR",
       rootId: "AGD-NEW-1",
       versionNo: 1,
@@ -756,7 +759,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
             operation: op,
             root_id: "AGD-R1",
             version_no: 1,
-            tenant_id: "T-1",
+            tenant_id: TEST_TENANT_ID,
             revision: serverRootRev,
             data: {
               revision: serverRootRev,
@@ -801,7 +804,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
             operation: op,
             root_id: "AGD-R1",
             version_no: 1,
-            tenant_id: "T-1",
+            tenant_id: TEST_TENANT_ID,
             revision: serverRootRev,
             status: "committed",
             data: { revision: serverRootRev },
@@ -809,7 +812,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
         }
         if (op === "item_mutate") {
           const args = req.args as Record<string, unknown>;
-          const subAction = String(args.sub_action ?? "");
+          const action = String(args.action ?? "");
           serverRootRev = bumpDecimal(serverRootRev);
           itemRevs.set("AGD-R1", serverRootRev);
           const rIdx = serverItems.findIndex((x) => x.id === "AGD-R1");
@@ -825,131 +828,48 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
               },
             } as unknown as AgendaSubmission;
           }
-          if (subAction === "add") {
-            const payload = (args.item ?? args) as Record<string, unknown>;
-            const newId = String(payload.id ?? "AGD-C2");
+          if (action === "add") {
+            const newId = "AGD-C2";
+            const parentId = String(args.target_parent_id ?? "AGD-R1");
+            const parent = serverItems.find((x) => x.id === parentId) ?? serverItems[0];
             const newItem: AgendaSubmission = {
               ...child1,
-              ...(payload as Partial<AgendaSubmission>),
               id: newId,
               agenda_id: newId,
-              agenda_title: String(payload.agenda_title ?? "New Item"),
-              parent_agenda_id: String(payload.parent_agenda_id ?? "AGD-R1"),
-              agenda_level: Number(payload.agenda_level ?? 2),
-              display_order: Number(payload.display_order ?? 2),
-              description: String(payload.description ?? ""),
+              agenda_reference: newId,
+              agenda_title: String(args.title ?? "New Item"),
+              parent_agenda_id: parentId,
+              agenda_level: Number(parent.agenda_level ?? 1) + 1,
+              display_order: Number(args.target_order ?? 1),
+              description: "",
+              created_by: "USR-MKR",
+              owner_user_id: "USR-MKR",
+              purpose: "For Discussion",
+              approval_status: "Draft",
             };
             serverItems.push(newItem);
-            itemRevs.set(newId, serverRootRev);
+            itemRevs.set(newId, "1");
             return {
               ok: true,
               request_id: req.request_id,
               operation: op,
               root_id: "AGD-R1",
               version_no: 1,
-              tenant_id: "T-1",
+              tenant_id: TEST_TENANT_ID,
               revision: serverRootRev,
               status: "committed",
-              data: { item_id: newId, revision: serverRootRev },
+              data: { created_ids: [newId], revision: serverRootRev },
             };
           }
-          if (subAction === "rename") {
-            const id = String(args.item_id ?? "");
-            const nextTitle = String(args.agenda_title ?? "");
-            const idx = serverItems.findIndex((x) => x.id === id);
-            if (idx >= 0) {
-              serverItems[idx] = { ...serverItems[idx], agenda_title: nextTitle };
-              itemRevs.set(id, serverRootRev);
-            }
-            return {
-              ok: true,
-              request_id: req.request_id,
-              operation: op,
-              root_id: "AGD-R1",
-              version_no: 1,
-              tenant_id: "T-1",
-              revision: serverRootRev,
-              status: "committed",
-              data: { item_id: id, revision: serverRootRev },
-            };
-          }
-          if (subAction === "duplicate") {
-            const ops = (args.operations as Array<{ action?: string; record_id?: string; payload?: Record<string, unknown> }>) ?? [];
-            let firstId = "AGD-C3";
-            for (const opItem of ops) {
-              const p = (opItem.payload ?? {}) as Record<string, unknown>;
-              if (opItem.action === "insert" || opItem.action === "create") {
-                const dupId = String(opItem.record_id ?? p.id ?? firstId);
-                if (firstId === "AGD-C3") firstId = dupId;
-                serverItems.push({
-                  ...child1,
-                  ...(p as Partial<AgendaSubmission>),
-                  id: dupId,
-                  agenda_id: dupId,
-                });
-                itemRevs.set(dupId, serverRootRev);
-              } else if (opItem.action === "update" && opItem.record_id) {
-                const idx = serverItems.findIndex((x) => x.id === opItem.record_id);
-                if (idx >= 0) {
-                  serverItems[idx] = { ...serverItems[idx], ...(p as Partial<AgendaSubmission>) };
-                  itemRevs.set(opItem.record_id, serverRootRev);
-                }
-              }
-            }
-            return {
-              ok: true,
-              request_id: req.request_id,
-              operation: op,
-              root_id: "AGD-R1",
-              version_no: 1,
-              tenant_id: "T-1",
-              revision: serverRootRev,
-              status: "committed",
-              data: { item_id: firstId, revision: serverRootRev },
-            };
-          }
-          if (subAction === "reorder") {
-            const updates = (args.updates as Array<{ id: string; parent_agenda_id?: string | null; agenda_level?: number; display_order: number }>) ?? [];
-            for (const u of updates) {
-              const idx = serverItems.findIndex((x) => x.id === u.id);
-              if (idx >= 0) {
-                serverItems[idx] = {
-                  ...serverItems[idx],
-                  ...(u.parent_agenda_id !== undefined ? { parent_agenda_id: u.parent_agenda_id ?? undefined } : {}),
-                  ...(u.agenda_level !== undefined ? { agenda_level: u.agenda_level } : {}),
-                  display_order: u.display_order,
-                };
-                itemRevs.set(u.id, serverRootRev);
-              }
-            }
-            return {
-              ok: true,
-              request_id: req.request_id,
-              operation: op,
-              root_id: "AGD-R1",
-              version_no: 1,
-              tenant_id: "T-1",
-              revision: serverRootRev,
-              status: "committed",
-              data: { revision: serverRootRev },
-            };
-          }
-          if (subAction === "remove") {
-            const targetId = String(args.item_id ?? "");
-            serverItems = serverItems.filter((x) => x.id !== targetId && x.parent_agenda_id !== targetId);
-            itemRevs.delete(targetId);
-            return {
-              ok: true,
-              request_id: req.request_id,
-              operation: op,
-              root_id: "AGD-R1",
-              version_no: 1,
-              tenant_id: "T-1",
-              revision: serverRootRev,
-              status: "committed",
-              data: { revision: serverRootRev },
-            };
-          }
+          const mutation = applyFixtureHierarchyMutation(serverItems, args);
+          serverItems = mutation.items;
+          for (const item of serverItems) itemRevs.set(item.id, serverRootRev);
+          for (const id of mutation.deletedIds) itemRevs.delete(id);
+          return {
+            ok: true, request_id: req.request_id, operation: op, root_id: "AGD-R1",
+            version_no: 1, tenant_id: TEST_TENANT_ID, revision: serverRootRev, status: "committed",
+            data: { created_ids: mutation.createdIds, copy_map: mutation.copyMap, deleted_ids: mutation.deletedIds },
+          };
         }
         if (op === "template_confirm") {
           serverRootRev = bumpDecimal(serverRootRev);
@@ -977,7 +897,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
             operation: op,
             root_id: "AGD-R1",
             version_no: 1,
-            tenant_id: "T-1",
+            tenant_id: TEST_TENANT_ID,
             revision: serverRootRev,
             status: "committed",
             data: {
@@ -997,7 +917,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
             operation: op,
             root_id: "AGD-R1",
             version_no: 1,
-            tenant_id: "T-1",
+            tenant_id: TEST_TENANT_ID,
             data: { documents: sampleDocs, versions: sampleVersions },
           };
         }
@@ -1036,7 +956,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
           governanceBodyOptions: ["Finance Committee"],
           governanceBodies: [{ id: "GB-FIN", name: "Finance Committee" }],
           access: dualAccess,
-          currentUser: { id: "USR-MKR", name: "Farhan Maker", designation: "Company Secretary", tenant_id: "T-1" } as never,
+          currentUser: { id: "USR-MKR", name: "Farhan Maker", designation: "Company Secretary", tenant_id: TEST_TENANT_ID } as never,
           requireAgendaRevision: () => Number(clientKnownRevs.get("AGD-R1") ?? "10"),
           requireAgendaRevisionDecimal: (id: string) => clientKnownRevs.get(id) ?? clientKnownRevs.get("AGD-R1") ?? "10",
           hasPermission: () => true,
@@ -1051,7 +971,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
     // 1. Save draft where initial readback fails -> stays locked, retry resumes verification from ACK WITHOUT redispatching draft_save_batch!
     act(() => {
       result.current.composerManager.setDraft(
-        { agendaId: "AGD-R1", versionNumber: 1, itemId: "AGD-C1", mode: "write", userId: "USR-MKR", tenantId: "T-1" },
+        { agendaId: "AGD-R1", versionNumber: 1, itemId: "AGD-C1", mode: "write", userId: "USR-MKR", tenantId: TEST_TENANT_ID },
         "<p>Verified paragraph A</p>",
       );
     });
@@ -1110,7 +1030,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
     // Save body on the newly added item (proving post-hierarchy save works cleanly with zero stale locks)
     act(() => {
       result.current.composerManager.setDraft(
-        { agendaId: "AGD-R1", versionNumber: 1, itemId: addedItem!.id, mode: "write", userId: "USR-MKR", tenantId: "T-1" },
+        { agendaId: "AGD-R1", versionNumber: 1, itemId: addedItem!.id, mode: "write", userId: "USR-MKR", tenantId: TEST_TENANT_ID },
         "<p>Enterprise risk mitigation roadmap.</p>",
       );
     });
@@ -1152,7 +1072,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
         governanceBodyOptions: ["Finance Committee"],
         governanceBodies: [{ id: "GB-FIN", name: "Finance Committee" }],
         access: dualAccess,
-        currentUser: { id: "USR-MKR", name: "Farhan Maker", designation: "Company Secretary", tenant_id: "T-1" } as never,
+        currentUser: { id: "USR-MKR", name: "Farhan Maker", designation: "Company Secretary", tenant_id: TEST_TENANT_ID } as never,
         requireAgendaRevision: () => 1,
         requireAgendaRevisionDecimal: () => serverRootRev,
         hasPermission: () => true,
@@ -1214,7 +1134,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
             operation: "attachment_complete",
             root_id: "AGD-R1",
             version_no: 1,
-            tenant_id: "T-1",
+            tenant_id: TEST_TENANT_ID,
             revision: serverRootRev,
             status: "committed",
             data: { upload_id: "UPL-1", linked: false },
@@ -1227,7 +1147,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
             operation: "attachment_reserve",
             root_id: "AGD-R1",
             version_no: 1,
-            tenant_id: "T-1",
+            tenant_id: TEST_TENANT_ID,
             revision: serverRootRev,
             status: "committed",
             data: {
@@ -1243,7 +1163,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
           operation: expectedOp as AgendaStudioRpcOperation | undefined,
           root_id: "AGD-R1",
           version_no: 1,
-          tenant_id: "T-1",
+          tenant_id: TEST_TENANT_ID,
           status: "pending",
           code: "UNKNOWN_COMMIT",
           message: "Still pending",
@@ -1260,7 +1180,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
             operation: op,
             root_id: "AGD-R1",
             version_no: 1,
-            tenant_id: "T-1",
+            tenant_id: TEST_TENANT_ID,
             revision: serverRootRev,
             data: {
               revision: serverRootRev,
@@ -1268,8 +1188,10 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
                 ...serverRoot,
                 agenda_studio: {
                   ...readAgendaStudioMetadata(serverRoot),
-                  staged_attachments: stagedList.map((a) => ({
+                  // PostgreSQL draft_read projects the pin identity as "id".
+                  staged_attachments: stagedList.map(({ link_id, ...a }) => ({
                     ...a,
+                    id: link_id,
                     sha256: forceBadShaReadback && a.upload_id === "UPL-1" ? "0".repeat(64) : a.sha256,
                   })),
                 },
@@ -1288,7 +1210,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
             operation: op,
             root_id: "AGD-R1",
             version_no: 1,
-            tenant_id: "T-1",
+            tenant_id: TEST_TENANT_ID,
             revision: serverRootRev,
             status: "committed",
             data: {
@@ -1320,7 +1242,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
             operation: op,
             root_id: "AGD-R1",
             version_no: 1,
-            tenant_id: "T-1",
+            tenant_id: TEST_TENANT_ID,
             revision: serverRootRev,
             status: "committed",
             data: { upload_id: "UPL-1", linked: false },
@@ -1352,7 +1274,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
             operation: op,
             root_id: "AGD-R1",
             version_no: 1,
-            tenant_id: "T-1",
+            tenant_id: TEST_TENANT_ID,
             revision: serverRootRev,
             status: "committed",
             data: { link_id: isSecond ? "STL-2" : "STL-1", upload_id: linkedUploadId, revision: serverRootRev },
@@ -1368,7 +1290,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
             operation: op,
             root_id: "AGD-R1",
             version_no: 1,
-            tenant_id: "T-1",
+            tenant_id: TEST_TENANT_ID,
             revision: serverRootRev,
             status: "committed",
             data: { revision: serverRootRev },
@@ -1388,7 +1310,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
         governanceBodyOptions: ["Finance Committee"],
         governanceBodies: [{ id: "GB-FIN", name: "Finance Committee" }],
         access: dualAccess,
-        currentUser: { id: "USR-MKR", name: "Farhan Maker", designation: "Company Secretary", tenant_id: "T-1" } as never,
+        currentUser: { id: "USR-MKR", name: "Farhan Maker", designation: "Company Secretary", tenant_id: TEST_TENANT_ID } as never,
         requireAgendaRevision: () => Number(serverRootRev),
         requireAgendaRevisionDecimal: (id: string) => itemRevs.get(id) ?? serverRootRev,
         hasPermission: () => true,
@@ -1416,7 +1338,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
     // Concurrent draft write while attachment_link verification is unresolved MUST be blocked!
     act(() => {
       result.current.composerManager.setDraft(
-        { agendaId: "AGD-R1", versionNumber: 1, itemId: "AGD-C1", mode: "write", userId: "USR-MKR", tenantId: "T-1" },
+        { agendaId: "AGD-R1", versionNumber: 1, itemId: "AGD-C1", mode: "write", userId: "USR-MKR", tenantId: TEST_TENANT_ID },
         "<p>Blocked while upload lock open</p>",
       );
     });
@@ -1510,7 +1432,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
             operation: op,
             root_id: "AGD-R1",
             version_no: 1,
-            tenant_id: "T-1",
+            tenant_id: TEST_TENANT_ID,
             revision: "10",
             data: {
               revision: "10",
@@ -1535,7 +1457,7 @@ describe("Convay Agenda Maker — Rev08 FINAL Accelerated Frontend Closure (A1�
         governanceBodyOptions: ["Finance Committee"],
         governanceBodies: [{ id: "GB-FIN", name: "Finance Committee" }],
         access: dualAccess,
-        currentUser: { id: "USR-MKR", name: "Farhan Maker", designation: "Company Secretary", tenant_id: "T-1" } as never,
+        currentUser: { id: "USR-MKR", name: "Farhan Maker", designation: "Company Secretary", tenant_id: TEST_TENANT_ID } as never,
         requireAgendaRevision: () => 10,
         requireAgendaRevisionDecimal: () => "10",
         hasPermission: () => true,

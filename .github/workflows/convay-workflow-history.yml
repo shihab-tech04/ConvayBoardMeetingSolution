@@ -1,0 +1,37 @@
+name: Convay scoped workflow history verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/convay-workflow-history.yml'
+      - 'supabase/migrations/*_convay_scoped_workflow_history.sql'
+      - 'supabase/tests/workflow_history/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  workflow-history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify on disposable PostgreSQL 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name convay-history-db -e POSTGRES_PASSWORD=isolated-fixture-only \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for attempt in $(seq 1 45); do
+            if docker exec convay-history-db pg_isready -U postgres >/dev/null; then break; fi
+            sleep 2
+          done
+          mapfile -t migrations < <(find supabase/migrations -maxdepth 1 -name '*_convay_scoped_workflow_history.sql')
+          test "${#migrations[@]}" -eq 1
+          for file in supabase/tests/workflow_history/fixture.sql "${migrations[0]}" supabase/tests/workflow_history/assertions.sql; do
+            docker exec convay-history-db psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
+          done
+      - name: Remove disposable database
+        if: always()
+        run: docker rm -f convay-history-db || true

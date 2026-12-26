@@ -72,6 +72,7 @@ describe("AD-12 document template evidence state", () => {
   it("preserves the meeting, agenda, minutes, and communication modules", () => {
     expect(pageSource).toContain("unverifiedMeetingAgendaTemplatesView");
     expect(pageSource).toContain("unverifiedMinutesResolutionTemplatesView");
-    expect(pageSource).toContain("const commTemplateRows: TableRow[] = gen(24");
+    expect(pageSource).not.toContain("commTemplateRows");
+    expect(pageSource).toContain('<CommunicationTemplateManager surface="templates" />');
   });
 });

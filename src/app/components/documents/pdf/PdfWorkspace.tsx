@@ -110,8 +110,8 @@ export function PdfWorkspace({ doc, source, title, version, documentId, provider
             <ArrowLeft size={16} strokeWidth={2} />
           </button>
           <div className="doc-workspace__head-icon"><FileText size={15} strokeWidth={1.75} /></div>
-          <span className="doc-workspace__head-title">{docTitle}</span>
-          <span className="doc-workspace__head-badge">PDF · ONLYOFFICE</span>
+          <h2 className="doc-workspace__head-title">{docTitle}</h2>
+          <p className="doc-workspace__head-badge">PDF · OnlyOffice</p>
         </div>
         <OnlyOfficeEditorFrame
           documentId={docId}

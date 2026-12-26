@@ -37,7 +37,7 @@ export function AppNumberField({
       required={required}
       disabled={disabled}
       variant="outlined"
-      size={compact ? "small" : undefined}
+      size="small"
       fullWidth
       inputProps={{
         readOnly,

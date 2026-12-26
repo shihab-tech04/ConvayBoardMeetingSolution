@@ -39,12 +39,20 @@ async function readRows<T extends {id:string}>(request: Request, entity: string,
 
 /** Only authenticated, RLS-filtered reads. Never resume with stale cached child links. */
 export async function readMeetingDraftSnapshot(request: Request, recordId: string, meetingId: string,
-  canContinue: (meeting: Meeting) => boolean) {
+  canContinue: (meeting: Meeting) => boolean, mode: "draft" | "scheduled" = "draft") {
   if (!recordId || !meetingId) throw new Error("This draft has no stable meeting identity.");
   const readParent = () => readRows<Meeting>(request, "bms.meetings", { record_id: "eq." + recordId });
   const parents = await readParent();
-  const target = resolveMeetingDraftTarget(recordId, parents.map(row => row.payload));
-  if (!target || target.recordId !== recordId || target.meetingId !== meetingId || parents.length !== 1 || !canContinue(parents[0].payload)) {
+  const exactIdentity = (row: StoredRow<Meeting>) => {
+    if (mode === "scheduled") {
+      const p = row.payload as Meeting & { status?: string; archived_at?: string | null };
+      return row.record_id === recordId && p.id === recordId && p.meeting_id === meetingId &&
+        p.approval_status === "Scheduled" && p.status === "Scheduled" && !p.archived_at;
+    }
+    const target = resolveMeetingDraftTarget(recordId, [row.payload]);
+    return Boolean(target && target.recordId === recordId && target.meetingId === meetingId);
+  };
+  if (parents.length !== 1 || !exactIdentity(parents[0]) || !canContinue(parents[0].payload)) {
     throw new Error("This draft is no longer available to continue.");
   }
   const parent = parents[0];
@@ -65,7 +73,7 @@ export async function readMeetingDraftSnapshot(request: Request, recordId: strin
   const verified = await readParent();
   if (verified.length !== 1 || verified[0].record_id !== recordId || verified[0].tenant_id !== parent.tenant_id
       || verified[0].revision !== parent.revision || !canContinue(verified[0].payload)
-      || !resolveMeetingDraftTarget(recordId, [verified[0].payload])) throw new Error("The draft changed during readback. Retry.");
+      || !exactIdentity(verified[0])) throw new Error("The meeting changed during readback. Retry.");
   return { meeting: parent.payload, participants, agendas, documents, revision: parent.revision, tenantId: parent.tenant_id };
 }
 

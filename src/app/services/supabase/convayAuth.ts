@@ -497,6 +497,19 @@ export const convayAuth = {
     return result;
   },
 
+  /** Tenant-owned temporary source. SQL derives actor, meeting, tenant and body;
+   * no fallback to the legacy null-tenant batch path on a denial. */
+  async createTenantTemporaryAgenda(input: {meetingId:string;sessionId:string;agendaId:string;interactionId:string;title:string;description:string}): Promise<number> {
+    const res=await this.authenticatedRequest("/rest/v1/rpc/convay_create_temporary_agenda",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({p_meeting_id:input.meetingId,p_session_id:input.sessionId,p_agenda_id:input.agendaId,p_interaction_id:input.interactionId,p_title:input.title,p_description:input.description}),
+    });
+    if(!res.ok) throw new Error(errorMessage(await responseBody(res),"Temporary agenda creation was rejected by SQL."));
+    const result=await res.json();
+    if(result!==3) throw new Error("The exact temporary agenda and interaction were not confirmed by SQL.");
+    return result;
+  },
+
   /** Atomic agenda review/archive with per-record SQL revision checks.
    * Never fall back to the generic batch method on a conflict. */
   async applyAgendaBatch(operations: Array<{
@@ -764,7 +777,7 @@ export const convayAuth = {
     action: "list" | "create" | "update" | "delete",
     record?: T,
     version?: number,
-  ): Promise<{ records: Array<{ record_id?: string; payload: T; revision: number; updated_at?: string }>; revision?: number }> {
+  ): Promise<{ records: Array<{ record_id?: string; payload: T; revision: number; updated_at?: string; tenant_id?: string | null }>; revision?: number }> {
     const session = await validSession();
     if (!session) throw new Error("Your session has expired. Sign in again.");
     const endpoint = new URL(resolveConvaySupabaseUrl() + "/rest/v1/convay_entity_records");
@@ -776,19 +789,19 @@ export const convayAuth = {
     };
     endpoint.searchParams.set("entity_key", "eq." + entity);
     if (action === "list") {
-      const rows: Array<{ record_id?: string; payload: T; revision: number; updated_at?: string }> = [];
+      const rows: Array<{ record_id?: string; payload: T; revision: number; updated_at?: string; tenant_id?: string | null }> = [];
       // Use explicit pages rather than silently dropping records at the PostgREST max_rows limit.
       let page = 0;
       while (page < 100) {
         const url = new URL(endpoint);
         const selectCols = entity === "bms.agenda" ? "payload,revision,updated_at" : "payload,revision";
-        url.searchParams.set("select", `record_id,${selectCols}`);
+        url.searchParams.set("select", `record_id,tenant_id,${selectCols}`);
         url.searchParams.set("order", "updated_at.desc");
         url.searchParams.set("limit", "1000");
         url.searchParams.set("offset", String(page * 1000));
         const res = await fetch(url.toString(), { headers, cache: "no-store" });
         if (!res.ok) throw new Error(errorMessage(await responseBody(res), "Unable to load " + entity));
-        const batch = await res.json() as Array<{ record_id?: string; payload: T; revision: number; updated_at?: string }>;
+        const batch = await res.json() as Array<{ record_id?: string; payload: T; revision: number; updated_at?: string; tenant_id?: string | null }>;
         if (!Array.isArray(batch)) throw new Error("Invalid record response");
         rows.push(...batch);
         if (batch.length < 1000) break;

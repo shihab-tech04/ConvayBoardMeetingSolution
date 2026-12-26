@@ -16,6 +16,8 @@ export function validateAgendaDuration(value: string, required: boolean): string
   return undefined;
 }
 export function agendaDurationPayload(value: string): string {
-  if (!value.trim()) return "";
-  return `${Number(value.trim())} min`;
+  const raw = value.trim();
+  if (!raw) return "";
+  if (validateAgendaDuration(raw, true)) return "";
+  return `${Number(raw)} min`;
 }

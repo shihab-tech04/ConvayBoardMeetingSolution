@@ -34,7 +34,7 @@ import {
   countUnicodeCodePoints,
   createSessionScopedAiTransport,
   failClosedAiCapability,
-  plainTextToSafeParagraphHtml,
+  isAiPermittedConfidentiality,
   resolveEffectiveAiCapabilities,
   validateAgendaAiRequestLimits,
   type AgendaAiAction,
@@ -42,6 +42,7 @@ import {
   type AgendaAiContextScope,
   type AgendaAiTransport,
 } from "./agendaAiAdapter";
+import { aiMarkdownToSafeHtml } from "./agendaAiMarkdown";
 import {
   appendHtmlParagraphs,
   computeContentDigest,
@@ -64,11 +65,16 @@ export interface AgendaComposerWorkspaceProps {
   agendaId: string;
   businessVersion: number;
   selectedItem: AgendaSubmission;
+  /** Lossless SQL revision for the selected item, obtained from the scoped readback. */
+  authoritativeRevision?: string | null;
   selectedSerial: string;
   isRootSelected: boolean;
   editable: boolean;
   locale: AgendaUiLocale;
   allOutlineText: string;
+  rootConfidentiality?: string;
+  fullAgendaAiEligible?: boolean;
+  agendaContextFingerprint?: string;
   activeUsers: readonly BmsUser[];
   governanceBodyOptions: readonly string[];
   governanceBodies?: readonly AgendaGovernanceBodyOption[];
@@ -103,11 +109,15 @@ export function AgendaComposerWorkspace({
   agendaId,
   businessVersion,
   selectedItem,
+  authoritativeRevision,
   selectedSerial,
   isRootSelected,
   editable,
   locale,
   allOutlineText,
+  rootConfidentiality,
+  fullAgendaAiEligible = true,
+  agendaContextFingerprint,
   activeUsers,
   governanceBodyOptions,
   governanceBodies,
@@ -242,6 +252,7 @@ export function AgendaComposerWorkspace({
   const instructionModeRef = useRef(instructionMode);
   instructionModeRef.current = instructionMode;
   const lastLoadedItemRef = useRef<string>(`${agendaId}:${businessVersion}:${selectedItem.id}`);
+  const lastSyncedWriteHtmlRef = useRef<string>(writeHtml || "");
   const isProgrammaticSyncRef = useRef(false);
 
   const editor = useEditor({
@@ -253,8 +264,9 @@ export function AgendaComposerWorkspace({
     ],
     editable,
     content: writeHtml || "",
-    onUpdate: ({ editor: ed }) => {
+    onUpdate: ({ editor: ed, transaction }) => {
       if (isProgrammaticSyncRef.current) return;
+      if (transaction && !transaction.docChanged) return;
       const binding = currentItemBindingRef.current;
       const activeKey = `${binding.agendaId}:${binding.businessVersion}:${binding.itemId}`;
       if (lastLoadedItemRef.current !== activeKey) return;
@@ -296,6 +308,7 @@ export function AgendaComposerWorkspace({
       // Normal manual rich-text edit: update manual buffer, scoped write draft, and live preview
       localEditSeqRef.current += 1;
       lastManualHtmlRef.current = nextHtml;
+      lastSyncedWriteHtmlRef.current = nextHtml;
       capturedSelectionRef.current = {
         from: ed.state.selection.from,
         to: ed.state.selection.to,
@@ -318,17 +331,19 @@ export function AgendaComposerWorkspace({
 
   useEffect(() => {
     if (!editor) return;
-    editor.setEditable(editable);
+    editor.setEditable(editable, false);
   }, [editor, editable]);
 
   useEffect(() => {
     if (!editor) return;
     if (instructionMode) return;
     const key = `${agendaId}:${businessVersion}:${selectedItem.id}`;
-    if (lastLoadedItemRef.current !== key || editor.getHTML() !== writeHtml) {
+    const nextTarget = writeHtml || "";
+    if (lastLoadedItemRef.current !== key || lastSyncedWriteHtmlRef.current !== nextTarget) {
       lastLoadedItemRef.current = key;
+      lastSyncedWriteHtmlRef.current = nextTarget;
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(writeHtml || "");
+      editor.commands.setContent(nextTarget, { emitUpdate: false });
       isProgrammaticSyncRef.current = false;
     }
   }, [editor, agendaId, businessVersion, selectedItem.id, writeHtml, instructionMode]);
@@ -369,7 +384,7 @@ export function AgendaComposerWorkspace({
     setInstructionText("/ai ");
     setEditorText("/ai ");
     isProgrammaticSyncRef.current = true;
-    editor.commands.setContent("<p>/ai </p>");
+    editor.commands.setContent("<p>/ai </p>", { emitUpdate: false });
     isProgrammaticSyncRef.current = false;
     editor.chain().focus("end", { scrollIntoView: false }).run();
   };
@@ -402,8 +417,9 @@ export function AgendaComposerWorkspace({
     );
     onLiveDescriptionChange?.(selectedItem.id, restoredHtml);
     if (editor) {
+      lastSyncedWriteHtmlRef.current = restoredHtml || "";
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(restoredHtml || "");
+      editor.commands.setContent(restoredHtml || "", { emitUpdate: false });
       isProgrammaticSyncRef.current = false;
       if (restoredSel) {
         const docSize = editor.state.doc.content.size;
@@ -445,10 +461,11 @@ export function AgendaComposerWorkspace({
     slotVisitGenMapRef.current.set(activeItemSlotKey, nextGen);
   }
 
+  // updated_at is a display timestamp and cannot bind an AI request to a SQL revision.
   const currentExpectedRevision =
-    composerManager.getBaselineRevision(agendaId, businessVersion, selectedItem.id, composerScope) ??
-    selectedItem.updated_at ??
-    null;
+    typeof authoritativeRevision === "string" && /^[1-9][0-9]{0,18}$/.test(authoritativeRevision)
+      ? authoritativeRevision
+      : null;
 
   const handleSaveWriteDescription = async () => {
     if (!editable) return;
@@ -553,8 +570,9 @@ export function AgendaComposerWorkspace({
     setWriteHtml(prev);
     setEditorText(htmlToPlainCommandText(prev));
     if (editor) {
+      lastSyncedWriteHtmlRef.current = prev || "";
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(prev || "");
+      editor.commands.setContent(prev || "", { emitUpdate: false });
       isProgrammaticSyncRef.current = false;
     }
     onLiveDescriptionChange?.(capturedItemId, prev);
@@ -578,6 +596,8 @@ export function AgendaComposerWorkspace({
   const [streaming, setStreaming] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeRequestIdRef = useRef<string | null>(null);
+  const hasInitializedModelRef = useRef(false);
+  const hasInitializedScopeRef = useRef(false);
 
   const effectiveCap = useMemo(() => resolveEffectiveAiCapabilities(aiCap), [aiCap]);
 
@@ -588,14 +608,14 @@ export function AgendaComposerWorkspace({
     contextScope === "full_agenda" || contextScope === "attachments_authorized";
   const scopeContentFingerprint = useMemo(() => {
     if (contextScope === "full_agenda") {
-      return `outline:${computeContentDigest(allOutlineText)}`;
+      return `outline:${computeContentDigest(agendaContextFingerprint ?? allOutlineText)}`;
     }
     if (contextScope === "attachments_authorized") {
       const sortedIds = [...linkedDocIds].map((id) => id.trim()).filter(Boolean).sort();
       return `docs:${computeContentDigest(sortedIds.join(","))}`;
     }
     return "item";
-  }, [allOutlineText, contextScope, linkedDocIds]);
+  }, [allOutlineText, agendaContextFingerprint, contextScope, linkedDocIds]);
   const currentConsentKey = `${threadKey}::${contextScope}::${scopeContentFingerprint}`;
   const contextDisclosureConfirmed =
     !contextDisclosureRequired || consentedScopeKey === currentConsentKey;
@@ -624,6 +644,10 @@ export function AgendaComposerWorkspace({
     setThreadsByKey({});
     setConsentedScopeKey(null);
     setPendingConsentPrompt(null);
+    hasInitializedModelRef.current = false;
+    hasInitializedScopeRef.current = false;
+    setSelectedModel("");
+    setContextScope("current_item");
   }, [userId, tenantId]);
 
   useEffect(() => {
@@ -635,7 +659,6 @@ export function AgendaComposerWorkspace({
     const controller = new AbortController();
     setAiCap(failClosedAiCapability("Loading AI capabilities..."));
     setAiCapLoaded(false);
-    setSelectedModel("");
     void scopedTransport
       .getCapabilities(controller.signal)
       .then((cap) => {
@@ -643,21 +666,25 @@ export function AgendaComposerWorkspace({
         const resolved = resolveEffectiveAiCapabilities(cap);
         setAiCap(cap);
         setAiCapLoaded(true);
-        const def = resolved.models.find((m) => m.isDefault) ?? resolved.models[0];
-        setSelectedModel(def ? `${def.provider}:${def.model}` : "");
-        if (resolved.permittedContextScopes.length > 0) {
-          setContextScope((prev) =>
-            resolved.permittedContextScopes.includes(prev)
-              ? prev
-              : resolved.permittedContextScopes[0],
-          );
+        if (!hasInitializedModelRef.current) {
+          const def = resolved.models.find((m) => m.isDefault) ?? resolved.models[0];
+          setSelectedModel(def ? `${def.provider}:${def.model}` : "");
+          if (resolved.models.length > 0) {
+            hasInitializedModelRef.current = true;
+          }
+        }
+        if (!hasInitializedScopeRef.current && resolved.permittedContextScopes.length > 0) {
+          setContextScope(resolved.permittedContextScopes[0]);
+          hasInitializedScopeRef.current = true;
         }
       })
       .catch(() => {
         if (!active || controller.signal.aborted) return;
         setAiCap(failClosedAiCapability("AI capabilities unavailable."));
         setAiCapLoaded(true);
-        setSelectedModel("");
+        if (!hasInitializedModelRef.current) {
+          setSelectedModel("");
+        }
       });
     return () => {
       active = false;
@@ -694,10 +721,29 @@ export function AgendaComposerWorkspace({
   const sendAiPrompt = async (
     action: AgendaAiAction,
     messageText: string,
-    opts?: { restoreProtectedOnDone?: boolean; consentConfirmedOverride?: boolean },
+    opts?: {
+      restoreProtectedOnDone?: boolean;
+      consentConfirmedOverride?: boolean;
+      contextScopeOverride?: AgendaAiContextScope;
+      expectedModelKey?: string;
+    },
   ) => {
     const cleanMsg = messageText.trim();
     if (!cleanMsg || streaming) return;
+    if (!isAiPermittedConfidentiality(rootConfidentiality) || !isAiPermittedConfidentiality(selectedItem.confidentiality)) {
+      toast.error(
+        locale === "bn"
+          ? `এই আইটেমের গোপনীয়তা স্তর (${selectedItem.confidentiality}) AI খসড়ার জন্য অনুমোদিত নয়। শুধুমাত্র Public বা Internal আইটেমে AI ব্যবহার করুন।`
+          : `AI drafting is disabled for ${selectedItem.confidentiality} items by workspace confidentiality policy.`,
+      );
+      if (opts?.restoreProtectedOnDone || instructionMode) exitAiInstructionModeAndRestore();
+      return;
+    }
+    if (!currentExpectedRevision) {
+      toast.error("The saved item revision is unavailable. Save or reopen the draft before using AI.");
+      if (opts?.restoreProtectedOnDone || instructionMode) exitAiInstructionModeAndRestore();
+      return;
+    }
     if (!effectiveCap.available || effectiveCap.models.length === 0) {
       toast.error(effectiveCap.reason || "Live AI assistant backend is not configured.");
       if (opts?.restoreProtectedOnDone || instructionMode) {
@@ -723,11 +769,15 @@ export function AgendaComposerWorkspace({
       return;
     }
 
-    const activeScope = effectiveCap.permittedContextScopes.includes(contextScope)
-      ? contextScope
-      : effectiveCap.permittedContextScopes[0];
-    if (!activeScope || !effectiveCap.permittedContextScopes.includes(activeScope)) {
-      toast.error("No AI context scope is permitted by this workspace's server policy.");
+    const requestedScope = opts?.contextScopeOverride ?? contextScope;
+    const activeScope = requestedScope;
+    if (activeScope === "full_agenda" && !fullAgendaAiEligible) {
+      toast.error(locale === "bn" ? "সম্পূর্ণ এজেন্ডার কিছু আইটেম AI-এর জন্য অনুমোদিত নয়।" : "Some agenda items cannot be shared with AI. Select the current item.");
+      if (opts?.restoreProtectedOnDone || instructionMode) exitAiInstructionModeAndRestore();
+      return;
+    }
+    if (!effectiveCap.permittedContextScopes.includes(activeScope)) {
+      toast.error(locale === "bn" ? "এই প্রেক্ষাপট আর অনুমোদিত নয়। নতুন পরিসর নির্বাচন করুন।" : "This context is no longer permitted. Select an available scope.");
       if (opts?.restoreProtectedOnDone || instructionMode) {
         exitAiInstructionModeAndRestore();
       }
@@ -741,7 +791,7 @@ export function AgendaComposerWorkspace({
       activeScope === "full_agenda" || activeScope === "attachments_authorized";
     const activeConsentKey = `${threadKey}::${activeScope}::${
       activeScope === "full_agenda"
-        ? `outline:${computeContentDigest(allOutlineText)}`
+        ? `outline:${computeContentDigest(agendaContextFingerprint ?? allOutlineText)}`
         : `docs:${computeContentDigest([...linkedDocIds].map((id) => id.trim()).filter(Boolean).sort().join(","))}`
     }`;
     const isScopeConsented = !scopeRequiresConsent || consentedScopeKey === activeConsentKey;
@@ -756,12 +806,14 @@ export function AgendaComposerWorkspace({
       return;
     }
 
-    const chosenModel =
-      effectiveCap.models.find((m) => `${m.provider}:${m.model}` === selectedModel) ??
-      effectiveCap.models.find((m) => m.isDefault) ??
-      effectiveCap.models[0];
+    if (opts?.expectedModelKey && opts.expectedModelKey !== selectedModel) {
+      toast.error(locale === "bn" ? "আবার চেষ্টা করতে মূল AI মডেল নির্বাচন করুন।" : "Select the original AI model before retrying.");
+      if (opts?.restoreProtectedOnDone || instructionMode) exitAiInstructionModeAndRestore();
+      return;
+    }
+    const chosenModel = effectiveCap.models.find((m) => `${m.provider}:${m.model}` === selectedModel);
     if (!chosenModel) {
-      toast.error("No permitted AI model is available.");
+      toast.error(locale === "bn" ? "অনুমোদিত একটি AI মডেল নির্বাচন করুন।" : "Select a currently permitted AI model.");
       if (opts?.restoreProtectedOnDone || instructionMode) {
         exitAiInstructionModeAndRestore();
       }
@@ -833,7 +885,7 @@ export function AgendaComposerWorkspace({
             text: "",
             streaming: false,
             error: preflightErr,
-            requestPayload: { action, message: cleanMsg, contextScope },
+            requestPayload: { action, message: cleanMsg, contextScope: activeScope, modelKey: selectedModel },
           },
         ],
       }));
@@ -856,7 +908,7 @@ export function AgendaComposerWorkspace({
       role: "assistant",
       text: "",
       streaming: true,
-      requestPayload: { action, message: cleanMsg, contextScope },
+      requestPayload: { action, message: cleanMsg, contextScope: activeScope, modelKey: selectedModel },
     };
 
     setThreadsByKey((prev) => ({
@@ -900,9 +952,7 @@ export function AgendaComposerWorkspace({
         );
       }
 
-      const safeHtml = sanitizeAgendaHtml(
-        response.html || plainTextToSafeParagraphHtml(response.text),
-      );
+      const safeHtml = sanitizeAgendaHtml(aiMarkdownToSafeHtml(response.text));
       const binding: PendingAiSuggestionBinding = {
         id: requestId,
         agendaId,
@@ -1004,7 +1054,7 @@ export function AgendaComposerWorkspace({
     ) {
       // Selection-aware insertion inside the TipTap document at the captured range
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(currentManual);
+      editor.commands.setContent(currentManual, { emitUpdate: false });
       const docSize = editor.state.doc.content.size;
       const from = Math.max(0, Math.min(sug.capturedSelection.from, docSize));
       const to = Math.max(from, Math.min(sug.capturedSelection.to, docSize));
@@ -1085,11 +1135,16 @@ export function AgendaComposerWorkspace({
     setEditorText(htmlToPlainCommandText(sanitized));
     onLiveDescriptionChange?.(capturedItemId, sanitized);
     if (editor) {
+      lastSyncedWriteHtmlRef.current = sanitized || "";
       isProgrammaticSyncRef.current = true;
-      editor.commands.setContent(sanitized || "");
+      editor.commands.setContent(sanitized || "", { emitUpdate: false });
       isProgrammaticSyncRef.current = false;
     }
-    toast.success(behavior === "replace" ? "Suggestion applied to description." : "Suggestion inserted.");
+    toast.success(
+      behavior === "replace"
+        ? (locale === "bn" ? "পরামর্শ বিবরণে প্রয়োগ ও সংরক্ষিত হয়েছে।" : "Suggestion applied and saved to draft.")
+        : (locale === "bn" ? "পরামর্শ বিবরণে যুক্ত ও সংরক্ষিত হয়েছে।" : "Suggestion inserted and saved to draft."),
+    );
   };
 
   const handleDiscardSuggestion = (turnId: string) => {
@@ -1147,6 +1202,8 @@ export function AgendaComposerWorkspace({
         currentExpectedRevision={currentExpectedRevision}
         editable={editable}
         locale={locale}
+        itemConfidentiality={!isAiPermittedConfidentiality(rootConfidentiality) ? rootConfidentiality : selectedItem.confidentiality}
+        fullAgendaAiEligible={fullAgendaAiEligible}
         writeHtml={effectiveManualHtml}
         aiCap={aiCap}
         aiCapLoaded={aiCapLoaded}
@@ -1168,14 +1225,22 @@ export function AgendaComposerWorkspace({
         }}
         streaming={streaming}
         messages={messages}
-        onChangeContextScope={setContextScope}
-        onChangeModel={setSelectedModel}
+        onChangeContextScope={(nextScope) => {
+          hasInitializedScopeRef.current = true;
+          setContextScope(nextScope);
+        }}
+        onChangeModel={(nextModel) => {
+          hasInitializedModelRef.current = true;
+          setSelectedModel(nextModel);
+        }}
         onRunQuickAction={(action, template) => {
           void sendAiPrompt(action, template);
         }}
         onApplySuggestion={(turn, behavior, opts) => void handleApplySuggestion(turn, behavior, opts)}
         onDiscardSuggestion={handleDiscardSuggestion}
-        onRetryRequest={(action, msg) => void sendAiPrompt(action, msg, { restoreProtectedOnDone: true })}
+        onRetryRequest={(action, msg, scope, modelKey) =>
+          void sendAiPrompt(action, msg, { restoreProtectedOnDone: true, contextScopeOverride: scope, expectedModelKey: modelKey })
+        }
       />
 
       {/* ── Single Persistent Unified Rich-Text & Ask AI Composer ──────────── */}
@@ -1186,32 +1251,31 @@ export function AgendaComposerWorkspace({
         style={{
           borderTop: "1px solid var(--color-border)",
           backgroundColor: "var(--color-surface)",
-          padding: "10px 12px 12px",
+          padding: "0.625rem 0.75rem 0.75rem",
           display: "flex",
           flexDirection: "column",
-          flex: messages.length === 0 && !streaming ? "1 1 0%" : "0 0 auto",
-          minHeight: messages.length === 0 && !streaming ? 190 : undefined,
+          flex: "0 0 auto",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6, flexWrap: "wrap", flexShrink: 0 }}>
-          <span style={{ fontSize: "0.73rem", color: isAiCommand ? "var(--color-primary)" : "var(--color-text-secondary)", fontWeight: 600 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem", marginBottom: "0.375rem", flexWrap: "wrap", flexShrink: 0 }}>
+          <h3 style={{ margin: 0, fontSize: "0.8rem", color: isAiCommand ? "var(--color-primary)" : "var(--color-text-secondary)", fontWeight: 600 }}>
             {isAiCommand
               ? (locale === "bn"
-                  ? "AI নির্দেশনা মোড (Esc চেপে আপনার লেখা ফিরিয়ে আনুন)"
-                  : "AI instruction mode — your draft text is protected (Esc to return)")
+                  ? "AI নির্দেশনা (Esc দিয়ে লেখায় ফিরুন)"
+                  : "AI prompt (Esc to cancel)")
               : (locale === "bn"
-                  ? "ইউনিফাইড কম্পোজার (Ask AI বা /ai ব্যবহার করুন)"
-                  : "Unified Composer (click Ask AI or type /ai)")}
-          </span>
+                  ? "বিবরণ"
+                  : "Description")}
+          </h3>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "0.73rem" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", fontSize: "0.75rem" }}>
             {hasUnsavedWrite && (
-              <span style={{ color: "var(--color-warning)", fontWeight: 600 }}>● {copy.unsavedChanges}</span>
+              <p style={{ margin: 0, color: "var(--color-warning)", fontWeight: 600 }}>● {copy.unsavedChanges}</p>
             )}
             {editable && canUndo && (
-              <button type="button" onClick={() => void handleUndoDescription()} style={smallActionBtnStyle}>
-                <Undo2 size={11} /> {copy.undoEdit}
-              </button>
+              <Button variant="secondary" size="xs" leadingIcon={Undo2} onClick={() => void handleUndoDescription()}>
+                {copy.undoEdit}
+              </Button>
             )}
           </div>
         </div>
@@ -1220,27 +1284,27 @@ export function AgendaComposerWorkspace({
           style={{
             border:
               validationFocus?.itemId === selectedItem.id && validationFocus.fieldKey === "description"
-                ? "1.5px solid var(--color-error)"
+                ? "1px solid var(--color-error)"
                 : isAiCommand
-                  ? "1.5px solid var(--color-primary)"
-                  : "1.5px solid var(--color-border)",
-            borderRadius: 8,
+                  ? "1px solid var(--color-primary)"
+                  : "1px solid var(--color-border)",
+            borderRadius: "var(--radius-md)",
             overflow: "hidden",
-            backgroundColor: "var(--color-input-background)",
+            backgroundColor: "var(--color-surface)",
             display: "flex",
             flexDirection: "column",
-            flex: messages.length === 0 && !streaming ? "1 1 0%" : "0 0 auto",
+            flex: "0 0 auto",
             minHeight: 0,
           }}
         >
           {editable && editor && (
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4, padding: "4px 6px", borderBottom: "1px solid var(--color-border-subtle)", backgroundColor: "var(--color-surface-secondary)", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.25rem", padding: "0.25rem 0.375rem", borderBottom: "1px solid var(--color-border-subtle)", backgroundColor: "var(--color-surface-secondary)", flexWrap: "wrap" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 2, flexWrap: "wrap" }}>
-                <ToolbarBtn active={editor.isActive("bold")} title="Bold" onClick={() => editor.chain().focus().toggleBold().run()} icon={<Bold size={12} />} />
-                <ToolbarBtn active={editor.isActive("italic")} title="Italic" onClick={() => editor.chain().focus().toggleItalic().run()} icon={<Italic size={12} />} />
-                <ToolbarBtn active={editor.isActive("underline")} title="Underline" onClick={() => editor.chain().focus().toggleUnderline().run()} icon={<UnderlineIcon size={12} />} />
-                <ToolbarBtn active={editor.isActive("bulletList")} title="Bullet list" onClick={() => editor.chain().focus().toggleBulletList().run()} icon={<List size={12} />} />
-                <ToolbarBtn active={editor.isActive("orderedList")} title="Numbered list" onClick={() => editor.chain().focus().toggleOrderedList().run()} icon={<ListOrdered size={12} />} />
+                <ToolbarBtn active={editor.isActive("bold")} title="Bold" onClick={() => editor.chain().focus().toggleBold().run()} icon={<Bold size={13} />} />
+                <ToolbarBtn active={editor.isActive("italic")} title="Italic" onClick={() => editor.chain().focus().toggleItalic().run()} icon={<Italic size={13} />} />
+                <ToolbarBtn active={editor.isActive("underline")} title="Underline" onClick={() => editor.chain().focus().toggleUnderline().run()} icon={<UnderlineIcon size={13} />} />
+                <ToolbarBtn active={editor.isActive("bulletList")} title="Bullet list" onClick={() => editor.chain().focus().toggleBulletList().run()} icon={<List size={13} />} />
+                <ToolbarBtn active={editor.isActive("orderedList")} title="Numbered list" onClick={() => editor.chain().focus().toggleOrderedList().run()} icon={<ListOrdered size={13} />} />
                 <ToolbarBtn
                   active={editor.isActive("link")}
                   title="Link"
@@ -1248,25 +1312,27 @@ export function AgendaComposerWorkspace({
                     setLinkUrlInput((editor.getAttributes("link").href as string) ?? "");
                     setLinkDialogOpen((v) => !v);
                   }}
-                  icon={<Link2 size={12} />}
+                  icon={<Link2 size={13} />}
                 />
-                <ToolbarBtn active={false} title="Editor undo" onClick={() => editor.chain().focus().undo().run()} icon={<Undo2 size={12} />} />
-                <ToolbarBtn active={false} title="Editor redo" onClick={() => editor.chain().focus().redo().run()} icon={<Redo2 size={12} />} />
+                <ToolbarBtn active={false} title="Editor undo" onClick={() => editor.chain().focus().undo().run()} icon={<Undo2 size={13} />} />
+                <ToolbarBtn active={false} title="Editor redo" onClick={() => editor.chain().focus().redo().run()} icon={<Redo2 size={13} />} />
               </div>
 
               {isAiCommand ? (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leadingIcon={X}
                   onClick={exitAiInstructionModeAndRestore}
-                  style={smallActionBtnStyle}
                   title={locale === "bn" ? "নির্দেশনা বাতিল করে লেখায় ফিরুন" : "Cancel AI instruction and restore draft"}
                 >
-                  <X size={11} />
-                  <span>{locale === "bn" ? "বাতিল" : "Cancel"}</span>
-                </button>
+                  {locale === "bn" ? "বাতিল" : "Cancel"}
+                </Button>
               ) : (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leadingIcon={Sparkles}
                   data-testid="composer-ask-ai-trigger"
                   disabled={!effectiveCap.canAsk}
                   onClick={() => {
@@ -1280,31 +1346,27 @@ export function AgendaComposerWorkspace({
                     }
                     enterAiInstructionMode();
                   }}
-                  style={{
-                    ...smallActionBtnStyle,
-                    opacity: effectiveCap.canAsk ? 1 : 0.5,
-                    cursor: effectiveCap.canAsk ? "pointer" : "not-allowed",
-                  }}
                   title={copy.askAiMode}
                 >
-                  <Sparkles size={11} />
-                  <span>{copy.askAiMode}</span>
-                </button>
+                  {copy.askAiMode}
+                </Button>
               )}
             </div>
           )}
 
           {linkDialogOpen && editable && editor && (
-            <div style={{ display: "flex", gap: 6, padding: "5px 8px", borderBottom: "1px solid var(--color-border-subtle)", alignItems: "center" }}>
+            <div style={{ display: "flex", gap: 6, padding: "6px 8px", borderBottom: "1px solid var(--color-border-subtle)", alignItems: "center" }}>
               <input
                 type="url"
                 value={linkUrlInput}
                 onChange={(e) => setLinkUrlInput(e.target.value)}
                 placeholder="https://example.com"
-                style={{ flex: 1, border: "1px solid var(--color-border)", borderRadius: 4, padding: "3px 6px", fontSize: "0.76rem", backgroundColor: "var(--color-surface)", color: "var(--color-text-primary)" }}
+                className="studio-input studio-input--compact"
+                style={{ flex: 1 }}
               />
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="xs"
                 onClick={() => {
                   const clean = linkUrlInput.trim();
                   if (clean) {
@@ -1315,10 +1377,9 @@ export function AgendaComposerWorkspace({
                   }
                   setLinkDialogOpen(false);
                 }}
-                style={smallPrimaryBtnStyle(true)}
               >
                 Apply
-              </button>
+              </Button>
             </div>
           )}
 
@@ -1339,30 +1400,26 @@ export function AgendaComposerWorkspace({
               }
             }}
             style={{
-              flex: messages.length === 0 && !streaming ? "1 1 0%" : undefined,
-              minHeight: 110,
-              maxHeight: messages.length > 0 || streaming ? 160 : undefined,
+              minHeight: "5.5rem",
+              maxHeight: "11.25rem",
               overflowY: "auto",
-              padding: "10px 12px",
+              padding: "0.625rem 0.75rem",
               fontSize: "0.84rem",
               color: "var(--color-text-primary)",
             }}
           />
 
           {editable && (
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 8px", borderTop: "1px solid var(--color-border-subtle)", backgroundColor: "var(--color-surface-secondary)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0.375rem 0.5rem", borderTop: "1px solid var(--color-border-subtle)", backgroundColor: "var(--color-surface-secondary)" }}>
               <div>
                 {isAiCommand ? (
-                  <button
-                    type="button"
-                    onClick={exitAiInstructionModeAndRestore}
-                    style={{ border: "none", backgroundColor: "transparent", color: "var(--color-text-secondary)", fontSize: "0.73rem", cursor: "pointer" }}
-                  >
+                  <Button variant="tertiary" size="xs" onClick={exitAiInstructionModeAndRestore}>
                     {locale === "bn" ? "লেখায় ফিরে যান" : "Return to draft"}
-                  </button>
+                  </Button>
                 ) : hasUnsavedWrite ? (
-                  <button
-                    type="button"
+                  <Button
+                    variant="tertiary"
+                    size="xs"
                     onClick={() => {
                       const current = selectedItem.description ?? "";
                       lastManualHtmlRef.current = current;
@@ -1374,15 +1431,15 @@ export function AgendaComposerWorkspace({
                       );
                       onLiveDescriptionChange?.(selectedItem.id, current);
                       if (editor) {
+                        lastSyncedWriteHtmlRef.current = current || "";
                         isProgrammaticSyncRef.current = true;
-                        editor.commands.setContent(current || "");
+                        editor.commands.setContent(current || "", { emitUpdate: false });
                         isProgrammaticSyncRef.current = false;
                       }
                     }}
-                    style={{ border: "none", backgroundColor: "transparent", color: "var(--color-text-secondary)", fontSize: "0.73rem", cursor: "pointer" }}
                   >
                     {locale === "bn" ? "পরিবর্তন বাতিল" : "Discard edit"}
-                  </button>
+                  </Button>
                 ) : null}
               </div>
 
@@ -1401,10 +1458,11 @@ export function AgendaComposerWorkspace({
                   variant="primary"
                   size="sm"
                   leadingIcon={Send}
+                  aria-label={copy.sendAction}
                   disabled={!effectiveCap.canAsk || !aiCommandPrompt || !editable || saving}
                   onClick={() => void sendAiPrompt("ask", aiCommandPrompt, { restoreProtectedOnDone: true })}
                 >
-                  {copy.askAiMode}
+                  {copy.sendAction}
                 </Button>
               ) : (
                 <Button
@@ -1458,9 +1516,9 @@ function ToolbarBtn({
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
-        width: 26,
-        height: 26,
-        borderRadius: 4,
+        width: "1.75rem",
+        height: "1.75rem",
+        borderRadius: "var(--radius-sm)",
         border: "none",
         cursor: "pointer",
         backgroundColor: active ? "var(--color-primary)" : "transparent",
@@ -1470,33 +1528,4 @@ function ToolbarBtn({
       {icon}
     </button>
   );
-}
-
-const smallActionBtnStyle: React.CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 4,
-  padding: "3px 8px",
-  borderRadius: 5,
-  border: "1px solid var(--color-border)",
-  backgroundColor: "var(--color-surface)",
-  color: "var(--color-text-primary)",
-  fontSize: "0.72rem",
-  cursor: "pointer",
-};
-
-function smallPrimaryBtnStyle(enabled: boolean): React.CSSProperties {
-  return {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: 4,
-    padding: "3px 9px",
-    borderRadius: 5,
-    border: "none",
-    backgroundColor: enabled ? "var(--color-primary)" : "var(--color-border)",
-    color: "var(--color-text-on-primary)",
-    fontSize: "0.72rem",
-    fontWeight: 600,
-    cursor: enabled ? "pointer" : "not-allowed",
-  };
 }

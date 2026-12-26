@@ -57,10 +57,11 @@ describe("AD-11 minutes and resolution template evidence state", () => {
     expect(tableSource).toContain("disabled={Boolean(cfg.dataLoading || cfg.dataError)}");
   });
 
-  it("preserves the agenda and document guards while leaving communications unchanged", () => {
+  it("preserves the agenda and document guards and uses the communication registry", () => {
     expect(pageSource).toContain("unverifiedMeetingAgendaTemplatesView");
     expect(pageSource).toContain("unverifiedDocumentTemplatesView");
     expect(pageSource).not.toContain("docTemplateRows");
-    expect(pageSource).toContain("const commTemplateRows: TableRow[] = gen(24");
+    expect(pageSource).not.toContain("commTemplateRows");
+    expect(pageSource).toContain('<CommunicationTemplateManager surface="templates" />');
   });
 });

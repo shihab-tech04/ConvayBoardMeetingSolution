@@ -49,7 +49,7 @@ export function AppSelectField({
       required={required}
       disabled={effectiveDisabled}
       variant="outlined"
-      size={compact ? "small" : undefined}
+      size="small"
       fullWidth
       inputProps={{
         "aria-required": required ? "true" : undefined,

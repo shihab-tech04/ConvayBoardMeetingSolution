@@ -72,6 +72,68 @@ describe("Convay SQL-backed role permissions in frontend", () => {
     expect(mayVisitPath("/meetings/all-meetings")).toBe(false);
     expect(getVisibleNav().map(x => x.id)).toEqual(["home"]);
   });
+  it("shows Audit Trail only while the audit permission is granted", async () => {
+    const auditLeaf = () => getVisibleNav().find(m => m.id === "archive-reports")
+      ?.children.find(s => s.id === "audit-trail");
+    mockAccess(["admin_audit_log"]);
+    await convayAuth.signIn(userEmail, "not-a-real-password", false);
+    await reloadAccessSnapshot();
+    expect(auditLeaf()?.label).toBe("Audit Trail");
+    expect(mayVisitPath("/archive-reports/audit-trail")).toBe(true);
+    mockAccess(["rep_export", "rep_print"]);
+    await reloadAccessSnapshot();
+    expect(auditLeaf()).toBeUndefined();
+    expect(mayVisitPath("/archive-reports/audit-trail")).toBe(false);
+  });
+  it("shows only report leaves with current report permissions", async () => {
+    mockAccess(["rep_attendance"]);
+    await convayAuth.signIn(userEmail, "not-a-real-password", false);
+    await reloadAccessSnapshot();
+    const leaves = () => getVisibleNav().find(m => m.id === "archive-reports")
+      ?.children.find(s => s.id === "reports-analytics")?.children?.map(s => s.id) ?? [];
+    expect(leaves()).toEqual(["participation"]);
+    expect(mayVisitPath("/archive-reports/reports-analytics/participation")).toBe(true);
+    expect(mayVisitPath("/archive-reports/reports-analytics/governance")).toBe(false);
+    mockAccess(["rep_export", "rep_print"]);
+    await reloadAccessSnapshot();
+    expect(leaves()).toEqual([]);
+  });
+  it("requires archive and meeting read permissions for the conflict register", async () => {
+    const path = "/archive-reports/registers/conflict-register";
+    const leaf = () => getVisibleNav().find(m => m.id === "archive-reports")
+      ?.children.find(s => s.id === "registers")?.children?.find(s => s.id === "conflict-register");
+    mockAccess(["arc_view"]);
+    await convayAuth.signIn(userEmail, "not-a-real-password", false);
+    await reloadAccessSnapshot();
+    expect(mayVisitPath(path)).toBe(false); expect(leaf()).toBeUndefined();
+    mockAccess(["arc_view", "mtg_view"]);
+    await reloadAccessSnapshot();
+    expect(mayVisitPath(path)).toBe(true); expect(leaf()?.label).toBe("Conflict Register");
+    mockAccess(["mtg_view"]);
+    await reloadAccessSnapshot();
+    expect(mayVisitPath(path)).toBe(false); expect(leaf()).toBeUndefined();
+  });
+  it("requires both archive and source permissions for each register and revokes access", async () => {
+    const registers = [["resolution", "res_view"], ["decision", "dec_view"],
+      ["action", "act_view"], ["attendance", "mtg_view"]] as const;
+    const path = (kind: string) => "/archive-reports/registers/" + kind + "-register";
+    const leaves = () => getVisibleNav().find(m => m.id === "archive-reports")
+      ?.children.find(s => s.id === "registers")?.children?.map(c => c.id) ?? [];
+    mockAccess(["arc_view"]);
+    await convayAuth.signIn(userEmail, "not-a-real-password", false);
+    await reloadAccessSnapshot();
+    for (const [kind] of registers) expect(mayVisitPath(path(kind))).toBe(false);
+    for (const [kind, permission] of registers) {
+      mockAccess(["arc_view", permission]);
+      await reloadAccessSnapshot();
+      expect(mayVisitPath(path(kind))).toBe(true);
+      expect(leaves()).toContain(kind + "-register");
+      mockAccess([permission]);
+      await reloadAccessSnapshot();
+      expect(mayVisitPath(path(kind))).toBe(false);
+      expect(leaves()).not.toContain(kind + "-register");
+    }
+  });
   it("allows the single authenticated Super Admin to use every phase-1 navigation item", async () => {
     mockAccess([], true);
     await convayAuth.signIn(userEmail, "not-a-real-password", false);

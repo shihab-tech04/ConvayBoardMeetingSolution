@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const sql = readFileSync(
-  "supabase/migrations/20261123232500_convay_gv04_gv05_authorized_org_member_assignment.sql",
+  "supabase/migrations/20261123174318_convay_gv04_gv05_authorized_org_member_assignment.sql",
   "utf8",
 );
 const userRegistry = readFileSync("src/app/data/bmsUsers.ts", "utf8");

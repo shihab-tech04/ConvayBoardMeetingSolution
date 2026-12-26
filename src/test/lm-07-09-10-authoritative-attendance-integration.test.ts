@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { convayAuth } from "../app/services/supabase/convayAuth";
 import { commitLiveAttendance, readLiveAttendance } from "../app/pages/meetings/regularMeetingAttendanceTransport";
 
-const sql = readFileSync("supabase/migrations/20261122173000_convay_authoritative_live_attendance.sql", "utf8");
+const sql = readFileSync("supabase/migrations/20261123011852_convay_authoritative_live_attendance.sql", "utf8");
 const edge = readFileSync("supabase/functions/convay-attendance/index.ts", "utf8");
 const workspace = readFileSync("src/app/pages/meetings/LiveMeetingWorkspace.tsx", "utf8");
 

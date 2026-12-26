@@ -7,7 +7,7 @@ vi.mock("../app/services/supabase/convayAuth",()=>({
 }));
 import { finalizeOwnSuperAdminContent } from "../app/services/supabase/convaySuperAdminAutoApproval";
 
-const sql=readFileSync("supabase/migrations/20261124114500_convay_superadmin_own_content_auto_approval.sql","utf8");
+const sql=readFileSync("supabase/migrations/20261124062645_convay_superadmin_own_content_auto_approval.sql","utf8");
 const agenda=readFileSync("src/app/components/agenda/AgendaFormModal.tsx","utf8");
 const agendaList=readFileSync("src/app/pages/register-stock/Register4ListPage.tsx","utf8");
 const document=readFileSync("src/app/components/documents/DocumentComposerModal.tsx","utf8");
