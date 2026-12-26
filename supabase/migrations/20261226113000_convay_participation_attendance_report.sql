@@ -42,7 +42,7 @@ WITH scoped_meetings AS (
 ), aliases AS (
  SELECT alias,min(person) person,count(DISTINCT person) people FROM alias_pairs GROUP BY alias
 ), attendance AS (
- SELECT nullif(btrim(a.payload->>'participant_id'),'') alias,a.payload->>'attendance_status' status
+ SELECT a.record_id,nullif(btrim(a.payload->>'participant_id'),'') alias,a.payload->>'attendance_status' status
  FROM public.convay_entity_records a
  WHERE a.entity_key='bms.attendance' AND a.tenant_id IS NOT DISTINCT FROM p_tenant
    AND a.payload->>'meeting_id'=p_meeting
@@ -67,9 +67,12 @@ WITH scoped_meetings AS (
   count(*) FILTER (WHERE states=1 AND status='Recused') recused
  FROM person_states
 ), events AS (
- SELECT c.next_status status,CASE WHEN a.people=1 THEN a.person END person
+ SELECT c.next_status status,
+   CASE WHEN a.people=1 AND bound.record_id IS NOT NULL AND b.people=1 AND a.person=b.person THEN a.person END person
  FROM convay_private.live_attendance_commands c
  LEFT JOIN aliases a ON a.alias=nullif(btrim(c.participant_id),'')
+ LEFT JOIN attendance bound ON bound.record_id=c.receipt->>'attendanceId'
+ LEFT JOIN aliases b ON b.alias=bound.alias
  -- This historical event table has no tenant column. It is usable only for
  -- a unique legacy meeting, never as evidence for a company-owned meeting.
  WHERE p_tenant IS NULL AND c.meeting_id=p_meeting

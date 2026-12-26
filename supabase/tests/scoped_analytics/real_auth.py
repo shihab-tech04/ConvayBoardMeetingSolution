@@ -82,8 +82,8 @@ insert into public.convay_entity_records(entity_key,record_id,payload) values
  ('bms.participants','RP02-P2', '{{"id":"RP02-P2","participant_id":"RP02-P2","meeting_id":"{meeting}","user_id":"{root}"}}'),
  ('bms.attendance','RP02-A1', '{{"id":"RP02-A1","meeting_id":"{meeting}","participant_id":"{root}","attendance_status":"Present"}}');
 insert into convay_private.live_attendance_commands(request_id,actor_id,meeting_id,participant_id,next_status,expected_revision,receipt) values
- ('rp02-local-000001','{root}','{meeting}','{root}','Present',0,'{{}}'),
- ('rp02-local-000002','{root}','{meeting}','{root}','Temporarily Away',1,'{{}}');
+ ('rp02-local-000001','{root}','{meeting}','{root}','Present',0,'{{"attendanceId":"RP02-A1"}}'),
+ ('rp02-local-000002','{root}','{meeting}','{root}','Temporarily Away',1,'{{"attendanceId":"RP02-A1"}}');
 commit;
 notify pgrst,'reload schema';
 """)
