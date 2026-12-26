@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 
 const dir = new URL("../../supabase/migrations/", import.meta.url);
-const files = readdirSync(dir).filter(name => name.endsWith("_convay_agenda_render_current_v4.sql"));
+const files = readdirSync(dir).filter(name => name.endsWith("_convay_agenda_render_current_v5.sql"));
 if (files.length !== 1) throw Error("Expected one current print certification migration");
 const sql = readFileSync(new URL(files[0], dir), "utf8");
 const match = sql.match(/new_assets constant jsonb := '([^']+)'::jsonb/);
