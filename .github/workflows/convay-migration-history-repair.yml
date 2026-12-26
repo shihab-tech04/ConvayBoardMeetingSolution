@@ -16,6 +16,7 @@ on:
         options:
           - verify-only
           - repair-two-verified-entries
+          - repair-and-apply-quick-meeting
         default: verify-only
 permissions:
   contents: read
@@ -44,6 +45,7 @@ jobs:
           grep -Fq '20261123193000' .github/workflows/convay-migration-history-repair.yml
           grep -Fq '20261123210000' .github/workflows/convay-migration-history-repair.yml
           grep -Fq '20261106062035' .github/workflows/convay-migration-history-repair.yml
+          test "$(git hash-object supabase/migrations/20261106062035_convay_quick_meetings.sql)" = "da06472a4d69808e6ec4061aca4d3b0ac5595f8b"
       - name: Require Supabase connection for manual verification
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -101,19 +103,32 @@ jobs:
             ) THEN
               RAISE EXCEPTION 'One or both history entries changed since the audit; refresh before repair';
             END IF;
-            IF pg_catalog.to_regclass('public.convay_quick_meetings') IS NOT NULL
-               OR EXISTS (
-                 SELECT 1 FROM supabase_migrations.schema_migrations
-                 WHERE version='20261106062035'
-               ) THEN
-              RAISE EXCEPTION 'Quick Meeting is a separate unapplied migration and is not in this repair';
+            IF EXISTS (
+              SELECT 1 FROM (VALUES
+                ('public.convay_quick_meetings'),
+                ('public.convay_quick_meeting_sessions'),
+                ('public.convay_quick_meeting_links'),
+                ('public.convay_quick_meeting_attendance'),
+                ('public.convay_quick_meeting_removed_guests')
+              ) AS expected(name)
+              WHERE pg_catalog.to_regclass(expected.name) IS NOT NULL
+            ) OR EXISTS (
+              SELECT 1 FROM supabase_migrations.schema_migrations WHERE version='20261106062035'
+            ) THEN
+              RAISE EXCEPTION 'Quick Meeting is not in the expected unapplied state';
+            END IF;
+            IF pg_catalog.to_regclass('convay_private.tenants') IS NULL
+               OR pg_catalog.to_regclass('convay_private.tenant_memberships') IS NULL
+               OR pg_catalog.to_regprocedure('convay_private.has_permission(text)') IS NULL
+               OR NOT EXISTS (SELECT 1 FROM public.convay_permissions WHERE id='mtg_create') THEN
+              RAISE EXCEPTION 'Required tenant or Quick Meeting permission dependencies are absent';
             END IF;
           END;
           $preflight$;
           SQL
           supabase db query --project-ref "$SUPABASE_PROJECT_REF" --file "$RUNNER_TEMP/convay-migration-preflight.sql"
       - name: Repair only the two verified history rows
-        if: github.event_name == 'workflow_dispatch' && inputs.operation == 'repair-two-verified-entries'
+        if: github.event_name == 'workflow_dispatch' && (inputs.operation == 'repair-two-verified-entries' || inputs.operation == 'repair-and-apply-quick-meeting')
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
@@ -124,6 +139,22 @@ jobs:
           supabase migration repair 20261123193000 20261123210000 \
             --status applied --project-ref "$SUPABASE_PROJECT_REF" \
             --password "$SUPABASE_DB_PASSWORD" --yes
+      - name: Apply only the reviewed Quick Meeting migration
+        if: github.event_name == 'workflow_dispatch' && inputs.operation == 'repair-and-apply-quick-meeting'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: cnrueblhgvdonplirlhv
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object supabase/migrations/20261106062035_convay_quick_meetings.sql)" = "da06472a4d69808e6ec4061aca4d3b0ac5595f8b"
+          stage="$RUNNER_TEMP/convay-quick-meeting-migration"
+          mkdir -p "$stage/supabase/migrations"
+          cp supabase/config.toml "$stage/supabase/config.toml"
+          cp supabase/migrations/20261106062035_convay_quick_meetings.sql "$stage/supabase/migrations/"
+          supabase db push --include-all --project-ref "$SUPABASE_PROJECT_REF" \
+            --password "$SUPABASE_DB_PASSWORD" --yes --workdir "$stage"
       - name: Verify repaired history and preserve Quick Meeting as pending
         if: github.event_name == 'workflow_dispatch' && inputs.operation == 'repair-two-verified-entries'
         env:
@@ -150,3 +181,83 @@ jobs:
           $postflight$;
           SQL
           supabase db query --project-ref "$SUPABASE_PROJECT_REF" --file "$RUNNER_TEMP/convay-migration-postflight.sql"
+      - name: Verify Quick Meeting SQL boundary and migration history
+        if: github.event_name == 'workflow_dispatch' && inputs.operation == 'repair-and-apply-quick-meeting'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: cnrueblhgvdonplirlhv
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/convay-quick-meeting-postflight.sql" <<'SQL'
+          DO $quick_postflight$
+          DECLARE
+            v_tables text[] := ARRAY[
+              'public.convay_quick_meetings',
+              'public.convay_quick_meeting_sessions',
+              'public.convay_quick_meeting_links',
+              'public.convay_quick_meeting_attendance',
+              'public.convay_quick_meeting_removed_guests'
+            ];
+            v_functions text[] := ARRAY[
+              'public.convay_quick_host_scope(uuid)',
+              'public.convay_quick_meeting_scope_valid(uuid)',
+              'public.convay_quick_meeting_owner_guard()',
+              'public.convay_create_quick_meeting(uuid,text,text,timestamptz,integer,text)',
+              'public.convay_rotate_quick_meeting_link(uuid,uuid,text)',
+              'public.convay_end_quick_meeting(uuid,uuid)',
+              'public.convay_revoke_quick_meeting_link(uuid,uuid)',
+              'public.convay_record_quick_attendance(uuid,text,text,uuid,text,uuid)',
+              'public.convay_mark_quick_attendance_left(uuid,text)'
+            ];
+          BEGIN
+            IF NOT EXISTS (
+              SELECT 1 FROM supabase_migrations.schema_migrations
+              WHERE version='20261123193000'
+            ) OR NOT EXISTS (
+              SELECT 1 FROM supabase_migrations.schema_migrations
+              WHERE version='20261123210000'
+            ) OR NOT EXISTS (
+              SELECT 1 FROM supabase_migrations.schema_migrations
+              WHERE version='20261106062035'
+            ) THEN
+              RAISE EXCEPTION 'Quick Meeting migration history is incomplete';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM unnest(v_tables) AS expected(name)
+              WHERE pg_catalog.to_regclass(expected.name) IS NULL
+                 OR NOT (SELECT c.relrowsecurity FROM pg_catalog.pg_class c
+                         WHERE c.oid=pg_catalog.to_regclass(expected.name))
+                 OR has_table_privilege('anon',expected.name,'SELECT,INSERT,UPDATE,DELETE')
+                 OR has_table_privilege('authenticated',expected.name,'SELECT,INSERT,UPDATE,DELETE')
+                 OR NOT has_table_privilege('service_role',expected.name,'SELECT,INSERT,UPDATE,DELETE')
+            ) THEN
+              RAISE EXCEPTION 'Quick Meeting RLS or table grants do not match the reviewed boundary';
+            END IF;
+            IF (SELECT count(*) FROM pg_catalog.pg_policies
+                WHERE schemaname='public' AND policyname IN (
+                  'convay_quick_meetings_browser_deny','convay_quick_sessions_browser_deny',
+                  'convay_quick_links_browser_deny','convay_quick_attendance_browser_deny',
+                  'convay_quick_removed_browser_deny')) <> 5 THEN
+              RAISE EXCEPTION 'Quick Meeting browser-deny policies are incomplete';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM unnest(v_functions) AS expected(signature)
+              WHERE pg_catalog.to_regprocedure(expected.signature) IS NULL
+                 OR has_function_privilege('anon',expected.signature,'EXECUTE')
+                 OR has_function_privilege('authenticated',expected.signature,'EXECUTE')
+                 OR NOT has_function_privilege('service_role',expected.signature,'EXECUTE')
+            ) THEN
+              RAISE EXCEPTION 'Quick Meeting RPC grants do not match the reviewed service-role boundary';
+            END IF;
+            IF EXISTS (SELECT 1 FROM public.convay_quick_meetings)
+               OR EXISTS (SELECT 1 FROM public.convay_quick_meeting_sessions)
+               OR EXISTS (SELECT 1 FROM public.convay_quick_meeting_links)
+               OR EXISTS (SELECT 1 FROM public.convay_quick_meeting_attendance)
+               OR EXISTS (SELECT 1 FROM public.convay_quick_meeting_removed_guests) THEN
+              RAISE EXCEPTION 'SQL rollout unexpectedly created production Quick Meeting data';
+            END IF;
+          END;
+          $quick_postflight$;
+          SQL
+          supabase db query --project-ref "$SUPABASE_PROJECT_REF" --file "$RUNNER_TEMP/convay-quick-meeting-postflight.sql"
