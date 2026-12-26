@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/convay-scoped-analytics.yml'
       - 'supabase/migrations/20261221181641_convay_scoped_analytics_reports.sql'
+      - 'supabase/migrations/*_convay_participation_attendance_report.sql'
       - 'supabase/tests/scoped_analytics/**'
   workflow_dispatch:
 permissions:
@@ -28,10 +29,59 @@ jobs:
             sleep 2
           done
           for file in supabase/tests/au01_scoped_audit/fixture.sql \
+            supabase/tests/scoped_analytics/attendance_fixture.sql \
             supabase/migrations/20261221181641_convay_scoped_analytics_reports.sql \
-            supabase/tests/scoped_analytics/assertions.sql; do
+            supabase/migrations/20261226113000_convay_participation_attendance_report.sql \
+            supabase/tests/scoped_analytics/assertions.sql \
+            supabase/tests/scoped_analytics/attendance_assertions.sql; do
             docker exec convay-reports-db psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
           done
       - name: Remove disposable database
         if: always()
         run: docker rm -f convay-reports-db || true
+  real-auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v2
+        with:
+          version: 2.122.1
+      - name: Start disposable Supabase PostgreSQL 17 and Auth
+        run: |
+          set -euo pipefail
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_REF DATABASE_URL
+          mkdir -p "$RUNNER_TEMP/convay-voting-auth"
+          cd "$RUNNER_TEMP/convay-voting-auth"
+          supabase init
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path("supabase/config.toml")
+          s=p.read_text()
+          s,n=re.subn(r'(?m)^project_id\s*=.*$', 'project_id = "convay-voting-auth"',s)
+          assert n==1
+          s,n=re.subn(r'(?m)^major_version\s*=\s*\d+\s*$', 'major_version = 17',s)
+          assert n==1
+          p.write_text(s)
+          PY
+          supabase start > "$RUNNER_TEMP/convay-rp02-start.log" 2>&1
+          supabase status -o env > "$RUNNER_TEMP/convay-rp02.env"
+          chmod 600 "$RUNNER_TEMP/convay-rp02.env"
+      - name: Replay source and verify report with real Auth
+        run: |
+          python3 supabase/tests/live_voting_transaction/auth_replay.py "$RUNNER_TEMP/convay-rp02.env"
+          python3 supabase/tests/scoped_analytics/real_auth.py "$RUNNER_TEMP/convay-rp02.env"
+      - name: Stop disposable services
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/convay-voting-auth/supabase/config.toml" ]; then
+            cd "$RUNNER_TEMP/convay-voting-auth"
+            supabase stop --no-backup >/dev/null 2>&1 || true
+          fi
+          rm -f "$RUNNER_TEMP/convay-rp02.env" "$RUNNER_TEMP/convay-rp02-start.log"
