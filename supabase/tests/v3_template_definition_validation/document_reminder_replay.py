@@ -106,3 +106,8 @@ assert sql("select count(*) from convay_private.meeting_premeeting_requests wher
 fx["document_reminder"]={"record_id":doc_multi_mid,"tenant_id":file_tenant,
     "request_id":rid(),"user_id":extra_id,"scheduled_for":doc_due}
 print("SQL09_MULTI_ACTOR_TWO_FROZEN_PACKS_ACK_SCOPE_AUTH_REST_PASS",flush=True)
+
+# Run only in the dedicated disposable lifecycle lane after its migration.
+if __import__("os").environ.get("CONVAY_FROZEN_PACK_AUTH_TEST") == "1":
+    exec(compile((ROOT/"supabase/tests/frozen_pack_authority/auth_assertions.py").read_text(),
+        "frozen_pack_authority/auth_assertions.py", "exec"), globals())

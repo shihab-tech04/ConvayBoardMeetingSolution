@@ -250,6 +250,12 @@ def verify_batch(migrations,sql):
     for sig,expected in BATCH_EXPECTED.items():
         if communication and sig == "public.convay_premeeting_delivery_worker(text,text,jsonb)":
             expected = ["75fcc27ea3179509be943b9d90ff468e", "{postgres=X/postgres,service_role=X/postgres}", "postgres"]
+        if sig == "convay_private.manage_meeting_pack(text,uuid,text,uuid,jsonb)" and sql(
+            "select to_regprocedure('convay_private.guard_frozen_pack_history()') is not null;", tuples=True
+        ) == "t":
+            source = [f for f in migrations if f.name == "20261227050000_convay_frozen_pack_authority.sql"]
+            assert len(source) == 1 and batch_source_hash(source[0]) == "93c0745d97fa10213cad8c8a7abf2104709d3354"
+            expected = ["7ed9e2daa2bfc0fe52dbf888ba37a7d1", "{postgres=X/postgres,authenticated=X/postgres}", "postgres"]
         assert metadata(sql,sig)==expected,(sig,metadata(sql,sig))
     for tab in BATCH_TABLES:
         assert sql("select relrowsecurity from pg_class where oid='"+tab+"'::regclass;",tuples=True)=="t"

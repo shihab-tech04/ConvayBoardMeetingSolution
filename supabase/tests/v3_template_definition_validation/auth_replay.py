@@ -1012,6 +1012,7 @@ print("BATCH_B_SQL07_EXISTING_TENANT_FINALIZATION_AUTH_REST_PASS",flush=True)
 # SQL08: existing active-tenant approved material and pack snapshot only;
 # actual authenticated HTTP Storage reupload, not a claimed provider delivery.
 hosted_template["batch_apply_or_verify"](migrations, sql, ROOT, "convay_board_pack_batch")
+
 sql("NOTIFY pgrst,'reload schema';")
 for attempt in range(30):
     if "/rpc/convay_manage_meeting_pack" in call("/rest/v1/",rt).get("paths",{}): break
