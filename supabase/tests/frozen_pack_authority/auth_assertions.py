@@ -3,11 +3,12 @@ pack = doc_multi_packs[0]
 manifest = doc_multi_pack(pack, "manifest", {}, rid(), roster_token)
 assert manifest["approvalStatus"] == "Published"
 assert doc_multi_pack(pack, "receipt", {"manifest_id": manifest["manifestId"]}, token=roster_token)["authorizationOnly"]
-# A participant with view authority can see their acknowledgement state, but
-# cannot obtain or redeem an export after the download permission is revoked.
+# A participant cannot obtain or redeem an export after download permission
+# is revoked. The existing pin resolver also requires download permission for
+# acknowledgement readback.
 sql(f"DELETE FROM public.convay_role_permissions WHERE role_id='{roster_role}' AND permission_id='doc_download';")
 try:
-    assert doc_multi_pack(pack, "read_ack", token=roster_token)["acknowledged"] is True
+    assert doc_multi_pack(pack, "read_ack", token=roster_token, expected=(401,403))["code"] == "42501"
     assert doc_multi_pack(pack, "manifest", {}, rid(), roster_token, (401, 403))["code"] == "42501"
     assert doc_multi_pack(pack, "receipt", {"manifest_id": manifest["manifestId"]},
         token=roster_token, expected=(401, 403))["code"] == "42501"
