@@ -24,14 +24,22 @@ BEGIN
     AND renderer_revision='convay-agenda-print-v4'
     AND assets @> old_assets;
 
-  IF NOT EXISTS (
+  IF EXISTS (
+    SELECT 1
+    FROM convay_private.studio_render_certifications
+    WHERE enabled AND renderer_revision='convay-agenda-print-v4' AND assets @> old_assets
+  ) THEN
+    RAISE EXCEPTION 'A stale Agenda print certification fingerprint remains';
+  END IF;
+
+  IF EXISTS (
     SELECT 1
     FROM convay_private.studio_render_certifications
     WHERE enabled AND renderer_revision='convay-agenda-print-v4' AND assets @> new_assets
     GROUP BY tenant_id
-    HAVING count(*)=2 AND count(*) FILTER (WHERE locale IN ('en','bn'))=2
+    HAVING count(*)<>2 OR count(*) FILTER (WHERE locale IN ('en','bn'))<>2
   ) THEN
-    RAISE EXCEPTION 'No complete Agenda print certification pair matches the built renderer image';
+    RAISE EXCEPTION 'Incomplete Agenda print certification pair after fingerprint reconciliation';
   END IF;
 END;
 $migration$;
