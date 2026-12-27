@@ -584,7 +584,9 @@ def storage_http(path,token,data=None,method=None,expected=(200,201),service_cal
             status,raw=response.status,response.read()
     except HTTPError as exc:
         status,raw=exc.code,exc.read()
-    assert status in expected, f"Unexpected Storage HTTP status {status}"
+    if status not in expected:
+        detail=raw.decode("utf-8","replace").replace("\\n"," ")[:240]
+        raise AssertionError(f"Unexpected Storage HTTP status {status}: {detail}")
     return raw
 storage_http("object/convay-documents/"+object_path,rt,file_bytes,"POST")
 assert storage_http("object/authenticated/convay-documents/"+object_path,rt)==file_bytes
