@@ -569,13 +569,13 @@ VALUES ('{file_tenant}','{root['id']}','tenant_admin','active');
 SET LOCAL session_replication_role=replica;
 INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by,updated_by)
 VALUES
+ ('bms.documents','{doc_id}', '{{"id":"{doc_id}","doc_id":"{doc_id}","confidentiality":"Private","approval_status":"Draft"}}','{file_tenant}','{root['id']}','{root['id']}'),
  ('bms.docversions','{doc_version}', '{{"id":"{doc_version}","version_id":"{doc_version}","document_id":"{doc_id}"}}','{file_tenant}','{root['id']}','{root['id']}'),
  ('bms.documents','{other_doc}', '{{"id":"{other_doc}","doc_id":"{other_doc}","confidentiality":"Private"}}','{second_id}','{outsider['id']}','{outsider['id']}');
--- Let the normal origin trigger capture that this test-only file starts as a Draft.
-SET LOCAL session_replication_role=origin;
-INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by,updated_by)
-VALUES ('bms.documents','{doc_id}', '{{"id":"{doc_id}","doc_id":"{doc_id}","confidentiality":"Private","approval_status":"Draft"}}',
- '{file_tenant}','{root['id']}','{root['id']}');
+-- The fixture bypasses unrelated tenant-claim triggers; seed the exact Draft
+-- origin that the normal post-insert retention trigger would record.
+INSERT INTO convay_private.retention_record_origins(tenant_id,entity_key,record_id,draft_deletable,draft_parent_id)
+VALUES ('{file_tenant}','bms.documents','{doc_id}',true,NULL);
 COMMIT;
 """)
 file_bytes=b"Convay isolated document bytes"
@@ -1024,7 +1024,7 @@ for attempt in range(30):
     if "/rpc/convay_manage_meeting_pack" in call("/rest/v1/",rt).get("paths",{}): break
     if attempt==29: raise AssertionError("Board pack RPC schema cache not ready")
     time.sleep(1)
-sql("BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{approval_status}','\"Approved\"'::jsonb) WHERE entity_key='bms.documents' AND record_id='"+doc_id+"'; COMMIT;")
+sql("BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{approval_status}','\"Approved\"'::jsonb) WHERE entity_key='bms.documents' AND record_id='"+doc_id+"'; UPDATE convay_private.retention_record_origins SET draft_deletable=false WHERE tenant_id='"+file_tenant+"' AND entity_key='bms.documents' AND record_id='"+doc_id+"'; COMMIT;")
 storage_http("object/convay-documents/"+object_path,rt,file_bytes,"POST")
 assert storage_http("object/authenticated/convay-documents/"+object_path,rt)==file_bytes
 pack_id="sql-bulk-pack-"+rid()
