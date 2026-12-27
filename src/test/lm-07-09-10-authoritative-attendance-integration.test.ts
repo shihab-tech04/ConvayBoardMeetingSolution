@@ -97,6 +97,7 @@ describe("LM-07/09/10 authoritative online attendance gate", () => {
 
   it("carries the mounted session identity through attendance read, commit and recovery readback", async () => {
     const calls: Record<string, unknown>[] = [];
+    const tenantId = "00000000-0000-4000-8000-000000000001";
     let writes = 0;
     vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (_path, init) => {
       const request = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -106,9 +107,9 @@ describe("LM-07/09/10 authoritative online attendance gate", () => {
         return reply({ ...receipt, requestId: request.requestId, attendanceMap: undefined });
       }
       return reply(writes === 0
-        ? { ...initial, tenantId: "tenant-1", sessionId: "session-1" }
+        ? { ...initial, tenantId, sessionId: "session-1" }
         : { ...receipt, requestId: calls.find(call => call.action === "commit")?.requestId,
-          tenantId: "tenant-1", sessionId: "session-1" });
+          tenantId, sessionId: "session-1" });
     });
 
     const result = await commitLiveAttendance(
@@ -118,7 +119,7 @@ describe("LM-07/09/10 authoritative online attendance gate", () => {
     expect(result).toMatchObject({ status: "Present", attendanceRevision: 1 });
     expect(calls.map(call => call.action)).toEqual(["readback", "commit", "readback"]);
     expect(calls.every(call => call.expectedSessionId === "session-1")).toBe(true);
-    expect(calls[1]?.expectedTenantId).toBe("tenant-1");
+    expect(calls[1]?.expectedTenantId).toBe(tenantId);
     expect(calls.every(call => !("actorId" in call) && !("p_actor_id" in call))).toBe(true);
   });
 
