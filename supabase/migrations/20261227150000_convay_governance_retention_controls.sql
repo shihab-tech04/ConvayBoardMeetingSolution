@@ -335,6 +335,10 @@ BEGIN
  IF OLD.tenant_id IS NULL THEN
   IF TG_OP='UPDATE' THEN RETURN NEW; END IF; RETURN OLD;
  END IF;
+ IF OLD.entity_key=ANY(link_keys) OR convay_private.retention_entity_type(OLD.entity_key) IS NOT NULL THEN
+  PERFORM 1 FROM convay_private.tenants WHERE id=OLD.tenant_id FOR SHARE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Retention scope unavailable' USING errcode='42501'; END IF;
+ END IF;
  IF OLD.entity_key=ANY(link_keys) AND convay_private.retention_link_held(OLD.tenant_id,OLD.entity_key,OLD.payload)
   AND (TG_OP='DELETE' OR (NEW.tenant_id,NEW.entity_key,NEW.record_id,NEW.payload)
    IS DISTINCT FROM (OLD.tenant_id,OLD.entity_key,OLD.record_id,OLD.payload)) THEN
@@ -368,6 +372,9 @@ BEGIN
   IF NOT convay_private.retention_delete_allowed(OLD.tenant_id,OLD.entity_key,OLD.record_id,OLD.payload,OLD.updated_at) THEN
    RAISE EXCEPTION 'Legal hold or retention policy prevents deletion' USING errcode='42501'; END IF;
   IF OLD.entity_key='bms.documents' THEN
+   IF EXISTS(SELECT 1 FROM public.convay_document_content c
+    WHERE c.document_id IN (OLD.record_id,OLD.payload->>'doc_id')) THEN
+    RAISE EXCEPTION 'Remove document content through the document transaction' USING errcode='42501'; END IF;
    INSERT INTO convay_private.retention_document_disposals(storage_path,tenant_id,document_id,document_payload,document_created_at)
     SELECT q.storage_path,OLD.tenant_id,OLD.record_id,OLD.payload,OLD.updated_at
     FROM convay_private.storage_cleanup_queue q WHERE q.document_id IN (OLD.record_id,OLD.payload->>'doc_id')
@@ -420,6 +427,8 @@ BEGIN
  SELECT * INTO d FROM public.convay_entity_records WHERE entity_key='bms.documents'
   AND (record_id=OLD.document_id OR payload->>'doc_id'=OLD.document_id) AND tenant_id IS NOT NULL FOR SHARE NOWAIT;
  IF FOUND THEN
+  PERFORM 1 FROM convay_private.tenants WHERE id=d.tenant_id FOR SHARE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Retention scope unavailable' USING errcode='42501'; END IF;
   IF TG_OP='UPDATE' THEN
    IF (NEW.document_id,NEW.content,NEW.storage_path,NEW.stored_at) IS DISTINCT FROM
       (OLD.document_id,OLD.content,OLD.storage_path,OLD.stored_at)

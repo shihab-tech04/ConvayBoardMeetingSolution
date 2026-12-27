@@ -109,6 +109,9 @@ BEGIN
  IF convay_private.retention_storage_delete_allowed('doc-1/file') THEN RAISE EXCEPTION 'Review lifted hold'; END IF;
  PERFORM public.convay_governance_control(t,'hold','release',hid,2,gen_random_uuid(),NULL,'release approved');
  IF NOT convay_private.retention_storage_delete_allowed('doc-1/file') THEN RAISE EXCEPTION 'Released hold still blocked'; END IF;
+ BEGIN
+  DELETE FROM public.convay_entity_records WHERE record_id='d-1';
+  RAISE EXCEPTION 'Document deleted with attached content'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  DELETE FROM public.convay_document_content WHERE id='content-1';
  DELETE FROM public.convay_entity_records WHERE record_id='link-1';
  DELETE FROM public.convay_entity_records WHERE record_id='d-1';
