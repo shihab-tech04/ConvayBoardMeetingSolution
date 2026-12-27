@@ -66,7 +66,7 @@ for uid,participant_type in ((a["id"],"Chairperson"),(pt_secretary["id"],"Meetin
     participant_payload={
         "id":participant_id,"participant_id":participant_id,"meeting_id":pt_meeting,"user_id":uid,
         "role":participant_type,"attendance_requirement":"Mandatory","quorum_eligible":"Yes",
-        "voting_eligible":"No","rsvp_status":"Pending"
+        "voting_eligible":"Yes" if uid==legacy["id"] else "No","rsvp_status":"Pending"
     }
     rsvp_payload={"id":rsvp_id,"rsvp_id":rsvp_id,"meeting_id":pt_meeting,
         "participant_id":participant_id,"response":"Pending"}
