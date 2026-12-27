@@ -241,6 +241,102 @@ legacy_ops=[{"entity_key":"bms.meetings","action":"create","payload":{"id":legac
 assert rpc("convay_apply_meeting_submission",rt,{"p_request_id":legacy_req,"p_tenant_id":None,"p_ops":legacy_ops})["state"]=="committed"
 assert sql("SELECT count(*) FROM convay_private.scoped_meeting_insert_authority",tuples=True)=="0"
 assert sql("SELECT has_table_privilege('authenticated','convay_private.scoped_meeting_insert_authority','INSERT')",tuples=True)=="f"
+
+# Full pre-meeting invitation and RSVP acceptance. This adapter is inserted only
+# into the disposable local replay database; no external email is sent.
+pt_meeting="local-pt-invitation-"+rid()
+pt_link="local-pt-link-"+rid()
+pt_participant="local-pt-participant-"+rid()
+pt_rsvp="local-pt-rsvp-"+rid()
+pt_source=json.dumps([{"type":"individual","source_id":root["id"],"source_label":"Local Auth fixture"}],separators=(",",":"))
+pt_meeting_payload={
+    "id":pt_meeting,"meeting_id":pt_meeting,"meeting_title":"Participant acceptance fixture",
+    "approval_status":"Scheduled","organizer_user_id":root["id"],"secretary_user_id":root["id"],
+    "chairperson_user_id":root["id"]
+}
+pt_link_payload={
+    "id":pt_link,"meeting_id":pt_meeting,"user_id":root["id"],"participant_type":"Member",
+    "attendance_requirement":"Optional","is_required":False,"quorum_eligible":False,
+    "voting_eligible":False,"selection_source_type":"individual","selection_source_id":root["id"],
+    "selection_sources_json":pt_source
+}
+pt_participant_payload={
+    "id":pt_participant,"participant_id":pt_participant,"meeting_id":pt_meeting,"user_id":root["id"],
+    "role":"Member","attendance_requirement":"Optional","quorum_eligible":"No",
+    "voting_eligible":"No","rsvp_status":"Pending"
+}
+pt_rsvp_payload={
+    "id":pt_rsvp,"rsvp_id":pt_rsvp,"meeting_id":pt_meeting,"participant_id":pt_participant,
+    "response":"Pending"
+}
+def insert_legacy_fixture(entity, record_id, payload):
+    body=json.dumps(payload,separators=(",",":")).replace("'","''")
+    sql(f"""INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
+VALUES('{entity}', '{record_id}', NULL, '{root["id"]}', '{body}'::jsonb);""")
+sql("INSERT INTO convay_private.meeting_invitation_adapters(provider_key,enabled) VALUES ('local-fixture',true);")
+insert_legacy_fixture("bms.meetings",pt_meeting,pt_meeting_payload)
+insert_legacy_fixture("bms.meetingParticipantLinks",pt_link,pt_link_payload)
+insert_legacy_fixture("bms.participants",pt_participant,pt_participant_payload)
+insert_legacy_fixture("bms.rsvp",pt_rsvp,pt_rsvp_payload)
+
+def premeeting(token, action, request_id=None, payload=None, expected=(200,)):
+    return rpc("convay_premeeting_manage",token,{
+        "p_action":action,"p_tenant_id":None,"p_record_id":pt_meeting,
+        "p_request_id":request_id,"p_payload":payload or {}
+    },expected=expected)
+
+pt_queue_payload={"meeting_revision":"1","user_ids":[root["id"]]}
+pt_queue_id=rid()
+queued=premeeting(rt,"queue",pt_queue_id,pt_queue_payload)
+assert queued["provider_configured"] is True and len(queued["items"])==1
+outbox_id=queued["items"][0]["id"]
+assert queued["items"][0]["state"]=="queued"
+queue_replay=premeeting(rt,"queue",pt_queue_id,pt_queue_payload)
+assert queue_replay["replayed"] is True and queue_replay["items"][0]["id"]==outbox_id
+# A new request for the same meeting revision and recipient reuses the same invitation.
+queue_again=premeeting(rt,"queue",rid(),pt_queue_payload)
+assert queue_again["items"][0]["id"]==outbox_id
+assert sql(f"SELECT count(*) FROM convay_private.meeting_invitation_outbox WHERE id='{outbox_id}';",tuples=True)=="1"
+
+claim=rpc("convay_premeeting_delivery_worker",service,{"p_action":"claim","p_provider":"local-fixture","p_payload":{}},service_call=True)
+assert claim["state"]=="dispatching" and claim["id"]==outbox_id and claim.get("lease_id")
+failed=rpc("convay_premeeting_delivery_worker",service,{
+    "p_action":"settle","p_provider":"local-fixture",
+    "p_payload":{"id":outbox_id,"lease_id":claim["lease_id"],"state":"failed","failure_code":"fixture_transient"}
+},service_call=True)
+assert failed["state"]=="failed"
+retried=premeeting(rt,"retry",rid(),{
+    "meeting_revision":"1","outbox_id":outbox_id,"revision":str(failed["revision"])
+})
+assert retried["state"]=="queued"
+claim=rpc("convay_premeeting_delivery_worker",service,{"p_action":"claim","p_provider":"local-fixture","p_payload":{}},service_call=True)
+assert claim["state"]=="dispatching" and claim["id"]==outbox_id and claim["attempt"]==2
+sent=rpc("convay_premeeting_delivery_worker",service,{
+    "p_action":"settle","p_provider":"local-fixture",
+    "p_payload":{"id":outbox_id,"lease_id":claim["lease_id"],"state":"sent","provider_message_id":"local-fixture-message-"+rid()}
+},service_call=True)
+assert sent["state"]=="sent"
+response=premeeting(rt,"respond",rid(),{
+    "meeting_revision":"1","rsvp_revision":"1","response":"Accepted"
+})
+assert response["response"]=="Accepted"
+readback=premeeting(rt,"read_my_rsvp",None,{})
+assert readback["response"]=="Accepted" and readback["rsvp_revision"]==2
+invitations=premeeting(rt,"read_invitations",None,{})
+assert invitations["provider_configured"] is True and len(invitations["items"])==1
+assert invitations["items"][0]["id"]==outbox_id and invitations["items"][0]["state"]=="sent"
+# Authenticated actors cannot inspect a legacy meeting outside their allowed scope.
+premeeting(at,"read_invitations",None,{},expected=(401,403))
+forged=premeeting(rt,"respond",rid(),{
+    "meeting_revision":"1","rsvp_revision":"2","response":"Tentative","user_id":a["id"]
+},expected=(400,403))
+assert forged.get("code") in ("42501","PGRST301","PGRST302")
+stale=premeeting(rt,"respond",rid(),{
+    "meeting_revision":"1","rsvp_revision":"1","response":"Tentative"
+},expected=(400,409))
+assert stale.get("code")=="40001"
+print("PREMEETING_LOCAL_AUTH_INVITATION_RETRY_RSVP_AND_DENIAL_PASS",flush=True)
+
 print("TENANT_MEETING_SUBMISSION_REAL_AUTH_PASS: exact tenant, scoped children, replay, denial and legacy compatibility",flush=True)
 
 # The workflow lane reuses this isolated real-Auth tenant and submission setup.
