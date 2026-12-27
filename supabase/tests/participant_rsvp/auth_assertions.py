@@ -120,6 +120,7 @@ orig_link=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_record
 alt_link=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{alt_link_id}';",tuples=True))
 alt_participant=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.participants' AND record_id='{alt_id}';",tuples=True))
 orig_participant=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.participants' AND record_id='{pt_participant_ids[legacy['id']]}';",tuples=True))
+orig_rsvp=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.rsvp' AND record_id='{pt_rsvp_ids[legacy['id']]}' AND tenant_id='{pt_tenant}';",tuples=True))
 alt_rsvp=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.rsvp' AND payload->>'participant_id'='{alt_id}';",tuples=True))
 roster_after_assign=sql(f"SELECT convay_private.premeeting_roster(m)::text FROM public.convay_entity_records m WHERE m.entity_key='bms.meetings' AND m.record_id='{pt_meeting}';",tuples=True)
 assert pt_alternate["id"] in roster_after_assign, "Canonical roster rejected alternate assignment adapters"
@@ -130,6 +131,8 @@ assert orig_participant["quorum_eligible"]=="No" and orig_participant["voting_el
 assert alt_participant["user_id"]==pt_alternate["id"] and alt_participant["proxy_for_participant_id"]==pt_participant_ids[legacy['id']]
 assert alt_participant["quorum_eligible"]=="Yes" and alt_participant["voting_eligible"]=="Yes"
 assert alt_rsvp["rsvp_id"]==alt_rsvp["id"] and alt_rsvp["participant_id"]==alt_id and alt_rsvp["response"]=="Pending"
+assert orig_rsvp["response"]=="Proxy" and orig_rsvp["proxy_nominee"]=="Local Participant Alternate"
+assert orig_rsvp["proxy_assignment_request_id"]==alt_request
 assert alt_participant["alternate_effective_meeting_id"]==pt_meeting and alt_participant["alternate_effective_meeting_date"]=="2026-12-28"
 proxy_invitation_state=rpc("convay_premeeting_manage",at,{
     "p_action":"read_invitations","p_tenant_id":pt_tenant,"p_record_id":pt_meeting,
@@ -171,11 +174,14 @@ orig_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_recor
 alt_link_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{alt_link_id}';",tuples=True))
 alt_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.participants' AND record_id='{alt_id}';",tuples=True))
 orig_participant_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.participants' AND record_id='{pt_participant_ids[legacy['id']]}';",tuples=True))
+orig_rsvp_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.rsvp' AND record_id='{pt_rsvp_ids[legacy['id']]}' AND tenant_id='{pt_tenant}';",tuples=True))
 roster_after_revoke=sql(f"SELECT convay_private.premeeting_roster(m)::text FROM public.convay_entity_records m WHERE m.entity_key='bms.meetings' AND m.record_id='{pt_meeting}';",tuples=True)
 assert pt_alternate["id"] in roster_after_revoke, "Canonical roster rejected revoked alternate history"
 assert orig_after["proxy_status"]=="revoked" and orig_after["voting_eligible"] is True and orig_after["quorum_eligible"] is True
 assert alt_link_after["proxy_status"]=="revoked" and alt_link_after["voting_eligible"] is False and alt_link_after["quorum_eligible"] is False
 assert orig_participant_after["quorum_eligible"]=="Yes" and orig_participant_after["voting_eligible"]=="Yes"
+assert orig_rsvp_after["response"]=="Pending" and "proxy_nominee" not in orig_rsvp_after
+assert "proxy_assignment_request_id" not in orig_rsvp_after
 assert alt_after["quorum_eligible"]=="No" and alt_after["voting_eligible"]=="No"
 assert alt_after["alternate_status"]=="revoked"
 original_invitation_link=sql(f"SELECT link_id FROM convay_private.meeting_invitation_outbox WHERE meeting_record_id='{pt_meeting}' AND user_id='{legacy['id']}' AND message_kind='invitation' LIMIT 1;",tuples=True)
