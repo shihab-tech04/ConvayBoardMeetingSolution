@@ -12,6 +12,7 @@ import {
   useParticipantRegistry,
 } from "../../data/boardMeetingData";
 import { preMeetingRpcService } from "../../services/meetings/preMeetingRpcService";
+import { assignAlternateAtomic } from "../../services/meetings/meetingLifecycleService";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { RSVP_FORM_FIELDS } from "../boardMeetingFormFields";
 import { patchFormOptions } from "../../utils/patchFormOptions";
@@ -172,12 +173,57 @@ export function RSVPManagementPage() {
     const meetingId = String(row.meeting_id ?? "");
     const participantName = String(row.participant_name ?? "");
 
-    if (action === "approve_leave" || action === "assign_alternate") {
-      const message = action === "assign_alternate"
-        ? "Alternate assignment requires an approved, identity-bound policy workflow. No data was changed."
-        : "Leave approval requires an approved server workflow. No data was changed.";
+    if (action === "approve_leave") {
+      const message = "Leave approval requires an approved server workflow. No data was changed.";
       setModalError(message);
       toast.error(message);
+      return;
+    }
+    if (action === "assign_alternate") {
+      if (!alternateInput.trim()) {
+        const message = "Enter the exact name or email of an active meeting-company member.";
+        setModalError(message);
+        toast.error(message);
+        return;
+      }
+      inFlight.current = true;
+      setSaving(true);
+      setModalError("");
+      try {
+        const scope = resolveMeetingRpcScope(meetingId, rsvpId);
+        const participantMatches = participantReg.items.filter(item =>
+          String(item.meeting_id ?? "") === meetingId &&
+          String(item.participant_id ?? "") === String(row.participant_id ?? "") &&
+          entityWorkspace(item) === scope.tenantId,
+        );
+        if (participantMatches.length !== 1) {
+          throw new Error("The original participant is missing or ambiguous. Refresh and retry.");
+        }
+        const original = participantMatches[0];
+        await assignAlternateAtomic({
+          tenantId: scope.tenantId,
+          meetingId,
+          meetingTitle: String(row.meeting_title ?? ""),
+          requestId: crypto.randomUUID(),
+          originalParticipant: {
+            participant_id: String(original.participant_id ?? ""),
+            name: String(original.participant_name ?? original.name ?? participantName),
+            organization: String(original.organization ?? ""),
+          },
+          alternateName: alternateInput,
+          matchingRsvpId: rsvpId,
+        });
+        await retrySources();
+        toast.success("Identity-bound alternate assigned for " + participantName + ".");
+        setActionModal(null);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Could not assign alternate.";
+        setModalError(message);
+        toast.error(message);
+      } finally {
+        inFlight.current = false;
+        setSaving(false);
+      }
       return;
     }
     if (responseChoice === "Pending") {
