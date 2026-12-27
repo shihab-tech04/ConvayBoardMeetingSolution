@@ -497,6 +497,64 @@ export const convayAuth = {
     return result;
   },
 
+  /** PT-14: assign an existing active same-company account as a meeting-scoped alternate. */
+  async assignMeetingAlternate(input: {
+    tenantId: string | null;
+    meetingId: string;
+    originalParticipantId: string;
+    alternateRecordId: string;
+    alternateLinkId: string;
+    requestId: string;
+    alternateIdentity: string;
+  }): Promise<{ state: "assigned" | "active"; replayed: boolean; alternate_id: string }> {
+    const res = await this.authenticatedRequest("/rest/v1/rpc/convay_assign_meeting_alternate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        p_tenant_id: input.tenantId,
+        p_meeting_id: input.meetingId,
+        p_original_participant_id: input.originalParticipantId,
+        p_alternate_record_id: input.alternateRecordId,
+        p_alternate_link_id: input.alternateLinkId,
+        p_request_id: input.requestId,
+        p_alternate_identity: input.alternateIdentity,
+      }),
+    });
+    if (!res.ok) throw new Error(errorMessage(await responseBody(res), "Alternate assignment was rejected by SQL."));
+    const receipt = await res.json() as { state?: unknown; replayed?: unknown; alternate_id?: unknown };
+    if ((receipt.state !== "assigned" && receipt.state !== "active") ||
+        typeof receipt.replayed !== "boolean" || receipt.alternate_id !== input.alternateRecordId) {
+      throw new Error("Alternate assignment was not confirmed by SQL. Refresh before retrying.");
+    }
+    return receipt as { state: "assigned" | "active"; replayed: boolean; alternate_id: string };
+  },
+
+  /** PT-14: revoke the active alternate and restore the original's saved eligibility. */
+  async revokeMeetingAlternate(input: {
+    tenantId: string | null;
+    meetingId: string;
+    originalParticipantId: string;
+    requestId: string;
+  }): Promise<{ state: "revoked" | "not_assigned"; replayed: boolean }> {
+    const res = await this.authenticatedRequest("/rest/v1/rpc/convay_revoke_meeting_alternate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        p_tenant_id: input.tenantId,
+        p_meeting_id: input.meetingId,
+        p_original_participant_id: input.originalParticipantId,
+        p_request_id: input.requestId,
+      }),
+    });
+    if (!res.ok) throw new Error(errorMessage(await responseBody(res), "Alternate revocation was rejected by SQL."));
+    const receipt = await res.json() as { state?: unknown; replayed?: unknown };
+    if ((receipt.state !== "revoked" && receipt.state !== "not_assigned") ||
+        typeof receipt.replayed !== "boolean") {
+      throw new Error("Alternate revocation was not confirmed by SQL. Refresh before retrying.");
+    }
+    return receipt as { state: "revoked" | "not_assigned"; replayed: boolean };
+  },
+
   /** Tenant-owned temporary source. SQL derives actor, meeting, tenant and body;
    * no fallback to the legacy null-tenant batch path on a denial. */
   async createTenantTemporaryAgenda(input: {meetingId:string;sessionId:string;agendaId:string;interactionId:string;title:string;description:string}): Promise<number> {
