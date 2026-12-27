@@ -1312,6 +1312,10 @@ export interface MeetingParticipant {
   created_at: string;
   participant_name?: string;
   user_id?: string;
+  is_alternate?: boolean;
+  alternate_status?: string;
+  proxy_for_participant_id?: string;
+  proxy_status?: string;
 }
 
 export interface RSVPRecord {

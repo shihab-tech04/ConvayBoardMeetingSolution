@@ -64,8 +64,26 @@ describe("WS-A RSVP meeting/participant identity and SQL read-state guard", () =
     expect(page).not.toContain("syncParticipantAndLink");
   });
 
-  it("fails closed for unapproved proxy and leave writes", () => {
-    expect(page).toContain("Alternate assignment requires an approved, identity-bound policy workflow");
+  it("reuses one alternate request ID across retries", () => {
+    const start = page.indexOf("const requestId = alternateRequestId.current ?? crypto.randomUUID();");
+    const end = page.indexOf("await retrySources();", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const assignment = page.slice(start, end);
+    expect(assignment).toContain("requestId,");
+    expect(assignment).not.toContain("requestId: crypto.randomUUID()");
+  });
+
+  it("routes identity-bound alternates through SQL and keeps leave approval fail-closed", () => {
+    const lifecycle = readFileSync("src/app/services/meetings/preMeetingLifecycleService.ts", "utf8");
+    const auth = readFileSync("src/app/services/supabase/convayAuth.ts", "utf8");
+    expect(page).toContain('action === "assign_alternate"');
+    expect(page).toContain("assignAlternateAtomic");
+    expect(page).toContain("Active Company Member Name or Email");
+    expect(lifecycle).toContain("convayAuth.assignMeetingAlternate");
+    expect(lifecycle).toContain("convayAuth.revokeMeetingAlternate");
+    expect(auth).toContain("/rest/v1/rpc/convay_assign_meeting_alternate");
+    expect(auth).toContain("/rest/v1/rpc/convay_revoke_meeting_alternate");
     expect(page).toContain("Leave approval requires an approved server workflow");
     expect(page).toContain("A proxy or alternate cannot be saved as free text");
     expect(page).toContain("RSVP responses are created from the canonical meeting roster");

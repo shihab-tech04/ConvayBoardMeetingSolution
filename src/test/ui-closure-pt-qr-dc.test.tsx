@@ -427,7 +427,7 @@ describe("UI Closure: PT / QR / DC", () => {
     // 5. AssignAlternateModal (PT-14)
     const altClose = vi.fn();
     render(<AssignAlternateModal meeting={baseMeeting} onClose={altClose} />);
-    fireEvent.change(screen.getByPlaceholderText("Full name of the alternate"), { target: { value: "Alt Director" } });
+    fireEvent.change(screen.getByPlaceholderText("Exact active member name or email"), { target: { value: "Alt Director" } });
     fireEvent.click(screen.getByRole("button", { name: "Assign" }));
     await waitFor(() => expect(ptState.assignAlt).toHaveBeenCalled());
 

@@ -16,6 +16,7 @@
  * - All pre-meeting mutations resolve server-authoritative revisions and recipient user_ids,
  *   send the exact SQL contract payloads, and validate committed transaction receipts.
  */
+import { convayAuth } from "../supabase/convayAuth";
 import {
   preMeetingRpcService,
   readEntityRecordMeta,
@@ -426,6 +427,7 @@ export async function addExternalInviteeAtomic(params: {
 }
 
 export async function assignAlternateAtomic(params: {
+  tenantId?: string | null;
   meetingId: string;
   meetingTitle: string;
   requestId: string;
@@ -433,51 +435,35 @@ export async function assignAlternateAtomic(params: {
   alternateName: string;
   matchingRsvpId?: string;
 }): Promise<{ alternateId: string; viaRpc: boolean }> {
+  const alternateName = params.alternateName.trim();
+  if (!alternateName) throw new Error("Enter the exact name or email of an active meeting-company member.");
   const alternateId = stableRecordId("ALT", params.meetingId, params.requestId);
-  const now = new Date().toISOString();
+  const alternateLinkId = stableRecordId("MPL", params.meetingId, params.requestId);
+  const receipt = await convayAuth.assignMeetingAlternate({
+    tenantId: resolveMeetingTenantId(params.tenantId),
+    meetingId: params.meetingId,
+    originalParticipantId: params.originalParticipant.participant_id,
+    alternateRecordId: alternateId,
+    alternateLinkId,
+    requestId: params.requestId,
+    alternateIdentity: alternateName,
+  });
+  return { alternateId: receipt.alternate_id, viaRpc: true };
+}
 
-  const ops: AtomicBatchOp[] = [
-    {
-      entity_key: "bms.participants",
-      action: "create",
-      record_id: alternateId,
-      payload: {
-        id: alternateId,
-        participant_id: alternateId,
-        meeting_id: params.meetingId,
-        meeting_title: params.meetingTitle,
-        name: params.alternateName.trim(),
-        designation: "Alternate",
-        organization: String(params.originalParticipant.organization ?? ""),
-        role: "Delegate",
-        attendance_requirement: "Mandatory",
-        email: "",
-        phone: "",
-        rsvp_status: "Accepted",
-        attendance_status: "Not Yet",
-        joined_at: "",
-        left_at: "",
-        proxy_for: params.originalParticipant.name,
-        conflict_declared: "No",
-        request_id: params.requestId,
-        created_at: now,
-      },
-    },
-  ];
-  if (params.matchingRsvpId) {
-    ops.push({
-      entity_key: "bms.rsvp",
-      action: "update",
-      record_id: params.matchingRsvpId,
-      payload: {
-        response: "Proxy",
-        response_date: now.slice(0, 10),
-        proxy_nominee: params.alternateName.trim(),
-      },
-    });
-  }
-  await commitAtomicBatch(ops);
-  return { alternateId, viaRpc: false };
+export async function revokeAlternateAtomic(params: {
+  tenantId?: string | null;
+  meetingId: string;
+  originalParticipantId: string;
+  requestId: string;
+}): Promise<{ state: "revoked" | "not_assigned"; viaRpc: true }> {
+  const receipt = await convayAuth.revokeMeetingAlternate({
+    tenantId: resolveMeetingTenantId(params.tenantId),
+    meetingId: params.meetingId,
+    originalParticipantId: params.originalParticipantId,
+    requestId: params.requestId,
+  });
+  return { state: receipt.state, viaRpc: true };
 }
 
 // ─── Roster Confirmation, Finalization & Reopen (MT-21) ───────────────────────

@@ -128,7 +128,7 @@ BATCH_EXPECTED = {
         "postgres"
     ],
     "convay_private.guard_scoped_rsvp_response()": [
-        "a248c10d25ba3f9f9318f70ffbcd175f",
+        "207166491225f83b2de249327b64f9ca",
         "{postgres=X/postgres}",
         "postgres"
     ],
