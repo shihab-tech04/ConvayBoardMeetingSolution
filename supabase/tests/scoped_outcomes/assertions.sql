@@ -68,3 +68,25 @@ BEGIN
  IF has_function_privilege('anon','public.convay_outcome_command(uuid,text,text,text,text,bigint,uuid,jsonb)','execute')
   OR has_table_privilege('authenticated','convay_private.outcome_events','select') THEN RAISE EXCEPTION 'Outcome authority exposed'; END IF;
 END $test$;
+
+-- Synthetic source rows exercise the resolution join without enabling voting.
+CREATE TABLE convay_private.vote_motions(tenant_id uuid,motion_id uuid,agenda_id text,proposer uuid,seconder uuid,wording text);
+CREATE TABLE convay_private.vote_rounds(tenant_id uuid,motion_id uuid,round_id uuid,meeting_id text,
+ state text,outcome text,for_count integer,against_count integer,abstain_count integer);
+DO $test$
+DECLARE t uuid:='00000000-0000-0000-0000-000000000101'; m uuid:=gen_random_uuid(); round_id uuid:=gen_random_uuid();
+ creator uuid:='00000000-0000-0000-0000-000000000001'; reviewer uuid:='00000000-0000-0000-0000-000000000002';
+ r jsonb; id text; v bigint;
+BEGIN
+ INSERT INTO convay_private.vote_motions VALUES(t,m,'agenda',creator,reviewer,'Motion wording');
+ INSERT INTO convay_private.vote_rounds VALUES(t,m,round_id,'meeting','Closed','Passed',2,0,0);
+ PERFORM set_config('request.jwt.claim.sub',creator::text,true);
+ r:=public.convay_outcome_command(t,'record-meeting','resolution','create',NULL,0,gen_random_uuid(),
+  jsonb_build_object('title','Resolution','type','Ordinary','text','Motion wording',
+   'round_id',round_id,'effective_date','2030-01-01'));
+ id:=r->>'recordId'; v:=(r->>'revision')::bigint;
+ PERFORM set_config('request.jwt.claim.sub',reviewer::text,true);
+ r:=public.convay_outcome_command(t,'record-meeting','resolution','adopt',id,v,gen_random_uuid(),'{}');
+ IF r->>'status'<>'Adopted' OR public.convay_outcome_register(t,'resolution',id)#>>'{rows,0,source_vote}'<>round_id::text
+ THEN RAISE EXCEPTION 'Resolution source or adoption failed'; END IF;
+END $test$;

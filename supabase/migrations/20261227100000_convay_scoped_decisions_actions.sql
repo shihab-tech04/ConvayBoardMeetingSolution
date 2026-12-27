@@ -283,7 +283,8 @@ BEGIN
    ELSE
     IF p_action='implement' THEN
      IF data->>'decision_owner_user_id' IS DISTINCT FROM a::text AND
-      (data->>'reviewer_user_id' IS DISTINCT FROM a::text OR r.created_by=a) THEN
+      (data->>'reviewer_user_id' IS DISTINCT FROM a::text OR r.created_by=a
+       OR NOT convay_private.has_permission('dec_approve')) THEN
       RAISE EXCEPTION 'Decision owner or reviewer required' USING errcode='42501'; END IF;
     ELSIF data->>'reviewer_user_id' IS DISTINCT FROM a::text OR r.created_by=a THEN
      RAISE EXCEPTION 'Assigned independent reviewer required' USING errcode='42501'; END IF;
@@ -465,7 +466,12 @@ BEGIN
   IF NOT EXISTS(SELECT 1 FROM public.convay_entity_records WHERE tenant_id=p_tenant AND entity_key=k AND record_id=p_record) THEN
    RAISE EXCEPTION 'Outcome unavailable' USING errcode='42501'; END IF;
   SELECT coalesce(jsonb_agg(jsonb_build_object('action',e.action,'actorId',e.actor_id,'at',e.occurred_at,
-    'revision',e.receipt->'revision') ORDER BY e.occurred_at,e.event_id),'[]'::jsonb) INTO detail
+    'revision',e.receipt->'revision','reason',coalesce(e.intent->'payload'->>'reason',e.after_payload->>'review_reason'),
+    'previousOwner',coalesce(e.before_payload->>'owner_user_id',e.before_payload->>'decision_owner_user_id'),
+    'owner',coalesce(e.after_payload->>'owner_user_id',e.after_payload->>'decision_owner_user_id'),
+    'previousDueDate',e.before_payload->>'due_date','dueDate',e.after_payload->>'due_date',
+    'status',coalesce(e.after_payload->>'action_status',e.after_payload->>'approval_status'))
+    ORDER BY e.occurred_at,e.event_id),'[]'::jsonb) INTO detail
    FROM convay_private.outcome_events e WHERE e.tenant_id=p_tenant AND e.entity_key=k AND e.record_id=p_record;
   result:=result||jsonb_build_object('history',detail);
   IF p_kind='action' THEN
