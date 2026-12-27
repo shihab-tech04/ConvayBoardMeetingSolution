@@ -1271,8 +1271,8 @@ def sql10_roster(meeting):
      ("bms.participants",p,{"id":p,"participant_id":p,"meeting_id":meeting,"user_id":root["id"],"role":"Organizer",
       "attendance_requirement":"Mandatory","quorum_eligible":"Yes","voting_eligible":"Yes","rsvp_status":"Accepted"}),
      ("bms.rsvp",v,{"id":v,"rsvp_id":v,"meeting_id":meeting,"participant_id":p,"response":"Accepted","response_date":future_day})],"NULL")
-# Re-upload the exact file bytes deleted during the negative Storage test.
-storage_http("object/convay-documents/"+object_path,rt,file_bytes,"POST")
+# The exact file bytes were restored after the eligible Draft cleanup test.
+# Keep the private object stable for the native database restore/readback checks.
 assert storage_http("object/authenticated/convay-documents/"+object_path,rt)==file_bytes
 # Native fixture recovery exercise, independent of the SQL10 frontend results.
 # Full native DB dump, fresh database in the disposable local cluster, exact
