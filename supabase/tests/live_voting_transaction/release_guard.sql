@@ -6,7 +6,7 @@ insert into convay_private.transactional_voting_gate(singleton,enabled) values(t
 -- Keep generic company motion/ballot registry writes out of the new authority.
 -- Keep generic company motion/ballot writes on the trusted scoped RPC path.
 -- Legacy unscoped records retain their existing registry contract.
-create function convay_private.guard_transactional_voting_registry() returns trigger
+create or replace function convay_private.guard_transactional_voting_registry() returns trigger
 language plpgsql security definer set search_path='' as $$
 declare e text; tenant uuid; mid text; sid text; state text;begin
  if tg_op='DELETE' then e:=old.entity_key;tenant:=old.tenant_id;else e:=new.entity_key;tenant:=new.tenant_id;end if;
