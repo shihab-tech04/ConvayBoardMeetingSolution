@@ -254,7 +254,7 @@ pt_request=rid()
 pt_source=json.dumps([{"type":"individual","source_id":pt_user,"source_label":"Local Auth fixture"}],separators=(",",":"))
 pt_meeting_payload={
     "id":pt_meeting,"meeting_id":pt_meeting,"meeting_title":"Participant acceptance fixture",
-    "approval_status":"Scheduled","meeting_date":"2026-12-28","start_time":"10:00",
+    "approval_status":"Pending Approval","meeting_date":"2026-12-28","start_time":"10:00",
     "time_zone":"Asia/Dhaka","organizer_user_id":pt_user,"secretary_user_id":pt_user,
     "chairperson_user_id":pt_user,"request_id":pt_request
 }
@@ -283,6 +283,10 @@ created=rpc("convay_apply_scoped_meeting_submission",at,{
     "p_request_id":pt_request,"p_tenant_id":pt_tenant,"p_ops":pt_ops
 })
 assert created["state"]=="committed" and created["batch_size"]==4
+approved=rpc("convay_approve_meeting",at,{"p_record_id":pt_meeting,"p_approval_remark":"Local participant fixture"})
+assert approved["approval_status"]=="Approved"
+scheduled=rpc("convay_schedule_meeting",at,{"p_record_id":pt_meeting})
+assert scheduled["approval_status"]=="Scheduled"
 sql("INSERT INTO convay_private.meeting_invitation_adapters(provider_key,enabled) VALUES ('local-fixture',true);")
 
 def premeeting(token, action, request_id=None, payload=None, expected=(200,)):
