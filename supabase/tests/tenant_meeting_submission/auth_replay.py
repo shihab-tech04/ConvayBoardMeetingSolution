@@ -351,6 +351,7 @@ assert sql(f"SELECT count(*) FROM convay_private.meeting_invitation_outbox WHERE
 
 claim=rpc("convay_premeeting_delivery_worker",service,{"p_action":"claim","p_provider":"local-fixture","p_payload":{}},service_call=True)
 assert claim["state"]=="dispatching" and claim["id"]==outbox_id and claim.get("lease_id")
+assert claim.get("provider_idempotency_key")==outbox_id+":1"
 failed=rpc("convay_premeeting_delivery_worker",service,{
     "p_action":"settle","p_provider":"local-fixture",
     "p_payload":{"id":outbox_id,"lease_id":claim["lease_id"],"state":"failed","failure_code":"fixture_transient"}
@@ -361,7 +362,8 @@ retried=premeeting(at,"retry",rid(),{
 })
 assert retried["state"]=="queued"
 claim=rpc("convay_premeeting_delivery_worker",service,{"p_action":"claim","p_provider":"local-fixture","p_payload":{}},service_call=True)
-assert claim["state"]=="dispatching" and claim["id"]==outbox_id and claim["attempt"]==2
+assert claim["state"]=="dispatching" and claim["id"]==outbox_id and claim.get("lease_id")
+assert claim.get("provider_idempotency_key")==outbox_id+":2"
 sent=rpc("convay_premeeting_delivery_worker",service,{
     "p_action":"settle","p_provider":"local-fixture",
     "p_payload":{"id":outbox_id,"lease_id":claim["lease_id"],"state":"sent","provider_message_id":"local-fixture-message-"+rid()}
