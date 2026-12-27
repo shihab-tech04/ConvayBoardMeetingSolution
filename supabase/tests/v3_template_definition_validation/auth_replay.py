@@ -569,9 +569,13 @@ VALUES ('{file_tenant}','{root['id']}','tenant_admin','active');
 SET LOCAL session_replication_role=replica;
 INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by,updated_by)
 VALUES
- ('bms.documents','{doc_id}', '{{"id":"{doc_id}","doc_id":"{doc_id}","confidentiality":"Private","approval_status":"Draft"}}','{file_tenant}','{root['id']}','{root['id']}'),
  ('bms.docversions','{doc_version}', '{{"id":"{doc_version}","version_id":"{doc_version}","document_id":"{doc_id}"}}','{file_tenant}','{root['id']}','{root['id']}'),
  ('bms.documents','{other_doc}', '{{"id":"{other_doc}","doc_id":"{other_doc}","confidentiality":"Private"}}','{second_id}','{outsider['id']}','{outsider['id']}');
+-- Let the normal origin trigger capture that this test-only file starts as a Draft.
+SET LOCAL session_replication_role=origin;
+INSERT INTO public.convay_entity_records(entity_key,record_id,payload,tenant_id,created_by,updated_by)
+VALUES ('bms.documents','{doc_id}', '{{"id":"{doc_id}","doc_id":"{doc_id}","confidentiality":"Private","approval_status":"Draft"}}',
+ '{file_tenant}','{root['id']}','{root['id']}');
 COMMIT;
 """)
 file_bytes=b"Convay isolated document bytes"
@@ -1092,11 +1096,14 @@ try:
 finally:
     sql("delete from convay_private.meeting_invitation_adapters where provider_key='isolated-adapter';")
 print("SQL09_DOCUMENT_ACK_AFTER_QUEUE_NO_DISPATCH_LEASE_PASS",flush=True)
-# Version replacement/deletion invalidates access to the exact frozen pins.
-storage_http("object/convay-documents",service,json.dumps({"prefixes":[object_path]}).encode(),"DELETE",expected=(200,),service_call=True)
-assert pack_action("manifest",{},rid(),expected=(401,403))["code"]=="42501"
-assert pack_action("receipt",{"manifest_id":manifest["manifestId"]},expected=(401,403))["code"]=="42501"
-print("BATCH_B_SQL08_FROZEN_MATERIALS_ACK_AUTH_STORAGE_PASS",flush=True)
+# An approved, frozen document is retained: even privileged Storage cleanup
+# must be denied, and the exact frozen manifest and acknowledgement receipt stay readable.
+blocked_delete=storage_http("object/convay-documents",service,json.dumps({"prefixes":[object_path]}).encode(),
+    "DELETE",expected=(400,),service_call=True)
+assert b"AccessDenied" in blocked_delete and b"retention" in blocked_delete.lower()
+assert pack_action("manifest",{},manifest_req)==manifest
+assert pack_action("receipt",{"manifest_id":manifest["manifestId"]})==receipt
+print("BATCH_B_SQL08_RETENTION_PRESERVES_FROZEN_MATERIALS_ACK_AUTH_PASS",flush=True)
 
 # Batch C: durable, future-due reminders on the same controlled worker.
 # No approved hosted scheduler, transport or real delivery is claimed.
@@ -1411,15 +1418,15 @@ with tempfile.TemporaryDirectory(prefix="convay-native-fixture-") as recovery:
     except (AssertionError,RuntimeError,subprocess.CalledProcessError) as exc:
         native_recovery_ok=False
         print('NATIVE_LOCAL_POSTGRES_AUTH_RECEIPTS_STORAGE_METADATA_RESTORE_FAIL',str(exc)[:300],flush=True)
-    # Restore real bytes via authenticated Storage, not a simulated download.
-    storage_http("object/convay-documents",service,json.dumps({"prefixes":[object_path]}).encode(),"DELETE",expected=(200,),service_call=True)
-    storage_http("object/convay-documents/"+object_path,rt,byte_archive.read_bytes(),"POST")
+    # The native restore is an isolated database exercise. The attached object is
+    # retained by the approved-document policy, so verify its exact bytes and access
+    # boundary without attempting to delete or replace the retained Storage object.
     recovered=storage_http("object/authenticated/convay-documents/"+object_path,rt)
     assert hashlib.sha256(recovered).digest()==hashlib.sha256(native_bytes).digest()
+    assert hashlib.sha256(recovered).digest()==hashlib.sha256(byte_archive.read_bytes()).digest()
     storage_http("object/authenticated/convay-documents/"+object_path,lt,expected=(400,401,403,404))
-    print("NATIVE_LOCAL_STORAGE_BYTE_EXPORT_RESTORE_AUTHORIZATION_PASS",flush=True)
-# Native recovery intentionally reuploads the object and changes its immutable
-# storage version. Freeze the new multi-actor packs only AFTER that exercise.
+    print("NATIVE_LOCAL_STORAGE_BYTE_EXPORT_RETAINED_READBACK_AUTHORIZATION_PASS",flush=True)
+# Keep the retained file version stable before freezing the additional multi-actor packs.
 # Additional real two-actor document reminder fixture and authorization probes.
 exec(compile((ROOT/"supabase/tests/v3_template_definition_validation/document_reminder_replay.py").read_text(),"document_reminder_replay.py","exec"),globals())
 fx["pack"]="sql10-pack-"+rid()
