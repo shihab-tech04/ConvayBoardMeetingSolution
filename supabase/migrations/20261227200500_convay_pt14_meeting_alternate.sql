@@ -399,11 +399,11 @@ BEGIN
     'quorum_eligible',v_quorum,
     'voting_eligible',v_voting,
     'allow_proxy',false,
-    'selection_source_type','proxy',
-    'selection_source_id',p_original_participant_id,
+    'selection_source_type','individual',
+    'selection_source_id',v_alternate_user::text,
     'selection_sources_json',jsonb_build_array(jsonb_build_object(
-      'type','proxy','source_id',p_original_participant_id,
-      'source_label',COALESCE(v_original.payload->>'name',v_original.payload->>'participant_name','Original participant')
+      'type','individual','source_id',v_alternate_user::text,
+      'source_label',v_alternate_name
     ))::text,
     'proxy_for_participant_id',p_original_participant_id,
     'proxy_for_user_id',v_original_user,
