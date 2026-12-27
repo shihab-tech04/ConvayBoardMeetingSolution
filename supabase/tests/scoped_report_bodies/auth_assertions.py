@@ -23,8 +23,8 @@ COMMIT;
 args={"p_report":"meeting_performance","p_tenant_id":ta}
 one=rpc("convay_report_query",at,args)
 two=rpc("convay_report_query",bt,args)
-assert one["total"]==1 and one["rows"][0]["meeting_id"]==meeting1
-assert two["total"]==1 and two["rows"][0]["meeting_id"]==meeting2
+assert one["total"]==1 and one["rows"][0]["meeting_id"]==meeting1, f"actor A body scope mismatch: {one}"
+assert two["total"]==1 and two["rows"][0]["meeting_id"]==meeting2, f"actor B body scope mismatch: {two}"
 assert meeting2 not in json.dumps(one) and meeting1 not in json.dumps(two)
 assert rpc("convay_report_query",at,{**args,"p_purpose":"export"})["total"]==1
 assert rpc("convay_report_query",bt,{**args,"p_body":body1})["total"]==0
