@@ -310,9 +310,20 @@ BEGIN
 END $$;
 CREATE POLICY convay_retention_storage_delete ON storage.objects AS RESTRICTIVE FOR DELETE TO authenticated
  USING(bucket_id<>'convay-documents' OR convay_private.retention_storage_allowed(name));
+-- Service roles bypass RLS. The trigger also protects the Storage metadata
+-- deletion used by trusted cleanup jobs while a document is held.
+CREATE FUNCTION convay_private.retention_storage_delete_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+BEGIN
+ IF OLD.bucket_id='convay-documents' AND NOT convay_private.retention_storage_allowed(OLD.name)
+ THEN RAISE EXCEPTION 'Document file is subject to a legal hold' USING errcode='42501'; END IF;
+ RETURN OLD;
+END $$;
+CREATE TRIGGER convay_retention_storage_guard BEFORE DELETE ON storage.objects
+ FOR EACH ROW EXECUTE FUNCTION convay_private.retention_storage_delete_guard();
 REVOKE ALL ON FUNCTION convay_private.retention_date(text),convay_private.retention_class(text),
  convay_private.retention_meetings(uuid,text,text,jsonb),convay_private.retention_held(uuid,text,text,jsonb),
- convay_private.retention_delete_guard(),convay_private.retention_validate(text,jsonb),
+ convay_private.retention_delete_guard(),convay_private.retention_storage_delete_guard(),convay_private.retention_validate(text,jsonb),
  convay_private.retention_storage_allowed(text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION convay_private.retention_storage_allowed(text) TO authenticated;
 REVOKE ALL ON FUNCTION public.convay_retention_manage(uuid,text,text,uuid,bigint,uuid,jsonb),

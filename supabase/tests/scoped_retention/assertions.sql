@@ -48,6 +48,10 @@ BEGIN
  IF NOT EXISTS(SELECT 1 FROM storage.objects WHERE name='doc-a/file')
   OR EXISTS(SELECT 1 FROM storage.objects WHERE name='doc-b/file') THEN RAISE EXCEPTION 'Storage RLS failed'; END IF;
  PERFORM set_config('role','none',true);
+ PERFORM set_config('role','service_role',true);
+ BEGIN DELETE FROM storage.objects WHERE name='doc-a/file';
+  RAISE EXCEPTION 'Service role deleted held file'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ PERFORM set_config('role','none',true);
  BEGIN
   PERFORM public.convay_retention_manage(t,'hold','revise',hold_id,1,gen_random_uuid(),hold||'{"meeting_id":"meeting-b"}');
   RAISE EXCEPTION 'Hold scope changed'; EXCEPTION WHEN check_violation THEN NULL; END;
