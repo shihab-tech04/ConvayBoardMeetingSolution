@@ -1,6 +1,6 @@
 -- AD-07. An explicit platform-owner action issues an immutable policy version.
 -- Existing proposals remain drafts. No voting gate is enabled and no policy is seeded.
-CREATE TABLE convay_private.vote_policy_versions (
+CREATE TABLE convay_private.approved_vote_policy_versions (
  tenant_id uuid NOT NULL REFERENCES convay_private.tenants(id),
  policy_id text NOT NULL, version integer NOT NULL CHECK(version>0),
  proposal_revision integer NOT NULL CHECK(proposal_revision>0),
@@ -26,15 +26,15 @@ CREATE TABLE convay_private.vote_policy_issue_receipts (
  intent jsonb NOT NULL, result jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  PRIMARY KEY(tenant_id,actor_id,request_id)
 );
-ALTER TABLE convay_private.vote_policy_versions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE convay_private.approved_vote_policy_versions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE convay_private.vote_policy_issue_receipts ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON convay_private.vote_policy_versions,convay_private.vote_policy_issue_receipts
+REVOKE ALL ON convay_private.approved_vote_policy_versions,convay_private.vote_policy_issue_receipts
  FROM PUBLIC,anon,authenticated,service_role;
 CREATE FUNCTION convay_private.vote_policy_issue_immutable() RETURNS trigger
 LANGUAGE plpgsql SET search_path='' AS $$
 BEGIN RAISE EXCEPTION 'Issued voting policy history is immutable' USING errcode='23514'; END $$;
 REVOKE ALL ON FUNCTION convay_private.vote_policy_issue_immutable() FROM PUBLIC,anon,authenticated,service_role;
-CREATE TRIGGER vote_policy_version_immutable BEFORE UPDATE OR DELETE ON convay_private.vote_policy_versions
+CREATE TRIGGER vote_policy_version_immutable BEFORE UPDATE OR DELETE ON convay_private.approved_vote_policy_versions
  FOR EACH ROW EXECUTE FUNCTION convay_private.vote_policy_issue_immutable();
 CREATE TRIGGER vote_policy_receipt_immutable BEFORE UPDATE OR DELETE ON convay_private.vote_policy_issue_receipts
  FOR EACH ROW EXECUTE FUNCTION convay_private.vote_policy_issue_immutable();
@@ -84,7 +84,7 @@ BEGIN
   IF receipt.intent IS DISTINCT FROM intent THEN RAISE EXCEPTION 'Request identity reused' USING errcode='23505'; END IF;
   RETURN receipt.result||'{"replayed":true}'::jsonb;
  END IF;
- SELECT coalesce(max(version),0) INTO current_version FROM convay_private.vote_policy_versions
+ SELECT coalesce(max(version),0) INTO current_version FROM convay_private.approved_vote_policy_versions
   WHERE tenant_id=p_tenant AND policy_id=p_policy;
  SELECT coalesce(max(revision),0) INTO latest_proposal FROM convay_private.vote_policy_proposals
   WHERE tenant_id=p_tenant AND policy_id=p_policy;
@@ -99,7 +99,7 @@ BEGIN
   AND payload->>'status'='Active' FOR SHARE;
  IF NOT FOUND THEN RAISE EXCEPTION 'Active governance body unavailable' USING errcode='42501'; END IF;
  c:=proposal.parameters;
- INSERT INTO convay_private.vote_policy_versions(
+ INSERT INTO convay_private.approved_vote_policy_versions(
   tenant_id,policy_id,version,proposal_revision,governance_body_record_id,eligibility_rule,
   method,numerator,denominator,basis,comparison,min_cast,reopen_allowed,seconder_required,recheck_at_close,
   visible_live_tally,visible_named_ballots,approval_ref,approved_by,parameters,parameters_sha256)
@@ -119,14 +119,14 @@ GRANT EXECUTE ON FUNCTION public.convay_issue_voting_policy(uuid,text,integer,in
 
 CREATE FUNCTION public.convay_read_approved_voting_policy(p_tenant uuid,p_policy text,p_version integer DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $$
-DECLARE v convay_private.vote_policy_versions%ROWTYPE;
+DECLARE v convay_private.approved_vote_policy_versions%ROWTYPE;
 BEGIN
  PERFORM convay_private.require_voting_policy_issuer();
  IF p_tenant IS NULL OR p_policy IS NULL OR p_policy !~ '^[A-Za-z0-9_-]{1,180}$'
   OR (p_version IS NOT NULL AND p_version<1) THEN RAISE EXCEPTION 'Invalid policy scope' USING errcode='22023'; END IF;
  PERFORM 1 FROM convay_private.tenants WHERE id=p_tenant AND lifecycle_state='active' FOR SHARE;
  IF NOT FOUND THEN RAISE EXCEPTION 'Active company required' USING errcode='42501'; END IF;
- SELECT * INTO v FROM convay_private.vote_policy_versions WHERE tenant_id=p_tenant AND policy_id=p_policy
+ SELECT * INTO v FROM convay_private.approved_vote_policy_versions WHERE tenant_id=p_tenant AND policy_id=p_policy
   AND (p_version IS NULL OR version=p_version) ORDER BY version DESC LIMIT 1;
  IF NOT FOUND THEN RETURN NULL; END IF;
  RETURN jsonb_build_object('tenantId',v.tenant_id,'policyId',v.policy_id,'version',v.version,
