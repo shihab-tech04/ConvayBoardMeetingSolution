@@ -342,7 +342,6 @@ BEGIN
 
   IF v_original_rsvp_count=1 THEN
     v_proxy_rsvp_payload:=v_original_rsvp.payload || jsonb_build_object(
-      'response','Proxy','response_date',to_char(current_date,'YYYY-MM-DD'),
       'proxy_nominee',v_alternate_name,'proxy_assignment_request_id',p_request_id::text
     );
     INSERT INTO convay_private.meeting_alternate_rsvp_intent(
@@ -591,6 +590,9 @@ BEGIN
         v_target_rsvp_payload:=v_original_rsvp_payload;
       ELSE
         v_target_rsvp_payload:=v_original_rsvp.payload-'proxy_nominee'-'proxy_assignment_request_id';
+        IF v_original_rsvp_payload ? 'proxy_nominee' THEN
+          v_target_rsvp_payload:=jsonb_set(v_target_rsvp_payload,'{proxy_nominee}',v_original_rsvp_payload->'proxy_nominee',true);
+        END IF;
       END IF;
       INSERT INTO convay_private.meeting_alternate_rsvp_intent(
         transaction_id,backend_pid,actor_id,tenant_id,meeting_id,rsvp_record_id,participant_id,intent_kind,request_id,payload_sha256
