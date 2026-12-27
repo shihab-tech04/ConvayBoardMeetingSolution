@@ -164,6 +164,28 @@ production_backend = sql(
 ) == "t"
 if production_backend:
     print("PRODUCTION_VOTING_MIGRATION_REPLAY_PASS", flush=True)
+    if "--staged-attendance" in sys.argv[2:]:
+        # Isolated fixture records model existing null-tenant attendance data.
+        # The SQL candidate is applied only to this unlinked disposable database.
+        sql(f"""
+        insert into convay_private.live_attendance_commands
+          (request_id,actor_id,meeting_id,participant_id,next_status,expected_revision,receipt)
+          values ('local_legacy_preservation_01','{root["id"]}','LOCAL-LEGACY','LOCAL-ACTOR',
+                  'Present',0,'{{"fixture":true}}'::jsonb);
+        insert into convay_private.live_quorum_snapshots(meeting_id,revision,required,present,met)
+          values ('LOCAL-LEGACY',1,1,1,true);
+        """)
+        command_sql = "select (to_jsonb(t)-'tenant_id'-'session_id'-'tenant_scope')::text from convay_private.live_attendance_commands t where request_id='local_legacy_preservation_01';"
+        quorum_sql = "select (to_jsonb(t)-'tenant_id'-'session_id'-'tenant_scope')::text from convay_private.live_quorum_snapshots t where meeting_id='LOCAL-LEGACY';"
+        before_command = sql(command_sql, tuples=True)
+        before_quorum = sql(quorum_sql, tuples=True)
+        sql((ROOT / "supabase/tests/live_attendance_scoped/activation_candidate.sql").read_text())
+        assert sql(command_sql, tuples=True) == before_command, "Legacy command changed"
+        assert sql(quorum_sql, tuples=True) == before_quorum, "Legacy quorum changed"
+        assert sql("select enabled from convay_private.live_attendance_company_gate where singleton=true;", tuples=True) == "f", "Company gate unexpectedly enabled"
+        assert sql("select to_regprocedure('convay_private.resolve_live_attendance_scope(uuid,text,text)') is not null;", tuples=True) == "t", "Scoped resolver missing"
+        assert sql("select has_function_privilege('authenticated','public.convay_commit_live_attendance_scoped(uuid,text,text,text,bigint,text,boolean,text,uuid,text)','EXECUTE');", tuples=True) == "f", "Scoped command exposed to browser"
+        print("STAGED_ATTENDANCE_EXACT_SCHEMA_LEGACY_PRESERVATION_PASS", flush=True)
 else:
     for name in ("attendance_dependency_fixture.sql","candidate.sql","release_guard.sql","projections.sql","gateway.sql"):
         sql((ROOT/"supabase/tests/live_voting_transaction"/name).read_text())
