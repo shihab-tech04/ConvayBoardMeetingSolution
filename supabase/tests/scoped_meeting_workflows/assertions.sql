@@ -58,6 +58,19 @@ BEGIN
  r:=convay_private.approve_meeting_request('meeting-a','Final review');
  IF r->>'approval_status'<>'Approved' OR public.convay_meeting_workflow_status(t,'meeting-a')->>'state'<>'Approved'
  THEN RAISE EXCEPTION 'Final approval failed'; END IF;
+ -- A later lifecycle state must not remove the content lock.
+ UPDATE public.convay_entity_records SET payload=payload||'{"approval_status":"Scheduled"}' WHERE record_id='meeting-a';
+ BEGIN UPDATE public.convay_entity_records SET payload=payload||'{"unexpected_field":"changed"}' WHERE record_id='meeting-a';
+  RAISE EXCEPTION 'Scheduled content changed'; EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN UPDATE public.convay_entity_records SET payload=payload-'approval_status' WHERE record_id='meeting-a';
+  RAISE EXCEPTION 'Approved status removed'; EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN UPDATE public.convay_entity_records SET record_id='renamed' WHERE record_id='meeting-a';
+  RAISE EXCEPTION 'Governed identity changed'; EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN UPDATE public.convay_entity_records SET payload=payload||'{"meeting_date":"2030-01-01"}' WHERE record_id='meeting-a';
+  RAISE EXCEPTION 'Schedule changed without rescheduling'; EXCEPTION WHEN check_violation THEN NULL; END;
+ PERFORM set_config('request.jwt.claim.sub',maker::text,true);
+ UPDATE public.convay_entity_records SET payload=payload||'{"approval_status":"Rescheduled","meeting_date":"2030-01-01"}' WHERE record_id='meeting-a';
+ PERFORM set_config('request.jwt.claim.sub',b::text,true);
  BEGIN DELETE FROM public.convay_entity_records WHERE record_id='meeting-a';
   RAISE EXCEPTION 'Governed history deleted'; EXCEPTION WHEN check_violation THEN NULL; END;
  BEGIN UPDATE public.convay_entity_records SET payload=payload||'{"meeting_title":"Altered"}' WHERE record_id='meeting-a';
@@ -78,6 +91,8 @@ BEGIN
  UPDATE public.convay_entity_records SET payload=payload||'{"approval_status":"Rejected","rejection_reason":"Insufficient details"}'
   WHERE record_id='meeting-b';
  IF public.convay_meeting_workflow_status(t,'meeting-b')->>'state'<>'Rejected' THEN RAISE EXCEPTION 'Rejection missing'; END IF;
+ BEGIN UPDATE public.convay_entity_records SET payload=payload||'{"meeting_title":"Altered"}' WHERE record_id='meeting-b';
+  RAISE EXCEPTION 'Rejected content changed'; EXCEPTION WHEN check_violation THEN NULL; END;
  PERFORM set_config('request.jwt.claim.sub',outsider::text,true);
  BEGIN PERFORM public.convay_meeting_workflow_status(t,'meeting-a'); RAISE EXCEPTION 'Unprivileged read accepted';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
