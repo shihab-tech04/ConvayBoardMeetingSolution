@@ -44,6 +44,8 @@ function validateReadback(value: unknown): LiveAttendanceSnapshot {
       || !isNonnegativeInteger(value.attendanceRevision)
       || typeof value.requestId !== "string" || typeof value.attendanceId !== "string"
       || !isQuorum(value.quorum) || !isRecord(value.attendanceMap)
+      || (value.sessionId !== undefined && (typeof value.sessionId !== "string" || !value.sessionId))
+      || (value.tenantId !== undefined && value.tenantId !== null && typeof value.tenantId !== "string")
       || !Object.values(value.attendanceMap).every(isAttendanceStatus)) {
     throw new Error("The server did not return a complete attendance and quorum snapshot.");
   }
@@ -74,6 +76,13 @@ export async function readLiveAttendance(
   const snapshot = validateReadback(result);
   if (snapshot.meetingId !== meetingId || snapshot.participantId !== participantId) {
     throw new Error("Attendance readback belongs to another meeting or participant.");
+  }
+  // Legacy gateways omit scope fields. If a scoped gateway returns them, do
+  // not accept a response for a different session or tenant as this one.
+  if ((expectedSessionId && snapshot.sessionId !== undefined && snapshot.sessionId !== expectedSessionId)
+      || (expectedTenantId !== undefined && snapshot.tenantId !== undefined
+          && snapshot.tenantId !== expectedTenantId)) {
+    throw new Error("Attendance readback belongs to another session or tenant.");
   }
   return snapshot;
 }
