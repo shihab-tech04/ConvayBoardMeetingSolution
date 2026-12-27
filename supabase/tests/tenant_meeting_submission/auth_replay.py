@@ -86,8 +86,8 @@ def login(user):
     assert call("/auth/v1/user", token)["id"] == user["id"]
     return token
 
-def rpc(name, token, data, expected=(200,)):
-    return call("/rest/v1/rpc/" + name, token, data, expected=expected)
+def rpc(name, token, data, expected=(200,), service_call=False):
+    return call("/rest/v1/rpc/" + name, token, data, expected=expected, service_call=service_call)
 def rid():
     return str(uuid.uuid4())
 root = principal("root")
@@ -241,6 +241,7 @@ legacy_ops=[{"entity_key":"bms.meetings","action":"create","payload":{"id":legac
 assert rpc("convay_apply_meeting_submission",rt,{"p_request_id":legacy_req,"p_tenant_id":None,"p_ops":legacy_ops})["state"]=="committed"
 assert sql("SELECT count(*) FROM convay_private.scoped_meeting_insert_authority",tuples=True)=="0"
 assert sql("SELECT has_table_privilege('authenticated','convay_private.scoped_meeting_insert_authority','INSERT')",tuples=True)=="f"
+
 print("TENANT_MEETING_SUBMISSION_REAL_AUTH_PASS: exact tenant, scoped children, replay, denial and legacy compatibility",flush=True)
 
 # The workflow lane reuses this isolated real-Auth tenant and submission setup.
