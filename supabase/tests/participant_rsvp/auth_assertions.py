@@ -104,9 +104,15 @@ assert scheduled.get("approval_status")=="Scheduled", "Scheduling fixture reject
 # Ambiguous legacy roster identity must not leave a second eligible link behind.
 original_link_payload=next(op["payload"] for op in pt_ops
     if op["entity_key"]=="bms.meetingParticipantLinks" and op["payload"]["user_id"]==legacy["id"])
+def insert_duplicate_pt_roster_link(record_id, payload):
+    encoded=json.dumps({**payload,"id":record_id},separators=(",",":")).replace("'","''")
+    sql(f"""BEGIN;
+SET LOCAL session_replication_role=replica;
+INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
+VALUES ('bms.meetingParticipantLinks','{record_id}','{pt_tenant}','{root["id"]}','{encoded}'::jsonb);
+COMMIT;""")
 duplicate_link_id="local-pt-duplicate-link-"+rid()
-fixture_insert([("bms.meetingParticipantLinks",duplicate_link_id,
-    {**original_link_payload,"id":duplicate_link_id})],"'"+pt_tenant+"'")
+insert_duplicate_pt_roster_link(duplicate_link_id,original_link_payload)
 duplicate_assignment={**alt_args,"p_alternate_record_id":"ALT-"+rid(),
     "p_alternate_link_id":"MPL-"+rid(),"p_request_id":rid()}
 duplicate_link_denial=rpc("convay_assign_meeting_alternate",at,duplicate_assignment,expected=(400,))
@@ -160,8 +166,7 @@ revoke_args={"p_tenant_id":pt_tenant,"p_meeting_id":pt_meeting,
     "p_original_participant_id":pt_participant_ids[legacy['id']],"p_request_id":revoke_request}
 # Revocation also refuses an ambiguous legacy link before restoring eligibility.
 duplicate_link_id="local-pt-duplicate-link-"+rid()
-fixture_insert([("bms.meetingParticipantLinks",duplicate_link_id,
-    {**orig_link,"id":duplicate_link_id})],"'"+pt_tenant+"'")
+insert_duplicate_pt_roster_link(duplicate_link_id,orig_link)
 duplicate_revoke={**revoke_args,"p_request_id":rid()}
 duplicate_revoke_denial=rpc("convay_revoke_meeting_alternate",at,duplicate_revoke,expected=(400,))
 assert duplicate_revoke_denial["code"]=="23514"
