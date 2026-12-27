@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'supabase/tests/lifecycle_contracts/**'
+      - 'supabase/tests/mt2*_meeting.sql'
+      - 'supabase/migrations/20261227160000_convay_meeting_start_guard_null_fix.sql'
       - '.github/workflows/convay-lifecycle-contracts.yml'
   workflow_dispatch:
 permissions:
