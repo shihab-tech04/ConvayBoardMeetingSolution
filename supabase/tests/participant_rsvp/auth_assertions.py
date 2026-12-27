@@ -135,6 +135,7 @@ assert pt_alternate["id"] in roster_after_revoke, "Canonical roster rejected rev
 assert orig_after["proxy_status"]=="revoked" and orig_after["voting_eligible"] is True and orig_after["quorum_eligible"] is True
 assert alt_link_after["proxy_status"]=="revoked" and alt_link_after["voting_eligible"] is False and alt_link_after["quorum_eligible"] is False
 assert orig_participant_after["quorum_eligible"]=="Yes" and orig_participant_after["voting_eligible"]=="Yes"
+assert alt_after["quorum_eligible"]=="No" and alt_after["voting_eligible"]=="No"
 assert alt_after["alternate_status"]=="revoked"
 pt_alternate_token=login(pt_alternate)
 vote_id="LOCAL-REVOKED-PROXY-"+rid()
