@@ -110,9 +110,9 @@ export async function commitLiveAttendance(
     requestId: "lmatt_" + crypto.randomUUID().replace(/-/g, ""),
   };
   const receipt = await submitAndVerifyRegularAttendance(intent, {
-    submit: current => {
+    submit: async current => {
       assertCurrentScope();
-      return gateway({
+      const acknowledgement = await gateway({
         action: "commit",
         meetingId: current.meetingId,
         participantId: current.participantId,
@@ -125,6 +125,21 @@ export async function commitLiveAttendance(
           expectedTenantId: initial.tenantId ?? null,
         } : {}),
       });
+      // Scoped gateways may return scope on the command acknowledgement.
+      // Reject contradictory proof before starting the independent readback;
+      // legacy gateways omit both fields and remain supported.
+      if (isRecord(acknowledgement)) {
+        const session = acknowledgement.sessionId;
+        const tenant = acknowledgement.tenantId;
+        if ((session !== undefined && (typeof session !== "string" || !session
+              || (expectedSessionId !== undefined && session !== expectedSessionId)))
+            || (tenant !== undefined && tenant !== null && typeof tenant !== "string")
+            || (expectedSessionId !== undefined && tenant !== undefined
+                && tenant !== (initial.tenantId ?? null))) {
+          throw new Error("Attendance acknowledgement belongs to another session or tenant.");
+        }
+      }
+      return acknowledgement;
     },
     readback: (id, participant) => {
       assertCurrentScope();

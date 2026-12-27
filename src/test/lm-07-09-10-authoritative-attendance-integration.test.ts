@@ -195,6 +195,25 @@ describe("LM-07/09/10 authoritative online attendance gate", () => {
       .rejects.toThrow(/another session or tenant/);
   });
 
+  it.each([
+    { sessionId: "old-session", tenantId: "tenant-a" },
+    { sessionId: "session-1", tenantId: "tenant-b" },
+    { sessionId: 7, tenantId: "tenant-a" },
+    { sessionId: "session-1", tenantId: 7 },
+  ])("rejects contradictory command acknowledgement scope %j", async (scope) => {
+    const calls: string[] = [];
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (_path, init) => {
+      const request = JSON.parse(String(init?.body));
+      calls.push(request.action);
+      return reply(request.action === "readback"
+        ? { ...initial, sessionId: "session-1", tenantId: "tenant-a" }
+        : { ...receipt, ...scope, requestId: request.requestId });
+    });
+    await expect(commitLiveAttendance("MTG-1", "actor-1", "Present", "Online", () => true, "session-1"))
+      .rejects.toThrow(/acknowledgement belongs to another session or tenant/);
+    expect(calls).toEqual(["readback", "commit"]);
+  });
+
   it("never treats missing quorum data as success", async () => {
     vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async () =>
       reply({ ...initial, quorum: undefined }));
