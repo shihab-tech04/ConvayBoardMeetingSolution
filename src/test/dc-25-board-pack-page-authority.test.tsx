@@ -50,7 +50,7 @@ describe("DC-25 board-pack page respects server authority", () => {
 });
 
 describe("DC-21 safe board-pack draft entry", () => {
-  it("keeps exact approved field list and wires server ACK create/edit without enabling publication", () => {
+  it("keeps exact approved field list and wires authoritative create/edit without enabling publication", () => {
     const src = readFileSync("src/app/pages/agenda-documents/BoardPacksPage.tsx", "utf8");
     expect(src).toContain("formFields: BOARD_PACK_FORM_FIELDS");
     expect(src).toContain("onRowCreate: createDraft");
@@ -58,7 +58,10 @@ describe("DC-21 safe board-pack draft entry", () => {
     expect(src).toContain("dataLoading: Boolean(reg.loading)");
     expect(src).toContain("dataError: reg.error");
     expect(src).toContain("await reg.add(draft)");
-    expect(src).toContain("await reg.update(id, patch)");
+    expect(src).toContain("await persistBoardPackDraftUpdate(existing, patch,");
+    expect(src).toContain('convayAuth.registry<BoardPack>("bms.boardpacks", "update", record, revision)');
+    expect(src).toContain("return result.revision === revision + 1");
+    expect(src).not.toContain("await reg.update(id, patch)");
     expect(src).toContain("actor = await convayAuth.restore()");
     expect(src).toContain('enabled: false');
   });
