@@ -63,6 +63,9 @@ BEGIN
      ('Draft','Pending Approval','Revision Requested','Approved','Scheduled','Published') THEN
     RAISE EXCEPTION 'Alternate changes are available before the meeting starts' USING ERRCODE='23514';
   END IF;
+  IF lower(COALESCE(v_meeting.payload->>'allow_proxy_attendance','false')) NOT IN ('true','yes','1') THEN
+    RAISE EXCEPTION 'Meeting policy does not permit alternate attendance' USING ERRCODE='23514';
+  END IF;
   IF EXISTS (
     SELECT 1 FROM public.convay_entity_records v
     WHERE v.entity_key='bms.votes'
