@@ -370,7 +370,7 @@ describe("Convay Meeting Widget V3 — UX-G01..G13 Closure Verification", () => 
       </Provider>,
     );
     fireEvent.change(screen.getByLabelText("Assign Alternate For"), { target: { value: "PRT-202" } });
-    fireEvent.change(screen.getByLabelText("Alternate Name *"), { target: { value: "Advocate Selim" } });
+    fireEvent.change(screen.getByLabelText("Active Company Member Name or Email *"), { target: { value: "Advocate Selim" } });
     fireEvent.click(screen.getByRole("button", { name: /^Assign$/i }));
     await waitFor(() => expect(lifecycleMocks.assignAlternateAtomic).toHaveBeenCalledTimes(1));
     expect(lifecycleMocks.assignAlternateAtomic).toHaveBeenCalledWith(
