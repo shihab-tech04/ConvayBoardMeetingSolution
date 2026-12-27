@@ -248,20 +248,24 @@ pt_meeting="local-pt-invitation-"+rid()
 pt_link="local-pt-link-"+rid()
 pt_participant="local-pt-participant-"+rid()
 pt_rsvp="local-pt-rsvp-"+rid()
-pt_source=json.dumps([{"type":"individual","source_id":root["id"],"source_label":"Local Auth fixture"}],separators=(",",":"))
+pt_tenant=ta
+pt_user=a["id"]
+pt_request=rid()
+pt_source=json.dumps([{"type":"individual","source_id":pt_user,"source_label":"Local Auth fixture"}],separators=(",",":"))
 pt_meeting_payload={
     "id":pt_meeting,"meeting_id":pt_meeting,"meeting_title":"Participant acceptance fixture",
-    "approval_status":"Scheduled","organizer_user_id":root["id"],"secretary_user_id":root["id"],
-    "chairperson_user_id":root["id"]
+    "approval_status":"Scheduled","meeting_date":"2026-12-28","start_time":"10:00",
+    "time_zone":"Asia/Dhaka","organizer_user_id":pt_user,"secretary_user_id":pt_user,
+    "chairperson_user_id":pt_user,"request_id":pt_request
 }
 pt_link_payload={
-    "id":pt_link,"meeting_id":pt_meeting,"user_id":root["id"],"participant_type":"Member",
+    "id":pt_link,"meeting_id":pt_meeting,"user_id":pt_user,"participant_type":"Member",
     "attendance_requirement":"Optional","is_required":False,"quorum_eligible":False,
-    "voting_eligible":False,"selection_source_type":"individual","selection_source_id":root["id"],
+    "voting_eligible":False,"selection_source_type":"individual","selection_source_id":pt_user,
     "selection_sources_json":pt_source
 }
 pt_participant_payload={
-    "id":pt_participant,"participant_id":pt_participant,"meeting_id":pt_meeting,"user_id":root["id"],
+    "id":pt_participant,"participant_id":pt_participant,"meeting_id":pt_meeting,"user_id":pt_user,
     "role":"Member","attendance_requirement":"Optional","quorum_eligible":"No",
     "voting_eligible":"No","rsvp_status":"Pending"
 }
@@ -269,32 +273,36 @@ pt_rsvp_payload={
     "id":pt_rsvp,"rsvp_id":pt_rsvp,"meeting_id":pt_meeting,"participant_id":pt_participant,
     "response":"Pending"
 }
-def insert_legacy_fixture(entity, record_id, payload):
-    body=json.dumps(payload,separators=(",",":")).replace("'","''")
-    sql(f"""INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
-VALUES('{entity}', '{record_id}', NULL, '{root["id"]}', '{body}'::jsonb);""")
+pt_ops=[
+    {"entity_key":"bms.meetings","action":"create","payload":pt_meeting_payload},
+    {"entity_key":"bms.meetingParticipantLinks","action":"create","payload":pt_link_payload},
+    {"entity_key":"bms.participants","action":"create","payload":pt_participant_payload},
+    {"entity_key":"bms.rsvp","action":"create","payload":pt_rsvp_payload}
+]
+created=rpc("convay_apply_scoped_meeting_submission",at,{
+    "p_request_id":pt_request,"p_tenant_id":pt_tenant,"p_ops":pt_ops
+})
+assert created["state"]=="committed" and created["batch_size"]==4
 sql("INSERT INTO convay_private.meeting_invitation_adapters(provider_key,enabled) VALUES ('local-fixture',true);")
-insert_legacy_fixture("bms.meetings",pt_meeting,pt_meeting_payload)
-insert_legacy_fixture("bms.meetingParticipantLinks",pt_link,pt_link_payload)
-insert_legacy_fixture("bms.participants",pt_participant,pt_participant_payload)
-insert_legacy_fixture("bms.rsvp",pt_rsvp,pt_rsvp_payload)
 
 def premeeting(token, action, request_id=None, payload=None, expected=(200,)):
     return rpc("convay_premeeting_manage",token,{
-        "p_action":action,"p_tenant_id":None,"p_record_id":pt_meeting,
+        "p_action":action,"p_tenant_id":pt_tenant,"p_record_id":pt_meeting,
         "p_request_id":request_id,"p_payload":payload or {}
     },expected=expected)
 
-pt_queue_payload={"meeting_revision":"1","user_ids":[root["id"]]}
+meeting_state=premeeting(at,"read_invitations",None,{})
+assert meeting_state["meeting_revision"]==1
+pt_queue_payload={"meeting_revision":str(meeting_state["meeting_revision"]),"user_ids":[pt_user]}
 pt_queue_id=rid()
-queued=premeeting(rt,"queue",pt_queue_id,pt_queue_payload)
+queued=premeeting(at,"queue",pt_queue_id,pt_queue_payload)
 assert queued["provider_configured"] is True and len(queued["items"])==1
 outbox_id=queued["items"][0]["id"]
 assert queued["items"][0]["state"]=="queued"
-queue_replay=premeeting(rt,"queue",pt_queue_id,pt_queue_payload)
+queue_replay=premeeting(at,"queue",pt_queue_id,pt_queue_payload)
 assert queue_replay["replayed"] is True and queue_replay["items"][0]["id"]==outbox_id
 # A new request for the same meeting revision and recipient reuses the same invitation.
-queue_again=premeeting(rt,"queue",rid(),pt_queue_payload)
+queue_again=premeeting(at,"queue",rid(),pt_queue_payload)
 assert queue_again["items"][0]["id"]==outbox_id
 assert sql(f"SELECT count(*) FROM convay_private.meeting_invitation_outbox WHERE id='{outbox_id}';",tuples=True)=="1"
 
@@ -305,8 +313,8 @@ failed=rpc("convay_premeeting_delivery_worker",service,{
     "p_payload":{"id":outbox_id,"lease_id":claim["lease_id"],"state":"failed","failure_code":"fixture_transient"}
 },service_call=True)
 assert failed["state"]=="failed"
-retried=premeeting(rt,"retry",rid(),{
-    "meeting_revision":"1","outbox_id":outbox_id,"revision":str(failed["revision"])
+retried=premeeting(at,"retry",rid(),{
+    "meeting_revision":str(meeting_state["meeting_revision"]),"outbox_id":outbox_id,"revision":str(failed["revision"])
 })
 assert retried["state"]=="queued"
 claim=rpc("convay_premeeting_delivery_worker",service,{"p_action":"claim","p_provider":"local-fixture","p_payload":{}},service_call=True)
@@ -316,23 +324,24 @@ sent=rpc("convay_premeeting_delivery_worker",service,{
     "p_payload":{"id":outbox_id,"lease_id":claim["lease_id"],"state":"sent","provider_message_id":"local-fixture-message-"+rid()}
 },service_call=True)
 assert sent["state"]=="sent"
-response=premeeting(rt,"respond",rid(),{
-    "meeting_revision":"1","rsvp_revision":"1","response":"Accepted"
+response=premeeting(at,"respond",rid(),{
+    "meeting_revision":str(meeting_state["meeting_revision"]),"rsvp_revision":"1","response":"Accepted"
 })
 assert response["response"]=="Accepted"
-readback=premeeting(rt,"read_my_rsvp",None,{})
+readback=premeeting(at,"read_my_rsvp",None,{})
 assert readback["response"]=="Accepted" and readback["rsvp_revision"]==2
-invitations=premeeting(rt,"read_invitations",None,{})
+invitations=premeeting(at,"read_invitations",None,{})
 assert invitations["provider_configured"] is True and len(invitations["items"])==1
 assert invitations["items"][0]["id"]==outbox_id and invitations["items"][0]["state"]=="sent"
-# Authenticated actors cannot inspect a legacy meeting outside their allowed scope.
-premeeting(at,"read_invitations",None,{},expected=(401,403))
-forged=premeeting(rt,"respond",rid(),{
-    "meeting_revision":"1","rsvp_revision":"2","response":"Tentative","user_id":a["id"]
+# A tenant member outside this company's scope cannot read the invitation.
+premeeting(bt,"read_invitations",None,{},expected=(401,403))
+forged=premeeting(at,"respond",rid(),{
+    "meeting_revision":str(meeting_state["meeting_revision"]),"rsvp_revision":"2",
+    "response":"Tentative","user_id":b["id"]
 },expected=(400,403))
 assert forged.get("code") in ("42501","PGRST301","PGRST302")
-stale=premeeting(rt,"respond",rid(),{
-    "meeting_revision":"1","rsvp_revision":"1","response":"Tentative"
+stale=premeeting(at,"respond",rid(),{
+    "meeting_revision":str(meeting_state["meeting_revision"]),"rsvp_revision":"1","response":"Tentative"
 },expected=(400,409))
 assert stale.get("code")=="40001"
 print("PREMEETING_LOCAL_AUTH_INVITATION_RETRY_RSVP_AND_DENIAL_PASS",flush=True)
