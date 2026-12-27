@@ -59,6 +59,16 @@ BEGIN
  BEGIN
   DELETE FROM public.convay_entity_records WHERE record_id='d-2';
   RAISE EXCEPTION 'Draft downgrade permitted purge'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,payload,created_by)
+ VALUES ('bms.meetings','draft-meeting',t,'{"meeting_id":"draft-meeting","approval_status":"Draft"}',auth.uid()),
+ ('bms.participants','draft-participant',t,'{"meeting_id":"draft-meeting"}',auth.uid());
+ DELETE FROM public.convay_entity_records WHERE record_id='draft-participant';
+ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,payload,created_by)
+ VALUES('bms.participants','draft-participant-2',t,'{"meeting_id":"draft-meeting"}',auth.uid());
+ UPDATE public.convay_entity_records SET payload=payload||'{"approval_status":"Pending Approval"}' WHERE record_id='draft-meeting';
+ BEGIN
+  DELETE FROM public.convay_entity_records WHERE record_id='draft-participant-2';
+  RAISE EXCEPTION 'Submitted meeting child purged'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  DELETE FROM public.convay_entity_records WHERE record_id='draft-1';
  INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,payload,created_by)
  VALUES('bms.documents','draft-1',t,'{"approval_status":"Approved"}',auth.uid());

@@ -30,7 +30,7 @@ CREATE TABLE convay_private.governance_control_receipts (
 -- Once a record leaves Draft, its retention protection cannot be downgraded.
 CREATE TABLE convay_private.retention_record_origins (
  tenant_id uuid NOT NULL, entity_key text NOT NULL, record_id text NOT NULL,
- draft_deletable boolean NOT NULL, PRIMARY KEY(tenant_id,entity_key,record_id)
+ draft_deletable boolean NOT NULL, draft_parent_id text, PRIMARY KEY(tenant_id,entity_key,record_id)
 );
 CREATE TABLE convay_private.retention_document_disposals (
  storage_path text PRIMARY KEY, tenant_id uuid NOT NULL, document_id text NOT NULL,
@@ -351,9 +351,17 @@ BEGIN
      IS DISTINCT FROM (OLD.payload->'meeting_id',OLD.payload->'related_meeting',OLD.payload->'source_meeting',OLD.payload->'doc_id',
       OLD.payload->'document_id',OLD.payload->'agenda_id',OLD.payload->'resolution_id') THEN
     RAISE EXCEPTION 'Held record scope cannot change' USING errcode='42501'; END IF;
-   IF NEW.payload->>'approval_status' IS DISTINCT FROM 'Draft' THEN
+   IF (OLD.entity_key IN ('bms.meetings','bms.minutes','bms.resolutions','bms.documents')
+       AND NEW.payload->>'approval_status' IS DISTINCT FROM 'Draft')
+      OR NEW.payload->'meeting_id' IS DISTINCT FROM OLD.payload->'meeting_id' THEN
     UPDATE convay_private.retention_record_origins SET draft_deletable=false
      WHERE tenant_id=OLD.tenant_id AND entity_key=OLD.entity_key AND record_id=OLD.record_id AND draft_deletable;
+   END IF;
+   IF OLD.entity_key='bms.meetings' AND NEW.payload->>'approval_status' IS DISTINCT FROM 'Draft' THEN
+    UPDATE convay_private.retention_record_origins o SET draft_deletable=false
+     FROM public.convay_entity_records child WHERE o.tenant_id=OLD.tenant_id
+      AND o.entity_key=child.entity_key AND o.record_id=child.record_id AND child.tenant_id=OLD.tenant_id
+      AND child.payload->>'meeting_id' IN (OLD.record_id,OLD.payload->>'meeting_id') AND o.draft_deletable;
    END IF;
    RETURN NEW;
   END IF;
@@ -383,9 +391,18 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $$
 BEGIN
  IF NEW.tenant_id IS NOT NULL AND convay_private.retention_entity_type(NEW.entity_key) IS NOT NULL THEN
   INSERT INTO convay_private.retention_record_origins VALUES(NEW.tenant_id,NEW.entity_key,NEW.record_id,
-   NEW.entity_key IN ('bms.meetings','bms.minutes','bms.resolutions','bms.documents')
+   (NEW.entity_key IN ('bms.meetings','bms.minutes','bms.resolutions','bms.documents')
     AND coalesce(NEW.payload->>'approval_status'='Draft',false))
-  ON CONFLICT(tenant_id,entity_key,record_id) DO UPDATE SET draft_deletable=false;
+   OR (NEW.entity_key NOT IN ('bms.meetings','bms.minutes','bms.resolutions','bms.documents')
+    AND EXISTS(SELECT 1 FROM public.convay_entity_records m JOIN convay_private.retention_record_origins o
+      ON (o.tenant_id,o.entity_key,o.record_id)=(m.tenant_id,m.entity_key,m.record_id)
+     WHERE m.tenant_id=NEW.tenant_id AND m.entity_key='bms.meetings' AND o.draft_deletable
+      AND NEW.payload->>'meeting_id' IN (m.record_id,m.payload->>'meeting_id'))),
+   CASE WHEN NEW.entity_key NOT IN ('bms.meetings','bms.minutes','bms.resolutions','bms.documents')
+    THEN NEW.payload->>'meeting_id' ELSE NULL END)
+  ON CONFLICT(tenant_id,entity_key,record_id) DO UPDATE SET draft_deletable=
+   retention_record_origins.draft_deletable AND excluded.draft_deletable
+   AND retention_record_origins.draft_parent_id IS NOT DISTINCT FROM excluded.draft_parent_id;
  END IF;
  RETURN NEW;
 END $$;
