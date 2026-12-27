@@ -95,7 +95,7 @@ export function RSVPManagementPage() {
           const queued = await preMeetingRpcService.managePreMeeting({
             action: "queue",
             ...scope,
-            requestId,
+            requestId: crypto.randomUUID(),
             payload: { meeting_revision: roster.data.revision, user_ids: [userId] },
           });
           if (queued.status !== "ok") throw new Error(queued.reason);
