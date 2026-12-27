@@ -8,6 +8,7 @@ on:
       - 'supabase/migrations/20261227050000_convay_frozen_pack_authority.sql'
       - 'supabase/migrations/20261227060000_convay_board_pack_lifecycle.sql'
       - 'supabase/tests/tenant_meeting_submission/**'
+      - 'supabase/tests/participant_rsvp/**'
       - '.github/workflows/convay-tenant-meeting-submission.yml'
   workflow_dispatch:
 permissions:
@@ -48,8 +49,8 @@ jobs:
           supabase start > "$RUNNER_TEMP/convay-local-start.log" 2>&1
           supabase status -o env > "$RUNNER_TEMP/convay-local.env"
           chmod 600 "$RUNNER_TEMP/convay-local.env"
-      - name: Replay current migrations and test scoped meeting submission authority
-        run: python3 supabase/tests/tenant_meeting_submission/auth_replay.py "$RUNNER_TEMP/convay-local.env"
+      - name: Replay current migrations and test scoped submission plus participant RSVP
+        run: python3 supabase/tests/participant_rsvp/auth_replay.py "$RUNNER_TEMP/convay-local.env"
       - name: Stop isolated services and remove ephemeral credentials
         if: always()
         run: |
