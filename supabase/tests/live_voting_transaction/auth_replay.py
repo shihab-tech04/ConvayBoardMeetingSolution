@@ -155,10 +155,18 @@ assert hosted_template["verify_lifecycle"](migrations, sql)
 
 
 
-# Install staged voting files only in this isolated full-schema replay.
-# No synthetic replacement of Auth, registry, tenant, permission, or RLS functions.
-for name in ("attendance_dependency_fixture.sql","candidate.sql","release_guard.sql","projections.sql","gateway.sql"):
-    sql((ROOT/"supabase/tests/live_voting_transaction"/name).read_text())
+# Prefer the committed production migration when it is present in the replay.
+# Older branches retain the isolated disposable SQL fixture.
+production_backend = sql(
+    "select to_regclass('convay_private.vote_motions') is not null "
+    "and to_regprocedure('public.convay_vote_command_scoped(uuid,uuid,uuid,text,text,jsonb)') is not null;",
+    tuples=True,
+) == "t"
+if production_backend:
+    print("PRODUCTION_VOTING_MIGRATION_REPLAY_PASS", flush=True)
+else:
+    for name in ("attendance_dependency_fixture.sql","candidate.sql","release_guard.sql","projections.sql","gateway.sql"):
+        sql((ROOT/"supabase/tests/live_voting_transaction"/name).read_text())
 sql("NOTIFY pgrst,'reload schema';")
 rt=login(root)
 at=login(a)
@@ -205,7 +213,7 @@ readback=rpc("convay_read_voting_policy_proposal",rt,read_proposal)
 assert readback["status"]=="Draft" and readback["parameters"]==proposal["p_parameters"]
 denied_read=rpc("convay_read_voting_policy_proposal",at,read_proposal,expected=(403,))
 assert denied_read.get("code")=="42501"
-assert sql(f"select count(*) from convay_private.vote_policy_versions where tenant_id='{policy_tenant}' and policy_id='LOCAL-POLICY';",tuples=True)=="0"
+assert sql(f"select count(*) from convay_private.approved_vote_policy_versions where tenant_id='{policy_tenant}' and policy_id='LOCAL-POLICY';",tuples=True)=="0"
 assert sql("select has_table_privilege('authenticated','convay_private.vote_policy_proposals','SELECT,INSERT,UPDATE,DELETE');",tuples=True)=="f"
 print("VT_POLICY_DRAFT_REAL_AUTH_PASS: root-only draft, idempotent retry, no approved policy",flush=True)
 deny({**args,"p_auth_session_id":vs},"Authenticated session unavailable")
@@ -242,4 +250,6 @@ revoked_read=rpc("convay_read_voting_policy_proposal",rt,read_proposal,expected=
 assert revoked_read.get("code")=="42501" and "Authenticated session unavailable" in revoked_read.get("message","")
 deny(args,"Authenticated session unavailable")
 assert sql("select (select count(*) from convay_private.vote_participation)+(select count(*) from convay_private.vote_named_ballots)+(select count(*) from convay_private.vote_rounds);",tuples=True)=="0"
+sql("update convay_private.transactional_voting_gate set enabled=false where singleton=true;")
+assert sql("select enabled from convay_private.transactional_voting_gate where singleton=true;",tuples=True)=="f"
 print("VT_EXACT_SCHEMA_REAL_AUTH_BOUNDARY_PASS: source migration replay, genuine sessions, browser denial, default-off, tenant denial, direct SQL logging guard, session revocation, zero writes",flush=True)

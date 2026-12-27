@@ -25,11 +25,31 @@ INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,payload,
  ('bms.meetingAgendaLinks','{link_id}','{ta}',jsonb_build_object('meeting_id','{meeting_id}','agenda_id','{agenda_id}'),'{a['id']}');
 COMMIT;
 """)
-# The staged voting schema exists only in this disposable database. Seed a
-# closed, passed synthetic round to verify the resolution source join.
-sql((root_path/"supabase/tests/live_voting_transaction/candidate.sql").read_text())
+# Seed one synthetic closed, passed round to verify the resolution source join.
+# If the production voting migration is present, use its real schema. The fixture
+# bypasses only the policy foreign key in this isolated database; no public vote
+# command or policy-issuance path is exercised here.
 motion,round_id,foreign_round=rid(),rid(),rid()
-sql(f"""
+production_voting=sql(
+    "select to_regclass('convay_private.approved_vote_policy_versions') is not null "
+    "and to_regclass('convay_private.vote_rounds') is not null;",
+    tuples=True,
+)=="t"
+if production_voting:
+    sql(f"""
+BEGIN;
+SET LOCAL session_replication_role=replica;
+INSERT INTO convay_private.vote_motions(tenant_id,meeting_id,session_id,motion_id,agenda_id,title,wording,proposer,create_request)
+ VALUES ('{ta}','{meeting_id}','fixture-session','{motion}','{agenda_id}','Motion','Fixture wording','{a['id']}','fixture_motion_001');
+INSERT INTO convay_private.vote_rounds(tenant_id,motion_id,round_id,round_number,meeting_id,session_id,policy_id,policy_version,
+ state,opened_by,open_request,closed_by,close_request,closed_at,electorate_count,for_count,outcome)
+ VALUES ('{ta}','{motion}','{round_id}',1,'{meeting_id}','fixture-session','fixture-outcome',1,
+ 'Closed','{a['id']}','fixture_open_001','{reviewer['id']}','fixture_close_001',clock_timestamp(),1,1,'Passed');
+COMMIT;
+""")
+else:
+    sql((root_path/"supabase/tests/live_voting_transaction/candidate.sql").read_text())
+    sql(f"""
 BEGIN;
 INSERT INTO convay_private.vote_policy_versions VALUES
  ('{ta}','fixture-outcome',1,'Open',1,2,'decisive','gt',1,false,false,true,false,true,'SYNTHETIC-ONLY');

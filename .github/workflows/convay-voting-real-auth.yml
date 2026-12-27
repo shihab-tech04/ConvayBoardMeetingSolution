@@ -48,6 +48,8 @@ jobs:
           chmod 600 "$RUNNER_TEMP/convay-local.env"
       - name: Replay current migrations and verify real Auth ballot authority
         run: python3 supabase/tests/live_voting_transaction/auth_replay.py "$RUNNER_TEMP/convay-local.env"
+      - name: Verify production voting schema and default-off gate
+        run: python3 supabase/tests/live_voting_transaction/production_schema_assertions.py
       - name: Stop isolated services and remove ephemeral credentials
         if: always()
         run: |
