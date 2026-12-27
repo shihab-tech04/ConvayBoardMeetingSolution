@@ -255,7 +255,7 @@ pt_source=json.dumps([{"type":"individual","source_id":pt_user,"source_label":"L
 pt_meeting_payload={
     "id":pt_meeting,"meeting_id":pt_meeting,"meeting_title":"Participant acceptance fixture",
     "approval_status":"Pending Approval","meeting_date":"2026-12-28","start_time":"10:00",
-    "time_zone":"Asia/Dhaka","organizer_user_id":pt_user,"secretary_user_id":pt_user,
+    "end_time":"11:00","time_zone":"Asia/Dhaka","organizer_user_id":pt_user,"secretary_user_id":pt_user,
     "chairperson_user_id":pt_user,"request_id":pt_request
 }
 pt_link_payload={
