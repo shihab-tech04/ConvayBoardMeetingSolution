@@ -24,11 +24,13 @@ DECLARE
   v_meeting public.convay_entity_records%ROWTYPE;
   v_original public.convay_entity_records%ROWTYPE;
   v_original_link public.convay_entity_records%ROWTYPE;
+  v_original_rsvp public.convay_entity_records%ROWTYPE;
   v_existing public.convay_entity_records%ROWTYPE;
   v_alternate_user uuid;
   v_alternate_name text;
   v_alternate_email text;
   v_alternate_rsvp_id text;
+  v_original_rsvp_count integer;
   v_matches integer;
   v_original_user uuid;
   v_quorum boolean;
@@ -112,6 +114,26 @@ BEGIN
   END IF;
   IF lower(COALESCE(v_original_link.payload->>'allow_proxy','false')) NOT IN ('true','yes','1') THEN
     RAISE EXCEPTION 'This participant has not permitted an alternate' USING ERRCODE='42501';
+  END IF;
+
+  SELECT count(*) INTO v_original_rsvp_count
+  FROM public.convay_entity_records r
+  WHERE r.entity_key='bms.rsvp'
+    AND r.tenant_id IS NOT DISTINCT FROM p_tenant_id
+    AND r.payload->>'meeting_id'=p_meeting_id
+    AND r.payload->>'participant_id'=p_original_participant_id;
+  IF v_original_rsvp_count>1 THEN
+    RAISE EXCEPTION 'Original participant RSVP is ambiguous' USING ERRCODE='23514';
+  END IF;
+  IF v_original_rsvp_count=1 THEN
+    SELECT * INTO v_original_rsvp
+    FROM public.convay_entity_records r
+    WHERE r.entity_key='bms.rsvp'
+      AND r.tenant_id IS NOT DISTINCT FROM p_tenant_id
+      AND r.payload->>'meeting_id'=p_meeting_id
+      AND r.payload->>'participant_id'=p_original_participant_id
+    FOR UPDATE NOWAIT;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Original participant RSVP changed' USING ERRCODE='40001'; END IF;
   END IF;
 
   SELECT count(*),
@@ -230,6 +252,8 @@ BEGIN
     'proxy_request_id',p_request_id::text,
     'proxy_original_voting_eligible',v_voting,
     'proxy_original_quorum_eligible',v_quorum,
+    'proxy_original_rsvp_id',CASE WHEN v_original_rsvp_count=1 THEN v_original_rsvp.record_id ELSE NULL END,
+    'proxy_original_rsvp_payload',CASE WHEN v_original_rsvp_count=1 THEN v_original_rsvp.payload ELSE NULL END,
     'voting_eligible',false,
     'quorum_eligible',false
   )
@@ -257,6 +281,21 @@ BEGIN
     AND p.record_id=v_original.record_id
     AND p.tenant_id IS NOT DISTINCT FROM p_tenant_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'Original participant changed' USING ERRCODE='40001'; END IF;
+
+  IF v_original_rsvp_count=1 THEN
+    UPDATE public.convay_entity_records r
+    SET payload=r.payload || jsonb_build_object(
+      'response','Proxy',
+      'response_date',to_char(current_date,'YYYY-MM-DD'),
+      'proxy_nominee',v_alternate_name,
+      'proxy_assignment_request_id',p_request_id::text
+    )
+    WHERE r.entity_key='bms.rsvp'
+      AND r.record_id=v_original_rsvp.record_id
+      AND r.tenant_id IS NOT DISTINCT FROM p_tenant_id
+      AND r.payload=v_original_rsvp.payload;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Original participant RSVP changed during alternate assignment' USING ERRCODE='40001'; END IF;
+  END IF;
 
   INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
   VALUES('bms.participants',p_alternate_record_id,p_tenant_id,v_actor,v_payload);
@@ -343,6 +382,9 @@ DECLARE
   v_original_link public.convay_entity_records%ROWTYPE;
   v_alternate public.convay_entity_records%ROWTYPE;
   v_alternate_link public.convay_entity_records%ROWTYPE;
+  v_original_rsvp public.convay_entity_records%ROWTYPE;
+  v_original_rsvp_payload jsonb;
+  v_original_rsvp_id text;
   v_matches integer;
   v_original_voting boolean;
   v_original_quorum boolean;
@@ -436,6 +478,39 @@ BEGIN
 
   v_original_voting:=lower(COALESCE(v_original_link.payload->>'proxy_original_voting_eligible','false')) IN ('true','yes','1');
   v_original_quorum:=lower(COALESCE(v_original_link.payload->>'proxy_original_quorum_eligible','false')) IN ('true','yes','1');
+
+  v_original_rsvp_id:=NULLIF(v_original_link.payload->>'proxy_original_rsvp_id','');
+  v_original_rsvp_payload:=v_original_link.payload->'proxy_original_rsvp_payload';
+  IF v_original_rsvp_id IS NOT NULL THEN
+    IF jsonb_typeof(v_original_rsvp_payload)<>'object' THEN
+      RAISE EXCEPTION 'Original participant RSVP snapshot is unavailable' USING ERRCODE='23514';
+    END IF;
+    SELECT * INTO v_original_rsvp
+    FROM public.convay_entity_records r
+    WHERE r.entity_key='bms.rsvp'
+      AND r.record_id=v_original_rsvp_id
+      AND r.tenant_id IS NOT DISTINCT FROM p_tenant_id
+      AND r.payload->>'meeting_id'=p_meeting_id
+      AND r.payload->>'participant_id'=p_original_participant_id
+    FOR UPDATE NOWAIT;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Original participant RSVP is unavailable' USING ERRCODE='23514'; END IF;
+    IF v_original_rsvp.payload->>'proxy_assignment_request_id'=v_original_link.payload->>'proxy_request_id' THEN
+      IF v_original_rsvp.payload->>'response'='Proxy' THEN
+        UPDATE public.convay_entity_records r
+        SET payload=v_original_rsvp_payload
+        WHERE r.entity_key='bms.rsvp' AND r.record_id=v_original_rsvp_id
+          AND r.tenant_id IS NOT DISTINCT FROM p_tenant_id
+          AND r.payload=v_original_rsvp.payload;
+      ELSE
+        UPDATE public.convay_entity_records r
+        SET payload=r.payload-'proxy_nominee'-'proxy_assignment_request_id'
+        WHERE r.entity_key='bms.rsvp' AND r.record_id=v_original_rsvp_id
+          AND r.tenant_id IS NOT DISTINCT FROM p_tenant_id
+          AND r.payload=v_original_rsvp.payload;
+      END IF;
+      IF NOT FOUND THEN RAISE EXCEPTION 'Original participant RSVP changed during alternate revocation' USING ERRCODE='40001'; END IF;
+    END IF;
+  END IF;
 
   UPDATE public.convay_entity_records l
   SET payload=l.payload || jsonb_build_object(
