@@ -249,7 +249,8 @@ sql(f"""
 INSERT INTO public.user_profiles(user_id,username,display_name,account_role,account_status,email)
 VALUES ('{pt_secretary["id"]}','pt-secretary','Local Participant Secretary','user','active','{pt_secretary["email"]}');
 INSERT INTO public.convay_user_roles(user_id,role_id,assigned_by)
-VALUES ('{pt_secretary["id"]}','{role}','{root["id"]}');
+VALUES ('{legacy["id"]}','{role}','{root["id"]}'),
+       ('{pt_secretary["id"]}','{role}','{root["id"]}');
 """)
 pt_secretary_token=login(pt_secretary)
 pt_tenant=ta
