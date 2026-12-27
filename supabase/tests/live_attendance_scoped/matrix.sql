@@ -36,10 +36,19 @@ begin
  ra:=public.convay_commit_live_attendance_scoped(ua,'MTG-SHARED',ua::text,'Present',0,'same_request_00000001',true,'Online',a,'SES-A');
  rb:=public.convay_commit_live_attendance_scoped(ub,'MTG-SHARED',ub::text,'Present',0,'same_request_00000001',true,'Online',b,'SES-B');
  if ra#>>'{quorum,met}'<>'true' or rb#>>'{quorum,met}'<>'true' then raise exception 'Tenant quorum calculation failed';end if;
+ if ra->>'attendanceMode'<>'Online' then raise exception 'Attendance mode missing from command receipt';end if;
+ if public.convay_commit_live_attendance_scoped(ua,'MTG-SHARED',ua::text,'Present',0,'same_request_00000001',true,'Online',a,'SES-A') is distinct from ra then
+   raise exception 'Exact company command replay changed receipt';end if;
+ begin
+   perform public.convay_commit_live_attendance_scoped(ua,'MTG-SHARED',ua::text,'Present',0,'same_request_00000001',true,'In-Person',a,'SES-A');
+   raise exception 'Replayed command with changed mode accepted';
+ exception when unique_violation then null;end;
  if (select count(*) from convay_private.live_quorum_snapshots where meeting_id='MTG-SHARED')<>2 then raise exception 'Tenant snapshot collision';end if;
  if (select count(*) from convay_private.live_attendance_commands where request_id='same_request_00000001')<>2 then raise exception 'Tenant request collision';end if;
  ra:=public.convay_read_live_attendance_scoped(ua,'MTG-SHARED',ua::text,a,'SES-A');
  if not (ra->'attendanceMap' ? ua::text) or ra->'attendanceMap' ? ub::text then raise exception 'Foreign attendance leaked';end if;
+ if ra->>'attendanceMode'<>'Online' or (ra->>'releaseEnabled')::boolean is distinct from true then
+   raise exception 'Scoped readback omitted mode or release state';end if;
  prev_revision:=(ra->>'attendanceRevision')::bigint;
  prev_b_revision:=(rb#>>'{quorum,revision}')::bigint;
  begin
