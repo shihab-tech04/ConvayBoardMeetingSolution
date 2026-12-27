@@ -48,6 +48,11 @@ begin
   if p_meeting_id is null or p_meeting_id !~ '^[A-Za-z0-9_-]{1,180}$' then
     raise exception 'Invalid meeting identity' using errcode='22023';
   end if;
+  -- A company-scoped command must bind to the caller's intended session.
+  -- The existing null-tenant RPC wrapper may omit it for legacy meetings.
+  if p_tenant_id is not null and (p_session_id is null or p_session_id = '') then
+    raise exception 'Company meeting session is required' using errcode='22023';
+  end if;
   begin
     select * into strict m from public.convay_entity_records x
       where x.entity_key='bms.meetings' and x.tenant_id is not distinct from p_tenant_id

@@ -34,6 +34,18 @@ begin
  prev_revision:=(ra->>'attendanceRevision')::bigint;
  prev_b_revision:=(rb#>>'{quorum,revision}')::bigint;
  begin
+   perform public.convay_read_live_attendance_scoped(ua,'MTG-SHARED',ua::text,a,null);
+   raise exception 'Company read without session accepted';
+ exception when invalid_parameter_value then null;end;
+ begin
+   perform public.convay_commit_live_attendance_scoped(ua,'MTG-SHARED',ua::text,'Present',prev_revision,'missing_session_0001',true,'Online',a,null);
+   raise exception 'Company commit without session accepted';
+ exception when invalid_parameter_value then null;end;
+ begin
+   perform public.convay_read_live_attendance_scoped(ua,'MTG-SHARED',ua::text,a,'');
+   raise exception 'Company read with empty session accepted';
+ exception when invalid_parameter_value then null;end;
+ begin
    perform public.convay_read_live_attendance_scoped(ua,'MTG-SHARED',ub::text,b,'SES-B');
    raise exception 'Foreign tenant read accepted';
  exception when insufficient_privilege then null;end;
