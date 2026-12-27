@@ -16,6 +16,7 @@ import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { RSVP_FORM_FIELDS } from "../boardMeetingFormFields";
 import { patchFormOptions } from "../../utils/patchFormOptions";
 import { meetingRegisterSourceState } from "./meetingRegisterReadiness";
+import { entityWorkspace } from "../../hooks/entityRecordScope";
 import { isRSVPParticipantActor } from "./rsvpIdentity";
 import { AppModal } from "../../components/modals/AppModal";
 import { PrimaryButton } from "../../components/buttons/PrimaryButton";
@@ -56,13 +57,16 @@ export function RSVPManagementPage() {
     if (!meeting) throw new Error("The meeting is unavailable. Refresh and retry.");
     const recordId = String(meeting.id ?? "").trim();
     if (!recordId) throw new Error("The meeting record ID is unavailable. Refresh and retry.");
-    const tenantValue = (meeting as unknown as Record<string, unknown>).tenant_id;
-    return { recordId, tenantId: typeof tenantValue === "string" ? tenantValue : null };
+    const tenantId = entityWorkspace(meeting);
+    if (tenantId === undefined) throw new Error("The meeting company scope is unavailable. Refresh and retry.");
+    return { recordId, tenantId };
   };
 
-  const resolveAssignedUserId = (meetingId: string, participantId: string) => {
+  const resolveAssignedUserId = (meetingId: string, participantId: string, tenantId: string | null) => {
     const participant = participantReg.items.find(item =>
-      String(item.meeting_id ?? "") === meetingId && String(item.participant_id ?? "") === participantId,
+      String(item.meeting_id ?? "") === meetingId &&
+      String(item.participant_id ?? "") === participantId &&
+      entityWorkspace(item) === tenantId,
     );
     const userId = typeof participant?.user_id === "string" ? participant.user_id.trim() : "";
     if (!userId) throw new Error("This participant has no verified account linked to the meeting roster.");
@@ -78,7 +82,7 @@ export function RSVPManagementPage() {
       inFlight.current = true;
       try {
         const scope = resolveMeetingRpcScope(meetingId);
-        const userId = resolveAssignedUserId(meetingId, participantId);
+        const userId = resolveAssignedUserId(meetingId, participantId, scope.tenantId);
         if (actionId === "send_invitation") {
           const roster = await preMeetingRpcService.readRoster(scope);
           if (roster.status !== "ok") throw new Error(roster.reason);
@@ -137,7 +141,8 @@ export function RSVPManagementPage() {
     }
 
     if (actionId === "record_response") {
-      setResponseChoice(String(row.response ?? "Accepted") || "Accepted");
+      const existingResponse = String(row.response ?? "");
+      setResponseChoice(["Accepted", "Declined", "Tentative"].includes(existingResponse) ? existingResponse : "Accepted");
       setReasonInput(String(row.decline_reason && row.decline_reason !== "—" ? row.decline_reason : ""));
       setAlternateInput(String(row.proxy_nominee && row.proxy_nominee !== "—" ? row.proxy_nominee : ""));
       setModalError("");
@@ -335,7 +340,6 @@ export function RSVPManagementPage() {
                   <option value="Accepted">Accepted</option>
                   <option value="Declined">Declined</option>
                   <option value="Tentative">Tentative</option>
-                  <option value="Pending">Pending</option>
                 </select>
               </div>
             )}
