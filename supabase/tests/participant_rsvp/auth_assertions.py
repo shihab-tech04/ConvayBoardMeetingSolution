@@ -103,9 +103,16 @@ assert replayed["state"]=="active" and replayed["replayed"] is True
 orig_link=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{pt_link_ids[legacy['id']]}';",tuples=True))
 alt_link=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{alt_link_id}';",tuples=True))
 alt_participant=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.participants' AND record_id='{alt_id}';",tuples=True))
+orig_participant=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.participants' AND record_id='{pt_participant_ids[legacy["id"]]}';",tuples=True))
+alt_rsvp=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.rsvp' AND payload->>'participant_id'='{alt_id}';",tuples=True))
+roster_after_assign=sql(f"SELECT convay_private.premeeting_roster(m)::text FROM public.convay_entity_records m WHERE m.entity_key='bms.meetings' AND m.record_id='{pt_meeting}';",tuples=True)
+assert pt_alternate["id"] in roster_after_assign, "Canonical roster rejected alternate assignment adapters"
 assert orig_link["proxy_status"]=="active" and orig_link["voting_eligible"] is False and orig_link["quorum_eligible"] is False
 assert alt_link["proxy_status"]=="active" and alt_link["voting_eligible"] is True and alt_link["quorum_eligible"] is True
+assert orig_participant["quorum_eligible"]=="No" and orig_participant["voting_eligible"]=="No"
 assert alt_participant["user_id"]==pt_alternate["id"] and alt_participant["proxy_for_participant_id"]==pt_participant_ids[legacy["id"]]
+assert alt_participant["quorum_eligible"]=="Yes" and alt_participant["voting_eligible"]=="Yes"
+assert alt_rsvp["rsvp_id"]==alt_rsvp["id"] and alt_rsvp["participant_id"]==alt_id and alt_rsvp["response"]=="Pending"
 assert alt_participant["alternate_effective_meeting_id"]==pt_meeting and alt_participant["alternate_effective_meeting_date"]=="2026-12-28"
 # A member without allow_proxy cannot create a second representation.
 denied_args={**alt_args,"p_original_participant_id":pt_participant_ids[a["id"]],
@@ -122,8 +129,12 @@ assert revoked["state"]=="revoked"
 orig_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{pt_link_ids[legacy['id']]}';",tuples=True))
 alt_link_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{alt_link_id}';",tuples=True))
 alt_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.participants' AND record_id='{alt_id}';",tuples=True))
+orig_participant_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.participants' AND record_id='{pt_participant_ids[legacy["id"]]}';",tuples=True))
+roster_after_revoke=sql(f"SELECT convay_private.premeeting_roster(m)::text FROM public.convay_entity_records m WHERE m.entity_key='bms.meetings' AND m.record_id='{pt_meeting}';",tuples=True)
+assert pt_alternate["id"] in roster_after_revoke, "Canonical roster rejected revoked alternate history"
 assert orig_after["proxy_status"]=="revoked" and orig_after["voting_eligible"] is True and orig_after["quorum_eligible"] is True
 assert alt_link_after["proxy_status"]=="revoked" and alt_link_after["voting_eligible"] is False and alt_link_after["quorum_eligible"] is False
+assert orig_participant_after["quorum_eligible"]=="Yes" and orig_participant_after["voting_eligible"]=="Yes"
 assert alt_after["alternate_status"]=="revoked"
 pt_alternate_token=login(pt_alternate)
 vote_id="LOCAL-REVOKED-PROXY-"+rid()
