@@ -24,6 +24,7 @@ import {
   updateParticipantRsvpAtomic,
   addExternalInviteeAtomic,
   assignAlternateAtomic,
+  revokeAlternateAtomic,
   readPreMeetingRoster,
   readRosterFinalization,
   confirmParticipantRosterAtomic,
@@ -40,6 +41,7 @@ import {
 
 export function ManageParticipantsModal({ meeting, onClose }: { meeting: TableRow; onClose: () => void }) {
   const participantRegistry = useParticipantRegistry();
+  const linkRegistry = useMeetingParticipantLinkRegistry();
   const { items: participants, add, remove } = participantRegistry;
   const meetingRegistry = useMeetingRegistry();
   const { recordId, meetingId, meetingTitle, committee, tenantId } = meetingRef(meeting);
@@ -48,7 +50,7 @@ export function ManageParticipantsModal({ meeting, onClose }: { meeting: TableRo
     recordId: recordId || meetingId,
     tenantId,
   });
-  const local = participants.filter((p) => p.meeting_id === meetingId);
+  const local = participants.filter((p) => p.meeting_id === meetingId && String(p.alternate_status ?? "").toLowerCase() !== "revoked");
 
   const [name, setName] = useState("");
   const [role, setRole] = useState("Member");
@@ -80,15 +82,30 @@ export function ManageParticipantsModal({ meeting, onClose }: { meeting: TableRo
   }, [name, role, req, meetingId, meetingTitle, committee, add, action]);
 
   const handleRemove = async (rowId: string) => {
-    await action.run(async () => {
+    await action.run(async (requestId) => {
       if (!meetingRegistry.refresh || !participantRegistry.refresh) {
         throw new Error("Current SQL roster is unavailable. Refresh and retry.");
       }
-      await refreshRegistries(meetingRegistry, participantRegistry);
+      await refreshRegistries(meetingRegistry, participantRegistry, linkRegistry);
       const currentMeeting = meetingRegistry.getById(recordId);
       const participant = participantRegistry.getById(rowId);
       if (!currentMeeting || !participant || String(currentMeeting.meeting_id) !== meetingId) {
         throw new Error("Meeting or participant changed. Refresh and retry.");
+      }
+      if (String(participant.alternate_status ?? "").toLowerCase() === "active" &&
+          String(participant.proxy_for_participant_id ?? "").trim()) {
+        await revokeAlternateAtomic({
+          tenantId,
+          meetingId,
+          originalParticipantId: String(participant.proxy_for_participant_id),
+          requestId,
+        });
+        await refreshRegistries(participantRegistry, linkRegistry);
+        toast.success("Alternate revoked. Original eligibility restored.");
+        return;
+      }
+      if (String(participant.proxy_status ?? "").toLowerCase() === "active") {
+        throw new Error("Revoke the assigned alternate before removing this participant.");
       }
       const blocker = contextualLeadershipRemovalBlocker(
         currentMeeting as unknown as Record<string, unknown>,
@@ -548,7 +565,7 @@ export function AssignAlternateModal({ meeting, onClose }: { meeting: TableRow; 
     tenantId,
     actorUserId: currentUser?.id,
   });
-  const local = participantReg.items.filter((p) => p.meeting_id === meetingId);
+  const local = participantReg.items.filter((p) => p.meeting_id === meetingId && p.is_alternate !== true && String(p.alternate_status ?? "").toLowerCase() !== "revoked");
   const [forPart, setForPart] = useState(local[0]?.participant_id ?? "");
   const [altName, setAltName] = useState("");
 
@@ -566,6 +583,7 @@ export function AssignAlternateModal({ meeting, onClose }: { meeting: TableRow; 
     await action.run(
       async (requestId) => {
         await assignAlternateAtomic({
+          tenantId,
           meetingId,
           meetingTitle,
           requestId,
