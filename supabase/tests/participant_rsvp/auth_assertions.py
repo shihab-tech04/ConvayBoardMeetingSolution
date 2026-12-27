@@ -47,6 +47,7 @@ pt_source=json.dumps([{"type":"quorum","source_id":pt_body,"source_label":"Local
 pt_meeting_payload={
     "id":pt_meeting,"meeting_id":pt_meeting,"meeting_title":"Participant acceptance fixture",
     "committee":pt_body,"approval_status":"Pending Approval","meeting_date":"2026-12-28",
+    "allow_proxy_attendance":True,
     "start_time":"10:00","end_time":"11:00","time_zone":"Asia/Dhaka",
     "organizer_user_id":legacy["id"],"secretary_user_id":pt_secretary["id"],
     "chairperson_user_id":a["id"],"request_id":pt_request
@@ -86,8 +87,8 @@ rpc("convay_schedule_meeting",bt,{"p_record_id":pt_meeting},expected=(401,403))
 scheduled=rpc("convay_schedule_meeting",at,{"p_record_id":pt_meeting},expected=(200,400))
 assert scheduled.get("approval_status")=="Scheduled", "Scheduling fixture rejected: "+str(scheduled.get("message","no detail"))
 
-# PT-14: an existing meeting-level allow_proxy setting permits only an exact
-# active account in this company. Eligibility moves atomically; invitation and
+# PT-14: both the meeting policy and participant allow_proxy opt-in are
+# required. The exact active company account receives eligibility and invitation lineage.
 # source participant identity remain traceable. A replay cannot create another.
 alt_request=rid()
 alt_id="ALT-"+rid()
@@ -96,6 +97,11 @@ alt_args={"p_tenant_id":pt_tenant,"p_meeting_id":pt_meeting,
     "p_original_participant_id":pt_participant_ids[legacy['id']],
     "p_alternate_record_id":alt_id,"p_alternate_link_id":alt_link_id,
     "p_request_id":alt_request,"p_alternate_identity":pt_alternate["email"]}
+# The existing meeting policy vetoes an otherwise opted-in participant.
+sql(f"UPDATE public.convay_entity_records SET payload=payload || jsonb_build_object('allow_proxy_attendance',false) WHERE entity_key='bms.meetings' AND record_id='{pt_meeting}';")
+policy_denial=rpc("convay_assign_meeting_alternate",at,alt_args,expected=(400,))
+assert policy_denial["code"]=="23514"
+sql(f"UPDATE public.convay_entity_records SET payload=payload || jsonb_build_object('allow_proxy_attendance',true) WHERE entity_key='bms.meetings' AND record_id='{pt_meeting}';")
 assigned=rpc("convay_assign_meeting_alternate",at,alt_args)
 assert assigned["state"]=="assigned" and assigned["replayed"] is False
 replayed=rpc("convay_assign_meeting_alternate",at,alt_args)
