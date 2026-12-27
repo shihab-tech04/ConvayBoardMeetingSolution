@@ -111,13 +111,19 @@ SET LOCAL session_replication_role=replica;
 INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
 VALUES ('bms.meetingParticipantLinks','{record_id}','{pt_tenant}','{root["id"]}','{encoded}'::jsonb);
 COMMIT;""")
+def remove_duplicate_pt_roster_link(record_id):
+    sql(f"""BEGIN;
+SET LOCAL session_replication_role=replica;
+DELETE FROM public.convay_entity_records
+WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{record_id}';
+COMMIT;""")
 duplicate_link_id="local-pt-duplicate-link-"+rid()
 insert_duplicate_pt_roster_link(duplicate_link_id,original_link_payload)
 duplicate_assignment={**alt_args,"p_alternate_record_id":"ALT-"+rid(),
     "p_alternate_link_id":"MPL-"+rid(),"p_request_id":rid()}
 duplicate_link_denial=rpc("convay_assign_meeting_alternate",at,duplicate_assignment,expected=(400,))
 assert duplicate_link_denial["code"]=="23514"
-sql(f"DELETE FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{duplicate_link_id}';")
+remove_duplicate_pt_roster_link(duplicate_link_id)
 assigned=rpc("convay_assign_meeting_alternate",at,alt_args)
 assert assigned["state"]=="assigned" and assigned["replayed"] is False
 replayed=rpc("convay_assign_meeting_alternate",at,alt_args)
@@ -170,7 +176,7 @@ insert_duplicate_pt_roster_link(duplicate_link_id,orig_link)
 duplicate_revoke={**revoke_args,"p_request_id":rid()}
 duplicate_revoke_denial=rpc("convay_revoke_meeting_alternate",at,duplicate_revoke,expected=(400,))
 assert duplicate_revoke_denial["code"]=="23514"
-sql(f"DELETE FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{duplicate_link_id}';")
+remove_duplicate_pt_roster_link(duplicate_link_id)
 revoked=rpc("convay_revoke_meeting_alternate",at,revoke_args)
 assert revoked["state"]=="revoked" and revoked["replayed"] is False
 revoke_replay=rpc("convay_revoke_meeting_alternate",at,revoke_args)
