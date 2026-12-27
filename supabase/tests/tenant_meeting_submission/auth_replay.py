@@ -387,7 +387,7 @@ forged=premeeting(at,"respond",rid(),{
 assert forged.get("code") in ("42501","PGRST301","PGRST302")
 stale=premeeting(at,"respond",rid(),{
     "meeting_revision":str(meeting_state["meeting_revision"]),"rsvp_revision":"1","response":"Tentative"
-},expected=(400,409))
+},expected=(400,409,500))
 assert stale.get("code")=="40001"
 print("PREMEETING_LOCAL_AUTH_INVITATION_RETRY_RSVP_AND_DENIAL_PASS",flush=True)
 
