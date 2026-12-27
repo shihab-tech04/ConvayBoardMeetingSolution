@@ -52,13 +52,16 @@ export function RSVPManagementPage() {
     participant_name: participantReg.items.map(p => p.participant_name ?? p.name),
   });
 
-  const resolveMeetingRpcScope = (meetingId: string) => {
-    const meeting = meetingReg.items.find(item => String(item.meeting_id ?? "") === meetingId);
-    if (!meeting) throw new Error("The meeting is unavailable. Refresh and retry.");
-    const recordId = String(meeting.id ?? "").trim();
+  const resolveMeetingRpcScope = (meetingId: string, rsvpId: string) => {
+    const rsvp = rsvpReg.items.find(item => item.id === rsvpId);
+    const tenantId = entityWorkspace(rsvp);
+    if (tenantId === undefined) throw new Error("The RSVP company scope is unavailable. Refresh and retry.");
+    const matches = meetingReg.items.filter(item =>
+      String(item.meeting_id ?? "") === meetingId && entityWorkspace(item) === tenantId,
+    );
+    if (matches.length !== 1) throw new Error("The meeting is missing or ambiguous in this company. Refresh and retry.");
+    const recordId = String(matches[0].id ?? "").trim();
     if (!recordId) throw new Error("The meeting record ID is unavailable. Refresh and retry.");
-    const tenantId = entityWorkspace(meeting);
-    if (tenantId === undefined) throw new Error("The meeting company scope is unavailable. Refresh and retry.");
     return { recordId, tenantId };
   };
 
@@ -81,7 +84,7 @@ export function RSVPManagementPage() {
       if (inFlight.current) return;
       inFlight.current = true;
       try {
-        const scope = resolveMeetingRpcScope(meetingId);
+        const scope = resolveMeetingRpcScope(meetingId, String(row.id ?? ""));
         const userId = resolveAssignedUserId(meetingId, participantId, scope.tenantId);
         if (actionId === "send_invitation") {
           const roster = await preMeetingRpcService.readRoster(scope);
@@ -194,7 +197,7 @@ export function RSVPManagementPage() {
     setSaving(true);
     setModalError("");
     try {
-      const scope = resolveMeetingRpcScope(meetingId);
+      const scope = resolveMeetingRpcScope(meetingId, String(row.id ?? ""));
       const ownRsvp = await preMeetingRpcService.managePreMeeting({
         action: "read_my_rsvp",
         ...scope,
