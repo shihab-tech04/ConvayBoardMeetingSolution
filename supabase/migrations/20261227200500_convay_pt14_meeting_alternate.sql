@@ -442,6 +442,7 @@ BEGIN
   UPDATE public.convay_entity_records p
   SET payload=p.payload || jsonb_build_object(
     'alternate_status','revoked','proxy_status','revoked',
+    'quorum_eligible','No','voting_eligible','No',
     'proxy_revocation_request_id',p_request_id::text,
     'proxy_revoked_at',statement_timestamp()
   )
