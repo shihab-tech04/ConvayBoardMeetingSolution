@@ -185,12 +185,13 @@ if production_backend:
         select set_config('request.jwt.claim.sub','{root["id"]}',true);
         insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload,created_by) values
           ('bms.meetings','LOCAL-LIVE-LEGACY',null,jsonb_build_object(
-            'id','LOCAL-LIVE-LEGACY','meeting_id','LOCAL-LIVE-LEGACY','mode','Virtual',
+            'id','LOCAL-LIVE-LEGACY','meeting_id','LOCAL-LIVE-LEGACY','mode','Virtual','committee','BODY-LOCAL-LEGACY',
             'approval_status','Draft','time_zone','Asia/Dhaka',
             'meeting_date',(clock_timestamp() at time zone 'Asia/Dhaka')::date::text,
             'start_time',to_char(clock_timestamp() at time zone 'Asia/Dhaka','HH24:MI')),'{root["id"]}'),
           ('bms.meetingParticipantLinks','LINK-LOCAL-LEGACY',null,jsonb_build_object('id','LINK-LOCAL-LEGACY','meeting_id','LOCAL-LIVE-LEGACY','user_id','{root["id"]}','participant_type','Member','quorum_eligible',true),'{root["id"]}'),
-          ('bms.quorumrules','RULE-LOCAL-LEGACY',null,'{{"id":"RULE-LOCAL-LEGACY","meeting_id":"LOCAL-LIVE-LEGACY","status":"Active","minimum_members_count":"1"}}','{root["id"]}');
+          ('bms.govbodies','BODY-LOCAL-LEGACY',null,'{{"id":"BODY-LOCAL-LEGACY","status":"Active"}}','{root["id"]}'),
+          ('bms.quorumrules','RULE-LOCAL-LEGACY',null,'{{"id":"RULE-LOCAL-LEGACY","rule_id":"RULE-LOCAL-LEGACY","governance_body_id":"BODY-LOCAL-LEGACY","meeting_id":"LOCAL-LIVE-LEGACY","rule_name":"Local test quorum","status":"Active","rule_type":"fixed_number","minimum_members_count":"1","minimum_percentage":"0","policy_version":"1"}}','{root["id"]}');
         update public.convay_entity_records set payload=jsonb_set(payload,'{{approval_status}}','"Scheduled"'::jsonb)
           where entity_key='bms.meetings' and record_id='LOCAL-LIVE-LEGACY';
         update public.convay_entity_records set payload=jsonb_set(payload,'{{approval_status}}','"Published"'::jsonb)
