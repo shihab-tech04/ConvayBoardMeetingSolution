@@ -411,7 +411,7 @@ export function RSVPManagementPage() {
             {(actionModal.action === "assign_alternate" || actionModal.action === "record_response") && (
               <div className="entry-form__field">
                 <label className="entry-form__label" htmlFor="rsvp-action-alternate">
-                  {actionModal.action === "assign_alternate" ? "Alternate Nominee Name *" : "Proxy / Alternate Nominee (optional)"}
+                  {actionModal.action === "assign_alternate" ? "Active Company Member Name or Email *" : "Proxy / Alternate Nominee (optional)"}
                 </label>
                 <input
                   id="rsvp-action-alternate"
@@ -419,7 +419,7 @@ export function RSVPManagementPage() {
                   disabled={saving}
                   value={alternateInput}
                   onChange={e => setAlternateInput(e.target.value)}
-                  placeholder="Full name of alternate"
+                  placeholder="Exact active member name or email"
                 />
               </div>
             )}
