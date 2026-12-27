@@ -86,8 +86,8 @@ def login(user):
     assert call("/auth/v1/user", token)["id"] == user["id"]
     return token
 
-def rpc(name, token, data, expected=(200,)):
-    return call("/rest/v1/rpc/" + name, token, data, expected=expected)
+def rpc(name, token, data, expected=(200,), service_call=False):
+    return call("/rest/v1/rpc/" + name, token, data, expected=expected, service_call=service_call)
 def rid():
     return str(uuid.uuid4())
 root = principal("root")
