@@ -82,3 +82,46 @@ history=rpc("convay_org_unit_history",rt,{"p_unit_id":dep,"p_limit":100})
 assert len(history)>0
 assert rpc("convay_org_unit_history",at,{"p_unit_id":dep,"p_limit":100},expected=(403,))["code"]=="42501"
 print("ORG_ACCESS_SQL_REAL_AUTH_PASS: protected roles, grants, unit move, assignment, transfer, leadership, audit and denial",flush=True)
+
+# Audit events remain append-only even for the trusted Edge service and for
+# direct privileged SQL. The fixture is confined to the disposable database.
+sql(f"""
+BEGIN;
+SET LOCAL ROLE service_role;
+INSERT INTO public.user_admin_audit(actor_id,subject_id,action,details)
+ VALUES ('{root["id"]}','{legacy["id"]}','audit_immutability_fixture','{{}}');
+DO $$ BEGIN
+ BEGIN
+  UPDATE public.user_admin_audit SET action='changed'
+   WHERE action='audit_immutability_fixture';
+  RAISE EXCEPTION 'Service role changed an audit event';
+ EXCEPTION WHEN insufficient_privilege THEN NULL;
+ END;
+ BEGIN
+  DELETE FROM public.user_admin_audit WHERE action='audit_immutability_fixture';
+  RAISE EXCEPTION 'Service role deleted an audit event';
+ EXCEPTION WHEN insufficient_privilege THEN NULL;
+ END;
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+ BEGIN
+  UPDATE public.user_admin_audit SET action='changed'
+   WHERE action='audit_immutability_fixture';
+  RAISE EXCEPTION 'Privileged SQL changed an audit event';
+ EXCEPTION WHEN object_not_in_prerequisite_state THEN NULL;
+ END;
+ BEGIN
+  DELETE FROM public.user_admin_audit WHERE action='audit_immutability_fixture';
+  RAISE EXCEPTION 'Privileged SQL deleted an audit event';
+ EXCEPTION WHEN object_not_in_prerequisite_state THEN NULL;
+ END;
+ BEGIN
+  TRUNCATE public.user_admin_audit;
+  RAISE EXCEPTION 'Privileged SQL truncated the audit trail';
+ EXCEPTION WHEN object_not_in_prerequisite_state THEN NULL;
+ END;
+END $$;
+ROLLBACK;
+""")
+print("USER_ADMIN_AUDIT_IMMUTABILITY_PASS",flush=True)
