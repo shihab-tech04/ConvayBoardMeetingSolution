@@ -56,3 +56,33 @@ jobs:
             supabase stop --no-backup >/dev/null 2>&1 || true
           fi
           rm -f "$RUNNER_TEMP/convay-local.env" "$RUNNER_TEMP/convay-local-start.log"
+
+  postgres-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify scoped report sources on PostgreSQL 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name convay-report-bodies-db -e POSTGRES_PASSWORD=isolated-fixture-only \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for attempt in $(seq 1 45); do
+            if docker exec convay-report-bodies-db pg_isready -U postgres >/dev/null; then break; fi
+            sleep 2
+          done
+          for file in supabase/tests/au01_scoped_audit/fixture.sql \
+            supabase/tests/scoped_analytics/attendance_fixture.sql \
+            supabase/migrations/20261221181641_convay_scoped_analytics_reports.sql \
+            supabase/migrations/20261226113000_convay_participation_attendance_report.sql \
+            supabase/migrations/20261227120000_convay_report_body_scope.sql \
+            supabase/tests/scoped_report_bodies/fixture.sql \
+            supabase/tests/scoped_report_bodies/assertions.sql; do
+            docker exec convay-report-bodies-db psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
+          done
+      - name: Remove disposable database
+        if: always()
+        run: docker rm -f convay-report-bodies-db || true
