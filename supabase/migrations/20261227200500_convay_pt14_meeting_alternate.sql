@@ -91,6 +91,15 @@ BEGIN
   v_original_user:=(v_original.payload->>'user_id')::uuid;
   PERFORM convay_private.premeeting_member(p_tenant_id,v_original_user);
 
+  SELECT count(*) INTO v_matches
+  FROM public.convay_entity_records l
+  WHERE l.entity_key='bms.meetingParticipantLinks'
+    AND l.tenant_id IS NOT DISTINCT FROM p_tenant_id
+    AND l.payload->>'meeting_id'=p_meeting_id
+    AND l.payload->>'user_id'=v_original_user::text;
+  IF v_matches<>1 THEN
+    RAISE EXCEPTION 'Canonical original participant link is missing or ambiguous' USING ERRCODE='23514';
+  END IF;
   SELECT * INTO v_original_link
   FROM public.convay_entity_records l
   WHERE l.entity_key='bms.meetingParticipantLinks'
@@ -334,6 +343,7 @@ DECLARE
   v_original_link public.convay_entity_records%ROWTYPE;
   v_alternate public.convay_entity_records%ROWTYPE;
   v_alternate_link public.convay_entity_records%ROWTYPE;
+  v_matches integer;
   v_original_voting boolean;
   v_original_quorum boolean;
   v_alt_id text;
@@ -379,6 +389,14 @@ BEGIN
     RAISE EXCEPTION 'Original meeting participant unavailable' USING ERRCODE='42501';
   END IF;
 
+  SELECT count(*) INTO v_matches
+  FROM public.convay_entity_records l
+  WHERE l.entity_key='bms.meetingParticipantLinks' AND l.tenant_id IS NOT DISTINCT FROM p_tenant_id
+    AND l.payload->>'meeting_id'=p_meeting_id
+    AND l.payload->>'user_id'=v_original.payload->>'user_id';
+  IF v_matches<>1 THEN
+    RAISE EXCEPTION 'Original participant link is missing or ambiguous' USING ERRCODE='23514';
+  END IF;
   SELECT * INTO v_original_link
   FROM public.convay_entity_records l
   WHERE l.entity_key='bms.meetingParticipantLinks' AND l.tenant_id IS NOT DISTINCT FROM p_tenant_id
