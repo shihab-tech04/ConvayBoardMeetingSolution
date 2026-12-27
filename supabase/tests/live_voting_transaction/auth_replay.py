@@ -181,12 +181,22 @@ if production_backend:
         before_quorum = sql(quorum_sql, tuples=True)
         # Exercise the deployed legacy function first on an isolated active session.
         sql(f"""
+        begin;
+        select set_config('request.jwt.claim.sub','{root["id"]}',true);
         insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload,created_by) values
-          ('bms.meetings','LOCAL-LIVE-LEGACY',null,'{{"id":"LOCAL-LIVE-LEGACY","meeting_id":"LOCAL-LIVE-LEGACY","mode":"Virtual","approval_status":"In Progress"}}','{root["id"]}'),
-          ('bms.liveSessions','SES-LOCAL-LEGACY',null,'{{"id":"SES-LOCAL-LEGACY","meeting_id":"LOCAL-LIVE-LEGACY","session_status":"active"}}','{root["id"]}'),
+          ('bms.meetings','LOCAL-LIVE-LEGACY',null,jsonb_build_object(
+            'id','LOCAL-LIVE-LEGACY','meeting_id','LOCAL-LIVE-LEGACY','mode','Virtual',
+            'approval_status','Published','time_zone','Asia/Dhaka',
+            'meeting_date',(clock_timestamp() at time zone 'Asia/Dhaka')::date::text,
+            'start_time',to_char(clock_timestamp() at time zone 'Asia/Dhaka','HH24:MI')),'{root["id"]}'),
           ('bms.meetingParticipantLinks','LINK-LOCAL-LEGACY',null,jsonb_build_object('id','LINK-LOCAL-LEGACY','meeting_id','LOCAL-LIVE-LEGACY','user_id','{root["id"]}','participant_type','Member','quorum_eligible',true),'{root["id"]}'),
           ('bms.quorumrules','RULE-LOCAL-LEGACY',null,'{{"id":"RULE-LOCAL-LEGACY","meeting_id":"LOCAL-LIVE-LEGACY","status":"Active","minimum_members_count":"1"}}','{root["id"]}');
+        update public.convay_entity_records set payload=jsonb_set(payload,'{{approval_status}}','"In Progress"'::jsonb)
+          where entity_key='bms.meetings' and record_id='LOCAL-LIVE-LEGACY';
+        insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload,created_by)
+          values ('bms.liveSessions','SES-LOCAL-LEGACY',null,'{{"id":"SES-LOCAL-LEGACY","meeting_id":"LOCAL-LIVE-LEGACY","session_status":"active"}}','{root["id"]}');
         update convay_private.live_attendance_release_gate set enabled=true where singleton=true;
+        commit;
         """)
         legacy_call = f"select public.convay_commit_live_attendance('{root['id']}','LOCAL-LIVE-LEGACY','{root['id']}','Present',0,'local_legacy_before_001',true,'Online')::text;"
         old_receipt = sql(legacy_call, tuples=True)
