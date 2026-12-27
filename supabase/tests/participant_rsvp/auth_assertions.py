@@ -150,6 +150,7 @@ assert alt_rsvp["rsvp_id"]==alt_rsvp["id"] and alt_rsvp["participant_id"]==alt_i
 assert orig_rsvp["response"]==orig_participant["rsvp_status"]=="Pending" and orig_rsvp["proxy_nominee"]=="Local Participant Alternate"
 assert orig_rsvp["proxy_assignment_request_id"]==alt_request
 assert alt_participant["alternate_effective_meeting_id"]==pt_meeting and alt_participant["alternate_effective_meeting_date"]=="2026-12-28"
+sql("INSERT INTO convay_private.meeting_invitation_adapters(provider_key,enabled) VALUES ('local-fixture',true);")
 proxy_invitation_state=rpc("convay_premeeting_manage",at,{
     "p_action":"read_invitations","p_tenant_id":pt_tenant,"p_record_id":pt_meeting,
     "p_request_id":None,"p_payload":{}
@@ -223,7 +224,6 @@ for _ in proxy_invitation_ids:
     assert proxy_settled["state"]=="failed"
 
 
-sql("INSERT INTO convay_private.meeting_invitation_adapters(provider_key,enabled) VALUES ('local-fixture',true);")
 
 def premeeting(token, action, request_id=None, payload=None, expected=(200,)):
     return rpc("convay_premeeting_manage",token,{
