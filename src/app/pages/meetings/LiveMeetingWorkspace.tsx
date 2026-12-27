@@ -692,7 +692,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
       if (document.visibilityState === "hidden" || activeAttendanceGate.current !== gate) return;
       const ticket = gate.begin();
       try {
-        const saved = await readLiveAttendance(meetingId, target);
+        const saved = await readLiveAttendance(meetingId, target, gate.sessionId);
         if (!cancelled) applyVerifiedAttendance(saved, ticket);
       } catch (error) {
         if (!cancelled && invalidateVerifiedAttendance(ticket)) {
@@ -1371,7 +1371,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           const mode = id === currentUser.id ? "Online"
             : meeting?.mode === "Hybrid" ? "In-Person" : "Online";
           if (status === "Not Joined") {
-            const saved = await readLiveAttendance(meetingId, id);
+            const saved = await readLiveAttendance(meetingId, id, gate.sessionId);
             if (activeAttendanceGate.current !== gate) return;
             if (saved.attendanceRevision === 0) {
               applyVerifiedAttendance(saved, ticket);
@@ -1379,7 +1379,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
             }
           }
           const saved = await commitLiveAttendance(meetingId, id, status, mode,
-            () => activeAttendanceGate.current === gate);
+            () => activeAttendanceGate.current === gate, gate.sessionId);
           if (activeAttendanceGate.current !== gate) return;
           applyVerifiedAttendance(saved, ticket);
           void refreshAttendanceRec?.().catch(() => undefined);
@@ -1391,7 +1391,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           // On failure reconcile from SQL using a NEW request ticket.
           const recovery = gate.begin();
           try {
-            const saved = await readLiveAttendance(meetingId, id);
+            const saved = await readLiveAttendance(meetingId, id, gate.sessionId);
             applyVerifiedAttendance(saved, recovery);
           } catch {
             invalidateVerifiedAttendance(recovery);

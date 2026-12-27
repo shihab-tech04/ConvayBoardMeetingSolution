@@ -14,6 +14,10 @@ import {
  */
 export interface LiveAttendanceSnapshot extends RegularAttendanceReceipt {
   attendanceMap: Record<string, string>;
+  /** Returned by the coordinated scoped gateway; absent on the legacy gateway. */
+  tenantId?: string | null;
+  /** Returned by the coordinated scoped gateway; absent on the legacy gateway. */
+  sessionId?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -55,9 +59,18 @@ async function gateway(body: Record<string, unknown>): Promise<unknown> {
 }
 
 export async function readLiveAttendance(
-  meetingId: string, participantId: string,
+  meetingId: string,
+  participantId: string,
+  expectedSessionId?: string,
+  expectedTenantId?: string | null,
 ): Promise<LiveAttendanceSnapshot> {
-  const result = await gateway({ action: "readback", meetingId, participantId });
+  const result = await gateway({
+    action: "readback", meetingId, participantId,
+    ...(expectedSessionId ? {
+      expectedSessionId,
+      ...(expectedTenantId !== undefined ? { expectedTenantId } : {}),
+    } : {}),
+  });
   const snapshot = validateReadback(result);
   if (snapshot.meetingId !== meetingId || snapshot.participantId !== participantId) {
     throw new Error("Attendance readback belongs to another meeting or participant.");
@@ -71,6 +84,7 @@ export async function commitLiveAttendance(
   nextStatus: RegularMeetingAttendanceStatus,
   attendanceMode: "Online" | "In-Person",
   isCurrentScope: () => boolean = () => true,
+  expectedSessionId?: string,
 ): Promise<LiveAttendanceSnapshot> {
   // This prevents obsolete queued client work, not a substitute for server authorization.
   const assertCurrentScope = () => {
@@ -79,7 +93,7 @@ export async function commitLiveAttendance(
   assertCurrentScope();
   // Never assume a local cached revision. The read is scoped by the real actor
   // server-side, so an old tab cannot overwrite a newer participant record.
-  const initial = await readLiveAttendance(meetingId, participantId);
+  const initial = await readLiveAttendance(meetingId, participantId, expectedSessionId);
   assertCurrentScope();
   const intent: RegularAttendanceIntent = {
     meetingId, participantId, nextStatus,
@@ -97,11 +111,20 @@ export async function commitLiveAttendance(
         expectedRevision: current.expectedRevision,
         requestId: current.requestId,
         attendanceMode,
+        ...(expectedSessionId ? {
+          expectedSessionId,
+          expectedTenantId: initial.tenantId ?? null,
+        } : {}),
       });
     },
     readback: (id, participant) => {
       assertCurrentScope();
-      return readLiveAttendance(id, participant);
+      return readLiveAttendance(
+        id,
+        participant,
+        expectedSessionId,
+        expectedSessionId ? initial.tenantId ?? null : undefined,
+      );
     },
   });
   assertCurrentScope();
