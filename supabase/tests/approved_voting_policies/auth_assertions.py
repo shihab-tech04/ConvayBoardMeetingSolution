@@ -24,7 +24,7 @@ assert rpc("convay_issue_voting_policy",rt,{**args,"p_expected_version":1},expec
 read=rpc("convay_read_approved_voting_policy",rt,{"p_tenant":ta,"p_policy":"fixture-policy","p_version":1})
 assert read["parameters"]==params and read["approvedBy"]==root["id"] and read["bodyRecordId"]==body
 assert rpc("convay_read_approved_voting_policy",at,{"p_tenant":ta,"p_policy":"fixture-policy"},expected=(403,))["code"]=="42501"
-assert sql("select has_table_privilege('authenticated','convay_private.vote_policy_versions','SELECT,INSERT,UPDATE,DELETE');",tuples=True)=="f"
+assert sql("select has_table_privilege('authenticated','convay_private.approved_vote_policy_versions','SELECT,INSERT,UPDATE,DELETE');",tuples=True)=="f"
 # A still-valid JWT with a revoked server-side session cannot read or issue.
 import base64
 other_session=login(root)

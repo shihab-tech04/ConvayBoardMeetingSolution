@@ -158,17 +158,7 @@ assert hosted_template["verify_lifecycle"](migrations, sql)
 # Install staged voting files only in this isolated full-schema replay.
 # No synthetic replacement of Auth, registry, tenant, permission, or RLS functions.
 for name in ("attendance_dependency_fixture.sql","candidate.sql","release_guard.sql","projections.sql","gateway.sql"):
-    source=(ROOT/"supabase/tests/live_voting_transaction"/name).read_text()
-    if name=="candidate.sql":
-        # The installed issuance migration owns this table. The isolated
-        # voting candidate originally created its own compatible fixture.
-        # Retain the real table, constraints and immutability trigger here.
-        begin="create table convay_private.vote_policy_versions ("
-        end="create table convay_private.vote_recusal_scope ("
-        assert source.count(begin)==1 and source.count(end)==1
-        source=source[:source.index(begin)]+source[source.index(end):]
-        assert sql("select count(*) from information_schema.columns where table_schema='convay_private' and table_name='vote_policy_versions' and column_name in ('policy_id','version','method','numerator','denominator','basis','comparison','min_cast','reopen_allowed','seconder_required','recheck_at_close','visible_live_tally','visible_named_ballots','approval_ref');",tuples=True)=="14"
-    sql(source)
+    sql((ROOT/"supabase/tests/live_voting_transaction"/name).read_text())
 sql("NOTIFY pgrst,'reload schema';")
 rt=login(root)
 at=login(a)

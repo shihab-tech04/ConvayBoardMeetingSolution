@@ -10,7 +10,7 @@ BEGIN
  PERFORM set_config('request.jwt.claim.sub',root_id::text,true);
  PERFORM set_config('request.jwt.claims',jsonb_build_object('session_id',sid)::text,true);
  IF has_function_privilege('anon','public.convay_issue_voting_policy(uuid,text,integer,integer,uuid,text,text)','execute')
-  OR has_table_privilege('authenticated','convay_private.vote_policy_versions','select')
+  OR has_table_privilege('authenticated','convay_private.approved_vote_policy_versions','select')
  THEN RAISE EXCEPTION 'Policy storage exposed'; END IF;
  PERFORM public.convay_prepare_voting_policy(t,'policy-a',0,'proposal_request_0001',cfg);
  BEGIN PERFORM public.convay_issue_voting_policy(t,'policy-a',1,0,req,'body-b','present_eligible_nonrecused');
@@ -31,7 +31,7 @@ BEGIN
  r:=public.convay_issue_voting_policy(t,'policy-a',2,1,gen_random_uuid(),'body-a','present_eligible_nonrecused');
  IF (r->>'version')::integer<>2 OR public.convay_read_approved_voting_policy(t,'policy-a',1)->'parameters'<>cfg
  THEN RAISE EXCEPTION 'Version history changed'; END IF;
- BEGIN UPDATE convay_private.vote_policy_versions SET numerator=1 WHERE tenant_id=t;
+ BEGIN UPDATE convay_private.approved_vote_policy_versions SET numerator=1 WHERE tenant_id=t;
   RAISE EXCEPTION 'Issued policy changed'; EXCEPTION WHEN check_violation THEN NULL; END;
  PERFORM set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000001',true);
  BEGIN PERFORM public.convay_read_approved_voting_policy(t,'policy-a',1);
