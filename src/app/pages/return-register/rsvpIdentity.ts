@@ -64,3 +64,10 @@ export function resolveRSVPIdentity(
     response_date: date,
   };
 }
+
+/** UI preflight for the invitee-only action; SQL independently enforces auth.uid(). */
+export function isRSVPParticipantActor(actorUserId: unknown, inviteeUserId: unknown): boolean {
+  const actor = valueOf(actorUserId);
+  const invitee = valueOf(inviteeUserId);
+  return actor.length > 0 && invitee.length > 0 && actor === invitee;
+}

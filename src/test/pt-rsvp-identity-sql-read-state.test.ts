@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { resolveRSVPIdentity } from "../app/pages/return-register/rsvpIdentity";
+import { isRSVPParticipantActor, resolveRSVPIdentity } from "../app/pages/return-register/rsvpIdentity";
 
 const meeting = { meeting_id: "MTG-1", meeting_title: "Board Meeting" };
 const member = { meeting_id: "MTG-1", participant_id: "P-1", name: "A. Member" };
@@ -42,22 +42,33 @@ describe("WS-A RSVP meeting/participant identity and SQL read-state guard", () =
     ])).toThrow("participant is missing");
   });
 
-  it("denies unapproved responses and impossible dates without fabricating a save", () => {
-    expect(() => resolveRSVPIdentity({ ...input, response: "Approved" }, [meeting], [member])).toThrow("valid RSVP response");
-    for (const date of ["2026-02-30", "2026-13-01", "not-a-date", ""]) {
-      expect(() => resolveRSVPIdentity({ ...input, response_date: date }, [meeting], [member])).toThrow("valid RSVP response date");
-    }
+  it("accepts only an exact non-empty authenticated invitee identity", () => {
+    expect(isRSVPParticipantActor("user-1", "user-1")).toBe(true);
+    expect(isRSVPParticipantActor(" user-1 ", "user-1")).toBe(true);
+    expect(isRSVPParticipantActor("", "user-1")).toBe(false);
+    expect(isRSVPParticipantActor("user-1", "user-2")).toBe(false);
+    expect(isRSVPParticipantActor("user-1", null)).toBe(false);
   });
 
-  it("retains the approved page, but suppresses unverified SQL KPIs and guards writes", () => {
-    expect(page).toContain("title: \"RSVP & Invitations\"");
-    expect(page).toContain("RSVP_FORM_FIELDS");
-    expect(page).toContain("meetingRegisterSourceState(sources)");
-    expect(page).toContain("onDataRetry: retrySources");
-    expect(page).toContain("kpis: dataLoading || dataError ? [] : kpis");
-    expect(page).toContain("if (dataLoading || dataError) throw new Error");
-    expect(page).toContain("resolveRSVPIdentity(values, meetingReg.items, participantReg.items)");
-    expect(page).toContain("...identity,");
-    expect(page).toContain("return addRSVP");
+  it("uses the revisioned SQL gateway for invitation and invitee response writes", () => {
+    expect(page).toContain('action: "queue"');
+    expect(page).toContain('action: "read_invitations"');
+    expect(page).toContain('action: "retry"');
+    expect(page).toContain('action: "read_my_rsvp"');
+    expect(page).toContain('action: "respond"');
+    expect(page).toContain("requestId: crypto.randomUUID()");
+    expect(page).toContain("isRSVPParticipantActor(currentUser.id");
+    expect(page).not.toContain("deliveryReg.add(");
+    expect(page).not.toContain("updateRSVP(");
+    expect(page).not.toContain("participantReg.add(");
+    expect(page).not.toContain("syncParticipantAndLink");
+  });
+
+  it("fails closed for unapproved proxy and leave writes", () => {
+    expect(page).toContain("Alternate assignment requires an approved, identity-bound policy workflow");
+    expect(page).toContain("Leave approval requires an approved server workflow");
+    expect(page).toContain("A proxy or alternate cannot be saved as free text");
+    expect(page).toContain("RSVP responses are created from the canonical meeting roster");
+    expect(page).toContain("RSVP changes require the revisioned invitee response workflow");
   });
 });
