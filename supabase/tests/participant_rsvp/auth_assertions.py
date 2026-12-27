@@ -107,6 +107,7 @@ orig_participant=json.loads(sql(f"SELECT payload::text FROM public.convay_entity
 alt_rsvp=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.rsvp' AND payload->>'participant_id'='{alt_id}';",tuples=True))
 roster_after_assign=sql(f"SELECT convay_private.premeeting_roster(m)::text FROM public.convay_entity_records m WHERE m.entity_key='bms.meetings' AND m.record_id='{pt_meeting}';",tuples=True)
 assert pt_alternate["id"] in roster_after_assign, "Canonical roster rejected alternate assignment adapters"
+rpc("convay_assign_meeting_alternate",lt,alt_args,expected=(401,403))
 assert orig_link["proxy_status"]=="active" and orig_link["voting_eligible"] is False and orig_link["quorum_eligible"] is False
 assert alt_link["proxy_status"]=="active" and alt_link["voting_eligible"] is True and alt_link["quorum_eligible"] is True
 assert orig_participant["quorum_eligible"]=="No" and orig_participant["voting_eligible"]=="No"
@@ -135,10 +136,13 @@ rpc("convay_assign_meeting_alternate",at,denied_args,expected=(400,403))
 foreign_args={**alt_args,"p_alternate_record_id":"ALT-"+rid(),
     "p_alternate_link_id":"MPL-"+rid(),"p_request_id":rid()}
 rpc("convay_assign_meeting_alternate",bt,foreign_args,expected=(400,403))
-revoked=rpc("convay_revoke_meeting_alternate",at,{"p_tenant_id":pt_tenant,
-    "p_meeting_id":pt_meeting,"p_original_participant_id":pt_participant_ids[legacy['id']],
-    "p_request_id":rid()})
-assert revoked["state"]=="revoked"
+revoke_request=rid()
+revoke_args={"p_tenant_id":pt_tenant,"p_meeting_id":pt_meeting,
+    "p_original_participant_id":pt_participant_ids[legacy['id']],"p_request_id":revoke_request}
+revoked=rpc("convay_revoke_meeting_alternate",at,revoke_args)
+assert revoked["state"]=="revoked" and revoked["replayed"] is False
+revoke_replay=rpc("convay_revoke_meeting_alternate",at,revoke_args)
+assert revoke_replay["state"]=="revoked" and revoke_replay["replayed"] is True
 orig_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{pt_link_ids[legacy['id']]}';",tuples=True))
 alt_link_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{alt_link_id}';",tuples=True))
 alt_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.participants' AND record_id='{alt_id}';",tuples=True))
