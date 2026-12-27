@@ -345,7 +345,11 @@ begin
   select * into v_previous from convay_private.live_attendance_commands
     where tenant_id is not distinct from p_tenant_id and request_id=p_request_id;
   if found then
-    if v_previous.session_id is distinct from v_current_session or v_previous.actor_id<>p_actor_id or v_previous.meeting_id<>v_actual_mid
+    -- Pre-scoping legacy receipts have no session ID. Preserve an exact
+    -- retry only for a first legacy session; never reuse it after reopening.
+    if (v_previous.session_id is distinct from v_current_session
+        and not (p_tenant_id is null and v_previous.session_id is null and not v_reopened))
+       or v_previous.actor_id<>p_actor_id or v_previous.meeting_id<>v_actual_mid
        or v_previous.participant_id<>p_participant_id
        or v_previous.next_status<>p_next_status
        or v_previous.expected_revision<>p_expected_revision

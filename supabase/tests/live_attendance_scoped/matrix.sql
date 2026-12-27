@@ -23,6 +23,10 @@ begin
  ('bms.quorumrules','rule-A',a,'{"meeting_id":"MTG-SHARED","status":"Active","minimum_members_count":"1"}'),
  ('bms.quorumrules','rule-B',b,'{"meeting_id":"MTG-SHARED","status":"Active","minimum_members_count":"1"}'),
  ('bms.quorumrules','rule-L',null,'{"meeting_id":"MTG-LEGACY","status":"Active","minimum_members_count":"1"}');
+ -- Model a receipt created by the old live RPC before scope columns existed.
+ insert into convay_private.live_attendance_commands
+   (request_id,actor_id,meeting_id,participant_id,next_status,expected_revision,receipt)
+   values ('legacy_historic_0001',ul,'MTG-LEGACY',ul::text,'Present',0,'{"legacy":true}'::jsonb);
  update convay_private.live_attendance_release_gate set enabled=true where singleton=true;
  if (select enabled from convay_private.live_attendance_company_gate where singleton=true) is distinct from false then
    raise exception 'Company gate did not default off';end if;
@@ -30,6 +34,8 @@ begin
    perform public.convay_commit_live_attendance_scoped(ua,'MTG-SHARED',ua::text,'Present',0,'gate_off_request_0001',true,'Online',a,'SES-A');
    raise exception 'Company command accepted while gate off';
  exception when insufficient_privilege then null;end;
+ ra:=public.convay_commit_live_attendance(ul,'MTG-LEGACY',ul::text,'Present',0,'legacy_historic_0001',true,'Online');
+ if ra is distinct from '{"legacy":true}'::jsonb then raise exception 'Historical legacy retry changed receipt';end if;
  ra:=public.convay_commit_live_attendance(ul,'MTG-LEGACY',ul::text,'Present',0,'legacy_request_000001',true,'Online');
  if ra#>>'{quorum,met}'<>'true' then raise exception 'Legacy flow regressed with company gate off';end if;
  update convay_private.live_attendance_company_gate set enabled=true where singleton=true;
@@ -100,6 +106,15 @@ begin
    raise exception 'Suspension changed legacy quorum';end if;
  if (select count(*) from convay_private.live_attendance_commands where tenant_id is not null)<>3 then
    raise exception 'Suspension lost company command history';end if;
+ -- A new session cannot inherit a receipt whose original session was unknown.
+ update public.convay_entity_records set payload=payload||'{"session_status":"ended"}'::jsonb
+   where entity_key='bms.liveSessions' and record_id='SES-L';
+ insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload) values
+   ('bms.liveSessions','SES-L-R2',null,'{"id":"SES-L-R2","meeting_id":"MTG-LEGACY","session_status":"active","reopen_started_at":"2026-11-24T00:00:00Z"}');
+ begin
+   perform public.convay_commit_live_attendance(ul,'MTG-LEGACY',ul::text,'Present',0,'legacy_historic_0001',true,'Online');
+   raise exception 'Historical legacy retry crossed reopened session';
+ exception when unique_violation then null;end;
  if has_function_privilege('anon','public.convay_commit_live_attendance_scoped(uuid,text,text,text,bigint,text,boolean,text,uuid,text)','execute')
     or has_function_privilege('authenticated','public.convay_read_live_attendance_scoped(uuid,text,text,uuid,text)','execute') then raise exception 'Browser direct privileged SQL access';end if;
  raise notice 'Tenant, current session, legacy, cross-tenant, revoked, replay namespace and reopened attendance matrix PASS';
