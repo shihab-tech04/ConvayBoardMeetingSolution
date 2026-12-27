@@ -10,7 +10,7 @@ begin
  insert into convay_private.tenants values(a,'active'),(b,'active');
  insert into convay_private.tenant_memberships values(a,ua,'active',null),(b,ub,'active',null);
  insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload,created_by) values
- ('bms.meetings','record-A',a,'{"id":"record-A","meeting_id":"MTG-SHARED","mode":"Virtual","approval_status":"In Progress"}',ua),
+ ('bms.meetings','record-A',a,'{"id":"record-A","meeting_id":"MTG-SHARED","mode":"Hybrid","approval_status":"In Progress"}',ua),
  ('bms.meetings','record-B',b,'{"id":"record-B","meeting_id":"MTG-SHARED","mode":"Virtual","approval_status":"In Progress"}',ub),
  ('bms.meetings','MTG-LEGACY',null,'{"id":"MTG-LEGACY","meeting_id":"MTG-LEGACY","mode":"Virtual","approval_status":"In Progress"}',ul);
  insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload) values
