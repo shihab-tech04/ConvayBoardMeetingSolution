@@ -643,7 +643,7 @@ export function AssignAlternateModal({ meeting, onClose }: { meeting: TableRow; 
               ))}
             </select>
           </Field>
-          <Field label="Alternate Name *"><Input disabled={action.saving} value={altName} onChange={(e) => setAltName(e.target.value)} placeholder="Full name of the alternate" /></Field>
+          <Field label="Active Company Member Name or Email *"><Input disabled={action.saving} value={altName} onChange={(e) => setAltName(e.target.value)} placeholder="Exact active member name or email" /></Field>
           <ErrorAlert message={action.error} recoveredIntent={action.recoveredIntent} />
         </div>
       )}
