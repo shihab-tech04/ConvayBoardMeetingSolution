@@ -151,19 +151,7 @@ assert orig_rsvp["response"]==orig_participant["rsvp_status"]=="Pending" and ori
 assert orig_rsvp["proxy_assignment_request_id"]==alt_request
 assert alt_participant["alternate_effective_meeting_id"]==pt_meeting and alt_participant["alternate_effective_meeting_date"]=="2026-12-28"
 sql("INSERT INTO convay_private.meeting_invitation_adapters(provider_key,enabled) VALUES ('local-fixture',true);")
-proxy_invitation_state=rpc("convay_premeeting_manage",at,{
-    "p_action":"read_invitations","p_tenant_id":pt_tenant,"p_record_id":pt_meeting,
-    "p_request_id":None,"p_payload":{}
-})
-proxy_invites=rpc("convay_premeeting_manage",at,{
-    "p_action":"queue","p_tenant_id":pt_tenant,"p_record_id":pt_meeting,
-    "p_request_id":rid(),"p_payload":{
-        "meeting_revision":str(proxy_invitation_state["meeting_revision"]),
-        "user_ids":[legacy["id"],pt_alternate["id"]]
-    }
-})
-assert {item["user_id"] for item in proxy_invites["items"]}=={legacy["id"],pt_alternate["id"]}
-assert all(item["state"]=="queued" for item in proxy_invites["items"])
+
 # A member without allow_proxy cannot create a second representation.
 denied_args={**alt_args,"p_original_participant_id":pt_participant_ids[a["id"]],
     "p_alternate_record_id":"ALT-"+rid(),"p_alternate_link_id":"MPL-"+rid(),"p_request_id":rid()}
@@ -211,17 +199,7 @@ rpc("convay_apply_entity_batch",pt_alternate_token,{"p_ops":[{
 }]},expected=(400,403))
 assert sql(f"SELECT count(*) FROM public.convay_entity_records WHERE entity_key='bms.votes' AND record_id='{vote_id}';",tuples=True)=="0"
 print("PT14_AUTH_ALTERNATE_ASSIGN_REPLAY_REVOKE_AND_BALLOT_DENIAL_PASS",flush=True)
-# Drain only the proxy invitations created above so the following delivery
-# retry test claims its own row deterministically. This remains local test data.
-proxy_invitation_ids={item["id"] for item in proxy_invites["items"]}
-for _ in proxy_invitation_ids:
-    proxy_claim=rpc("convay_premeeting_delivery_worker",service,{"p_action":"claim","p_provider":"local-fixture","p_payload":{}},service_call=True)
-    assert proxy_claim["id"] in proxy_invitation_ids
-    proxy_settled=rpc("convay_premeeting_delivery_worker",service,{
-        "p_action":"settle","p_provider":"local-fixture",
-        "p_payload":{"id":proxy_claim["id"],"lease_id":proxy_claim["lease_id"],"state":"failed","failure_code":"isolated_fixture_cleanup"}
-    },service_call=True)
-    assert proxy_settled["state"]=="failed"
+
 
 
 
@@ -288,3 +266,17 @@ stale=premeeting(at,"respond",rid(),{
 },expected=(400,409,500))
 assert stale.get("code")=="40001"
 print("PREMEETING_LOCAL_AUTH_INVITATION_RETRY_RSVP_AND_DENIAL_PASS",flush=True)
+
+proxy_invitation_state=rpc("convay_premeeting_manage",at,{
+    "p_action":"read_invitations","p_tenant_id":pt_tenant,"p_record_id":pt_meeting,
+    "p_request_id":None,"p_payload":{}
+})
+proxy_invites=rpc("convay_premeeting_manage",at,{
+    "p_action":"queue","p_tenant_id":pt_tenant,"p_record_id":pt_meeting,
+    "p_request_id":rid(),"p_payload":{
+        "meeting_revision":str(proxy_invitation_state["meeting_revision"]),
+        "user_ids":[legacy["id"],pt_alternate["id"]]
+    }
+})
+assert {item["user_id"] for item in proxy_invites["items"]}=={legacy["id"],pt_alternate["id"]}
+assert all(item["state"]=="queued" for item in proxy_invites["items"])
