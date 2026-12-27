@@ -64,6 +64,16 @@ describe("WS-A RSVP meeting/participant identity and SQL read-state guard", () =
     expect(page).not.toContain("syncParticipantAndLink");
   });
 
+  it("reuses one alternate request ID across retries", () => {
+    const start = page.indexOf("const requestId = alternateRequestId.current ?? crypto.randomUUID();");
+    const end = page.indexOf("await retrySources();", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const assignment = page.slice(start, end);
+    expect(assignment).toContain("requestId,");
+    expect(assignment).not.toContain("requestId: crypto.randomUUID()");
+  });
+
   it("routes identity-bound alternates through SQL and keeps leave approval fail-closed", () => {
     const lifecycle = readFileSync("src/app/services/meetings/preMeetingLifecycleService.ts", "utf8");
     const auth = readFileSync("src/app/services/supabase/convayAuth.ts", "utf8");
