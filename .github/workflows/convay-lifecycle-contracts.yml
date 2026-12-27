@@ -5,6 +5,8 @@ on:
     paths:
       - 'supabase/tests/lifecycle_contracts/**'
       - 'supabase/tests/mt2*_meeting.sql'
+      - 'supabase/tests/mt22_missing_schedule_guard.sql'
+      - 'supabase/migrations/20261227171000_convay_meeting_start_requires_date.sql'
       - 'supabase/migrations/20261227160000_convay_meeting_start_guard_null_fix.sql'
       - '.github/workflows/convay-lifecycle-contracts.yml'
   workflow_dispatch:
