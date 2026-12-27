@@ -152,6 +152,49 @@ describe("LM-07/09/10 authoritative online attendance gate", () => {
     await expect(readLiveAttendance("MTG-1", "actor-1")).rejects.toThrow(/another meeting or participant/);
   });
 
+  it.each([
+    { sessionId: "another-session", tenantId: "tenant-a" },
+    { sessionId: "session-1", tenantId: "tenant-b" },
+    { sessionId: "session-1", tenantId: null },
+  ])("rejects a returned mismatched session or tenant: %j", async (scope) => {
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async () =>
+      reply({ ...initial, ...scope }));
+    await expect(readLiveAttendance("MTG-1", "actor-1", "session-1", "tenant-a"))
+      .rejects.toThrow(/another session or tenant/);
+  });
+
+  it("preserves legacy readbacks that omit scope fields", async () => {
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async () => reply(initial));
+    await expect(readLiveAttendance("MTG-1", "actor-1", "session-1", null)).resolves.toEqual(initial);
+  });
+
+  it("stops before committing when the initial scoped readback names another session", async () => {
+    const calls: string[] = [];
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (_path, init) => {
+      calls.push(JSON.parse(String(init?.body)).action);
+      return reply({ ...initial, sessionId: "old-session" });
+    });
+    await expect(commitLiveAttendance("MTG-1", "actor-1", "Present", "Online", () => true, "session-1"))
+      .rejects.toThrow(/another session or tenant/);
+    expect(calls).toEqual(["readback"]);
+  });
+
+  it("does not report success when the post-commit readback changes tenant", async () => {
+    let requestId = "";
+    vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async (_path, init) => {
+      const request = JSON.parse(String(init?.body));
+      if (request.action === "commit") {
+        requestId = request.requestId;
+        return reply({ ...receipt, requestId });
+      }
+      return reply(requestId
+        ? { ...receipt, requestId, sessionId: "session-1", tenantId: "tenant-b" }
+        : { ...initial, sessionId: "session-1", tenantId: "tenant-a" });
+    });
+    await expect(commitLiveAttendance("MTG-1", "actor-1", "Present", "Online", () => true, "session-1"))
+      .rejects.toThrow(/another session or tenant/);
+  });
+
   it("never treats missing quorum data as success", async () => {
     vi.spyOn(convayAuth, "authenticatedRequest").mockImplementation(async () =>
       reply({ ...initial, quorum: undefined }));
@@ -170,6 +213,9 @@ describe("LM-07/09/10 authoritative online attendance gate", () => {
     { quorum: { ...quorum, present: 1.2 } },
     { attendanceRevision: 1.5 },
     { attendanceMap: [] },
+    { sessionId: 17 },
+    { sessionId: "" },
+    { tenantId: 17 },
     { quorum: { ...quorum, met: "true" } },
     { quorum: undefined },
   ])("fails closed on malformed attendance/quorum readback %j", async (patch) => {
