@@ -55,3 +55,31 @@ jobs:
             supabase stop --no-backup >/dev/null 2>&1 || true
           fi
           rm -f "$RUNNER_TEMP/convay-local.env" "$RUNNER_TEMP/convay-local-start.log"
+  isolated-sql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify all template kinds on disposable PostgreSQL 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name convay-template-contract -e POSTGRES_PASSWORD=isolated-fixture-only \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for attempt in $(seq 1 45); do
+            if docker exec convay-template-contract pg_isready -U postgres >/dev/null; then break; fi
+            sleep 2
+          done
+          for file in supabase/tests/scoped_meeting_workflows/fixture.sql \
+            supabase/tests/scoped_outcomes/fixture_extension.sql \
+            supabase/tests/governed_content_templates/fixture.sql \
+            supabase/migrations/20261227110000_convay_governed_content_templates.sql \
+            supabase/tests/governed_content_templates/assertions.sql \
+            supabase/tests/governed_content_templates/kind_assertions.sql; do
+            docker exec convay-template-contract psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
+          done
+      - name: Remove disposable database
+        if: always()
+        run: docker rm -f convay-template-contract || true
