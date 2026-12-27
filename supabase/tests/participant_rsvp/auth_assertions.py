@@ -114,6 +114,19 @@ assert alt_participant["user_id"]==pt_alternate["id"] and alt_participant["proxy
 assert alt_participant["quorum_eligible"]=="Yes" and alt_participant["voting_eligible"]=="Yes"
 assert alt_rsvp["rsvp_id"]==alt_rsvp["id"] and alt_rsvp["participant_id"]==alt_id and alt_rsvp["response"]=="Pending"
 assert alt_participant["alternate_effective_meeting_id"]==pt_meeting and alt_participant["alternate_effective_meeting_date"]=="2026-12-28"
+proxy_invitation_state=rpc("convay_premeeting_manage",at,{
+    "p_action":"read_invitations","p_tenant_id":pt_tenant,"p_record_id":pt_meeting,
+    "p_request_id":None,"p_payload":{}
+})
+proxy_invites=rpc("convay_premeeting_manage",at,{
+    "p_action":"queue","p_tenant_id":pt_tenant,"p_record_id":pt_meeting,
+    "p_request_id":rid(),"p_payload":{
+        "meeting_revision":str(proxy_invitation_state["meeting_revision"]),
+        "user_ids":[legacy["id"],pt_alternate["id"]]
+    }
+})
+assert {item["user_id"] for item in proxy_invites["items"]}=={legacy["id"],pt_alternate["id"]}
+assert all(item["state"]=="queued" for item in proxy_invites["items"])
 # A member without allow_proxy cannot create a second representation.
 denied_args={**alt_args,"p_original_participant_id":pt_participant_ids[a["id"]],
     "p_alternate_record_id":"ALT-"+rid(),"p_alternate_link_id":"MPL-"+rid(),"p_request_id":rid()}
@@ -137,6 +150,8 @@ assert alt_link_after["proxy_status"]=="revoked" and alt_link_after["voting_elig
 assert orig_participant_after["quorum_eligible"]=="Yes" and orig_participant_after["voting_eligible"]=="Yes"
 assert alt_after["quorum_eligible"]=="No" and alt_after["voting_eligible"]=="No"
 assert alt_after["alternate_status"]=="revoked"
+original_invitation_link=sql(f"SELECT link_id FROM convay_private.meeting_invitation_outbox WHERE meeting_record_id='{pt_meeting}' AND user_id='{legacy["id"]}' AND message_kind='invitation' LIMIT 1;",tuples=True)
+assert original_invitation_link==pt_link_ids[legacy['id']], "Original invitation lineage changed after alternate revoke"
 pt_alternate_token=login(pt_alternate)
 vote_id="LOCAL-REVOKED-PROXY-"+rid()
 rpc("convay_apply_entity_batch",pt_alternate_token,{"p_ops":[{
@@ -197,8 +212,9 @@ assert response["response"]=="Accepted"
 readback=premeeting(at,"read_my_rsvp",None,{})
 assert readback["response"]=="Accepted" and readback["rsvp_revision"]==2
 invitations=premeeting(at,"read_invitations",None,{})
-assert invitations["provider_configured"] is True and len(invitations["items"])==1
-assert invitations["items"][0]["id"]==outbox_id and invitations["items"][0]["state"]=="sent"
+matching_invitation=[item for item in invitations["items"] if item["id"]==outbox_id]
+assert invitations["provider_configured"] is True and len(matching_invitation)==1
+assert matching_invitation[0]["state"]=="sent"
 # The other tenant cannot read invitations or schedule the scoped meeting.
 premeeting(bt,"read_invitations",None,{},expected=(401,403))
 forged=premeeting(at,"respond",rid(),{
