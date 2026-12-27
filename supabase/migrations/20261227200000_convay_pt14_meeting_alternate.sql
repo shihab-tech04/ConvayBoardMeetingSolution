@@ -62,6 +62,14 @@ BEGIN
      ('Draft','Pending Approval','Revision Requested','Approved','Scheduled','Published') THEN
     RAISE EXCEPTION 'Alternate changes are available before the meeting starts' USING ERRCODE='23514';
   END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.convay_entity_records v
+    WHERE v.entity_key='bms.votes'
+      AND v.tenant_id IS NOT DISTINCT FROM p_tenant_id
+      AND v.payload->>'meeting_id'=p_meeting_id
+  ) THEN
+    RAISE EXCEPTION 'Alternate changes are closed after a ballot is recorded' USING ERRCODE='23514';
+  END IF;
 
   SELECT * INTO v_original
   FROM public.convay_entity_records p
@@ -333,6 +341,14 @@ BEGIN
   IF COALESCE(v_meeting.payload->>'approval_status','') NOT IN
      ('Draft','Pending Approval','Revision Requested','Approved','Scheduled','Published') THEN
     RAISE EXCEPTION 'Alternate changes are available before the meeting starts' USING ERRCODE='23514';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.convay_entity_records v
+    WHERE v.entity_key='bms.votes'
+      AND v.tenant_id IS NOT DISTINCT FROM p_tenant_id
+      AND v.payload->>'meeting_id'=p_meeting_id
+  ) THEN
+    RAISE EXCEPTION 'A recorded ballot cannot be reassigned by proxy revocation' USING ERRCODE='23514';
   END IF;
 
   SELECT * INTO v_original
