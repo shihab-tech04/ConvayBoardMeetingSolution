@@ -142,6 +142,7 @@ assert orig_link["proxy_status"]=="active" and orig_link["voting_eligible"] is F
 assert alt_link["proxy_status"]=="active" and alt_link["voting_eligible"] is True and alt_link["quorum_eligible"] is True
 assert orig_participant["quorum_eligible"]=="No" and orig_participant["voting_eligible"]=="No"
 assert alt_participant["user_id"]==pt_alternate["id"] and alt_participant["proxy_for_participant_id"]==pt_participant_ids[legacy['id']]
+assert alt_participant["role"]=="Member" and alt_participant["designation"]=="Alternate" and alt_link["participant_type"]=="Member"
 assert alt_participant["quorum_eligible"]=="Yes" and alt_participant["voting_eligible"]=="Yes"
 assert alt_rsvp["rsvp_id"]==alt_rsvp["id"] and alt_rsvp["participant_id"]==alt_id and alt_rsvp["response"]=="Pending"
 assert orig_rsvp["response"]==orig_participant["rsvp_status"]=="Pending" and orig_rsvp["proxy_nominee"]=="Local Participant Alternate"
