@@ -102,6 +102,17 @@ sql(f"UPDATE public.convay_entity_records SET payload=payload || jsonb_build_obj
 policy_denial=rpc("convay_assign_meeting_alternate",at,alt_args,expected=(400,))
 assert policy_denial["code"]=="23514"
 sql(f"UPDATE public.convay_entity_records SET payload=payload || jsonb_build_object('allow_proxy_attendance',true) WHERE entity_key='bms.meetings' AND record_id='{pt_meeting}';")
+# Ambiguous legacy roster identity must not leave a second eligible link behind.
+original_link_payload=next(op["payload"] for op in pt_ops
+    if op["entity_key"]=="bms.meetingParticipantLinks" and op["payload"]["user_id"]==legacy["id"])
+duplicate_link_id="local-pt-duplicate-link-"+rid()
+fixture_insert([("bms.meetingParticipantLinks",duplicate_link_id,
+    {**original_link_payload,"id":duplicate_link_id})],"'"+pt_tenant+"'")
+duplicate_assignment={**alt_args,"p_alternate_record_id":"ALT-"+rid(),
+    "p_alternate_link_id":"MPL-"+rid(),"p_request_id":rid()}
+duplicate_link_denial=rpc("convay_assign_meeting_alternate",at,duplicate_assignment,expected=(400,))
+assert duplicate_link_denial["code"]=="23514"
+sql(f"DELETE FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{duplicate_link_id}';")
 assigned=rpc("convay_assign_meeting_alternate",at,alt_args)
 assert assigned["state"]=="assigned" and assigned["replayed"] is False
 replayed=rpc("convay_assign_meeting_alternate",at,alt_args)
@@ -145,6 +156,14 @@ rpc("convay_assign_meeting_alternate",bt,foreign_args,expected=(400,403))
 revoke_request=rid()
 revoke_args={"p_tenant_id":pt_tenant,"p_meeting_id":pt_meeting,
     "p_original_participant_id":pt_participant_ids[legacy['id']],"p_request_id":revoke_request}
+# Revocation also refuses an ambiguous legacy link before restoring eligibility.
+duplicate_link_id="local-pt-duplicate-link-"+rid()
+fixture_insert([("bms.meetingParticipantLinks",duplicate_link_id,
+    {**orig_link,"id":duplicate_link_id})],"'"+pt_tenant+"'")
+duplicate_revoke={**revoke_args,"p_request_id":rid()}
+duplicate_revoke_denial=rpc("convay_revoke_meeting_alternate",at,duplicate_revoke,expected=(400,))
+assert duplicate_revoke_denial["code"]=="23514"
+sql(f"DELETE FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{duplicate_link_id}';")
 revoked=rpc("convay_revoke_meeting_alternate",at,revoke_args)
 assert revoked["state"]=="revoked" and revoked["replayed"] is False
 revoke_replay=rpc("convay_revoke_meeting_alternate",at,revoke_args)
