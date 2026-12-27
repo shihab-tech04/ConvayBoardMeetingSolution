@@ -210,7 +210,7 @@ export function RSVPManagementPage() {
           tenantId: scope.tenantId,
           meetingId,
           meetingTitle: String(row.meeting_title ?? ""),
-          requestId: crypto.randomUUID(),
+          requestId,
           originalParticipant: {
             participant_id: String(original.participant_id ?? ""),
             name: String(original.participant_name ?? original.name ?? participantName),
