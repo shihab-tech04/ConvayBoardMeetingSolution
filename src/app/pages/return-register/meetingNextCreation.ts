@@ -105,6 +105,10 @@ export async function createNextMeeting(
       }),
     },
   );
+  if (response.ok === false) {
+    const errBody = await response.json().catch(() => null) as { message?: string } | null;
+    throw new Error(errBody?.message || "Unable to create next meeting.");
+  }
   const ack = await response.json() as Partial<CreateNextMeetingAck> | null;
   if (!ack ||
       ack.source_meeting_id !== source ||
@@ -125,6 +129,9 @@ export async function createNextMeeting(
     "&select=record_id,payload,revision&limit=2",
     { method: "GET" },
   );
+  if (readbackResponse.ok === false) {
+    throw new Error("The next meeting could not be verified after saving.");
+  }
   const rows: unknown = await readbackResponse.json();
   if (!Array.isArray(rows) || rows.length !== 1 ||
       !rows[0] || typeof rows[0] !== "object") {

@@ -129,7 +129,7 @@ export interface PageCfg {
    * authoritative store confirms the approval; ordinary edit callbacks must
    * not be reused because their field mapping may omit or overwrite status.
    */
-  onApproveRecord?: (id: string, values: Record<string, unknown>) => boolean | Promise<boolean>;
+  onApproveRecord?: (id: string, values: Record<string, unknown>) => boolean | "step_advanced" | Promise<boolean | "step_advanced">;
   /** Server-backed permission code required for the shared approval action. */
   approvalPermission?: string;
   /** Status field shown by this page after approval; defaults to approval_status. */
@@ -166,6 +166,8 @@ export interface PageCfg {
   drawerTitle?: string;
   /** Called for any drawerAction ID that GenPage does not handle natively. Use to open contextual modals. */
   onCustomAction?: (actionId: string, row: TableRow) => void;
+  /** Optional custom handler for Create Next Meeting (overrides generic modal). */
+  onCreateNextMeeting?: (row: TableRow) => void | Promise<void>;
   /** When provided, clicking the entryBtn calls this instead of opening the built-in form modal. */
   onEntryBtnClick?: () => void;
   /** Open this modal ID on initial mount (e.g. "entry" to auto-open the Create form when ?create=1 is in the URL). */

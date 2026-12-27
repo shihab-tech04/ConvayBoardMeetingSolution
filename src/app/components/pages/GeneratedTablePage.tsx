@@ -610,7 +610,13 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
         break;
       }
       case "create_next_meeting":
-        setCreateNextRow(row);
+        if (cfg.onCreateNextMeeting) {
+          void Promise.resolve(cfg.onCreateNextMeeting(row)).catch((error) => {
+            toast.error(error instanceof Error ? error.message : "Unable to start next meeting.");
+          });
+        } else {
+          setCreateNextRow(row);
+        }
         break;
       case "post_meeting_review":
         setReviewRow(row);
@@ -686,6 +692,12 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
         approval_status: "Approved",
         approval_remark: approveRemark,
       });
+      if (result === "step_advanced") {
+        setApproveRow(null);
+        setApproveRemark("");
+        toast.success("Approval step recorded. Pending remaining reviewer steps.");
+        return;
+      }
       if (result !== true) {
         throw new Error(result === false
           ? "Approval was not saved. Check your permissions and try again."

@@ -1,4 +1,4 @@
-import { fc, BADGE, type ColDef, type FilterDef, type KpiDef, type MobileCardMapping } from "../modulePageUtils";
+import { dg, fc, BADGE, type ColDef, type FilterDef, type KpiDef, type MobileCardMapping } from "../modulePageUtils";
 import { MEETING_DRAWER_COLS, GOV_BODY_DRAWER_COLS, DECISION_DRAWER_COLS } from "../boardMeetingDrawerSchemas";
 import type { ReportId, ReportResult } from "./scopedAnalytics";
 
@@ -7,6 +7,38 @@ type Presentation = {
   dimensions: { key: string; label: string }[]; mobile: MobileCardMapping;
 };
 const meetingFields = ["meeting_id", "meeting_title", "meeting_type", "committee", "meeting_date", "mode", "agenda_count", "chairperson", "secretary", "quorum_forecast", "approval_status"];
+const participationAttendanceFields = [
+  "participant_count",
+  "quorum_observed",
+  "attendance_status",
+  "current_present_count",
+  "current_away_count",
+  "current_left_count",
+  "current_not_joined_count",
+  "current_excused_count",
+  "current_recused_count",
+  "attendance_history_status",
+  "recorded_present_people",
+  "recorded_away_people",
+];
+const participationFields = [...meetingFields, ...participationAttendanceFields];
+const participationDrawerCols: ColDef[] = [
+  ...MEETING_DRAWER_COLS,
+  dg("Recorded Attendance & Participation", [
+    { key: "participant_count", label: "Distinct Participants" },
+    { key: "quorum_observed", label: "Observed Quorum", badge: true },
+    { key: "attendance_status", label: "Attendance Status", badge: true },
+    { key: "current_present_count", label: "Current Present" },
+    { key: "current_away_count", label: "Current Away" },
+    { key: "current_left_count", label: "Current Left" },
+    { key: "current_not_joined_count", label: "Not Joined" },
+    { key: "current_excused_count", label: "Excused" },
+    { key: "current_recused_count", label: "Recused" },
+    { key: "attendance_history_status", label: "Attendance History", badge: true },
+    { key: "recorded_present_people", label: "Recorded Present People" },
+    { key: "recorded_away_people", label: "Recorded Away People" },
+  ]),
+];
 const decisionFields = ["decision_id", "decision_title", "decision_type", "source_meeting", "agenda_item", "decision_owner", "effective_date",
   "implementation_deadline", "implementation_status", "approval_status", "created_at"];
 const meetingDimensions = [{ key: "meeting_type", label: "Meeting Type" }, { key: "committee", label: "Committee" },
@@ -31,10 +63,23 @@ export const ANALYTICS_PRESENTATION: Record<ReportId, Presentation> = {
   },
   participation: {
     title: "Participation Analytics", description: "Track member attendance, quorum compliance, and participation patterns across meetings.",
-    cols: [...meetingCols(), fc("mode", "Mode", { headerKey: "headers.type" }), fc("participant_count", "Participants", { headerKey: "headers.totalEntry" }),
-      fc("quorum_observed", "Quorum", { headerKey: "headers.reason" }), BADGE("approval_status", "Status")],
-    drawer: MEETING_DRAWER_COLS, fields: meetingFields, dimensions: [...meetingDimensions, { key: "mode", label: "Mode" }],
-    mobile: { ...meetingMobile, meta: ["committee", "mode", "participant_count"] },
+    cols: [
+      ...meetingCols(),
+      fc("mode", "Mode", { headerKey: "headers.type" }),
+      fc("participant_count", "Participants", { headerKey: "headers.totalEntry" }),
+      BADGE("attendance_status", "Attendance"),
+      fc("current_present_count", "Present"),
+      fc("current_away_count", "Away"),
+      BADGE("attendance_history_status", "Attendance History"),
+      fc("recorded_present_people", "Recorded Present"),
+      fc("recorded_away_people", "Recorded Away"),
+      fc("quorum_observed", "Quorum", { headerKey: "headers.reason" }),
+      BADGE("approval_status", "Status"),
+    ],
+    drawer: participationDrawerCols,
+    fields: participationFields,
+    dimensions: [...meetingDimensions, { key: "mode", label: "Mode" }],
+    mobile: { ...meetingMobile, meta: ["committee", "mode", "participant_count", "attendance_status", "current_present_count", "current_away_count"] },
   },
   governance: {
     title: "Governance Report", description: "Governance body performance, compliance, and activity overview.",

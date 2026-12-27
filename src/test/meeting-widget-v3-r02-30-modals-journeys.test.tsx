@@ -43,6 +43,10 @@ const svcMocks = vi.hoisted(() => ({
   logActionFollowUpAtomically: vi.fn(),
   submitMeetingFeedbackAtomic: vi.fn(),
   archiveMeetingAtomically: vi.fn(),
+  createBoardPackLifecycle: vi.fn(),
+  readBoardPackLifecycle: vi.fn(),
+  submitBoardPackLifecycle: vi.fn(),
+  approveBoardPackLifecycle: vi.fn(),
 }));
 
 const regState = vi.hoisted(() => ({
@@ -110,6 +114,22 @@ vi.mock("../app/services/meetings/meetingLifecycleService", async () => {
     logActionFollowUpAtomically: (...a: unknown[]) => svcMocks.logActionFollowUpAtomically(...a),
     submitMeetingFeedbackAtomic: (...a: unknown[]) => svcMocks.submitMeetingFeedbackAtomic(...a),
     archiveMeetingAtomically: (...a: unknown[]) => svcMocks.archiveMeetingAtomically(...a),
+  };
+});
+
+vi.mock("../app/services/meetings/boardPackLifecycleService", async () => {
+  const actual = await vi.importActual<typeof import("../app/services/meetings/boardPackLifecycleService")>(
+    "../app/services/meetings/boardPackLifecycleService",
+  );
+  return {
+    ...actual,
+    boardPackLifecycleService: {
+      ...actual.boardPackLifecycleService,
+      createPack: (...args: unknown[]) => svcMocks.createBoardPackLifecycle(...args),
+      readPack: (...args: unknown[]) => svcMocks.readBoardPackLifecycle(...args),
+      submitPack: (...args: unknown[]) => svcMocks.submitBoardPackLifecycle(...args),
+      approvePack: (...args: unknown[]) => svcMocks.approveBoardPackLifecycle(...args),
+    },
   };
 });
 
@@ -427,6 +447,10 @@ beforeEach(() => {
   svcMocks.logActionFollowUpAtomically.mockResolvedValue(undefined);
   svcMocks.submitMeetingFeedbackAtomic.mockResolvedValue(undefined);
   svcMocks.archiveMeetingAtomically.mockResolvedValue(undefined);
+  svcMocks.createBoardPackLifecycle.mockResolvedValue({ version: "V1" });
+  svcMocks.readBoardPackLifecycle.mockResolvedValue({ revision: 7 });
+  svcMocks.submitBoardPackLifecycle.mockResolvedValue({ status: "Pending Approval" });
+  svcMocks.approveBoardPackLifecycle.mockResolvedValue({ status: "Approved" });
 });
 
 describe("R02 — 30 Individually Named Modal Journeys (MOD-01..MOD-30)", () => {
@@ -693,16 +717,16 @@ describe("R02 — 30 Individually Named Modal Journeys (MOD-01..MOD-30)", () => 
     expect(seenRequestIds[1]).toBe(seenRequestIds[0]);
   });
 
-  it("MOD-12 CreateBoardPackModal: validates required pack title, increments version V2, and recovers on retry with same request_id", async () => {
+  it("MOD-12 CreateBoardPackModal: validates the title and retries the scoped SQL create with the same request_id", async () => {
     const seenRequestIds: string[] = [];
-    regState.boardPacksAdd
-      .mockImplementationOnce(async (row: { request_id: string }) => {
-        seenRequestIds.push(row.request_id);
+    svcMocks.createBoardPackLifecycle
+      .mockImplementationOnce(async (args: { requestId: string }) => {
+        seenRequestIds.push(args.requestId);
         throw new Error("Board pack table locked");
       })
-      .mockImplementationOnce(async (row: { request_id: string }) => {
-        seenRequestIds.push(row.request_id);
-        return true;
+      .mockImplementationOnce(async (args: { requestId: string }) => {
+        seenRequestIds.push(args.requestId);
+        return { version: "V1" };
       });
 
     const { onClose } = renderModal("create_board_pack");
@@ -710,33 +734,47 @@ describe("R02 — 30 Individually Named Modal Journeys (MOD-01..MOD-30)", () => 
     fireEvent.click(screen.getByRole("button", { name: /^Create Board Pack$/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(/Board Pack title is required/i);
 
-    fireEvent.change(screen.getByLabelText(/Board Pack Title/i), { target: { value: "Q4 Revised Pack" } });
+    fireEvent.change(screen.getByLabelText(/Board Pack Title/i), { target: { value: "Q4 Board Pack" } });
     fireEvent.click(screen.getByRole("button", { name: /^Create Board Pack$/i }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/Board pack table locked/i));
 
     fireEvent.click(screen.getByRole("button", { name: /^Create Board Pack$/i }));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(seenRequestIds[1]).toBe(seenRequestIds[0]);
+    expect(svcMocks.createBoardPackLifecycle).toHaveBeenLastCalledWith(expect.objectContaining({
+      tenantId: TENANT_ID,
+      meetingId: "MTG-FULL-01",
+      packTitle: "Q4 Board Pack",
+      requestId: seenRequestIds[0],
+    }));
   });
 
-  it("MOD-13 PublishBoardPackModal: publishes draft board pack atomically and retries with same request_id on error", async () => {
+  it("MOD-13 PublishBoardPackModal: submits a draft for approval and retries with the same request_id", async () => {
     const seenRequestIds: string[] = [];
-    svcMocks.publishBoardPackAtomic
+    svcMocks.submitBoardPackLifecycle
       .mockImplementationOnce(async (args: { requestId: string }) => {
         seenRequestIds.push(args.requestId);
-        throw new Error("Pack freeze error");
+        throw new Error("Pack submission error");
       })
       .mockImplementationOnce(async (args: { requestId: string }) => {
         seenRequestIds.push(args.requestId);
+        return { status: "Pending Approval" };
       });
 
     const { onClose } = renderModal("publish_board_pack");
-    fireEvent.click(screen.getByRole("button", { name: /^Publish$/i }));
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/Pack freeze error/i));
+    fireEvent.click(screen.getByRole("button", { name: /^Submit for Approval$/i }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/Pack submission error/i));
 
-    fireEvent.click(screen.getByRole("button", { name: /^Publish$/i }));
-    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: /^Submit for Approval$/i }));
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("Board Pack submitted for approval."));
+    expect(onClose).not.toHaveBeenCalled();
     expect(seenRequestIds[1]).toBe(seenRequestIds[0]);
+    expect(svcMocks.submitBoardPackLifecycle).toHaveBeenLastCalledWith(expect.objectContaining({
+      tenantId: TENANT_ID,
+      packId: "BP-1",
+      expectedRevision: 7,
+      requestId: seenRequestIds[0],
+    }));
   });
 
   it("MOD-14 UploadNewVersionModal: increments document version to 1.1 with notes and retries with same request_id", async () => {

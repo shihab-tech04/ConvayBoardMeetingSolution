@@ -1,18 +1,24 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { RefreshCw, Save, ShieldAlert } from "lucide-react";
+import { RefreshCw, Save, ShieldAlert, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "../../components/buttons/Button";
 import { AppCheckbox } from "../../components/forms/AppCheckbox";
 import { AppSelectField } from "../../components/forms/AppSelectField";
 import { AppTextArea } from "../../components/forms/AppTextArea";
 import { AppTextField } from "../../components/forms/AppTextField";
+import { SConfirmModal } from "../../components/modals/SConfirmModal";
+import { convayAuth } from "../../services/supabase/convayAuth";
+import { entityWorkspace } from "../../hooks/entityRecordScope";
 import { listCompanies, type CompanySummary } from "../../services/saas/companyDirectory";
 import { useAccessSnapshot } from "../../services/supabase/convayAccess";
 import {
   createDefaultVotingPolicyParameters,
+  issueVotingPolicy,
   prepareVotingPolicyProposal,
+  readApprovedVotingPolicy,
   readVotingPolicyProposal,
   validateVotingPolicyDraft,
+  type ApprovedVotingPolicyRecord,
   type VotingPolicyBasis,
   type VotingPolicyComparison,
   type VotingPolicyMethod,
@@ -64,8 +70,19 @@ export function VotingPolicyDraftPanel() {
   const [formError, setFormError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  const [approvedRecord, setApprovedRecord] = useState<ApprovedVotingPolicyRecord | null>(null);
+  const [approvedChecked, setApprovedChecked] = useState(false);
+  const [govBodies, setGovBodies] = useState<Array<{ id: string; label: string }>>([]);
+  const [bodyRecordId, setBodyRecordId] = useState("");
+  const [loadingApproved, setLoadingApproved] = useState(false);
+  const [issuingApproved, setIssuingApproved] = useState(false);
+  const [issueError, setIssueError] = useState<string | null>(null);
+  const [issueNotice, setIssueNotice] = useState<string | null>(null);
+  const [confirmIssueOpen, setConfirmIssueOpen] = useState(false);
+
   const pendingRequestRef = useRef<{ signature: string; id: string } | null>(null);
-  const busy = loadingDraft || savingDraft;
+  const pendingIssueRef = useRef<{ signature: string; id: string } | null>(null);
+  const busy = loadingDraft || savingDraft || loadingApproved || issuingApproved;
   const isSecretBallot = method === "Secret Ballot";
 
   const applyParameters = useCallback((params: VotingPolicyParameters) => {
@@ -130,10 +147,110 @@ export function VotingPolicyDraftPanel() {
   const handleResetNewDraft = () => {
     if (busy) return;
     setLoadedRecord(null);
+    setApprovedRecord(null);
+    setApprovedChecked(false);
+    setIssueError(null);
+    setIssueNotice(null);
     setRevisionQuery("");
     applyParameters(createDefaultVotingPolicyParameters());
     pendingRequestRef.current = null;
+    pendingIssueRef.current = null;
     clearFeedback();
+  };
+
+  const handleLoadApproved = async () => {
+    if (busy || !tenantId || !policyId.trim()) return;
+    setLoadingApproved(true);
+    setIssueError(null);
+    setIssueNotice(null);
+    try {
+      const [approved, bodyRes] = await Promise.all([
+        readApprovedVotingPolicy(tenantId, policyId.trim()),
+        convayAuth
+          .registry<{ id: string; body_id?: string; body_name?: string; status?: string }>("bms.govbodies", "list")
+          .catch(() => ({ records: [] })),
+      ]);
+      const scopedActiveBodies = bodyRes.records
+        .filter((row) => {
+          const payload = row.payload;
+          const ws = entityWorkspace(payload);
+          return (ws === undefined || ws === null || ws === tenantId) && payload?.status === "Active";
+        })
+        .map((row) => {
+          const recId = String(row.payload?.id ?? "").trim();
+          const title = String(row.payload?.body_name ?? row.payload?.body_id ?? recId).trim();
+          return { id: recId, label: `${title} (${recId})` };
+        })
+        .filter((b) => b.id.length > 0);
+      setGovBodies(scopedActiveBodies);
+      setApprovedRecord(approved);
+      setApprovedChecked(true);
+      if (approved) {
+        setBodyRecordId((prev) => prev || approved.bodyRecordId);
+        setIssueNotice(`Approved policy v${approved.version} verified (proposal rev ${approved.proposalRevision}).`);
+      } else {
+        if (scopedActiveBodies.length > 0 && !bodyRecordId) {
+          setBodyRecordId(scopedActiveBodies[0].id);
+        }
+        setIssueNotice(`No approved voting policy version issued yet for "${policyId.trim()}".`);
+      }
+    } catch (err) {
+      setIssueError(err instanceof Error ? err.message : "Could not check approved voting policy.");
+    } finally {
+      setLoadingApproved(false);
+    }
+  };
+
+  const handleConfirmIssuePolicy = async () => {
+    if (!loadedRecord || !tenantId || !bodyRecordId.trim() || issuingApproved) return;
+    setIssueError(null);
+    setIssueNotice(null);
+    const cleanPolicy = loadedRecord.policyId;
+    const expectedVersion =
+      approvedRecord && approvedRecord.tenantId === tenantId && approvedRecord.policyId === cleanPolicy
+        ? approvedRecord.version
+        : 0;
+    const sig = JSON.stringify({
+      tenantId,
+      policyId: cleanPolicy,
+      proposalRevision: loadedRecord.revision,
+      expectedVersion,
+      bodyRecordId: bodyRecordId.trim(),
+    });
+    const requestId =
+      pendingIssueRef.current && pendingIssueRef.current.signature === sig
+        ? pendingIssueRef.current.id
+        : crypto.randomUUID();
+    pendingIssueRef.current = { signature: sig, id: requestId };
+    setIssuingApproved(true);
+    try {
+      const { receipt, record } = await issueVotingPolicy({
+        tenantId,
+        policyId: cleanPolicy,
+        proposalRevision: loadedRecord.revision,
+        expectedVersion,
+        requestId,
+        bodyRecordId: bodyRecordId.trim(),
+      });
+      pendingIssueRef.current = null;
+      setConfirmIssueOpen(false);
+      setApprovedRecord(record);
+      setApprovedChecked(true);
+      const replayNote = receipt.replayed ? " (replayed)" : "";
+      const msg = `Issued Approved Voting Policy v${record.version}${replayNote} from Draft v${record.proposalRevision}.`;
+      setIssueNotice(msg);
+      toast.success(msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not issue approved voting policy.";
+      setIssueError(msg);
+      toast.error(msg);
+      if (err instanceof Error && err.name === "VotingPolicyProposalRejected") {
+        pendingIssueRef.current = null;
+      }
+      setConfirmIssueOpen(false);
+    } finally {
+      setIssuingApproved(false);
+    }
   };
 
   const handleLoadDraft = async () => {
@@ -574,6 +691,112 @@ export function VotingPolicyDraftPanel() {
             </Button>
           </div>
         </form>
+      )}
+
+      {companies.length > 0 && (
+        <div className="mt-6 border-t border-[var(--border)] pt-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[var(--foreground)] flex items-center gap-1.5">
+                <CheckCircle2 size={15} className="text-[var(--success)]" aria-hidden="true" />
+                Approved Voting Policy Issuance (Canonical &amp; Immutable)
+              </h3>
+              <p className="text-xs text-[var(--muted-foreground)]">
+                Issue an immutable approved policy version linked to an Active governance body. Eligibility rule is fixed to{" "}
+                <code>present_eligible_nonrecused</code>.
+              </p>
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy || !tenantId || !policyId.trim()}
+              loading={loadingApproved}
+              onClick={() => void handleLoadApproved()}
+            >
+              Check Approved Policy
+            </Button>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-3 md:items-end">
+            {govBodies.length > 0 ? (
+              <AppSelectField
+                key="vp-body-select"
+                id="vp-body-record"
+                label="Active Governance Body"
+                value={bodyRecordId}
+                disabled={busy}
+                onChange={(val) => {
+                  setBodyRecordId(val);
+                  setIssueError(null);
+                }}
+                options={[
+                  { value: "", label: "Select an Active governance body..." },
+                  ...(bodyRecordId && !govBodies.some((b) => b.id === bodyRecordId)
+                    ? [{ value: bodyRecordId, label: bodyRecordId }]
+                    : []),
+                  ...govBodies.map((b) => ({ value: b.id, label: b.label })),
+                ]}
+              />
+            ) : (
+              <AppTextField
+                key="vp-body-text"
+                id="vp-body-record"
+                label="Active Governance Body Record ID"
+                placeholder="Enter Active bms.govbodies record_id"
+                value={bodyRecordId}
+                disabled={busy}
+                onChange={(val) => {
+                  setBodyRecordId(val);
+                  setIssueError(null);
+                }}
+              />
+            )}
+            <AppTextField
+              id="vp-eligibility-rule"
+              label="Eligibility Rule"
+              value="present_eligible_nonrecused"
+              disabled
+              onChange={() => undefined}
+            />
+            <Button
+              variant="primary"
+              size="md"
+              disabled={busy || !loadedRecord || !bodyRecordId.trim()}
+              loading={issuingApproved}
+              onClick={() => setConfirmIssueOpen(true)}
+            >
+              Issue Approved Version
+            </Button>
+          </div>
+
+          {approvedChecked && approvedRecord && (
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)]">
+              <strong>Approved v{approvedRecord.version}</strong> · Draft rev {approvedRecord.proposalRevision} · Body{" "}
+              <code>{approvedRecord.bodyRecordId}</code> · Rule <code>{approvedRecord.eligibilityRule}</code> · SHA{" "}
+              <code>{approvedRecord.parametersSha256.slice(0, 12)}…</code>
+            </div>
+          )}
+          {issueError && (
+            <div role="alert" className="rounded-lg border border-[var(--destructive)] bg-[var(--color-error-bg)] px-3 py-2 text-sm text-[var(--destructive)]">
+              {issueError}
+            </div>
+          )}
+          {issueNotice && (
+            <div role="status" className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)]">
+              {issueNotice}
+            </div>
+          )}
+        </div>
+      )}
+
+      {confirmIssueOpen && loadedRecord && (
+        <SConfirmModal
+          title="Issue Approved Voting Policy Version"
+          message={`Issue "${loadedRecord.policyId}" from immutable Draft v${loadedRecord.revision} for governance body "${bodyRecordId.trim()}" under rule present_eligible_nonrecused? Approved versions are immutable.`}
+          confirmLabel="Issue Approved Version"
+          onConfirm={() => { void handleConfirmIssuePolicy(); }}
+          onClose={() => { if (!issuingApproved) setConfirmIssueOpen(false); }}
+        />
       )}
     </section>
   );

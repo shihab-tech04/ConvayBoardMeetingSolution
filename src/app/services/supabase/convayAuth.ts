@@ -588,8 +588,14 @@ export const convayAuth = {
         p_approval_remark: approvalRemark.trim() || null,
       }),
     });
+    if (res.ok === false) {
+      throw new Error(errorMessage(await responseBody(res), "Unable to approve the meeting."));
+    }
     const approved = await res.json() as Record<string, unknown>;
-    if (approved.id !== id || approved.approval_status !== "Approved") {
+    if (
+      approved.id !== id ||
+      (approved.approval_status !== "Approved" && approved.approval_status !== "Pending Approval")
+    ) {
       throw new Error("Supabase did not confirm the meeting approval.");
     }
     return approved;

@@ -10,15 +10,14 @@ import {
   useRSVPRegistry,
   useMeetingRegistry,
   useParticipantRegistry,
-  useMeetingParticipantLinkRegistry,
-  useDeliveryRegistry,
-  generateId,
 } from "../../data/boardMeetingData";
+import { preMeetingRpcService } from "../../services/meetings/preMeetingRpcService";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { RSVP_FORM_FIELDS } from "../boardMeetingFormFields";
 import { patchFormOptions } from "../../utils/patchFormOptions";
 import { meetingRegisterSourceState } from "./meetingRegisterReadiness";
-import { resolveRSVPIdentity } from "./rsvpIdentity";
+import { entityWorkspace } from "../../hooks/entityRecordScope";
+import { isRSVPParticipantActor } from "./rsvpIdentity";
 import { AppModal } from "../../components/modals/AppModal";
 import { PrimaryButton } from "../../components/buttons/PrimaryButton";
 import { SecondaryButton } from "../../components/buttons/SecondaryButton";
@@ -31,11 +30,9 @@ type ActionModalState = {
 export function RSVPManagementPage() {
   const currentUser = useCurrentUser();
   const rsvpReg = useRSVPRegistry();
-  const { items: rsvpRecords, add: addRSVP, update: updateRSVP } = rsvpReg;
+  const { items: rsvpRecords } = rsvpReg;
   const meetingReg = useMeetingRegistry();
   const participantReg = useParticipantRegistry();
-  const linkReg = useMeetingParticipantLinkRegistry();
-  const deliveryReg = useDeliveryRegistry();
   const sources = [rsvpReg, meetingReg, participantReg];
   const { dataLoading, dataError } = meetingRegisterSourceState(sources);
   const retrySources = async () => { await Promise.all(sources.map(source => source.refresh?.())); };
@@ -55,27 +52,28 @@ export function RSVPManagementPage() {
     participant_name: participantReg.items.map(p => p.participant_name ?? p.name),
   });
 
-  const syncParticipantAndLink = async (
-    meetingId: string,
-    participantId: string,
-    participantName: string,
-    nextStatus: string,
-    extraParticipantPatch: Record<string, unknown> = {},
-  ) => {
-    const match = participantReg.items.find(
-      p => p.meeting_id === meetingId && (p.participant_id === participantId || p.name === participantName),
+  const resolveMeetingRpcScope = (meetingId: string, rsvpId: string) => {
+    const rsvp = rsvpReg.items.find(item => item.id === rsvpId);
+    const tenantId = entityWorkspace(rsvp);
+    if (tenantId === undefined) throw new Error("The RSVP company scope is unavailable. Refresh and retry.");
+    const matches = meetingReg.items.filter(item =>
+      String(item.meeting_id ?? "") === meetingId && entityWorkspace(item) === tenantId,
     );
-    if (match) {
-      await participantReg.update(match.id, { rsvp_status: nextStatus, ...extraParticipantPatch } as never);
-      const link = linkReg.items.find(
-        l => l.meeting_id === meetingId && match.user_id && l.user_id === match.user_id,
-      );
-      if (link) {
-        await linkReg.update(link.id, {
-          invitation_status: nextStatus === "Pending" ? "sent" : "responded",
-        } as never);
-      }
-    }
+    if (matches.length !== 1) throw new Error("The meeting is missing or ambiguous in this company. Refresh and retry.");
+    const recordId = String(matches[0].id ?? "").trim();
+    if (!recordId) throw new Error("The meeting record ID is unavailable. Refresh and retry.");
+    return { recordId, tenantId };
+  };
+
+  const resolveAssignedUserId = (meetingId: string, participantId: string, tenantId: string | null) => {
+    const participant = participantReg.items.find(item =>
+      String(item.meeting_id ?? "") === meetingId &&
+      String(item.participant_id ?? "") === participantId &&
+      entityWorkspace(item) === tenantId,
+    );
+    const userId = typeof participant?.user_id === "string" ? participant.user_id.trim() : "";
+    if (!userId) throw new Error("This participant has no verified account linked to the meeting roster.");
+    return userId;
   };
 
   const handleCustomAction = async (actionId: string, row: TableRow) => {
@@ -86,36 +84,59 @@ export function RSVPManagementPage() {
       if (inFlight.current) return;
       inFlight.current = true;
       try {
-        const dId = generateId("DLV", deliveryReg.items.map(d => String(d.delivery_id ?? d.id)));
-        const ok = await deliveryReg.add({
-          id: dId,
-          delivery_id: dId,
-          delivery_type: actionId,
-          meeting_id: meetingId,
-          meeting_title: String(row.meeting_title ?? ""),
-          participant_id: participantId,
-          participant_name: participantName,
-          channel: "In-App + Calendar Queue",
-          recipient_count: "1",
-          delivery_status: "Queued",
-          created_by: currentUser?.name || "Meeting Secretary",
-          created_at: new Date().toISOString(),
-        } as never);
-        if (ok !== true) throw new Error("Invitation dispatch was not saved to SQL.");
-
-        const match = participantReg.items.find(
-          p => p.meeting_id === meetingId && (p.participant_id === participantId || p.name === participantName),
-        );
-        if (match?.user_id) {
-          const link = linkReg.items.find(l => l.meeting_id === meetingId && l.user_id === match.user_id);
-          if (link && link.invitation_status !== "responded") {
-            await linkReg.update(link.id, { invitation_status: "sent" } as never);
+        const scope = resolveMeetingRpcScope(meetingId, String(row.id ?? ""));
+        const userId = resolveAssignedUserId(meetingId, participantId, scope.tenantId);
+        if (actionId === "send_invitation") {
+          const roster = await preMeetingRpcService.readRoster(scope);
+          if (roster.status !== "ok") throw new Error(roster.reason);
+          if (roster.data.revision === null) throw new Error("The meeting revision is unavailable. Refresh and retry.");
+          const queued = await preMeetingRpcService.managePreMeeting({
+            action: "queue",
+            ...scope,
+            requestId: crypto.randomUUID(),
+            payload: { meeting_revision: roster.data.revision, user_ids: [userId] },
+          });
+          if (queued.status !== "ok") throw new Error(queued.reason);
+          const deliveryReady = queued.data.raw.provider_configured === true;
+          toast.success(deliveryReady
+            ? "Invitation queued for " + participantName + "."
+            : "Invitation queued for " + participantName + ". Delivery provider is not configured.");
+        } else {
+          const listed = await preMeetingRpcService.managePreMeeting({
+            action: "read_invitations",
+            ...scope,
+            payload: {},
+          });
+          if (listed.status !== "ok") throw new Error(listed.reason);
+          const items = Array.isArray(listed.data.raw.items) ? listed.data.raw.items : [];
+          const invitation = items.find(item => String(item.user_id ?? "") === userId);
+          if (!invitation) throw new Error("No current invitation record exists. Queue an invitation first.");
+          if (String(invitation.state ?? "") !== "failed") {
+            throw new Error("Only a definitively failed invitation can be retried. No changes were made.");
           }
+          const meetingRevision = Number(listed.data.raw.meeting_revision);
+          const invitationRevision = Number(invitation.revision);
+          if (!Number.isSafeInteger(meetingRevision) || meetingRevision < 1 ||
+              !Number.isSafeInteger(invitationRevision) || invitationRevision < 1 ||
+              typeof invitation.id !== "string") {
+            throw new Error("The invitation revision is unavailable. Refresh before retrying.");
+          }
+          const retried = await preMeetingRpcService.managePreMeeting({
+            action: "retry",
+            ...scope,
+            requestId: crypto.randomUUID(),
+            payload: {
+              meeting_revision: meetingRevision,
+              outbox_id: invitation.id,
+              revision: invitationRevision,
+            },
+          });
+          if (retried.status !== "ok") throw new Error(retried.reason);
+          toast.success("Failed invitation re-queued for " + participantName + ".");
         }
-        await Promise.all([deliveryReg.refresh?.(), linkReg.refresh?.()]);
-        toast.success(actionId === "resend_invitation" ? `Invitation re-queued for ${participantName}.` : `Invitation queued for ${participantName}.`);
+        await Promise.allSettled([rsvpReg.refresh?.(), participantReg.refresh?.()]);
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Could not send invitation.");
+        toast.error(err instanceof Error ? err.message : "Could not update the invitation queue.");
       } finally {
         inFlight.current = false;
       }
@@ -123,7 +144,8 @@ export function RSVPManagementPage() {
     }
 
     if (actionId === "record_response") {
-      setResponseChoice(String(row.response ?? "Accepted") || "Accepted");
+      const existingResponse = String(row.response ?? "");
+      setResponseChoice(["Accepted", "Declined", "Tentative"].includes(existingResponse) ? existingResponse : "Accepted");
       setReasonInput(String(row.decline_reason && row.decline_reason !== "—" ? row.decline_reason : ""));
       setAlternateInput(String(row.proxy_nominee && row.proxy_nominee !== "—" ? row.proxy_nominee : ""));
       setModalError("");
@@ -148,17 +170,26 @@ export function RSVPManagementPage() {
     const { action, row } = actionModal;
     const rsvpId = String(row.id ?? "");
     const meetingId = String(row.meeting_id ?? "");
-    const meetingTitle = String(row.meeting_title ?? "");
-    const participantId = String(row.participant_id ?? "");
     const participantName = String(row.participant_name ?? "");
-    const today = new Date().toISOString().slice(0, 10);
 
-    if (action === "approve_leave" && !reasonInput.trim()) {
-      setModalError("Enter an approved leave reason.");
+    if (action === "approve_leave" || action === "assign_alternate") {
+      const message = action === "assign_alternate"
+        ? "Alternate assignment requires an approved, identity-bound policy workflow. No data was changed."
+        : "Leave approval requires an approved server workflow. No data was changed.";
+      setModalError(message);
+      toast.error(message);
       return;
     }
-    if (action === "assign_alternate" && !alternateInput.trim()) {
-      setModalError("Alternate nominee name is required.");
+    if (responseChoice === "Pending") {
+      setModalError("Pending is the initial RSVP state. Choose Accepted, Declined or Tentative.");
+      return;
+    }
+    if (alternateInput.trim()) {
+      setModalError("A proxy or alternate cannot be saved as free text. No data was changed.");
+      return;
+    }
+    if (responseChoice === "Declined" && !reasonInput.trim()) {
+      setModalError("Enter a reason for declining.");
       return;
     }
 
@@ -166,62 +197,39 @@ export function RSVPManagementPage() {
     setSaving(true);
     setModalError("");
     try {
-      if (action === "record_response") {
-        const ok = await updateRSVP(rsvpId, {
-          response: responseChoice,
-          response_date: responseChoice === "Pending" ? "" : today,
-          decline_reason: responseChoice === "Declined" ? reasonInput.trim() : "",
-          proxy_nominee: alternateInput.trim(),
-        } as never);
-        if (ok !== true) throw new Error("RSVP response update was not confirmed by SQL.");
-        await syncParticipantAndLink(meetingId, participantId, participantName, responseChoice);
-        toast.success(`Response updated to ${responseChoice} for ${participantName}.`);
-      } else if (action === "approve_leave") {
-        const ok = await updateRSVP(rsvpId, {
-          response: "Declined",
-          response_date: today,
-          decline_reason: `Approved Leave: ${reasonInput.trim()}`,
-          notes: `Leave approved by ${currentUser?.name || "Chairperson"}`,
-        } as never);
-        if (ok !== true) throw new Error("Leave approval was not confirmed by SQL.");
-        await syncParticipantAndLink(meetingId, participantId, participantName, "Declined");
-        toast.success(`Leave approved for ${participantName}.`);
-      } else if (action === "assign_alternate") {
-        const altName = alternateInput.trim();
-        const ok = await updateRSVP(rsvpId, {
-          response: "Accepted",
-          response_date: today,
-          proxy_nominee: altName,
-          notes: `Alternate assigned: ${altName}`,
-        } as never);
-        if (ok !== true) throw new Error("Alternate assignment was not confirmed by SQL.");
-
-        const altId = generateId("ALT", participantReg.items.map(p => p.participant_id));
-        const altAdded = await participantReg.add({
-          id: altId,
-          participant_id: altId,
-          meeting_id: meetingId,
-          meeting_title: meetingTitle,
-          name: altName,
-          designation: "Alternate",
-          organization: "",
-          role: "Delegate",
-          attendance_requirement: "Mandatory",
-          email: "",
-          phone: "",
-          rsvp_status: "Accepted",
-          attendance_status: "Not Yet",
-          joined_at: "",
-          left_at: "",
-          proxy_for: participantName,
-          conflict_declared: "No",
-          created_at: new Date().toISOString(),
-        } as never);
-        if (altAdded !== true) throw new Error("Alternate participant record could not be created.");
-        await syncParticipantAndLink(meetingId, participantId, participantName, "Accepted", { proxy_for: altName });
-        toast.success(`Alternate ${altName} assigned for ${participantName}.`);
+      const scope = resolveMeetingRpcScope(meetingId, String(row.id ?? ""));
+      const ownRsvp = await preMeetingRpcService.managePreMeeting({
+        action: "read_my_rsvp",
+        ...scope,
+        payload: {},
+      });
+      if (ownRsvp.status !== "ok") throw new Error(ownRsvp.reason);
+      if (String(ownRsvp.data.raw.rsvp_id ?? "") !== rsvpId) {
+        throw new Error("This RSVP belongs to another invitee. You can only respond to your own invitation.");
       }
-      await Promise.all([rsvpReg.refresh?.(), participantReg.refresh?.(), linkReg.refresh?.()]);
+      if (!isRSVPParticipantActor(currentUser.id, ownRsvp.data.raw.user_id)) {
+        throw new Error("You can only respond to your own invitation.");
+      }
+      const meetingRevision = Number(ownRsvp.data.raw.meeting_revision);
+      const rsvpRevision = Number(ownRsvp.data.raw.rsvp_revision);
+      if (!Number.isSafeInteger(meetingRevision) || meetingRevision < 1 ||
+          !Number.isSafeInteger(rsvpRevision) || rsvpRevision < 1) {
+        throw new Error("The RSVP revision is unavailable. Refresh before responding.");
+      }
+      const saved = await preMeetingRpcService.managePreMeeting({
+        action: "respond",
+        ...scope,
+        requestId: crypto.randomUUID(),
+        payload: {
+          meeting_revision: meetingRevision,
+          rsvp_revision: rsvpRevision,
+          response: responseChoice,
+          decline_reason: responseChoice === "Declined" ? reasonInput.trim() : "",
+        },
+      });
+      if (saved.status !== "ok") throw new Error(saved.reason);
+      await Promise.allSettled([rsvpReg.refresh?.(), participantReg.refresh?.()]);
+      toast.success("Response updated to " + responseChoice + " for " + participantName + ".");
       setActionModal(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not save RSVP update.";
@@ -286,38 +294,11 @@ export function RSVPManagementPage() {
     kpis: dataLoading || dataError ? [] : kpis,
     entryBtn:      "Record RSVP",
     formFields:    dynamicFields,
-    onRowCreate: (values) => {
-      if (dataLoading || dataError) throw new Error("Meeting and participant data is unavailable. Retry loading before recording an RSVP.");
-      const identity = resolveRSVPIdentity(values, meetingReg.items, participantReg.items);
-      const rsvpId = generateId("RSV", rsvpRecords.map(r => r.rsvp_id));
-      return addRSVP({
-        id: rsvpId, rsvp_id: rsvpId,
-        ...identity,
-        decline_reason:   String(values.decline_reason   ?? ""),
-        proxy_nominee:    String(values.proxy_nominee    ?? ""),
-        notes:            String(values.notes            ?? ""),
-        created_at:       new Date().toISOString(),
-      });
+    onRowCreate: () => {
+      throw new Error("RSVP responses are created from the canonical meeting roster. Invitees must respond to their own invitation.");
     },
-    onRowUpdate: async (id, values) => {
-      if (dataLoading || dataError) throw new Error("Meeting and participant data is unavailable. Retry loading before updating an RSVP.");
-      const existing = rsvpRecords.find(r => r.id === id);
-      const merged = {
-        meeting_id: String(values.meeting_id ?? existing?.meeting_id ?? ""),
-        participant_name: String(values.participant_name ?? existing?.participant_name ?? ""),
-        response: String(values.response ?? existing?.response ?? "Pending"),
-        response_date: String(values.response_date ?? existing?.response_date ?? new Date().toISOString().slice(0, 10)),
-      };
-      const identity = resolveRSVPIdentity(merged, meetingReg.items, participantReg.items);
-      const ok = await updateRSVP(id, {
-        ...identity,
-        decline_reason: String(values.decline_reason ?? existing?.decline_reason ?? ""),
-        proxy_nominee: String(values.proxy_nominee ?? existing?.proxy_nominee ?? ""),
-        notes: String(values.notes ?? existing?.notes ?? ""),
-      } as never);
-      if (ok !== true) throw new Error("RSVP update was not confirmed by SQL.");
-      await syncParticipantAndLink(identity.meeting_id, identity.participant_id, identity.participant_name, identity.response);
-      return true;
+    onRowUpdate: async () => {
+      throw new Error("RSVP changes require the revisioned invitee response workflow. No data was changed.");
     },
   };
 
@@ -362,7 +343,6 @@ export function RSVPManagementPage() {
                   <option value="Accepted">Accepted</option>
                   <option value="Declined">Declined</option>
                   <option value="Tentative">Tentative</option>
-                  <option value="Pending">Pending</option>
                 </select>
               </div>
             )}
