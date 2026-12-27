@@ -252,8 +252,8 @@ INSERT INTO public.convay_user_roles(user_id,role_id,assigned_by)
 VALUES ('{pt_secretary["id"]}','{role}','{root["id"]}');
 """)
 pt_secretary_token=login(pt_secretary)
-pt_tenant=tenant_action("create",p_display_name="Participant acceptance fixture")["tenant_id"]
-for member_id in (a["id"],legacy["id"],pt_secretary["id"]):
+pt_tenant=ta
+for member_id in (legacy["id"],pt_secretary["id"]):
     tenant_action("add_member",p_tenant_id=pt_tenant,p_member_user_id=member_id,p_member_role="member")
 sql(f"""
 UPDATE convay_private.tenants SET lifecycle_state='active' WHERE id='{pt_tenant}';
