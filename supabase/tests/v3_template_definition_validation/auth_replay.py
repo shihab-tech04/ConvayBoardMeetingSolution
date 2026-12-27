@@ -629,7 +629,7 @@ call("/rest/v1/convay_document_content?id=eq."+content_id,rt,{"size":1},method="
 assert file_stage([ref],(400,))["code"]=="23514"
 call("/rest/v1/convay_document_content?id=eq."+content_id,rt,{"size":len(file_bytes)},method="PATCH")
 # Delete the actual private Storage object using the same authenticated actor.
-storage_http("object/convay-documents",rt,json.dumps({"prefixes":[object_path]}).encode(),"DELETE",expected=(200,),service_call=True)
+storage_http("object/convay-documents",service,json.dumps({"prefixes":[object_path]}).encode(),"DELETE",expected=(200,),service_call=True)
 assert file_stage([ref],(401,403))["code"]=="42501"
 assert sql("select lifecycle_state from convay_private.tenants where id='"+tenant_id+"';",tuples=True)=="provisioning"
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
@@ -1091,7 +1091,7 @@ finally:
     sql("delete from convay_private.meeting_invitation_adapters where provider_key='isolated-adapter';")
 print("SQL09_DOCUMENT_ACK_AFTER_QUEUE_NO_DISPATCH_LEASE_PASS",flush=True)
 # Version replacement/deletion invalidates access to the exact frozen pins.
-storage_http("object/convay-documents",rt,json.dumps({"prefixes":[object_path]}).encode(),"DELETE",expected=(200,),service_call=True)
+storage_http("object/convay-documents",service,json.dumps({"prefixes":[object_path]}).encode(),"DELETE",expected=(200,),service_call=True)
 assert pack_action("manifest",{},rid(),expected=(401,403))["code"]=="42501"
 assert pack_action("receipt",{"manifest_id":manifest["manifestId"]},expected=(401,403))["code"]=="42501"
 print("BATCH_B_SQL08_FROZEN_MATERIALS_ACK_AUTH_STORAGE_PASS",flush=True)
@@ -1410,7 +1410,7 @@ with tempfile.TemporaryDirectory(prefix="convay-native-fixture-") as recovery:
         native_recovery_ok=False
         print('NATIVE_LOCAL_POSTGRES_AUTH_RECEIPTS_STORAGE_METADATA_RESTORE_FAIL',str(exc)[:300],flush=True)
     # Restore real bytes via authenticated Storage, not a simulated download.
-    storage_http("object/convay-documents",rt,json.dumps({"prefixes":[object_path]}).encode(),"DELETE",expected=(200,),service_call=True)
+    storage_http("object/convay-documents",service,json.dumps({"prefixes":[object_path]}).encode(),"DELETE",expected=(200,),service_call=True)
     storage_http("object/convay-documents/"+object_path,rt,byte_archive.read_bytes(),"POST")
     recovered=storage_http("object/authenticated/convay-documents/"+object_path,rt)
     assert hashlib.sha256(recovered).digest()==hashlib.sha256(native_bytes).digest()
