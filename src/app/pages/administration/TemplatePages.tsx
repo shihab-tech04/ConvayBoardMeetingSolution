@@ -19,6 +19,7 @@ import { unverifiedMeetingAgendaTemplatesView } from "./meetingAgendaTemplatesEv
 import { unverifiedMinutesResolutionTemplatesView } from "./minutesResolutionTemplatesEvidence";
 import { unverifiedDocumentTemplatesView } from "./documentTemplatesEvidence";
 import { CommunicationTemplateManager } from "./CommunicationTemplateManager";
+import { GovernedContentTemplatePanel } from "./GovernedContentTemplatePanel";
 
 const DOC_TEMPLATE_DRAWER_COLS: ColDef[] = [
   dg("Template", [
@@ -130,7 +131,12 @@ export function MinutesResolutionTemplatesPage() {
     searchPlaceholder: "Search minutes templates",
   };
 
-  return <GenPage cfg={cfg} />;
+  return (
+    <>
+      <GenPage cfg={cfg} />
+      <GovernedContentTemplatePanel kinds={["minutes", "resolution"]} />
+    </>
+  );
 }
 
 export function DocumentTemplatesPage() {
@@ -174,7 +180,12 @@ export function DocumentTemplatesPage() {
     searchPlaceholder: "Search document templates",
   };
 
-  return <GenPage cfg={cfg} />;
+  return (
+    <>
+      <GenPage cfg={cfg} />
+      <GovernedContentTemplatePanel kinds={["document"]} />
+    </>
+  );
 }
 
 export function CommunicationTemplatesPage() {

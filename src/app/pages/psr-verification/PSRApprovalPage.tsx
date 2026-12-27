@@ -8,6 +8,7 @@ import { useDecisionRegistry, generateId } from "../../data/boardMeetingData";
 import { DECISION_FORM_FIELDS } from "../boardMeetingFormFields";
 import { patchFormOptions } from "../../utils/patchFormOptions";
 import { useMeetingRegistry, useGovernanceRegistry } from "../../data/boardMeetingData";
+import { ScopedOutcomesPanel } from "./ScopedOutcomesPanel";
 
 export function PSRApprovalPage() {
   const registry = useDecisionRegistry();
@@ -109,5 +110,10 @@ export function PSRApprovalPage() {
       } as never);
     },
   };
-  return <GenPage cfg={cfg} />;
+  return (
+    <>
+      <GenPage cfg={cfg} />
+      <ScopedOutcomesPanel kind="decision" />
+    </>
+  );
 }

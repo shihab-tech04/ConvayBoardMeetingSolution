@@ -22,6 +22,7 @@ import {
   EXTENSION_REQUEST_FORM_FIELDS,
   COMPLETION_FORM_FIELDS,
 } from "../boardMeetingFormFields";
+import { ScopedOutcomesPanel } from "./ScopedOutcomesPanel";
 
 export function DoubleEntryStatusPage() {
   const [searchParams] = useSearchParams();
@@ -233,5 +234,10 @@ export function DoubleEntryStatusPage() {
       } as never);
     },
   };
-  return <GenPage cfg={cfg} />;
+  return (
+    <>
+      <GenPage cfg={cfg} />
+      <ScopedOutcomesPanel kind="action" />
+    </>
+  );
 }

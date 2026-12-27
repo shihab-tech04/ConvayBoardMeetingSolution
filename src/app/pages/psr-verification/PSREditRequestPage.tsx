@@ -7,6 +7,7 @@ import { RESOLUTION_DRAWER_COLS } from "../boardMeetingDrawerSchemas";
 import { useResolutionRegistry, useMeetingRegistry, useGovernanceRegistry, generateId } from "../../data/boardMeetingData";
 import { RESOLUTION_FORM_FIELDS } from "../boardMeetingFormFields";
 import { patchFormOptions } from "../../utils/patchFormOptions";
+import { ScopedOutcomesPanel } from "./ScopedOutcomesPanel";
 
 export function PSREditRequestPage() {
   const registry = useResolutionRegistry();
@@ -112,5 +113,10 @@ export function PSREditRequestPage() {
       } as never);
     },
   };
-  return <GenPage cfg={cfg} />;
+  return (
+    <>
+      <GenPage cfg={cfg} />
+      <ScopedOutcomesPanel kind="resolution" />
+    </>
+  );
 }
