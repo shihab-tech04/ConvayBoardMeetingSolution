@@ -7,11 +7,11 @@ sql(f"""
 INSERT INTO public.user_profiles(user_id,username,display_name,account_role,account_status,email)
  VALUES ('{reviewer['id']}','outcome-reviewer','Outcome reviewer','user','active','{reviewer['email']}');
 """)
-tenant_action("add_member",p_tenant_id=ta,p_member_user_id=reviewer["id"],p_member_role="member")
 sql(f"""
 INSERT INTO public.convay_role_permissions(role_id,permission_id) VALUES {values} ON CONFLICT DO NOTHING;
 INSERT INTO public.convay_user_roles(user_id,role_id,assigned_by) VALUES ('{reviewer['id']}','{role}','{root['id']}');
 """)
+tenant_action("add_member",p_tenant_id=ta,p_member_user_id=reviewer["id"],p_member_role="member")
 ct=login(reviewer)
 meeting_id="outcome-"+rid()
 agenda_id="agenda-"+rid()
