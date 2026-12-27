@@ -45,6 +45,7 @@ export function RSVPManagementPage() {
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState("");
   const inFlight = useRef(false);
+  const alternateRequestId = useRef<string | null>(null);
 
   const dynamicFields = patchFormOptions(RSVP_FORM_FIELDS, {
     meeting_id:       meetingReg.items.map(m => m.meeting_id),
@@ -94,7 +95,7 @@ export function RSVPManagementPage() {
           const queued = await preMeetingRpcService.managePreMeeting({
             action: "queue",
             ...scope,
-            requestId: crypto.randomUUID(),
+            requestId,
             payload: { meeting_revision: roster.data.revision, user_ids: [userId] },
           });
           if (queued.status !== "ok") throw new Error(queued.reason);
@@ -150,18 +151,21 @@ export function RSVPManagementPage() {
       setReasonInput(String(row.decline_reason && row.decline_reason !== "—" ? row.decline_reason : ""));
       setAlternateInput(String(row.proxy_nominee && row.proxy_nominee !== "—" ? row.proxy_nominee : ""));
       setModalError("");
+      alternateRequestId.current = null;
       setActionModal({ action: "record_response", row });
       return;
     }
     if (actionId === "approve_leave") {
       setReasonInput(String(row.decline_reason && row.decline_reason !== "—" ? row.decline_reason : ""));
       setModalError("");
+      alternateRequestId.current = null;
       setActionModal({ action: "approve_leave", row });
       return;
     }
     if (actionId === "assign_alternate") {
       setAlternateInput(String(row.proxy_nominee && row.proxy_nominee !== "—" ? row.proxy_nominee : ""));
       setModalError("");
+      alternateRequestId.current = null;
       setActionModal({ action: "assign_alternate", row });
     }
   };
@@ -200,6 +204,8 @@ export function RSVPManagementPage() {
           throw new Error("The original participant is missing or ambiguous. Refresh and retry.");
         }
         const original = participantMatches[0];
+        const requestId = alternateRequestId.current ?? crypto.randomUUID();
+        alternateRequestId.current = requestId;
         await assignAlternateAtomic({
           tenantId: scope.tenantId,
           meetingId,
@@ -215,6 +221,7 @@ export function RSVPManagementPage() {
         });
         await retrySources();
         toast.success("Identity-bound alternate assigned for " + participantName + ".");
+        alternateRequestId.current = null;
         setActionModal(null);
       } catch (err) {
         const message = err instanceof Error ? err.message : "Could not assign alternate.";
@@ -354,7 +361,7 @@ export function RSVPManagementPage() {
       {actionModal && (
         <AppModal
           open
-          onClose={saving ? () => undefined : () => setActionModal(null)}
+          onClose={saving ? () => undefined : () => { alternateRequestId.current = null; setActionModal(null); }}
           title={
             actionModal.action === "record_response"
               ? "Record RSVP Response"
@@ -365,7 +372,7 @@ export function RSVPManagementPage() {
           size="sm"
           footer={
             <>
-              <SecondaryButton disabled={saving} onClick={() => setActionModal(null)}>Cancel</SecondaryButton>
+              <SecondaryButton disabled={saving} onClick={() => { alternateRequestId.current = null; setActionModal(null); }}>Cancel</SecondaryButton>
               <PrimaryButton loading={saving} disabled={saving} onClick={() => { void handleConfirmActionModal(); }}>
                 Save
               </PrimaryButton>
