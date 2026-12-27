@@ -68,6 +68,10 @@ import {
   useMeetingDocumentLinkRegistry, useDocumentVersionRegistry,
   useAvailabilityPollRegistry,
   generateId,
+  TIME_ZONES,
+  MEETING_MODES,
+  MEETING_TYPES,
+  CONFIDENTIALITY_LEVELS,
 } from "../../data/boardMeetingData";
 import { useGovernanceMembershipRegistry } from "../../data/governanceMemberships";
 import { useBmsUserRegistry } from "../../data/bmsUsers";
@@ -83,11 +87,18 @@ import { liveMeetingInvitation, liveMeetingUrl } from "../../utils/liveMeetingLi
 import { DocumentComposerModal } from "../../components/documents/DocumentComposerModal";
 import { AgendaFormModal } from "../../components/agenda/AgendaFormModal";
 import { SConfirmModal } from "../../components/modals/SConfirmModal";
+import { AppModal } from "../../components/modals/AppModal";
+import { PrimaryButton } from "../../components/buttons/PrimaryButton";
+import { SecondaryButton } from "../../components/buttons/SecondaryButton";
+import { Field, Input, Select, Textarea } from "../meetings/modals/modalShared";
+import { createNextMeeting, nextMeetingDefaults } from "./meetingNextCreation";
+import { boardPackLifecycleService } from "../../services/meetings/boardPackLifecycleService";
+import { ScopedMeetingWorkflowStatusPanel } from "./ScopedMeetingWorkflowStatusPanel";
 import { patchFormOptions } from "../../utils/patchFormOptions";
 import { MeetingContextualModals } from "../meetings/MeetingContextualModals";
 import { calculateMeetingQuorum, quorumStatusLabel } from "../../utils/quorumCalculation";
 import { toast } from "sonner";
-import { Video, Copy, ExternalLink, RefreshCw, AlertTriangle } from "lucide-react";
+import { Video, Copy, ExternalLink, RefreshCw, AlertTriangle, CalendarPlus } from "lucide-react";
 import { activeMeetingGovernanceOptions, meetingGovernanceSetupState } from "./meetingCreatePrerequisites";
 import { SelectMeetingTemplateModal, type SelectedMeetingTemplate } from "./SelectMeetingTemplateModal";
 import { DynamicMeetingWizard } from "./DynamicMeetingWizard";
@@ -531,6 +542,29 @@ export function OnlineReturnRegisterPage() {
     action: "schedule_meeting" | "publish_meeting";
     recordId: string;
   } | null>(null);
+  const [nextMeetingModal, setNextMeetingModal] = useState<
+    | { kind: "scoped_blocked"; sourceMeetingId: string; sourceTitle: string }
+    | {
+        kind: "legacy_form";
+        sourceMeetingId: string;
+        sourceRevision: number;
+        requestId: string;
+        meeting_title: string;
+        committee: string;
+        meeting_type: string;
+        meeting_date: string;
+        start_time: string;
+        end_time: string;
+        time_zone: string;
+        mode: string;
+        language: string;
+        confidentiality: string;
+        purpose: string;
+        submitting: boolean;
+        error: string;
+      }
+    | null
+  >(null);
   const lifecycleTransitionsInFlight = useRef(new Set<string>());
   const meetingCreateInFlight = useRef(false);
 
@@ -617,12 +651,13 @@ export function OnlineReturnRegisterPage() {
           return response;
         };
         const current = await readMeetingApprovalRecord(request, recordId);
+        const currentApprovalStatus = String(current.payload.approval_status ?? "").trim();
         if (
-          current.payload.approval_status !== "Draft" ||
+          (currentApprovalStatus !== "Draft" && currentApprovalStatus !== "Revision Requested") ||
           !resolveMeetingActions(current.payload)
             .some((action) => action.id === "submit_for_approval" && action.visible && action.enabled)
         ) {
-          throw new Error("This meeting is no longer an eligible draft. Refresh the meeting register.");
+          throw new Error("This meeting is no longer an eligible Draft or Revision Requested meeting. Refresh the meeting register.");
         }
         if (readAccessSnapshot() !== access) throw new Error("Access changed. Refresh the meeting register.");
         await convayAuth.registry(
@@ -744,6 +779,134 @@ export function OnlineReturnRegisterPage() {
     }
     return saved;
   }, [registry]);
+
+  const handleCreateNextMeeting = useCallback(async (row: TableRow) => {
+    const access = readAccessSnapshot();
+    if (!access.loaded || !hasAccess("mtg_create", access)) {
+      toast.error("Creating a next meeting requires meeting creation permission (mtg_create).");
+      return;
+    }
+    const sourceId = String(row.id ?? row.meeting_id ?? "").trim();
+    if (!sourceId) {
+      toast.error("Source meeting ID is required.");
+      return;
+    }
+    if (String(row.approval_status ?? row.status ?? "").trim() !== "Completed") {
+      toast.error("Only a Completed meeting can be continued.");
+      return;
+    }
+    if (entityWorkspace(row) !== null) {
+      setNextMeetingModal({
+        kind: "scoped_blocked",
+        sourceMeetingId: String(row.meeting_id ?? sourceId),
+        sourceTitle: String(row.meeting_title ?? ""),
+      });
+      return;
+    }
+    try {
+      const params = new URLSearchParams({
+        entity_key: "eq.bms.meetings",
+        record_id: "eq." + sourceId,
+        select: "record_id,revision,payload,tenant_id",
+        limit: "2",
+      });
+      const res = await convayAuth.authenticatedRequest("/rest/v1/convay_entity_records?" + params.toString(), {
+        method: "GET",
+      });
+      if (res.ok === false) throw new Error("Unable to verify the completed source meeting in SQL.");
+      const records = await res.json() as Array<{
+        record_id?: string;
+        revision?: number;
+        payload?: Record<string, unknown>;
+        tenant_id?: string | null;
+      }>;
+      const fresh = records[0];
+      const freshPayload = fresh?.payload;
+      if (!Array.isArray(records) || records.length !== 1 || !freshPayload) {
+        throw new Error("Completed source meeting could not be verified. Refresh the register and retry.");
+      }
+      if (fresh.tenant_id !== null && fresh.tenant_id !== undefined) {
+        setNextMeetingModal({
+          kind: "scoped_blocked",
+          sourceMeetingId: String(freshPayload.meeting_id ?? sourceId),
+          sourceTitle: String(freshPayload.meeting_title ?? ""),
+        });
+        return;
+      }
+      const defaults = nextMeetingDefaults(freshPayload);
+      const rev = Number(fresh.revision ?? 0);
+      if (!Number.isSafeInteger(rev) || rev < 1) {
+        throw new Error("Source meeting revision is invalid. Refresh and retry.");
+      }
+      const baseTitle = defaults.meeting_title ?? String(freshPayload.meeting_title ?? "Follow-up Meeting");
+      const todayIso = new Date().toISOString().slice(0, 10);
+      setNextMeetingModal({
+        kind: "legacy_form",
+        sourceMeetingId: String(fresh.record_id ?? sourceId),
+        sourceRevision: rev,
+        requestId: crypto.randomUUID(),
+        meeting_title: baseTitle.includes("(Follow-up)") ? baseTitle : `${baseTitle} (Follow-up)`,
+        committee: defaults.committee ?? String(freshPayload.committee ?? ""),
+        meeting_type: defaults.meeting_type ?? (MEETING_TYPES[0] || "Regular"),
+        meeting_date: todayIso,
+        start_time: "10:00",
+        end_time: "12:00",
+        time_zone: TIME_ZONES[0] || "Asia/Dhaka (GMT+6)",
+        mode: String(freshPayload.mode ?? MEETING_MODES[0] ?? "Physical"),
+        language: defaults.language ?? "English",
+        confidentiality: defaults.confidentiality ?? "Confidential",
+        purpose: "",
+        submitting: false,
+        error: "",
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to load source meeting for continuation.");
+    }
+  }, []);
+
+  const handleSubmitLegacyNextMeeting = useCallback(async () => {
+    if (!nextMeetingModal || nextMeetingModal.kind !== "legacy_form" || nextMeetingModal.submitting) return;
+    setNextMeetingModal((prev) => (prev && prev.kind === "legacy_form" ? { ...prev, submitting: true, error: "" } : prev));
+    try {
+      const ack = await createNextMeeting({
+        sourceMeetingId: nextMeetingModal.sourceMeetingId,
+        sourceRevision: nextMeetingModal.sourceRevision,
+        requestId: nextMeetingModal.requestId,
+        next: {
+          meeting_title: nextMeetingModal.meeting_title,
+          committee: nextMeetingModal.committee,
+          meeting_type: nextMeetingModal.meeting_type,
+          meeting_date: nextMeetingModal.meeting_date,
+          start_time: nextMeetingModal.start_time,
+          end_time: nextMeetingModal.end_time,
+          time_zone: nextMeetingModal.time_zone,
+          mode: nextMeetingModal.mode,
+          ...(nextMeetingModal.language ? { language: nextMeetingModal.language } : {}),
+          ...(nextMeetingModal.confidentiality ? { confidentiality: nextMeetingModal.confidentiality } : {}),
+          ...(nextMeetingModal.purpose ? { purpose: nextMeetingModal.purpose } : {}),
+        },
+      });
+      try {
+        await registry.refresh?.();
+      } catch {
+        toast.warning(`Next meeting ${ack.new_meeting_id} was created, but the register could not refresh.`);
+        setNextMeetingModal(null);
+        return;
+      }
+      toast.success(`Next meeting ${ack.new_meeting_id} created in Draft status.`);
+      setNextMeetingModal(null);
+    } catch (error) {
+      setNextMeetingModal((prev) =>
+        prev && prev.kind === "legacy_form"
+          ? {
+              ...prev,
+              submitting: false,
+              error: error instanceof Error ? error.message : "Unable to create next meeting.",
+            }
+          : prev,
+      );
+    }
+  }, [nextMeetingModal, registry]);
 
   // ── Dynamic form options ───────────────────────────────────────────────────
   const govOptions = activeMeetingGovernanceOptions(govRegistry.items);
@@ -1075,28 +1238,35 @@ export function OnlineReturnRegisterPage() {
         }),
     drawerTitle:   "Meeting Details",
     drawerCols:    meetingDrawerCols,
-    drawerBodyRenderer: (row, openCustomAction) => hasSavedTemplateMetadata(row) && mayViewSavedTemplate(row, currentActorId, templateAccess)
-      ? <SavedMeetingTemplatePanel
-          meeting={row}
-          actorId={currentActorId}
-          actorDisplayName={currentUser?.name || currentUser?.email || currentActorId}
-          linkedOptions={buildPhaseLinkedOptions({
-            governanceBodies: govRegistry.items,
-            bmsUsers: bmsUserRegistry.items,
-            allAgendas: agendaRegistry.items,
-          })}
-          phases={["planning", "invitations", "during_meeting", "post_meeting"]}
-          renderAction={step => {
-          const postAction = postTemplateAction(step);
-          const actionIds: readonly string[] = postAction ? [postAction] : preTemplateActions(step);
-          const resolved = resolveMeetingActions(row);
-          return actionIds.map(actionId => {
-            const action = resolved.find(item => item.id === actionId && item.visible);
-            if (!action) return null;
-            return <Button key={actionId} variant="secondary" size="sm" disabled={!action.enabled} title={action.disabledReason}
-              onClick={() => { if (action.enabled) openCustomAction(actionId); }}>{action.label}</Button>;
-          });
-        }} /> : null,
+    drawerBodyRenderer: (row, openCustomAction) => (
+      <>
+        {hasSavedTemplateMetadata(row) && mayViewSavedTemplate(row, currentActorId, templateAccess) && (
+          <SavedMeetingTemplatePanel
+            meeting={row}
+            actorId={currentActorId}
+            actorDisplayName={currentUser?.name || currentUser?.email || currentActorId}
+            linkedOptions={buildPhaseLinkedOptions({
+              governanceBodies: govRegistry.items,
+              bmsUsers: bmsUserRegistry.items,
+              allAgendas: agendaRegistry.items,
+            })}
+            phases={["planning", "invitations", "during_meeting", "post_meeting"]}
+            renderAction={step => {
+              const postAction = postTemplateAction(step);
+              const actionIds: readonly string[] = postAction ? [postAction] : preTemplateActions(step);
+              const resolved = resolveMeetingActions(row);
+              return actionIds.map(actionId => {
+                const action = resolved.find(item => item.id === actionId && item.visible);
+                if (!action) return null;
+                return <Button key={actionId} variant="secondary" size="sm" disabled={!action.enabled} title={action.disabledReason}
+                  onClick={() => { if (action.enabled) openCustomAction(actionId); }}>{action.label}</Button>;
+              });
+            }}
+          />
+        )}
+        <ScopedMeetingWorkflowStatusPanel meeting={row} />
+      </>
+    ),
     rows: tableRows,
     kpis,
     entryBtn:      "Create Meeting",
@@ -1209,6 +1379,7 @@ export function OnlineReturnRegisterPage() {
       { id: "Cancelled",       label: "Cancelled"       },
     ] satisfies StatusTabDef[],
     onCustomAction:  handleCustomAction,
+    onCreateNextMeeting: handleCreateNextMeeting,
     approvalPermission: "mtg_approve",
     approvalStatusField: "status",
     onApproveRecord: async (id, values) => {
@@ -1218,7 +1389,9 @@ export function OnlineReturnRegisterPage() {
       } catch {
         toast.error("Meeting approval was saved, but the register could not refresh. Reload the page to see the latest status.");
       }
-      return approved.approval_status === "Approved";
+      if (approved.approval_status === "Approved") return true;
+      if (approved.approval_status === "Pending Approval") return "step_advanced";
+      return false;
     },
     rejectionPermission: "mtg_approve",
     rejectionStatusField: "status",
@@ -2239,47 +2412,61 @@ export function OnlineReturnRegisterPage() {
               (p) => p.id === packRecordId || p.related_meeting === newId,
             );
             if (!alreadyExists) {
-              const actorDisplay = currentUser?.name || currentUser?.email || actorUserId;
-              const packDraft = assembleBoardPackDraft(
-                {
-                  pack_title:
-                    String(values.board_pack_title ?? "").trim() || `${meetingTitle} Board Pack`,
-                  meeting_id: newId,
-                  committee,
-                  version: "V1",
-                  publication_date: String(values.board_pack_date ?? "").trim(),
-                  change_summary: String(values.pack_change_summary ?? "").trim(),
-                  auto_version: false,
-                  include_notice:
-                    values.pack_include_notice !== false && values.pack_include_notice !== "false",
-                  include_minutes:
-                    values.pack_include_previous_minutes !== false &&
-                    values.pack_include_previous_minutes !== "false",
-                  include_matters:
-                    values.pack_include_matters !== false && values.pack_include_matters !== "false",
+              if (explicitTenantId) {
+                await boardPackLifecycleService.createPack({
+                  tenantId: explicitTenantId,
+                  meetingId: newId,
+                  packTitle: String(values.board_pack_title ?? "").trim() || `${meetingTitle} Board Pack`,
+                  changeSummary: String(values.pack_change_summary ?? "").trim(),
+                  publicationDate: String(values.board_pack_date ?? "").trim(),
+                  ackRequired: values.pack_ack_required === true || values.pack_ack_required === "true",
+                  reviewDeadline: String(values.pack_ack_deadline ?? "").trim(),
                   confidentiality: String(values.confidentiality ?? "Confidential"),
-                  review_deadline: String(values.pack_ack_deadline ?? "").trim(),
-                  ack_required:
-                    values.pack_ack_required === true || values.pack_ack_required === "true",
-                },
-                [
+                });
+                await boardPackRegistry.refresh?.();
+              } else {
+                const actorDisplay = currentUser?.name || currentUser?.email || actorUserId;
+                const packDraft = assembleBoardPackDraft(
                   {
+                    pack_title:
+                      String(values.board_pack_title ?? "").trim() || `${meetingTitle} Board Pack`,
                     meeting_id: newId,
-                    meeting_title: meetingTitle,
                     committee,
-                    meeting_date: schedule.meeting_date,
+                    version: "V1",
+                    publication_date: String(values.board_pack_date ?? "").trim(),
+                    change_summary: String(values.pack_change_summary ?? "").trim(),
+                    auto_version: false,
+                    include_notice:
+                      values.pack_include_notice !== false && values.pack_include_notice !== "false",
+                    include_minutes:
+                      values.pack_include_previous_minutes !== false &&
+                      values.pack_include_previous_minutes !== "false",
+                    include_matters:
+                      values.pack_include_matters !== false && values.pack_include_matters !== "false",
+                    confidentiality: String(values.confidentiality ?? "Confidential"),
+                    review_deadline: String(values.pack_ack_deadline ?? "").trim(),
+                    ack_required:
+                      values.pack_ack_required === true || values.pack_ack_required === "true",
                   },
-                ],
-                existingPacks,
-                packRecordId,
-                actorDisplay,
-                new Date(),
-              );
-              const addedPack = await boardPackRegistry.add(packDraft as never);
-              if (!addedPack) {
-                throw new Error("Board pack draft creation was not confirmed.");
+                  [
+                    {
+                      meeting_id: newId,
+                      meeting_title: meetingTitle,
+                      committee,
+                      meeting_date: schedule.meeting_date,
+                    },
+                  ],
+                  existingPacks,
+                  packRecordId,
+                  actorDisplay,
+                  new Date(),
+                );
+                const addedPack = await boardPackRegistry.add(packDraft as never);
+                if (!addedPack) {
+                  throw new Error("Board pack draft creation was not confirmed.");
+                }
+                await boardPackRegistry.refresh?.();
               }
-              await boardPackRegistry.refresh?.();
             }
           } catch (packErr) {
             toast.warning(
@@ -2668,6 +2855,180 @@ export function OnlineReturnRegisterPage() {
             }
           }}
         />
+      )}
+      {nextMeetingModal && (
+        <AppModal
+          open
+          title={nextMeetingModal.kind === "scoped_blocked" ? "Scoped Next Meeting Pending Backend PR #463" : "Create Next Meeting"}
+          icon={<CalendarPlus size={16} />}
+          size={nextMeetingModal.kind === "scoped_blocked" ? "sm" : "md"}
+          onClose={() => {
+            if (nextMeetingModal.kind === "legacy_form" && nextMeetingModal.submitting) return;
+            setNextMeetingModal(null);
+          }}
+          footer={
+            nextMeetingModal.kind === "scoped_blocked" ? (
+              <>
+                <SecondaryButton onClick={() => setNextMeetingModal(null)}>Close</SecondaryButton>
+                <PrimaryButton
+                  onClick={() => {
+                    setNextMeetingModal(null);
+                    setTemplateSelectOpen(true);
+                  }}
+                >
+                  Create Independent Meeting
+                </PrimaryButton>
+              </>
+            ) : (
+              <>
+                <SecondaryButton
+                  disabled={nextMeetingModal.submitting}
+                  onClick={() => setNextMeetingModal(null)}
+                >
+                  Cancel
+                </SecondaryButton>
+                <PrimaryButton
+                  loading={nextMeetingModal.submitting}
+                  disabled={nextMeetingModal.submitting}
+                  onClick={() => { void handleSubmitLegacyNextMeeting(); }}
+                >
+                  Create Next Meeting
+                </PrimaryButton>
+              </>
+            )
+          }
+        >
+          {nextMeetingModal.kind === "scoped_blocked" ? (
+            <div className="space-y-3 text-sm text-[var(--foreground)]">
+              <p>
+                Company-scoped continuation with server-verified provenance from{" "}
+                <strong>{nextMeetingModal.sourceTitle || nextMeetingModal.sourceMeetingId}</strong>{" "}
+                is awaiting backend PR #463 (<code>convay_create_next_meeting</code> scoped update).
+              </p>
+              <p className="text-xs text-[var(--muted-foreground)]">
+                To preserve audit integrity, no unlinked copy is written as a follow-up meeting. You can start an independent meeting via Create Meeting instead.
+              </p>
+            </div>
+          ) : (
+            <div className="mcm-grid2">
+              <div className="mcm-span">
+                <p className="text-xs text-[var(--muted-foreground)] mb-2">
+                  Continuing completed meeting <strong>{nextMeetingModal.sourceMeetingId}</strong> into a new Draft meeting.
+                </p>
+              </div>
+              <div className="mcm-span">
+                <Field label="Meeting Title *">
+                  <Input
+                    disabled={nextMeetingModal.submitting}
+                    value={nextMeetingModal.meeting_title}
+                    onChange={(e) => setNextMeetingModal((prev) =>
+                      prev && prev.kind === "legacy_form" ? { ...prev, meeting_title: e.target.value } : prev,
+                    )}
+                  />
+                </Field>
+              </div>
+              <Field label="Governance Body *">
+                <Select
+                  disabled={nextMeetingModal.submitting}
+                  value={nextMeetingModal.committee}
+                  options={Array.from(new Set([nextMeetingModal.committee, ...govOptions.map((g) => g.value)].filter(Boolean)))}
+                  onChange={(e) => setNextMeetingModal((prev) =>
+                    prev && prev.kind === "legacy_form" ? { ...prev, committee: e.target.value } : prev,
+                  )}
+                />
+              </Field>
+              <Field label="Meeting Type *">
+                <Select
+                  disabled={nextMeetingModal.submitting}
+                  value={nextMeetingModal.meeting_type}
+                  options={Array.from(new Set([nextMeetingModal.meeting_type, ...MEETING_TYPES].filter(Boolean)))}
+                  onChange={(e) => setNextMeetingModal((prev) =>
+                    prev && prev.kind === "legacy_form" ? { ...prev, meeting_type: e.target.value } : prev,
+                  )}
+                />
+              </Field>
+              <Field label="Meeting Date *">
+                <Input
+                  type="date"
+                  disabled={nextMeetingModal.submitting}
+                  value={nextMeetingModal.meeting_date}
+                  onChange={(e) => setNextMeetingModal((prev) =>
+                    prev && prev.kind === "legacy_form" ? { ...prev, meeting_date: e.target.value } : prev,
+                  )}
+                />
+              </Field>
+              <Field label="Mode *">
+                <Select
+                  disabled={nextMeetingModal.submitting}
+                  value={nextMeetingModal.mode}
+                  options={MEETING_MODES}
+                  onChange={(e) => setNextMeetingModal((prev) =>
+                    prev && prev.kind === "legacy_form" ? { ...prev, mode: e.target.value } : prev,
+                  )}
+                />
+              </Field>
+              <Field label="Start Time *">
+                <Input
+                  type="time"
+                  disabled={nextMeetingModal.submitting}
+                  value={nextMeetingModal.start_time}
+                  onChange={(e) => setNextMeetingModal((prev) =>
+                    prev && prev.kind === "legacy_form" ? { ...prev, start_time: e.target.value } : prev,
+                  )}
+                />
+              </Field>
+              <Field label="End Time *">
+                <Input
+                  type="time"
+                  disabled={nextMeetingModal.submitting}
+                  value={nextMeetingModal.end_time}
+                  onChange={(e) => setNextMeetingModal((prev) =>
+                    prev && prev.kind === "legacy_form" ? { ...prev, end_time: e.target.value } : prev,
+                  )}
+                />
+              </Field>
+              <Field label="Time Zone *">
+                <Select
+                  disabled={nextMeetingModal.submitting}
+                  value={nextMeetingModal.time_zone}
+                  options={TIME_ZONES}
+                  onChange={(e) => setNextMeetingModal((prev) =>
+                    prev && prev.kind === "legacy_form" ? { ...prev, time_zone: e.target.value } : prev,
+                  )}
+                />
+              </Field>
+              <Field label="Confidentiality">
+                <Select
+                  disabled={nextMeetingModal.submitting}
+                  value={nextMeetingModal.confidentiality}
+                  options={CONFIDENTIALITY_LEVELS}
+                  onChange={(e) => setNextMeetingModal((prev) =>
+                    prev && prev.kind === "legacy_form" ? { ...prev, confidentiality: e.target.value } : prev,
+                  )}
+                />
+              </Field>
+              <div className="mcm-span">
+                <Field label="Purpose">
+                  <Textarea
+                    rows={2}
+                    disabled={nextMeetingModal.submitting}
+                    value={nextMeetingModal.purpose}
+                    onChange={(e) => setNextMeetingModal((prev) =>
+                      prev && prev.kind === "legacy_form" ? { ...prev, purpose: e.target.value } : prev,
+                    )}
+                  />
+                </Field>
+              </div>
+              {nextMeetingModal.error && (
+                <div className="mcm-span">
+                  <p role="alert" className="text-xs font-medium text-red-600">
+                    {nextMeetingModal.error}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+        </AppModal>
       )}
       <MeetingContextualModals
         meeting={ctxMeeting}

@@ -6,7 +6,7 @@ interface StatusBadgeProps {
 const SUCCESS_STATUSES = new Set([
   "approved", "active", "verified", "paid", "resolved", "transferred",
   "disposed", "matched", "decided", "issued", "completed", "disbursed",
-  "published", "signed", "implemented",
+  "published", "signed", "implemented", "recorded",
 ]);
 const ERROR_STATUSES = new Set([
   "rejected", "inactive", "invalid", "unpaid", "failed", "cancelled",
@@ -25,7 +25,7 @@ const SECONDARY_STATUSES = new Set(["waived", "archived", "superseded", "void"])
 const STATUS_LABELS: Record<string, string> = {
   "active": "Active", "inactive": "Inactive", "pending": "Pending",
   "approved": "Approved", "rejected": "Rejected", "verified": "Verified",
-  "unverified": "Unverified", "draft": "Draft", "submitted": "Submitted",
+  "unverified": "Unverified", "recorded": "Recorded", "draft": "Draft", "submitted": "Submitted",
   "completed": "Completed", "in progress": "In Progress", "cancelled": "Cancelled",
   "paid": "Paid", "unpaid": "Unpaid", "partially paid": "Partially Paid",
   "resolved": "Resolved", "transferred": "Transferred", "disposed": "Disposed",
@@ -51,7 +51,7 @@ const STATUS_LABELS: Record<string, string> = {
 const STATUS_KEYS: Record<string, string> = {
   "active": "active", "inactive": "inactive", "pending": "pending",
   "approved": "approved", "rejected": "rejected", "verified": "verified",
-  "unverified": "unverified", "draft": "draft", "submitted": "submitted",
+  "unverified": "unverified", "recorded": "recorded", "draft": "draft", "submitted": "submitted",
   "completed": "completed", "in progress": "inProgress", "cancelled": "cancelled",
   "paid": "paid", "unpaid": "unpaid", "partially paid": "partiallyPaid",
   "resolved": "resolved", "transferred": "transferred", "disposed": "disposed",

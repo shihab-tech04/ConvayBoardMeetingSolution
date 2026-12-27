@@ -53,6 +53,8 @@ import {
   documentShareRevokeReadback,
 } from "./documentAccessReadback";
 import { convayAuth } from "../../services/supabase/convayAuth";
+import { entityWorkspace } from "../../hooks/entityRecordScope";
+import { boardPackLifecycleService } from "../../services/meetings/boardPackLifecycleService";
 import { exactBoardPackLink, resolveBoardPackVersion, resolveDraftPack } from "./boardPackLinkPersistence";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { getDocumentRepository } from "../../services/repositories/documentRepository";
@@ -1315,6 +1317,68 @@ function BoardPacksTab({ doc, can }: { doc: BoardDocument; can: (id: string) => 
     busy.current = true; setAdding(true);
     try {
       assertCurrent();
+      const targetPackKey = action === "add" ? selPack.split(" — ")[0] : link?.board_pack_id ?? "";
+      const scopedCandidate = resolveDraftPack(targetPackKey, packReg.items);
+      const scopedTenant = scopedCandidate ? entityWorkspace(scopedCandidate) : undefined;
+      if (scopedCandidate && typeof scopedTenant === "string" && scopedTenant) {
+        const expectedRevision = packReg.getRevision?.(scopedCandidate.id) ??
+          (await boardPackLifecycleService.readPack({ tenantId: scopedTenant, packId: scopedCandidate.id })).revision;
+        assertCurrent();
+        if (action === "add") {
+          if (!version) throw new Error("Document version must be verified before linking.");
+          const activeCount = linkReg.items.filter(
+            (row) => (row.board_pack_id === scopedCandidate.pack_id || row.board_pack_id === scopedCandidate.id) && row.link_status === "active",
+          ).length;
+          await boardPackLifecycleService.addDocument({
+            tenantId: scopedTenant,
+            packId: scopedCandidate.id,
+            expectedRevision,
+            documentId: docId,
+            versionId: version.version_id,
+            sortOrder: activeCount + 1,
+            section: selSection || undefined,
+          });
+          setShowAdd(false);
+          setSelPack("");
+          setSelSection("");
+        } else if (action === "remove") {
+          if (!link?.id) throw new Error("Board-pack link changed. Refresh and reopen.");
+          await boardPackLifecycleService.removeDocument({
+            tenantId: scopedTenant,
+            packId: scopedCandidate.id,
+            expectedRevision,
+            linkId: link.id,
+          });
+        } else {
+          if (!link?.id || !version) throw new Error("Board-pack link or document version changed. Refresh and reopen.");
+          const removed = await boardPackLifecycleService.removeDocument({
+            tenantId: scopedTenant,
+            packId: scopedCandidate.id,
+            expectedRevision,
+            linkId: link.id,
+          });
+          await boardPackLifecycleService.addDocument({
+            tenantId: scopedTenant,
+            packId: scopedCandidate.id,
+            expectedRevision: removed.revision,
+            documentId: docId,
+            versionId: version.version_id,
+            sortOrder: link.sort_order ?? 1,
+            section: link.section || undefined,
+          });
+        }
+        await Promise.all([linkReg.refresh?.(), packReg.refresh?.()]);
+        assertCurrent();
+        toast.success(
+          action === "remove"
+            ? "Removed from board pack."
+            : action === "add"
+              ? `Added to "${scopedCandidate.pack_title}" — version ${version!.version_number} preserved.`
+              : `Board pack link updated to version ${version!.version_number}.`,
+        );
+        return;
+      }
+
       const actor = await convayAuth.restore(); assertCurrent();
       if (!actor) throw new Error("Session expired. Sign in again.");
       const [packs, documents, versions, savedLinks] = await Promise.all([
@@ -1323,7 +1387,7 @@ function BoardPacksTab({ doc, can }: { doc: BoardDocument; can: (id: string) => 
         convayAuth.registry<DocumentVersion>("bms.docversions", "list"),
         convayAuth.registry<BoardPackDocumentLink>("bms.doc.pack_links", "list"),
       ]); assertCurrent();
-      const pack = resolveDraftPack(action === "add" ? selPack.split(" — ")[0] : link?.board_pack_id ?? "", packs.records.map(r => r.payload));
+      const pack = resolveDraftPack(targetPackKey, packs.records.map(r => r.payload));
       if (!pack) throw new Error("Select an authorized draft board pack.");
       const foundDocs = documents.records.filter(({payload:row}) => row.id === docId || row.doc_id === docId);
       if (foundDocs.length !== 1 || foundDocs[0].payload.id !== doc.id) throw new Error("Document identity changed. Refresh and reopen.");

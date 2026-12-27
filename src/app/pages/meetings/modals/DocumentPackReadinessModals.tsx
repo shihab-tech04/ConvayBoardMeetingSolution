@@ -27,6 +27,7 @@ import {
   useDocumentAcknowledgementRegistry,
 } from "../../../data/documentWorkspaceData";
 import { type PreMeetingReadinessSnapshot } from "../../../services/meetings/preMeetingRpcService";
+import { boardPackLifecycleService } from "../../../services/meetings/boardPackLifecycleService";
 import {
   addMeetingDocumentAtomic,
   publishBoardPackAtomic,
@@ -389,6 +390,19 @@ export function CreateBoardPackModal({ meeting, onClose }: { meeting: TableRow; 
     if (!title.trim()) { action.setError("Board Pack title is required."); toast.error("Board Pack title is required."); return; }
     await action.run(
       async (requestId) => {
+        if (tenantId) {
+          const created = await boardPackLifecycleService.createPack({
+            tenantId,
+            meetingId,
+            packTitle: title.trim(),
+            publicationDate: pubDate,
+            changeSummary: changeSummary.trim(),
+            requestId,
+          });
+          toast.success(`Board Pack ${created.version} created.`);
+          onClose();
+          return;
+        }
         const bId = stableRecordId("BPK", meetingId, requestId);
         const version = `V${existing.length + 1}`;
         const ok = await add({
@@ -404,7 +418,7 @@ export function CreateBoardPackModal({ meeting, onClose }: { meeting: TableRow; 
       "Could not create Board Pack.",
       { payload: { title: title.trim(), pubDate, changeSummary: changeSummary.trim() } },
     );
-  }, [title, pubDate, changeSummary, meetingId, meetingTitle, committee, existing.length, add, currentUser, action, onClose]);
+  }, [title, pubDate, changeSummary, tenantId, meetingId, meetingTitle, committee, existing.length, add, currentUser, action, onClose]);
 
   return (
     <AppModal
@@ -456,6 +470,9 @@ export function PublishBoardPackModal({ meeting, onClose }: { meeting: TableRow;
     meetingDocLinks.filter((l) => l.meeting_id === meetingId).length ||
     documents.filter((d) => d.related_meeting === meetingId).length;
 
+  const selectedPack = drafts.find((bp) => bp.id === selectedId);
+  const selectedStatus = String(selectedPack?.approval_status ?? "").trim();
+
   const handlePublish = useCallback(async () => {
     if (!selectedId) return;
     if (attachedCount === 0) {
@@ -464,6 +481,22 @@ export function PublishBoardPackModal({ meeting, onClose }: { meeting: TableRow;
     }
     await action.run(
       async (requestId) => {
+        if (tenantId && selectedStatus === "Draft") {
+          const rev = boardPackReg.getRevision?.(selectedId) ??
+            (await boardPackLifecycleService.readPack({ tenantId, packId: selectedId })).revision;
+          await boardPackLifecycleService.submitPack({ tenantId, packId: selectedId, expectedRevision: rev, requestId });
+          await refreshRegistries(boardPackReg);
+          toast.success("Board Pack submitted for approval.");
+          return;
+        }
+        if (tenantId && selectedStatus === "Pending Approval") {
+          const rev = boardPackReg.getRevision?.(selectedId) ??
+            (await boardPackLifecycleService.readPack({ tenantId, packId: selectedId })).revision;
+          await boardPackLifecycleService.approvePack({ tenantId, packId: selectedId, expectedRevision: rev, requestId });
+          await refreshRegistries(boardPackReg);
+          toast.success("Board Pack approved. Click Publish to freeze and publish.");
+          return;
+        }
         await publishBoardPackAtomic({
           tenantId,
           meetingId,
@@ -481,9 +514,16 @@ export function PublishBoardPackModal({ meeting, onClose }: { meeting: TableRow;
         onClose();
       },
       "Could not publish Board Pack.",
-      { payload: { packId: selectedId, attachedCount } },
+      { payload: { packId: selectedId, attachedCount, selectedStatus } },
     );
-  }, [selectedId, attachedCount, tenantId, meetingId, meetingTitle, meeting, currentUser, boardPackReg, deliveryReg, action, onClose]);
+  }, [selectedId, selectedStatus, attachedCount, tenantId, meetingId, meetingTitle, meeting, currentUser, boardPackReg, deliveryReg, action, onClose]);
+
+  const primaryLabel =
+    tenantId && selectedStatus === "Draft"
+      ? "Submit for Approval"
+      : tenantId && selectedStatus === "Pending Approval"
+        ? "Approve Pack"
+        : "Publish";
 
   return (
     <AppModal
@@ -495,7 +535,7 @@ export function PublishBoardPackModal({ meeting, onClose }: { meeting: TableRow;
       footer={
         <>
           <SecondaryButton onClick={onClose} disabled={action.saving}>Cancel</SecondaryButton>
-          <PrimaryButton onClick={() => { void handlePublish(); }} loading={action.saving} disabled={!selectedId || action.saving}>Publish</PrimaryButton>
+          <PrimaryButton onClick={() => { void handlePublish(); }} loading={action.saving} disabled={!selectedId || action.saving}>{primaryLabel}</PrimaryButton>
         </>
       }
     >
@@ -504,7 +544,11 @@ export function PublishBoardPackModal({ meeting, onClose }: { meeting: TableRow;
       ) : (
         <div className="mcm-stack">
           <p className="mcm-muted--md">
-            Freeze &amp; publish the selected board pack in SQL ({attachedCount} linked document{attachedCount === 1 ? "" : "s"}).
+            {tenantId && selectedStatus === "Draft"
+              ? `Submit this Draft board pack for approval first (${attachedCount} linked document${attachedCount === 1 ? "" : "s"}).`
+              : tenantId && selectedStatus === "Pending Approval"
+                ? `Approve this Pending board pack before freezing and publishing (${attachedCount} linked document${attachedCount === 1 ? "" : "s"}).`
+                : `Freeze & publish the selected board pack in SQL (${attachedCount} linked document${attachedCount === 1 ? "" : "s"}).`}
           </p>
           <Field label="Board Pack">
             <select aria-label="Board Pack" className="entry-form__select" disabled={action.saving} value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>

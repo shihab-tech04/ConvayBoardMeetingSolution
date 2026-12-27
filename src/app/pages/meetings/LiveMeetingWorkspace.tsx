@@ -87,6 +87,7 @@ type MeetingCtrlStatus = "not-started" | "in-progress" | "paused" | "on-break" |
 
 // Spec-aligned attendance states (Section 6)
 type AttendanceStatus  = "Not Joined" | "Present" | "Temporarily Away" | "Left" | "Excused" | "Recused";
+const ACTIVE_STATES: AttendanceStatus[] = ["Present", "Temporarily Away"];
 const EMPTY_ATTENDANCE: Record<string, AttendanceStatus> = Object.freeze({});
 const EMPTY_LIVE_MOTIONS: LiveMotion[] = [];
 const EMPTY_LOCAL_BALLOTS: Record<string, Record<string, "For" | "Against" | "Abstain">> = Object.freeze({});
@@ -262,7 +263,7 @@ function ParticipantPanel({ entries, attendanceMap, activeStates, quorumMet, quo
             {isAgendaRecused ? "Restore" : needsConfirmation ? "Confirm recusal" : "Recuse"}
           </button>
         )}
-        <select value={status} onChange={ev => onSetAttendance(e.id, ev.target.value)} disabled={isEnded || !canUpdate} style={{ fontSize: "0.66rem", padding: "0.15rem 0.25rem", borderRadius: "4px", border: "1px solid #334155", background: "#0f172a", color: "#94a3b8", cursor: "pointer" }}>
+        <select aria-label={`Attendance status for ${e.name}`} value={status} onChange={ev => onSetAttendance(e.id, ev.target.value)} disabled={isEnded || !canUpdate} style={{ fontSize: "0.66rem", padding: "0.15rem 0.25rem", borderRadius: "4px", border: "1px solid #334155", background: "#0f172a", color: "#94a3b8", cursor: "pointer" }}>
           {["Not Joined", "Present", "Temporarily Away", "Left", "Excused", "Recused"].map(o => <option key={o} value={o}>{o}</option>)}
         </select>
       </div>
@@ -1180,7 +1181,6 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   // activeSpeakerId defaults to the current user's participant ID when joining.
 
   // ── Quorum calculation using shared engine (Section 7) ────────────────────
-  const ACTIVE_STATES: AttendanceStatus[] = ["Present", "Temporarily Away"];
   const presentIds  = Object.entries(attendanceMap).filter(([, s]) => ACTIVE_STATES.includes(s as AttendanceStatus)).map(([id]) => id);
   const recusedIds  = Object.entries(attendanceMap).filter(([, s]) => s === "Recused").map(([id]) => id);
   const presentCount = isOnlineMeeting ? (serverQuorum?.present ?? 0) : presentIds.length;
@@ -2155,10 +2155,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
         {/* Recording indicator: only shown when a real integration is active (never simulated) */}
 
-        <button type="button" onClick={() => setIsLocked(v => !v)} style={{ background: "none", border: "none", cursor: "pointer", color: isLocked ? "#f59e0b" : "#475569", padding: "0.3rem", borderRadius: "6px" }}>
+        <button type="button" aria-label={isLocked ? "Unlock meeting" : "Lock meeting"} onClick={() => setIsLocked(v => !v)} style={{ background: "none", border: "none", cursor: "pointer", color: isLocked ? "#f59e0b" : "#475569", padding: "0.3rem", borderRadius: "6px" }}>
           {isLocked ? <Lock size={14} /> : <Unlock size={14} />}
         </button>
-        <button type="button" onClick={() => setIsFullscreen(v => !v)} style={{ background: "none", border: "none", cursor: "pointer", color: "#475569", padding: "0.3rem", borderRadius: "6px" }}>
+        <button type="button" aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"} onClick={() => setIsFullscreen(v => !v)} style={{ background: "none", border: "none", cursor: "pointer", color: "#475569", padding: "0.3rem", borderRadius: "6px" }}>
           {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
         </button>
 
@@ -2171,10 +2171,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           )}
           {ctrlStatus === "in-progress" && canControlMeeting && (
             <>
-              <button type="button" onClick={() => { void setCtrlStatus("paused"); }} disabled={statusBusy} style={{ padding: "0.35rem 0.6rem", borderRadius: "6px", background: "#1e293b", color: "#94a3b8", border: "1px solid #334155", cursor: "pointer", fontSize: "0.72rem" }} title="Pause">
+              <button type="button" aria-label="Pause meeting" onClick={() => { void setCtrlStatus("paused"); }} disabled={statusBusy} style={{ padding: "0.35rem 0.6rem", borderRadius: "6px", background: "#1e293b", color: "#94a3b8", border: "1px solid #334155", cursor: "pointer", fontSize: "0.72rem" }} title="Pause">
                 <Pause size={12} />
               </button>
-              <button type="button" onClick={() => { void setCtrlStatus("on-break"); }} disabled={statusBusy} style={{ padding: "0.35rem 0.6rem", borderRadius: "6px", background: "#1e293b", color: "#f59e0b", border: "1px solid #334155", cursor: "pointer", fontSize: "0.72rem" }} title="Break">
+              <button type="button" aria-label="Start break" onClick={() => { void setCtrlStatus("on-break"); }} disabled={statusBusy} style={{ padding: "0.35rem 0.6rem", borderRadius: "6px", background: "#1e293b", color: "#f59e0b", border: "1px solid #334155", cursor: "pointer", fontSize: "0.72rem" }} title="Break">
                 <Coffee size={12} />
               </button>
               <button type="button" onClick={() => { if (!quorumMet) void setCtrlStatus("adjourned"); }} disabled={quorumMet || statusBusy} title={quorumMet ? "Meeting is in quorum — use End to close" : "Adjourn (quorum lost)"} style={{ padding: "0.35rem 0.6rem", borderRadius: "6px", background: quorumMet ? "#1e293b" : "#7c3aed44", color: quorumMet ? "#475569" : "#a78bfa", border: "1px solid #334155", cursor: quorumMet ? "not-allowed" : "pointer", fontSize: "0.68rem" }}>
@@ -2523,12 +2523,14 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                       )}
                       <button
                         type="button"
+                        aria-label="Previous presented agenda item"
                         onClick={() => { const prev = (pIdx - 1 + agendaItems.length) % agendaItems.length; setPresentingAgendaIdx(prev); setActiveIdx(prev); clearPresentingDoc(); }}
                         disabled={agendaItems.length <= 1}
                         style={{ padding: "0.2rem 0.5rem", borderRadius: "4px", background: "#334155", color: "#94a3b8", border: "none", cursor: "pointer", fontSize: "0.72rem" }}
                       >◀</button>
                       <button
                         type="button"
+                        aria-label="Next presented agenda item"
                         onClick={() => { const next = (pIdx + 1) % agendaItems.length; setPresentingAgendaIdx(next); setActiveIdx(next); clearPresentingDoc(); }}
                         disabled={agendaItems.length <= 1}
                         style={{ padding: "0.2rem 0.5rem", borderRadius: "4px", background: "#334155", color: "#94a3b8", border: "none", cursor: "pointer", fontSize: "0.72rem" }}
@@ -3820,7 +3822,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
         <div className="convay-live-chat" role="region" aria-label="Meeting chat" style={{ position: "fixed", bottom: 80, right: panelOpen ? 376 : 16, width: 300, height: 360, background: "#1e293b", border: "1px solid #334155", borderRadius: "12px", display: "flex", flexDirection: "column", zIndex: 100 }}>
           <div style={{ padding: "0.6rem 0.75rem", borderBottom: "1px solid #334155", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <span style={{ fontSize: "0.78rem", fontWeight: 700 }}>Chat</span>
-            <button type="button" onClick={() => setChatOpen(false)} style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b" }}><X size={14} /></button>
+            <button type="button" aria-label="Close chat" onClick={() => setChatOpen(false)} style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b" }}><X size={14} /></button>
           </div>
           <div style={{ flex: 1, overflowY: "auto", padding: "0.5rem 0.75rem", display: "flex", flexDirection: "column", gap: "0.4rem" }}>
             {chatMessages.length === 0 && <p style={{ fontSize: "0.75rem", color: "#475569", textAlign: "center", padding: "1rem 0" }}>No messages yet.</p>}
@@ -3832,7 +3834,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
             ))}
           </div>
           <div style={{ padding: "0.4rem 0.5rem", borderTop: "1px solid #334155", display: "flex", gap: "0.4rem" }}>
-            <input value={chatInput} onChange={e => setChatInput(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void sendChat(); }} placeholder="Type a message…" style={{ flex: 1, padding: "0.35rem 0.5rem", borderRadius: "6px", border: "1px solid #334155", background: "#0f172a", color: "#f1f5f9", fontSize: "0.78rem" }} />
+            <input aria-label="Chat message" value={chatInput} onChange={e => setChatInput(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void sendChat(); }} placeholder="Type a message…" style={{ flex: 1, padding: "0.35rem 0.5rem", borderRadius: "6px", border: "1px solid #334155", background: "#0f172a", color: "#f1f5f9", fontSize: "0.78rem" }} />
             <Button type="button" variant="primary" size="lg" onClick={() => { void sendChat(); }} disabled={chatBusy || !chatInput.trim()}>Send</Button>
           </div>
         </div>
