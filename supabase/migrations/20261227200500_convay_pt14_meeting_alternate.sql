@@ -626,20 +626,6 @@ BEGIN
     'alternate_id',v_alt_id,'alternate_link_id',v_alt_link_id);
 END
 $function$;
-
-REVOKE ALL ON FUNCTION public.convay_assign_meeting_alternate(uuid,text,text,text,text,uuid,text) FROM PUBLIC,anon,authenticated;
-GRANT EXECUTE ON FUNCTION public.convay_assign_meeting_alternate(uuid,text,text,text,text,uuid,text) TO authenticated;
-REVOKE ALL ON FUNCTION public.convay_revoke_meeting_alternate(uuid,text,text,uuid) FROM PUBLIC,anon,authenticated;
-GRANT EXECUTE ON FUNCTION public.convay_revoke_meeting_alternate(uuid,text,text,uuid) TO authenticated;
-
-COMMIT;
-),
-  PRIMARY KEY(transaction_id,backend_pid,rsvp_record_id,request_id)
-);
-ALTER TABLE convay_private.meeting_alternate_rsvp_intent ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON convay_private.meeting_alternate_rsvp_intent FROM PUBLIC,anon,authenticated,service_role;
-
-
 REVOKE ALL ON FUNCTION public.convay_assign_meeting_alternate(uuid,text,text,text,text,uuid,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.convay_assign_meeting_alternate(uuid,text,text,text,text,uuid,text) TO authenticated;
 REVOKE ALL ON FUNCTION public.convay_revoke_meeting_alternate(uuid,text,text,uuid) FROM PUBLIC,anon,authenticated;
