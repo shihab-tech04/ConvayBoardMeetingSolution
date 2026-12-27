@@ -13,6 +13,7 @@ CREATE TABLE convay_private.meeting_alternate_rsvp_intent(
   meeting_id text NOT NULL,
   rsvp_record_id text NOT NULL,
   participant_id text NOT NULL,
+  intent_kind text NOT NULL CHECK(intent_kind IN ('assign','revoke')),
   request_id uuid NOT NULL,
   payload_sha256 text NOT NULL CHECK(payload_sha256 ~ '^[0-9a-f]{64}$'),
   PRIMARY KEY(transaction_id,backend_pid,rsvp_record_id,request_id)
@@ -51,7 +52,7 @@ BEGIN
      AND i.actor_id=auth.uid() AND i.tenant_id=new.tenant_id
      AND i.meeting_id=new.payload->>'meeting_id' AND i.rsvp_record_id=new.record_id
      AND i.participant_id=new.payload->>'participant_id'
-     AND i.request_id=NULLIF(new.payload->>'proxy_assignment_request_id','')::uuid
+     AND i.intent_kind=CASE WHEN new.payload ? 'proxy_assignment_request_id' THEN 'assign' ELSE 'revoke' END
      AND i.payload_sha256=encode(sha256(convert_to(new.payload::text,'UTF8')),'hex')
    RETURNING true INTO proxy_authorized;
    IF NOT COALESCE(proxy_authorized,false) THEN RAISE EXCEPTION 'RSVP actor mismatch' USING ERRCODE='42501'; END IF;
@@ -343,10 +344,10 @@ BEGIN
       'proxy_nominee',v_alternate_name,'proxy_assignment_request_id',p_request_id::text
     );
     INSERT INTO convay_private.meeting_alternate_rsvp_intent(
-      transaction_id,backend_pid,actor_id,tenant_id,meeting_id,rsvp_record_id,participant_id,request_id,payload_sha256
+      transaction_id,backend_pid,actor_id,tenant_id,meeting_id,rsvp_record_id,participant_id,intent_kind,request_id,payload_sha256
     ) VALUES (
       txid_current(),pg_backend_pid(),v_actor,p_tenant_id,p_meeting_id,v_original_rsvp.record_id,
-      p_original_participant_id,p_request_id,encode(sha256(convert_to(v_proxy_rsvp_payload::text,'UTF8')),'hex')
+      p_original_participant_id,'assign',p_request_id,encode(sha256(convert_to(v_proxy_rsvp_payload::text,'UTF8')),'hex')
     );
     UPDATE public.convay_entity_records r
     SET payload=v_proxy_rsvp_payload
@@ -442,6 +443,7 @@ DECLARE
   v_alternate_link public.convay_entity_records%ROWTYPE;
   v_original_rsvp public.convay_entity_records%ROWTYPE;
   v_original_rsvp_payload jsonb;
+  v_target_rsvp_payload jsonb;
   v_original_rsvp_id text;
   v_matches integer;
   v_original_voting boolean;
@@ -554,18 +556,22 @@ BEGIN
     IF NOT FOUND THEN RAISE EXCEPTION 'Original participant RSVP is unavailable' USING ERRCODE='23514'; END IF;
     IF v_original_rsvp.payload->>'proxy_assignment_request_id'=v_original_link.payload->>'proxy_request_id' THEN
       IF v_original_rsvp.payload->>'response'='Proxy' THEN
-        UPDATE public.convay_entity_records r
-        SET payload=v_original_rsvp_payload
-        WHERE r.entity_key='bms.rsvp' AND r.record_id=v_original_rsvp_id
-          AND r.tenant_id IS NOT DISTINCT FROM p_tenant_id
-          AND r.payload=v_original_rsvp.payload;
+        v_target_rsvp_payload:=v_original_rsvp_payload;
       ELSE
-        UPDATE public.convay_entity_records r
-        SET payload=r.payload-'proxy_nominee'-'proxy_assignment_request_id'
-        WHERE r.entity_key='bms.rsvp' AND r.record_id=v_original_rsvp_id
-          AND r.tenant_id IS NOT DISTINCT FROM p_tenant_id
-          AND r.payload=v_original_rsvp.payload;
+        v_target_rsvp_payload:=v_original_rsvp.payload-'proxy_nominee'-'proxy_assignment_request_id';
       END IF;
+      INSERT INTO convay_private.meeting_alternate_rsvp_intent(
+        transaction_id,backend_pid,actor_id,tenant_id,meeting_id,rsvp_record_id,participant_id,intent_kind,request_id,payload_sha256
+      ) VALUES (
+        txid_current(),pg_backend_pid(),v_actor,p_tenant_id,p_meeting_id,v_original_rsvp_id,
+        p_original_participant_id,'revoke',p_request_id,
+        encode(sha256(convert_to(v_target_rsvp_payload::text,'UTF8')),'hex')
+      );
+      UPDATE public.convay_entity_records r
+      SET payload=v_target_rsvp_payload
+      WHERE r.entity_key='bms.rsvp' AND r.record_id=v_original_rsvp_id
+        AND r.tenant_id IS NOT DISTINCT FROM p_tenant_id
+        AND r.payload=v_original_rsvp.payload;
       IF NOT FOUND THEN RAISE EXCEPTION 'Original participant RSVP changed during alternate revocation' USING ERRCODE='40001'; END IF;
     END IF;
   END IF;
