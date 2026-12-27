@@ -1,8 +1,8 @@
 -- Disposable SQL test fixture for the staged production release guard.
-create table convay_private.transactional_voting_gate(singleton boolean primary key default true check(singleton),enabled boolean not null default false);
+create table if not exists convay_private.transactional_voting_gate(singleton boolean primary key default true check(singleton),enabled boolean not null default false);
 alter table convay_private.transactional_voting_gate enable row level security;
 revoke all on convay_private.transactional_voting_gate from public,anon,authenticated,service_role;
-insert into convay_private.transactional_voting_gate values(true,false);
+insert into convay_private.transactional_voting_gate(singleton,enabled) values(true,false) on conflict(singleton) do nothing;
 -- Keep generic company motion/ballot registry writes out of the new authority.
 -- Keep generic company motion/ballot writes on the trusted scoped RPC path.
 -- Legacy unscoped records retain their existing registry contract.
