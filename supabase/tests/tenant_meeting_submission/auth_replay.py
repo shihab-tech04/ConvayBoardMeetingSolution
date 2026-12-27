@@ -242,49 +242,87 @@ assert rpc("convay_apply_meeting_submission",rt,{"p_request_id":legacy_req,"p_te
 assert sql("SELECT count(*) FROM convay_private.scoped_meeting_insert_authority",tuples=True)=="0"
 assert sql("SELECT has_table_privilege('authenticated','convay_private.scoped_meeting_insert_authority','INSERT')",tuples=True)=="f"
 
-# Full pre-meeting invitation and RSVP acceptance. This adapter is inserted only
-# into the disposable local replay database; no external email is sent.
+# Full pre-meeting invitation and RSVP acceptance. All fixtures are local.
+# The participant roster uses the current governance membership and meeting window contracts.
+pt_secretary=principal("pt-secretary")
+sql(f"""
+INSERT INTO public.user_profiles(user_id,username,display_name,account_role,account_status,email)
+VALUES ('{pt_secretary["id"]}','pt-secretary','Local Participant Secretary','user','active','{pt_secretary["email"]}');
+INSERT INTO public.convay_user_roles(user_id,role_id,assigned_by)
+VALUES ('{pt_secretary["id"]}','{role}','{root["id"]}');
+""")
+pt_secretary_token=login(pt_secretary)
+pt_tenant=tenant_action("create",p_display_name="Participant acceptance fixture")["tenant_id"]
+for member_id in (a["id"],legacy["id"],pt_secretary["id"]):
+    tenant_action("add_member",p_tenant_id=pt_tenant,p_member_user_id=member_id,p_member_role="member")
+sql(f"""
+UPDATE convay_private.tenants SET lifecycle_state='active' WHERE id='{pt_tenant}';
+UPDATE convay_private.studio_runtime_contract SET phase1_enabled=true WHERE singleton;
+INSERT INTO convay_private.studio_tenant_activation(tenant_id,enabled)
+VALUES ('{pt_tenant}',true) ON CONFLICT (tenant_id) DO UPDATE SET enabled=true;
+INSERT INTO public.convay_role_permissions(role_id,permission_id)
+VALUES ('{role}','agd_view'),('{role}','gov_body_view'),('{role}','gov_body_manage')
+ON CONFLICT DO NOTHING;
+""")
+body=rpc("convay_agenda_governance",at,{
+    "p_tenant":pt_tenant,"p_action":"create_body","p_body":None,
+    "p_name":"Local Participant Acceptance Board","p_type":"Board",
+    "p_user":None,"p_role":"member"
+})
+pt_body=body["changed_body_id"]
+assert pt_body and pt_body.startswith("GB-")
+for member_id,body_role in ((a["id"],"chair"),(pt_secretary["id"],"secretary"),(legacy["id"],"member")):
+    added=rpc("convay_agenda_governance",at,{
+        "p_tenant":pt_tenant,"p_action":"add_member","p_body":pt_body,
+        "p_name":None,"p_type":None,"p_user":member_id,"p_role":body_role
+    })
+    assert added["changed_body_id"]==pt_body
+
 pt_meeting="local-pt-invitation-"+rid()
-pt_link="local-pt-link-"+rid()
-pt_participant="local-pt-participant-"+rid()
-pt_rsvp="local-pt-rsvp-"+rid()
-pt_tenant=ta
-pt_user=a["id"]
+pt_link_ids={a["id"]:"local-pt-link-"+rid(),pt_secretary["id"]:"local-pt-link-"+rid(),legacy["id"]:"local-pt-link-"+rid()}
+pt_participant_ids={uid:"local-pt-participant-"+rid() for uid in pt_link_ids}
+pt_rsvp_ids={uid:"local-pt-rsvp-"+rid() for uid in pt_link_ids}
 pt_request=rid()
-pt_source=json.dumps([{"type":"individual","source_id":pt_user,"source_label":"Local Auth fixture"}],separators=(",",":"))
+pt_source=json.dumps([{"type":"quorum","source_id":pt_body,"source_label":"Local Participant Acceptance Board"}],separators=(",",":"))
 pt_meeting_payload={
     "id":pt_meeting,"meeting_id":pt_meeting,"meeting_title":"Participant acceptance fixture",
-    "approval_status":"Pending Approval","meeting_date":"2026-12-28","start_time":"10:00",
-    "end_time":"11:00","time_zone":"Asia/Dhaka","organizer_user_id":pt_user,"secretary_user_id":pt_user,
-    "chairperson_user_id":pt_user,"request_id":pt_request
+    "committee":pt_body,"approval_status":"Pending Approval","meeting_date":"2026-12-28",
+    "start_time":"10:00","end_time":"11:00","time_zone":"Asia/Dhaka",
+    "organizer_user_id":legacy["id"],"secretary_user_id":pt_secretary["id"],
+    "chairperson_user_id":a["id"],"request_id":pt_request
 }
-pt_link_payload={
-    "id":pt_link,"meeting_id":pt_meeting,"user_id":pt_user,"participant_type":"Member",
-    "attendance_requirement":"Optional","is_required":False,"quorum_eligible":False,
-    "voting_eligible":False,"selection_source_type":"individual","selection_source_id":pt_user,
-    "selection_sources_json":pt_source
-}
-pt_participant_payload={
-    "id":pt_participant,"participant_id":pt_participant,"meeting_id":pt_meeting,"user_id":pt_user,
-    "role":"Member","attendance_requirement":"Optional","quorum_eligible":"No",
-    "voting_eligible":"No","rsvp_status":"Pending"
-}
-pt_rsvp_payload={
-    "id":pt_rsvp,"rsvp_id":pt_rsvp,"meeting_id":pt_meeting,"participant_id":pt_participant,
-    "response":"Pending"
-}
-pt_ops=[
-    {"entity_key":"bms.meetings","action":"create","payload":pt_meeting_payload},
-    {"entity_key":"bms.meetingParticipantLinks","action":"create","payload":pt_link_payload},
-    {"entity_key":"bms.participants","action":"create","payload":pt_participant_payload},
-    {"entity_key":"bms.rsvp","action":"create","payload":pt_rsvp_payload}
-]
+pt_ops=[{"entity_key":"bms.meetings","action":"create","payload":pt_meeting_payload}]
+for uid,participant_type in ((a["id"],"Chairperson"),(pt_secretary["id"],"Meeting Secretary"),(legacy["id"],"Organizer")):
+    link_id=pt_link_ids[uid]
+    participant_id=pt_participant_ids[uid]
+    rsvp_id=pt_rsvp_ids[uid]
+    link_payload={
+        "id":link_id,"meeting_id":pt_meeting,"user_id":uid,"participant_type":participant_type,
+        "member_category":"quorum","attendance_requirement":"Mandatory","is_required":True,
+        "quorum_eligible":True,"voting_eligible":False,"allow_proxy":False,
+        "selection_source_type":"quorum","selection_source_id":pt_body,
+        "selection_sources_json":pt_source
+    }
+    participant_payload={
+        "id":participant_id,"participant_id":participant_id,"meeting_id":pt_meeting,"user_id":uid,
+        "role":participant_type,"attendance_requirement":"Mandatory","quorum_eligible":"Yes",
+        "voting_eligible":"No","rsvp_status":"Pending"
+    }
+    rsvp_payload={"id":rsvp_id,"rsvp_id":rsvp_id,"meeting_id":pt_meeting,
+        "participant_id":participant_id,"response":"Pending"}
+    pt_ops.extend([
+        {"entity_key":"bms.meetingParticipantLinks","action":"create","payload":link_payload},
+        {"entity_key":"bms.participants","action":"create","payload":participant_payload},
+        {"entity_key":"bms.rsvp","action":"create","payload":rsvp_payload}
+    ])
 created=rpc("convay_apply_scoped_meeting_submission",at,{
     "p_request_id":pt_request,"p_tenant_id":pt_tenant,"p_ops":pt_ops
 })
-assert created["state"]=="committed" and created["batch_size"]==4
+assert created["state"]=="committed" and created["batch_size"]==10
 approved=rpc("convay_approve_meeting",at,{"p_record_id":pt_meeting,"p_approval_remark":"Local participant fixture"})
 assert approved["approval_status"]=="Approved"
+# A different active company with the same business permission cannot schedule this meeting.
+rpc("convay_schedule_meeting",bt,{"p_record_id":pt_meeting},expected=(401,403))
 scheduled=rpc("convay_schedule_meeting",at,{"p_record_id":pt_meeting},expected=(200,400))
 assert scheduled.get("approval_status")=="Scheduled", "Scheduling fixture rejected: "+str(scheduled.get("message","no detail"))
 sql("INSERT INTO convay_private.meeting_invitation_adapters(provider_key,enabled) VALUES ('local-fixture',true);")
@@ -296,8 +334,8 @@ def premeeting(token, action, request_id=None, payload=None, expected=(200,)):
     },expected=expected)
 
 meeting_state=premeeting(at,"read_invitations",None,{})
-assert meeting_state["meeting_revision"]==1
-pt_queue_payload={"meeting_revision":str(meeting_state["meeting_revision"]),"user_ids":[pt_user]}
+assert meeting_state["meeting_revision"]>=3
+pt_queue_payload={"meeting_revision":str(meeting_state["meeting_revision"]),"user_ids":[a["id"]]}
 pt_queue_id=rid()
 queued=premeeting(at,"queue",pt_queue_id,pt_queue_payload)
 assert queued["provider_configured"] is True and len(queued["items"])==1
@@ -337,7 +375,7 @@ assert readback["response"]=="Accepted" and readback["rsvp_revision"]==2
 invitations=premeeting(at,"read_invitations",None,{})
 assert invitations["provider_configured"] is True and len(invitations["items"])==1
 assert invitations["items"][0]["id"]==outbox_id and invitations["items"][0]["state"]=="sent"
-# A tenant member outside this company's scope cannot read the invitation.
+# The other tenant cannot read invitations or schedule the scoped meeting.
 premeeting(bt,"read_invitations",None,{},expected=(401,403))
 forged=premeeting(at,"respond",rid(),{
     "meeting_revision":str(meeting_state["meeting_revision"]),"rsvp_revision":"2",
