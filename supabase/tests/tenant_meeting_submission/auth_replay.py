@@ -285,8 +285,8 @@ created=rpc("convay_apply_scoped_meeting_submission",at,{
 assert created["state"]=="committed" and created["batch_size"]==4
 approved=rpc("convay_approve_meeting",at,{"p_record_id":pt_meeting,"p_approval_remark":"Local participant fixture"})
 assert approved["approval_status"]=="Approved"
-scheduled=rpc("convay_schedule_meeting",at,{"p_record_id":pt_meeting})
-assert scheduled["approval_status"]=="Scheduled"
+scheduled=rpc("convay_schedule_meeting",at,{"p_record_id":pt_meeting},expected=(200,400))
+assert scheduled.get("approval_status")=="Scheduled", "Scheduling fixture rejected: "+str(scheduled.get("message","no detail"))
 sql("INSERT INTO convay_private.meeting_invitation_adapters(provider_key,enabled) VALUES ('local-fixture',true);")
 
 def premeeting(token, action, request_id=None, payload=None, expected=(200,)):
