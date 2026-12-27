@@ -242,3 +242,9 @@ assert rpc("convay_apply_meeting_submission",rt,{"p_request_id":legacy_req,"p_te
 assert sql("SELECT count(*) FROM convay_private.scoped_meeting_insert_authority",tuples=True)=="0"
 assert sql("SELECT has_table_privilege('authenticated','convay_private.scoped_meeting_insert_authority','INSERT')",tuples=True)=="f"
 print("TENANT_MEETING_SUBMISSION_REAL_AUTH_PASS: exact tenant, scoped children, replay, denial and legacy compatibility",flush=True)
+
+# The workflow lane reuses this isolated real-Auth tenant and submission setup.
+import os
+if os.environ.get("CONVAY_SCOPED_WORKFLOW_AUTH_TEST") == "1":
+    exec(compile((ROOT/"supabase/tests/scoped_meeting_workflows/auth_assertions.py").read_text(),
+         "scoped_meeting_workflows/auth_assertions.py", "exec"), globals())
