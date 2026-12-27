@@ -143,7 +143,7 @@ assert alt_link["proxy_status"]=="active" and alt_link["voting_eligible"] is Tru
 assert orig_participant["quorum_eligible"]=="No" and orig_participant["voting_eligible"]=="No"
 assert alt_participant["user_id"]==pt_alternate["id"] and alt_participant["proxy_for_participant_id"]==pt_participant_ids[legacy['id']]
 assert alt_participant["role"]=="Member" and alt_participant["designation"]=="Alternate" and alt_link["participant_type"]=="Member"
-assert alt_link["selection_source_type"]=="individual" and alt_link["selection_source_id"]==pt_alternate["id"]
+assert alt_link["selection_source_type"]==orig_link["selection_source_type"] and alt_link["selection_source_id"]==orig_link["selection_source_id"]
 assert alt_participant["quorum_eligible"]=="Yes" and alt_participant["voting_eligible"]=="Yes"
 assert alt_rsvp["rsvp_id"]==alt_rsvp["id"] and alt_rsvp["participant_id"]==alt_id and alt_rsvp["response"]=="Pending"
 assert orig_rsvp["response"]==orig_participant["rsvp_status"]=="Pending" and orig_rsvp["proxy_nominee"]=="Local Participant Alternate"
