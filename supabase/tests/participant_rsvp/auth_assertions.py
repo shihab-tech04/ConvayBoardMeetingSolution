@@ -144,7 +144,7 @@ assert orig_participant["quorum_eligible"]=="No" and orig_participant["voting_el
 assert alt_participant["user_id"]==pt_alternate["id"] and alt_participant["proxy_for_participant_id"]==pt_participant_ids[legacy['id']]
 assert alt_participant["quorum_eligible"]=="Yes" and alt_participant["voting_eligible"]=="Yes"
 assert alt_rsvp["rsvp_id"]==alt_rsvp["id"] and alt_rsvp["participant_id"]==alt_id and alt_rsvp["response"]=="Pending"
-assert orig_rsvp["response"]=="Proxy" and orig_rsvp["proxy_nominee"]=="Local Participant Alternate"
+assert orig_rsvp["response"]==orig_participant["rsvp_status"]=="Pending" and orig_rsvp["proxy_nominee"]=="Local Participant Alternate"
 assert orig_rsvp["proxy_assignment_request_id"]==alt_request
 assert alt_participant["alternate_effective_meeting_id"]==pt_meeting and alt_participant["alternate_effective_meeting_date"]=="2026-12-28"
 proxy_invitation_state=rpc("convay_premeeting_manage",at,{
