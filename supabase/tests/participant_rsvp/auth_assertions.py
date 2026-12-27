@@ -188,8 +188,6 @@ assert orig_rsvp_after["response"]=="Pending" and "proxy_nominee" not in orig_rs
 assert "proxy_assignment_request_id" not in orig_rsvp_after
 assert alt_after["quorum_eligible"]=="No" and alt_after["voting_eligible"]=="No"
 assert alt_after["alternate_status"]=="revoked"
-original_invitation_link=sql(f"SELECT link_id FROM convay_private.meeting_invitation_outbox WHERE meeting_record_id='{pt_meeting}' AND user_id='{legacy['id']}' AND message_kind='invitation' LIMIT 1;",tuples=True)
-assert original_invitation_link==pt_link_ids[legacy['id']], "Original invitation lineage changed after alternate revoke"
 pt_alternate_token=login(pt_alternate)
 vote_id="LOCAL-REVOKED-PROXY-"+rid()
 rpc("convay_apply_entity_batch",pt_alternate_token,{"p_ops":[{
@@ -280,3 +278,5 @@ proxy_invites=rpc("convay_premeeting_manage",at,{
 })
 assert {item["user_id"] for item in proxy_invites["items"]}=={legacy["id"],pt_alternate["id"]}
 assert all(item["state"]=="queued" for item in proxy_invites["items"])
+original_invitation_link=sql(f"SELECT link_id FROM convay_private.meeting_invitation_outbox WHERE meeting_record_id='{pt_meeting}' AND user_id='{legacy['id']}' AND message_kind='invitation' LIMIT 1;",tuples=True)
+assert original_invitation_link==pt_link_ids[legacy['id']], "Original invitation lineage changed after alternate revoke"
