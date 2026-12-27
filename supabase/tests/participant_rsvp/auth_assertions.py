@@ -124,7 +124,8 @@ duplicate_assignment={**alt_args,"p_alternate_record_id":"ALT-"+rid(),
 duplicate_link_denial=rpc("convay_assign_meeting_alternate",at,duplicate_assignment,expected=(400,))
 assert duplicate_link_denial["code"]=="23514"
 remove_duplicate_pt_roster_link(duplicate_link_id)
-assigned=rpc("convay_assign_meeting_alternate",at,alt_args)
+assigned=rpc("convay_assign_meeting_alternate",at,alt_args,expected=(200,400,403))
+assert "code" not in assigned, "PT-14 assignment rejected: "+str(assigned)
 assert assigned["state"]=="assigned" and assigned["replayed"] is False
 replayed=rpc("convay_assign_meeting_alternate",at,alt_args)
 assert replayed["state"]=="active" and replayed["replayed"] is True
