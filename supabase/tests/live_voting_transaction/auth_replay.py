@@ -186,11 +186,15 @@ if production_backend:
         insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload,created_by) values
           ('bms.meetings','LOCAL-LIVE-LEGACY',null,jsonb_build_object(
             'id','LOCAL-LIVE-LEGACY','meeting_id','LOCAL-LIVE-LEGACY','mode','Virtual',
-            'approval_status','Published','time_zone','Asia/Dhaka',
+            'approval_status','Draft','time_zone','Asia/Dhaka',
             'meeting_date',(clock_timestamp() at time zone 'Asia/Dhaka')::date::text,
             'start_time',to_char(clock_timestamp() at time zone 'Asia/Dhaka','HH24:MI')),'{root["id"]}'),
           ('bms.meetingParticipantLinks','LINK-LOCAL-LEGACY',null,jsonb_build_object('id','LINK-LOCAL-LEGACY','meeting_id','LOCAL-LIVE-LEGACY','user_id','{root["id"]}','participant_type','Member','quorum_eligible',true),'{root["id"]}'),
           ('bms.quorumrules','RULE-LOCAL-LEGACY',null,'{{"id":"RULE-LOCAL-LEGACY","meeting_id":"LOCAL-LIVE-LEGACY","status":"Active","minimum_members_count":"1"}}','{root["id"]}');
+        update public.convay_entity_records set payload=jsonb_set(payload,'{{approval_status}}','"Scheduled"'::jsonb)
+          where entity_key='bms.meetings' and record_id='LOCAL-LIVE-LEGACY';
+        update public.convay_entity_records set payload=jsonb_set(payload,'{{approval_status}}','"Published"'::jsonb)
+          where entity_key='bms.meetings' and record_id='LOCAL-LIVE-LEGACY';
         update public.convay_entity_records set payload=jsonb_set(payload,'{{approval_status}}','"In Progress"'::jsonb)
           where entity_key='bms.meetings' and record_id='LOCAL-LIVE-LEGACY';
         insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload,created_by)
