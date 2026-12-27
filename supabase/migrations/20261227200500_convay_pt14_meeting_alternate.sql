@@ -243,7 +243,7 @@ BEGIN
         'replayed',true,'alternate_id',p_alternate_record_id,'alternate_link_id',p_alternate_link_id,
         'alternate_user_id',v_alternate_user,'meeting_id',p_meeting_id);
     END IF;
-    RAISE EXCEPTION 'Alternate request identity conflicts with an existing record' USING ERRCODE='40001';
+    RAISE EXCEPTION 'Alternate request identity belongs to a different authorized actor or assignment' USING ERRCODE='42501';
   END IF;
   IF COALESCE(v_original_link.payload->>'proxy_status','')='active' THEN
     RAISE EXCEPTION 'Revoke the current alternate before assigning another' USING ERRCODE='23514';
