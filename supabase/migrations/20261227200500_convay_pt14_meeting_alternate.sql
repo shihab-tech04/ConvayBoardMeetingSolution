@@ -22,7 +22,7 @@ ALTER TABLE convay_private.meeting_alternate_rsvp_intent ENABLE ROW LEVEL SECURI
 REVOKE ALL ON TABLE convay_private.meeting_alternate_rsvp_intent FROM PUBLIC,anon,authenticated,service_role;
 
 CREATE OR REPLACE FUNCTION convay_private.guard_scoped_rsvp_response()
-RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $function$
 DECLARE owner_name name; user_text text; proxy_authorized boolean:=false;
 BEGIN
  IF new.tenant_id IS NULL OR new.entity_key NOT IN ('bms.rsvp','bms.participants') THEN RETURN new; END IF;
@@ -58,7 +58,7 @@ BEGIN
    IF NOT COALESCE(proxy_authorized,false) THEN RAISE EXCEPTION 'RSVP actor mismatch' USING ERRCODE='42501'; END IF;
  END IF;
  RETURN new;
-END $;
+END $function$;
 
 CREATE OR REPLACE FUNCTION public.convay_assign_meeting_alternate(
   p_tenant_id uuid,
