@@ -54,7 +54,7 @@ INSERT INTO public.convay_user_roles SELECT user_id,'00000000-0000-0000-0000-000
  WHERE user_id IN ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000003');
 INSERT INTO convay_private.actor_permissions
  SELECT u.user_id,p FROM public.user_profiles u CROSS JOIN unnest(ARRAY[
- 'mtg_view','mtg_create','mtg_update','mtg_approve','admin_workflows','admin_approvals']) p
+ 'mtg_view','mtg_create','mtg_update','mtg_approve','mtg_postpone','admin_workflows','admin_approvals']) p
  WHERE u.user_id='00000000-0000-0000-0000-000000000001';
 INSERT INTO convay_private.actor_permissions
  SELECT u.user_id,p FROM public.user_profiles u CROSS JOIN unnest(ARRAY['mtg_view','mtg_update','mtg_approve']) p

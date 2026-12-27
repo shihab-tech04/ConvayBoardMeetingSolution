@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'supabase/migrations/20261227070000_convay_scoped_meeting_workflows.sql'
+      - 'supabase/migrations/20261227090000_convay_workflow_history_integrity.sql'
       - 'supabase/tests/scoped_meeting_workflows/**'
       - 'supabase/tests/tenant_meeting_submission/auth_replay.py'
       - '.github/workflows/convay-scoped-meeting-workflows.yml'
