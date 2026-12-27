@@ -92,10 +92,10 @@ alt_args={"p_tenant_id":pt_tenant,"p_meeting_id":pt_meeting,
     "p_original_participant_id":pt_participant_ids[legacy['id']],
     "p_alternate_record_id":alt_id,"p_alternate_link_id":alt_link_id,
     "p_request_id":alt_request,"p_alternate_identity":pt_alternate["email"]}
-sql(f"UPDATE public.convay_entity_records SET payload=payload || jsonb_build_object('allow_proxy_attendance',false) WHERE entity_key='bms.meetings' AND record_id='{pt_meeting}';")
+sql(f"BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.convay_entity_records SET payload=payload || jsonb_build_object('allow_proxy_attendance',false) WHERE entity_key='bms.meetings' AND record_id='{pt_meeting}'; COMMIT;")
 policy_denial=rpc("convay_assign_meeting_alternate",at,alt_args,expected=(400,))
 assert policy_denial["code"]=="23514"
-sql(f"UPDATE public.convay_entity_records SET payload=payload || jsonb_build_object('allow_proxy_attendance',true) WHERE entity_key='bms.meetings' AND record_id='{pt_meeting}';")
+sql(f"BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.convay_entity_records SET payload=payload || jsonb_build_object('allow_proxy_attendance',true) WHERE entity_key='bms.meetings' AND record_id='{pt_meeting}'; COMMIT;")
 
 # A different active company with the same business permission cannot schedule this meeting.
 rpc("convay_schedule_meeting",bt,{"p_record_id":pt_meeting},expected=(401,403))
