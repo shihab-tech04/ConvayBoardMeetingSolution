@@ -210,6 +210,18 @@ rpc("convay_apply_entity_batch",pt_alternate_token,{"p_ops":[{
 }]},expected=(400,403))
 assert sql(f"SELECT count(*) FROM public.convay_entity_records WHERE entity_key='bms.votes' AND record_id='{vote_id}';",tuples=True)=="0"
 print("PT14_AUTH_ALTERNATE_ASSIGN_REPLAY_REVOKE_AND_BALLOT_DENIAL_PASS",flush=True)
+# Drain only the proxy invitations created above so the following delivery
+# retry test claims its own row deterministically. This remains local test data.
+proxy_invitation_ids={item["id"] for item in proxy_invites["items"]}
+for _ in proxy_invitation_ids:
+    proxy_claim=rpc("convay_premeeting_delivery_worker",service,{"p_action":"claim","p_provider":"local-fixture","p_payload":{}},service_call=True)
+    assert proxy_claim["id"] in proxy_invitation_ids
+    proxy_settled=rpc("convay_premeeting_delivery_worker",service,{
+        "p_action":"settle","p_provider":"local-fixture",
+        "p_payload":{"id":proxy_claim["id"],"lease_id":proxy_claim["lease_id"],"state":"failed","failure_code":"isolated_fixture_cleanup"}
+    },service_call=True)
+    assert proxy_settled["state"]=="failed"
+
 
 sql("INSERT INTO convay_private.meeting_invitation_adapters(provider_key,enabled) VALUES ('local-fixture',true);")
 
