@@ -579,7 +579,7 @@ describe("R02 — 30 Individually Named Modal Journeys (MOD-01..MOD-30)", () => 
     fireEvent.click(screen.getByRole("button", { name: /^Assign$/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(/Alternate name is required/i);
 
-    fireEvent.change(screen.getByLabelText(/Alternate Name/i), { target: { value: "Sadia Rahman" } });
+    fireEvent.change(screen.getByLabelText(/Active Company Member Name or Email/i), { target: { value: "Sadia Rahman" } });
     fireEvent.click(screen.getByRole("button", { name: /^Assign$/i }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/Alternate RPC timeout/i));
 

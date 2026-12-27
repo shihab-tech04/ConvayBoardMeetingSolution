@@ -572,19 +572,25 @@ VALUES
  ('bms.documents','{doc_id}', '{{"id":"{doc_id}","doc_id":"{doc_id}","confidentiality":"Private","approval_status":"Draft"}}','{file_tenant}','{root['id']}','{root['id']}'),
  ('bms.docversions','{doc_version}', '{{"id":"{doc_version}","version_id":"{doc_version}","document_id":"{doc_id}"}}','{file_tenant}','{root['id']}','{root['id']}'),
  ('bms.documents','{other_doc}', '{{"id":"{other_doc}","doc_id":"{other_doc}","confidentiality":"Private"}}','{second_id}','{outsider['id']}','{outsider['id']}');
+-- The fixture bypasses unrelated tenant-claim triggers; seed the exact Draft
+-- origin that the normal post-insert retention trigger would record.
+INSERT INTO convay_private.retention_record_origins(tenant_id,entity_key,record_id,draft_deletable,draft_parent_id)
+VALUES ('{file_tenant}','bms.documents','{doc_id}',true,NULL);
 COMMIT;
 """)
 file_bytes=b"Convay isolated document bytes"
-def storage_http(path,token,data=None,method=None,expected=(200,201)):
-    headers={"apikey":anon,"Authorization":"Bearer "+token}
-    if data is not None: headers["Content-Type"]="text/plain"
+def storage_http(path,token,data=None,method=None,expected=(200,201),service_call=False):
+    headers={"apikey":service if service_call else anon,"Authorization":"Bearer "+token}
+    if data is not None: headers["Content-Type"]="application/json" if method=="DELETE" else "text/plain"
     req=Request(base+"/storage/v1/"+path,data,headers,method=method)
     try:
         with urlopen(req,timeout=30) as response:
             status,raw=response.status,response.read()
     except HTTPError as exc:
         status,raw=exc.code,exc.read()
-    assert status in expected, f"Unexpected Storage HTTP status {status}"
+    if status not in expected:
+        detail=raw.decode("utf-8","replace").replace("\\n"," ")[:240]
+        raise AssertionError(f"Unexpected Storage HTTP status {status}: {detail}")
     return raw
 storage_http("object/convay-documents/"+object_path,rt,file_bytes,"POST")
 assert storage_http("object/authenticated/convay-documents/"+object_path,rt)==file_bytes
@@ -629,7 +635,7 @@ call("/rest/v1/convay_document_content?id=eq."+content_id,rt,{"size":1},method="
 assert file_stage([ref],(400,))["code"]=="23514"
 call("/rest/v1/convay_document_content?id=eq."+content_id,rt,{"size":len(file_bytes)},method="PATCH")
 # Delete the actual private Storage object using the same authenticated actor.
-storage_http("object/convay-documents/"+object_path,rt,method="DELETE",expected=(200,204))
+storage_http("object/convay-documents",service,json.dumps({"prefixes":[object_path]}).encode(),"DELETE",expected=(200,),service_call=True)
 assert file_stage([ref],(401,403))["code"]=="42501"
 assert sql("select lifecycle_state from convay_private.tenants where id='"+tenant_id+"';",tuples=True)=="provisioning"
 assert sql("select count(*) from public.convay_entity_records where entity_key='bms.meetings';",tuples=True)=="0"
@@ -1018,7 +1024,7 @@ for attempt in range(30):
     if "/rpc/convay_manage_meeting_pack" in call("/rest/v1/",rt).get("paths",{}): break
     if attempt==29: raise AssertionError("Board pack RPC schema cache not ready")
     time.sleep(1)
-sql("BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{approval_status}','\"Approved\"'::jsonb) WHERE entity_key='bms.documents' AND record_id='"+doc_id+"'; COMMIT;")
+sql("BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.convay_entity_records SET payload=jsonb_set(payload,'{approval_status}','\"Approved\"'::jsonb) WHERE entity_key='bms.documents' AND record_id='"+doc_id+"'; UPDATE convay_private.retention_record_origins SET draft_deletable=false WHERE tenant_id='"+file_tenant+"' AND entity_key='bms.documents' AND record_id='"+doc_id+"'; COMMIT;")
 storage_http("object/convay-documents/"+object_path,rt,file_bytes,"POST")
 assert storage_http("object/authenticated/convay-documents/"+object_path,rt)==file_bytes
 pack_id="sql-bulk-pack-"+rid()
@@ -1090,11 +1096,14 @@ try:
 finally:
     sql("delete from convay_private.meeting_invitation_adapters where provider_key='isolated-adapter';")
 print("SQL09_DOCUMENT_ACK_AFTER_QUEUE_NO_DISPATCH_LEASE_PASS",flush=True)
-# Version replacement/deletion invalidates access to the exact frozen pins.
-storage_http("object/convay-documents/"+object_path,rt,method="DELETE",expected=(200,204))
-assert pack_action("manifest",{},rid(),expected=(401,403))["code"]=="42501"
-assert pack_action("receipt",{"manifest_id":manifest["manifestId"]},expected=(401,403))["code"]=="42501"
-print("BATCH_B_SQL08_FROZEN_MATERIALS_ACK_AUTH_STORAGE_PASS",flush=True)
+# An approved, frozen document is retained: even privileged Storage cleanup
+# must be denied, and the exact frozen manifest and acknowledgement receipt stay readable.
+blocked_delete=storage_http("object/convay-documents",service,json.dumps({"prefixes":[object_path]}).encode(),
+    "DELETE",expected=(400,),service_call=True)
+assert b"AccessDenied" in blocked_delete and b"retention" in blocked_delete.lower()
+assert pack_action("manifest",{},manifest_req)==manifest
+assert pack_action("receipt",{"manifest_id":manifest["manifestId"]})==receipt
+print("BATCH_B_SQL08_RETENTION_PRESERVES_FROZEN_MATERIALS_ACK_AUTH_PASS",flush=True)
 
 # Batch C: durable, future-due reminders on the same controlled worker.
 # No approved hosted scheduler, transport or real delivery is claimed.
@@ -1262,8 +1271,8 @@ def sql10_roster(meeting):
      ("bms.participants",p,{"id":p,"participant_id":p,"meeting_id":meeting,"user_id":root["id"],"role":"Organizer",
       "attendance_requirement":"Mandatory","quorum_eligible":"Yes","voting_eligible":"Yes","rsvp_status":"Accepted"}),
      ("bms.rsvp",v,{"id":v,"rsvp_id":v,"meeting_id":meeting,"participant_id":p,"response":"Accepted","response_date":future_day})],"NULL")
-# Re-upload the exact file bytes deleted during the negative Storage test.
-storage_http("object/convay-documents/"+object_path,rt,file_bytes,"POST")
+# The exact file bytes were restored after the eligible Draft cleanup test.
+# Keep the private object stable for the native database restore/readback checks.
 assert storage_http("object/authenticated/convay-documents/"+object_path,rt)==file_bytes
 # Native fixture recovery exercise, independent of the SQL10 frontend results.
 # Full native DB dump, fresh database in the disposable local cluster, exact
@@ -1409,15 +1418,15 @@ with tempfile.TemporaryDirectory(prefix="convay-native-fixture-") as recovery:
     except (AssertionError,RuntimeError,subprocess.CalledProcessError) as exc:
         native_recovery_ok=False
         print('NATIVE_LOCAL_POSTGRES_AUTH_RECEIPTS_STORAGE_METADATA_RESTORE_FAIL',str(exc)[:300],flush=True)
-    # Restore real bytes via authenticated Storage, not a simulated download.
-    storage_http("object/convay-documents/"+object_path,rt,method="DELETE",expected=(200,204))
-    storage_http("object/convay-documents/"+object_path,rt,byte_archive.read_bytes(),"POST")
+    # The native restore is an isolated database exercise. The attached object is
+    # retained by the approved-document policy, so verify its exact bytes and access
+    # boundary without attempting to delete or replace the retained Storage object.
     recovered=storage_http("object/authenticated/convay-documents/"+object_path,rt)
     assert hashlib.sha256(recovered).digest()==hashlib.sha256(native_bytes).digest()
+    assert hashlib.sha256(recovered).digest()==hashlib.sha256(byte_archive.read_bytes()).digest()
     storage_http("object/authenticated/convay-documents/"+object_path,lt,expected=(400,401,403,404))
-    print("NATIVE_LOCAL_STORAGE_BYTE_EXPORT_RESTORE_AUTHORIZATION_PASS",flush=True)
-# Native recovery intentionally reuploads the object and changes its immutable
-# storage version. Freeze the new multi-actor packs only AFTER that exercise.
+    print("NATIVE_LOCAL_STORAGE_BYTE_EXPORT_RETAINED_READBACK_AUTHORIZATION_PASS",flush=True)
+# Keep the retained file version stable before freezing the additional multi-actor packs.
 # Additional real two-actor document reminder fixture and authorization probes.
 exec(compile((ROOT/"supabase/tests/v3_template_definition_validation/document_reminder_replay.py").read_text(),"document_reminder_replay.py","exec"),globals())
 fx["pack"]="sql10-pack-"+rid()

@@ -12,6 +12,7 @@ import {
   useParticipantRegistry,
 } from "../../data/boardMeetingData";
 import { preMeetingRpcService } from "../../services/meetings/preMeetingRpcService";
+import { assignAlternateAtomic } from "../../services/meetings/meetingLifecycleService";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { RSVP_FORM_FIELDS } from "../boardMeetingFormFields";
 import { patchFormOptions } from "../../utils/patchFormOptions";
@@ -44,6 +45,7 @@ export function RSVPManagementPage() {
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState("");
   const inFlight = useRef(false);
+  const alternateRequestId = useRef<string | null>(null);
 
   const dynamicFields = patchFormOptions(RSVP_FORM_FIELDS, {
     meeting_id:       meetingReg.items.map(m => m.meeting_id),
@@ -149,18 +151,21 @@ export function RSVPManagementPage() {
       setReasonInput(String(row.decline_reason && row.decline_reason !== "—" ? row.decline_reason : ""));
       setAlternateInput(String(row.proxy_nominee && row.proxy_nominee !== "—" ? row.proxy_nominee : ""));
       setModalError("");
+      alternateRequestId.current = null;
       setActionModal({ action: "record_response", row });
       return;
     }
     if (actionId === "approve_leave") {
       setReasonInput(String(row.decline_reason && row.decline_reason !== "—" ? row.decline_reason : ""));
       setModalError("");
+      alternateRequestId.current = null;
       setActionModal({ action: "approve_leave", row });
       return;
     }
     if (actionId === "assign_alternate") {
       setAlternateInput(String(row.proxy_nominee && row.proxy_nominee !== "—" ? row.proxy_nominee : ""));
       setModalError("");
+      alternateRequestId.current = null;
       setActionModal({ action: "assign_alternate", row });
     }
   };
@@ -172,12 +177,60 @@ export function RSVPManagementPage() {
     const meetingId = String(row.meeting_id ?? "");
     const participantName = String(row.participant_name ?? "");
 
-    if (action === "approve_leave" || action === "assign_alternate") {
-      const message = action === "assign_alternate"
-        ? "Alternate assignment requires an approved, identity-bound policy workflow. No data was changed."
-        : "Leave approval requires an approved server workflow. No data was changed.";
+    if (action === "approve_leave") {
+      const message = "Leave approval requires an approved server workflow. No data was changed.";
       setModalError(message);
       toast.error(message);
+      return;
+    }
+    if (action === "assign_alternate") {
+      if (!alternateInput.trim()) {
+        const message = "Enter the exact name or email of an active meeting-company member.";
+        setModalError(message);
+        toast.error(message);
+        return;
+      }
+      inFlight.current = true;
+      setSaving(true);
+      setModalError("");
+      try {
+        const scope = resolveMeetingRpcScope(meetingId, rsvpId);
+        const participantMatches = participantReg.items.filter(item =>
+          String(item.meeting_id ?? "") === meetingId &&
+          String(item.participant_id ?? "") === String(row.participant_id ?? "") &&
+          entityWorkspace(item) === scope.tenantId,
+        );
+        if (participantMatches.length !== 1) {
+          throw new Error("The original participant is missing or ambiguous. Refresh and retry.");
+        }
+        const original = participantMatches[0];
+        const requestId = alternateRequestId.current ?? crypto.randomUUID();
+        alternateRequestId.current = requestId;
+        await assignAlternateAtomic({
+          tenantId: scope.tenantId,
+          meetingId,
+          meetingTitle: String(row.meeting_title ?? ""),
+          requestId,
+          originalParticipant: {
+            participant_id: String(original.participant_id ?? ""),
+            name: String(original.participant_name ?? original.name ?? participantName),
+            organization: String(original.organization ?? ""),
+          },
+          alternateName: alternateInput,
+          matchingRsvpId: rsvpId,
+        });
+        await retrySources();
+        toast.success("Identity-bound alternate assigned for " + participantName + ".");
+        alternateRequestId.current = null;
+        setActionModal(null);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Could not assign alternate.";
+        setModalError(message);
+        toast.error(message);
+      } finally {
+        inFlight.current = false;
+        setSaving(false);
+      }
       return;
     }
     if (responseChoice === "Pending") {
@@ -308,7 +361,7 @@ export function RSVPManagementPage() {
       {actionModal && (
         <AppModal
           open
-          onClose={saving ? () => undefined : () => setActionModal(null)}
+          onClose={saving ? () => undefined : () => { alternateRequestId.current = null; setActionModal(null); }}
           title={
             actionModal.action === "record_response"
               ? "Record RSVP Response"
@@ -319,7 +372,7 @@ export function RSVPManagementPage() {
           size="sm"
           footer={
             <>
-              <SecondaryButton disabled={saving} onClick={() => setActionModal(null)}>Cancel</SecondaryButton>
+              <SecondaryButton disabled={saving} onClick={() => { alternateRequestId.current = null; setActionModal(null); }}>Cancel</SecondaryButton>
               <PrimaryButton loading={saving} disabled={saving} onClick={() => { void handleConfirmActionModal(); }}>
                 Save
               </PrimaryButton>
@@ -365,7 +418,7 @@ export function RSVPManagementPage() {
             {(actionModal.action === "assign_alternate" || actionModal.action === "record_response") && (
               <div className="entry-form__field">
                 <label className="entry-form__label" htmlFor="rsvp-action-alternate">
-                  {actionModal.action === "assign_alternate" ? "Alternate Nominee Name *" : "Proxy / Alternate Nominee (optional)"}
+                  {actionModal.action === "assign_alternate" ? "Active Company Member Name or Email *" : "Proxy / Alternate Nominee (optional)"}
                 </label>
                 <input
                   id="rsvp-action-alternate"
@@ -373,7 +426,7 @@ export function RSVPManagementPage() {
                   disabled={saving}
                   value={alternateInput}
                   onChange={e => setAlternateInput(e.target.value)}
-                  placeholder="Full name of alternate"
+                  placeholder="Exact active member name or email"
                 />
               </div>
             )}
