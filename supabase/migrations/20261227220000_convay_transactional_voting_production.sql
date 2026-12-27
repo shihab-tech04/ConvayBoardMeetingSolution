@@ -19,13 +19,15 @@ insert into convay_private.transactional_voting_gate(singleton,enabled) values(t
 -- Legacy unscoped records retain their existing registry contract.
 create function convay_private.guard_transactional_voting_registry() returns trigger
 language plpgsql security definer set search_path='' as $$
-declare e text; tenant uuid; mid text; sid text; state text;begin
+declare e text; tenant uuid; mid text; sid text; state text; voting_enabled boolean;begin
  if tg_op='DELETE' then e:=old.entity_key;tenant:=old.tenant_id;else e:=new.entity_key;tenant:=new.tenant_id;end if;
  if tenant is not null and e in ('bms.motions','bms.votes') then
-   raise exception 'Company voting requires transactional command' using errcode='42501';
+   select enabled into voting_enabled from convay_private.transactional_voting_gate where singleton=true for share;
+   if voting_enabled is distinct from false then raise exception 'Company voting requires transactional command' using errcode='42501';end if;
  end if;
  if tg_op='UPDATE' and old.tenant_id is not null and old.entity_key in ('bms.motions','bms.votes') then
-   raise exception 'Company voting requires transactional command' using errcode='42501';
+   select enabled into voting_enabled from convay_private.transactional_voting_gate where singleton=true for share;
+   if voting_enabled is distinct from false then raise exception 'Company voting requires transactional command' using errcode='42501';end if;
  end if;
  -- A generic meeting terminal transition must not bypass an open round by
  -- changing only the meeting row, deleting it or rewriting its scope.

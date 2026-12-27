@@ -26,6 +26,27 @@ begin
  ('bms.agenda','agenda-B',b,'{"id":"agenda-B","agenda_id":"AG-2","approval_status":"Approved"}'),
  ('bms.meetingAgendaLinks','agenda-link-A',a,'{"meeting_id":"MTG-SHARED","agenda_id":"AG-1"}'),
  ('bms.meetingAgendaLinks','agenda-link-B',b,'{"meeting_id":"MTG-SHARED","agenda_id":"AG-2"}');
+ -- Company-scoped legacy motion/ballot writes remain available until the
+ -- transactional voting gate is explicitly enabled.
+ insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload,created_by) values
+ ('bms.motions','legacy-motion-off',a,'{"id":"legacy-motion-off","meeting_id":"MTG-SHARED"}',h),
+ ('bms.votes','legacy-vote-off',a,'{"id":"legacy-vote-off","meeting_id":"MTG-SHARED"}',h);
+ update convay_private.transactional_voting_gate set enabled=true where singleton=true;
+ begin
+   insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload,created_by)
+   values ('bms.votes','legacy-vote-on',a,'{"id":"legacy-vote-on","meeting_id":"MTG-SHARED"}',h);
+   raise exception 'Generic company ballot accepted after transactional activation';
+ exception when insufficient_privilege then n:=n+1;end;
+ begin
+   update public.convay_entity_records set payload=payload||'{"status":"Passed"}'::jsonb
+    where entity_key='bms.motions' and record_id='legacy-motion-off';
+   raise exception 'Generic company motion update accepted after transactional activation';
+ exception when insufficient_privilege then n:=n+1;end;
+ begin
+   delete from public.convay_entity_records where entity_key='bms.motions' and record_id='legacy-motion-off';
+   raise exception 'Generic company motion delete accepted after transactional activation';
+ exception when insufficient_privilege then n:=n+1;end;
+ update convay_private.transactional_voting_gate set enabled=false where singleton=true;
  update convay_private.live_attendance_release_gate set enabled=true where singleton=true;
  -- Test default-off company attendance before explicitly activating this disposable fixture.
  begin
