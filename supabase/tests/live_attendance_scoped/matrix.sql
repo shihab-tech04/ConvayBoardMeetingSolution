@@ -24,6 +24,15 @@ begin
  ('bms.quorumrules','rule-B',b,'{"meeting_id":"MTG-SHARED","status":"Active","minimum_members_count":"1"}'),
  ('bms.quorumrules','rule-L',null,'{"meeting_id":"MTG-LEGACY","status":"Active","minimum_members_count":"1"}');
  update convay_private.live_attendance_release_gate set enabled=true where singleton=true;
+ if (select enabled from convay_private.live_attendance_company_gate where singleton=true) is distinct from false then
+   raise exception 'Company gate did not default off';end if;
+ begin
+   perform public.convay_commit_live_attendance_scoped(ua,'MTG-SHARED',ua::text,'Present',0,'gate_off_request_0001',true,'Online',a,'SES-A');
+   raise exception 'Company command accepted while gate off';
+ exception when insufficient_privilege then null;end;
+ ra:=public.convay_commit_live_attendance(ul,'MTG-LEGACY',ul::text,'Present',0,'legacy_request_000001',true,'Online');
+ if ra#>>'{quorum,met}'<>'true' then raise exception 'Legacy flow regressed with company gate off';end if;
+ update convay_private.live_attendance_company_gate set enabled=true where singleton=true;
  ra:=public.convay_commit_live_attendance_scoped(ua,'MTG-SHARED',ua::text,'Present',0,'same_request_00000001',true,'Online',a,'SES-A');
  rb:=public.convay_commit_live_attendance_scoped(ub,'MTG-SHARED',ub::text,'Present',0,'same_request_00000001',true,'Online',b,'SES-B');
  if ra#>>'{quorum,met}'<>'true' or rb#>>'{quorum,met}'<>'true' then raise exception 'Tenant quorum calculation failed';end if;
@@ -61,8 +70,6 @@ begin
    perform public.convay_read_live_attendance(ua,'MTG-SHARED',ua::text);
    raise exception 'Legacy RPC crossed tenant boundary';
  exception when insufficient_privilege then null;end;
- ra:=public.convay_commit_live_attendance(ul,'MTG-LEGACY',ul::text,'Present',0,'legacy_request_000001',true,'Online');
- if ra#>>'{quorum,met}'<>'true' then raise exception 'Legacy flow regressed';end if;
  update public.convay_entity_records set payload=payload||'{"session_status":"ended"}'::jsonb where entity_key='bms.liveSessions' and record_id='SES-A';
  insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload) values
  ('bms.liveSessions','SES-A-R2',a,'{"id":"SES-A-R2","meeting_id":"MTG-SHARED","session_status":"active","reopen_started_at":"2026-11-24T00:00:00Z"}');
@@ -77,6 +84,13 @@ begin
    perform public.convay_read_live_attendance_scoped(ua,'MTG-SHARED',ua::text,a,'SES-A-R2');
    raise exception 'Revoked company access accepted';
  exception when insufficient_privilege then null;end;
+ update convay_private.live_attendance_company_gate set enabled=false where singleton=true;
+ if exists(select 1 from convay_private.live_quorum_snapshots where tenant_id is not null and met=true) then
+   raise exception 'Suspended company quorum stayed active';end if;
+ if not exists(select 1 from convay_private.live_quorum_snapshots where tenant_id is null and meeting_id='MTG-LEGACY' and met=true) then
+   raise exception 'Suspension changed legacy quorum';end if;
+ if (select count(*) from convay_private.live_attendance_commands where tenant_id is not null)<>3 then
+   raise exception 'Suspension lost company command history';end if;
  if has_function_privilege('anon','public.convay_commit_live_attendance_scoped(uuid,text,text,text,bigint,text,boolean,text,uuid,text)','execute')
     or has_function_privilege('authenticated','public.convay_read_live_attendance_scoped(uuid,text,text,uuid,text)','execute') then raise exception 'Browser direct privileged SQL access';end if;
  raise notice 'Tenant, current session, legacy, cross-tenant, revoked, replay namespace and reopened attendance matrix PASS';
