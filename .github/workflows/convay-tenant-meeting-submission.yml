@@ -7,6 +7,7 @@ on:
       - 'supabase/migrations/20261227040000_convay_scoped_meeting_submission.sql'
       - 'supabase/migrations/20261227050000_convay_frozen_pack_authority.sql'
       - 'supabase/migrations/20261227060000_convay_board_pack_lifecycle.sql'
+      - 'supabase/migrations/20261227200000_convay_pt14_meeting_alternate.sql'
       - 'supabase/tests/tenant_meeting_submission/**'
       - 'supabase/tests/participant_rsvp/**'
       - '.github/workflows/convay-tenant-meeting-submission.yml'
