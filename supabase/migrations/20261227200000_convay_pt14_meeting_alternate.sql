@@ -451,7 +451,10 @@ BEGIN
 
   UPDATE public.convay_entity_records p
   SET payload=p.payload || jsonb_build_object(
-    'proxy_status','revoked','proxy_revocation_request_id',p_request_id::text,
+    'proxy_status','revoked',
+    'quorum_eligible',CASE WHEN v_original_quorum THEN 'Yes' ELSE 'No' END,
+    'voting_eligible',CASE WHEN v_original_voting THEN 'Yes' ELSE 'No' END,
+    'proxy_revocation_request_id',p_request_id::text,
     'proxy_revoked_at',statement_timestamp()
   )
   WHERE p.entity_key='bms.participants' AND p.record_id=v_original.record_id
