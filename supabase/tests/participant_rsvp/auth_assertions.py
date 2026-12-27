@@ -150,7 +150,7 @@ assert alt_link_after["proxy_status"]=="revoked" and alt_link_after["voting_elig
 assert orig_participant_after["quorum_eligible"]=="Yes" and orig_participant_after["voting_eligible"]=="Yes"
 assert alt_after["quorum_eligible"]=="No" and alt_after["voting_eligible"]=="No"
 assert alt_after["alternate_status"]=="revoked"
-original_invitation_link=sql(f"SELECT link_id FROM convay_private.meeting_invitation_outbox WHERE meeting_record_id='{pt_meeting}' AND user_id='{legacy["id"]}' AND message_kind='invitation' LIMIT 1;",tuples=True)
+original_invitation_link=sql(f"SELECT link_id FROM convay_private.meeting_invitation_outbox WHERE meeting_record_id='{pt_meeting}' AND user_id='{legacy['id']}' AND message_kind='invitation' LIMIT 1;",tuples=True)
 assert original_invitation_link==pt_link_ids[legacy['id']], "Original invitation lineage changed after alternate revoke"
 pt_alternate_token=login(pt_alternate)
 vote_id="LOCAL-REVOKED-PROXY-"+rid()
