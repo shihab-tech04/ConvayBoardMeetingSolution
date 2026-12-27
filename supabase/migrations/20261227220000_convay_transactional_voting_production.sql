@@ -1,10 +1,10 @@
 -- Production transactional voting backend.
 -- Reuses the existing immutable AD-07 approved policy versions. No policy is seeded.
--- The DB release gate defaults off; legacy registry writes remain available until it is enabled.
+-- The DB command gate defaults off. Legacy unscoped voting remains unchanged; company-scoped generic writes stay blocked.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
--- Default-off database activation. Existing legacy writes continue until enabled.
+-- Default-off database activation for the scoped transactional RPC.
 create table convay_private.transactional_voting_gate(
   singleton boolean primary key default true check(singleton),
   enabled boolean not null default false
@@ -15,19 +15,17 @@ insert into convay_private.transactional_voting_gate(singleton,enabled) values(t
 
 
 -- Keep generic company motion/ballot registry writes out of the new authority.
--- Legacy records retain the existing write contract while the gate is off.
--- Once the gate is on, generic company writes cannot bypass the scoped RPC.
+-- Keep generic company motion/ballot writes on the trusted scoped RPC path.
+-- Legacy unscoped records retain their existing registry contract.
 create function convay_private.guard_transactional_voting_registry() returns trigger
 language plpgsql security definer set search_path='' as $$
-declare e text; tenant uuid; mid text; sid text; state text; gate_enabled boolean:=false;begin
+declare e text; tenant uuid; mid text; sid text; state text;begin
  if tg_op='DELETE' then e:=old.entity_key;tenant:=old.tenant_id;else e:=new.entity_key;tenant:=new.tenant_id;end if;
  if tenant is not null and e in ('bms.motions','bms.votes') then
-   select enabled into gate_enabled from convay_private.transactional_voting_gate where singleton=true for share;
-   if coalesce(gate_enabled,false) then raise exception 'Company voting requires transactional command' using errcode='42501';end if;
+   raise exception 'Company voting requires transactional command' using errcode='42501';
  end if;
  if tg_op='UPDATE' and old.tenant_id is not null and old.entity_key in ('bms.motions','bms.votes') then
-   select enabled into gate_enabled from convay_private.transactional_voting_gate where singleton=true for share;
-   if coalesce(gate_enabled,false) then raise exception 'Company voting requires transactional command' using errcode='42501';end if;
+   raise exception 'Company voting requires transactional command' using errcode='42501';
  end if;
  -- A generic meeting terminal transition must not bypass an open round by
  -- changing only the meeting row, deleting it or rewriting its scope.
