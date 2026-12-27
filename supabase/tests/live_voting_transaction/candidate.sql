@@ -13,7 +13,7 @@ alter table convay_private.transactional_voting_gate enable row level security;
 revoke all on convay_private.transactional_voting_gate from public,anon,authenticated,service_role;
 insert into convay_private.transactional_voting_gate(singleton,enabled) values(true,false);
 create function convay_private.guard_transactional_voting_registry() returns trigger
-language plpgsql security definer set search_path='' as $
+language plpgsql security definer set search_path='' as $$
 declare e text; tenant uuid;
 begin
  if tg_op='DELETE' then e:=old.entity_key;tenant:=old.tenant_id;else e:=new.entity_key;tenant:=new.tenant_id;end if;
@@ -24,7 +24,7 @@ begin
    raise exception 'Company voting requires transactional command' using errcode='42501';
  end if;
  if tg_op='DELETE' then return old;end if;return new;
-end$;
+end$$;
 revoke all on function convay_private.guard_transactional_voting_registry() from public,anon,authenticated,service_role;
 create trigger convay_test_guard_transactional_voting before insert or update or delete on public.convay_entity_records
 for each row execute function convay_private.guard_transactional_voting_registry();
