@@ -82,14 +82,9 @@ created=rpc("convay_apply_scoped_meeting_submission",at,{
 assert created["state"]=="committed" and created["batch_size"]==10
 approved=rpc("convay_approve_meeting",at,{"p_record_id":pt_meeting,"p_approval_remark":"Local participant fixture"})
 assert approved["approval_status"]=="Approved"
-# A different active company with the same business permission cannot schedule this meeting.
-rpc("convay_schedule_meeting",bt,{"p_record_id":pt_meeting},expected=(401,403))
-scheduled=rpc("convay_schedule_meeting",at,{"p_record_id":pt_meeting},expected=(200,400))
-assert scheduled.get("approval_status")=="Scheduled", "Scheduling fixture rejected: "+str(scheduled.get("message","no detail"))
 
 # PT-14: both the meeting policy and participant allow_proxy opt-in are
-# required. The exact active company account receives eligibility and invitation lineage.
-# source participant identity remain traceable. A replay cannot create another.
+# required. Verify the policy denial while the approved meeting is still pre-schedule.
 alt_request=rid()
 alt_id="ALT-"+rid()
 alt_link_id="MPL-"+rid()
@@ -97,11 +92,15 @@ alt_args={"p_tenant_id":pt_tenant,"p_meeting_id":pt_meeting,
     "p_original_participant_id":pt_participant_ids[legacy['id']],
     "p_alternate_record_id":alt_id,"p_alternate_link_id":alt_link_id,
     "p_request_id":alt_request,"p_alternate_identity":pt_alternate["email"]}
-# The existing meeting policy vetoes an otherwise opted-in participant.
 sql(f"UPDATE public.convay_entity_records SET payload=payload || jsonb_build_object('allow_proxy_attendance',false) WHERE entity_key='bms.meetings' AND record_id='{pt_meeting}';")
 policy_denial=rpc("convay_assign_meeting_alternate",at,alt_args,expected=(400,))
 assert policy_denial["code"]=="23514"
 sql(f"UPDATE public.convay_entity_records SET payload=payload || jsonb_build_object('allow_proxy_attendance',true) WHERE entity_key='bms.meetings' AND record_id='{pt_meeting}';")
+
+# A different active company with the same business permission cannot schedule this meeting.
+rpc("convay_schedule_meeting",bt,{"p_record_id":pt_meeting},expected=(401,403))
+scheduled=rpc("convay_schedule_meeting",at,{"p_record_id":pt_meeting},expected=(200,400))
+assert scheduled.get("approval_status")=="Scheduled", "Scheduling fixture rejected: "+str(scheduled.get("message","no detail"))
 # Ambiguous legacy roster identity must not leave a second eligible link behind.
 original_link_payload=next(op["payload"] for op in pt_ops
     if op["entity_key"]=="bms.meetingParticipantLinks" and op["payload"]["user_id"]==legacy["id"])
