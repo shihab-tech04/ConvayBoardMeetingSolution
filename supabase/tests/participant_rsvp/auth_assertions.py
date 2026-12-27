@@ -1,16 +1,19 @@
 # Full pre-meeting invitation and RSVP acceptance. All fixtures are local.
 # The participant roster uses the current governance membership and meeting window contracts.
 pt_secretary=principal("pt-secretary")
+pt_alternate=principal("pt-alternate")
 sql(f"""
 INSERT INTO public.user_profiles(user_id,username,display_name,account_role,account_status,email)
-VALUES ('{pt_secretary["id"]}','pt-secretary','Local Participant Secretary','user','active','{pt_secretary["email"]}');
+VALUES ('{pt_secretary["id"]}','pt-secretary','Local Participant Secretary','user','active','{pt_secretary["email"]}'),
+       ('{pt_alternate["id"]}','pt-alternate','Local Participant Alternate','user','active','{pt_alternate["email"]}');
 INSERT INTO public.convay_user_roles(user_id,role_id,assigned_by)
 VALUES ('{legacy["id"]}','{role}','{root["id"]}'),
-       ('{pt_secretary["id"]}','{role}','{root["id"]}');
+       ('{pt_secretary["id"]}','{role}','{root["id"]}'),
+       ('{pt_alternate["id"]}','{role}','{root["id"]}');
 """)
 pt_secretary_token=login(pt_secretary)
 pt_tenant=ta
-for member_id in (legacy["id"],pt_secretary["id"]):
+for member_id in (legacy["id"],pt_secretary["id"],pt_alternate["id"]):
     tenant_action("add_member",p_tenant_id=pt_tenant,p_member_user_id=member_id,p_member_role="member")
 sql(f"""
 UPDATE convay_private.tenants SET lifecycle_state='active' WHERE id='{pt_tenant}';
@@ -28,7 +31,7 @@ body=rpc("convay_agenda_governance",at,{
 })
 pt_body=body["changed_body_id"]
 assert pt_body and pt_body.startswith("GB-")
-for member_id,body_role in ((a["id"],"chair"),(pt_secretary["id"],"secretary"),(legacy["id"],"member")):
+for member_id,body_role in ((a["id"],"chair"),(pt_secretary["id"],"secretary"),(legacy["id"],"member"),(pt_alternate["id"],"member")):
     added=rpc("convay_agenda_governance",at,{
         "p_tenant":pt_tenant,"p_action":"add_member","p_body":pt_body,
         "p_name":None,"p_type":None,"p_user":member_id,"p_role":body_role
@@ -56,7 +59,7 @@ for uid,participant_type in ((a["id"],"Chairperson"),(pt_secretary["id"],"Meetin
     link_payload={
         "id":link_id,"meeting_id":pt_meeting,"user_id":uid,"participant_type":participant_type,
         "member_category":"quorum","attendance_requirement":"Mandatory","is_required":True,
-        "quorum_eligible":True,"voting_eligible":False,"allow_proxy":False,
+        "quorum_eligible":True,"voting_eligible":uid==legacy["id"],"allow_proxy":uid==legacy["id"],
         "selection_source_type":"quorum","selection_source_id":pt_body,
         "selection_sources_json":pt_source
     }
@@ -82,6 +85,56 @@ assert approved["approval_status"]=="Approved"
 rpc("convay_schedule_meeting",bt,{"p_record_id":pt_meeting},expected=(401,403))
 scheduled=rpc("convay_schedule_meeting",at,{"p_record_id":pt_meeting},expected=(200,400))
 assert scheduled.get("approval_status")=="Scheduled", "Scheduling fixture rejected: "+str(scheduled.get("message","no detail"))
+
+# PT-14: an existing meeting-level allow_proxy setting permits only an exact
+# active account in this company. Eligibility moves atomically; invitation and
+# source participant identity remain traceable. A replay cannot create another.
+alt_request=rid()
+alt_id="ALT-"+rid()
+alt_link_id="MPL-"+rid()
+alt_args={"p_tenant_id":pt_tenant,"p_meeting_id":pt_meeting,
+    "p_original_participant_id":pt_participant_ids[legacy["id"]],
+    "p_alternate_record_id":alt_id,"p_alternate_link_id":alt_link_id,
+    "p_request_id":alt_request,"p_alternate_identity":pt_alternate["email"]}
+assigned=rpc("convay_assign_meeting_alternate",at,alt_args)
+assert assigned["state"]=="assigned" and assigned["replayed"] is False
+replayed=rpc("convay_assign_meeting_alternate",at,alt_args)
+assert replayed["state"]=="active" and replayed["replayed"] is True
+orig_link=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{pt_link_ids[legacy['id']]}';",tuples=True))
+alt_link=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{alt_link_id}';",tuples=True))
+alt_participant=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.participants' AND record_id='{alt_id}';",tuples=True))
+assert orig_link["proxy_status"]=="active" and orig_link["voting_eligible"] is False and orig_link["quorum_eligible"] is False
+assert alt_link["proxy_status"]=="active" and alt_link["voting_eligible"] is True and alt_link["quorum_eligible"] is True
+assert alt_participant["user_id"]==pt_alternate["id"] and alt_participant["proxy_for_participant_id"]==pt_participant_ids[legacy["id"]]
+assert alt_participant["alternate_effective_meeting_id"]==pt_meeting and alt_participant["alternate_effective_meeting_date"]=="2026-12-28"
+# A member without allow_proxy cannot create a second representation.
+denied_args={**alt_args,"p_original_participant_id":pt_participant_ids[a["id"]],
+    "p_alternate_record_id":"ALT-"+rid(),"p_alternate_link_id":"MPL-"+rid(),"p_request_id":rid()}
+rpc("convay_assign_meeting_alternate",at,denied_args,expected=(400,403))
+# A different company cannot assign or revoke on this company roster.
+foreign_args={**alt_args,"p_alternate_record_id":"ALT-"+rid(),
+    "p_alternate_link_id":"MPL-"+rid(),"p_request_id":rid()}
+rpc("convay_assign_meeting_alternate",bt,foreign_args,expected=(400,403))
+revoked=rpc("convay_revoke_meeting_alternate",at,{"p_tenant_id":pt_tenant,
+    "p_meeting_id":pt_meeting,"p_original_participant_id":pt_participant_ids[legacy["id"]],
+    "p_request_id":rid()})
+assert revoked["state"]=="revoked"
+orig_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{pt_link_ids[legacy['id']]}';",tuples=True))
+alt_link_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.meetingParticipantLinks' AND record_id='{alt_link_id}';",tuples=True))
+alt_after=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.participants' AND record_id='{alt_id}';",tuples=True))
+assert orig_after["proxy_status"]=="revoked" and orig_after["voting_eligible"] is True and orig_after["quorum_eligible"] is True
+assert alt_link_after["proxy_status"]=="revoked" and alt_link_after["voting_eligible"] is False and alt_link_after["quorum_eligible"] is False
+assert alt_after["alternate_status"]=="revoked"
+pt_alternate_token=login(pt_alternate)
+vote_id="LOCAL-REVOKED-PROXY-"+rid()
+rpc("convay_apply_entity_batch",pt_alternate_token,{"p_ops":[{
+    "entity_key":"bms.votes","action":"create","record_id":vote_id,
+    "payload":{"id":vote_id,"meeting_id":pt_meeting,"ballot_session_id":"LOCAL-SESSION-"+rid(),
+        "voter_id":pt_alternate["id"],"voter_name":"Local Participant Alternate","choice":"Yes"}
+}]},expected=(400,403))
+assert sql(f"SELECT count(*) FROM public.convay_entity_records WHERE entity_key='bms.votes' AND record_id='{vote_id}';",tuples=True)=="0"
+print("PT14_AUTH_ALTERNATE_ASSIGN_REPLAY_REVOKE_AND_BALLOT_DENIAL_PASS",flush=True)
+
 sql("INSERT INTO convay_private.meeting_invitation_adapters(provider_key,enabled) VALUES ('local-fixture',true);")
 
 def premeeting(token, action, request_id=None, payload=None, expected=(200,)):
