@@ -6,6 +6,12 @@ on:
       - 'supabase/migrations/**'
       - 'supabase/tests/scoped_outcomes/**'
       - '.github/workflows/convay-scoped-outcomes.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/tests/scoped_outcomes/**'
+      - '.github/workflows/convay-scoped-outcomes.yml'
   workflow_dispatch:
 permissions:
   contents: read
