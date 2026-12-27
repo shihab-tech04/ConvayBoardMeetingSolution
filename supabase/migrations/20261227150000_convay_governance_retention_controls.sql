@@ -211,17 +211,32 @@ GRANT EXECUTE ON FUNCTION public.convay_governance_control(uuid,text,text,uuid,i
 
 -- Holds are evaluated against current policy state, including on a queued
 -- Storage cleanup. Specific-meeting holds include linked documents and agendas.
+CREATE FUNCTION convay_private.retention_entity_type(k text) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path='' AS $$
+ SELECT CASE
+  WHEN k IN ('bms.documents','bms.docversions','bms.doc.comments','bms.doc.approvals',
+   'bms.doc.approvals_v2','bms.doc.threads','bms.doc.acknowledgements','bms.doc.pack_links') THEN 'Documents'
+  WHEN k IN ('bms.minutes','bms.minversions') THEN 'Minutes'
+  WHEN k='bms.resolutions' THEN 'Resolutions'
+  WHEN k='bms.attendance' THEN 'Attendance Records'
+  WHEN k IN ('bms.meetings','bms.decisions','bms.actionitems','bms.agenda','bms.motions','bms.votes',
+   'bms.quorum','bms.boardpacks','bms.packversions','bms.meetingInteractions','bms.liveSessions',
+   'bms.conflicts','bms.participants','bms.meetingParticipantLinks','bms.rsvp','bms.invitations',
+   'bms.notes','bms.questions','bms.polls','bms.qresponses','bms.amendments','bms.reviews') THEN 'Meeting Records'
+ END
+$$;
+REVOKE ALL ON FUNCTION convay_private.retention_entity_type(text) FROM PUBLIC,anon,authenticated,service_role;
+
 CREATE FUNCTION convay_private.retention_hold_applies(t uuid,k text,rid text,p jsonb) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
  SELECT EXISTS(
   SELECT 1 FROM convay_private.governance_controls c JOIN convay_private.governance_control_versions v
    ON (v.tenant_id,v.control_id,v.revision)=(c.tenant_id,c.id,c.active_revision)
-  WHERE c.tenant_id=t AND c.kind='hold' AND v.status IN ('Active','Under Review') AND
+  WHERE c.tenant_id=t AND c.kind='hold' AND v.status IN ('Active','Under Review')
+   AND convay_private.report_day(v.definition->>'start_date')<=current_date
+   AND convay_private.retention_entity_type(k) IS NOT NULL AND
    (v.definition->'record_scope' ? 'All Meeting Records'
-    OR (k='bms.documents' AND v.definition->'record_scope' ? 'Documents')
-    OR (k='bms.minutes' AND v.definition->'record_scope' ? 'Minutes')
-    OR (k='bms.resolutions' AND v.definition->'record_scope' ? 'Resolutions')
-    OR (k='bms.attendance' AND v.definition->'record_scope' ? 'Attendance Records')
+    OR v.definition->'record_scope' ? convay_private.retention_entity_type(k)
     OR (v.definition->'record_scope' ? 'Specific Meeting' AND (
      (k='bms.meetings' AND rid=v.definition->>'meeting_record_id')
      OR EXISTS(SELECT 1 FROM public.convay_entity_records m WHERE m.tenant_id=t AND m.entity_key='bms.meetings'
@@ -229,16 +244,21 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
        p->>'meeting_id' IN (m.record_id,m.payload->>'meeting_id')
        OR p->>'related_meeting' IN (m.record_id,m.payload->>'meeting_id')
        OR p->>'source_meeting' IN (m.record_id,m.payload->>'meeting_id')
-       OR (k='bms.documents' AND (
+       OR (convay_private.retention_entity_type(k)='Documents' AND (
         EXISTS(SELECT 1 FROM public.convay_entity_records l WHERE l.tenant_id=t AND l.entity_key='bms.meetingDocumentLinks'
-         AND l.payload->>'meeting_id' IN (m.record_id,m.payload->>'meeting_id') AND l.payload->>'document_id' IN (rid,p->>'doc_id'))
+         AND l.payload->>'meeting_id' IN (m.record_id,m.payload->>'meeting_id')
+         AND l.payload->>'document_id' IN (rid,p->>'doc_id',p->>'document_id'))
         OR EXISTS(SELECT 1 FROM public.convay_entity_records a JOIN public.convay_entity_records l
           ON l.tenant_id=a.tenant_id AND l.entity_key='bms.meetingAgendaLinks'
            AND l.payload->>'agenda_id'=a.payload->>'agenda_id'
          WHERE a.tenant_id=t AND a.entity_key='bms.agendaDocumentLinks'
-          AND a.payload->>'document_id' IN (rid,p->>'doc_id')
+          AND a.payload->>'document_id' IN (rid,p->>'doc_id',p->>'document_id')
           AND l.payload->>'meeting_id' IN (m.record_id,m.payload->>'meeting_id'))
        ))
+       OR (k='bms.agenda' AND EXISTS(SELECT 1 FROM public.convay_entity_records l
+        WHERE l.tenant_id=t AND l.entity_key='bms.meetingAgendaLinks'
+         AND l.payload->>'meeting_id' IN (m.record_id,m.payload->>'meeting_id')
+         AND l.payload->>'agenda_id' IN (rid,p->>'agenda_id')))
       ))
     ))
    )
@@ -257,9 +277,7 @@ BEGIN
  -- that have never left Draft. Existing records without proof default to retain.
  IF EXISTS(SELECT 1 FROM convay_private.retention_record_origins
   WHERE tenant_id=t AND entity_key=k AND record_id=rid AND draft_deletable) THEN RETURN true; END IF;
- entity_type:=CASE k WHEN 'bms.meetings' THEN 'Meeting Records' WHEN 'bms.minutes' THEN 'Minutes'
-  WHEN 'bms.resolutions' THEN 'Resolutions' WHEN 'bms.documents' THEN 'Documents'
-  WHEN 'bms.attendance' THEN 'Attendance Records' END;
+ entity_type:=convay_private.retention_entity_type(k);
  IF entity_type IS NULL OR anchor IS NULL THEN RETURN false; END IF;
  FOR rule IN SELECT v.definition FROM convay_private.governance_controls c
   JOIN convay_private.governance_control_versions v ON (v.tenant_id,v.control_id,v.revision)=(c.tenant_id,c.id,c.active_revision)
@@ -307,13 +325,12 @@ REVOKE ALL ON FUNCTION convay_private.retention_link_held(uuid,text,jsonb) FROM 
 
 CREATE FUNCTION convay_private.guard_retained_record() RETURNS trigger
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $$
-DECLARE protected_keys text[]:=ARRAY['bms.meetings','bms.minutes','bms.resolutions','bms.documents','bms.attendance'];
- link_keys text[]:=ARRAY['bms.meetingDocumentLinks','bms.agendaDocumentLinks','bms.meetingAgendaLinks'];
+DECLARE link_keys text[]:=ARRAY['bms.meetingDocumentLinks','bms.agendaDocumentLinks','bms.meetingAgendaLinks'];
 BEGIN
  IF TG_OP='UPDATE' AND (NEW.tenant_id,NEW.entity_key,NEW.record_id) IS DISTINCT FROM
   (OLD.tenant_id,OLD.entity_key,OLD.record_id)
-  AND ((NEW.tenant_id IS NOT NULL AND NEW.entity_key=ANY(protected_keys))
-    OR (OLD.tenant_id IS NOT NULL AND OLD.entity_key=ANY(protected_keys))) THEN
+  AND ((NEW.tenant_id IS NOT NULL AND convay_private.retention_entity_type(NEW.entity_key) IS NOT NULL)
+    OR (OLD.tenant_id IS NOT NULL AND convay_private.retention_entity_type(OLD.entity_key) IS NOT NULL)) THEN
   RAISE EXCEPTION 'Cannot reparent a retained record' USING errcode='42501'; END IF;
  IF OLD.tenant_id IS NULL THEN
   IF TG_OP='UPDATE' THEN RETURN NEW; END IF; RETURN OLD;
@@ -323,14 +340,16 @@ BEGIN
    IS DISTINCT FROM (OLD.tenant_id,OLD.entity_key,OLD.record_id,OLD.payload)) THEN
   RAISE EXCEPTION 'Legal hold prevents changing record links' USING errcode='42501';
  END IF;
- IF OLD.entity_key=ANY(protected_keys) THEN
+ IF convay_private.retention_entity_type(OLD.entity_key) IS NOT NULL THEN
   IF TG_OP='UPDATE' THEN
    IF (NEW.tenant_id,NEW.entity_key,NEW.record_id,NEW.created_at) IS DISTINCT FROM
       (OLD.tenant_id,OLD.entity_key,OLD.record_id,OLD.created_at) THEN
     RAISE EXCEPTION 'Retained record identity is immutable' USING errcode='42501'; END IF;
    IF convay_private.retention_hold_applies(OLD.tenant_id,OLD.entity_key,OLD.record_id,OLD.payload)
-    AND (NEW.payload->'meeting_id',NEW.payload->'related_meeting',NEW.payload->'source_meeting',NEW.payload->'doc_id')
-     IS DISTINCT FROM (OLD.payload->'meeting_id',OLD.payload->'related_meeting',OLD.payload->'source_meeting',OLD.payload->'doc_id') THEN
+    AND (NEW.payload->'meeting_id',NEW.payload->'related_meeting',NEW.payload->'source_meeting',NEW.payload->'doc_id',
+      NEW.payload->'document_id',NEW.payload->'agenda_id',NEW.payload->'resolution_id')
+     IS DISTINCT FROM (OLD.payload->'meeting_id',OLD.payload->'related_meeting',OLD.payload->'source_meeting',OLD.payload->'doc_id',
+      OLD.payload->'document_id',OLD.payload->'agenda_id',OLD.payload->'resolution_id') THEN
     RAISE EXCEPTION 'Held record scope cannot change' USING errcode='42501'; END IF;
    IF NEW.payload->>'approval_status' IS DISTINCT FROM 'Draft' THEN
     UPDATE convay_private.retention_record_origins SET draft_deletable=false
@@ -348,7 +367,7 @@ BEGIN
   END IF;
  END IF;
  IF TG_OP='UPDATE' THEN
-  IF NEW.tenant_id IS NOT NULL AND NEW.entity_key=ANY(protected_keys) AND
+  IF NEW.tenant_id IS NOT NULL AND convay_private.retention_entity_type(NEW.entity_key) IS NOT NULL AND
    (NEW.tenant_id,NEW.entity_key,NEW.record_id) IS DISTINCT FROM (OLD.tenant_id,OLD.entity_key,OLD.record_id) THEN
    RAISE EXCEPTION 'Cannot reparent a retained record' USING errcode='42501'; END IF;
   RETURN NEW;
@@ -362,10 +381,10 @@ CREATE TRIGGER convay_retained_record BEFORE DELETE OR UPDATE
 CREATE FUNCTION convay_private.record_retention_origin() RETURNS trigger
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $$
 BEGIN
- IF NEW.tenant_id IS NOT NULL AND NEW.entity_key IN
-  ('bms.meetings','bms.minutes','bms.resolutions','bms.documents','bms.attendance') THEN
+ IF NEW.tenant_id IS NOT NULL AND convay_private.retention_entity_type(NEW.entity_key) IS NOT NULL THEN
   INSERT INTO convay_private.retention_record_origins VALUES(NEW.tenant_id,NEW.entity_key,NEW.record_id,
-   NEW.entity_key<>'bms.attendance' AND coalesce(NEW.payload->>'approval_status'='Draft',false))
+   NEW.entity_key IN ('bms.meetings','bms.minutes','bms.resolutions','bms.documents')
+    AND coalesce(NEW.payload->>'approval_status'='Draft',false))
   ON CONFLICT(tenant_id,entity_key,record_id) DO UPDATE SET draft_deletable=false;
  END IF;
  RETURN NEW;

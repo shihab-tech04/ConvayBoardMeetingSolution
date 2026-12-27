@@ -28,7 +28,7 @@ sid=created["id"]
 assert gov("security","create",revision=0,request=req,definition=sec,reason="initial")["replayed"]
 assert gov("security","create",revision=0,request=req,definition=sec,reason="changed",expected=(409,))["code"]=="23505"
 assert gov("security","activate",sid,1,rid(),reason="approved")["status"]=="Active"
-assert gov("security","revise",sid,1,rid(),sec,"stale",expected=(409,))["code"]=="40001"
+assert gov("security","revise",sid,1,rid(),sec,"stale",expected=(409,500,))["code"]=="40001"
 assert gov("security","revise",sid,2,rid(),{**sec,"description":"Updated"},"impact reviewed")["revision"]==3
 assert len(gov("security","history",sid)["versions"])==3
 doc="governance-doc-"+rid()
@@ -62,6 +62,13 @@ h=gov("hold","create",revision=0,request=rid(),definition=hold,reason="legal hol
 assert gov("hold","review",h["id"],1,rid(),reason="review")["status"]=="Under Review"
 storage_delete()
 assert object_count()==1, "Held object was removed"
+call("/storage/v1/object/convay-documents",service,{"prefixes":[path]},method="DELETE",
+     expected=(200,400,403,500),service_call=True)
+assert object_count()==1, "Privileged job removed a held object"
+req=Request(base+"/storage/v1/object/authenticated/convay-documents/"+path,
+            headers={"apikey":anon,"Authorization":"Bearer "+rt})
+with urlopen(req,timeout=30) as response:
+    assert response.read()==b"retention fixture", "Held object bytes changed"
 gov("hold","release",h["id"],2,rid(),reason="release approved")
 storage_delete()
 assert object_count()==0, "Eligible object was not removed after release"

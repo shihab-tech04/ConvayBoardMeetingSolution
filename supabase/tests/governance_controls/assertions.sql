@@ -50,7 +50,8 @@ BEGIN
  ('bms.documents','d-1',t,'{"doc_id":"doc-1","approval_status":"Approved"}',auth.uid(),'2010-01-01'),
  ('bms.documents','d-2',t,'{"doc_id":"doc-2","approval_status":"Approved"}',auth.uid(),'2010-01-01'),
  ('bms.documents','draft-1',t,'{"doc_id":"draft-1","approval_status":"Draft"}',auth.uid(),'2010-01-01'),
- ('bms.meetingDocumentLinks','link-1',t,'{"meeting_id":"meeting-1","document_id":"doc-1"}',auth.uid(),'2010-01-01');
+ ('bms.meetingDocumentLinks','link-1',t,'{"meeting_id":"meeting-1","document_id":"doc-1"}',auth.uid(),'2010-01-01'),
+ ('bms.docversions','version-1',t,'{"document_id":"doc-1"}',auth.uid(),'2010-01-01');
  BEGIN
   DELETE FROM public.convay_entity_records WHERE entity_key='bms.documents' AND record_id='d-2';
   RAISE EXCEPTION 'Missing policy permitted purge'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
@@ -71,6 +72,14 @@ BEGIN
  r:=public.convay_governance_control(t,'hold','create',NULL,0,gen_random_uuid(),h,'legal hold');
  hid:=(r->>'id')::uuid;
  IF NOT convay_private.retention_hold_applies(t,'bms.documents','d-1','{"doc_id":"doc-1"}') THEN RAISE EXCEPTION 'Linked hold missing'; END IF;
+ IF NOT convay_private.retention_hold_applies(t,'bms.docversions','version-1','{"document_id":"doc-1"}')
+ THEN RAISE EXCEPTION 'Linked document version was not held'; END IF;
+ BEGIN
+  UPDATE public.convay_entity_records SET payload='{"document_id":"other"}' WHERE record_id='version-1';
+  RAISE EXCEPTION 'Held version reparented'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN
+  DELETE FROM public.convay_entity_records WHERE record_id='version-1';
+  RAISE EXCEPTION 'Held version removed'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN
   DELETE FROM public.convay_entity_records WHERE record_id='link-1';
   RAISE EXCEPTION 'Held link removed'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
