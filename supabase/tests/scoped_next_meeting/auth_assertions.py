@@ -16,7 +16,18 @@ values = {"meeting_title":"Next board meeting","committee":"Board","meeting_type
           "time_zone":"UTC","mode":"Physical"}
 args = {"p_source_meeting_id":source,"p_expected_source_revision":7,
         "p_request_id":"scoped-next-"+rid(),"p_next_values":values}
-for label, token in (("foreign-tenant", bt), ("legacy-without-membership", lt), ("anonymous", anon)):
+# Use a fresh Auth identity with the same application permissions but no
+# tenant membership. The shared participant replay legitimately assigns the
+# legacy account to its fixture tenant before this test runs.
+outsider=principal("scoped-next-outsider")
+sql(f"""
+INSERT INTO public.user_profiles(user_id,username,display_name,account_role,account_status,email)
+VALUES ('{outsider["id"]}','scoped-next-outsider','Scoped next outsider','user','active','{outsider["email"]}');
+INSERT INTO public.convay_user_roles(user_id,role_id,assigned_by)
+VALUES ('{outsider["id"]}','{role}','{root["id"]}');
+""")
+outsider_token=login(outsider)
+for label, token in (("foreign-tenant", bt), ("no-tenant-membership", outsider_token), ("anonymous", anon)):
     try:
         rpc("convay_create_next_meeting",token,args,expected=(401,403))
     except AssertionError as denial:
@@ -24,7 +35,8 @@ for label, token in (("foreign-tenant", bt), ("legacy-without-membership", lt), 
             raise
         observed=rpc("convay_create_next_meeting",token,args,expected=(200,))
         source_scope=sql(f"select coalesce(tenant_id::text,'<null>') from public.convay_entity_records where entity_key='bms.meetings' and record_id='{source}';",tuples=True)
-        actor_memberships=sql(f"select coalesce(string_agg(m.tenant_id::text||':'||m.membership_state,',' order by m.tenant_id::text),'<none>') from convay_private.tenant_memberships m where m.user_id='{b['id'] if label == 'foreign-tenant' else legacy['id'] if label == 'legacy-without-membership' else '00000000-0000-0000-0000-000000000000'}';",tuples=True)
+        actor_id=outsider["id"] if label=="no-tenant-membership" else b["id"] if label=="foreign-tenant" else "00000000-0000-0000-0000-000000000000"
+        actor_memberships=sql(f"select coalesce(string_agg(m.tenant_id::text||':'||m.membership_state,',' order by m.tenant_id::text),'<none>') from convay_private.tenant_memberships m where m.user_id='{actor_id}';",tuples=True)
         raise AssertionError(f"Unexpected authorization success for {label}: source_tenant={source_scope}; actor_memberships={actor_memberships}; response={observed}") from denial
 created = rpc("convay_create_next_meeting",at,args)
 assert created["outcome"]=="created" and created["source_meeting_id"]==source
