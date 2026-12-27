@@ -92,6 +92,8 @@ DECLARE
   v_quorum boolean;
   v_voting boolean;
   v_payload jsonb;
+  v_alternate_rsvp_payload jsonb;
+  v_alternate_link_payload jsonb;
 BEGIN
   IF p_meeting_id IS NULL OR p_meeting_id<>btrim(p_meeting_id)
      OR length(p_meeting_id) NOT BETWEEN 1 AND 180
@@ -356,46 +358,76 @@ BEGIN
     IF NOT FOUND THEN RAISE EXCEPTION 'Original participant RSVP changed during alternate assignment' USING ERRCODE='40001'; END IF;
   END IF;
 
+  INSERT INTO convay_private.scoped_meeting_insert_authority(
+    transaction_id,backend_pid,actor_id,tenant_id,entity_key,record_id,payload_hash
+  ) VALUES (
+    pg_current_xact_id(),pg_backend_pid(),v_actor,p_tenant_id,'bms.participants',p_alternate_record_id,
+    encode(sha256(convert_to(v_payload::text,'UTF8')),'hex')
+  );
   INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
   VALUES('bms.participants',p_alternate_record_id,p_tenant_id,v_actor,v_payload);
+  DELETE FROM convay_private.scoped_meeting_insert_authority a
+  WHERE a.transaction_id=pg_current_xact_id() AND a.backend_pid=pg_backend_pid()
+    AND a.actor_id=v_actor AND a.tenant_id IS NOT DISTINCT FROM p_tenant_id
+    AND a.entity_key='bms.participants' AND a.record_id=p_alternate_record_id;
 
   v_alternate_rsvp_id:='RSVP-'||substr(md5(COALESCE(p_tenant_id::text,'global')||':'||p_meeting_id||':'||p_alternate_record_id),1,32);
-  INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
-  VALUES('bms.rsvp',v_alternate_rsvp_id,p_tenant_id,v_actor,jsonb_build_object(
+  v_alternate_rsvp_payload:=jsonb_build_object(
     'id',v_alternate_rsvp_id,'rsvp_id',v_alternate_rsvp_id,
     'meeting_id',p_meeting_id,'participant_id',p_alternate_record_id,'response','Pending'
-  ));
-
-  INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
-  VALUES('bms.meetingParticipantLinks',p_alternate_link_id,p_tenant_id,v_actor,
-    jsonb_build_object(
-      'id',p_alternate_link_id,
-      'meeting_id',p_meeting_id,
-      'user_id',v_alternate_user,
-      'participant_type','Delegate',
-      'member_category',COALESCE(v_original_link.payload->>'member_category','general'),
-      'attendance_requirement',COALESCE(v_original_link.payload->>'attendance_requirement','Mandatory'),
-      'is_required',lower(COALESCE(v_original_link.payload->>'is_required','false')) IN ('true','yes','1'),
-      'quorum_eligible',v_quorum,
-      'voting_eligible',v_voting,
-      'allow_proxy',false,
-      'selection_source_type','proxy',
-      'selection_source_id',p_original_participant_id,
-      'selection_sources_json',jsonb_build_array(jsonb_build_object(
-        'type','proxy','source_id',p_original_participant_id,
-        'source_label',COALESCE(v_original.payload->>'name',v_original.payload->>'participant_name','Original participant')
-      ))::text,
-      'proxy_for_participant_id',p_original_participant_id,
-      'proxy_for_user_id',v_original_user,
-      'proxy_status','active',
-      'proxy_request_id',p_request_id::text,
-      'proxy_effective_meeting_id',p_meeting_id,
-      'proxy_effective_meeting_date',COALESCE(v_meeting.payload->>'meeting_date',''),
-      'proxy_effective_start_time',COALESCE(v_meeting.payload->>'start_time',''),
-      'proxy_effective_end_time',COALESCE(v_meeting.payload->>'end_time',''),
-      'proxy_effective_time_zone',COALESCE(v_meeting.payload->>'time_zone','')
-    )
   );
+  INSERT INTO convay_private.scoped_meeting_insert_authority(
+    transaction_id,backend_pid,actor_id,tenant_id,entity_key,record_id,payload_hash
+  ) VALUES (
+    pg_current_xact_id(),pg_backend_pid(),v_actor,p_tenant_id,'bms.rsvp',v_alternate_rsvp_id,
+    encode(sha256(convert_to(v_alternate_rsvp_payload::text,'UTF8')),'hex')
+  );
+  INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
+  VALUES('bms.rsvp',v_alternate_rsvp_id,p_tenant_id,v_actor,v_alternate_rsvp_payload);
+  DELETE FROM convay_private.scoped_meeting_insert_authority a
+  WHERE a.transaction_id=pg_current_xact_id() AND a.backend_pid=pg_backend_pid()
+    AND a.actor_id=v_actor AND a.tenant_id IS NOT DISTINCT FROM p_tenant_id
+    AND a.entity_key='bms.rsvp' AND a.record_id=v_alternate_rsvp_id;
+
+  v_alternate_link_payload:=jsonb_build_object(
+    'id',p_alternate_link_id,
+    'meeting_id',p_meeting_id,
+    'user_id',v_alternate_user,
+    'participant_type','Delegate',
+    'member_category',COALESCE(v_original_link.payload->>'member_category','general'),
+    'attendance_requirement',COALESCE(v_original_link.payload->>'attendance_requirement','Mandatory'),
+    'is_required',lower(COALESCE(v_original_link.payload->>'is_required','false')) IN ('true','yes','1'),
+    'quorum_eligible',v_quorum,
+    'voting_eligible',v_voting,
+    'allow_proxy',false,
+    'selection_source_type','proxy',
+    'selection_source_id',p_original_participant_id,
+    'selection_sources_json',jsonb_build_array(jsonb_build_object(
+      'type','proxy','source_id',p_original_participant_id,
+      'source_label',COALESCE(v_original.payload->>'name',v_original.payload->>'participant_name','Original participant')
+    ))::text,
+    'proxy_for_participant_id',p_original_participant_id,
+    'proxy_for_user_id',v_original_user,
+    'proxy_status','active',
+    'proxy_request_id',p_request_id::text,
+    'proxy_effective_meeting_id',p_meeting_id,
+    'proxy_effective_meeting_date',COALESCE(v_meeting.payload->>'meeting_date',''),
+    'proxy_effective_start_time',COALESCE(v_meeting.payload->>'start_time',''),
+    'proxy_effective_end_time',COALESCE(v_meeting.payload->>'end_time',''),
+    'proxy_effective_time_zone',COALESCE(v_meeting.payload->>'time_zone','')
+  );
+  INSERT INTO convay_private.scoped_meeting_insert_authority(
+    transaction_id,backend_pid,actor_id,tenant_id,entity_key,record_id,payload_hash
+  ) VALUES (
+    pg_current_xact_id(),pg_backend_pid(),v_actor,p_tenant_id,'bms.meetingParticipantLinks',p_alternate_link_id,
+    encode(sha256(convert_to(v_alternate_link_payload::text,'UTF8')),'hex')
+  );
+  INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
+  VALUES('bms.meetingParticipantLinks',p_alternate_link_id,p_tenant_id,v_actor,v_alternate_link_payload);
+  DELETE FROM convay_private.scoped_meeting_insert_authority a
+  WHERE a.transaction_id=pg_current_xact_id() AND a.backend_pid=pg_backend_pid()
+    AND a.actor_id=v_actor AND a.tenant_id IS NOT DISTINCT FROM p_tenant_id
+    AND a.entity_key='bms.meetingParticipantLinks' AND a.record_id=p_alternate_link_id;
 
   IF NOT EXISTS (
     SELECT 1 FROM public.convay_entity_records p
