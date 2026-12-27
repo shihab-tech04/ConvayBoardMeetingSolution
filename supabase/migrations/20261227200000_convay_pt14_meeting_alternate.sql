@@ -28,6 +28,7 @@ DECLARE
   v_alternate_user uuid;
   v_alternate_name text;
   v_alternate_email text;
+  v_alternate_rsvp_id text;
   v_matches integer;
   v_original_user uuid;
   v_quorum boolean;
@@ -179,12 +180,15 @@ BEGIN
     'id',p_alternate_record_id,
     'participant_id',p_alternate_record_id,
     'meeting_id',p_meeting_id,
+    'user_id',v_alternate_user,
     'meeting_title',COALESCE(v_meeting.payload->>'meeting_title',''),
     'name',v_alternate_name,
     'designation','Alternate',
     'organization',COALESCE(v_original.payload->>'organization',''),
     'role','Delegate',
     'attendance_requirement',COALESCE(v_original.payload->>'attendance_requirement',v_original_link.payload->>'attendance_requirement','Mandatory'),
+    'quorum_eligible',CASE WHEN v_quorum THEN 'Yes' ELSE 'No' END,
+    'voting_eligible',CASE WHEN v_voting THEN 'Yes' ELSE 'No' END,
     'email',v_alternate_email,
     'phone','',
     'rsvp_status','Pending',
@@ -227,6 +231,8 @@ BEGIN
     'proxy_status','active',
     'proxy_user_id',v_alternate_user,
     'proxy_participant_id',p_alternate_record_id,
+    'quorum_eligible','No',
+    'voting_eligible','No',
     'proxy_request_id',p_request_id::text,
     'proxy_nominee',v_alternate_name,
     'proxy_effective_meeting_id',p_meeting_id,
@@ -243,6 +249,13 @@ BEGIN
   INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
   VALUES('bms.participants',p_alternate_record_id,p_tenant_id,v_actor,v_payload);
 
+  v_alternate_rsvp_id:='RSVP-'||substr(md5(COALESCE(p_tenant_id::text,'global')||':'||p_meeting_id||':'||p_alternate_record_id),1,32);
+  INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
+  VALUES('bms.rsvp',v_alternate_rsvp_id,p_tenant_id,v_actor,jsonb_build_object(
+    'id',v_alternate_rsvp_id,'rsvp_id',v_alternate_rsvp_id,
+    'meeting_id',p_meeting_id,'participant_id',p_alternate_record_id,'response','Pending'
+  ));
+
   INSERT INTO public.convay_entity_records(entity_key,record_id,tenant_id,created_by,payload)
   VALUES('bms.meetingParticipantLinks',p_alternate_link_id,p_tenant_id,v_actor,
     jsonb_build_object(
@@ -258,7 +271,10 @@ BEGIN
       'allow_proxy',false,
       'selection_source_type','proxy',
       'selection_source_id',p_original_participant_id,
-      'selection_sources_json',COALESCE(v_original_link.payload->'selection_sources_json','[]'::jsonb),
+      'selection_sources_json',jsonb_build_array(jsonb_build_object(
+        'type','proxy','source_id',p_original_participant_id,
+        'source_label',COALESCE(v_original.payload->>'name',v_original.payload->>'participant_name','Original participant')
+      ))::text,
       'proxy_for_participant_id',p_original_participant_id,
       'proxy_for_user_id',v_original_user,
       'proxy_status','active',
