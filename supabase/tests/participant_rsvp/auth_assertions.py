@@ -137,7 +137,8 @@ orig_rsvp=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_record
 alt_rsvp=json.loads(sql(f"SELECT payload::text FROM public.convay_entity_records WHERE entity_key='bms.rsvp' AND payload->>'participant_id'='{alt_id}';",tuples=True))
 roster_after_assign=sql(f"SELECT convay_private.premeeting_roster(m)::text FROM public.convay_entity_records m WHERE m.entity_key='bms.meetings' AND m.record_id='{pt_meeting}';",tuples=True)
 assert pt_alternate["id"] in roster_after_assign, "Canonical roster rejected alternate assignment adapters"
-rpc("convay_assign_meeting_alternate",lt,alt_args,expected=(401,403))
+mismatched_actor_replay=rpc("convay_assign_meeting_alternate",lt,alt_args,expected=(401,403))
+assert mismatched_actor_replay["code"]=="42501"
 assert orig_link["proxy_status"]=="active" and orig_link["voting_eligible"] is False and orig_link["quorum_eligible"] is False
 assert alt_link["proxy_status"]=="active" and alt_link["voting_eligible"] is True and alt_link["quorum_eligible"] is True
 assert orig_participant["quorum_eligible"]=="No" and orig_participant["voting_eligible"]=="No"
