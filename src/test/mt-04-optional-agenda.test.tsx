@@ -64,7 +64,9 @@ describe("MT-04 optional agendas in the five-step Create Meeting journey", () =>
     const selection = readFileSync("src/app/components/forms/AgendaDocumentStep.tsx", "utf8");
     const start = readFileSync("src/app/components/meetings/PreMeetingReadinessPanel.tsx", "utf8");
     expect(page).toContain("validateOptionalMeetingAgendas(selected, agendaRegistry.items)[0]");
-    expect(page).toContain("validateOptionalMeetingAgendas(agendaEntriesParsed, agendaRegistry.items)");
+    expect(page).toContain("validateOptionalMeetingAgendas(agendaEntriesParsed, wizardAgendas)");
+    expect(page).toContain("mergeScopedMeetingAgendas(agendaRegistry.items,");
+    expect(page).toContain("buildMeetingDocumentPlan(agendaEntriesRaw,additionalDocsRaw,wizardAgendas");
     expect(page).not.toContain("At least one approved agenda must be selected");
     expect(review).toContain("validateOptionalMeetingAgendas(");
     expect(review).toContain("No agenda attached (optional)");

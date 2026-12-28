@@ -8,6 +8,7 @@ import { fc, BADGE } from "../modulePageUtils";
 import { ScopedMeetingStatusBadge } from "../../components/badges/ScopedMeetingStatusBadge";
 import { entityWorkspace } from "../../hooks/entityRecordScope";
 import { buildMeetingRegisterFilters, meetingRegisterSourceState } from "./meetingRegisterReadiness";
+import { reconcileSavedDraftChildren } from "./meetingDraftRetainedChildren";
 import { loadScopedMeetingAgendaCatalog, mergeScopedMeetingAgendas } from "./meetingScopedAgendaCatalog";
 import { normalizeMeetingIdentity, validateMeetingIdentity } from "./meetingIdentity";
 import { normalizeMeetingSchedule, validateMeetingSchedule } from "./meetingSchedule";
@@ -1587,6 +1588,14 @@ export function OnlineReturnRegisterPage() {
       const draftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
       const savedSnapshot = draftTarget ? await readCurrentDraft(draftTarget.recordId,draftTarget.meetingId) : undefined;
       if (savedSnapshot) assertResumedDraftRevision(savedSnapshot,values.draft_revision);
+      // A published template with no sign-off field has the existing default
+      // (no sign-off). Materialize that default explicitly for the C15 SQL
+      // invariant only after the configured and saved approvals were checked.
+      if (activeTemplateDef && values.require_pre_schedule_signoff===undefined &&
+          !activeTemplateDef.steps.some(step=>collectStepFields(step).some(field=>field.key==="require_pre_schedule_signoff")) &&
+          (savedSnapshot?.meeting as unknown as Record<string,unknown> | undefined)?.require_pre_schedule_signoff == null) {
+        values={...values,require_pre_schedule_signoff:false};
+      }
       const pendingNewMeetingId =
         typeof values._pending_meeting_id === "string" && values._pending_meeting_id.trim()
           ? values._pending_meeting_id.trim()
@@ -2043,8 +2052,8 @@ export function OnlineReturnRegisterPage() {
         batch.push({ entity_key: "bms.meetings", action: "update", record_id: draftTarget.recordId, payload: meetingCorePayload });
         // Reconcile the freshly read canonical child records, not stale cache rows.
         savedSnapshot.participants.forEach(l => batch.push({ entity_key: "bms.meetingParticipantLinks", action: "delete", record_id: l.id }));
-        participantRegistry.items.filter(l => l.meeting_id === newId).forEach(l => batch.push({ entity_key: "bms.participants", action: "delete", record_id: l.id }));
-        rsvpRegistry.items.filter(l => l.meeting_id === newId).forEach(l => batch.push({ entity_key: "bms.rsvp", action: "delete", record_id: l.id }));
+        participantRegistry.items.filter(l => l.meeting_id === newId && (!explicitTenantId || entityWorkspace(l)===explicitTenantId)).forEach(l => batch.push({ entity_key: "bms.participants", action: "delete", record_id: l.id }));
+        rsvpRegistry.items.filter(l => l.meeting_id === newId && (!explicitTenantId || entityWorkspace(l)===explicitTenantId)).forEach(l => batch.push({ entity_key: "bms.rsvp", action: "delete", record_id: l.id }));
         savedSnapshot.agendas.forEach(l => batch.push({ entity_key: "bms.meetingAgendaLinks", action: "delete", record_id: l.id }));
         savedSnapshot.documents.forEach(l => batch.push({ entity_key: "bms.meetingDocumentLinks", action: "delete", record_id: l.id }));
       } else {
@@ -2267,12 +2276,25 @@ export function OnlineReturnRegisterPage() {
         }
       }
 
+      // The scoped receipt contract requires the meeting operation first.
+      // Updating matching existing children avoids erasing retained identities
+      // after the parent leaves Draft and its retention origin is frozen.
+      const sameWorkspace = (row: object) => !savedSnapshot || entityWorkspace(row)===savedSnapshot.tenantId;
+      const existingChildren = savedSnapshot ? [
+        ...savedSnapshot.participants.map(row=>({entity_key:"bms.meetingParticipantLinks",record_id:row.id,payload:row as unknown as Record<string,unknown>})),
+        ...participantRegistry.items.filter(row=>row.meeting_id===newId && sameWorkspace(row)).map(row=>({entity_key:"bms.participants",record_id:row.id,payload:row as unknown as Record<string,unknown>})),
+        ...rsvpRegistry.items.filter(row=>row.meeting_id===newId && sameWorkspace(row)).map(row=>({entity_key:"bms.rsvp",record_id:row.id,payload:row as unknown as Record<string,unknown>})),
+        ...savedSnapshot.agendas.map(row=>({entity_key:"bms.meetingAgendaLinks",record_id:row.id,payload:row as unknown as Record<string,unknown>})),
+        ...savedSnapshot.documents.map(row=>({entity_key:"bms.meetingDocumentLinks",record_id:row.id,payload:row as unknown as Record<string,unknown>})),
+      ] : [];
+      const submissionBatch = savedSnapshot && explicitTenantId
+        ? reconcileSavedDraftChildren(batch,existingChildren) : batch;
       const intent = prepareSubmissionIntent({
         meetingId: newId,
         tenantId: explicitTenantId,
         actorUserId,
         requestId: resolvedRequestId,
-        operations: batch,
+        operations: submissionBatch,
         childIds: deterministicChildIds,
         rawValues: values,
         templateMetadata: templatePayload,

@@ -48,7 +48,9 @@ describe("MT-04 Create Meeting setup, options, recovery and safe scheduling", ()
     expect(meetingPage).toContain("validateCreateStep: (step, values)");
     expect(meetingPage).toContain("Mark at least one participant as required.");
     expect(meetingPage).toContain("validateOptionalMeetingAgendas(selected, agendaRegistry.items)[0]");
-    expect(meetingPage).toContain("validateOptionalMeetingAgendas(agendaEntriesParsed, agendaRegistry.items)");
+    expect(meetingPage).toContain("validateOptionalMeetingAgendas(agendaEntriesParsed, wizardAgendas)");
+    expect(meetingPage).toContain("mergeScopedMeetingAgendas(agendaRegistry.items,");
+    expect(meetingPage).toContain("buildMeetingDocumentPlan(agendaEntriesRaw,additionalDocsRaw,wizardAgendas");
     expect(meetingPage).not.toContain("At least one approved agenda must be selected");
     expect(meetingPage).not.toContain("An active, verified quorum rule is required");
     expect(meetingPage).toContain('blockers.push("At least one quorum-eligible participant is required")');
