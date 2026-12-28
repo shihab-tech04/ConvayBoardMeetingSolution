@@ -15,3 +15,15 @@ create function convay_private.legacy_unscoped_authorized() returns boolean lang
 create table public.convay_entity_records(entity_key text not null,record_id text not null,tenant_id uuid,payload jsonb not null,created_by uuid,revision bigint not null default 1,primary key(entity_key,record_id));
 create function convay_private.fixture_revision() returns trigger language plpgsql as $$begin new.revision:=old.revision+1;return new;end$$;
 create trigger fixture_revision before update on public.convay_entity_records for each row execute function convay_private.fixture_revision();
+
+-- Minimal equivalent of the authoritative registry history for isolated session provenance tests.
+create table convay_private.entity_changes(entity_key text not null,record_id text not null,operation text not null,previous_payload jsonb,new_payload jsonb,scope_recorded boolean not null default true,tenant_id uuid);
+create function convay_private.fixture_session_audit() returns trigger language plpgsql as $$begin
+  if coalesce(new.entity_key,old.entity_key)='bms.liveSessions' then
+    insert into convay_private.entity_changes(entity_key,record_id,operation,previous_payload,new_payload,tenant_id)
+    values(coalesce(new.entity_key,old.entity_key),coalesce(new.record_id,old.record_id),tg_op,
+      case when tg_op='INSERT' then null else old.payload end,case when tg_op='DELETE' then null else new.payload end,
+      case when tg_op='DELETE' then old.tenant_id else new.tenant_id end);
+  end if;return null;
+end$$;
+create trigger fixture_session_audit after insert or update or delete on public.convay_entity_records for each row execute function convay_private.fixture_session_audit();

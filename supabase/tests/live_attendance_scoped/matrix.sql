@@ -23,7 +23,7 @@ begin
  ('bms.quorumrules','rule-A',a,'{"meeting_id":"MTG-SHARED","status":"Active","minimum_members_count":"1"}'),
  ('bms.quorumrules','rule-B',b,'{"meeting_id":"MTG-SHARED","status":"Active","minimum_members_count":"1"}'),
  ('bms.quorumrules','rule-L',null,'{"meeting_id":"MTG-LEGACY","status":"Active","minimum_members_count":"1"}');
- -- Model a receipt created by the old live RPC before scope columns existed.
+ -- Model an unattributed legacy receipt for a session without trusted start evidence.
  insert into convay_private.live_attendance_commands
    (request_id,actor_id,meeting_id,participant_id,next_status,expected_revision,receipt)
    values ('legacy_historic_0001',ul,'MTG-LEGACY',ul::text,'Present',0,'{"legacy":true}'::jsonb);
@@ -34,8 +34,10 @@ begin
    perform public.convay_commit_live_attendance_scoped(ua,'MTG-SHARED',ua::text,'Present',0,'gate_off_request_0001',true,'Online',a,'SES-A');
    raise exception 'Company command accepted while gate off';
  exception when insufficient_privilege then null;end;
- ra:=public.convay_commit_live_attendance(ul,'MTG-LEGACY',ul::text,'Present',0,'legacy_historic_0001',true,'Online');
- if ra is distinct from '{"legacy":true}'::jsonb then raise exception 'Historical legacy retry changed receipt';end if;
+ begin
+   perform public.convay_commit_live_attendance(ul,'MTG-LEGACY',ul::text,'Present',0,'legacy_historic_0001',true,'Online');
+   raise exception 'Unproven historical request was accepted';
+ exception when unique_violation then null;end;
  ra:=public.convay_commit_live_attendance(ul,'MTG-LEGACY',ul::text,'Present',0,'legacy_request_000001',true,'Online');
  if ra#>>'{quorum,met}'<>'true' then raise exception 'Legacy flow regressed with company gate off';end if;
  update convay_private.live_attendance_company_gate set enabled=true where singleton=true;

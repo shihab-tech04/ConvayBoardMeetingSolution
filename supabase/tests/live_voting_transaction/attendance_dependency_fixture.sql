@@ -110,12 +110,44 @@ begin
 end $scope$;
 revoke all on function convay_private.resolve_live_attendance_scope(uuid,text,text) from public,anon,authenticated,service_role;
 
+-- A historical null-session receipt is current only when the append-only
+-- session audit proves a single, non-reopened legacy session with a trusted
+-- start before the recorded evidence. Never infer identity across a deletion.
+create function convay_private.legacy_attendance_evidence_current(
+  p_meeting_id text,p_session_id text,p_recorded_at timestamptz
+) returns boolean language sql stable security definer set search_path='' as $proof$
+  select exists (
+    select 1 from public.convay_entity_records s
+    where s.entity_key='bms.liveSessions' and s.tenant_id is null
+      and s.record_id=p_session_id and s.payload->>'id'=p_session_id
+      and s.payload->>'meeting_id'=p_meeting_id
+      and lower(s.payload->>'session_status') in ('active','paused')
+      and nullif(s.payload->>'reopen_started_at','') is null
+      and case when pg_catalog.pg_input_is_valid(s.payload->>'started_at','timestamptz')
+        then (s.payload->>'started_at')::timestamptz<=p_recorded_at else false end
+      and (select count(*) from convay_private.entity_changes a
+        where a.entity_key='bms.liveSessions' and a.record_id=s.record_id
+          and a.operation='INSERT' and (not a.scope_recorded or a.tenant_id is null)
+          and a.new_payload->>'meeting_id'=p_meeting_id
+          and a.new_payload->>'started_at'=s.payload->>'started_at'
+          and lower(a.new_payload->>'session_status')='active')=1
+      and not exists (select 1 from convay_private.entity_changes a
+        where a.entity_key='bms.liveSessions' and (not a.scope_recorded or a.tenant_id is null)
+          and (a.new_payload->>'meeting_id'=p_meeting_id or a.previous_payload->>'meeting_id'=p_meeting_id)
+          and (a.record_id<>s.record_id or a.operation='DELETE'))
+  )
+$proof$;
+revoke all on function convay_private.legacy_attendance_evidence_current(text,text,timestamptz) from public,anon,authenticated,service_role;
+
 -- Only first-session legacy rows may use an unattributed old attendance row.
 -- A reopened or tenant-owned session never inherits earlier presence.
 create function convay_private.live_attendance_row_current(p_payload jsonb,p_tenant_id uuid,p_session_id text,p_reopened boolean)
-returns boolean language sql immutable set search_path='' as $current$
+returns boolean language sql stable set search_path='' as $current$
  select coalesce(p_payload->>'live_session_id'=p_session_id,false)
-   or (p_tenant_id is null and not p_reopened and nullif(p_payload->>'live_session_id','') is null)
+   or (p_tenant_id is null and not p_reopened and nullif(p_payload->>'live_session_id','') is null
+     and case when pg_catalog.pg_input_is_valid(p_payload->>'check_in_time','timestamptz')
+       then convay_private.legacy_attendance_evidence_current(p_payload->>'meeting_id',p_session_id,(p_payload->>'check_in_time')::timestamptz)
+       else false end)
 $current$;
 revoke all on function convay_private.live_attendance_row_current(jsonb,uuid,text,boolean) from public,anon,authenticated,service_role;
 
@@ -162,7 +194,8 @@ begin
     end if;
   else
     select q.met into v_met from convay_private.live_quorum_snapshots q
-      where q.tenant_id is not distinct from v_tenant and q.meeting_id=v_mid and q.session_id=v_session;
+      where q.tenant_id is not distinct from v_tenant and q.meeting_id=v_mid and (q.session_id=v_session or
+        (v_tenant is null and q.session_id is null and convay_private.legacy_attendance_evidence_current(v_mid,v_session,q.updated_at)));
     if v_met is distinct from true then
       raise exception 'Cannot write online votes without SQL-confirmed quorum' using errcode='42501';
     end if;
@@ -212,6 +245,7 @@ declare
   v_current_session text;
   v_reopened boolean;
   v_existing_current boolean;
+  v_snapshot_current boolean;
   v_session_count integer;
   v_link_count integer;
   v_link jsonb;
@@ -346,9 +380,10 @@ begin
     where tenant_id is not distinct from p_tenant_id and request_id=p_request_id;
   if found then
     -- Pre-scoping legacy receipts have no session ID. Preserve an exact
-    -- retry only for a first legacy session; never reuse it after reopening.
+    -- retry only with authoritative historical session evidence.
     if (v_previous.session_id is distinct from v_current_session
-        and not (p_tenant_id is null and v_previous.session_id is null and not v_reopened))
+        and not (p_tenant_id is null and v_previous.session_id is null and not v_reopened
+          and convay_private.legacy_attendance_evidence_current(v_actual_mid,v_current_session,v_previous.recorded_at)))
        or v_previous.actor_id<>p_actor_id or v_previous.meeting_id<>v_actual_mid
        or v_previous.participant_id<>p_participant_id
        or v_previous.next_status<>p_next_status
@@ -541,6 +576,10 @@ begin
 
   select * into v_state from convay_private.live_quorum_snapshots
     where tenant_id is not distinct from p_tenant_id and meeting_id=v_actual_mid for update;
+  v_snapshot_current:=v_state.meeting_id is not null and (
+    v_state.session_id is not distinct from v_current_session or
+    (p_tenant_id is null and v_state.session_id is null and not v_reopened
+     and convay_private.legacy_attendance_evidence_current(v_actual_mid,v_current_session,v_state.updated_at)));
   if v_state.meeting_id is null then
     insert into convay_private.live_quorum_snapshots(tenant_id,meeting_id,session_id,revision,required,present,met)
       values(p_tenant_id,v_actual_mid,v_current_session,1,v_required,v_present,v_met)
@@ -551,8 +590,8 @@ begin
       where tenant_id is not distinct from p_tenant_id and meeting_id=v_actual_mid returning revision into v_quorum_revision;
   end if;
 
-  if (v_state.meeting_id is not null and v_state.session_id is not distinct from v_current_session and v_state.met is distinct from v_met)
-     or ((v_state.meeting_id is null or v_state.session_id is distinct from v_current_session) and v_met) then
+  if (v_snapshot_current and v_state.met is distinct from v_met)
+     or (not v_snapshot_current and v_met) then
     v_key:='QRM-'||pg_catalog.gen_random_uuid()::text;
     insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload) values (
       'bms.quorum',v_key,p_tenant_id,pg_catalog.jsonb_build_object(
@@ -652,9 +691,13 @@ begin
       and a.payload->>'participant_id'=p_participant_id
     limit 1;
   select s.* into v_snapshot from convay_private.live_quorum_snapshots s
-    where s.tenant_id is not distinct from p_tenant_id and s.meeting_id=v_mid and s.session_id=v_current_session;
+    where s.tenant_id is not distinct from p_tenant_id and s.meeting_id=v_mid
+      and (s.session_id=v_current_session or (p_tenant_id is null and s.session_id is null and not v_reopened
+        and convay_private.legacy_attendance_evidence_current(v_mid,v_current_session,s.updated_at)));
   select c.* into v_latest from convay_private.live_attendance_commands c
-    where c.tenant_id is not distinct from p_tenant_id and c.meeting_id=v_mid and c.session_id=v_current_session and c.participant_id=p_participant_id
+    where c.tenant_id is not distinct from p_tenant_id and c.meeting_id=v_mid and c.participant_id=p_participant_id
+      and (c.session_id=v_current_session or (p_tenant_id is null and c.session_id is null and not v_reopened
+        and convay_private.legacy_attendance_evidence_current(v_mid,v_current_session,c.recorded_at)))
     order by c.recorded_at desc, c.request_id desc limit 1;
   select coalesce(pg_catalog.jsonb_object_agg(a.payload->>'participant_id',
       coalesce(a.payload->>'attendance_status',
