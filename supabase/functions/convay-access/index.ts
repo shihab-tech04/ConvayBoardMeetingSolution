@@ -116,6 +116,9 @@ Deno.serve(async req=>{
   // All mutations require the same single server-verified Super Admin.
   if(!isAdmin)return reply(403,{error:"Only the Super Admin may modify access"});
   if(input.action==="role_save"){
+   if(input.request_id!==undefined && (typeof input.request_id!=="string"||!uuid.test(input.request_id)))
+    return reply(400,{error:"Invalid request correlation ID"});
+   const correlationId=input.request_id??crypto.randomUUID();
    if(!input.name?.trim() || input.name.trim().length>100)
     return reply(400,{error:"Role name is required"});
    if(input.id && !uuid.test(input.id))return reply(400,{error:"Invalid role ID"});
@@ -126,15 +129,18 @@ Deno.serve(async req=>{
    const {data,error}=await db.rpc("convay_access_role_save",{
     p_actor:user.id,p_id:input.id??null,p_name:input.name,p_description:input.description??"",
     p_level:input.level??"Custom",p_status:input.status,p_permissions:input.permission_ids,
-    p_request_id:crypto.randomUUID(),
+    p_request_id:correlationId,
    });
    if(error)return reply(409,{error:error.message});
    return reply(200,{id:data});
   }
   if(input.action==="role_delete"){
+   if(input.request_id!==undefined && (typeof input.request_id!=="string"||!uuid.test(input.request_id)))
+    return reply(400,{error:"Invalid request correlation ID"});
+   const correlationId=input.request_id??crypto.randomUUID();
    if(!input.id||!uuid.test(input.id))return reply(400,{error:"Invalid role ID"});
    const {error}=await db.rpc("convay_access_role_delete",{
-    p_actor:user.id,p_id:input.id,p_request_id:crypto.randomUUID(),
+    p_actor:user.id,p_id:input.id,p_request_id:correlationId,
    });
    if(error)return reply(409,{error:error.message});
    return reply(200,{ok:true});
