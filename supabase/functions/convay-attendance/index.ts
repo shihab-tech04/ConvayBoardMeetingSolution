@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { RoomServiceClient } from "npm:livekit-server-sdk@2.19.2";
 import { checkOnlineAdmission, type OnlineMeeting, type OnlineLink, type OnlineSession } from "./admission.ts";
+import { attendanceScope, verifyScopedReceipt } from "./scopedReceipt.ts";
 import { checkLiveKitTenantScope, resolveLiveKitRoomIdentity, opaqueId, meetingLookupParams, uniqueSavedMeeting, checkAttendancePersistenceScope, type SavedMeetingRow, type SqlEntity } from "../convay-livekit/tenantScope.ts";
 
 /**
@@ -104,11 +105,11 @@ Deno.serve(async req => {
   let request: {
     action?: unknown; meetingId?: unknown; participantId?: unknown;
     nextStatus?: unknown; expectedRevision?: unknown; requestId?: unknown;
-    attendanceMode?: unknown;
+    attendanceMode?: unknown; expectedSessionId?: unknown; expectedTenantId?: unknown;
   };
   try { request = await req.json(); }
   catch { return reply(req, 400, { error: "Invalid attendance request." }); }
-  const { action, meetingId, participantId, nextStatus, expectedRevision, requestId, attendanceMode } = request;
+  const { action, meetingId, participantId, nextStatus, expectedRevision, requestId, attendanceMode, expectedSessionId, expectedTenantId } = request;
   if ((action !== "readback" && action !== "commit")
     || typeof meetingId !== "string" || !identityRegex.test(meetingId)
     || typeof participantId !== "string" || !identityRegex.test(participantId)
@@ -150,6 +151,8 @@ Deno.serve(async req => {
     ]);
     const scope = checkLiveKitTenantScope(meetingRow, [...linkRows, ...sessions]);
     if (!scope.allowed) return reply(req, scope.status, { error: scope.error });
+    // Preserve the current default-off company boundary until the scoped SQL,
+    // LiveKit and Edge rollout is coordinated and independently accepted.
     const persistence = checkAttendancePersistenceScope(meetingRow);
     if (!persistence.allowed) return reply(req, persistence.status, { error: persistence.error });
     const links = linkRows.map(row => row.payload);
@@ -184,6 +187,9 @@ Deno.serve(async req => {
     if (session.reopen_started_at && (!session.id || !/^SES-[A-Za-z0-9_-]+-R[0-9]+$/.test(session.id))) {
       return reply(req, 409, { error: "Recovered meeting session identity is invalid." });
     }
+    const attendanceContext = attendanceScope(
+      meetingRow.tenant_id, session.id, expectedSessionId, expectedTenantId, action,
+    );
     if (meeting.mode && meeting.meeting_mode && meeting.mode !== meeting.meeting_mode) {
       return reply(req, 409, { error: "Saved meeting mode is inconsistent. Refresh the meeting." });
     }
@@ -200,6 +206,13 @@ Deno.serve(async req => {
       }
     }
     if (action === "readback") {
+      if (attendanceContext) {
+        const result = await serviceRpc<Record<string, unknown>>("convay_read_live_attendance_scoped", {
+          p_actor_id: user.id, p_meeting_id: canonicalMeetingId, p_participant_id: participantId,
+          p_tenant_id: attendanceContext.tenantId, p_session_id: attendanceContext.sessionId,
+        });
+        return reply(req, 200, verifyScopedReceipt(result, attendanceContext, canonicalMeetingId, participantId));
+      }
       const result = await serviceRpc<Record<string, unknown>>("convay_read_live_attendance", {
         p_actor_id: user.id, p_meeting_id: canonicalMeetingId, p_participant_id: participantId,
       });
@@ -213,13 +226,16 @@ Deno.serve(async req => {
         return reply(req, 409, { error: "Connect to the LiveKit room before recording attendance." });
       }
     }
-    const result = await serviceRpc<Record<string, unknown>>("convay_commit_live_attendance", {
+    const result = await serviceRpc<Record<string, unknown>>(
+      attendanceContext ? "convay_commit_live_attendance_scoped" : "convay_commit_live_attendance", {
       p_actor_id: user.id, p_meeting_id: canonicalMeetingId, p_participant_id: participantId,
+      ...(attendanceContext ? { p_tenant_id: attendanceContext.tenantId, p_session_id: attendanceContext.sessionId } : {}),
       p_next_status: nextStatus, p_expected_revision: expectedRevision,
       p_request_id: requestId, p_provider_confirmed: providerVerified,
       p_attendance_mode: attendanceMode,
     });
-    return reply(req, 200, result);
+    return reply(req, 200, attendanceContext
+      ? verifyScopedReceipt(result, attendanceContext, canonicalMeetingId, participantId, attendanceMode as "Online" | "In-Person") : result);
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : "Unable to confirm attendance.";
     const status = /permission|denied|cannot view/i.test(message) ? 403
