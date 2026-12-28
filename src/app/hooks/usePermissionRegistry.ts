@@ -14,19 +14,20 @@ export const PERM_EVENT = "nbr:permissions-updated";
 
 export interface BaseOverride {
   id: string;
-  endpoint?: string;
-  method?: "GET" | "POST" | "PUT" | "DELETE";
+  label?: string;
+  description?: string;
+  groupId?: string;
   serviceName?: string;
-  accessLabel?: "PUBLIC" | "AUTH" | "AUTHORIZE";
-  status?: "Active" | "Inactive";
   updatedAt: string;
 }
 export interface CustomPermission {
   id: string;
   label: string;
+  description: string;
+  parentPermissionId: string;
   groupId: string;
   endpoint: string;
-  method: "GET" | "POST" | "PUT" | "DELETE";
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   serviceName: string;
   accessLabel: "PUBLIC" | "AUTH" | "AUTHORIZE";
   status: "Active" | "Inactive";
@@ -35,10 +36,12 @@ export interface CustomPermission {
   updatedAt: string;
 }
 export type FlatPermission = PermissionItem & { groupId: string; groupLabel: string };
+const newRequestId = () => crypto.randomUUID();
 
 function toUiPermission(p: AccessPermission): PermissionItem {
   return {
     id: p.id, label: p.label, labelKey: p.label_key || undefined,
+    description: p.description ?? "", parentPermissionId: p.parent_permission_id ?? "",
     endpoint: p.endpoint, method: p.method as PermissionItem["method"],
     serviceName: p.service_name,
     accessLabel: p.access_label, status: p.status, isCustom: p.is_custom,
@@ -48,6 +51,7 @@ function toUiPermission(p: AccessPermission): PermissionItem {
 function toCustom(p: AccessPermission): CustomPermission {
   return {
     id: p.id, label: p.label, groupId: p.group_id,
+    description: p.description ?? "", parentPermissionId: p.parent_permission_id ?? "",
     endpoint: p.endpoint, method: p.method as CustomPermission["method"],
     serviceName: p.service_name, accessLabel: p.access_label, status: p.status,
     isCustom: true, createdAt: p.created_at, updatedAt: p.updated_at,
@@ -70,8 +74,10 @@ export function usePermissionRegistry() {
   const addPermission = useCallback(async (perm: Omit<CustomPermission, "isCustom" | "createdAt" | "updatedAt">) => {
     const payload = {
       id: perm.id, label: perm.label, group_id: perm.groupId, endpoint: perm.endpoint,
+      parent_permission_id: perm.parentPermissionId,
+      description: perm.description,
       method: perm.method, service_name: perm.serviceName,
-      access_label: perm.accessLabel, status: perm.status,
+      access_label: perm.accessLabel, status: perm.status, request_id: newRequestId(),
     };
     const result = await convayAuth.access<unknown>("permission_create", payload);
     const verified = await reloadAccessSnapshot();
@@ -82,10 +88,12 @@ export function usePermissionRegistry() {
     if (!existing) throw new Error("Permission not found");
     const payload = {
       id, label: patch.label ?? existing.label, group_id: patch.groupId ?? existing.group_id,
+      description: patch.description ?? existing.description ?? "",
+      parent_permission_id: patch.parentPermissionId ?? existing.parent_permission_id ?? "",
       endpoint: patch.endpoint ?? existing.endpoint, method: patch.method ?? existing.method,
       service_name: patch.serviceName ?? existing.service_name,
       access_label: patch.accessLabel ?? existing.access_label,
-      status: patch.status ?? existing.status,
+      status: patch.status ?? existing.status, request_id: newRequestId(),
     };
     const result = await convayAuth.access<unknown>("permission_update", payload);
     const verified = await reloadAccessSnapshot();
@@ -94,7 +102,7 @@ export function usePermissionRegistry() {
     });
   }, [snapshot.permissions]);
   const deleteCustomPermission = useCallback(async (id: string) => {
-    const result = await convayAuth.access<unknown>("permission_delete", { id });
+    const result = await convayAuth.access<unknown>("permission_delete", { id, request_id: newRequestId() });
     const verified = await reloadAccessSnapshot();
     requirePermissionDeletionReadback(result, verified, id);
   }, []);
@@ -102,16 +110,17 @@ export function usePermissionRegistry() {
     const existing = snapshot.permissions.find(p => p.id === id);
     if (!existing) throw new Error("Permission not found");
     const payload = {
-      id, label: existing.label, group_id: existing.group_id,
-      endpoint: patch.endpoint ?? existing.endpoint, method: patch.method ?? existing.method,
+      id, label: patch.label ?? existing.label, group_id: patch.groupId ?? existing.group_id,
+      description: patch.description ?? existing.description ?? "",
+      endpoint: existing.endpoint, method: existing.method,
       service_name: patch.serviceName ?? existing.service_name,
-      access_label: patch.accessLabel ?? existing.access_label,
-      status: patch.status ?? existing.status,
+      access_label: existing.access_label,
+      status: existing.status, request_id: newRequestId(),
     };
     const result = await convayAuth.access<unknown>("permission_update", payload);
     const verified = await reloadAccessSnapshot();
     requirePermissionMutationReadback(result, verified, {
-      ...payload, is_custom: false,
+      ...payload, parent_permission_id: existing.parent_permission_id ?? null, is_custom: false,
     });
   }, [snapshot.permissions]);
 

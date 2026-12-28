@@ -1,9 +1,11 @@
 export interface PermissionItem {
   id: string;
   label: string;
+  description?: string;
+  parentPermissionId?: string | null;
   labelKey?: string;
   endpoint?: string;
-  method?: "GET" | "POST" | "PUT" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   serviceName?: string;
   accessLabel?: "PUBLIC" | "AUTH" | "AUTHORIZE";
   status?: "Active" | "Inactive";

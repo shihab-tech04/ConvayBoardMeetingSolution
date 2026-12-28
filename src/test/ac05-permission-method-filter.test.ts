@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-  PERMISSION_METHOD_FILTER_OPTIONS, matchesPermissionMethod,
+  PERMISSION_HTTP_METHODS, PERMISSION_METHOD_FILTER_OPTIONS, matchesPermissionMethod,
 } from "../app/pages/administration-requests/permissionMethodFilter";
 
 describe("AC-05 permission catalogue method filtering", () => {
   it("lists PATCH alongside all supported HTTP methods exactly once", () => {
+    expect(PERMISSION_HTTP_METHODS).toEqual(["GET", "POST", "PUT", "PATCH", "DELETE"]);
     expect(PERMISSION_METHOD_FILTER_OPTIONS).toEqual(["All", "GET", "POST", "PUT", "PATCH", "DELETE"]);
     expect(new Set(PERMISSION_METHOD_FILTER_OPTIONS).size).toBe(PERMISSION_METHOD_FILTER_OPTIONS.length);
   });
