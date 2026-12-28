@@ -134,13 +134,25 @@ describe("regular meeting lookup and persistence safety", () => {
     expect(checkAttendancePersistenceScope(record(alpha))).toMatchObject({allowed:false,status:409});
     expect(checkAttendancePersistenceScope({payload:legacy.payload} as SqlEntity<OnlineMeeting>)).toMatchObject({allowed:false});
   });
+  it("requires exact affirmative SQL release proof for company persistence", () => {
+    const receipt = { tenantId: alpha, meetingId: "MTG-42", sessionId: "SES-42", participantId: "member-1", releaseEnabled: true };
+    const context = { meetingId: "MTG-42", sessionId: "SES-42", participantId: "member-1", receipt };
+    expect(checkAttendancePersistenceScope(record(alpha), context)).toEqual({ allowed: true });
+    for (const bad of [null, {}, { ...receipt, releaseEnabled: false }, { ...receipt, tenantId: beta },
+      { ...receipt, meetingId: "MTG-OTHER" }, { ...receipt, sessionId: "SES-OLD" }, { ...receipt, participantId: "other" }]) {
+      expect(checkAttendancePersistenceScope(record(alpha), { ...context, receipt: bad })).toMatchObject({ allowed: false });
+    }
+    expect(checkAttendancePersistenceScope(record(alpha), { ...context, meetingId: "MTG-OTHER" })).toMatchObject({ allowed: false });
+  });
   it("guards both production gateways before provider issuance or SQL writes", () => {
     const attendance = readFileSync("supabase/functions/convay-attendance/index.ts","utf8");
-    expect(edgeSource).toContain("checkAttendancePersistenceScope(meeting)");
-    expect(attendance).toContain("checkAttendancePersistenceScope(meetingRow)");
+    expect(edgeSource).toContain("checkAttendancePersistenceScope(meeting,");
+    expect(attendance).toContain("checkAttendancePersistenceScope(meetingRow,");
     expect(edgeSource).toContain("uniqueSavedMeeting(await jsonRequest");
     expect(attendance).toContain("uniqueSavedMeeting(await authorizedFetch");
-    expect(edgeSource.indexOf("checkAttendancePersistenceScope(meeting)")).toBeLessThan(edgeSource.indexOf("new AccessToken("));
-    expect(attendance.indexOf("checkAttendancePersistenceScope(meetingRow)")).toBeLessThan(attendance.indexOf('await serviceRpc<Record<string, unknown>>("convay_read_live_attendance"'));
+    expect(edgeSource.indexOf("checkAttendancePersistenceScope(meeting,")).toBeLessThan(edgeSource.indexOf("new AccessToken("));
+    expect(attendance.indexOf("checkAttendancePersistenceScope(meetingRow,")).toBeLessThan(attendance.indexOf('await serviceRpc<Record<string, unknown>>("convay_read_live_attendance"'));
+    expect(attendance.indexOf("checkAttendancePersistenceScope(meetingRow,")).toBeLessThan(attendance.indexOf("confirmedInLiveKit(meetingRow"));
+    expect(edgeSource).toContain("convay_read_live_attendance_scoped");
   });
 });

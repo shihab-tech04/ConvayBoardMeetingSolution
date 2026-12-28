@@ -88,11 +88,24 @@ export function uniqueSavedMeeting(rows: SavedMeetingRow[], requestedId: string)
   }
   return meeting;
 }
-/** Until the privileged attendance RPCs are tenant scoped, do not allow a
- * tenant-owned media session to enter a legacy persistence boundary. */
-export function checkAttendancePersistenceScope(meeting: SqlEntity<OnlineMeeting>): AdmissionDecision {
-  if (meeting.tenant_id !== null) {
-    return { allowed: false, status: 409, error: "Company live attendance is not yet available." };
+/** A company room or attendance command requires an exact affirmative SQL
+ * readback. The proof is obtained server-side after the authenticated registry
+ * and actor checks; absence, stale identity, or a disabled gate denies access.
+ * Null-tenant legacy traffic retains its existing path. */
+export function checkAttendancePersistenceScope(
+  meeting: SqlEntity<OnlineMeeting>, company?: { meetingId: string; sessionId: string; participantId: string; receipt: unknown },
+): AdmissionDecision {
+  if (meeting.tenant_id === null) return { allowed: true };
+  if (typeof meeting.tenant_id !== "string" || !canonicalUuid.test(meeting.tenant_id)) {
+    return { allowed: false, status: 403, error: "Meeting tenant authorization is unavailable." };
   }
-  return { allowed: true };
+  const canonicalMeetingId = meeting.payload.meeting_id ?? meeting.payload.id;
+  const r = company?.receipt;
+  if (company && canonicalMeetingId === company.meetingId && r && typeof r === "object" && !Array.isArray(r)) {
+    const proof = r as Record<string, unknown>;
+    if (proof.tenantId === meeting.tenant_id && proof.meetingId === company.meetingId
+        && proof.sessionId === company.sessionId && proof.participantId === company.participantId
+        && proof.releaseEnabled === true) return { allowed: true };
+  }
+  return { allowed: false, status: 409, error: "Company live attendance is not enabled for this session." };
 }

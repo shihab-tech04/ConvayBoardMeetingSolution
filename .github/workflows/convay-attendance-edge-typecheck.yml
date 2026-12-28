@@ -4,7 +4,8 @@ on:
     branches: [main]
     paths:
       - 'supabase/functions/convay-attendance/**'
-      - 'supabase/functions/convay-livekit/tenantScope.ts'
+      - 'supabase/functions/convay-livekit/**'
+      - 'supabase/functions/convay-voting/**'
       - '.github/workflows/convay-attendance-edge-typecheck.yml'
   workflow_dispatch:
 permissions:
@@ -22,3 +23,7 @@ jobs:
           deno-version: v2.x
       - name: Typecheck attendance gateway with its actual runtime types
         run: deno check --no-lock --node-modules-dir=auto --config supabase/functions/convay-attendance/deno.json supabase/functions/convay-attendance/index.ts
+      - name: Typecheck coordinated LiveKit and voting gateways
+        run: |
+          deno check --no-lock --node-modules-dir=auto --config supabase/functions/convay-livekit/deno.json supabase/functions/convay-livekit/index.ts
+          deno check --no-lock --node-modules-dir=auto supabase/functions/convay-voting/index.ts

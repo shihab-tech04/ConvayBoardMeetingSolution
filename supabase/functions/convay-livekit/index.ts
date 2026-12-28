@@ -13,6 +13,7 @@ const MAX_LIVEKIT_PARTICIPANTS = 4;
 const EMPTY_ROOM_TIMEOUT_SECONDS = 600;
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_KEY = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const origins = new Set(["https://shihab-tech04.github.io", "http://localhost:5173", "http://127.0.0.1:5173"]);
 function headers(req: Request): Headers {
   const h = new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store", Vary: "Origin" });
@@ -103,8 +104,6 @@ Deno.serve(async req => {
     // columns as a second boundary before granting any provider token.
     const scope = checkLiveKitTenantScope(meeting, [...links, ...sessions]);
     if (!scope.allowed) return response(req, scope.status, { error: scope.error });
-    const persistence = checkAttendancePersistenceScope(meeting);
-    if (!persistence.allowed) return response(req, persistence.status, { error: persistence.error });
     // SQL attendance requires exactly one active or paused session.
     // Do not issue provider credentials for contradictory live-session records.
     const activeSessions = sessions.filter(item => item.payload?.session_status === "active" || item.payload?.session_status === "paused");
@@ -117,6 +116,22 @@ Deno.serve(async req => {
     };
     const decision = checkOnlineAdmission(admission);
     if (!decision.allowed) return response(req, decision.status, { error: decision.error });
+    // Gate company LiveKit tokens on the same authenticated SQL attendance
+    // boundary. SQL must prove the exact actor, company and current session.
+    let proof: unknown = null;
+    if (meeting.tenant_id !== null && SERVICE_KEY && typeof session.id === "string") {
+      const verified = await fetch(SUPABASE_URL + "/rest/v1/rpc/convay_read_live_attendance_scoped", {
+        method: "POST", cache: "no-store",
+        headers: { apikey: SERVICE_KEY, Authorization: "Bearer " + SERVICE_KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ p_actor_id: user.id, p_meeting_id: canonicalMeetingId, p_participant_id: user.id,
+          p_tenant_id: meeting.tenant_id, p_session_id: session.id }),
+      });
+      if (verified.ok) proof = await verified.json();
+    }
+    const persistence = checkAttendancePersistenceScope(meeting, typeof session.id === "string" ? {
+      meetingId: canonicalMeetingId, sessionId: session.id, participantId: user.id, receipt: proof,
+    } : undefined);
+    if (!persistence.allowed) return response(req, persistence.status, { error: persistence.error });
     const canPublishMedia = canPublishOnlineMeeting(admission);
 
     const url = Deno.env.get("LIVEKIT_URL");
