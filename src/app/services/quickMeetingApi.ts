@@ -6,7 +6,8 @@ export interface QuickMeetingCreated {
   meetingId: string;
   title: string;
   expiresAt: string;
-  shareToken: string;
+  shareToken: string | null;
+  recovered?: boolean;
   capacity: number;
 }
 
@@ -19,6 +20,7 @@ export interface QuickMeetingState {
   admissionLocked: boolean;
   capacity: number;
   onlineCount: number;
+  unconfirmedCount?: number;
   shareLink: { available: boolean; expiresAt: string } | null;
   participants: Array<{
     identity: string;
@@ -72,8 +74,8 @@ async function guestCall<T>(action: string, payload: Json): Promise<T> {
 }
 
 export const quickMeetingApi = {
-  create(title?: string) {
-    return hostCall<QuickMeetingCreated>("create", title ? { title } : {});
+  create(title?: string, requestId?: string) {
+    return hostCall<QuickMeetingCreated>("create", { ...(title ? { title } : {}), ...(requestId ? { requestId } : {}) });
   },
   state(meetingId: string) {
     return hostCall<QuickMeetingState>("state", { meetingId });
@@ -97,7 +99,7 @@ export const quickMeetingApi = {
     return hostCall<{ revoked: boolean; guestCleanupConfirmed: boolean }>("revoke-link", { meetingId });
   },
   removeGuest(meetingId: string, identity: string) {
-    return hostCall<{ removed: boolean }>("remove-guest", { meetingId, identity });
+    return hostCall<{ removed: boolean; cleanupConfirmed: boolean }>("remove-guest", { meetingId, identity });
   },
   end(meetingId: string) {
     return hostCall<{ ended: boolean; cleanupConfirmed: boolean }>("end", { meetingId });

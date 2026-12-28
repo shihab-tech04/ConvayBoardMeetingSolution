@@ -997,6 +997,10 @@ export function GeneratedTablePage({ cfg, drawerFields, wrapTitle }: GeneratedTa
             <p className="table-page__desc">{resolvedDesc}</p>
           </div>
           <div className="table-page__actions">
+            {cfg.secondaryHeaderAction && (
+              <Button type="button" variant="secondary" size="lg" leadingIcon={cfg.secondaryHeaderAction.icon}
+                onClick={cfg.secondaryHeaderAction.onClick}>{cfg.secondaryHeaderAction.label}</Button>
+            )}
             {cfg.entryBtn && (
               <Button type="button" variant="primary" size="lg" leadingIcon={Plus} disabled={Boolean(cfg.dataLoading || cfg.dataError)} onClick={() => { cancelDraftResume(); cfg.onEntryBtnClick ? cfg.onEntryBtnClick() : setModal("entry"); }}>{cfg.entryBtn}</Button>
             )}

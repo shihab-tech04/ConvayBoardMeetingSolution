@@ -35,6 +35,9 @@ import { normalizeDraftRelationships } from "./draftRelationshipPayload";
 import { buildMeetingDocumentPlan } from "./meetingDocumentPlan";
 import { readDraftWizardStep } from "../../components/forms/draftWizardStep";
 import { readAccessSnapshot, hasAccess, useAccessSnapshot } from "../../services/supabase/convayAccess";
+import { QUICK_MEETINGS_RELEASED } from "../../services/liveMeetingReleaseGate";
+import { useQuickMeetingCopy } from "../meetings/quickMeetingCopy";
+import { canShowQuickMeetingLaunch } from "../meetings/quickMeetingAccess";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { deleteDraftMeeting, loadDraftDeletionSnapshot } from "./meetingDraftDeletion";
 import {
@@ -271,6 +274,7 @@ function extractPlanningMetadataFields(
 }
 
 export function OnlineReturnRegisterPage() {
+  const quickMeetingText = useQuickMeetingCopy();
   const navigate = useNavigate();
   const currentUser = useCurrentUser();
   const templateAccess = useAccessSnapshot();
@@ -1265,6 +1269,9 @@ export function OnlineReturnRegisterPage() {
     rows: tableRows,
     kpis,
     entryBtn:      "Create Meeting",
+    secondaryHeaderAction: canShowQuickMeetingLaunch(QUICK_MEETINGS_RELEASED, templateAccess)
+      ? { label: quickMeetingText("Quick Meeting"), icon: Video, onClick: () => navigate("/meetings/quick-meeting") }
+      : undefined,
     onEntryBtnClick: () => setTemplateSelectOpen(true),
     awaitCreateSave: true,
     fullPageModal:   true,

@@ -30,6 +30,9 @@ interface Props {
   onCamChange: (on: boolean) => void;
   onSharingChange: (on: boolean) => void;
   onPresence: (connected: boolean, identity?: string) => void;
+  /** Quick rooms must acknowledge attendance before exposing connected media. */
+  confirmPresence?: (identity: string) => Promise<void>;
+  translate?: (text: string) => string;
   requestAdmission?: (meetingId: string) => Promise<Response | {
     serverUrl?: string;
     participantToken?: string;
@@ -48,7 +51,8 @@ function savedMeetingAdmission(meetingId: string) {
   });
 }
 
-function MemberTile({ member, local, refresh, compact = false }: { member: any; local: boolean; refresh: number; compact?: boolean }) {
+const identityText = (text: string) => text;
+function MemberTile({ member, local, refresh, compact = false, translate = identityText }: { member: any; local: boolean; refresh: number; compact?: boolean; translate?: (text: string) => string }) {
   const video = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const attached: Array<{ publication: any; element: HTMLMediaElement }> = [];
@@ -82,9 +86,9 @@ function MemberTile({ member, local, refresh, compact = false }: { member: any; 
   const camera = member.isCameraEnabled || member.isScreenShareEnabled;
   return <article aria-label={name + " connected"} style={{ minHeight: compact ? 96 : 160, height: "100%", background: "#111827", borderRadius: 10, position: "relative", overflow: "hidden", border: "1px solid #334155" }}>
     <div ref={video} style={{ position: "absolute", inset: 0 }} />
-    {!camera && <span style={{ position: "absolute", top: "45%", width: "100%", textAlign: "center", color: "#cbd5e1" }}>Camera off</span>}
+    {!camera && <span style={{ position: "absolute", top: "45%", width: "100%", textAlign: "center", color: "#cbd5e1" }}>{translate("Camera off")}</span>}
     <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, background: "#020617dd", color: "#fff", padding: "0.35rem 0.6rem", fontSize: 12 }}>
-      {name}{local ? " (You)" : ""} · {member.isMicrophoneEnabled ? "Mic on" : "Muted"}
+      {name}{local ? ` (${translate("You")})` : ""} · {translate(member.isMicrophoneEnabled ? "Mic on" : "Muted")}
     </div>
   </article>;
 }
@@ -118,7 +122,7 @@ function RemoteAudioTracks({ member, refresh }: { member: any; refresh: number }
 
 export function LiveMeetingMedia({
   meetingId, micOn, camOn, sharing, onMicChange, onCamChange, onSharingChange,
-  onPresence, requestAdmission, onParticipants, initialMicDeviceId, initialCameraDeviceId, layout = "gallery",
+  onPresence, confirmPresence, requestAdmission, onParticipants, initialMicDeviceId, initialCameraDeviceId, layout = "gallery", translate = identityText,
 }: Props) {
   const [room, setRoom] = useState<any | null>(null);
   const [status, setStatus] = useState("Connecting");
@@ -134,14 +138,64 @@ export function LiveMeetingMedia({
   // Serialize provider publish/unpublish commands across rapid share toggles.
   const shareOperations = useRef<Promise<void>>(Promise.resolve());
   const currentProviderRoom = useRef<any | null>(null);
-  const callbacks = useRef({ onPresence, onMicChange, onCamChange, onSharingChange, requestAdmission, onParticipants });
-  callbacks.current = { onPresence, onMicChange, onCamChange, onSharingChange, requestAdmission, onParticipants };
+  const callbacks = useRef({ onPresence, confirmPresence, onMicChange, onCamChange, onSharingChange, requestAdmission, onParticipants });
+  callbacks.current = { onPresence, confirmPresence, onMicChange, onCamChange, onSharingChange, requestAdmission, onParticipants };
 
   useEffect(() => {
     let ended = false;
     let nextRoom: any = null;
     let connected = false;
     let terminal = false;
+    let mediaConnected = false;
+    let confirmationGeneration = 0;
+    // Keep the departure callback bound to this room even if navigation changes props.
+    const presenceForRoom = callbacks.current.onPresence;
+    const confirmForRoom = callbacks.current.confirmPresence;
+    const depart = () => {
+      if (!mediaConnected) return;
+      mediaConnected = false;
+      presenceForRoom(false, nextRoom?.localParticipant?.identity);
+    };
+    const disconnect = async () => {
+      if (nextRoom) {
+        try { await nextRoom.disconnect(); } catch { /* Preserve the original failure. */ }
+      }
+      depart();
+    };
+    const confirmConnected = async () => {
+      const generation = ++confirmationGeneration;
+      const identity = String(nextRoom?.localParticipant?.identity ?? "");
+      mediaConnected = true;
+      try {
+        if (confirmForRoom) {
+          if (!identity) throw new Error("Meeting attendance could not be confirmed.");
+          setStatus("Confirming attendance");
+          await confirmForRoom(identity);
+        }
+        if (ended || terminal || generation !== confirmationGeneration) {
+          await disconnect();
+          // A late confirmation can have committed after the first departure.
+          if (confirmForRoom && identity) presenceForRoom(false, identity);
+          return;
+        }
+        connected = true;
+        currentProviderRoom.current = nextRoom;
+        setRoom(nextRoom);
+        setStatus("Connected");
+        setAudioPlaybackBlocked(nextRoom.canPlaybackAudio === false);
+        if (!confirmForRoom) callbacks.current.onPresence(true, identity);
+      } catch (cause) {
+        if (!ended && !terminal && generation === confirmationGeneration) {
+          terminal = true;
+          currentProviderRoom.current = null;
+          setRoom(null);
+          callbacks.current.onParticipants?.([]);
+          setError(cause instanceof Error ? cause.message : "Meeting attendance could not be confirmed.");
+          setStatus("Disconnected");
+        }
+        await disconnect();
+      }
+    };
     currentProviderRoom.current = null;
     setRoom(null);
     setAudioUnlockBusy(false);
@@ -150,7 +204,7 @@ export function LiveMeetingMedia({
     setAudioPlaybackBlocked(false);
     setActiveSpeakerIdentity(null);
     const render = () => {
-      if (ended || terminal) return;
+      if (ended || terminal || (confirmForRoom && !connected)) return;
       setRefresh(n => n + 1);
       const members = nextRoom ? [nextRoom.localParticipant, ...nextRoom.remoteParticipants.values()] : [];
       callbacks.current.onParticipants?.(members.map((member: any) => ({
@@ -215,11 +269,27 @@ export function LiveMeetingMedia({
         });
         nextRoom.on(sdk.RoomEvent.Reconnecting, () => {
           if (ended || terminal) return;
+          confirmationGeneration++;
+          if (confirmForRoom) {
+            connected = false;
+            currentProviderRoom.current = null;
+            setRoom(null);
+            callbacks.current.onParticipants?.([]);
+            callbacks.current.onMicChange(false);
+            callbacks.current.onCamChange(false);
+            void nextRoom.localParticipant.setMicrophoneEnabled(false).catch(() => {});
+            void nextRoom.localParticipant.setCameraEnabled(false).catch(() => {});
+            void nextRoom.localParticipant.setScreenShareEnabled(false).catch(() => {});
+          }
           setStatus("Reconnecting");
           callbacks.current.onSharingChange(false);
         });
         nextRoom.on(sdk.RoomEvent.Reconnected, () => {
           if (ended || terminal) return;
+          if (confirmForRoom) {
+            void confirmConnected().then(render);
+            return;
+          }
           if (!connected) {
             connected = true;
             callbacks.current.onPresence(true, nextRoom?.localParticipant?.identity);
@@ -240,16 +310,13 @@ export function LiveMeetingMedia({
           setActiveSpeakerIdentity(null);
           // Publishing ends when the provider disconnects, regardless of UI intent.
           callbacks.current.onSharingChange(false);
-          if (connected) { connected = false; callbacks.current.onPresence(false, nextRoom?.localParticipant?.identity); }
+          confirmationGeneration++;
+          connected = false;
+          depart();
         });
         await nextRoom.connect(access.serverUrl, access.participantToken);
         if (ended || terminal) { void nextRoom.disconnect(); return; }
-        connected = true;
-        currentProviderRoom.current = nextRoom;
-        setRoom(nextRoom);
-        setStatus("Connected");
-        setAudioPlaybackBlocked(nextRoom.canPlaybackAudio === false);
-        callbacks.current.onPresence(true, nextRoom.localParticipant.identity);
+        await confirmConnected();
         render();
       } catch (cause) {
         if (!ended && !terminal) { setError(cause instanceof Error ? cause.message : "Unable to connect"); setStatus("Disconnected"); }
@@ -258,11 +325,12 @@ export function LiveMeetingMedia({
     })();
     return () => {
       ended = true;
+      confirmationGeneration++;
       if (currentProviderRoom.current === nextRoom) currentProviderRoom.current = null;
       // Stop rendering a presentation immediately on unmount/room switch.
       if (connected) callbacks.current.onSharingChange(false);
-      if (nextRoom) void nextRoom.disconnect();
-      if (connected) { connected = false; callbacks.current.onPresence(false, nextRoom.localParticipant?.identity); }
+      connected = false;
+      void disconnect();
     };
   }, [meetingId, attempt]);
 
@@ -366,38 +434,38 @@ export function LiveMeetingMedia({
   }
   return <section className="convay-live-media" aria-label="Connected meeting participants" style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, gap: 8, overflowY: "auto" }}>
     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, fontSize: 12, color: "#cbd5e1" }}>
-      <span role="status">{status}</span><span>{status === "Connected" ? members.length : 0} online</span>
+      <span role="status">{translate(status)}</span><span>{status === "Connected" ? members.length : 0} {translate("online")}</span>
       {room && <>
-        <select aria-label="Microphone device" defaultValue={initialMicDeviceId ?? ""} onChange={e => { void selectDevice("audioinput", e.target.value); }}><option value="">Microphone</option>{devices.filter(d => d.kind === "audioinput").map(d => <option key={d.deviceId} value={d.deviceId}>{d.label || "Microphone device"}</option>)}</select>
-        <select aria-label="Camera device" defaultValue={initialCameraDeviceId ?? ""} onChange={e => { void selectDevice("videoinput", e.target.value); }}><option value="">Camera</option>{devices.filter(d => d.kind === "videoinput").map(d => <option key={d.deviceId} value={d.deviceId}>{d.label || "Camera device"}</option>)}</select>
+        <select aria-label={translate("Microphone device")} defaultValue={initialMicDeviceId ?? ""} onChange={e => { void selectDevice("audioinput", e.target.value); }}><option value="">{translate("Microphone")}</option>{devices.filter(d => d.kind === "audioinput").map(d => <option key={d.deviceId} value={d.deviceId}>{d.label || translate("Microphone device")}</option>)}</select>
+        <select aria-label={translate("Camera device")} defaultValue={initialCameraDeviceId ?? ""} onChange={e => { void selectDevice("videoinput", e.target.value); }}><option value="">{translate("Camera")}</option>{devices.filter(d => d.kind === "videoinput").map(d => <option key={d.deviceId} value={d.deviceId}>{d.label || "Camera device"}</option>)}</select>
       </>}
-      {status === "Disconnected" && <button type="button" onClick={() => { setRoom(null); setAttempt(n => n + 1); }}>Rejoin</button>}
+      {status === "Disconnected" && <button type="button" onClick={() => { setRoom(null); setAttempt(n => n + 1); }}>{translate("Rejoin")}</button>}
     </div>
     {status === "Connected" && audioPlaybackBlocked && (
       <div role="status" aria-live="polite" style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", padding: "0.55rem 0.7rem", borderRadius: 8, border: "1px solid #a16207", background: "#422006", color: "#fef3c7", fontSize: 13 }}>
-        <span>Incoming meeting audio is blocked by your browser.</span>
-        <button type="button" aria-label="Enable incoming meeting audio" disabled={audioUnlockBusy} onClick={() => { void enableIncomingAudio(); }}
+        <span>{translate("Incoming meeting audio is blocked by your browser.")}</span>
+        <button type="button" aria-label={translate("Enable incoming meeting audio")} disabled={audioUnlockBusy} onClick={() => { void enableIncomingAudio(); }}
           style={{ minHeight: 38, padding: "0.4rem 0.75rem", color: "#111827", background: "#fbbf24", border: "none", borderRadius: 6, cursor: audioUnlockBusy ? "wait" : "pointer", fontWeight: 650 }}>
-          {audioUnlockBusy ? "Enabling audio…" : "Enable Audio"}
+          {translate(audioUnlockBusy ? "Enabling audio…" : "Enable Audio")}
         </button>
       </div>
     )}
-    {error && <p role="alert" style={{ color: "#fca5a5" }}>{error}</p>}
+    {error && <p role="alert" style={{ color: "#fca5a5" }}>{translate(error)}</p>}
     {room && members.filter((member: any) => member !== room.localParticipant).map((member: any) =>
       <RemoteAudioTracks key={member.identity} member={member} refresh={refresh} />)}
     {status === "Connected" && (layout === "speaker" && focusedMember
       ? <div role="region" aria-label="Live speaker layout" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: 8, overflow: "hidden" }}>
           <div style={{ flex: 1, minHeight: 160 }}>
-            <MemberTile key={focusedMember.identity} member={focusedMember} local={room.localParticipant === focusedMember} refresh={refresh} />
+            <MemberTile key={focusedMember.identity} member={focusedMember} local={room.localParticipant === focusedMember} refresh={refresh} translate={translate} />
           </div>
           {otherMembers.length > 0 && <div style={{ display: "flex", gap: 8, flex: "none", height: 112, overflowX: "auto", paddingBottom: 4 }}>
             {otherMembers.map((member: any) => <div key={member.identity} style={{ width: 170, minWidth: 145, height: "100%" }}>
-              <MemberTile member={member} local={room.localParticipant === member} refresh={refresh} compact />
+              <MemberTile member={member} local={room.localParticipant === member} refresh={refresh} compact translate={translate} />
             </div>)}
           </div>}
         </div>
       : <div className="convay-live-media-gallery" role="region" aria-label="Live gallery layout" style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "grid", gap: 8, gridTemplateColumns: "repeat(auto-fit, minmax(min(220px, 100%), 1fr))", alignContent: "start" }}>
-          {members.map((member: any) => <MemberTile key={member.identity} member={member} local={room.localParticipant === member} refresh={refresh} />)}
+          {members.map((member: any) => <MemberTile key={member.identity} member={member} local={room.localParticipant === member} refresh={refresh} translate={translate} />)}
         </div>
     )}
   </section>;

@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { AccessToken, RoomServiceClient } from "npm:livekit-server-sdk@2.19.2";
+import { confirmQuickMedia } from "./quickMediaConfirmation.ts";
 import {
   canCreateQuickMeeting,
   checkQuickGuestAdmission,
@@ -9,6 +10,8 @@ import {
   quickAdmissionPatchQuery,
   confirmsQuickAdmissionChange,
   quickMeetingTokenLifetimeSeconds,
+  quickCreationRoomName,
+  quickProviderParticipantAllowed,
   normalizeQuickParticipantName,
   type QuickMeetingAccessRecord,
   type QuickMeetingLinkAccessRecord,
@@ -42,6 +45,7 @@ type QuickMeetingRow = QuickMeetingAccessRecord & {
   created_at: string;
   ended_at: string | null;
   tenant_id: string | null;
+  provider_cleanup_pending?: boolean;
 };
 type QuickLinkRow = QuickMeetingLinkAccessRecord & {
   id: string;
@@ -61,7 +65,7 @@ type AttendanceRow = {
   left_at: string | null;
   join_count: number;
 };
-type LiveParticipant = { identity: string; name?: string; joinedAt?: number | string };
+type LiveParticipant = { identity: string; name?: string; joinedAt?: number | string | bigint };
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -251,6 +255,19 @@ async function meetingById(id: string): Promise<QuickMeetingRow | null> {
   return (await serviceJson<QuickMeetingRow[]>(`/rest/v1/convay_quick_meetings?${query}`))[0] ?? null;
 }
 
+async function createdByRequest(ownerId: string, roomName: string): Promise<QuickMeetingRow | null> {
+  const query = new URLSearchParams({
+    select: "id,owner_id,tenant_id,title,meeting_kind,access_mode,status,room_name,admission_locked,max_participants,created_at,expires_at,ended_at",
+    owner_id: `eq.${ownerId}`, room_name: `eq.${roomName}`, limit: "1",
+  });
+  return (await serviceJson<QuickMeetingRow[]>(`/rest/v1/convay_quick_meetings?${query}`))[0] ?? null;
+}
+
+function recoveredCreation(meeting: QuickMeetingRow): JsonObject {
+  return { meetingId: meeting.id, title: meeting.title, expiresAt: meeting.expires_at,
+    capacity: meeting.max_participants, shareToken: null, recovered: true };
+}
+
 async function assertMeetingOwnerScope(meeting: QuickMeetingRow): Promise<void> {
   if (!Object.prototype.hasOwnProperty.call(meeting, "tenant_id")) {
     throw new HttpError(503, "Quick Meeting company scope is unavailable.");
@@ -314,6 +331,15 @@ async function ensureLiveRoom(meeting: QuickMeetingRow) {
 
 async function closeLiveRoom(roomName: string): Promise<boolean> {
   const service = roomService();
+  // Ask the provider to revoke known participant tokens before deleting the room.
+  // Revocation support depends on the configured LiveKit deployment.
+  try {
+    const participants = await service.listParticipants(roomName) as unknown as LiveParticipant[];
+    for (const participant of participants) {
+      try { await service.removeParticipant(roomName, participant.identity, { revokeTokenTs: BigInt(Math.floor(Date.now() / 1000) + 1) }); }
+      catch { /* Room deletion below still disconnects participants. */ }
+    }
+  } catch { /* The room may already be absent. */ }
   try { await service.deleteRoom(roomName); } catch { /* Verify state below; the room may already be gone. */ }
   try {
     if (!(await service.listRooms([roomName])).some(room => room.name === roomName)) return true;
@@ -325,6 +351,146 @@ async function closeLiveRoom(roomName: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+async function removeProviderIdentity(meeting: QuickMeetingRow, identity: string): Promise<boolean> {
+  try {
+    const service = roomService();
+    try {
+      await service.removeParticipant(meeting.room_name, identity, { revokeTokenTs: BigInt(Math.floor(Date.now() / 1000) + 1) });
+    } catch { /* A disconnected participant may already be absent. */ }
+    return !(await allRoomParticipants(meeting)).some(participant => participant.identity === identity);
+  } catch { return false; }
+}
+
+async function finishEndedCleanup(meeting: QuickMeetingRow): Promise<boolean> {
+  const confirmed = await closeLiveRoom(meeting.room_name);
+  if (!confirmed) return false;
+  const attendance = new URLSearchParams({ meeting_id: `eq.${meeting.id}`, left_at: "is.null" });
+  await serviceJson(`/rest/v1/convay_quick_meeting_attendance?${attendance}`, {
+    method: "PATCH", headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ left_at: new Date().toISOString() }),
+  });
+  const query = new URLSearchParams({ id: `eq.${meeting.id}`, status: "eq.ended" });
+  await serviceJson(`/rest/v1/convay_quick_meetings?${query}`, {
+    method: "PATCH", headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ provider_cleanup_pending: false }),
+  });
+  return true;
+}
+
+async function reconcileActiveRoom(meeting: QuickMeetingRow): Promise<void> {
+  let participants = await allRoomParticipants(meeting);
+  if (!participants.length) return;
+  try {
+    await assertMeetingOwnerScope(meeting);
+  } catch (cause) {
+    if (cause instanceof HttpError && cause.status === 403) {
+      await closeLiveRoom(meeting.room_name);
+      return;
+    }
+    throw cause;
+  }
+  const byMeeting = `eq.${meeting.id}`;
+  const identities = participants.map(item => item.identity)
+    .filter(identity => /^(qh|qg)-[0-9a-f]{48}$/.test(identity));
+  const byIdentity = `in.(${identities.length ? identities.join(",") : "invalid"})`;
+  const [attendance, links, removals, admissions] = await Promise.all([
+    serviceJson<AttendanceRow[]>(`/rest/v1/convay_quick_meeting_attendance?${new URLSearchParams({
+      select: "livekit_identity,participant_kind,share_link_id", meeting_id: byMeeting, livekit_identity: byIdentity,
+    })}`),
+    serviceJson<Array<{ id: string; expires_at: string; revoked_at: string | null }>>(
+      `/rest/v1/convay_quick_meeting_links?${new URLSearchParams({
+        select: "id,expires_at,revoked_at", meeting_id: byMeeting, revoked_at: "is.null",
+      })}`,
+    ),
+    serviceJson<Array<{ livekit_identity: string }>>(
+      `/rest/v1/convay_quick_meeting_removed_guests?${new URLSearchParams({
+        select: "livekit_identity", meeting_id: byMeeting, livekit_identity: byIdentity,
+      })}`,
+    ),
+    serviceJson<Array<{ livekit_identity: string; share_link_id: string | null; expires_at: string }>>(
+      `/rest/v1/convay_quick_meeting_admissions?${new URLSearchParams({
+        select: "livekit_identity,share_link_id,expires_at", meeting_id: byMeeting, livekit_identity: byIdentity,
+      })}`,
+    ),
+  ]);
+  const expectedHost = await opaque("host", `${meeting.id}:${meeting.owner_id}`);
+  const now = Date.now();
+  for (const participant of participants) {
+    const row = attendance.find(item => item.livekit_identity === participant.identity);
+    const admission = admissions.find(item => item.livekit_identity === participant.identity && Date.parse(item.expires_at) > now);
+    const host = participant.identity.startsWith("qh-");
+    const guest = participant.identity.startsWith("qg-");
+    const linkId = row?.share_link_id ?? admission?.share_link_id;
+    const linkValid = !!linkId && links.some(link =>
+      link.id === linkId && !link.revoked_at && Date.parse(link.expires_at) > now);
+    const allowed = (host || guest) && quickProviderParticipantAllowed({
+      known: !!row && row.participant_kind === (host ? "host" : "guest"),
+      reserved: !!admission,
+      linkValid, removed: removals.some(item => item.livekit_identity === participant.identity),
+      host, expectedHost: participant.identity === expectedHost, locked: meeting.admission_locked,
+      joinedAt: participant.joinedAt, now,
+    });
+    if (!allowed && await removeProviderIdentity(meeting, participant.identity)) {
+      await postRpc("convay_mark_quick_attendance_left", {
+        p_meeting_id: meeting.id, p_livekit_identity: participant.identity,
+      });
+    }
+  }
+}
+
+async function cleanupTick(req: Request): Promise<JsonObject> {
+  requireConfig();
+  const key = req.headers.get("x-convay-quick-cleanup-key") ?? "";
+  if (key.length !== 72 || await postRpc<boolean>("convay_quick_cleanup_authorized", { p_key: key }) !== true) {
+    throw new HttpError(403, "Quick Meeting cleanup is not authorized.");
+  }
+  const now = new Date().toISOString();
+  const due = new Date(Date.now() - 45_000).toISOString();
+  const recent = new Date(Date.now() - 11 * 60_000).toISOString();
+  const select = "id,owner_id,tenant_id,title,meeting_kind,access_mode,status,room_name,admission_locked,max_participants,created_at,expires_at,ended_at,provider_cleanup_pending";
+  // Expiry gets its own batch so active-room reconciliation cannot starve it.
+  const expired = await serviceJson<QuickMeetingRow[]>(`/rest/v1/convay_quick_meetings?${new URLSearchParams({
+    select, status: "eq.active", expires_at: `lte.${now}`, order: "expires_at.asc", limit: "20",
+  })}`);
+  const dueRows = await serviceJson<QuickMeetingRow[]>(`/rest/v1/convay_quick_meetings?${new URLSearchParams({
+    select,
+    or: `(status.eq.active,provider_cleanup_pending.eq.true,and(status.eq.ended,ended_at.gt.${recent}))`,
+    order: "provider_checked_at.asc.nullsfirst,id.asc", limit: "40",
+    and: `(or(provider_checked_at.is.null,provider_checked_at.lt.${due}))`,
+  })}`);
+  const meetings = [...expired, ...dueRows.filter(row => !expired.some(item => item.id === row.id))];
+  let checked = 0;
+  let failed = 0;
+  let cursor = 0;
+  async function worker() {
+    while (cursor < meetings.length) {
+      const meeting = meetings[cursor++];
+      try {
+        if (meeting.status === "active" && !isQuickMeetingActive(meeting)) {
+          await postRpc("convay_end_quick_meeting", { p_meeting_id: meeting.id, p_owner_id: meeting.owner_id });
+          if (!await finishEndedCleanup(meeting)) throw new Error("Cleanup not confirmed.");
+        } else if (meeting.status === "ended") {
+          if (!await finishEndedCleanup(meeting)) throw new Error("Cleanup not confirmed.");
+        } else {
+          await reconcileActiveRoom(meeting);
+        }
+        checked++;
+      } catch { failed++; }
+      finally {
+        const query = new URLSearchParams({ id: `eq.${meeting.id}` });
+        try {
+          await serviceJson(`/rest/v1/convay_quick_meetings?${query}`, {
+            method: "PATCH", headers: { Prefer: "return=minimal" },
+            body: JSON.stringify({ provider_checked_at: new Date().toISOString() }),
+          });
+        } catch { /* The next tick retries the row. */ }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: 4 }, worker));
+  return { checked, failed };
 }
 
 async function issueRoomToken(
@@ -344,8 +510,10 @@ async function issueRoomToken(
   token.addGrant({
     roomJoin: true,
     room: meeting.room_name,
-    canPublish: true,
-    canSubscribe: true,
+    // A minted token alone must not grant media access. Confirmation promotes
+    // this participant only after the serialized SQL attendance check.
+    canPublish: false,
+    canSubscribe: false,
     canPublishData: false,
     roomAdmin: false,
     roomCreate: false,
@@ -378,6 +546,47 @@ async function recordJoin(
     p_display_name: name,
     p_share_link_id: shareLinkId,
   });
+}
+
+async function confirmAndEnableMedia(
+  meeting: QuickMeetingRow, identity: string, kind: "host" | "guest",
+  userId: string | null, name: string, linkId: string | null,
+): Promise<void> {
+  await confirmQuickMedia({
+    verifyPresence: async () => {
+      if (!await hasRoomIdentity(await allRoomParticipants(meeting), identity)) {
+        throw new HttpError(409, "LiveKit has not confirmed your connection yet.");
+      }
+    },
+    recordAttendance: async () => { await recordJoin(meeting, identity, kind, userId, name, linkId); },
+    enableMedia: async () => {
+      const participant = await roomService().updateParticipant(meeting.room_name, identity, {
+        permission: { canPublish: true, canSubscribe: true, canPublishData: false, canUpdateMetadata: false },
+      });
+      if (!participant.permission?.canPublish || !participant.permission?.canSubscribe) {
+        throw new HttpError(503, "The meeting service could not confirm media access.");
+      }
+    },
+    disconnect: () => removeProviderIdentity(meeting, identity),
+    markLeft: async () => {
+      await postRpc("convay_mark_quick_attendance_left", {
+        p_meeting_id: meeting.id, p_livekit_identity: identity,
+      });
+    },
+  });
+}
+
+/** An authenticated owner who lost hosting permission can still be disconnected. */
+async function cleanupDeniedHost(req: Request, body: JsonObject): Promise<void> {
+  try {
+    const user = await authenticatedJson<{ id?: string }>("/auth/v1/user", accessToken(req));
+    const meeting = await meetingById(cleanMeetingId(body.meetingId));
+    if (!user.id || !meeting || meeting.owner_id !== user.id || meeting.meeting_kind !== "quick") return;
+    const identity = await opaque("host", `${meeting.id}:${user.id}`);
+    if (await removeProviderIdentity(meeting, identity)) {
+      await postRpc("convay_mark_quick_attendance_left", { p_meeting_id: meeting.id, p_livekit_identity: identity });
+    }
+  } catch { /* Preserve the authorization or confirmation failure. */ }
 }
 
 /** A removed guest cannot mint a fresh token for the same link/session identity. */
@@ -438,7 +647,7 @@ async function removeGuestsForRevokedLink(meeting: QuickMeetingRow): Promise<boo
   const service = roomService();
   let confirmed = true;
   for (const participant of guests) {
-    try { await service.removeParticipant(meeting.room_name, participant.identity); }
+    try { await service.removeParticipant(meeting.room_name, participant.identity, { revokeTokenTs: BigInt(Math.floor(Date.now() / 1000) + 1) }); }
     catch { /* Room may have already disconnected this participant. */ }
     try { await markLeftAfterPresenceCheck(meeting, participant.identity); }
     catch { confirmed = false; }
@@ -466,13 +675,23 @@ async function hostAction(req: Request, body: JsonObject): Promise<JsonObject> {
       throw new HttpError(400, "Meeting title must contain 2-80 characters.");
     }
     const expiresAt = new Date(Date.now() + MEETING_LIFETIME_MS).toISOString();
-    const roomName = `qmr-${crypto.randomUUID()}`;
+    const requestId = body.requestId === undefined ? crypto.randomUUID() : cleanSessionId(body.requestId);
+    const roomName = await quickCreationRoomName(host.id, requestId);
+    const existing = await createdByRequest(host.id, roomName);
+    if (existing) {
+      await assertMeetingOwnerScope(existing);
+      return recoveredCreation(existing);
+    }
     const secret = await newShareSecret();
     const tokenHash = await sha256Hex(secret);
-    let roomCreated = false;
     try {
       await roomService().createRoom({ name: roomName, emptyTimeout: 600, maxParticipants: 4 });
-      roomCreated = true;
+    } catch (cause) {
+      // A concurrent retry may already have created this exact room.
+      const rooms = await roomService().listRooms([roomName]);
+      if (!rooms.some(room => room.name === roomName)) throw cause;
+    }
+    try {
       const meetingId = await postRpc<string>("convay_create_quick_meeting", {
         p_owner_id: host.id,
         p_room_name: roomName,
@@ -484,7 +703,15 @@ async function hostAction(req: Request, body: JsonObject): Promise<JsonObject> {
       if (typeof meetingId !== "string") throw new HttpError(502, "Quick Meeting could not be saved.");
       return { meetingId, title, expiresAt, shareToken: secret, capacity: 4 };
     } catch (error) {
-      if (roomCreated) { try { await roomService().deleteRoom(roomName); } catch { /* cleanup is best effort */ } }
+      // A failed response can follow a committed SQL transaction. Never delete
+      // a room that another retry may have successfully created.
+      try {
+        const recovered = await createdByRequest(host.id, roomName);
+        if (recovered) {
+          await assertMeetingOwnerScope(recovered);
+          return recoveredCreation(recovered);
+        }
+      } catch { /* Preserve the original error; the empty room expires naturally. */ }
       throw error;
     }
   }
@@ -533,10 +760,11 @@ async function hostAction(req: Request, body: JsonObject): Promise<JsonObject> {
           online: onlineIds.has(row.livekit_identity),
         })),
         shareLink: null,
-        onlineCount: participants.length,
+        onlineCount: 0,
+        unconfirmedCount: participants.length,
       };
     }
-    const [rows, participants, links] = await Promise.all([
+    const [rows, participants, links, removals] = await Promise.all([
       (async () => {
         const query = new URLSearchParams({
           select: "livekit_identity,participant_kind,display_name,first_joined_at,last_joined_at,left_at,join_count,share_link_id",
@@ -558,13 +786,21 @@ async function hostAction(req: Request, body: JsonObject): Promise<JsonObject> {
           `/rest/v1/convay_quick_meeting_links?${query}`,
         );
       })(),
+      serviceJson<Array<{ livekit_identity: string }>>(
+        `/rest/v1/convay_quick_meeting_removed_guests?${new URLSearchParams({
+          select: "livekit_identity", meeting_id: `eq.${meetingId}`,
+        })}`,
+      ),
     ]);
-    const onlineIds = new Set(participants.map(item => item.identity));
-    const seen = new Set<string>();
+    const physicalIds = new Set(participants.map(item => item.identity));
+    const onlineIds = new Set(rows.filter(row => physicalIds.has(row.livekit_identity)
+      && !removals.some(item => item.livekit_identity === row.livekit_identity)
+      && (row.participant_kind === "host" || (row.share_link_id === links[0]?.id
+        && Date.parse(links[0]?.expires_at ?? "") > Date.now())))
+      .map(row => row.livekit_identity));
     const leftAtByIdentity = new Map<string, string | null>();
     for (const row of rows) {
-      seen.add(row.livekit_identity);
-      if (row.left_at === null && !onlineIds.has(row.livekit_identity)) {
+      if (row.left_at === null && !physicalIds.has(row.livekit_identity)) {
         await postRpc("convay_mark_quick_attendance_left", {
           p_meeting_id: meetingId,
           p_livekit_identity: row.livekit_identity,
@@ -574,8 +810,7 @@ async function hostAction(req: Request, body: JsonObject): Promise<JsonObject> {
         leftAtByIdentity.set(row.livekit_identity, row.left_at);
       }
     }
-    const roster = [
-      ...rows.map(row => ({
+    const roster = rows.map(row => ({
         identity: row.livekit_identity,
         name: row.display_name,
         participantKind: row.participant_kind,
@@ -584,18 +819,7 @@ async function hostAction(req: Request, body: JsonObject): Promise<JsonObject> {
         leftAt: onlineIds.has(row.livekit_identity) ? null : leftAtByIdentity.get(row.livekit_identity) ?? row.left_at,
         joinCount: row.join_count,
         online: onlineIds.has(row.livekit_identity),
-      })),
-      ...participants.filter(item => !seen.has(item.identity)).map(item => ({
-        identity: item.identity,
-        name: item.name || "Joining participant",
-        participantKind: item.identity.startsWith("qh-") ? "host" : "guest",
-        firstJoinedAt: "",
-        lastJoinedAt: "",
-        leftAt: null,
-        joinCount: 0,
-        online: true,
-      })),
-    ];
+      }));
     return {
       meetingId,
       title: meeting.title,
@@ -606,7 +830,8 @@ async function hostAction(req: Request, body: JsonObject): Promise<JsonObject> {
       capacity: meeting.max_participants,
       participants: roster,
       shareLink: links[0] ? { available: Date.parse(links[0].expires_at) > Date.now(), expiresAt: links[0].expires_at } : null,
-      onlineCount: participants.length,
+      onlineCount: onlineIds.size,
+      unconfirmedCount: participants.length - onlineIds.size,
     };
   }
 
@@ -620,6 +845,9 @@ async function hostAction(req: Request, body: JsonObject): Promise<JsonObject> {
     if (!participants.some(item => item.identity === identity) && participants.length >= meeting.max_participants) {
       throw new HttpError(409, "This quick meeting is full.");
     }
+    await postRpc("convay_reserve_quick_admission", {
+      p_meeting_id: meeting.id, p_identity: identity, p_kind: "host", p_user_id: host.id, p_link_id: null,
+    });
     const minted = await issueRoomToken(identity, host.name, meeting);
     return { serverUrl: livekitServerUrl(), ...minted };
   }
@@ -627,9 +855,7 @@ async function hostAction(req: Request, body: JsonObject): Promise<JsonObject> {
   if (action === "confirm-host-join" || action === "host-leave") {
     const identity = await opaque("host", `${meeting.id}:${host.id}`);
     if (action === "confirm-host-join") {
-      const participants = await allRoomParticipants(meeting);
-      if (!(await hasRoomIdentity(participants, identity))) throw new HttpError(409, "LiveKit has not confirmed your connection yet.");
-      await recordJoin(meeting, identity, "host", host.id, host.name, null);
+      await confirmAndEnableMedia(meeting, identity, "host", host.id, host.name, null);
       return { confirmed: true };
     }
     await markLeftAfterPresenceCheck(meeting, identity);
@@ -692,13 +918,9 @@ async function hostAction(req: Request, body: JsonObject): Promise<JsonObject> {
     // Persist removal BEFORE disconnection, including guests not yet confirmed
     // in attendance. Otherwise a valid share token can mint a new room JWT.
     await markGuestRemoved(meetingId, identity, host.id);
-    if (inRoom) {
-      try { await roomService().removeParticipant(meeting.room_name, identity); } catch { /* It may have just disconnected. */ }
-      await markLeftAfterPresenceCheck(meeting, identity);
-    } else {
-      await postRpc("convay_mark_quick_attendance_left", { p_meeting_id: meetingId, p_livekit_identity: identity });
-    }
-    return { removed: true };
+    const cleanupConfirmed = await removeProviderIdentity(meeting, identity);
+    if (cleanupConfirmed) await postRpc("convay_mark_quick_attendance_left", { p_meeting_id: meetingId, p_livekit_identity: identity });
+    return { removed: true, cleanupConfirmed };
   }
 
   if (action === "end") {
@@ -706,15 +928,9 @@ async function hostAction(req: Request, body: JsonObject): Promise<JsonObject> {
       p_meeting_id: meeting.id,
       p_owner_id: host.id,
     });
-    const cleanupConfirmed = await closeLiveRoom(roomName);
-    if (cleanupConfirmed) {
-      const query = new URLSearchParams({ meeting_id: `eq.${meeting.id}`, left_at: "is.null" });
-      await serviceJson(`/rest/v1/convay_quick_meeting_attendance?${query}`, {
-        method: "PATCH",
-        headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ left_at: new Date().toISOString() }),
-      });
-    }
+    let cleanupConfirmed = false;
+    try { cleanupConfirmed = await finishEndedCleanup({ ...meeting, room_name: roomName }); }
+    catch { /* The scheduled cleanup will retry. */ }
     return { ended: true, cleanupConfirmed };
   }
 
@@ -727,7 +943,7 @@ async function guestAction(body: JsonObject): Promise<JsonObject> {
   const secret = cleanShareSecret(body.shareToken);
   let meeting: QuickMeetingRow;
   let link: QuickLinkRow;
-  if (action === "guest-leave") {
+  if (action === "guest-leave" || action === "confirm-guest-join") {
     const foundLink = await linkBySecret(secret);
     if (!foundLink) throw new HttpError(404, "This quick meeting link is unavailable.");
     const foundMeeting = await meetingById(foundLink.meeting_id);
@@ -759,6 +975,9 @@ async function guestAction(body: JsonObject): Promise<JsonObject> {
     const name = normalizeQuickParticipantName(body.displayName);
     if (!name) throw new HttpError(400, "Enter a display name between 2 and 80 characters.");
     await ensureLiveRoom(meeting);
+    await postRpc("convay_reserve_quick_admission", {
+      p_meeting_id: meeting.id, p_identity: identity, p_kind: "guest", p_user_id: null, p_link_id: link.id,
+    });
     const minted = await issueRoomToken(identity, name, meeting, link.expires_at);
     return { serverUrl: livekitServerUrl(), ...minted, identity };
   }
@@ -769,10 +988,19 @@ async function guestAction(body: JsonObject): Promise<JsonObject> {
     const name = normalizeQuickParticipantName(body.displayName);
     if (!name) throw new HttpError(400, "The guest display name is missing.");
     if (action === "confirm-guest-join") {
-      await assertGuestNotRemoved(meeting.id, identity);
-      const participants = await allRoomParticipants(meeting);
-      if (!(await hasRoomIdentity(participants, identity))) throw new HttpError(409, "LiveKit has not confirmed your connection yet.");
-      await recordJoin(meeting, identity, "guest", null, name, link.id);
+      await assertGuestNotRemoved(meeting.id, identity).catch(async cause => {
+        await removeProviderIdentity(meeting, identity);
+        throw cause;
+      });
+      try {
+        await assertMeetingOwnerScope(meeting);
+        const decision = checkQuickMeetingLink(meeting, link);
+        if (!decision.allowed) throw new HttpError(decision.status, decision.error);
+      } catch (cause) {
+        await removeProviderIdentity(meeting, identity);
+        throw cause;
+      }
+      await confirmAndEnableMedia(meeting, identity, "guest", null, name, link.id);
       return { confirmed: true };
     }
     await markLeftAfterPresenceCheck(meeting, identity);
@@ -789,9 +1017,16 @@ Deno.serve(async req => {
   try {
     const body = await bodyOf(req);
     action = typeof body.action === "string" ? body.action : "unknown";
-    const result = action.startsWith("guest-") || action === "confirm-guest-join"
-      ? await guestAction(body)
-      : await hostAction(req, body);
+    let result: JsonObject;
+    if (action === "cleanup-tick") result = await cleanupTick(req);
+    else if (action.startsWith("guest-") || action === "confirm-guest-join") result = await guestAction(body);
+    else {
+      try { result = await hostAction(req, body); }
+      catch (cause) {
+        if (action === "confirm-host-join") await cleanupDeniedHost(req, body);
+        throw cause;
+      }
+    }
     return respond(req, 200, result);
   } catch (error) {
     const status = error instanceof HttpError ? error.status : 502;
