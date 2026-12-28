@@ -88,6 +88,8 @@ const permGroupsFixture = [
       {
         id: "gov_read",
         label: "View Governance Units",
+        description: "",
+        parentPermissionId: "",
         groupId: "gov",
         groupLabel: "Governance",
         endpoint: "/rest/v1/gov_units",
@@ -100,6 +102,8 @@ const permGroupsFixture = [
       {
         id: "gov_custom_audit",
         label: "Export Governance Audit",
+        description: "",
+        parentPermissionId: "gov_read",
         groupId: "gov",
         groupLabel: "Governance",
         endpoint: "/rest/v1/gov_audit",
@@ -311,6 +315,22 @@ describe("UI closure: Governance leadership, permissions, roles, and integration
     expect(deleteBaseBtn).toBeDisabled();
     expect(deleteBaseBtn.getAttribute("title")).toContain("cannot be deleted");
 
+    // Base edits expose only approved display metadata; the protected API
+    // handler and lifecycle controls cannot be changed through the editor.
+    fireEvent.click(within(deleteBaseBtn.closest("[role='dialog']") as HTMLElement)
+      .getByRole("button", { name: "Edit" }));
+    const baseEditDialog = await screen.findByRole("dialog", { name: "Edit Permission" });
+    expect(within(baseEditDialog).getByLabelText(/API Endpoint/i)).toBeDisabled();
+    expect(within(baseEditDialog).getByLabelText(/Method/i)).toBeDisabled();
+    expect(within(baseEditDialog).getByLabelText(/API Access Label/i)).toBeDisabled();
+    expect(within(baseEditDialog).queryByRole("switch")).toBeNull();
+    fireEvent.change(within(baseEditDialog).getByLabelText(/Description/i), { target: { value: "Approved display description" } });
+    fireEvent.click(within(baseEditDialog).getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(gState.permUpdateBase).toHaveBeenCalledWith("gov_read", expect.objectContaining({
+      description: "Approved display description",
+    })));
+    expect(gState.permUpdateBase.mock.calls[0]?.[1]).not.toHaveProperty("endpoint");
+
     // Close drawer, inspect custom permission -> Delete opens SConfirmModal
     fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.click(screen.getAllByRole("button", { name: /View/i })[1]);
@@ -323,10 +343,11 @@ describe("UI closure: Governance leadership, permissions, roles, and integration
     fireEvent.click(screen.getByRole("button", { name: "Add Permission" }));
     const addDialog = await screen.findByRole("dialog", { name: "Add New Permission" });
     fireEvent.change(within(addDialog).getByLabelText(/Permission Name/i), { target: { value: "Read Org Tree" } });
-    fireEvent.change(within(addDialog).getByLabelText(/API Endpoint/i), { target: { value: "/rest/v1/gov_units" } });
+    fireEvent.mouseDown(within(addDialog).getByRole("combobox", { name: /Secured Backend Operation/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /View Governance Units — GET \/rest\/v1\/gov_units/i }));
     fireEvent.change(within(addDialog).getByLabelText(/Service Name/i), { target: { value: "governance" } });
     fireEvent.click(within(addDialog).getByRole("button", { name: "Add Permission" }));
-    expect(await within(addDialog).findByText(/Endpoint \+ method combination already exists/i)).toBeTruthy();
+    expect(await within(addDialog).findByText(/secured operation already has a custom permission mapping/i)).toBeTruthy();
     expect(gState.permAdd).not.toHaveBeenCalled();
   });
 

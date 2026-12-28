@@ -6,6 +6,12 @@ DECLARE
   code text := 'fixture_' || replace(gen_random_uuid()::text, '-', '');
   role_id uuid;
   fixture_user uuid := current_setting('convay.fixture_user')::uuid;
+  root_actor uuid := current_setting('convay.fixture_root')::uuid;
+  audit_request uuid;
+  audit_code text := 'audit_' || replace(gen_random_uuid()::text, '-', '');
+  audit_role uuid;
+  audit_details jsonb;
+  audit_page jsonb;
 BEGIN
   SELECT * INTO STRICT base FROM public.convay_permissions WHERE id = 'mtg_view';
 
@@ -25,6 +31,11 @@ BEGIN
   EXCEPTION WHEN check_violation THEN NULL;
   END;
   BEGIN
+    UPDATE public.convay_permissions SET status = 'Inactive' WHERE id = base.id;
+    RAISE EXCEPTION 'Base feature deactivation accepted';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
     UPDATE public.convay_permissions SET is_custom = true WHERE id = base.id;
     RAISE EXCEPTION 'Base origin mutation accepted';
   EXCEPTION WHEN check_violation THEN NULL;
@@ -35,23 +46,58 @@ BEGIN
   EXCEPTION WHEN check_violation THEN NULL;
   END;
 
-  UPDATE public.convay_permissions SET label = 'Fixture display label' WHERE id = base.id;
+  UPDATE public.convay_permissions
+     SET label = 'Fixture display label', description = 'Fixture description',
+         group_id = 'administration', service_name = 'Fixture service'
+   WHERE id = base.id;
   IF NOT EXISTS (SELECT 1 FROM public.convay_permissions
-                 WHERE id = base.id AND label = 'Fixture display label') THEN
+                 WHERE id = base.id AND label = 'Fixture display label'
+                   AND description = 'Fixture description'
+                   AND group_id = 'administration'
+                   AND service_name = 'Fixture service') THEN
     RAISE EXCEPTION 'Business metadata update failed';
   END IF;
 
+  audit_request:=gen_random_uuid();
+  PERFORM public.convay_access_permission_mutate(root_actor,'permission_update',base.id,
+    'Atomic audited base','Audited metadata','administration','Audit fixture',base.status,NULL,audit_request);
+  SELECT details INTO STRICT audit_details FROM public.user_admin_audit
+    WHERE details->>'request_id'=audit_request::text;
+  IF audit_details->>'scope'<>'platform' OR audit_details->>'target_id'<>base.id
+     OR audit_details->'before'->>'label'<>'Fixture display label'
+     OR audit_details->'after'->>'label'<>'Atomic audited base' THEN
+    RAISE EXCEPTION 'Base permission change was not atomically audited';
+  END IF;
+
+  audit_request:=gen_random_uuid();
+  PERFORM public.convay_access_permission_mutate(root_actor,'permission_create',audit_code,
+    'Audited custom','Audited custom description','meetings','Audit fixture','Active',base.id,audit_request);
+  SELECT details INTO STRICT audit_details FROM public.user_admin_audit
+    WHERE details->>'request_id'=audit_request::text;
+  IF audit_details->>'target_id'<>audit_code OR audit_details->'before'<>'null'::jsonb
+     OR audit_details->'after'->>'parent_permission_id'<>base.id THEN
+    RAISE EXCEPTION 'Custom permission creation was not atomically audited';
+  END IF;
+
   INSERT INTO public.convay_permissions
-    (id, label, group_id, endpoint, method, access_label, status, is_custom)
-  VALUES (code, 'Fixture permission', 'meetings', '/api/v1/' || code,
-          'GET', 'AUTHORIZE', 'Active', true);
+    (id, label, description, group_id, parent_permission_id, endpoint, method, access_label, status, is_custom)
+  VALUES (code, 'Fixture permission', 'Fixture custom description', 'meetings', base.id,
+          base.endpoint, base.method, base.access_label, 'Active', true);
   BEGIN
     INSERT INTO public.convay_permissions
-      (id, label, group_id, endpoint, method, access_label, is_custom)
-    VALUES (code || '_duplicate', 'Duplicate fixture', 'meetings',
-            '/api/v1/' || code, 'GET', 'AUTHORIZE', true);
-    RAISE EXCEPTION 'Duplicate endpoint/method accepted';
+      (id, label, group_id, parent_permission_id, endpoint, method, access_label, is_custom)
+    VALUES (code || '_duplicate', 'Duplicate fixture', 'meetings', base.id,
+            base.endpoint, base.method, base.access_label, true);
+    RAISE EXCEPTION 'Duplicate secured handler binding accepted';
   EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO public.convay_permissions
+      (id, label, group_id, parent_permission_id, endpoint, method, access_label, is_custom)
+    VALUES (code || '_wrong', 'Wrong handler fixture', 'meetings', base.id,
+            '/api/v1/not-the-handler', base.method, base.access_label, true);
+    RAISE EXCEPTION 'Mismatched secured handler binding accepted';
+  EXCEPTION WHEN check_violation THEN NULL;
   END;
   BEGIN
     UPDATE public.convay_permissions SET is_custom = false WHERE id = code;
@@ -66,6 +112,9 @@ BEGIN
   IF NOT convay_private.has_permission(code) THEN
     RAISE EXCEPTION 'Assigned active permission not effective';
   END IF;
+  IF NOT convay_private.has_permission(base.id) THEN
+    RAISE EXCEPTION 'Custom permission did not authorize its bound Base handler';
+  END IF;
 
   BEGIN
     PERFORM public.convay_save_role(role_id, 'Changed fixture', 'SQL test',
@@ -79,11 +128,11 @@ BEGIN
   END IF;
 
   UPDATE public.convay_permissions SET status = 'Inactive' WHERE id = code;
-  IF convay_private.has_permission(code) THEN
+  IF convay_private.has_permission(code) OR convay_private.has_permission(base.id) THEN
     RAISE EXCEPTION 'Inactive permission retained access';
   END IF;
   UPDATE public.convay_permissions SET status = 'Active' WHERE id = code;
-  IF NOT convay_private.has_permission(code) THEN
+  IF NOT convay_private.has_permission(code) OR NOT convay_private.has_permission(base.id) THEN
     RAISE EXCEPTION 'Reactivated permission did not restore access';
   END IF;
   PERFORM public.convay_save_role(role_id, 'Fixture ' || code, 'SQL test',
@@ -96,6 +145,33 @@ BEGIN
   IF convay_private.has_permission(code) THEN
     RAISE EXCEPTION 'Revoked permission retained access';
   END IF;
+  audit_request:=gen_random_uuid();
+  audit_role:=public.convay_access_role_save(root_actor,NULL,'Audited role','SQL test',
+    'Custom','Active',ARRAY[code],audit_request);
+  SELECT details INTO STRICT audit_details FROM public.user_admin_audit
+    WHERE details->>'request_id'=audit_request::text;
+  IF audit_details->>'scope'<>'platform' OR audit_details->>'target_id'<>audit_role::text
+     OR audit_details->'before'<>'null'::jsonb
+     OR audit_details->'after'->'permission_ids'<>jsonb_build_array(code) THEN
+    RAISE EXCEPTION 'Role permission grant was not atomically audited';
+  END IF;
+  audit_request:=gen_random_uuid();
+  PERFORM public.convay_access_role_save(root_actor,audit_role,'Audited role','SQL test',
+    'Custom','Active',ARRAY[]::text[],audit_request);
+  SELECT details INTO STRICT audit_details FROM public.user_admin_audit
+    WHERE details->>'request_id'=audit_request::text;
+  IF audit_details->'before'->'permission_ids'<>jsonb_build_array(code)
+     OR audit_details->'after'->'permission_ids'<>'[]'::jsonb THEN
+    RAISE EXCEPTION 'Role permission revocation was not atomically audited';
+  END IF;
+  PERFORM set_config('request.jwt.claim.sub',root_actor::text,true);
+  audit_page:=public.convay_audit_query_details(NULL,NULL,NULL,NULL,NULL,NULL,200,'read');
+  IF NOT EXISTS(
+    SELECT 1 FROM jsonb_array_elements(audit_page->'events') event
+     WHERE event->'details'->>'request_id'=audit_request::text
+       AND event->'details'->>'scope'='platform'
+       AND event->'details'->'after'->'permission_ids'='[]'::jsonb
+  ) THEN RAISE EXCEPTION 'Platform audit detail readback did not expose exact change evidence'; END IF;
 END;
 $$;
 ROLLBACK;

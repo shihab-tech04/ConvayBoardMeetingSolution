@@ -1,9 +1,10 @@
 import React from "react";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { KeyRound } from "lucide-react";
 import { AppModal } from "../modals/AppModal";
 import { Button } from "../buttons/Button";
 import { AppTextField } from "../forms/AppTextField";
+import { AppTextArea } from "../forms/AppTextArea";
 import { AppSelectField } from "../forms/AppSelectField";
 import { SToggle } from "../forms/SToggle";
 import { usePermissionRegistry, type CustomPermission } from "../../hooks/usePermissionRegistry";
@@ -12,23 +13,23 @@ import { mayDismissPermissionDraft, shouldHydratePermissionDraft } from "./permi
 interface Props {
   open: boolean;
   editing: CustomPermission | null;
-  /** All flat permissions for duplicate validation */
+  isBasePermission?: boolean;
+  /** All flat permission IDs for duplicate validation */
   existingIds: string[];
-  existingEndpoints: { endpoint: string; method: string }[];
   onClose: () => void;
   onSave: (perm: Omit<CustomPermission, "isCustom" | "createdAt" | "updatedAt">) => Promise<void> | void;
 }
-
-const METHOD_OPTS = ["GET", "POST", "PUT", "DELETE"];
-const ACCESS_OPTS = ["PUBLIC", "AUTH", "AUTHORIZE"];
 
 function genId(groupId: string, label: string): string {
   return `${groupId}_${label.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "")}`;
 }
 
-export function CreateEditPermissionModal({ open, editing, existingIds, existingEndpoints, onClose, onSave }: Props) {
+export function CreateEditPermissionModal({ open, editing, isBasePermission = false, existingIds, onClose, onSave }: Props) {
   const isEdit = !!editing;
-  const { permissionGroups } = usePermissionRegistry();
+  const { permissionGroups, flatPermissions = [] } = usePermissionRegistry();
+  const permissionRecords = useMemo(() => flatPermissions.length > 0 ? flatPermissions : permissionGroups.flatMap(g =>
+    g.permissions.map(p => ({ ...p, groupId: g.id, groupLabel: g.label }))), [flatPermissions, permissionGroups]);
+  const securedOperations = permissionRecords.filter(p => !p.isCustom && p.endpoint && p.method);
 
   const groupOpts   = permissionGroups.map((g) => g.label);
   const toGroupId   = (label: string) => permissionGroups.find((g) => g.label === label)?.id ?? "";
@@ -40,15 +41,18 @@ export function CreateEditPermissionModal({ open, editing, existingIds, existing
   const requestClose = () => { if (mayDismissPermissionDraft(inFlight.current)) onClose(); };
   const [saveError, setSaveError] = useState("");
   const [name, setName]           = useState("");
+  const [description, setDescription] = useState("");
   const [groupLabel, setGroupLabel] = useState(groupOpts[0] ?? "");
-  const [endpoint, setEndpoint]   = useState("");
-  const [method, setMethod]       = useState<string>("GET");
+  const [parentPermissionId, setParentPermissionId] = useState("");
   const [service, setService]     = useState("");
-  const [access, setAccess]       = useState<string>("PUBLIC");
   const [active, setActive]       = useState(true);
 
   const [nameErr, setNameErr]         = useState("");
-  const [endpointErr, setEndpointErr] = useState("");
+  const [operationErr, setOperationErr] = useState("");
+  const selectedOperation = securedOperations.find(p => p.id === parentPermissionId);
+  const endpoint = selectedOperation?.endpoint ?? "";
+  const method = selectedOperation?.method ?? "";
+  const access = selectedOperation?.accessLabel ?? "";
 
   useEffect(() => {
     if (!open) { hydratedIdentity.current = null; return; }
@@ -61,18 +65,17 @@ export function CreateEditPermissionModal({ open, editing, existingIds, existing
     setSaveError("");
     if (editing) {
       setName(editing.label);
+      setDescription(editing.description ?? "");
       setGroupLabel(toGroupLabel(editing.groupId));
-      setEndpoint(editing.endpoint);
-      setMethod(editing.method);
+      setParentPermissionId(isBasePermission ? editing.id : editing.parentPermissionId ?? "");
       setService(editing.serviceName);
-      setAccess(editing.accessLabel);
       setActive(editing.status === "Active");
     } else {
-      setName(""); setGroupLabel(groupOpts[0] ?? ""); setEndpoint("");
-      setMethod("GET"); setService(""); setAccess("PUBLIC"); setActive(true);
+      setName(""); setDescription(""); setGroupLabel(groupOpts[0] ?? ""); setParentPermissionId("");
+      setService(""); setActive(true);
     }
-    setNameErr(""); setEndpointErr("");
-  }, [open, editing, permissionGroups]);
+    setNameErr(""); setOperationErr("");
+  }, [open, editing, isBasePermission, permissionGroups, permissionRecords]);
 
   const validate = (): boolean => {
     let ok = true;
@@ -85,14 +88,12 @@ export function CreateEditPermissionModal({ open, editing, existingIds, existing
       setNameErr("A permission with this name already exists in the selected group."); ok = false;
     } else { setNameErr(""); }
 
-    if (!endpoint.trim()) { setEndpointErr("API Endpoint is required."); ok = false; }
-    else {
-      const dup = existingEndpoints.find(
-        (e) => e.endpoint === endpoint.trim() && e.method === method && (!isEdit || editing!.endpoint !== endpoint.trim() || editing!.method !== method)
-      );
-      if (dup) { setEndpointErr(`Endpoint + method combination already exists.`); ok = false; }
-      else { setEndpointErr(""); }
-    }
+    if (description.length > 1000) { setSaveError("Description must be 1000 characters or fewer."); ok = false; }
+    if (!selectedOperation) { setOperationErr("Select a known secured backend operation."); ok = false; }
+    else if (!isBasePermission && permissionRecords.some(p =>
+      p.isCustom && p.id !== editing?.id && p.parentPermissionId === parentPermissionId
+    )) { setOperationErr("This secured operation already has a custom permission mapping."); ok = false; }
+    else { setOperationErr(""); }
     return ok;
   };
 
@@ -107,8 +108,10 @@ export function CreateEditPermissionModal({ open, editing, existingIds, existing
     await onSave({
       id,
       label: name.trim(),
+      description: description.trim(),
+      parentPermissionId: selectedOperation!.id,
       groupId,
-      endpoint: endpoint.trim(),
+      endpoint,
       method: method as CustomPermission["method"],
       serviceName: service.trim(),
       accessLabel: access as CustomPermission["accessLabel"],
@@ -120,7 +123,7 @@ export function CreateEditPermissionModal({ open, editing, existingIds, existing
     } finally { inFlight.current = false; setSaving(false); }
   };
 
-  const canSave = Boolean(name.trim() && endpoint.trim() && service.trim() && toGroupId(groupLabel));
+  const canSave = Boolean(name.trim() && selectedOperation && service.trim() && toGroupId(groupLabel));
 
   const footer = (
     <div className="crm-footer">
@@ -154,6 +157,18 @@ export function CreateEditPermissionModal({ open, editing, existingIds, existing
         </div>
 
         <div className="perm-form__field">
+          <AppTextArea
+            id="perm-description"
+            label="Description"
+            value={description}
+            onChange={setDescription}
+            placeholder="Describe what this permission allows"
+            rows={3}
+            maxLength={1000}
+          />
+        </div>
+
+        <div className="perm-form__field">
           <AppSelectField
             id="perm-group"
             label="Permission Group"
@@ -164,34 +179,50 @@ export function CreateEditPermissionModal({ open, editing, existingIds, existing
         </div>
 
         <div className="perm-form__field">
+          <AppSelectField
+            id="perm-operation"
+            label="Secured Backend Operation"
+            value={parentPermissionId}
+            onChange={(value) => { setParentPermissionId(value); setOperationErr(""); }}
+            options={securedOperations.map(p => ({
+              value: p.id,
+              label: `${p.label} — ${p.method} ${p.endpoint}`,
+            }))}
+            disabled={isBasePermission}
+            required
+            error={operationErr}
+            helper="Custom permissions can bind only to an existing guarded operation."
+          />
+        </div>
+
+        <div className="perm-form__field">
           <AppTextField
             id="perm-endpoint"
             label="API Endpoint"
             value={endpoint}
-            onChange={(v) => { setEndpoint(v); setEndpointErr(""); }}
-            placeholder="e.g. /api/v1/audit/dashboard"
-            required
-            error={endpointErr}
+            onChange={() => undefined}
+            disabled
+            placeholder="Select a secured backend operation"
           />
         </div>
 
         <div className="perm-form__row">
           <div className="perm-form__field perm-form__field--half">
-            <AppSelectField
+            <AppTextField
               id="perm-method"
               label="Method"
               value={method}
-              onChange={setMethod}
-              options={METHOD_OPTS}
+              onChange={() => undefined}
+              disabled
             />
           </div>
           <div className="perm-form__field perm-form__field--half">
-            <AppSelectField
+            <AppTextField
               id="perm-access"
               label="API Access Label"
               value={access}
-              onChange={setAccess}
-              options={ACCESS_OPTS}
+              onChange={() => undefined}
+              disabled
             />
           </div>
         </div>
@@ -209,12 +240,16 @@ export function CreateEditPermissionModal({ open, editing, existingIds, existing
 
         <div className="perm-form__field">
           <p className="crm-field-label">Status</p>
-          <SToggle
-            id="perm-status"
-            checked={active}
-            onChange={setActive}
-            label={active ? "Active" : "Inactive"}
-          />
+          {isBasePermission ? (
+            <span className="crm-field-value">{active ? "Active" : "Inactive"}</span>
+          ) : (
+            <SToggle
+              id="perm-status"
+              checked={active}
+              onChange={setActive}
+              label={active ? "Active" : "Inactive"}
+            />
+          )}
         </div>
       </div>
       {saveError && <p role="alert" className="text-red-600 text-sm">{saveError}</p>}
