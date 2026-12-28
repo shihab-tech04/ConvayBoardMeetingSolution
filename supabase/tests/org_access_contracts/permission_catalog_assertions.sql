@@ -12,6 +12,7 @@ DECLARE
   audit_details jsonb;
   audit_page jsonb;
   retry_permission text;
+  retry_base public.convay_permissions%ROWTYPE;
   retry_role uuid;
   retry_result text;
   retry_count integer;
@@ -173,17 +174,21 @@ BEGIN
     RAISE EXCEPTION 'Role permission revocation was not atomically audited';
   END IF;
 
+  SELECT * INTO STRICT retry_base FROM public.convay_permissions p
+    WHERE NOT p.is_custom AND p.status='Active' AND p.id<>'mtg_view'
+      AND NOT EXISTS(SELECT 1 FROM public.convay_permissions c WHERE c.parent_permission_id=p.id)
+    ORDER BY p.id LIMIT 1;
   -- A committed mutation replay returns its original result without writing a
   -- second mutation or audit event. Reusing a key for changed input is rejected.
   retry_permission:=code||'_retry';
   audit_request:=gen_random_uuid();
   retry_result:=public.convay_access_permission_mutate(root_actor,'permission_create',retry_permission,
-    'Retry permission','Retry fixture','meetings','Retry test','Active',base.id,audit_request);
+    'Retry permission','Retry fixture','meetings','Retry test','Active',retry_base.id,audit_request);
   IF retry_result IS DISTINCT FROM retry_permission THEN
     RAISE EXCEPTION 'Permission create returned an unexpected identifier';
   END IF;
   IF public.convay_access_permission_mutate(root_actor,'permission_create',retry_permission,
-    'Retry permission','Retry fixture','meetings','Retry test','Active',base.id,audit_request)
+    'Retry permission','Retry fixture','meetings','Retry test','Active',retry_base.id,audit_request)
     IS DISTINCT FROM retry_result THEN
     RAISE EXCEPTION 'Permission create replay returned a different result';
   END IF;
@@ -192,16 +197,16 @@ BEGIN
   IF retry_count<>1 THEN RAISE EXCEPTION 'Permission create replay wrote duplicate audit rows'; END IF;
   BEGIN
     PERFORM public.convay_access_permission_mutate(root_actor,'permission_create',retry_permission,
-      'Changed retry payload','Retry fixture','meetings','Retry test','Active',base.id,audit_request);
+      'Changed retry payload','Retry fixture','meetings','Retry test','Active',retry_base.id,audit_request);
     RAISE EXCEPTION 'Permission request key accepted changed payload';
   EXCEPTION WHEN unique_violation THEN NULL;
   END;
 
   audit_request:=gen_random_uuid();
   PERFORM public.convay_access_permission_mutate(root_actor,'permission_update',retry_permission,
-    'Retry permission updated','Retry fixture','meetings','Retry test','Inactive',base.id,audit_request);
+    'Retry permission updated','Retry fixture','meetings','Retry test','Inactive',retry_base.id,audit_request);
   PERFORM public.convay_access_permission_mutate(root_actor,'permission_update',retry_permission,
-    'Retry permission updated','Retry fixture','meetings','Retry test','Inactive',base.id,audit_request);
+    'Retry permission updated','Retry fixture','meetings','Retry test','Inactive',retry_base.id,audit_request);
   SELECT count(*) INTO retry_count FROM public.user_admin_audit
     WHERE details->>'request_id'=audit_request::text;
   IF retry_count<>1 THEN RAISE EXCEPTION 'Permission update replay wrote duplicate audit rows'; END IF;
