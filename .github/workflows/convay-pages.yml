@@ -44,6 +44,9 @@ jobs:
           # Regular meeting has its own SQL/Edge path. Never enable missing
           # Quick Meeting guest/backend journeys via this release.
           VITE_CONVAY_REGULAR_LIVE_ENABLED: "true"
+          # Production SQL policy, scoped attendance and voting Edge are now
+          # installed, verified and enabled. Legacy discovery remains distinct.
+          VITE_CONVAY_TRANSACTIONAL_VOTING_ENABLED: "true"
           VITE_CONVAY_QUICK_MEETING_ENABLED: "false"
         run: pnpm exec vite build --config vite.figma.config.ts --base /ConvayBoardMeetingSolution/
       - name: Reject accidental public AI Studio prompt exports
@@ -61,13 +64,15 @@ jobs:
           test -s dist/index.html
           grep -q '/ConvayBoardMeetingSolution/assets/' dist/index.html
           ! grep -q 'src/main.tsx' dist/index.html
+          # Verify the actual compiled build includes the authenticated gateway.
+          grep -rl --include='*.js' '/functions/v1/convay-voting' dist/assets >/dev/null
       - name: Provide deep-link recovery document for GitHub Pages
         run: |
           cp dist/index.html dist/404.html
           cmp dist/index.html dist/404.html
       - name: Embed exact release commit
         run: |
-          printf '{"commit":"%s","regular_live":true,"quick_meeting":false}\n' "$GITHUB_SHA" > dist/release.json
+          printf '{"commit":"%s","regular_live":true,"transactional_voting":true,"quick_meeting":false}\n' "$GITHUB_SHA" > dist/release.json
       - name: Upload production Pages artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
@@ -135,7 +140,7 @@ jobs:
                       release = json.load(response)
                   if release.get("commit") != expected:
                       raise RuntimeError("Stale or unexpected public commit: " + repr(release))
-                  if release.get("regular_live") is not True or release.get("quick_meeting") is not False:
+                  if release.get("regular_live") is not True or release.get("transactional_voting") is not True or release.get("quick_meeting") is not False:
                       raise RuntimeError("Public release flags differ from approved Convay activation")
                   with urllib.request.urlopen(base + "?release=" + expected, timeout=12) as response:
                       html = response.read().decode("utf-8")
