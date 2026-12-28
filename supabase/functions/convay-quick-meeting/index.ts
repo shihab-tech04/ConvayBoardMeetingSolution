@@ -7,6 +7,7 @@ import {
   checkQuickMeetingLink,
   isQuickMeetingSessionId,
   isQuickMeetingActive,
+  isCurrentQuickAttendance,
   quickAdmissionPatchQuery,
   confirmsQuickAdmissionChange,
   quickMeetingTokenLifetimeSeconds,
@@ -397,7 +398,7 @@ async function reconcileActiveRoom(meeting: QuickMeetingRow): Promise<void> {
   const byIdentity = `in.(${identities.length ? identities.join(",") : "invalid"})`;
   const [attendance, links, removals, admissions] = await Promise.all([
     serviceJson<AttendanceRow[]>(`/rest/v1/convay_quick_meeting_attendance?${new URLSearchParams({
-      select: "livekit_identity,participant_kind,share_link_id", meeting_id: byMeeting, livekit_identity: byIdentity,
+      select: "livekit_identity,participant_kind,share_link_id,left_at", meeting_id: byMeeting, livekit_identity: byIdentity,
     })}`),
     serviceJson<Array<{ id: string; expires_at: string; revoked_at: string | null }>>(
       `/rest/v1/convay_quick_meeting_links?${new URLSearchParams({
@@ -426,7 +427,7 @@ async function reconcileActiveRoom(meeting: QuickMeetingRow): Promise<void> {
     const linkValid = !!linkId && links.some(link =>
       link.id === linkId && !link.revoked_at && Date.parse(link.expires_at) > now);
     const allowed = (host || guest) && quickProviderParticipantAllowed({
-      known: !!row && row.participant_kind === (host ? "host" : "guest"),
+      known: isCurrentQuickAttendance(row, host ? "host" : "guest"),
       reserved: !!admission,
       linkValid, removed: removals.some(item => item.livekit_identity === participant.identity),
       host, expectedHost: participant.identity === expectedHost, locked: meeting.admission_locked,
@@ -794,6 +795,7 @@ async function hostAction(req: Request, body: JsonObject): Promise<JsonObject> {
     ]);
     const physicalIds = new Set(participants.map(item => item.identity));
     const onlineIds = new Set(rows.filter(row => physicalIds.has(row.livekit_identity)
+      && isCurrentQuickAttendance(row, row.participant_kind)
       && !removals.some(item => item.livekit_identity === row.livekit_identity)
       && (row.participant_kind === "host" || (row.share_link_id === links[0]?.id
         && Date.parse(links[0]?.expires_at ?? "") > Date.now())))

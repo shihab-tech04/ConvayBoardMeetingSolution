@@ -13,6 +13,7 @@ function deferred() {
 }
 
 const rooms: FakeRoom[] = [];
+let connectionGate: ReturnType<typeof deferred> | null = null;
 class FakeRoom {
   events = new Map<string, (...args: any[]) => void>();
   localParticipant = {
@@ -22,7 +23,12 @@ class FakeRoom {
   };
   remoteParticipants = new Map();
   canPlaybackAudio = true;
-  connect = vi.fn(async () => {});
+  connect = vi.fn(async () => {
+    if (connectionGate) {
+      this.emit("SignalConnected");
+      await connectionGate.promise;
+    }
+  });
   disconnect = vi.fn(async () => {});
   on(event: string, callback: (...args: any[]) => void) { this.events.set(event, callback); return this; }
   emit(event: string) { this.events.get(event)?.(); }
@@ -31,19 +37,69 @@ class FakeRoom {
 
 const events = ["ActiveSpeakersChanged", "AudioPlaybackStatusChanged", "TrackSubscribed", "TrackUnsubscribed",
   "TrackPublished", "TrackUnpublished", "ParticipantConnected", "ParticipantDisconnected", "TrackMuted",
-  "TrackUnmuted", "LocalTrackPublished", "LocalTrackUnpublished", "Reconnecting", "Reconnected", "Disconnected"];
+  "TrackUnmuted", "LocalTrackPublished", "LocalTrackUnpublished", "SignalConnected", "Reconnecting", "Reconnected", "Disconnected"];
 const admission = vi.fn(async () => ({ serverUrl: "wss://example.test", participantToken: "test-token" }));
 const callbacks = () => ({
   onMicChange: vi.fn(), onCamChange: vi.fn(), onSharingChange: vi.fn(), onPresence: vi.fn(), onParticipants: vi.fn(),
 });
 beforeEach(() => {
   rooms.length = 0;
+  connectionGate = null;
   vi.clearAllMocks();
   window.LivekitClient = { Room: FakeRoom, RoomEvent: Object.fromEntries(events.map(e => [e, e])) };
 });
-afterEach(() => { cleanup(); delete window.LivekitClient; });
+afterEach(() => { cleanup(); vi.useRealTimers(); delete window.LivekitClient; });
 
 describe("Quick Meeting shared media confirmation", () => {
+  it("confirms the signal before transport completes without exposing connected media", async () => {
+    connectionGate = deferred();
+    const confirm = vi.fn(async () => {});
+    const props = callbacks();
+    render(<LiveMeetingMedia meetingId="signal" micOn camOn sharing={false} {...props}
+      requestAdmission={admission} confirmPresence={confirm} />);
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    expect(screen.getByRole("status")).not.toHaveTextContent("Connected");
+    expect(rooms[0].localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+    await act(async () => { connectionGate!.resolve(); });
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Connected"));
+    expect(confirm).toHaveBeenCalledOnce();
+  });
+  it("disconnects when signal confirmation fails while transport is pending", async () => {
+    connectionGate = deferred();
+    const confirm = vi.fn(async () => { throw new Error("Admission revoked"); });
+    render(<LiveMeetingMedia meetingId="signal" micOn camOn sharing={false} {...callbacks()}
+      requestAdmission={admission} confirmPresence={confirm} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Admission revoked");
+    expect(rooms[0].disconnect).toHaveBeenCalled();
+    await act(async () => { connectionGate!.resolve(); });
+    expect(screen.getByRole("status")).toHaveTextContent("Disconnected");
+    expect(rooms[0].localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+  });
+  it("cleans up a late signal confirmation after leaving", async () => {
+    connectionGate = deferred();
+    const pending = deferred();
+    const props = callbacks();
+    const { unmount } = render(<LiveMeetingMedia meetingId="signal" micOn camOn sharing={false} {...props}
+      requestAdmission={admission} confirmPresence={() => pending.promise} />);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Confirming attendance"));
+    unmount();
+    await act(async () => { pending.resolve(); connectionGate!.resolve(); });
+    expect(rooms[0].disconnect).toHaveBeenCalled();
+    expect(props.onPresence).toHaveBeenCalledWith(false, "qh-test");
+    expect(rooms[0].localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+  });
+  it("times out a stalled Quick Meeting transport and offers rejoin", async () => {
+    vi.useFakeTimers();
+    connectionGate = deferred();
+    render(<LiveMeetingMedia meetingId="signal" micOn={false} camOn={false} sharing={false} {...callbacks()}
+      requestAdmission={admission} confirmPresence={async () => {}} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(35_000); });
+    expect(screen.getByRole("alert")).toHaveTextContent("The meeting connection timed out. Try again.");
+    expect(screen.getByRole("button", { name: "Rejoin" })).toBeInTheDocument();
+    expect(rooms[0].disconnect).toHaveBeenCalled();
+    await act(async () => { connectionGate!.resolve(); });
+  });
   it("does not publish or show connected before confirmation, and disconnects on rejection", async () => {
     const pending = deferred();
     const props = callbacks();

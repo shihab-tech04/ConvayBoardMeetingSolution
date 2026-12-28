@@ -148,6 +148,9 @@ export function LiveMeetingMedia({
     let terminal = false;
     let mediaConnected = false;
     let confirmationGeneration = 0;
+    let pendingConfirmation: Promise<void> | null = null;
+    let pendingIdentity = "";
+    let connectTimer: number | undefined;
     // Keep the departure callback bound to this room even if navigation changes props.
     const presenceForRoom = callbacks.current.onPresence;
     const confirmForRoom = callbacks.current.confirmPresence;
@@ -156,11 +159,47 @@ export function LiveMeetingMedia({
       mediaConnected = false;
       presenceForRoom(false, nextRoom?.localParticipant?.identity);
     };
+    const clearConnectTimer = () => {
+      if (connectTimer !== undefined) window.clearTimeout(connectTimer);
+      connectTimer = undefined;
+    };
     const disconnect = async () => {
+      clearConnectTimer();
       if (nextRoom) {
         try { await nextRoom.disconnect(); } catch { /* Preserve the original failure. */ }
       }
       depart();
+    };
+    const failConfirmation = (cause: unknown) => {
+      if (!ended && !terminal) {
+        terminal = true;
+        currentProviderRoom.current = null;
+        setRoom(null);
+        callbacks.current.onParticipants?.([]);
+        setError(cause instanceof Error ? cause.message : "Meeting attendance could not be confirmed.");
+        setStatus("Disconnected");
+      }
+      void disconnect();
+    };
+    // LiveKit signals room membership before its media transport is ready.
+    // Quick tokens initially have no media grants, so confirm at signal join
+    // to allow the server to promote the participant while connect is pending.
+    const beginConfirmation = (): Promise<void> | null => {
+      if (!confirmForRoom || ended || terminal) return null;
+      const identity = String(nextRoom?.localParticipant?.identity ?? "");
+      if (!identity) return null;
+      if (pendingConfirmation && pendingIdentity === identity) return pendingConfirmation;
+      mediaConnected = true;
+      pendingIdentity = identity;
+      setStatus("Confirming attendance");
+      const pending = Promise.resolve().then(() => confirmForRoom(identity));
+      pendingConfirmation = pending;
+      void pending.then(() => {
+        if (ended || terminal || pendingConfirmation !== pending) presenceForRoom(false, identity);
+      }, cause => {
+        if (!ended && !terminal && pendingConfirmation === pending) failConfirmation(cause);
+      });
+      return pending;
     };
     const confirmConnected = async () => {
       const generation = ++confirmationGeneration;
@@ -168,9 +207,9 @@ export function LiveMeetingMedia({
       mediaConnected = true;
       try {
         if (confirmForRoom) {
-          if (!identity) throw new Error("Meeting attendance could not be confirmed.");
-          setStatus("Confirming attendance");
-          await confirmForRoom(identity);
+          const pending = beginConfirmation();
+          if (!identity || !pending) throw new Error("Meeting attendance could not be confirmed.");
+          await pending;
         }
         if (ended || terminal || generation !== confirmationGeneration) {
           await disconnect();
@@ -249,6 +288,9 @@ export function LiveMeetingMedia({
         }
         if (ended) return;
         nextRoom = new sdk.Room({ adaptiveStream: true, dynacast: true });
+        if (confirmForRoom && sdk.RoomEvent.SignalConnected) {
+          nextRoom.on(sdk.RoomEvent.SignalConnected, () => { void beginConfirmation(); });
+        }
         if (sdk.RoomEvent.ActiveSpeakersChanged) {
           nextRoom.on(sdk.RoomEvent.ActiveSpeakersChanged, (speakers: Array<{ identity?: string }>) => {
             if (!ended && !terminal) setActiveSpeakerIdentity(speakers[0]?.identity ?? null);
@@ -270,6 +312,8 @@ export function LiveMeetingMedia({
         nextRoom.on(sdk.RoomEvent.Reconnecting, () => {
           if (ended || terminal) return;
           confirmationGeneration++;
+          pendingConfirmation = null;
+          pendingIdentity = "";
           if (confirmForRoom) {
             connected = false;
             currentProviderRoom.current = null;
@@ -301,11 +345,13 @@ export function LiveMeetingMedia({
         nextRoom.on(sdk.RoomEvent.Disconnected, () => {
           if (ended || terminal) return;
           terminal = true;
+          clearConnectTimer();
           currentProviderRoom.current = null;
           setRoom(null);
           setAudioUnlockBusy(false);
           callbacks.current.onParticipants?.([]);
           setStatus("Disconnected");
+          if (confirmForRoom && !connected) setError("The meeting connection was interrupted. Try again.");
           setAudioPlaybackBlocked(false);
           setActiveSpeakerIdentity(null);
           // Publishing ends when the provider disconnects, regardless of UI intent.
@@ -314,6 +360,11 @@ export function LiveMeetingMedia({
           connected = false;
           depart();
         });
+        if (confirmForRoom) {
+          connectTimer = window.setTimeout(() => {
+            if (!ended && !terminal && !connected) failConfirmation(new Error("The meeting connection timed out. Try again."));
+          }, 35_000);
+        }
         await nextRoom.connect(access.serverUrl, access.participantToken);
         if (ended || terminal) { void nextRoom.disconnect(); return; }
         await confirmConnected();
@@ -321,6 +372,8 @@ export function LiveMeetingMedia({
       } catch (cause) {
         if (!ended && !terminal) { setError(cause instanceof Error ? cause.message : "Unable to connect"); setStatus("Disconnected"); }
         if (nextRoom) void nextRoom.disconnect();
+      } finally {
+        clearConnectTimer();
       }
     })();
     return () => {
