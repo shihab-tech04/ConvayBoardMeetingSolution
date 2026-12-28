@@ -20,6 +20,11 @@ DECLARE
   v_found boolean:=false;
   v_id text;
   v_action text:=p_action;
+  v_request_fingerprint text;
+  v_prior_actor uuid;
+  v_prior_action text;
+  v_prior_target text;
+  v_prior_fingerprint text;
 BEGIN
   IF p_actor IS NULL OR NOT EXISTS (
     SELECT 1 FROM public.user_profiles
@@ -27,6 +32,28 @@ BEGIN
   ) THEN RAISE EXCEPTION 'Active Super Admin required' USING errcode='42501'; END IF;
   IF p_id IS NULL OR p_id !~ '^[a-z][a-z0-9_-]{1,100}$' THEN
     RAISE EXCEPTION 'Invalid permission identifier' USING errcode='22023';
+  END IF;
+  IF p_request_id IS NULL THEN
+    RAISE EXCEPTION 'Request correlation ID is required' USING errcode='22023';
+  END IF;
+  IF v_action IS NULL OR v_action NOT IN ('permission_create','permission_update','permission_delete') THEN
+    RAISE EXCEPTION 'Unsupported permission action' USING errcode='22023';
+  END IF;
+  v_request_fingerprint:=md5(jsonb_build_object(
+    'action',v_action,'id',p_id,'label',p_label,'description',p_description,
+    'group_id',p_group_id,'service_name',p_service_name,'status',p_status,
+    'parent_permission_id',p_parent_permission_id)::text);
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('convay-access-mutation:'||p_request_id::text,0));
+  SELECT actor_id,action,details->>'target_id',details->>'request_fingerprint'
+    INTO v_prior_actor,v_prior_action,v_prior_target,v_prior_fingerprint
+    FROM public.user_admin_audit WHERE details->>'request_id'=p_request_id::text;
+  IF FOUND THEN
+    IF v_prior_actor IS DISTINCT FROM p_actor OR v_prior_action IS DISTINCT FROM v_action
+       OR v_prior_fingerprint IS DISTINCT FROM v_request_fingerprint THEN
+      RAISE EXCEPTION 'Request ID was already used for a different access mutation' USING errcode='23505';
+    END IF;
+    RETURN v_prior_target;
   END IF;
   IF v_action='permission_delete' THEN
     SELECT * INTO v_before FROM public.convay_permissions WHERE id=p_id FOR UPDATE;
@@ -38,12 +65,10 @@ BEGIN
     INSERT INTO public.user_admin_audit(actor_id,subject_id,action,details)
     VALUES(p_actor,NULL,v_action,jsonb_build_object(
       'scope','platform','target_type','permission','target_id',p_id,
-      'permission_origin','custom','request_id',coalesce(p_request_id,gen_random_uuid()),
+      'permission_origin','custom','request_id',p_request_id,
+      'request_fingerprint',v_request_fingerprint,
       'before',to_jsonb(v_before),'after',NULL));
     RETURN p_id;
-  END IF;
-  IF v_action IS NULL OR v_action NOT IN ('permission_create','permission_update') THEN
-    RAISE EXCEPTION 'Unsupported permission action' USING errcode='22023';
   END IF;
   IF p_label IS NULL OR length(btrim(p_label)) NOT BETWEEN 2 AND 150
      OR coalesce(length(p_description),0)>1000
@@ -95,7 +120,7 @@ BEGIN
   VALUES(p_actor,NULL,v_action,jsonb_build_object(
     'scope','platform','target_type','permission','target_id',v_id,
     'permission_origin',CASE WHEN v_action='permission_create' OR v_before.is_custom THEN 'custom' ELSE 'base' END,
-    'request_id',coalesce(p_request_id,gen_random_uuid()),
+    'request_id',p_request_id,'request_fingerprint',v_request_fingerprint,
     'before',CASE WHEN v_found THEN to_jsonb(v_before) ELSE NULL END,
     'after',to_jsonb(v_after)));
   RETURN v_id;
@@ -114,11 +139,35 @@ DECLARE
   v_id uuid;
   v_before jsonb:=NULL;
   v_after jsonb;
+  v_action text:=CASE WHEN p_id IS NULL THEN 'role_created' ELSE 'role_updated' END;
+  v_request_fingerprint text;
+  v_prior_actor uuid;
+  v_prior_action text;
+  v_prior_target text;
+  v_prior_fingerprint text;
 BEGIN
   IF p_actor IS NULL OR NOT EXISTS (
     SELECT 1 FROM public.user_profiles
     WHERE user_id=p_actor AND account_role='super_admin' AND account_status='active'
   ) THEN RAISE EXCEPTION 'Active Super Admin required' USING errcode='42501'; END IF;
+  IF p_request_id IS NULL THEN
+    RAISE EXCEPTION 'Request correlation ID is required' USING errcode='22023';
+  END IF;
+  v_request_fingerprint:=md5(jsonb_build_object(
+    'action',v_action,'id',p_id,'name',p_name,'description',p_description,
+    'level',p_level,'status',p_status,'permission_ids',p_permissions)::text);
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('convay-access-mutation:'||p_request_id::text,0));
+  SELECT actor_id,action,details->>'target_id',details->>'request_fingerprint'
+    INTO v_prior_actor,v_prior_action,v_prior_target,v_prior_fingerprint
+    FROM public.user_admin_audit WHERE details->>'request_id'=p_request_id::text;
+  IF FOUND THEN
+    IF v_prior_actor IS DISTINCT FROM p_actor OR v_prior_action IS DISTINCT FROM v_action
+       OR v_prior_fingerprint IS DISTINCT FROM v_request_fingerprint THEN
+      RAISE EXCEPTION 'Request ID was already used for a different access mutation' USING errcode='23505';
+    END IF;
+    RETURN v_prior_target::uuid;
+  END IF;
   IF p_id IS NOT NULL THEN
     SELECT jsonb_build_object('role',to_jsonb(r),'permission_ids',coalesce(
       (SELECT jsonb_agg(rp.permission_id ORDER BY rp.permission_id)
@@ -132,9 +181,10 @@ BEGIN
      FROM public.convay_role_permissions rp WHERE rp.role_id=r.id),'[]'::jsonb))
     INTO v_after FROM public.convay_roles r WHERE r.id=v_id;
   INSERT INTO public.user_admin_audit(actor_id,subject_id,action,details)
-  VALUES(p_actor,NULL,CASE WHEN p_id IS NULL THEN 'role_created' ELSE 'role_updated' END,
+  VALUES(p_actor,NULL,v_action,
     jsonb_build_object('scope','platform','target_type','role','target_id',v_id,
-      'request_id',coalesce(p_request_id,gen_random_uuid()),'before',v_before,'after',v_after));
+      'request_id',p_request_id,'request_fingerprint',v_request_fingerprint,
+      'before',v_before,'after',v_after));
   RETURN v_id;
 END $fn$;
 REVOKE ALL ON FUNCTION public.convay_access_role_save(uuid,uuid,text,text,text,text,text[],uuid)
@@ -146,12 +196,34 @@ CREATE OR REPLACE FUNCTION public.convay_access_role_delete(
   p_actor uuid,p_id uuid,p_request_id uuid DEFAULT NULL
 ) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $fn$
-DECLARE v_before jsonb;
+DECLARE
+  v_before jsonb;
+  v_request_fingerprint text;
+  v_prior_actor uuid;
+  v_prior_action text;
+  v_prior_target text;
+  v_prior_fingerprint text;
 BEGIN
   IF p_actor IS NULL OR NOT EXISTS (
     SELECT 1 FROM public.user_profiles
     WHERE user_id=p_actor AND account_role='super_admin' AND account_status='active'
   ) THEN RAISE EXCEPTION 'Active Super Admin required' USING errcode='42501'; END IF;
+  IF p_request_id IS NULL THEN
+    RAISE EXCEPTION 'Request correlation ID is required' USING errcode='22023';
+  END IF;
+  v_request_fingerprint:=md5(jsonb_build_object('action','role_deleted','id',p_id)::text);
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('convay-access-mutation:'||p_request_id::text,0));
+  SELECT actor_id,action,details->>'target_id',details->>'request_fingerprint'
+    INTO v_prior_actor,v_prior_action,v_prior_target,v_prior_fingerprint
+    FROM public.user_admin_audit WHERE details->>'request_id'=p_request_id::text;
+  IF FOUND THEN
+    IF v_prior_actor IS DISTINCT FROM p_actor OR v_prior_action IS DISTINCT FROM 'role_deleted'
+       OR v_prior_fingerprint IS DISTINCT FROM v_request_fingerprint THEN
+      RAISE EXCEPTION 'Request ID was already used for a different access mutation' USING errcode='23505';
+    END IF;
+    RETURN;
+  END IF;
   SELECT jsonb_build_object('role',to_jsonb(r),'permission_ids',coalesce(
     (SELECT jsonb_agg(rp.permission_id ORDER BY rp.permission_id)
      FROM public.convay_role_permissions rp WHERE rp.role_id=r.id),'[]'::jsonb))
@@ -165,7 +237,8 @@ BEGIN
   INSERT INTO public.user_admin_audit(actor_id,subject_id,action,details)
   VALUES(p_actor,NULL,'role_deleted',jsonb_build_object(
     'scope','platform','target_type','role','target_id',p_id,
-    'request_id',coalesce(p_request_id,gen_random_uuid()),'before',v_before,'after',NULL));
+    'request_id',p_request_id,'request_fingerprint',v_request_fingerprint,
+    'before',v_before,'after',NULL));
 END $fn$;
 REVOKE ALL ON FUNCTION public.convay_access_role_delete(uuid,uuid,uuid)
   FROM PUBLIC,anon,authenticated;
