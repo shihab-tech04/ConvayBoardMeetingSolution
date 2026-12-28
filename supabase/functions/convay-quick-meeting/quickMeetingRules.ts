@@ -36,6 +36,29 @@ export function isQuickMeetingActive(meeting: Pick<QuickMeetingAccessRecord, "st
   return meeting.status === "active" && Number.isFinite(expiresAt) && expiresAt > now;
 }
 
+/** A conditional update rechecks the authoritative meeting state when Postgres
+ * obtains its row lock; a stale host snapshot must not unlock an ended room. */
+export function quickAdmissionPatchQuery(meetingId: string, ownerId: string, now: number): URLSearchParams {
+  return new URLSearchParams({
+    id: `eq.${meetingId}`,
+    owner_id: `eq.${ownerId}`,
+    status: "eq.active",
+    expires_at: `gt.${new Date(now).toISOString()}`,
+    select: "id,owner_id,status,expires_at,admission_locked",
+  });
+}
+
+/** Only exactly one authoritative, matching row is proof of the requested change. */
+export function confirmsQuickAdmissionChange(
+  value: unknown, meetingId: string, ownerId: string, locked: boolean, now: number,
+): boolean {
+  if (!Array.isArray(value) || value.length !== 1 || !value[0] || typeof value[0] !== "object") return false;
+  const row = value[0] as Record<string, unknown>;
+  return row.id === meetingId && row.owner_id === ownerId && row.admission_locked === locked
+    && row.status === "active" && typeof row.expires_at === "string"
+    && isQuickMeetingActive({ status: row.status, expires_at: row.expires_at }, now);
+}
+
 /** A mintable media JWT must expire no later than the authoritative meeting expiry.
  * Reject sub-second deadlines instead of producing a zero/negative lifetime JWT.
  * This bounds NEW joins; it does not terminate already-connected participants.

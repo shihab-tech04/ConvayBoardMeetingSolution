@@ -6,6 +6,8 @@ import {
   checkQuickMeetingLink,
   isQuickMeetingSessionId,
   isQuickMeetingActive,
+  quickAdmissionPatchQuery,
+  confirmsQuickAdmissionChange,
   quickMeetingTokenLifetimeSeconds,
   normalizeQuickParticipantName,
   type QuickMeetingAccessRecord,
@@ -635,13 +637,20 @@ async function hostAction(req: Request, body: JsonObject): Promise<JsonObject> {
   }
 
   if (action === "lock-admission" || action === "unlock-admission") {
-    if (meeting.status !== "active") throw new HttpError(410, "This quick meeting has ended.");
-    await serviceJson(`/rest/v1/convay_quick_meetings?id=eq.${meetingId}`, {
+    const now = Date.now();
+    if (!isQuickMeetingActive(meeting, now)) throw new HttpError(410, "This quick meeting has ended or expired.");
+    const admissionLocked = action === "lock-admission";
+    const query = quickAdmissionPatchQuery(meetingId, host.id, now);
+    const rows = await serviceJson<unknown>(`/rest/v1/convay_quick_meetings?${query}`, {
       method: "PATCH",
-      headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({ admission_locked: action === "lock-admission" }),
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({ admission_locked: admissionLocked }),
     });
-    return { admissionLocked: action === "lock-admission" };
+    if (Array.isArray(rows) && rows.length === 0) throw new HttpError(410, "This quick meeting has ended or expired.");
+    if (!confirmsQuickAdmissionChange(rows, meetingId, host.id, admissionLocked, now)) {
+      throw new HttpError(502, "Quick meeting storage could not confirm the admission change.");
+    }
+    return { admissionLocked };
   }
 
   if (action === "rotate-link") {

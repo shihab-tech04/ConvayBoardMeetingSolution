@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { canCreateQuickMeeting, isQuickMeetingActive, type QuickMeetingAccessRecord } from "../../supabase/functions/convay-quick-meeting/quickMeetingRules";
+import { canCreateQuickMeeting, confirmsQuickAdmissionChange, isQuickMeetingActive, quickAdmissionPatchQuery, type QuickMeetingAccessRecord } from "../../supabase/functions/convay-quick-meeting/quickMeetingRules";
 
 const now = Date.parse("2026-11-20T06:00:00.000Z");
 const meeting = { status: "active", expires_at: "2026-11-20T07:00:00.000Z" } satisfies Pick<QuickMeetingAccessRecord, "status" | "expires_at">;
@@ -51,5 +51,39 @@ describe("QM authoritative company ownership", () => {
     expect(edge).toContain('postRpc<boolean>("convay_quick_meeting_scope_valid"');
     expect(edge).toContain('postRpc<{allowed: boolean; tenant_id: string | null}>("convay_quick_host_scope"');
     expect(edge).toContain('if (action !== "end" && action !== "host-leave") await assertMeetingOwnerScope(meeting)');
+  });
+});
+
+describe("QM-01 current admission change confirmation", () => {
+  const id = "meeting-one";
+  const owner = "owner-one";
+  const correct = { id, owner_id: owner, ...meeting, admission_locked: true };
+  it("guards the update by current owner, active status and expiry", () => {
+    const query = quickAdmissionPatchQuery(id, owner, now);
+    expect(Object.fromEntries(query)).toEqual({
+      id: `eq.${id}`, owner_id: `eq.${owner}`, status: "eq.active",
+      expires_at: `gt.${new Date(now).toISOString()}`,
+      select: "id,owner_id,status,expires_at,admission_locked",
+    });
+  });
+  it("rejects zero rows, wrong scope, ended/expired states and ambiguous or malformed readback", () => {
+    expect(confirmsQuickAdmissionChange([correct], id, owner, true, now)).toBe(true);
+    expect(confirmsQuickAdmissionChange([{ ...correct, admission_locked: false }], id, owner, false, now)).toBe(true);
+    for (const rows of [undefined, null, {}, [], [correct, correct], [null],
+      [{ ...correct, owner_id: "other" }], [{ ...correct, id: "other" }],
+      [{ ...correct, status: "ended" }], [{ ...correct, expires_at: new Date(now).toISOString() }],
+      [{ ...correct, expires_at: "invalid" }], [{ ...correct, admission_locked: false }],
+      [{ ...correct, admission_locked: "true" }]]) {
+      expect(confirmsQuickAdmissionChange(rows, id, owner, true, now)).toBe(false);
+    }
+  });
+  it("uses a conditional PATCH and rejects false success in the real Edge branch", () => {
+    const branch = edge.slice(edge.indexOf('if (action === "lock-admission"'), edge.indexOf('if (action === "rotate-link"'));
+    expect(branch).toContain("isQuickMeetingActive(meeting, now)");
+    expect(branch).toContain("quickAdmissionPatchQuery(meetingId, host.id, now)");
+    expect(branch).toContain('Prefer: "return=representation"');
+    expect(branch).toContain("rows.length === 0");
+    expect(branch).toContain("confirmsQuickAdmissionChange(rows, meetingId, host.id, admissionLocked, now)");
+    expect(branch.indexOf("confirmsQuickAdmissionChange")).toBeLessThan(branch.indexOf("return { admissionLocked }"));
   });
 });

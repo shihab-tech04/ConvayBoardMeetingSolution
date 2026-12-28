@@ -7,7 +7,9 @@ on:
       - '.github/workflows/convay-wsq-qm01-attendance-isolated.yml'
       - 'supabase/tests/qm01_attendance_bootstrap.sql'
       - 'supabase/tests/qm01_attendance_idempotency.sql'
+      - 'supabase/tests/qm01_lifecycle_acceptance.sql'
       - 'supabase/migrations/20261106062035_convay_quick_meetings.sql'
+      - 'supabase/migrations/20261227213000_convay_quick_meeting_lifecycle.sql'
   workflow_dispatch:
 
 permissions:
@@ -58,6 +60,19 @@ jobs:
           docker exec convay-qm01-attendance-db psql -X -v ON_ERROR_STOP=1 \
             -U postgres -d convay_qm01_isolated_20261120 \
             -f /workspace/supabase/tests/qm01_attendance_idempotency.sql
+
+      - name: Apply the deployed lifecycle refinement after old-contract acceptance
+        run: |
+          docker exec convay-qm01-attendance-db psql -X -v ON_ERROR_STOP=1 \
+            -U postgres -d convay_qm01_isolated_20261120 \
+            -f /workspace/supabase/migrations/20261227213000_convay_quick_meeting_lifecycle.sql
+
+      - name: Recheck prior attendance and exercise lifecycle denial and authoritative updates
+        run: |
+          docker exec convay-qm01-attendance-db psql -X -v ON_ERROR_STOP=1 \
+            -U postgres -d convay_qm01_isolated_20261120 \
+            -f /workspace/supabase/tests/qm01_attendance_idempotency.sql \
+            -f /workspace/supabase/tests/qm01_lifecycle_acceptance.sql
 
       - name: Verify rollback left no synthetic attendance or quick meeting records
         run: |
