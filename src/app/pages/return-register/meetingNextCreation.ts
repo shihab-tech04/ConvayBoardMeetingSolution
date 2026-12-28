@@ -23,8 +23,48 @@ export function nextMeetingDefaults(source: Record<string, unknown>): Record<str
   return defaults;
 }
 
+const tenantIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const validTenant = (value: unknown): value is string | null =>
+  value === null || typeof value === "string" && tenantIdPattern.test(value);
+
+/** Read the actual completed source and its SQL workspace, not a stale register row. */
+export async function readNextMeetingSource(sourceId: string, expectedTenant?: string | null) {
+  const source = sourceId.trim();
+  if (!source || source.length > 180 || (expectedTenant !== undefined && !validTenant(expectedTenant))) {
+    throw new Error("Valid source meeting and workspace are required.");
+  }
+  const params = new URLSearchParams({
+    entity_key: "eq.bms.meetings", record_id: "eq." + source,
+    select: "record_id,revision,payload,tenant_id", limit: "2",
+  });
+  const response = await convayAuth.authenticatedRequest("/rest/v1/convay_entity_records?" + params.toString(), { method: "GET" });
+  if (response.ok === false) throw new Error("Unable to verify the completed source meeting in SQL.");
+  const rows: unknown = await response.json();
+  if (!Array.isArray(rows) || rows.length !== 1 || !rows[0] || typeof rows[0] !== "object") {
+    throw new Error("Completed source meeting could not be verified. Refresh the register and retry.");
+  }
+  const fresh = rows[0] as Record<string, unknown>;
+  const payload = fresh.payload;
+  if (fresh.record_id !== source || !validTenant(fresh.tenant_id) ||
+      (expectedTenant !== undefined && fresh.tenant_id !== expectedTenant) ||
+      typeof fresh.revision !== "number" || !Number.isSafeInteger(fresh.revision) || fresh.revision < 1 ||
+      !payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("Completed source meeting workspace or revision could not be verified. Refresh and retry.");
+  }
+  const meeting = payload as Record<string, unknown>;
+  if (meeting.id !== source || meeting.meeting_id !== source) {
+    throw new Error("Completed source meeting identity could not be verified.");
+  }
+  return {
+    sourceMeetingId: source, sourceTenantId: fresh.tenant_id, sourceRevision: fresh.revision,
+    payload: meeting, defaults: nextMeetingDefaults(meeting),
+  };
+}
+
 export interface CreateNextMeetingCommand {
   sourceMeetingId: string;
+  /** SQL transport metadata for independent receipt verification, never a writable payload field. */
+  sourceTenantId: string | null;
   sourceRevision: number;
   requestId: string;
   next: {
@@ -42,7 +82,7 @@ export interface CreateNextMeetingAck {
   outcome: "created" | "already_created";
 }
 
-/** No production button uses this transport until the real RPC is installed. */
+/** The installed RPC owns workspace derivation and immutable source provenance. */
 export async function createNextMeeting(
   command: CreateNextMeetingCommand,
 ): Promise<CreateNextMeetingAck> {
@@ -50,6 +90,9 @@ export async function createNextMeeting(
   const key = command.requestId.trim();
   if (!source || !key || source.length > 180 || key.length > 180) {
     throw new Error("Valid source meeting ID and request ID are required.");
+  }
+  if (!validTenant(command.sourceTenantId)) {
+    throw new Error("A verified source workspace is required.");
   }
   if (!Number.isSafeInteger(command.sourceRevision) || command.sourceRevision < 1) {
     throw new Error("A valid source revision is required.");
@@ -126,7 +169,7 @@ export async function createNextMeeting(
   const readbackResponse = await convayAuth.authenticatedRequest(
     "/rest/v1/convay_entity_records?entity_key=eq.bms.meetings" +
     "&record_id=eq." + encodeURIComponent(ack.new_meeting_id) +
-    "&select=record_id,payload,revision&limit=2",
+    "&select=record_id,payload,revision,tenant_id&limit=2",
     { method: "GET" },
   );
   if (readbackResponse.ok === false) {
@@ -145,6 +188,7 @@ export async function createNextMeeting(
   const meeting = payload as Record<string, unknown>;
   if (
     saved.record_id !== ack.new_meeting_id ||
+    saved.tenant_id !== command.sourceTenantId ||
     meeting.id !== ack.new_meeting_id ||
     meeting.meeting_id !== ack.new_meeting_id ||
     meeting.source_meeting_id !== source ||
@@ -153,7 +197,7 @@ export async function createNextMeeting(
     !Number.isSafeInteger(saved.revision) ||
     saved.revision < 1
   ) {
-    throw new Error("The next meeting source, Draft state or revision did not persist.");
+    throw new Error("The next meeting source, workspace, Draft state or revision did not persist.");
   }
   return ack as CreateNextMeetingAck;
 }
