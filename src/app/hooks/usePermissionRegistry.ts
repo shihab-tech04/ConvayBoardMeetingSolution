@@ -3,7 +3,7 @@
  * PERM_GROUPS supplies only the approved seven group labels and order.
  * No sample permissions or browser-local overrides are used as records.
  */
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { PERM_GROUPS, type PermGroupDef, type PermissionItem } from "../data/permissions";
 import { convayAuth } from "../services/supabase/convayAuth";
 import { useAccessSnapshot, reloadAccessSnapshot, type AccessPermission } from "../services/supabase/convayAccess";
@@ -36,8 +36,6 @@ export interface CustomPermission {
   updatedAt: string;
 }
 export type FlatPermission = PermissionItem & { groupId: string; groupLabel: string };
-const newRequestId = () => crypto.randomUUID();
-
 function toUiPermission(p: AccessPermission): PermissionItem {
   return {
     id: p.id, label: p.label, labelKey: p.label_key || undefined,
@@ -70,59 +68,78 @@ export function usePermissionRegistry() {
     }))), [permissionGroups]);
   const allPermissionIds = useMemo(() => snapshot.permissions.map(p => p.id), [snapshot.permissions]);
   const customPermissions = useMemo(() => snapshot.permissions.filter(p => p.is_custom).map(toCustom), [snapshot.permissions]);
+  const requestIds = useRef(new Map<string, string>());
+  const requestIdFor = useCallback((key: string) => {
+    const existing = requestIds.current.get(key);
+    if (existing) return existing;
+    const id = crypto.randomUUID();
+    requestIds.current.set(key, id);
+    return id;
+  }, []);
+  const clearRequestId = useCallback((key: string) => requestIds.current.delete(key), []);
 
   const addPermission = useCallback(async (perm: Omit<CustomPermission, "isCustom" | "createdAt" | "updatedAt">) => {
+    const requestKey = JSON.stringify(["permission_create", perm]);
     const payload = {
       id: perm.id, label: perm.label, group_id: perm.groupId, endpoint: perm.endpoint,
       parent_permission_id: perm.parentPermissionId,
       description: perm.description,
       method: perm.method, service_name: perm.serviceName,
-      access_label: perm.accessLabel, status: perm.status, request_id: newRequestId(),
+      access_label: perm.accessLabel, status: perm.status, request_id: requestIdFor(requestKey),
     };
     const result = await convayAuth.access<unknown>("permission_create", payload);
     const verified = await reloadAccessSnapshot();
     requirePermissionMutationReadback(result, verified, { ...payload, is_custom: true });
-  }, []);
+    clearRequestId(requestKey);
+  }, [requestIdFor, clearRequestId]);
   const updatePermission = useCallback(async (id: string, patch: Partial<Omit<CustomPermission, "id" | "isCustom" | "createdAt">>) => {
     const existing = snapshot.permissions.find(p => p.id === id);
     if (!existing) throw new Error("Permission not found");
-    const payload = {
+    const values = {
       id, label: patch.label ?? existing.label, group_id: patch.groupId ?? existing.group_id,
       description: patch.description ?? existing.description ?? "",
       parent_permission_id: patch.parentPermissionId ?? existing.parent_permission_id ?? "",
       endpoint: patch.endpoint ?? existing.endpoint, method: patch.method ?? existing.method,
       service_name: patch.serviceName ?? existing.service_name,
       access_label: patch.accessLabel ?? existing.access_label,
-      status: patch.status ?? existing.status, request_id: newRequestId(),
+      status: patch.status ?? existing.status,
     };
+    const requestKey = JSON.stringify(["permission_update", values]);
+    const payload = { ...values, request_id: requestIdFor(requestKey) };
     const result = await convayAuth.access<unknown>("permission_update", payload);
     const verified = await reloadAccessSnapshot();
     requirePermissionMutationReadback(result, verified, {
       ...payload, is_custom: existing.is_custom,
     });
-  }, [snapshot.permissions]);
+    clearRequestId(requestKey);
+  }, [snapshot.permissions, requestIdFor, clearRequestId]);
   const deleteCustomPermission = useCallback(async (id: string) => {
-    const result = await convayAuth.access<unknown>("permission_delete", { id, request_id: newRequestId() });
+    const requestKey = JSON.stringify(["permission_delete", id]);
+    const result = await convayAuth.access<unknown>("permission_delete", { id, request_id: requestIdFor(requestKey) });
     const verified = await reloadAccessSnapshot();
     requirePermissionDeletionReadback(result, verified, id);
-  }, []);
+    clearRequestId(requestKey);
+  }, [requestIdFor, clearRequestId]);
   const updateBasePermission = useCallback(async (id: string, patch: Omit<BaseOverride, "id" | "updatedAt">) => {
     const existing = snapshot.permissions.find(p => p.id === id);
     if (!existing) throw new Error("Permission not found");
-    const payload = {
+    const values = {
       id, label: patch.label ?? existing.label, group_id: patch.groupId ?? existing.group_id,
       description: patch.description ?? existing.description ?? "",
       endpoint: existing.endpoint, method: existing.method,
       service_name: patch.serviceName ?? existing.service_name,
       access_label: existing.access_label,
-      status: existing.status, request_id: newRequestId(),
+      status: existing.status,
     };
+    const requestKey = JSON.stringify(["permission_update", values]);
+    const payload = { ...values, request_id: requestIdFor(requestKey) };
     const result = await convayAuth.access<unknown>("permission_update", payload);
     const verified = await reloadAccessSnapshot();
     requirePermissionMutationReadback(result, verified, {
       ...payload, parent_permission_id: existing.parent_permission_id ?? null, is_custom: false,
     });
-  }, [snapshot.permissions]);
+    clearRequestId(requestKey);
+  }, [snapshot.permissions, requestIdFor, clearRequestId]);
 
   return {
     flatPermissions, permissionGroups, allPermissionIds, customPermissions,
