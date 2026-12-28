@@ -11,6 +11,10 @@ DECLARE
   audit_role uuid;
   audit_details jsonb;
   audit_page jsonb;
+  retry_permission text;
+  retry_role uuid;
+  retry_result text;
+  retry_count integer;
 BEGIN
   SELECT * INTO STRICT base FROM public.convay_permissions WHERE id = 'mtg_view';
 
@@ -168,6 +172,86 @@ BEGIN
      OR audit_details->'after'->'permission_ids'<>'[]'::jsonb THEN
     RAISE EXCEPTION 'Role permission revocation was not atomically audited';
   END IF;
+
+  -- A committed mutation replay returns its original result without writing a
+  -- second mutation or audit event. Reusing a key for changed input is rejected.
+  retry_permission:=code||'_retry';
+  audit_request:=gen_random_uuid();
+  retry_result:=public.convay_access_permission_mutate(root_actor,'permission_create',retry_permission,
+    'Retry permission','Retry fixture','meetings','Retry test','Active',base.id,audit_request);
+  IF retry_result IS DISTINCT FROM retry_permission THEN
+    RAISE EXCEPTION 'Permission create returned an unexpected identifier';
+  END IF;
+  IF public.convay_access_permission_mutate(root_actor,'permission_create',retry_permission,
+    'Retry permission','Retry fixture','meetings','Retry test','Active',base.id,audit_request)
+    IS DISTINCT FROM retry_result THEN
+    RAISE EXCEPTION 'Permission create replay returned a different result';
+  END IF;
+  SELECT count(*) INTO retry_count FROM public.user_admin_audit
+    WHERE details->>'request_id'=audit_request::text;
+  IF retry_count<>1 THEN RAISE EXCEPTION 'Permission create replay wrote duplicate audit rows'; END IF;
+  BEGIN
+    PERFORM public.convay_access_permission_mutate(root_actor,'permission_create',retry_permission,
+      'Changed retry payload','Retry fixture','meetings','Retry test','Active',base.id,audit_request);
+    RAISE EXCEPTION 'Permission request key accepted changed payload';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+
+  audit_request:=gen_random_uuid();
+  PERFORM public.convay_access_permission_mutate(root_actor,'permission_update',retry_permission,
+    'Retry permission updated','Retry fixture','meetings','Retry test','Inactive',base.id,audit_request);
+  PERFORM public.convay_access_permission_mutate(root_actor,'permission_update',retry_permission,
+    'Retry permission updated','Retry fixture','meetings','Retry test','Inactive',base.id,audit_request);
+  SELECT count(*) INTO retry_count FROM public.user_admin_audit
+    WHERE details->>'request_id'=audit_request::text;
+  IF retry_count<>1 THEN RAISE EXCEPTION 'Permission update replay wrote duplicate audit rows'; END IF;
+
+  audit_request:=gen_random_uuid();
+  PERFORM public.convay_access_permission_mutate(root_actor,'permission_delete',retry_permission,
+    NULL,NULL,NULL,NULL,NULL,NULL,audit_request);
+  PERFORM public.convay_access_permission_mutate(root_actor,'permission_delete',retry_permission,
+    NULL,NULL,NULL,NULL,NULL,NULL,audit_request);
+  SELECT count(*) INTO retry_count FROM public.user_admin_audit
+    WHERE details->>'request_id'=audit_request::text;
+  IF retry_count<>1 OR EXISTS(SELECT 1 FROM public.convay_permissions WHERE id=retry_permission) THEN
+    RAISE EXCEPTION 'Permission delete replay did not preserve the first result';
+  END IF;
+
+  audit_request:=gen_random_uuid();
+  retry_role:=public.convay_access_role_save(root_actor,NULL,'Retry role','Retry fixture',
+    'Custom','Active',ARRAY[code],audit_request);
+  IF public.convay_access_role_save(root_actor,NULL,'Retry role','Retry fixture',
+    'Custom','Active',ARRAY[code],audit_request) IS DISTINCT FROM retry_role THEN
+    RAISE EXCEPTION 'Role create replay returned a different identifier';
+  END IF;
+  SELECT count(*) INTO retry_count FROM public.user_admin_audit
+    WHERE details->>'request_id'=audit_request::text;
+  IF retry_count<>1 THEN RAISE EXCEPTION 'Role create replay wrote duplicate audit rows'; END IF;
+  BEGIN
+    PERFORM public.convay_access_role_save(root_actor,NULL,'Changed retry role','Retry fixture',
+      'Custom','Active',ARRAY[code],audit_request);
+    RAISE EXCEPTION 'Role request key accepted changed payload';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+
+  audit_request:=gen_random_uuid();
+  PERFORM public.convay_access_role_save(root_actor,retry_role,'Retry role updated','Retry fixture',
+    'Custom','Active',ARRAY[code],audit_request);
+  PERFORM public.convay_access_role_save(root_actor,retry_role,'Retry role updated','Retry fixture',
+    'Custom','Active',ARRAY[code],audit_request);
+  SELECT count(*) INTO retry_count FROM public.user_admin_audit
+    WHERE details->>'request_id'=audit_request::text;
+  IF retry_count<>1 THEN RAISE EXCEPTION 'Role update replay wrote duplicate audit rows'; END IF;
+
+  audit_request:=gen_random_uuid();
+  PERFORM public.convay_access_role_delete(root_actor,retry_role,audit_request);
+  PERFORM public.convay_access_role_delete(root_actor,retry_role,audit_request);
+  SELECT count(*) INTO retry_count FROM public.user_admin_audit
+    WHERE details->>'request_id'=audit_request::text;
+  IF retry_count<>1 OR EXISTS(SELECT 1 FROM public.convay_roles WHERE id=retry_role) THEN
+    RAISE EXCEPTION 'Role delete replay did not preserve the first result';
+  END IF;
+
   PERFORM set_config('request.jwt.claim.sub',root_actor::text,true);
   audit_page:=public.convay_audit_query_details(NULL,NULL,NULL,NULL,NULL,NULL,200,'read');
   IF NOT EXISTS(
