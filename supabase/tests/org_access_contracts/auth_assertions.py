@@ -144,3 +144,28 @@ for action,next_action in (("role_save","role_delete"),("role_delete","permissio
     assert "const correlationId=input.request_id??crypto.randomUUID();" in section, f"{action} does not retain caller request IDs"
     assert "p_request_id:correlationId" in section, f"{action} does not forward request IDs to SQL"
 print("PAM_EDGE_RETRY_ID_PROPAGATION_SOURCE_PASS",flush=True)
+
+# Separate psql processes commit each mutation before the retry, reproducing a
+# response lost after commit rather than two calls inside one open transaction.
+committed_request=rid()
+committed_name="PAM committed retry "+rid()[:8]
+create_sql=f"SELECT public.convay_access_role_save('{root['id']}',NULL,'{committed_name}','Retry fixture','Custom','Active',ARRAY['mtg_view'],'{committed_request}');"
+committed_role=sql(create_sql,tuples=True)
+replayed_role=sql(create_sql,tuples=True)
+assert committed_role==replayed_role, "Committed role-create retry changed its result"
+assert sql(f"SELECT count(*) FROM public.user_admin_audit WHERE details->>'request_id'='{committed_request}';",tuples=True)=="1"
+
+committed_update_request=rid()
+update_sql=f"SELECT public.convay_access_role_save('{root['id']}','{committed_role}'::uuid,'{committed_name} updated','Retry fixture','Custom','Active',ARRAY['mtg_view'],'{committed_update_request}');"
+updated_role=sql(update_sql,tuples=True)
+replayed_update_role=sql(update_sql,tuples=True)
+assert updated_role==replayed_update_role==committed_role, "Committed role-update retry changed its result"
+assert sql(f"SELECT count(*) FROM public.user_admin_audit WHERE details->>'request_id'='{committed_update_request}';",tuples=True)=="1"
+
+committed_delete_request=rid()
+delete_sql=f"SELECT public.convay_access_role_delete('{root['id']}','{committed_role}'::uuid,'{committed_delete_request}');"
+sql(delete_sql)
+sql(delete_sql)
+assert sql(f"SELECT count(*) FROM public.user_admin_audit WHERE details->>'request_id'='{committed_delete_request}';",tuples=True)=="1"
+assert sql(f"SELECT count(*) FROM public.convay_roles WHERE id='{committed_role}'::uuid;",tuples=True)=="0"
+print("PAM_COMMITTED_REPLAY_SQL_PASS",flush=True)
