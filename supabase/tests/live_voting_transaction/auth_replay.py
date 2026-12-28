@@ -164,6 +164,60 @@ production_backend = sql(
 ) == "t"
 if production_backend:
     print("PRODUCTION_VOTING_MIGRATION_REPLAY_PASS", flush=True)
+    if "--staged-attendance" in sys.argv[2:]:
+        # Isolated fixture records model existing null-tenant attendance data.
+        # The SQL candidate is applied only to this unlinked disposable database.
+        sql(f"""
+        insert into convay_private.live_attendance_commands
+          (request_id,actor_id,meeting_id,participant_id,next_status,expected_revision,receipt)
+          values ('local_legacy_preservation_01','{root["id"]}','LOCAL-LEGACY','LOCAL-ACTOR',
+                  'Present',0,'{{"fixture":true}}'::jsonb);
+        insert into convay_private.live_quorum_snapshots(meeting_id,revision,required,present,met)
+          values ('LOCAL-LEGACY',1,1,1,true);
+        """)
+        command_sql = "select (to_jsonb(t)-'tenant_id'-'session_id'-'tenant_scope')::text from convay_private.live_attendance_commands t where request_id='local_legacy_preservation_01';"
+        quorum_sql = "select (to_jsonb(t)-'tenant_id'-'session_id'-'tenant_scope')::text from convay_private.live_quorum_snapshots t where meeting_id='LOCAL-LEGACY';"
+        before_command = sql(command_sql, tuples=True)
+        before_quorum = sql(quorum_sql, tuples=True)
+        # Exercise the deployed legacy function first on an isolated active session.
+        sql(f"""
+        begin;
+        select set_config('request.jwt.claim.sub','{root["id"]}',true);
+        insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload,created_by) values
+          ('bms.meetings','LOCAL-LIVE-LEGACY',null,jsonb_build_object(
+            'id','LOCAL-LIVE-LEGACY','meeting_id','LOCAL-LIVE-LEGACY','mode','Virtual','committee','BODY-LOCAL-LEGACY',
+            'approval_status','Draft','time_zone','Asia/Dhaka',
+            'meeting_date',(clock_timestamp() at time zone 'Asia/Dhaka')::date::text,
+            'start_time',to_char(clock_timestamp() at time zone 'Asia/Dhaka','HH24:MI')),'{root["id"]}'),
+          ('bms.meetingParticipantLinks','LINK-LOCAL-LEGACY',null,jsonb_build_object('id','LINK-LOCAL-LEGACY','meeting_id','LOCAL-LIVE-LEGACY','user_id','{root["id"]}','participant_type','Member','quorum_eligible',true),'{root["id"]}'),
+          ('bms.govbodies','BODY-LOCAL-LEGACY',null,'{{"id":"BODY-LOCAL-LEGACY","status":"Active"}}','{root["id"]}'),
+          ('bms.quorumrules','RULE-LOCAL-LEGACY',null,'{{"id":"RULE-LOCAL-LEGACY","rule_id":"RULE-LOCAL-LEGACY","governance_body_id":"BODY-LOCAL-LEGACY","meeting_id":"LOCAL-LIVE-LEGACY","rule_name":"Local test quorum","status":"Active","rule_type":"fixed_number","minimum_members_count":"1","minimum_percentage":"0","policy_version":"1"}}','{root["id"]}');
+        update public.convay_entity_records set payload=jsonb_set(payload,'{{approval_status}}','"Scheduled"'::jsonb)
+          where entity_key='bms.meetings' and record_id='LOCAL-LIVE-LEGACY';
+        update public.convay_entity_records set payload=jsonb_set(payload,'{{approval_status}}','"Published"'::jsonb)
+          where entity_key='bms.meetings' and record_id='LOCAL-LIVE-LEGACY';
+        update public.convay_entity_records set payload=jsonb_set(payload,'{{approval_status}}','"In Progress"'::jsonb)
+          where entity_key='bms.meetings' and record_id='LOCAL-LIVE-LEGACY';
+        insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload,created_by)
+          values ('bms.liveSessions','SES-LOCAL-LEGACY',null,'{{"id":"SES-LOCAL-LEGACY","meeting_id":"LOCAL-LIVE-LEGACY","session_status":"active"}}','{root["id"]}');
+        update convay_private.live_attendance_release_gate set enabled=true where singleton=true;
+        commit;
+        """)
+        legacy_call = f"select public.convay_commit_live_attendance('{root['id']}','LOCAL-LIVE-LEGACY','{root['id']}','Present',0,'local_legacy_before_001',true,'Online')::text;"
+        old_receipt = sql(legacy_call, tuples=True)
+        old_revision = json.loads(old_receipt)["attendanceRevision"]
+        sql((ROOT / "supabase/tests/live_attendance_scoped/activation_candidate.sql").read_text())
+        assert sql(legacy_call, tuples=True) == old_receipt, "Existing legacy retry changed"
+        continued = json.loads(sql(f"select public.convay_commit_live_attendance('{root['id']}','LOCAL-LIVE-LEGACY','{root['id']}','Left',{old_revision},'local_legacy_after_0001',true,'Online')::text;", tuples=True))
+        assert continued["status"] == "Left" and continued["attendanceRevision"] > old_revision, "Legacy session did not continue"
+        sql("update convay_private.live_attendance_release_gate set enabled=false where singleton=true;")
+        print("EXACT_SCHEMA_LEGACY_BEFORE_AFTER_RPC_PASS", flush=True)
+        assert sql(command_sql, tuples=True) == before_command, "Legacy command changed"
+        assert sql(quorum_sql, tuples=True) == before_quorum, "Legacy quorum changed"
+        assert sql("select enabled from convay_private.live_attendance_company_gate where singleton=true;", tuples=True) == "f", "Company gate unexpectedly enabled"
+        assert sql("select to_regprocedure('convay_private.resolve_live_attendance_scope(uuid,text,text)') is not null;", tuples=True) == "t", "Scoped resolver missing"
+        assert sql("select has_function_privilege('authenticated','public.convay_commit_live_attendance_scoped(uuid,text,text,text,bigint,text,boolean,text,uuid,text)','EXECUTE');", tuples=True) == "f", "Scoped command exposed to browser"
+        print("STAGED_ATTENDANCE_EXACT_SCHEMA_LEGACY_PRESERVATION_PASS", flush=True)
 else:
     for name in ("attendance_dependency_fixture.sql","candidate.sql","release_guard.sql","projections.sql","gateway.sql"):
         sql((ROOT/"supabase/tests/live_voting_transaction"/name).read_text())
