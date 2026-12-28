@@ -6,7 +6,7 @@ on:
       - '.github/workflows/convay-qm-cleanup.yml'
       - 'supabase/migrations/20261106062035_convay_quick_meetings.sql'
       - 'supabase/migrations/20261227213000_convay_quick_meeting_lifecycle.sql'
-      - 'supabase/migrations/20261228180000_convay_quick_meeting_cleanup.sql'
+      - 'supabase/migrations/20261228120618_convay_quick_meeting_cleanup.sql'
       - 'supabase/tests/qm01_attendance_bootstrap.sql'
       - 'supabase/tests/qm_cleanup_*.sql'
       - 'supabase/functions/convay-quick-meeting/**'
@@ -50,7 +50,7 @@ jobs:
             supabase/tests/qm_cleanup_bootstrap.sql \
             supabase/migrations/20261106062035_convay_quick_meetings.sql \
             supabase/migrations/20261227213000_convay_quick_meeting_lifecycle.sql \
-            supabase/migrations/20261228180000_convay_quick_meeting_cleanup.sql \
+            supabase/migrations/20261228120618_convay_quick_meeting_cleanup.sql \
             supabase/tests/qm_cleanup_acceptance.sql; do
             docker exec convay-qm-cleanup-db psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
           done
