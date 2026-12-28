@@ -1,8 +1,8 @@
-/** AD-06 / MT-04: single-organization quorum-policy setup with immutable versions.
+/** AD-06 / MT-04: workspace-bound quorum-policy setup with immutable versions.
  * The database enforces the policy; this is preflight and readback only.
- * Multi-tenant SaaS remains disabled until independent tenant isolation is verified.
  */
 import type { GovernanceBody, QuorumRule } from "../../data/boardMeetingData";
+import { bindEntityWorkspace, entityWorkspace } from "../../hooks/entityRecordScope";
 
 export type VersionedQuorumRule = QuorumRule & {
   rule_name: string;
@@ -43,12 +43,14 @@ export function prepareVersionedQuorumRule(
       (ruleType === "percentage" && percentage === 0)) {
     throw new Error("Enter a valid minimum member count and/or percentage threshold.");
   }
-  const bodyRules = existing.filter(r => r.governance_body_id === bodyId);
+  const bodyWorkspace = entityWorkspace(body);
+  const bodyRules = existing.filter(r => r.governance_body_id === bodyId &&
+    entityWorkspace(r) === bodyWorkspace);
   if (bodyRules.some(r => r.status === "Active"))
     throw new Error("This governance body already has an active rule. Archive it before creating another version.");
   const nextVersion = Math.max(0, ...bodyRules.map(r => Number(r.policy_version) || 1)) + 1;
   if (!identity.id.trim()) throw new Error("Missing quorum rule identity.");
-  return {
+  return bindEntityWorkspace({
     id: identity.id, rule_id: identity.id, rule_name: name,
     policy_version: nextVersion,
     governance_body_id: bodyId, body_name: body.body_name,
@@ -62,7 +64,7 @@ export function prepareVersionedQuorumRule(
     exclude_recused_members: values.exclude_recused_members !== false,
     lost_quorum_action: "pause",
     status: "Active", created_at: identity.created_at,
-  };
+  } as VersionedQuorumRule, bodyWorkspace);
 }
 
 /** An ACK may be lost after commit. Only the exact immutable policy intent,
@@ -70,7 +72,8 @@ export function prepareVersionedQuorumRule(
  * Never treat another active rule or a conflicting ID as our own write.
  */
 function assertExactPolicy(saved: VersionedQuorumRule, intended: VersionedQuorumRule): VersionedQuorumRule {
-  if ((Object.keys(intended) as (keyof VersionedQuorumRule)[]).some(key => !Object.is(saved[key], intended[key]))) {
+  if (entityWorkspace(saved) !== entityWorkspace(intended) ||
+      (Object.keys(intended) as (keyof VersionedQuorumRule)[]).some(key => !Object.is(saved[key], intended[key]))) {
     throw new Error("The quorum rule SQL readback was inconsistent. Refresh before retrying.");
   }
   return saved;
@@ -117,6 +120,8 @@ export async function deactivateQuorumRule(
   const readback = await gateway.list();
   const saved = readback.find(r => r.id === id);
   if (saved?.status === "Inactive") {
+    if (entityWorkspace(saved) !== entityWorkspace(existing))
+      throw new Error("The quorum policy workspace readback was inconsistent.");
     const mutable = new Set(["status", "updated_at", "updated_by"]);
     if ((Object.keys(existing) as (keyof VersionedQuorumRule)[]).some(key =>
       !mutable.has(String(key)) && !Object.is(saved[key], existing[key]))) {

@@ -1,0 +1,29 @@
+name: Convay scoped quorum policy — PostgreSQL 17
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/tests/scoped_quorum_policy/**'
+      - 'supabase/migrations/20261228072000_convay_scoped_quorum_policy.sql'
+      - '.github/workflows/convay-scoped-quorum-policy-isolated.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scoped-quorum:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate old and new SQL in disposable PostgreSQL 17
+        run: |
+          docker run -d --name convay-quorum-fixture -e POSTGRES_PASSWORD=isolated-fixture-only -e POSTGRES_DB=fixture -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for n in $(seq 1 45); do docker exec convay-quorum-fixture pg_isready -U postgres -d fixture && break; sleep 2; done
+          for f in supabase/tests/live_attendance_scoped/bootstrap.sql supabase/migrations/20261123061513_convay_versioned_governance_quorum_rules.sql supabase/tests/scoped_quorum_policy/matrix.sql; do
+            docker exec convay-quorum-fixture psql -X -v ON_ERROR_STOP=1 -U postgres -d fixture -f "/workspace/$f" || exit 1
+          done
+      - name: Remove disposable PostgreSQL
+        if: always()
+        run: docker rm -f convay-quorum-fixture || true

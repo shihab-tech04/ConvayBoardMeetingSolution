@@ -30,6 +30,7 @@ import { convayAuth } from "../../services/supabase/convayAuth";
 import { hasAccess, useAccessSnapshot } from "../../services/supabase/convayAccess";
 import { activeMeetingGovernanceOptions } from "../return-register/meetingCreatePrerequisites";
 import { useRef, useState } from "react";
+import { bindEntityWorkspace } from "../../hooks/entityRecordScope";
 import { toast } from "sonner";
 import { SConfirmModal } from "../../components/modals/SConfirmModal";
 import { createVersionedQuorumRule, deactivateQuorumRule, type VersionedQuorumRule, type QuorumRuleGateway } from "./quorumRulePersistence";
@@ -154,7 +155,11 @@ export function QuorumRulesPage() {
   const [confirmDeactivation, setConfirmDeactivation] = useState<string | null>(null);
   const pendingCreate = useRef<{ signature: string; id: string; created_at: string } | null>(null);
   const gateway: QuorumRuleGateway = {
-    list: async () => (await convayAuth.registry<VersionedQuorumRule>("bms.quorumrules", "list")).records.map(r => r.payload),
+    list: async () => (await convayAuth.registry<VersionedQuorumRule>("bms.quorumrules", "list")).records.map(r => {
+      if (r.record_id !== r.payload.id || r.tenant_id === undefined)
+        throw new Error("Quorum policy registry returned an inconsistent workspace or identity.");
+      return bindEntityWorkspace(r.payload, r.tenant_id);
+    }),
     create: async rule => await registry.add(rule),
     update: async (id, patch) => await registry.update(id, patch),
   };
