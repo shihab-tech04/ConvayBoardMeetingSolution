@@ -36,6 +36,7 @@ import { calendarDateWindows } from "./calendarDateWindows";
 import { resolveFeaturedMeetings } from "./featuredMeetingSelection";
 import { resolveLifecycleStage } from "./meetingLifecycleStatus";
 import { actionItemDetailsPath } from "./actionItemDetailsPath";
+import { isPersonalActionTask } from "./personalTaskPreviewRules";
 import { resolveDashboardDataState, retryDashboardSources } from "./dashboardRegistryHealth";
 import {
   TYPE_DOT,
@@ -61,6 +62,8 @@ export function CombinedDashboardPage({
 
   const currentUser = useCurrentUser();
   const userName    = (currentUser.name ?? "").toLowerCase();
+  const userRole = currentUser.role ?? "";
+  const userDesignation = currentUser.designation ?? "";
 
   const meetingRegistry = useMeetingRegistry();
   const actionRegistry = useActionItemRegistry();
@@ -159,7 +162,7 @@ export function CombinedDashboardPage({
     for (const a of actions) {
       const due = String(a.due_date ?? "");
       if (!due || String(a.implementation_status ?? "") === "Completed") continue;
-      if (!fieldMatchesUser(a.assigned_to, userName)) continue;
+      if (!isPersonalActionTask(a, { name: userName, role: userRole, designation: userDesignation })) continue;
       out.push({
         id: `act-${a.id}`,
         sourceId: String(a.id),
@@ -193,7 +196,7 @@ export function CombinedDashboardPage({
 
     } // Meeting Calendar excludes personal deadlines, RSVPs and action items.
     return out.sort((a, b) => a.date.localeCompare(b.date));
-  }, [meetings, boardPacks, rsvps, actions, minutes, participants, userName, meetingCalendarMode]);
+  }, [meetings, boardPacks, rsvps, actions, minutes, participants, userName, userRole, userDesignation, meetingCalendarMode]);
 
   // ── Calendar state ────────────────────────────────────────────────────────
 
