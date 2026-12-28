@@ -92,7 +92,7 @@ export function usePermissionRegistry() {
     requirePermissionMutationReadback(result, verified, { ...payload, is_custom: true });
     clearRequestId(requestKey);
   }, [requestIdFor, clearRequestId]);
-  const updatePermission = useCallback(async (id: string, patch: Partial<Omit<CustomPermission, "id" | "isCustom" | "createdAt">>) => {
+  const updatePermission = useCallback(async (id: string, patch: Partial<Omit<CustomPermission, "id" | "isCustom" | "createdAt">>, expectedUpdatedAt: string) => {
     const existing = snapshot.permissions.find(p => p.id === id);
     if (!existing) throw new Error("Permission not found");
     const values = {
@@ -104,8 +104,9 @@ export function usePermissionRegistry() {
       access_label: patch.accessLabel ?? existing.access_label,
       status: patch.status ?? existing.status,
     };
-    const requestKey = JSON.stringify(["permission_update", values]);
-    const payload = { ...values, request_id: requestIdFor(requestKey) };
+    if (!expectedUpdatedAt) throw new Error("Refresh the permission before saving.");
+    const requestKey = JSON.stringify(["permission_update", values, expectedUpdatedAt]);
+    const payload = { ...values, expected_updated_at: expectedUpdatedAt, request_id: requestIdFor(requestKey) };
     const result = await convayAuth.access<unknown>("permission_update", payload);
     const verified = await reloadAccessSnapshot();
     requirePermissionMutationReadback(result, verified, {
@@ -113,14 +114,15 @@ export function usePermissionRegistry() {
     });
     clearRequestId(requestKey);
   }, [snapshot.permissions, requestIdFor, clearRequestId]);
-  const deleteCustomPermission = useCallback(async (id: string) => {
-    const requestKey = JSON.stringify(["permission_delete", id]);
-    const result = await convayAuth.access<unknown>("permission_delete", { id, request_id: requestIdFor(requestKey) });
+  const deleteCustomPermission = useCallback(async (id: string, expectedUpdatedAt: string) => {
+    if (!expectedUpdatedAt) throw new Error("Refresh the permission before deleting.");
+    const requestKey = JSON.stringify(["permission_delete", id, expectedUpdatedAt]);
+    const result = await convayAuth.access<unknown>("permission_delete", { id, expected_updated_at: expectedUpdatedAt, request_id: requestIdFor(requestKey) });
     const verified = await reloadAccessSnapshot();
     requirePermissionDeletionReadback(result, verified, id);
     clearRequestId(requestKey);
   }, [requestIdFor, clearRequestId]);
-  const updateBasePermission = useCallback(async (id: string, patch: Omit<BaseOverride, "id" | "updatedAt">) => {
+  const updateBasePermission = useCallback(async (id: string, patch: Omit<BaseOverride, "id" | "updatedAt">, expectedUpdatedAt: string) => {
     const existing = snapshot.permissions.find(p => p.id === id);
     if (!existing) throw new Error("Permission not found");
     const values = {
@@ -131,8 +133,9 @@ export function usePermissionRegistry() {
       access_label: existing.access_label,
       status: existing.status,
     };
-    const requestKey = JSON.stringify(["permission_update", values]);
-    const payload = { ...values, request_id: requestIdFor(requestKey) };
+    if (!expectedUpdatedAt) throw new Error("Refresh the permission before saving.");
+    const requestKey = JSON.stringify(["permission_update", values, expectedUpdatedAt]);
+    const payload = { ...values, expected_updated_at: expectedUpdatedAt, request_id: requestIdFor(requestKey) };
     const result = await convayAuth.access<unknown>("permission_update", payload);
     const verified = await reloadAccessSnapshot();
     requirePermissionMutationReadback(result, verified, {

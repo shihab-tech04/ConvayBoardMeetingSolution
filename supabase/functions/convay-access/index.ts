@@ -28,7 +28,7 @@ type Input={
   action:string; id?:string;name?:string;description?:string;level?:string;
   status?:string;permission_ids?:string[];role_ids?:string[];user_id?:string;
   label?:string;group_id?:string;endpoint?:string;method?:string;parent_permission_id?:string;request_id?:string;
-  service_name?:string;access_label?:string;
+  service_name?:string;access_label?:string;expected_updated_at?:string;
 };
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -37,6 +37,7 @@ const groups=new Set(["home","meetings","agenda-documents","decisions-followup",
 const methods=new Set(["GET","POST","PUT","PATCH","DELETE"]);
 const access=new Set(["PUBLIC","AUTH","AUTHORIZE"]);
 const statuses=new Set(["Active","Inactive"]);
+const validRevision=(value:unknown):value is string=>typeof value==="string"&&value.length<=64&&/[T ]/.test(value)&&Number.isFinite(Date.parse(value));
 const safeErr=(error:unknown)=>error instanceof Error?error.message:"Action failed";
 async function audit(actor:string,subject:string|null,action:string,details:Record<string,unknown>={}){
   const {error}=await db.from("user_admin_audit").insert({
@@ -122,6 +123,8 @@ Deno.serve(async req=>{
    if(!input.name?.trim() || input.name.trim().length>100)
     return reply(400,{error:"Role name is required"});
    if(input.id && !uuid.test(input.id))return reply(400,{error:"Invalid role ID"});
+   if(input.id && !validRevision(input.expected_updated_at))return reply(400,{error:"Refresh the role before saving"});
+   if(!input.id && input.expected_updated_at!==undefined)return reply(400,{error:"New roles cannot carry a revision"});
    if(!statuses.has(input.status??""))return reply(400,{error:"Invalid status"});
    if(!Array.isArray(input.permission_ids)||input.permission_ids.length>1000||
      input.permission_ids.some(code=>typeof code!=="string"))
@@ -129,7 +132,7 @@ Deno.serve(async req=>{
    const {data,error}=await db.rpc("convay_access_role_save",{
     p_actor:user.id,p_id:input.id??null,p_name:input.name,p_description:input.description??"",
     p_level:input.level??"Custom",p_status:input.status,p_permissions:input.permission_ids,
-    p_request_id:correlationId,
+    p_request_id:correlationId,p_expected_updated_at:input.expected_updated_at??null,
    });
    if(error)return reply(409,{error:error.message});
    return reply(200,{id:data});
@@ -139,8 +142,9 @@ Deno.serve(async req=>{
     return reply(400,{error:"Invalid request correlation ID"});
    const correlationId=input.request_id??crypto.randomUUID();
    if(!input.id||!uuid.test(input.id))return reply(400,{error:"Invalid role ID"});
+   if(!validRevision(input.expected_updated_at))return reply(400,{error:"Refresh the role before deleting"});
    const {error}=await db.rpc("convay_access_role_delete",{
-    p_actor:user.id,p_id:input.id,p_request_id:correlationId,
+    p_actor:user.id,p_id:input.id,p_request_id:correlationId,p_expected_updated_at:input.expected_updated_at,
    });
    if(error)return reply(409,{error:error.message});
    return reply(200,{ok:true});
@@ -152,6 +156,10 @@ Deno.serve(async req=>{
     return reply(400,{error:"Invalid request correlation ID"});
    const correlationId=input.request_id??crypto.randomUUID();
    let original:Permission|null=null;
+   if(input.action==="permission_update"&&!validRevision(input.expected_updated_at))
+    return reply(400,{error:"Refresh the permission before saving"});
+   if(input.action==="permission_create"&&input.expected_updated_at!==undefined)
+    return reply(400,{error:"New permissions cannot carry a revision"});
    if(input.action==="permission_update"){
     const {data,error:readError}=await db.from("convay_permissions").select("*")
       .eq("id",input.id).maybeSingle();
@@ -192,18 +200,19 @@ Deno.serve(async req=>{
     p_actor:user.id,p_action:input.action,p_id:input.id!,p_label:value.label,
     p_description:value.description,p_group_id:value.group_id,p_service_name:value.service_name,
     p_status:value.status,p_parent_permission_id:value.parent_permission_id,
-    p_request_id:correlationId,
+    p_request_id:correlationId,p_expected_updated_at:input.expected_updated_at??null,
    });
    if(error)return reply(409,{error:error.message});
    return reply(200,{id:data});
   }
   if(input.action==="permission_delete"){
    if(!input.id||!code.test(input.id))return reply(400,{error:"Invalid permission ID"});
+   if(!validRevision(input.expected_updated_at))return reply(400,{error:"Refresh the permission before deleting"});
    if(input.request_id!==undefined && (typeof input.request_id!=="string"||!uuid.test(input.request_id)))
     return reply(400,{error:"Invalid request correlation ID"});
    const {error}=await db.rpc("convay_access_permission_mutate",{
     p_actor:user.id,p_action:"permission_delete",p_id:input.id,
-    p_request_id:input.request_id??crypto.randomUUID(),
+    p_request_id:input.request_id??crypto.randomUUID(),p_expected_updated_at:input.expected_updated_at,
    });
    if(error)return reply(409,{error:error.message});
    return reply(200,{ok:true});

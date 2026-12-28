@@ -60,6 +60,7 @@ export interface SystemRole {
   status: "Active" | "Inactive";
   usersCount: number;
   permissions: string[];
+  updatedAt?: string;
 }
 
 export const MOCK_USERS: SystemUser[] = [

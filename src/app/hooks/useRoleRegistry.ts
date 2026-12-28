@@ -21,6 +21,7 @@ export function useRoleRegistry() {
     status: role.status,
     permissions: [...role.permission_ids],
     usersCount: role.users_count,
+    updatedAt: role.updated_at,
   })), [access.roles]);
   const activeRoles = useMemo(() => roles.filter(r => r.status === "Active"), [roles]);
   const requestIds = useRef(new Map<string, string>());
@@ -54,9 +55,10 @@ export function useRoleRegistry() {
       id: role.id, name: role.name, description: role.description, level: role.level,
       status: role.status, permission_ids: [...role.permissions],
     };
-    const requestKey = JSON.stringify(["role_save", role.id, values]);
+    if (!role.updatedAt) throw new Error("Refresh the role before saving.");
+    const requestKey = JSON.stringify(["role_save", role.id, values, role.updatedAt]);
     const result = await convayAuth.access<unknown>("role_save", {
-      ...values, request_id: requestIdFor(requestKey),
+      ...values, expected_updated_at: role.updatedAt, request_id: requestIdFor(requestKey),
     });
     const verified = await reloadAccessSnapshot();
     requireRoleMutationReadback(result, verified, {
@@ -65,14 +67,15 @@ export function useRoleRegistry() {
     clearRequestId(requestKey);
     return role;
   }, [requestIdFor, clearRequestId]);
-  const deleteRole = useCallback(async (id: string): Promise<void> => {
+  const deleteRole = useCallback(async (id: string, expectedUpdatedAt: string): Promise<void> => {
     // Re-read the authoritative server snapshot at the point of deletion.
     // The Edge function and SQL FK RESTRICT must independently enforce it.
     const before = await reloadAccessSnapshot();
     requireRoleUnassigned(before, id);
-    const requestKey = JSON.stringify(["role_delete", id]);
+    if (!expectedUpdatedAt) throw new Error("Refresh the role before deleting.");
+    const requestKey = JSON.stringify(["role_delete", id, expectedUpdatedAt]);
     const result = await convayAuth.access<unknown>("role_delete", {
-      id, request_id: requestIdFor(requestKey),
+      id, expected_updated_at: expectedUpdatedAt, request_id: requestIdFor(requestKey),
     });
     const verified = await reloadAccessSnapshot();
     requireRoleDeletionReadback(result, verified, id);

@@ -17,6 +17,8 @@ DECLARE
   retry_role uuid;
   retry_result text;
   retry_count integer;
+  permission_revision timestamptz;
+  role_revision timestamptz;
 BEGIN
   SELECT * INTO STRICT base FROM public.convay_permissions WHERE id = 'mtg_view';
 
@@ -63,9 +65,10 @@ BEGIN
     RAISE EXCEPTION 'Business metadata update failed';
   END IF;
 
+  SELECT updated_at INTO permission_revision FROM public.convay_permissions WHERE id=base.id;
   audit_request:=gen_random_uuid();
   PERFORM public.convay_access_permission_mutate(root_actor,'permission_update',base.id,
-    'Atomic audited base','Audited metadata','administration','Audit fixture',base.status,NULL,audit_request);
+    'Atomic audited base','Audited metadata','administration','Audit fixture',base.status,NULL,audit_request,permission_revision);
   SELECT details INTO STRICT audit_details FROM public.user_admin_audit
     WHERE details->>'request_id'=audit_request::text;
   IF audit_details->>'scope'<>'platform' OR audit_details->>'target_id'<>base.id
@@ -128,9 +131,10 @@ BEGIN
     RAISE EXCEPTION 'Failed role update changed existing grants';
   END IF;
 
+  SELECT updated_at INTO permission_revision FROM public.convay_permissions WHERE id=code;
   audit_request:=gen_random_uuid();
   PERFORM public.convay_access_permission_mutate(root_actor,'permission_update',code,
-    'Audited custom','Audited custom description','meetings','Audit fixture','Inactive',base.id,audit_request);
+    'Audited custom','Audited custom description','meetings','Audit fixture','Inactive',base.id,audit_request,permission_revision);
   IF convay_private.has_permission(code) OR convay_private.has_permission(base.id) THEN
     RAISE EXCEPTION 'Inactive permission retained access';
   END IF;
@@ -139,9 +143,10 @@ BEGIN
   IF audit_details->'before'->>'status'<>'Active' OR audit_details->'after'->>'status'<>'Inactive' THEN
     RAISE EXCEPTION 'Permission deactivation was not atomically audited';
   END IF;
+  SELECT updated_at INTO permission_revision FROM public.convay_permissions WHERE id=code;
   audit_request:=gen_random_uuid();
   PERFORM public.convay_access_permission_mutate(root_actor,'permission_update',code,
-    'Audited custom','Audited custom description','meetings','Audit fixture','Active',base.id,audit_request);
+    'Audited custom','Audited custom description','meetings','Audit fixture','Active',base.id,audit_request,permission_revision);
   IF NOT convay_private.has_permission(code) OR NOT convay_private.has_permission(base.id) THEN
     RAISE EXCEPTION 'Reactivated permission did not restore access';
   END IF;
@@ -165,9 +170,10 @@ BEGIN
      OR audit_details->'after'->'permission_ids'<>jsonb_build_array(code) THEN
     RAISE EXCEPTION 'Role permission grant was not atomically audited';
   END IF;
+  SELECT updated_at INTO role_revision FROM public.convay_roles WHERE id=audit_role;
   audit_request:=gen_random_uuid();
   PERFORM public.convay_access_role_save(root_actor,audit_role,'Audited role','SQL test',
-    'Custom','Active',ARRAY[]::text[],audit_request);
+    'Custom','Active',ARRAY[]::text[],audit_request,role_revision);
   SELECT details INTO STRICT audit_details FROM public.user_admin_audit
     WHERE details->>'request_id'=audit_request::text;
   IF audit_details->'before'->'permission_ids'<>jsonb_build_array(code)
@@ -204,20 +210,22 @@ BEGIN
   EXCEPTION WHEN unique_violation THEN NULL;
   END;
 
+  SELECT updated_at INTO permission_revision FROM public.convay_permissions WHERE id=retry_permission;
   audit_request:=gen_random_uuid();
   PERFORM public.convay_access_permission_mutate(root_actor,'permission_update',retry_permission,
-    'Retry permission updated','Retry fixture','meetings','Retry test','Inactive',retry_base.id,audit_request);
+    'Retry permission updated','Retry fixture','meetings','Retry test','Inactive',retry_base.id,audit_request,permission_revision);
   PERFORM public.convay_access_permission_mutate(root_actor,'permission_update',retry_permission,
-    'Retry permission updated','Retry fixture','meetings','Retry test','Inactive',retry_base.id,audit_request);
+    'Retry permission updated','Retry fixture','meetings','Retry test','Inactive',retry_base.id,audit_request,permission_revision);
   SELECT count(*) INTO retry_count FROM public.user_admin_audit
     WHERE details->>'request_id'=audit_request::text;
   IF retry_count<>1 THEN RAISE EXCEPTION 'Permission update replay wrote duplicate audit rows'; END IF;
 
+  SELECT updated_at INTO permission_revision FROM public.convay_permissions WHERE id=retry_permission;
   audit_request:=gen_random_uuid();
   PERFORM public.convay_access_permission_mutate(root_actor,'permission_delete',retry_permission,
-    NULL,NULL,NULL,NULL,NULL,NULL,audit_request);
+    NULL,NULL,NULL,NULL,NULL,NULL,audit_request,permission_revision);
   PERFORM public.convay_access_permission_mutate(root_actor,'permission_delete',retry_permission,
-    NULL,NULL,NULL,NULL,NULL,NULL,audit_request);
+    NULL,NULL,NULL,NULL,NULL,NULL,audit_request,permission_revision);
   SELECT count(*) INTO retry_count FROM public.user_admin_audit
     WHERE details->>'request_id'=audit_request::text;
   IF retry_count<>1 OR EXISTS(SELECT 1 FROM public.convay_permissions WHERE id=retry_permission) THEN
@@ -241,18 +249,20 @@ BEGIN
   EXCEPTION WHEN unique_violation THEN NULL;
   END;
 
+  SELECT updated_at INTO role_revision FROM public.convay_roles WHERE id=retry_role;
   audit_request:=gen_random_uuid();
   PERFORM public.convay_access_role_save(root_actor,retry_role,'Retry role updated','Retry fixture',
-    'Custom','Active',ARRAY[code],audit_request);
+    'Custom','Active',ARRAY[code],audit_request,role_revision);
   PERFORM public.convay_access_role_save(root_actor,retry_role,'Retry role updated','Retry fixture',
-    'Custom','Active',ARRAY[code],audit_request);
+    'Custom','Active',ARRAY[code],audit_request,role_revision);
   SELECT count(*) INTO retry_count FROM public.user_admin_audit
     WHERE details->>'request_id'=audit_request::text;
   IF retry_count<>1 THEN RAISE EXCEPTION 'Role update replay wrote duplicate audit rows'; END IF;
 
+  SELECT updated_at INTO role_revision FROM public.convay_roles WHERE id=retry_role;
   audit_request:=gen_random_uuid();
-  PERFORM public.convay_access_role_delete(root_actor,retry_role,audit_request);
-  PERFORM public.convay_access_role_delete(root_actor,retry_role,audit_request);
+  PERFORM public.convay_access_role_delete(root_actor,retry_role,audit_request,role_revision);
+  PERFORM public.convay_access_role_delete(root_actor,retry_role,audit_request,role_revision);
   SELECT count(*) INTO retry_count FROM public.user_admin_audit
     WHERE details->>'request_id'=audit_request::text;
   IF retry_count<>1 OR EXISTS(SELECT 1 FROM public.convay_roles WHERE id=retry_role) THEN

@@ -5,6 +5,9 @@ CREATE INDEX IF NOT EXISTS user_admin_audit_request_id_idx
   WHERE details ? 'request_id';
 
 -- These RPCs are service-only; the Edge function supplies the Auth-verified actor.
+DROP FUNCTION IF EXISTS public.convay_access_permission_mutate(uuid,text,text,text,text,text,text,text,text,uuid);
+DROP FUNCTION IF EXISTS public.convay_access_role_save(uuid,uuid,text,text,text,text,text[],uuid);
+DROP FUNCTION IF EXISTS public.convay_access_role_delete(uuid,uuid,uuid);
 CREATE OR REPLACE FUNCTION public.convay_access_permission_mutate(
   p_actor uuid,
   p_action text,
@@ -15,7 +18,8 @@ CREATE OR REPLACE FUNCTION public.convay_access_permission_mutate(
   p_service_name text DEFAULT NULL,
   p_status text DEFAULT NULL,
   p_parent_permission_id text DEFAULT NULL,
-  p_request_id uuid DEFAULT NULL
+  p_request_id uuid DEFAULT NULL,
+  p_expected_updated_at timestamptz DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $fn$
 DECLARE
@@ -47,7 +51,8 @@ BEGIN
   v_request_fingerprint:=md5(jsonb_build_object(
     'action',v_action,'id',p_id,'label',p_label,'description',p_description,
     'group_id',p_group_id,'service_name',p_service_name,'status',p_status,
-    'parent_permission_id',p_parent_permission_id)::text);
+    'parent_permission_id',p_parent_permission_id,
+    'expected_updated_at',p_expected_updated_at)::text);
   PERFORM pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended('convay-access-mutation:'||p_request_id::text,0));
   SELECT actor_id,action,details->>'target_id',details->>'request_fingerprint'
@@ -60,9 +65,15 @@ BEGIN
     END IF;
     RETURN v_prior_target;
   END IF;
+  IF v_action<>'permission_create' AND p_expected_updated_at IS NULL THEN
+    RAISE EXCEPTION 'Expected permission revision is required' USING errcode='22023';
+  END IF;
   IF v_action='permission_delete' THEN
     SELECT * INTO v_before FROM public.convay_permissions WHERE id=p_id FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Permission not found' USING errcode='P0002'; END IF;
+    IF v_before.updated_at IS DISTINCT FROM p_expected_updated_at THEN
+      RAISE EXCEPTION 'Permission changed since it was loaded. Refresh and retry.' USING errcode='40001';
+    END IF;
     IF NOT v_before.is_custom THEN
       RAISE EXCEPTION 'Base permissions cannot be deleted' USING errcode='42501';
     END IF;
@@ -86,6 +97,9 @@ BEGIN
   IF v_action='permission_update' THEN
     SELECT * INTO v_before FROM public.convay_permissions WHERE id=p_id FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Permission not found' USING errcode='P0002'; END IF;
+    IF v_before.updated_at IS DISTINCT FROM p_expected_updated_at THEN
+      RAISE EXCEPTION 'Permission changed since it was loaded. Refresh and retry.' USING errcode='40001';
+    END IF;
     v_found:=true;
   ELSIF EXISTS(SELECT 1 FROM public.convay_permissions WHERE id=p_id) THEN
     RAISE EXCEPTION 'Permission already exists' USING errcode='23505';
@@ -109,7 +123,7 @@ BEGIN
       UPDATE public.convay_permissions SET label=btrim(p_label),description=coalesce(p_description,''),
         group_id=p_group_id,parent_permission_id=v_binding.id,endpoint=v_binding.endpoint,
         method=v_binding.method,service_name=coalesce(p_service_name,''),
-        access_label=v_binding.access_label,status=p_status,updated_at=now()
+        access_label=v_binding.access_label,status=p_status,updated_at=clock_timestamp()
       WHERE id=p_id RETURNING * INTO v_after;
     END IF;
   ELSE
@@ -117,7 +131,7 @@ BEGIN
       RAISE EXCEPTION 'Base handler and lifecycle are read-only' USING errcode='42501';
     END IF;
     UPDATE public.convay_permissions SET label=btrim(p_label),description=coalesce(p_description,''),
-      group_id=p_group_id,service_name=coalesce(p_service_name,''),updated_at=now()
+      group_id=p_group_id,service_name=coalesce(p_service_name,''),updated_at=clock_timestamp()
     WHERE id=p_id RETURNING * INTO v_after;
   END IF;
   v_id:=v_after.id;
@@ -130,19 +144,21 @@ BEGIN
     'after',to_jsonb(v_after)));
   RETURN v_id;
 END $fn$;
-REVOKE ALL ON FUNCTION public.convay_access_permission_mutate(uuid,text,text,text,text,text,text,text,text,uuid)
+REVOKE ALL ON FUNCTION public.convay_access_permission_mutate(uuid,text,text,text,text,text,text,text,text,uuid,timestamptz)
   FROM PUBLIC,anon,authenticated;
-GRANT EXECUTE ON FUNCTION public.convay_access_permission_mutate(uuid,text,text,text,text,text,text,text,text,uuid)
+GRANT EXECUTE ON FUNCTION public.convay_access_permission_mutate(uuid,text,text,text,text,text,text,text,text,uuid,timestamptz)
   TO service_role;
 
 CREATE OR REPLACE FUNCTION public.convay_access_role_save(
   p_actor uuid,p_id uuid,p_name text,p_description text,p_level text,p_status text,
-  p_permissions text[],p_request_id uuid DEFAULT NULL
+  p_permissions text[],p_request_id uuid DEFAULT NULL,
+  p_expected_updated_at timestamptz DEFAULT NULL
 ) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $fn$
 DECLARE
   v_id uuid;
   v_before jsonb:=NULL;
+  v_before_updated_at timestamptz;
   v_after jsonb;
   v_action text:=CASE WHEN p_id IS NULL THEN 'role_created' ELSE 'role_updated' END;
   v_request_fingerprint text;
@@ -160,7 +176,8 @@ BEGIN
   END IF;
   v_request_fingerprint:=md5(jsonb_build_object(
     'action',v_action,'id',p_id,'name',p_name,'description',p_description,
-    'level',p_level,'status',p_status,'permission_ids',p_permissions)::text);
+    'level',p_level,'status',p_status,'permission_ids',p_permissions,
+    'expected_updated_at',p_expected_updated_at)::text);
   PERFORM pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended('convay-access-mutation:'||p_request_id::text,0));
   SELECT actor_id,action,details->>'target_id',details->>'request_fingerprint'
@@ -174,11 +191,19 @@ BEGIN
     RETURN v_prior_target::uuid;
   END IF;
   IF p_id IS NOT NULL THEN
+    IF p_expected_updated_at IS NULL THEN
+      RAISE EXCEPTION 'Expected role revision is required' USING errcode='22023';
+    END IF;
     SELECT jsonb_build_object('role',to_jsonb(r),'permission_ids',coalesce(
       (SELECT jsonb_agg(rp.permission_id ORDER BY rp.permission_id)
-       FROM public.convay_role_permissions rp WHERE rp.role_id=r.id),'[]'::jsonb))
-      INTO v_before FROM public.convay_roles r WHERE r.id=p_id FOR UPDATE;
+       FROM public.convay_role_permissions rp WHERE rp.role_id=r.id),'[]'::jsonb)),r.updated_at
+      INTO v_before,v_before_updated_at FROM public.convay_roles r WHERE r.id=p_id FOR UPDATE;
     IF v_before IS NULL THEN RAISE EXCEPTION 'Role not found' USING errcode='P0002'; END IF;
+    IF v_before_updated_at IS DISTINCT FROM p_expected_updated_at THEN
+      RAISE EXCEPTION 'Role changed since it was loaded. Refresh and retry.' USING errcode='40001';
+    END IF;
+  ELSIF p_expected_updated_at IS NOT NULL THEN
+    RAISE EXCEPTION 'New roles cannot carry an expected revision' USING errcode='22023';
   END IF;
   v_id:=public.convay_save_role(p_id,p_name,p_description,p_level,p_status,p_permissions);
   SELECT jsonb_build_object('role',to_jsonb(r),'permission_ids',coalesce(
@@ -192,17 +217,19 @@ BEGIN
       'before',v_before,'after',v_after));
   RETURN v_id;
 END $fn$;
-REVOKE ALL ON FUNCTION public.convay_access_role_save(uuid,uuid,text,text,text,text,text[],uuid)
+REVOKE ALL ON FUNCTION public.convay_access_role_save(uuid,uuid,text,text,text,text,text[],uuid,timestamptz)
   FROM PUBLIC,anon,authenticated;
-GRANT EXECUTE ON FUNCTION public.convay_access_role_save(uuid,uuid,text,text,text,text,text[],uuid)
+GRANT EXECUTE ON FUNCTION public.convay_access_role_save(uuid,uuid,text,text,text,text,text[],uuid,timestamptz)
   TO service_role;
 
 CREATE OR REPLACE FUNCTION public.convay_access_role_delete(
-  p_actor uuid,p_id uuid,p_request_id uuid DEFAULT NULL
+  p_actor uuid,p_id uuid,p_request_id uuid DEFAULT NULL,
+  p_expected_updated_at timestamptz DEFAULT NULL
 ) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $fn$
 DECLARE
   v_before jsonb;
+  v_before_updated_at timestamptz;
   v_request_fingerprint text;
   v_prior_actor uuid;
   v_prior_action text;
@@ -216,7 +243,11 @@ BEGIN
   IF p_request_id IS NULL THEN
     RAISE EXCEPTION 'Request correlation ID is required' USING errcode='22023';
   END IF;
-  v_request_fingerprint:=md5(jsonb_build_object('action','role_deleted','id',p_id)::text);
+  IF p_expected_updated_at IS NULL THEN
+    RAISE EXCEPTION 'Expected role revision is required' USING errcode='22023';
+  END IF;
+  v_request_fingerprint:=md5(jsonb_build_object(
+    'action','role_deleted','id',p_id,'expected_updated_at',p_expected_updated_at)::text);
   PERFORM pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended('convay-access-mutation:'||p_request_id::text,0));
   SELECT actor_id,action,details->>'target_id',details->>'request_fingerprint'
@@ -231,9 +262,12 @@ BEGIN
   END IF;
   SELECT jsonb_build_object('role',to_jsonb(r),'permission_ids',coalesce(
     (SELECT jsonb_agg(rp.permission_id ORDER BY rp.permission_id)
-     FROM public.convay_role_permissions rp WHERE rp.role_id=r.id),'[]'::jsonb))
-    INTO v_before FROM public.convay_roles r WHERE r.id=p_id FOR UPDATE;
+     FROM public.convay_role_permissions rp WHERE rp.role_id=r.id),'[]'::jsonb)),r.updated_at
+    INTO v_before,v_before_updated_at FROM public.convay_roles r WHERE r.id=p_id FOR UPDATE;
   IF v_before IS NULL THEN RAISE EXCEPTION 'Role not found' USING errcode='P0002'; END IF;
+  IF v_before_updated_at IS DISTINCT FROM p_expected_updated_at THEN
+    RAISE EXCEPTION 'Role changed since it was loaded. Refresh and retry.' USING errcode='40001';
+  END IF;
   IF EXISTS(SELECT 1 FROM public.convay_roles WHERE id=p_id AND is_system_role)
      OR EXISTS(SELECT 1 FROM public.convay_user_roles WHERE role_id=p_id) THEN
     RAISE EXCEPTION 'Protected or assigned roles cannot be deleted' USING errcode='42501';
@@ -245,9 +279,9 @@ BEGIN
     'request_id',p_request_id,'request_fingerprint',v_request_fingerprint,
     'before',v_before,'after',NULL));
 END $fn$;
-REVOKE ALL ON FUNCTION public.convay_access_role_delete(uuid,uuid,uuid)
+REVOKE ALL ON FUNCTION public.convay_access_role_delete(uuid,uuid,uuid,timestamptz)
   FROM PUBLIC,anon,authenticated;
-GRANT EXECUTE ON FUNCTION public.convay_access_role_delete(uuid,uuid,uuid) TO service_role;
+GRANT EXECUTE ON FUNCTION public.convay_access_role_delete(uuid,uuid,uuid,timestamptz) TO service_role;
 
 -- Expose platform administration details only through the existing audited,
 -- scope-checked query. Tenant and other event types remain metadata-only.

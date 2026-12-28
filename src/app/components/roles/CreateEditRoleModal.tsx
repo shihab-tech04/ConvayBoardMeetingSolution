@@ -44,6 +44,7 @@ export function CreateEditRoleModal({
   const [name, setName]                       = useState("");
   const [description, setDescription]         = useState("");
   const [status, setStatus]                   = useState<"Active" | "Inactive">("Active");
+  const [expectedUpdatedAt, setExpectedUpdatedAt] = useState<string | undefined>(undefined);
   const [selectedPermIds, setSelectedPermIds] = useState<string[]>([]);
   // Classification is configurable metadata, never a grant of root authority.
   const [level, setLevel]                     = useState("Custom");
@@ -58,6 +59,7 @@ export function CreateEditRoleModal({
     setName(role?.name ?? "");
     setDescription(role?.description ?? "");
     setStatus(role?.status ?? "Active");
+    setExpectedUpdatedAt(role?.updatedAt);
     setSelectedPermIds(role?.permissions ?? []);
     setLevel(role?.level ?? "Custom");
   }, [open, roleId, roles]);
@@ -79,6 +81,7 @@ export function CreateEditRoleModal({
       status,
       usersCount: existingRole?.usersCount ?? 0,
       permissions: selectedPermIds,
+      updatedAt: expectedUpdatedAt,
     });
     onClose();
     } catch (error) {
