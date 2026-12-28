@@ -1,4 +1,9 @@
 -- Keep permission and role mutations atomic with their immutable audit records.
+-- Keep request replay checks bounded as the immutable audit stream grows.
+CREATE INDEX IF NOT EXISTS user_admin_audit_request_id_idx
+  ON public.user_admin_audit ((details->>'request_id'))
+  WHERE details ? 'request_id';
+
 -- These RPCs are service-only; the Edge function supplies the Auth-verified actor.
 CREATE OR REPLACE FUNCTION public.convay_access_permission_mutate(
   p_actor uuid,
