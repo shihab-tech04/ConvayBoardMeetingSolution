@@ -8,6 +8,8 @@ import { fc, BADGE } from "../modulePageUtils";
 import { ScopedMeetingStatusBadge } from "../../components/badges/ScopedMeetingStatusBadge";
 import { entityWorkspace } from "../../hooks/entityRecordScope";
 import { buildMeetingRegisterFilters, meetingRegisterSourceState } from "./meetingRegisterReadiness";
+import { reconcileSavedDraftChildren } from "./meetingDraftRetainedChildren";
+import { loadScopedMeetingAgendaCatalog, mergeScopedMeetingAgendas } from "./meetingScopedAgendaCatalog";
 import { normalizeMeetingIdentity, validateMeetingIdentity } from "./meetingIdentity";
 import { normalizeMeetingSchedule, validateMeetingSchedule } from "./meetingSchedule";
 import { meetingAccessBlockers, meetingUpdateAccessBlockers, meetingWizardAccess } from "./meetingAccess";
@@ -329,6 +331,36 @@ export function OnlineReturnRegisterPage() {
   const registry             = useMeetingRegistry();
   const participantRegistry  = useParticipantRegistry();
   const agendaRegistry       = useAgendaRegistry();
+  const agendaTenant = dynamicWizardState?.templateMeta.tenantId ?? null;
+  const [catalogReload, setCatalogReload] = useState(0);
+  const [scopedCatalog, setScopedCatalog] = useState<{
+    tenant: string; actor: string; access: typeof templateAccess;
+    state: "loading" | "ready" | "error"; rows: typeof agendaRegistry.items;
+  } | null>(null);
+  const initialPinJson = dynamicWizardState?.initialValues?.selected_agenda_ids_json;
+  useEffect(() => {
+    if (!agendaTenant || !currentActorId || !templateAccess.loaded || templateAccess.error) return;
+    const controller = new AbortController();
+    const accessAtStart = readAccessSnapshot();
+    const scope = {tenant:agendaTenant, actor:currentActorId, access:accessAtStart};
+    setScopedCatalog({...scope,state:"loading",rows:[]});
+    void loadScopedMeetingAgendaCatalog(currentActorId, agendaTenant, parseOptionalMeetingAgendas(initialPinJson) ?? [], controller.signal)
+      .then(rows=>{
+        if(!controller.signal.aborted && readAccessSnapshot()===accessAtStart)
+          setScopedCatalog({...scope,state:"ready",rows});
+      })
+      .catch(()=>{
+        if(!controller.signal.aborted && readAccessSnapshot()===accessAtStart)
+          setScopedCatalog({...scope,state:"error",rows:[]});
+      });
+    return ()=>controller.abort();
+  }, [agendaTenant,currentActorId,templateAccess,initialPinJson,catalogReload]);
+  const currentCatalog = scopedCatalog && scopedCatalog.tenant===agendaTenant && scopedCatalog.actor===currentActorId &&
+    scopedCatalog.access===templateAccess ? scopedCatalog : null;
+  const scopedAgendaCatalogLoading=Boolean(agendaTenant && (!currentCatalog || currentCatalog.state==="loading"));
+  const scopedAgendaCatalogError=Boolean(agendaTenant && (templateAccess.error || currentCatalog?.state==="error"));
+  const wizardAgendas = useMemo(()=>mergeScopedMeetingAgendas(agendaRegistry.items,
+    currentCatalog?.state==="ready" ? currentCatalog.rows : []),[agendaRegistry.items,currentCatalog]);
   const rsvpRegistry         = useRSVPRegistry();
   const documentRegistry     = useDocumentRegistry();
   const boardPackRegistry    = useBoardPackRegistry();
@@ -1556,6 +1588,14 @@ export function OnlineReturnRegisterPage() {
       const draftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
       const savedSnapshot = draftTarget ? await readCurrentDraft(draftTarget.recordId,draftTarget.meetingId) : undefined;
       if (savedSnapshot) assertResumedDraftRevision(savedSnapshot,values.draft_revision);
+      // A published template with no sign-off field has the existing default
+      // (no sign-off). Materialize that default explicitly for the C15 SQL
+      // invariant only after the configured and saved approvals were checked.
+      if (activeTemplateDef && values.require_pre_schedule_signoff===undefined &&
+          !activeTemplateDef.steps.some(step=>collectStepFields(step).some(field=>field.key==="require_pre_schedule_signoff")) &&
+          (savedSnapshot?.meeting as unknown as Record<string,unknown> | undefined)?.require_pre_schedule_signoff == null) {
+        values={...values,require_pre_schedule_signoff:false};
+      }
       const pendingNewMeetingId =
         typeof values._pending_meeting_id === "string" && values._pending_meeting_id.trim()
           ? values._pending_meeting_id.trim()
@@ -1626,6 +1666,7 @@ export function OnlineReturnRegisterPage() {
         quorum_forecast:  "Pending",
         readiness:        "In Preparation",
         participant_count: "0", agenda_count: "0", document_count: "0",
+        ...(tenantId ? {draft_agenda_pins_json:JSON.stringify(relationships.agendas.filter(e=>e.approved_version_no!==undefined))} : {}),
         draft_current_step: String(savedStep.index),
         draft_total_steps:  String(stepCount),
         request_id:       String(values._request_id ?? crypto.randomUUID()),
@@ -1669,6 +1710,9 @@ export function OnlineReturnRegisterPage() {
 
       const draftAgendas = relationships.agendas;
       draftAgendas.forEach((e, idx) => {
+        // Scoped frozen pins are tentative planning selections until the C15
+        // transaction commits actual immutable meetingAgendaLinks.
+        if (tenantId && e.approved_version_no !== undefined) return;
         batch.push({ entity_key: "bms.meetingAgendaLinks", action: "create", payload: {
           id: `${mid}-MAL${String(idx + 1).padStart(2, "0")}`,
           meeting_id: mid, agenda_id: e.agenda_id,
@@ -1817,11 +1861,16 @@ export function OnlineReturnRegisterPage() {
       const existingDraftId = String(values._draft_meeting_id ?? "");
       const currentDraftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
       const relationships = normalizeDraftRelationships(values, !values._draft_meeting_id);
+      if (explicitTenantId && relationships.agendas.some(e=>e.approved_version_no!==undefined) &&
+          (agendaTenant!==explicitTenantId || currentCatalog?.state!=="ready")) {
+        toast.error("Load the approved agenda catalog in this company before scheduling.");
+        return false;
+      }
       const draftLinksRaw = relationships.participants;
       const agendaEntriesParsed = parseOptionalMeetingAgendas(JSON.stringify(relationships.agendas));
       const agendaEntriesRaw = relationships.agendas;
       const additionalDocsRaw = relationships.documents;
-      const documentPlan = buildMeetingDocumentPlan(agendaEntriesRaw,additionalDocsRaw,agendaRegistry.items,agendaDocLinkRegistry.items,documentRegistry.items,documentVersionRegistry.items,draftLinksRaw);
+      const documentPlan = buildMeetingDocumentPlan(agendaEntriesRaw,additionalDocsRaw,wizardAgendas,agendaDocLinkRegistry.items,documentRegistry.items,documentVersionRegistry.items,draftLinksRaw);
 
       {
         const blockers: string[] = [];
@@ -1857,7 +1906,7 @@ export function OnlineReturnRegisterPage() {
         }
 
         if (hasAgendaStep) {
-          blockers.push(...validateOptionalMeetingAgendas(agendaEntriesParsed, agendaRegistry.items));
+          blockers.push(...validateOptionalMeetingAgendas(agendaEntriesParsed, wizardAgendas));
           blockers.push(...documentPlan.errors);
           if (documentPlan.accessConflicts > 0) blockers.push("Resolve role-based document access conflicts before scheduling");
         }
@@ -1953,7 +2002,7 @@ export function OnlineReturnRegisterPage() {
           : crypto.randomUUID();
 
       const hasStudioAgendaSelection = agendaEntriesRaw.some((entry) => {
-        const matchedRoot = agendaRegistry.items.find(
+        const matchedRoot = wizardAgendas.find(
           (a) => a.id === entry.agenda_id || a.agenda_id === entry.agenda_id,
         );
         return Boolean(
@@ -1961,7 +2010,7 @@ export function OnlineReturnRegisterPage() {
             (typeof entry.approved_content_sha256 === "string" && entry.approved_content_sha256.trim()) ||
             (typeof (entry as { snapshot_sha256?: string }).snapshot_sha256 === "string" &&
               (entry as { snapshot_sha256?: string }).snapshot_sha256!.trim()) ||
-            (matchedRoot && isStudioManagedAgendaTree(matchedRoot, agendaRegistry.items)),
+            (matchedRoot && isStudioManagedAgendaTree(matchedRoot, wizardAgendas)),
         );
       });
       // C15 non-final planning draft invariant: when Studio agendas require atomic RPC binding,
@@ -1989,6 +2038,7 @@ export function OnlineReturnRegisterPage() {
         ...templatePayload,
         approval_status: effectiveApprovalStatus,
         status: effectiveApprovalStatus,
+        ...(explicitTenantId ? {draft_agenda_pins_json:JSON.stringify(hasStudioAgendaSelection ? relationships.agendas.filter(e=>e.approved_version_no!==undefined) : [])} : {}),
         quorum_forecast: "Pending",
         readiness:       "In Preparation",
         participant_count: "0",
@@ -2002,8 +2052,8 @@ export function OnlineReturnRegisterPage() {
         batch.push({ entity_key: "bms.meetings", action: "update", record_id: draftTarget.recordId, payload: meetingCorePayload });
         // Reconcile the freshly read canonical child records, not stale cache rows.
         savedSnapshot.participants.forEach(l => batch.push({ entity_key: "bms.meetingParticipantLinks", action: "delete", record_id: l.id }));
-        participantRegistry.items.filter(l => l.meeting_id === newId).forEach(l => batch.push({ entity_key: "bms.participants", action: "delete", record_id: l.id }));
-        rsvpRegistry.items.filter(l => l.meeting_id === newId).forEach(l => batch.push({ entity_key: "bms.rsvp", action: "delete", record_id: l.id }));
+        participantRegistry.items.filter(l => l.meeting_id === newId && (!explicitTenantId || entityWorkspace(l)===explicitTenantId)).forEach(l => batch.push({ entity_key: "bms.participants", action: "delete", record_id: l.id }));
+        rsvpRegistry.items.filter(l => l.meeting_id === newId && (!explicitTenantId || entityWorkspace(l)===explicitTenantId)).forEach(l => batch.push({ entity_key: "bms.rsvp", action: "delete", record_id: l.id }));
         savedSnapshot.agendas.forEach(l => batch.push({ entity_key: "bms.meetingAgendaLinks", action: "delete", record_id: l.id }));
         savedSnapshot.documents.forEach(l => batch.push({ entity_key: "bms.meetingDocumentLinks", action: "delete", record_id: l.id }));
       } else {
@@ -2093,7 +2143,7 @@ export function OnlineReturnRegisterPage() {
       >();
       const studioAgendaBindings: Array<{
         agendaId: string;
-        root: (typeof agendaRegistry.items)[number];
+        root: (typeof wizardAgendas)[number];
         versionNo: number;
         sha256: string;
         displayOrder: number;
@@ -2122,13 +2172,13 @@ export function OnlineReturnRegisterPage() {
           return false;
         }
         const pinnedSha256 = contentSha || snapshotSha || undefined;
-        const matchedRoot = agendaRegistry.items.find(
+        const matchedRoot = wizardAgendas.find(
           (a) => a.id === entry.agenda_id || a.agenda_id === entry.agenda_id,
         );
         const isStudioAgenda = Boolean(
           pinnedVersionNo !== undefined ||
             pinnedSha256 !== undefined ||
-            (matchedRoot && isStudioManagedAgendaTree(matchedRoot, agendaRegistry.items)),
+            (matchedRoot && isStudioManagedAgendaTree(matchedRoot, wizardAgendas)),
         );
         if (isStudioAgenda) {
           if (!matchedRoot) {
@@ -2226,12 +2276,25 @@ export function OnlineReturnRegisterPage() {
         }
       }
 
+      // The scoped receipt contract requires the meeting operation first.
+      // Updating matching existing children avoids erasing retained identities
+      // after the parent leaves Draft and its retention origin is frozen.
+      const sameWorkspace = (row: object) => !savedSnapshot || entityWorkspace(row)===savedSnapshot.tenantId;
+      const existingChildren = savedSnapshot ? [
+        ...savedSnapshot.participants.map(row=>({entity_key:"bms.meetingParticipantLinks",record_id:row.id,payload:row as unknown as Record<string,unknown>})),
+        ...participantRegistry.items.filter(row=>row.meeting_id===newId && sameWorkspace(row)).map(row=>({entity_key:"bms.participants",record_id:row.id,payload:row as unknown as Record<string,unknown>})),
+        ...rsvpRegistry.items.filter(row=>row.meeting_id===newId && sameWorkspace(row)).map(row=>({entity_key:"bms.rsvp",record_id:row.id,payload:row as unknown as Record<string,unknown>})),
+        ...savedSnapshot.agendas.map(row=>({entity_key:"bms.meetingAgendaLinks",record_id:row.id,payload:row as unknown as Record<string,unknown>})),
+        ...savedSnapshot.documents.map(row=>({entity_key:"bms.meetingDocumentLinks",record_id:row.id,payload:row as unknown as Record<string,unknown>})),
+      ] : [];
+      const submissionBatch = savedSnapshot && explicitTenantId
+        ? reconcileSavedDraftChildren(batch,existingChildren) : batch;
       const intent = prepareSubmissionIntent({
         meetingId: newId,
         tenantId: explicitTenantId,
         actorUserId,
         requestId: resolvedRequestId,
-        operations: batch,
+        operations: submissionBatch,
         childIds: deterministicChildIds,
         rawValues: values,
         templateMetadata: templatePayload,
@@ -2786,7 +2849,10 @@ export function OnlineReturnRegisterPage() {
           bmsUsers={bmsUserRegistry.items}
           orgUnits={orgUnitRegistry.items}
           governanceMemberships={govMembershipRegistry.items}
-          allAgendas={agendaRegistry.items}
+          allAgendas={wizardAgendas}
+          agendaCatalogLoading={scopedAgendaCatalogLoading}
+          agendaCatalogError={scopedAgendaCatalogError}
+          onRefreshAgendaCatalog={()=>setCatalogReload(value=>value+1)}
           agendaDocLinks={agendaDocLinkRegistry.items}
           allDocuments={documentRegistry.items}
           documentVersions={documentVersionRegistry.items}

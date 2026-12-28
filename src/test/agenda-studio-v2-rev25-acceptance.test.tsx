@@ -19,6 +19,7 @@
  */
 
 import React from "react";
+import { projectScopedMeetingAgenda, mergeScopedMeetingAgendas } from "../app/pages/return-register/meetingScopedAgendaCatalog";
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
@@ -366,6 +367,23 @@ function makeFrozenSnap(overrides: Partial<AgendaVersionSnapshot> = {}): AgendaV
     ...overrides,
   } as AgendaVersionSnapshot;
 }
+
+describe("Scoped meeting agenda catalog projection",()=>{
+  it("projects the exact approved snapshot without mutating its frozen root, and replaces a duplicate registry row",()=>{
+    const snapshot=makeFrozenSnap();
+    const before=JSON.stringify(snapshot);
+    const row=projectScopedMeetingAgenda("TNT-1","AGD-ROOT-1",[snapshot]);
+    expect(row).toMatchObject({id:"AGD-ROOT-1",agenda_id:"AGD-ROOT-1",approval_status:"Approved",agenda_title:"Frozen Board Capital Plan"});
+    expect(JSON.stringify(snapshot)).toBe(before);
+    expect(mergeScopedMeetingAgendas([{...row,agenda_title:"stale"}],[row])).toEqual([row]);
+  });
+  it("rejects cross-tenant, unapproved and corrupt frozen snapshots",()=>{
+    expect(()=>projectScopedMeetingAgenda("TNT-2","AGD-ROOT-1",[makeFrozenSnap()])).toThrow();
+    expect(()=>projectScopedMeetingAgenda("TNT-1","AGD-ROOT-1",[makeFrozenSnap({approval_status:"Pending Approval"})])).toThrow();
+    expect(()=>projectScopedMeetingAgenda("TNT-1","AGD-ROOT-1",[makeFrozenSnap({content_sha256:"bad"} as Partial<AgendaVersionSnapshot>)])).toThrow();
+  });
+});
+
 
 beforeEach(() => {
   mockRegisterState.agendas = [];
