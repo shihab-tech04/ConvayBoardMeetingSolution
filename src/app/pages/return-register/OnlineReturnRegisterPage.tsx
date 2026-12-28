@@ -91,7 +91,7 @@ import { AppModal } from "../../components/modals/AppModal";
 import { PrimaryButton } from "../../components/buttons/PrimaryButton";
 import { SecondaryButton } from "../../components/buttons/SecondaryButton";
 import { Field, Input, Select, Textarea } from "../meetings/modals/modalShared";
-import { createNextMeeting, nextMeetingDefaults } from "./meetingNextCreation";
+import { createNextMeeting, readNextMeetingSource } from "./meetingNextCreation";
 import { boardPackLifecycleService } from "../../services/meetings/boardPackLifecycleService";
 import { ScopedMeetingWorkflowStatusPanel } from "./ScopedMeetingWorkflowStatusPanel";
 import { patchFormOptions } from "../../utils/patchFormOptions";
@@ -543,10 +543,10 @@ export function OnlineReturnRegisterPage() {
     recordId: string;
   } | null>(null);
   const [nextMeetingModal, setNextMeetingModal] = useState<
-    | { kind: "scoped_blocked"; sourceMeetingId: string; sourceTitle: string }
     | {
-        kind: "legacy_form";
+        kind: "form";
         sourceMeetingId: string;
+        sourceTenantId: string | null;
         sourceRevision: number;
         requestId: string;
         meeting_title: string;
@@ -795,55 +795,17 @@ export function OnlineReturnRegisterPage() {
       toast.error("Only a Completed meeting can be continued.");
       return;
     }
-    if (entityWorkspace(row) !== null) {
-      setNextMeetingModal({
-        kind: "scoped_blocked",
-        sourceMeetingId: String(row.meeting_id ?? sourceId),
-        sourceTitle: String(row.meeting_title ?? ""),
-      });
-      return;
-    }
     try {
-      const params = new URLSearchParams({
-        entity_key: "eq.bms.meetings",
-        record_id: "eq." + sourceId,
-        select: "record_id,revision,payload,tenant_id",
-        limit: "2",
-      });
-      const res = await convayAuth.authenticatedRequest("/rest/v1/convay_entity_records?" + params.toString(), {
-        method: "GET",
-      });
-      if (res.ok === false) throw new Error("Unable to verify the completed source meeting in SQL.");
-      const records = await res.json() as Array<{
-        record_id?: string;
-        revision?: number;
-        payload?: Record<string, unknown>;
-        tenant_id?: string | null;
-      }>;
-      const fresh = records[0];
-      const freshPayload = fresh?.payload;
-      if (!Array.isArray(records) || records.length !== 1 || !freshPayload) {
-        throw new Error("Completed source meeting could not be verified. Refresh the register and retry.");
-      }
-      if (fresh.tenant_id !== null && fresh.tenant_id !== undefined) {
-        setNextMeetingModal({
-          kind: "scoped_blocked",
-          sourceMeetingId: String(freshPayload.meeting_id ?? sourceId),
-          sourceTitle: String(freshPayload.meeting_title ?? ""),
-        });
-        return;
-      }
-      const defaults = nextMeetingDefaults(freshPayload);
-      const rev = Number(fresh.revision ?? 0);
-      if (!Number.isSafeInteger(rev) || rev < 1) {
-        throw new Error("Source meeting revision is invalid. Refresh and retry.");
-      }
+      const source = await readNextMeetingSource(sourceId, entityWorkspace(row));
+      const freshPayload = source.payload;
+      const defaults = source.defaults;
       const baseTitle = defaults.meeting_title ?? String(freshPayload.meeting_title ?? "Follow-up Meeting");
       const todayIso = new Date().toISOString().slice(0, 10);
       setNextMeetingModal({
-        kind: "legacy_form",
-        sourceMeetingId: String(fresh.record_id ?? sourceId),
-        sourceRevision: rev,
+        kind: "form",
+        sourceMeetingId: source.sourceMeetingId,
+        sourceTenantId: source.sourceTenantId,
+        sourceRevision: source.sourceRevision,
         requestId: crypto.randomUUID(),
         meeting_title: baseTitle.includes("(Follow-up)") ? baseTitle : `${baseTitle} (Follow-up)`,
         committee: defaults.committee ?? String(freshPayload.committee ?? ""),
@@ -864,12 +826,13 @@ export function OnlineReturnRegisterPage() {
     }
   }, []);
 
-  const handleSubmitLegacyNextMeeting = useCallback(async () => {
-    if (!nextMeetingModal || nextMeetingModal.kind !== "legacy_form" || nextMeetingModal.submitting) return;
-    setNextMeetingModal((prev) => (prev && prev.kind === "legacy_form" ? { ...prev, submitting: true, error: "" } : prev));
+  const handleSubmitNextMeeting = useCallback(async () => {
+    if (!nextMeetingModal || nextMeetingModal.kind !== "form" || nextMeetingModal.submitting) return;
+    setNextMeetingModal((prev) => (prev && prev.kind === "form" ? { ...prev, submitting: true, error: "" } : prev));
     try {
       const ack = await createNextMeeting({
         sourceMeetingId: nextMeetingModal.sourceMeetingId,
+        sourceTenantId: nextMeetingModal.sourceTenantId,
         sourceRevision: nextMeetingModal.sourceRevision,
         requestId: nextMeetingModal.requestId,
         next: {
@@ -897,7 +860,7 @@ export function OnlineReturnRegisterPage() {
       setNextMeetingModal(null);
     } catch (error) {
       setNextMeetingModal((prev) =>
-        prev && prev.kind === "legacy_form"
+        prev && prev.kind === "form"
           ? {
               ...prev,
               submitting: false,
@@ -2859,27 +2822,14 @@ export function OnlineReturnRegisterPage() {
       {nextMeetingModal && (
         <AppModal
           open
-          title={nextMeetingModal.kind === "scoped_blocked" ? "Scoped Next Meeting Pending Backend PR #463" : "Create Next Meeting"}
+          title="Create Next Meeting"
           icon={<CalendarPlus size={16} />}
-          size={nextMeetingModal.kind === "scoped_blocked" ? "sm" : "md"}
+          size="md"
           onClose={() => {
-            if (nextMeetingModal.kind === "legacy_form" && nextMeetingModal.submitting) return;
+            if (nextMeetingModal.kind === "form" && nextMeetingModal.submitting) return;
             setNextMeetingModal(null);
           }}
           footer={
-            nextMeetingModal.kind === "scoped_blocked" ? (
-              <>
-                <SecondaryButton onClick={() => setNextMeetingModal(null)}>Close</SecondaryButton>
-                <PrimaryButton
-                  onClick={() => {
-                    setNextMeetingModal(null);
-                    setTemplateSelectOpen(true);
-                  }}
-                >
-                  Create Independent Meeting
-                </PrimaryButton>
-              </>
-            ) : (
               <>
                 <SecondaryButton
                   disabled={nextMeetingModal.submitting}
@@ -2890,26 +2840,13 @@ export function OnlineReturnRegisterPage() {
                 <PrimaryButton
                   loading={nextMeetingModal.submitting}
                   disabled={nextMeetingModal.submitting}
-                  onClick={() => { void handleSubmitLegacyNextMeeting(); }}
+                  onClick={() => { void handleSubmitNextMeeting(); }}
                 >
                   Create Next Meeting
                 </PrimaryButton>
               </>
-            )
           }
         >
-          {nextMeetingModal.kind === "scoped_blocked" ? (
-            <div className="space-y-3 text-sm text-[var(--foreground)]">
-              <p>
-                Company-scoped continuation with server-verified provenance from{" "}
-                <strong>{nextMeetingModal.sourceTitle || nextMeetingModal.sourceMeetingId}</strong>{" "}
-                is awaiting backend PR #463 (<code>convay_create_next_meeting</code> scoped update).
-              </p>
-              <p className="text-xs text-[var(--muted-foreground)]">
-                To preserve audit integrity, no unlinked copy is written as a follow-up meeting. You can start an independent meeting via Create Meeting instead.
-              </p>
-            </div>
-          ) : (
             <div className="mcm-grid2">
               <div className="mcm-span">
                 <p className="text-xs text-[var(--muted-foreground)] mb-2">
@@ -2922,7 +2859,7 @@ export function OnlineReturnRegisterPage() {
                     disabled={nextMeetingModal.submitting}
                     value={nextMeetingModal.meeting_title}
                     onChange={(e) => setNextMeetingModal((prev) =>
-                      prev && prev.kind === "legacy_form" ? { ...prev, meeting_title: e.target.value } : prev,
+                      prev && prev.kind === "form" ? { ...prev, meeting_title: e.target.value } : prev,
                     )}
                   />
                 </Field>
@@ -2931,9 +2868,12 @@ export function OnlineReturnRegisterPage() {
                 <Select
                   disabled={nextMeetingModal.submitting}
                   value={nextMeetingModal.committee}
-                  options={Array.from(new Set([nextMeetingModal.committee, ...govOptions.map((g) => g.value)].filter(Boolean)))}
+                  options={Array.from(new Set([nextMeetingModal.committee, ...(nextMeetingModal.sourceTenantId === null
+                    ? govOptions
+                    : activeMeetingGovernanceOptions(govRegistry.items.filter(body => entityWorkspace(body) === nextMeetingModal.sourceTenantId)))
+                    .map((g) => g.value)].filter(Boolean)))}
                   onChange={(e) => setNextMeetingModal((prev) =>
-                    prev && prev.kind === "legacy_form" ? { ...prev, committee: e.target.value } : prev,
+                    prev && prev.kind === "form" ? { ...prev, committee: e.target.value } : prev,
                   )}
                 />
               </Field>
@@ -2943,7 +2883,7 @@ export function OnlineReturnRegisterPage() {
                   value={nextMeetingModal.meeting_type}
                   options={Array.from(new Set([nextMeetingModal.meeting_type, ...MEETING_TYPES].filter(Boolean)))}
                   onChange={(e) => setNextMeetingModal((prev) =>
-                    prev && prev.kind === "legacy_form" ? { ...prev, meeting_type: e.target.value } : prev,
+                    prev && prev.kind === "form" ? { ...prev, meeting_type: e.target.value } : prev,
                   )}
                 />
               </Field>
@@ -2953,7 +2893,7 @@ export function OnlineReturnRegisterPage() {
                   disabled={nextMeetingModal.submitting}
                   value={nextMeetingModal.meeting_date}
                   onChange={(e) => setNextMeetingModal((prev) =>
-                    prev && prev.kind === "legacy_form" ? { ...prev, meeting_date: e.target.value } : prev,
+                    prev && prev.kind === "form" ? { ...prev, meeting_date: e.target.value } : prev,
                   )}
                 />
               </Field>
@@ -2963,7 +2903,7 @@ export function OnlineReturnRegisterPage() {
                   value={nextMeetingModal.mode}
                   options={MEETING_MODES}
                   onChange={(e) => setNextMeetingModal((prev) =>
-                    prev && prev.kind === "legacy_form" ? { ...prev, mode: e.target.value } : prev,
+                    prev && prev.kind === "form" ? { ...prev, mode: e.target.value } : prev,
                   )}
                 />
               </Field>
@@ -2973,7 +2913,7 @@ export function OnlineReturnRegisterPage() {
                   disabled={nextMeetingModal.submitting}
                   value={nextMeetingModal.start_time}
                   onChange={(e) => setNextMeetingModal((prev) =>
-                    prev && prev.kind === "legacy_form" ? { ...prev, start_time: e.target.value } : prev,
+                    prev && prev.kind === "form" ? { ...prev, start_time: e.target.value } : prev,
                   )}
                 />
               </Field>
@@ -2983,7 +2923,7 @@ export function OnlineReturnRegisterPage() {
                   disabled={nextMeetingModal.submitting}
                   value={nextMeetingModal.end_time}
                   onChange={(e) => setNextMeetingModal((prev) =>
-                    prev && prev.kind === "legacy_form" ? { ...prev, end_time: e.target.value } : prev,
+                    prev && prev.kind === "form" ? { ...prev, end_time: e.target.value } : prev,
                   )}
                 />
               </Field>
@@ -2993,7 +2933,7 @@ export function OnlineReturnRegisterPage() {
                   value={nextMeetingModal.time_zone}
                   options={TIME_ZONES}
                   onChange={(e) => setNextMeetingModal((prev) =>
-                    prev && prev.kind === "legacy_form" ? { ...prev, time_zone: e.target.value } : prev,
+                    prev && prev.kind === "form" ? { ...prev, time_zone: e.target.value } : prev,
                   )}
                 />
               </Field>
@@ -3003,7 +2943,7 @@ export function OnlineReturnRegisterPage() {
                   value={nextMeetingModal.confidentiality}
                   options={CONFIDENTIALITY_LEVELS}
                   onChange={(e) => setNextMeetingModal((prev) =>
-                    prev && prev.kind === "legacy_form" ? { ...prev, confidentiality: e.target.value } : prev,
+                    prev && prev.kind === "form" ? { ...prev, confidentiality: e.target.value } : prev,
                   )}
                 />
               </Field>
@@ -3014,7 +2954,7 @@ export function OnlineReturnRegisterPage() {
                     disabled={nextMeetingModal.submitting}
                     value={nextMeetingModal.purpose}
                     onChange={(e) => setNextMeetingModal((prev) =>
-                      prev && prev.kind === "legacy_form" ? { ...prev, purpose: e.target.value } : prev,
+                      prev && prev.kind === "form" ? { ...prev, purpose: e.target.value } : prev,
                     )}
                   />
                 </Field>
@@ -3027,7 +2967,6 @@ export function OnlineReturnRegisterPage() {
                 </div>
               )}
             </div>
-          )}
         </AppModal>
       )}
       <MeetingContextualModals
