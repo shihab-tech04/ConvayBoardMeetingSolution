@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { webcrypto } from "node:crypto";
 import { confirmQuickMedia } from "../../supabase/functions/convay-quick-meeting/quickMediaConfirmation";
-import { quickCreationRoomName, quickProviderParticipantAllowed } from "../../supabase/functions/convay-quick-meeting/quickMeetingRules";
+import { isCurrentQuickAttendance, quickCreationRoomName, quickProviderParticipantAllowed } from "../../supabase/functions/convay-quick-meeting/quickMeetingRules";
 
 describe("Quick Meeting confirmed media", () => {
   function steps() {
@@ -56,6 +56,13 @@ describe("Quick Meeting provider reconciliation", () => {
       { joinedAt: undefined }, { joinedAt: 970n }, { joinedAt: 1006n }]) {
       expect(quickProviderParticipantAllowed({ ...base, ...change })).toBe(false);
     }
+  });
+  it("never treats a departed or mismatched attendance row as currently confirmed", () => {
+    expect(isCurrentQuickAttendance(undefined, "guest")).toBe(false);
+    expect(isCurrentQuickAttendance({ participant_kind: "guest", left_at: "2026-12-28T12:00:00Z" }, "guest")).toBe(false);
+    expect(isCurrentQuickAttendance({ participant_kind: "host", left_at: null }, "guest")).toBe(false);
+    expect(isCurrentQuickAttendance({ participant_kind: "guest", left_at: null }, "guest")).toBe(true);
+    expect(isCurrentQuickAttendance({ participant_kind: "host", left_at: null }, "host")).toBe(true);
   });
   it("allows confirmed returning guests while paused and rejects revoked or removed identities", () => {
     const returning = { ...base, known: true, reserved: false, locked: true };

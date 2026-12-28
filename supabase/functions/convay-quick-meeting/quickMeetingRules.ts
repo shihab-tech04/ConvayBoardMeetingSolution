@@ -128,6 +128,14 @@ export async function quickCreationRoomName(ownerId: string, requestId: string):
   return `qmr-${id.slice(0,8)}-${id.slice(8,12)}-${id.slice(12,16)}-${id.slice(16,20)}-${id.slice(20)}`;
 }
 
+/** A departed attendance row cannot establish current provider presence. */
+export function isCurrentQuickAttendance(
+  row: { participant_kind: string; left_at: string | null } | undefined,
+  kind: "host" | "guest",
+): boolean {
+  return !!row && row.participant_kind === kind && row.left_at === null;
+}
+
 /** A provider connection is provisional until SQL confirms attendance. */
 export function quickProviderParticipantAllowed(input: {
   known: boolean;
