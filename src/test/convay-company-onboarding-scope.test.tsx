@@ -42,6 +42,9 @@ vi.mock("../app/components/modals/SConfirmModal",()=>({
   SConfirmModal:({title,message,onClose,onConfirm,confirmLabel}:{title:string;message:string;onClose:()=>void;onConfirm:()=>void;confirmLabel:string})=>
     <section role="dialog" aria-label={title}>{message}<button onClick={onClose}>Cancel</button><button onClick={onConfirm}>{confirmLabel}</button></section>,
 }));
+vi.mock("../app/components/tables/UnifiedDataTable",()=>({ UnifiedDataTable:()=>null }));
+vi.mock("../app/pages/subscribers/components/SubscriptionDetailsDrawer",()=>({ SubscriptionDetailsDrawer:()=>null }));
+import { SubscribersPage } from "../app/pages/subscribers/SubscribersPage";
 import { SubscriberPlatformTools } from "../app/pages/subscribers/SubscriberPlatformTools";
 const a="11111111-1111-4111-8111-111111111111",b="22222222-2222-4222-8222-222222222222";
 const company=(id:string)=>({id,display_name:id===a?"Alpha Company":"Beta Company",lifecycle_state:"provisioning",
@@ -58,6 +61,16 @@ beforeEach(()=>{
   hooks.list.mockResolvedValue({companies:[company(a),company(b)],...flags});
   hooks.read.mockImplementation(async(id:string)=>profile(id));
   hooks.invites.mockImplementation(async(id:string)=>id===a?[invitation(a,"alpha@example.com")]:[invitation(b,"beta@example.com")]);
+});
+it("opens the existing scoped company enrollment tool from the subscriptions page", async()=>{
+  const store=configureStore({reducer:{ui:()=>({isDesktop:true,sidebarCollapsed:false,mobileDrawerOpen:false,theme:"light"})}});
+  render(<Provider store={store}><MemoryRouter><SubscribersPage initialDirectory={{...directoryFixture,subscriptions:[]}}/></MemoryRouter></Provider>);
+  expect(hooks.list).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"Companies & Onboarding"}));
+  fireEvent.click(await screen.findByRole("button",{name:"Alpha Company"}));
+  await screen.findByText("alpha@example.com");
+  expect(screen.getByLabelText("Verified user email")).toBeInTheDocument();
+  expect(hooks.read).toHaveBeenCalledWith(a);
 });
 function renderCompaniesDrawer(onClose: () => void = vi.fn()) {
   const store=configureStore({reducer:{ui:()=>({isDesktop:true,sidebarCollapsed:false,mobileDrawerOpen:false,theme:"light"})}});

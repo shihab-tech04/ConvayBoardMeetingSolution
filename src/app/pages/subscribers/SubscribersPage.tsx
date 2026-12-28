@@ -107,6 +107,9 @@ export function SubscribersPage({ onAddNew, initialDirectory }: SubscribersPageP
         </div>
 
         <div className="table-page__actions">
+          <Button variant="secondary" size="md" leadingIcon={Building2} onClick={() => setToolMode("companies")}>
+            Companies &amp; Onboarding
+          </Button>
           <Button variant="secondary" size="md" leadingIcon={RefreshCw} disabled={loading || working} onClick={loadDirectory}>
             Refresh
           </Button>
