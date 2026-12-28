@@ -8,7 +8,6 @@ import { AppTextArea } from "../../components/forms/AppTextArea";
 import { AppTextField } from "../../components/forms/AppTextField";
 import { SConfirmModal } from "../../components/modals/SConfirmModal";
 import { convayAuth } from "../../services/supabase/convayAuth";
-import { entityWorkspace } from "../../hooks/entityRecordScope";
 import { listCompanies, type CompanySummary } from "../../services/saas/companyDirectory";
 import { useAccessSnapshot } from "../../services/supabase/convayAccess";
 import {
@@ -33,10 +32,9 @@ function parsePositiveIntInput(value: string): number {
 }
 
 /**
- * AD-07 draft-only immutable voting policy proposal panel.
- * Restricted strictly to the sole active platform super_admin by SQL
- * (`20261222052550_convay_voting_policy_drafts.sql`). Never activates a policy
- * or enables live ballot execution.
+ * AD-07 immutable draft and explicit approved-policy issuance.
+ * SQL retains the sole active platform super_admin and active company checks.
+ * Issuing a policy is separate from enabling live ballot execution.
  */
 export function VotingPolicyDraftPanel() {
   const access = useAccessSnapshot();
@@ -71,7 +69,7 @@ export function VotingPolicyDraftPanel() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const [approvedRecord, setApprovedRecord] = useState<ApprovedVotingPolicyRecord | null>(null);
-  const [approvedChecked, setApprovedChecked] = useState(false);
+  const [checkedScope, setCheckedScope] = useState<string | null>(null);
   const [govBodies, setGovBodies] = useState<Array<{ id: string; label: string }>>([]);
   const [bodyRecordId, setBodyRecordId] = useState("");
   const [loadingApproved, setLoadingApproved] = useState(false);
@@ -84,6 +82,22 @@ export function VotingPolicyDraftPanel() {
   const pendingIssueRef = useRef<{ signature: string; id: string } | null>(null);
   const busy = loadingDraft || savingDraft || loadingApproved || issuingApproved;
   const isSecretBallot = method === "Secret Ballot";
+  const currentScope = JSON.stringify([tenantId, policyId.trim()]);
+  const approvedChecked = checkedScope === currentScope;
+  const canIssue = approvedChecked && !!loadedRecord &&
+    loadedRecord.tenantId === tenantId && loadedRecord.policyId === policyId.trim() &&
+    govBodies.some(body => body.id === bodyRecordId);
+
+  const clearIssueContext = useCallback(() => {
+    setApprovedRecord(null);
+    setCheckedScope(null);
+    setGovBodies([]);
+    setBodyRecordId("");
+    setIssueError(null);
+    setIssueNotice(null);
+    setConfirmIssueOpen(false);
+    pendingIssueRef.current = null;
+  }, []);
 
   const applyParameters = useCallback((params: VotingPolicyParameters) => {
     setMethod(params.method);
@@ -125,6 +139,10 @@ export function VotingPolicyDraftPanel() {
     void loadCompanies();
   }, [allowed, loadCompanies]);
 
+  useEffect(() => {
+    clearIssueContext();
+  }, [currentScope, clearIssueContext]);
+
   if (!allowed) {
     return null;
   }
@@ -147,10 +165,7 @@ export function VotingPolicyDraftPanel() {
   const handleResetNewDraft = () => {
     if (busy) return;
     setLoadedRecord(null);
-    setApprovedRecord(null);
-    setApprovedChecked(false);
-    setIssueError(null);
-    setIssueNotice(null);
+    clearIssueContext();
     setRevisionQuery("");
     applyParameters(createDefaultVotingPolicyParameters());
     pendingRequestRef.current = null;
@@ -161,37 +176,35 @@ export function VotingPolicyDraftPanel() {
   const handleLoadApproved = async () => {
     if (busy || !tenantId || !policyId.trim()) return;
     setLoadingApproved(true);
-    setIssueError(null);
-    setIssueNotice(null);
+    // A failed refresh must never retain a prior scope/version or display it as current.
+    const priorSelection = approvedChecked ? bodyRecordId : "";
+    clearIssueContext();
     try {
       const [approved, bodyRes] = await Promise.all([
         readApprovedVotingPolicy(tenantId, policyId.trim()),
         convayAuth
-          .registry<{ id: string; body_id?: string; body_name?: string; status?: string }>("bms.govbodies", "list")
-          .catch(() => ({ records: [] })),
+          .registry<{ id: string; body_id?: string; body_name?: string; status?: string }>("bms.govbodies", "list"),
       ]);
+      // The raw registry returns authoritative tenant_id/record_id on the SQL
+      // row, not on the payload. NULL or missing workspace must not match.
       const scopedActiveBodies = bodyRes.records
-        .filter((row) => {
+        .flatMap(row => {
           const payload = row.payload;
-          const ws = entityWorkspace(payload);
-          return (ws === undefined || ws === null || ws === tenantId) && payload?.status === "Active";
-        })
-        .map((row) => {
-          const recId = String(row.payload?.id ?? "").trim();
-          const title = String(row.payload?.body_name ?? row.payload?.body_id ?? recId).trim();
-          return { id: recId, label: `${title} (${recId})` };
-        })
-        .filter((b) => b.id.length > 0);
+          const recId = row.record_id;
+          if (row.tenant_id !== tenantId || payload?.status !== "Active" ||
+              typeof recId !== "string" || !recId.trim() || recId !== payload.id) return [];
+          const title = String(payload.body_name ?? payload.body_id ?? recId).trim();
+          return [{ id: recId, label: `${title} (${recId})` }];
+        });
       setGovBodies(scopedActiveBodies);
       setApprovedRecord(approved);
-      setApprovedChecked(true);
+      setCheckedScope(currentScope);
+      const selected = [priorSelection, approved?.bodyRecordId ?? "", scopedActiveBodies[0]?.id ?? ""]
+        .find(id => scopedActiveBodies.some(body => body.id === id)) ?? "";
+      setBodyRecordId(selected);
       if (approved) {
-        setBodyRecordId((prev) => prev || approved.bodyRecordId);
         setIssueNotice(`Approved policy v${approved.version} verified (proposal rev ${approved.proposalRevision}).`);
       } else {
-        if (scopedActiveBodies.length > 0 && !bodyRecordId) {
-          setBodyRecordId(scopedActiveBodies[0].id);
-        }
         setIssueNotice(`No approved voting policy version issued yet for "${policyId.trim()}".`);
       }
     } catch (err) {
@@ -202,7 +215,7 @@ export function VotingPolicyDraftPanel() {
   };
 
   const handleConfirmIssuePolicy = async () => {
-    if (!loadedRecord || !tenantId || !bodyRecordId.trim() || issuingApproved) return;
+    if (!canIssue || !loadedRecord || issuingApproved) return;
     setIssueError(null);
     setIssueNotice(null);
     const cleanPolicy = loadedRecord.policyId;
@@ -235,7 +248,7 @@ export function VotingPolicyDraftPanel() {
       pendingIssueRef.current = null;
       setConfirmIssueOpen(false);
       setApprovedRecord(record);
-      setApprovedChecked(true);
+      setCheckedScope(currentScope);
       const replayNote = receipt.replayed ? " (replayed)" : "";
       const msg = `Issued Approved Voting Policy v${record.version}${replayNote} from Draft v${record.proposalRevision}.`;
       setIssueNotice(msg);
@@ -401,8 +414,8 @@ export function VotingPolicyDraftPanel() {
             </h2>
           </div>
           <p className="mt-1 text-sm text-[var(--muted-foreground)]">
-            Prepare immutable draft proposals for platform review. Proposals are never activated,
-            are not copied into live voting policies, and do not enable ballot execution.
+            Prepare immutable draft proposals for platform review. Drafts do not enable ballot execution.
+            Use the approved policy issuance controls below to issue a separate immutable policy version.
           </p>
         </div>
         <Button
@@ -731,9 +744,6 @@ export function VotingPolicyDraftPanel() {
                 }}
                 options={[
                   { value: "", label: "Select an Active governance body..." },
-                  ...(bodyRecordId && !govBodies.some((b) => b.id === bodyRecordId)
-                    ? [{ value: bodyRecordId, label: bodyRecordId }]
-                    : []),
                   ...govBodies.map((b) => ({ value: b.id, label: b.label })),
                 ]}
               />
@@ -742,9 +752,9 @@ export function VotingPolicyDraftPanel() {
                 key="vp-body-text"
                 id="vp-body-record"
                 label="Active Governance Body Record ID"
-                placeholder="Enter Active bms.govbodies record_id"
+                placeholder="Check Approved Policy to load active bodies"
                 value={bodyRecordId}
-                disabled={busy}
+                disabled
                 onChange={(val) => {
                   setBodyRecordId(val);
                   setIssueError(null);
@@ -761,7 +771,7 @@ export function VotingPolicyDraftPanel() {
             <Button
               variant="primary"
               size="md"
-              disabled={busy || !loadedRecord || !bodyRecordId.trim()}
+              disabled={busy || !canIssue}
               loading={issuingApproved}
               onClick={() => setConfirmIssueOpen(true)}
             >
@@ -789,7 +799,7 @@ export function VotingPolicyDraftPanel() {
         </div>
       )}
 
-      {confirmIssueOpen && loadedRecord && (
+      {confirmIssueOpen && loadedRecord && canIssue && (
         <SConfirmModal
           title="Issue Approved Voting Policy Version"
           message={`Issue "${loadedRecord.policyId}" from immutable Draft v${loadedRecord.revision} for governance body "${bodyRecordId.trim()}" under rule present_eligible_nonrecused? Approved versions are immutable.`}

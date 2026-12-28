@@ -137,10 +137,21 @@ describe("Section 5: Approved voting policy issuance & live gates", () => {
       workspace_activation_enabled: false,
     });
 
-    vi.spyOn(convayAuth, "registry").mockResolvedValue({
+    const registrySpy = vi.spyOn(convayAuth, "registry").mockResolvedValue({
       records: [
+        { record_id: "GOV-OTHER", tenant_id: "22222222-2222-4222-8222-222222222222", revision: 1,
+          payload: { id: "GOV-OTHER", body_name: "Other company board", status: "Active" } },
+        { record_id: "GOV-LEGACY", tenant_id: null, revision: 1,
+          payload: { id: "GOV-LEGACY", body_name: "Legacy board", status: "Active" } },
+        { record_id: "GOV-UNKNOWN", revision: 1,
+          payload: { id: "GOV-UNKNOWN", body_name: "Unknown workspace board", status: "Active" } },
+        { record_id: "GOV-INACTIVE", tenant_id: TENANT_ID, revision: 1,
+          payload: { id: "GOV-INACTIVE", body_name: "Inactive board", status: "Inactive" } },
+        { record_id: "GOV-MISMATCH", tenant_id: TENANT_ID, revision: 1,
+          payload: { id: "WRONG-ID", body_name: "Mismatched body", status: "Active" } },
         {
-          id: "GOV-001",
+          record_id: "GOV-001",
+          tenant_id: TENANT_ID,
           revision: 1,
           payload: { id: "GOV-001", body_id: "GOV-001", body_name: "Main Board", status: "Active" },
         },
@@ -208,10 +219,19 @@ describe("Section 5: Approved voting policy issuance & live gates", () => {
       expect(screen.getByText(/Loaded immutable Draft v1/i)).toBeTruthy();
     });
 
+    // No write may use a stale or unverified governance-body list.
+    expect(screen.getByRole("button", { name: "Issue Approved Version" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Check Approved Policy" }));
     await waitFor(() => {
       expect(screen.getByText(/No approved voting policy version issued yet/i)).toBeTruthy();
     });
+    const bodySelect = screen.getByRole("combobox", { name: /Active Governance Body/i });
+    expect(bodySelect).toHaveTextContent("Main Board (GOV-001)");
+    fireEvent.mouseDown(bodySelect);
+    expect(await screen.findByRole("option", { name: "Main Board (GOV-001)" })).toBeTruthy();
+    for (const name of [/Other company board/i, /Legacy board/i, /Unknown workspace board/i, /Inactive board/i, /Mismatched body/i])
+      expect(screen.queryByRole("option", { name })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "Main Board (GOV-001)" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Issue Approved Version" }));
     const confirmButtons = screen.getAllByRole("button", { name: "Issue Approved Version" });
@@ -221,5 +241,19 @@ describe("Section 5: Approved voting policy issuance & live gates", () => {
       expect(screen.getByText(/Issued Approved Voting Policy v1/i)).toBeTruthy();
     });
     expect(authSpy).toHaveBeenCalledTimes(4);
+
+    // A policy change must clear the prior approved receipt and body selection.
+    fireEvent.change(screen.getByLabelText(/Policy ID/i), { target: { value: "other_policy" } });
+    expect(screen.queryByText(/Issued Approved Voting Policy v1/i)).toBeNull();
+    expect(screen.queryByText("Approved v1")).toBeNull();
+    expect(screen.getByRole("button", { name: "Issue Approved Version" })).toBeDisabled();
+    expect(screen.getByLabelText(/Active Governance Body Record ID/i)).toHaveValue("");
+    // A directory failure is not an empty successful read and cannot enable issuance.
+    registrySpy.mockRejectedValueOnce(new Error("Governance body directory unavailable"));
+    authSpy.mockResolvedValueOnce(jsonResponse(null));
+    fireEvent.click(screen.getByRole("button", { name: "Check Approved Policy" }));
+    expect(await screen.findByText("Governance body directory unavailable")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Issue Approved Version" })).toBeDisabled();
+    expect(authSpy).toHaveBeenCalledTimes(5);
   });
 });
