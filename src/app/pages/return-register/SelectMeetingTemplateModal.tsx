@@ -11,7 +11,7 @@ import {
   type MeetingTemplateVersion,
 } from "../../services/saas/meetingTemplateControl";
 import { listCompanies } from "../../services/saas/companyDirectory";
-import { readAccessSnapshot, useAccessSnapshot } from "../../services/supabase/convayAccess";
+import { readAccessSnapshot, reloadAccessSnapshot, useAccessSnapshot } from "../../services/supabase/convayAccess";
 import { hydrateFromSqlDefinition } from "../meetings/templateEngine/templateSchema";
 
 export interface SelectedMeetingTemplate {
@@ -47,17 +47,25 @@ export function SelectMeetingTemplateModal({
     return access.is_super_admin || (access.company_admin_tenant_ids?.length ?? 0) > 0;
   }, [access]);
 
-  const accessScopeKey = useMemo(
-    () =>
-      `${access.loaded}:${access.is_super_admin}:${(access.company_admin_tenant_ids ?? []).join(",")}`,
-    [access.loaded, access.is_super_admin, access.company_admin_tenant_ids],
-  );
 
   const loadPublishedTemplates = useCallback(async () => {
     const epoch = ++loadEpoch.current;
     const accessAtStart = readAccessSnapshot();
     setLoading(true);
     setError("");
+    // Access hydration is not proof that the authorized directory is empty.
+    // The exact snapshot dependency below also restarts a cancelled read when
+    // a same-scope permission refresh publishes a new snapshot object.
+    if (!accessAtStart.loaded) {
+      setTemplates([]);
+      setHydratedSteps({});
+      setDirectoryCapReached(false);
+      if (accessAtStart.error) {
+        setError(accessAtStart.error);
+        setLoading(false);
+      }
+      return;
+    }
     try {
       const companyAdminIds = accessAtStart.company_admin_tenant_ids ?? [];
       const tenantIds: Array<string | null> = [];
@@ -163,7 +171,7 @@ export function SelectMeetingTemplateModal({
         setLoading(false);
       }
     }
-  }, [accessScopeKey]);
+  }, [access]);
 
   useEffect(() => {
     if (!open) {
@@ -178,7 +186,7 @@ export function SelectMeetingTemplateModal({
     setSearch("");
     setSelectingId(null);
     void loadPublishedTemplates();
-  }, [open, accessScopeKey, loadPublishedTemplates]);
+  }, [open, loadPublishedTemplates]);
 
   const filteredTemplates = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -269,7 +277,13 @@ export function SelectMeetingTemplateModal({
               size="sm"
               leadingIcon={RefreshCw}
               disabled={loading || Boolean(selectingId)}
-              onClick={() => void loadPublishedTemplates()}
+              onClick={() => {
+                if (!readAccessSnapshot().loaded) {
+                  void reloadAccessSnapshot().catch(() => undefined);
+                } else {
+                  void loadPublishedTemplates();
+                }
+              }}
             >
               Retry
             </Button>

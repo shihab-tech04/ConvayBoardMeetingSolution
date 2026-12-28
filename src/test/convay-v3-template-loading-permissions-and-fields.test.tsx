@@ -259,6 +259,38 @@ describe("Authorized template loading, error recovery, retry & permission change
     })));
   });
 
+  it("waits for access hydration and restarts on equivalent-scope snapshot refresh", async () => {
+    updateMockAccess({ loaded: false, is_super_admin: false });
+    const alphaTpl = makeDirectoryEntry(TPL_A, COMPANY_A, "Alpha Published");
+    let releaseFirstRead: (value: unknown) => void = () => {};
+    let calls = 0;
+    state.listCompanies.mockImplementation(() => {
+      calls += 1;
+      if (calls === 1) return new Promise(resolve => { releaseFirstRead = resolve; });
+      return Promise.resolve({ companies: state.companies });
+    });
+    state.listManagedTemplates.mockImplementation(async (tid: string | null) =>
+      tid === COMPANY_A ? [alphaTpl] : []);
+    state.readManagedTemplate.mockResolvedValue({
+      ...alphaTpl, current_revision: 1, state: "published",
+      published_at: "2026-11-29T00:00:00Z",
+      definition: { steps: [{ id: "s1", title: "Step 1", fields: [] }] },
+    });
+    render(<SelectMeetingTemplateModal open onClose={vi.fn()}
+      onSelectTemplate={vi.fn()} onNavigateToTemplateBuilder={vi.fn()} />);
+    expect(screen.getByText(/Loading published meeting templates/i)).toBeInTheDocument();
+    expect(state.listManagedTemplates).not.toHaveBeenCalled();
+    expect(screen.queryByText(/No published meeting templates available/i)).not.toBeInTheDocument();
+    act(() => updateMockAccess({ loaded: true, is_super_admin: true }));
+    await waitFor(() => expect(state.listCompanies).toHaveBeenCalledTimes(1));
+    act(() => updateMockAccess({ effective_permissions: ["admin_templates", "mtg_view"] }));
+    expect(await screen.findByText("Alpha Published")).toBeInTheDocument();
+    expect(state.listCompanies).toHaveBeenCalledTimes(2);
+    await act(async () => releaseFirstRead({ companies: [] }));
+    expect(screen.getByText("Alpha Published")).toBeInTheDocument();
+    expect(screen.queryByText(/No published meeting templates available/i)).not.toBeInTheDocument();
+  });
+
   it("does not hide an authorized company-directory failure as an empty template list", async () => {
     state.listCompanies.mockRejectedValue(new Error("Company directory unavailable"));
     state.listManagedTemplates.mockResolvedValue([]);
