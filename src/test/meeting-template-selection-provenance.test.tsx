@@ -63,6 +63,9 @@ describe("Meeting template selection and copy provenance", () => {
     };
     const onSelect = vi.fn();
 
+    vi.spyOn(companyDirectory, "listCompanies").mockResolvedValue({
+      companies: [], tenant_isolation_certified: false, workspace_activation_enabled: false,
+    });
     vi.spyOn(templateControl, "listManagedTemplates").mockResolvedValue([entry]);
     const readSpy = vi
       .spyOn(templateControl, "readManagedTemplate")

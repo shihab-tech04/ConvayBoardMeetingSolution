@@ -10,6 +10,7 @@ import {
   type MeetingTemplateDirectoryEntry,
   type MeetingTemplateVersion,
 } from "../../services/saas/meetingTemplateControl";
+import { listCompanies } from "../../services/saas/companyDirectory";
 import { readAccessSnapshot, useAccessSnapshot } from "../../services/supabase/convayAccess";
 import { hydrateFromSqlDefinition } from "../meetings/templateEngine/templateSchema";
 
@@ -60,6 +61,22 @@ export function SelectMeetingTemplateModal({
     try {
       const companyAdminIds = accessAtStart.company_admin_tenant_ids ?? [];
       const tenantIds: Array<string | null> = [];
+      let directoryError = "";
+      // Super Admin's directory authority is independent of explicit company-admin
+      // assignments. Use the same SQL-backed directory as the template builder.
+      if (accessAtStart.loaded && accessAtStart.is_super_admin) {
+        try {
+          const directory = await listCompanies();
+          for (const company of directory.companies) {
+            if (company.lifecycle_state === "active" && !tenantIds.includes(company.id)) {
+              tenantIds.push(company.id);
+            }
+          }
+        } catch (err) {
+          directoryError = err instanceof Error ? err.message : "Unable to load company workspaces.";
+        }
+      }
+      if (loadEpoch.current !== epoch || (accessAtStart.loaded && readAccessSnapshot() !== accessAtStart)) return;
       for (const tid of companyAdminIds) {
         if (tid && !tenantIds.includes(tid)) tenantIds.push(tid);
       }
@@ -75,8 +92,8 @@ export function SelectMeetingTemplateModal({
 
       const allEntries: MeetingTemplateDirectoryEntry[] = [];
       const seenIds = new Set<string>();
-      let rejectedCount = 0;
-      let firstError = "";
+      let rejectedCount = directoryError ? 1 : 0;
+      let firstError = directoryError;
       let anyScopeHitCap = false;
 
       for (const res of settled) {
@@ -178,11 +195,15 @@ export function SelectMeetingTemplateModal({
     const rev = entry.published_revision;
     if (rev === null || !Number.isSafeInteger(rev) || rev < 1 || selectingId) return;
     setSelectingId(entry.id);
+    const epoch = loadEpoch.current;
+    const accessAtStart = readAccessSnapshot();
     setError("");
     try {
       const version = await readManagedTemplate(entry.id, rev);
+      if (loadEpoch.current !== epoch || (accessAtStart.loaded && readAccessSnapshot() !== accessAtStart)) return;
       if (
         version.id !== entry.id ||
+        version.tenant_id !== entry.tenant_id ||
         version.state !== "published" ||
         version.revision !== rev ||
         version.published_revision !== rev
@@ -193,13 +214,14 @@ export function SelectMeetingTemplateModal({
       }
       onSelectTemplate({ directoryEntry: entry, version });
     } catch (err) {
+      if (loadEpoch.current !== epoch || (accessAtStart.loaded && readAccessSnapshot() !== accessAtStart)) return;
       setError(
         err instanceof Error
           ? err.message
           : "Could not load the published template revision. Try again.",
       );
     } finally {
-      setSelectingId(null);
+      if (loadEpoch.current === epoch) setSelectingId(null);
     }
   };
 
