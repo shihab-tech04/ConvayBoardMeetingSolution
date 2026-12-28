@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths:
       - 'supabase/tests/org_access_contracts/**'
-      - 'supabase/migrations/20261227170000_convay_user_admin_audit_immutable.sql'
+      - 'supabase/migrations/**'
       - '.github/workflows/convay-org-access-contracts.yml'
   workflow_dispatch:
 permissions:

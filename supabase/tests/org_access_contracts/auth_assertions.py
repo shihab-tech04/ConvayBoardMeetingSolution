@@ -128,6 +128,6 @@ print("USER_ADMIN_AUDIT_IMMUTABILITY_PASS",flush=True)
 
 # Validate the protected built-in mappings and permission propagation only
 # against this disposable Auth database. The SQL fixture rolls back all writes.
-sql(f"SET convay.fixture_user = '{legacy['id']}';\n" +
+sql(f"SET convay.fixture_user = '{legacy['id']}';\nSET convay.fixture_root = '{root['id']}';\n" +
     (ROOT / "supabase/tests/org_access_contracts/permission_catalog_assertions.sql").read_text())
 print("PERMISSION_CATALOG_SQL_AUTH_PASS", flush=True)

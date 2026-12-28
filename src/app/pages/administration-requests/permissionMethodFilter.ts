@@ -3,8 +3,12 @@
  */
 import type { AccessPermission } from "../../services/supabase/convayAccess";
 
+export const PERMISSION_HTTP_METHODS = [
+  "GET", "POST", "PUT", "PATCH", "DELETE",
+] as const satisfies readonly AccessPermission["method"][];
+
 export const PERMISSION_METHOD_FILTER_OPTIONS = [
-  "All", "GET", "POST", "PUT", "PATCH", "DELETE",
+  "All", ...PERMISSION_HTTP_METHODS,
 ] as const satisfies readonly ("All" | AccessPermission["method"])[];
 
 export function matchesPermissionMethod(

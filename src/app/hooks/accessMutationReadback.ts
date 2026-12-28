@@ -66,7 +66,7 @@ export function requireRoleDeletionReadback(
 export type PermissionMutationExpected = Pick<
   AccessPermission, "id" | "label" | "group_id" | "endpoint" | "method" |
     "service_name" | "access_label" | "status"
-> & { is_custom?: boolean };
+> & { is_custom?: boolean; description?: string; parent_permission_id?: string | null };
 
 /** Creation and edit must both retain exactly the requested server contract. */
 export function requirePermissionMutationReadback(
@@ -81,6 +81,8 @@ export function requirePermissionMutationReadback(
     actual.endpoint !== expected.endpoint || actual.method !== expected.method ||
     normalize(actual.service_name) !== normalize(expected.service_name) ||
     actual.access_label !== expected.access_label || actual.status !== expected.status ||
+    (expected.description !== undefined && normalize(actual.description ?? "") !== normalize(expected.description)) ||
+    (expected.parent_permission_id !== undefined && (actual.parent_permission_id ?? null) !== expected.parent_permission_id) ||
     (expected.is_custom !== undefined && actual.is_custom !== expected.is_custom)) fail();
 }
 
