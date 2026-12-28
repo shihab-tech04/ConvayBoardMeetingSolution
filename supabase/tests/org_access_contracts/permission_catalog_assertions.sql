@@ -8,7 +8,6 @@ DECLARE
   fixture_user uuid := current_setting('convay.fixture_user')::uuid;
   root_actor uuid := current_setting('convay.fixture_root')::uuid;
   audit_request uuid;
-  audit_code text := 'audit_' || replace(gen_random_uuid()::text, '-', '');
   audit_role uuid;
   audit_details jsonb;
   audit_page jsonb;
@@ -70,19 +69,15 @@ BEGIN
   END IF;
 
   audit_request:=gen_random_uuid();
-  PERFORM public.convay_access_permission_mutate(root_actor,'permission_create',audit_code,
+  PERFORM public.convay_access_permission_mutate(root_actor,'permission_create',code,
     'Audited custom','Audited custom description','meetings','Audit fixture','Active',base.id,audit_request);
   SELECT details INTO STRICT audit_details FROM public.user_admin_audit
     WHERE details->>'request_id'=audit_request::text;
-  IF audit_details->>'target_id'<>audit_code OR audit_details->'before'<>'null'::jsonb
+  IF audit_details->>'target_id'<>code OR audit_details->'before'<>'null'::jsonb
      OR audit_details->'after'->>'parent_permission_id'<>base.id THEN
     RAISE EXCEPTION 'Custom permission creation was not atomically audited';
   END IF;
 
-  INSERT INTO public.convay_permissions
-    (id, label, description, group_id, parent_permission_id, endpoint, method, access_label, status, is_custom)
-  VALUES (code, 'Fixture permission', 'Fixture custom description', 'meetings', base.id,
-          base.endpoint, base.method, base.access_label, 'Active', true);
   BEGIN
     INSERT INTO public.convay_permissions
       (id, label, group_id, parent_permission_id, endpoint, method, access_label, is_custom)
@@ -127,11 +122,20 @@ BEGIN
     RAISE EXCEPTION 'Failed role update changed existing grants';
   END IF;
 
-  UPDATE public.convay_permissions SET status = 'Inactive' WHERE id = code;
+  audit_request:=gen_random_uuid();
+  PERFORM public.convay_access_permission_mutate(root_actor,'permission_update',code,
+    'Audited custom','Audited custom description','meetings','Audit fixture','Inactive',base.id,audit_request);
   IF convay_private.has_permission(code) OR convay_private.has_permission(base.id) THEN
     RAISE EXCEPTION 'Inactive permission retained access';
   END IF;
-  UPDATE public.convay_permissions SET status = 'Active' WHERE id = code;
+  SELECT details INTO STRICT audit_details FROM public.user_admin_audit
+    WHERE details->>'request_id'=audit_request::text;
+  IF audit_details->'before'->>'status'<>'Active' OR audit_details->'after'->>'status'<>'Inactive' THEN
+    RAISE EXCEPTION 'Permission deactivation was not atomically audited';
+  END IF;
+  audit_request:=gen_random_uuid();
+  PERFORM public.convay_access_permission_mutate(root_actor,'permission_update',code,
+    'Audited custom','Audited custom description','meetings','Audit fixture','Active',base.id,audit_request);
   IF NOT convay_private.has_permission(code) OR NOT convay_private.has_permission(base.id) THEN
     RAISE EXCEPTION 'Reactivated permission did not restore access';
   END IF;
