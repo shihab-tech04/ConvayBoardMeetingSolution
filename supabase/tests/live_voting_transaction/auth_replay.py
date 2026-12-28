@@ -120,6 +120,11 @@ CREATE EVENT TRIGGER ensure_rls ON ddl_command_end
 """)
 hosted_template = runpy.run_path(str(ROOT / "supabase/tests/v3_template_hosted_replay.py"))
 migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))
+scoped_version = ROOT / "supabase/migrations" / hosted_template["SCOPED_ATTENDANCE_MIGRATION"]
+if "--staged-attendance" in sys.argv[2:] and scoped_version.exists():
+    # Preserve the real prior-state receipt rehearsal; install the exact hosted
+    # migration once, after the original SQL has produced an active receipt.
+    migrations = [file for file in migrations if file != scoped_version]
 assert migrations and migrations[0].name == "20261103170409_bootstrap_single_super_admin_profile.sql"
 for index, file in enumerate(migrations):
     source = file.read_text()
@@ -214,7 +219,12 @@ if production_backend:
         candidate = (ROOT / "supabase/tests/live_attendance_scoped/activation_candidate.sql").read_text()
         release = (ROOT / "supabase/sql/convay_scoped_attendance_release.sql").read_text()
         assert release.split("-- BEGIN EXACT REVIEWED SCOPED ATTENDANCE BODY\n", 1)[1].split("-- END EXACT REVIEWED SCOPED ATTENDANCE BODY\n", 1)[0] == candidate[candidate.index("alter table convay_private.live_attendance_commands"):]
+        if scoped_version.exists():
+            assert scoped_version.read_text() == release
+            hosted_template["prepare"](scoped_version,sql)
         sql(release)
+        if scoped_version.exists():
+            hosted_template["verify_scoped_attendance"](scoped_version,sql)
         assert sql(legacy_call, tuples=True) == old_receipt, "Existing legacy retry changed"
         current_read = json.loads(sql(legacy_read, tuples=True))
         assert {k: current_read[k] for k in old_read} == old_read, "Legacy readback or quorum changed"
