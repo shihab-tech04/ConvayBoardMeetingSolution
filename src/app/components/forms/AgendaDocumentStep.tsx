@@ -43,6 +43,9 @@ export interface AgendaDocumentStepProps {
   values: Record<string, EntryFormValue>;
   onValuesChange: (patch: Record<string, EntryFormValue>) => void;
   allAgendas: AgendaSubmission[];
+  catalogLoading?: boolean;
+  catalogError?: boolean;
+  onRefreshCatalog?: () => void;
   agendaDocLinks: AgendaDocumentLink[];   // AgendaDocumentLink items
   allDocuments: BoardDocument[];
   existingMeetingAgendaLinks: string[];   // already linked agenda IDs (for edit mode)
@@ -283,6 +286,9 @@ export function AgendaDocumentStep({
   values,
   onValuesChange,
   allAgendas,
+  catalogLoading = false,
+  catalogError = false,
+  onRefreshCatalog,
   agendaDocLinks,
   allDocuments,
   existingMeetingAgendaLinks,
@@ -579,7 +585,7 @@ export function AgendaDocumentStep({
           <div className="flex-1 min-w-0">
             <span className="text-sm font-bold text-[var(--foreground)]">Select Agendas (Optional)</span>
             <span className="ml-2 text-xs text-[var(--muted-foreground)]">
-              {eligibleAgendas.length > 0 ? `${eligibleAgendas.length} available` : "No eligible agendas"}
+              {catalogError ? "Catalog unavailable" : catalogLoading ? "Loading approved agendas…" : eligibleAgendas.length > 0 ? `${eligibleAgendas.length} available` : "No eligible agendas"}
             </span>
           </div>
           {onRequestAgendaComposer && canManage && (
@@ -600,6 +606,12 @@ export function AgendaDocumentStep({
           )}
         </div>
         <div className="p-4 space-y-3">
+          {catalogError && (
+            <div role="alert" className="flex items-center justify-between gap-2 text-sm text-[var(--muted-foreground)]">
+              <span>Approved agendas could not be verified. Retry loading the catalog.</span>
+              {onRefreshCatalog && <Button variant="secondary" size="sm" onClick={onRefreshCatalog}>Retry</Button>}
+            </div>
+          )}
           {/* Search + filter row */}
           <div className="flex gap-2">
             <div className="relative flex-1">
@@ -632,7 +644,7 @@ export function AgendaDocumentStep({
               <div className="flex flex-col items-center justify-center py-8 text-center gap-2">
                 <BookOpen size={28} strokeWidth={1.5} className="text-[var(--primary)]/50" />
                 <p className="text-sm font-medium text-[var(--foreground)]">
-                  {agendaSearch || purposeFilter ? "No agendas match" : "No eligible agendas"}
+                  {catalogError ? "Approved agenda catalog unavailable" : catalogLoading ? "Loading approved agendas…" : agendaSearch || purposeFilter ? "No agendas match" : "No eligible agendas"}
                 </p>
               </div>
             ) : (

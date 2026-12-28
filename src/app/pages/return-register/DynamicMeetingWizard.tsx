@@ -139,6 +139,9 @@ export interface DynamicMeetingWizardProps {
   orgUnits?: OrgUnit[];
   governanceMemberships?: GovernanceMembership[];
   allAgendas?: AgendaSubmission[];
+  agendaCatalogLoading?: boolean;
+  agendaCatalogError?: boolean;
+  onRefreshAgendaCatalog?: () => void;
   agendaDocLinks?: AgendaDocumentLink[];
   allDocuments?: BoardDocument[];
   documentVersions?: DocumentVersion[];
@@ -183,6 +186,9 @@ export function DynamicMeetingWizard({
   orgUnits = [],
   governanceMemberships = [],
   allAgendas = [],
+  agendaCatalogLoading = false,
+  agendaCatalogError = false,
+  onRefreshAgendaCatalog,
   agendaDocLinks = [],
   allDocuments = [],
   documentVersions = [],
@@ -1007,6 +1013,9 @@ export function DynamicMeetingWizard({
           values={values}
           onValuesChange={onValuesChange}
           allAgendas={allAgendas}
+          catalogLoading={agendaCatalogLoading}
+          catalogError={agendaCatalogError}
+          onRefreshCatalog={onRefreshAgendaCatalog}
           agendaDocLinks={agendaDocLinks}
           allDocuments={allDocuments}
           existingMeetingAgendaLinks={[]}

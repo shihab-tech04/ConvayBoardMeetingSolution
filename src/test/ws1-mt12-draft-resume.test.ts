@@ -121,6 +121,25 @@ describe("MT-13 stale write and SQL readback comparison",()=>{
     expect(()=>assertDraftRelationshipReadback(snapshot,{...expected,documents:[{...expected.documents[0],version:"99"}]},3)).toThrow(/did not match/);
   });
 
+  it("restores tentative Studio pins without requiring or fabricating canonical meeting links",async()=>{
+    const pin={agenda_id:"AGD-STUDIO",display_order:2,approved_version_no:3,approved_content_sha256:"a".repeat(64)};
+    const planned={...parent,payload:{...meeting,draft_agenda_pins_json:JSON.stringify([pin])}};
+    const snapshot=await fixture({parents:[[planned],[planned]]}).read();
+    expect(snapshot.agendas).toHaveLength(1);
+    const restored=restoreMeetingDraftRow(snapshot,[],[]);
+    expect(JSON.parse(restored.selected_agenda_ids_json)).toEqual([{agenda_id:"AGD-1",display_order:1},pin]);
+    expect(()=>assertDraftRelationshipReadback(snapshot,normalizeDraftRelationships(restored),3)).not.toThrow();
+  });
+  it.each([
+    "not json",
+    JSON.stringify([{agenda_id:"AGD-NEW",display_order:2}]),
+    JSON.stringify([{agenda_id:"AGD-1",display_order:2,approved_version_no:1,approved_content_sha256:"a".repeat(64)}]),
+    JSON.stringify([{agenda_id:"AGD-NEW",display_order:1,approved_version_no:1,approved_content_sha256:"a".repeat(64)}]),
+  ])("rejects malformed or conflicting tentative selection %s",async(pins)=>{
+    const planned={...parent,payload:{...meeting,draft_agenda_pins_json:pins}};
+    const snapshot=await fixture({parents:[[planned],[planned]]}).read();
+    expect(()=>restoreMeetingDraftRow(snapshot,[],[])).toThrow();
+  });
   it("supports >5-step V3 templates, preserves tenantId, and round-trips per-participant allow_proxy",async()=>{
     const twelveStepDraft={...meeting,draft_current_step:"7"};
     const parentStep8={...parent,payload:twelveStepDraft};

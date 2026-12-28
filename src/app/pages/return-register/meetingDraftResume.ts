@@ -108,20 +108,31 @@ export function restoreMeetingDraftRow(snapshot: DraftSnapshot, users: readonly 
       selection_sources: sources,
     };
   });
+  // Planning pins are not canonical meeting links. Read them only while the
+  // meeting is Draft; the actual links after C15 remain the authoritative set.
+  const agendaEntries = agendas.map(link => {
+    const pinnedSha = link.approved_content_sha256 ??
+      (link as MeetingAgendaLink & { snapshot_sha256?: string }).snapshot_sha256;
+    return {
+      agenda_id: link.agenda_id, display_order: link.display_order,
+      ...(link.approved_version_no !== undefined ? { approved_version_no: link.approved_version_no } : {}),
+      ...(pinnedSha !== undefined ? { approved_content_sha256: pinnedSha } : {}),
+    };
+  });
+  const storedPins=(meeting as Meeting & {draft_agenda_pins_json?: unknown}).draft_agenda_pins_json;
+  if(meeting.approval_status==="Draft" && storedPins!==undefined){
+    if(typeof storedPins!=="string") throw new Error("Invalid draft agenda pins. Reopen the draft.");
+    const tentative=normalizeDraftRelationships({
+      participant_links_json:"[]",selected_agenda_ids_json:storedPins,additional_doc_ids_json:"[]",
+    }).agendas;
+    if(tentative.some(pin=>pin.approved_version_no===undefined || !pin.approved_content_sha256 ||
+      agendaEntries.some(link=>link.agenda_id===pin.agenda_id || link.display_order===pin.display_order)))
+      throw new Error("Invalid or conflicting draft agenda pins. Reopen the draft.");
+    agendaEntries.push(...tentative);
+  }
   const raw = {
     participant_links_json: JSON.stringify(roster),
-    selected_agenda_ids_json: JSON.stringify([...agendas].sort((a,b) => a.display_order-b.display_order)
-      .map(link => {
-        const pinnedSha =
-          link.approved_content_sha256 ??
-          (link as MeetingAgendaLink & { snapshot_sha256?: string }).snapshot_sha256;
-        return {
-          agenda_id: link.agenda_id,
-          display_order: link.display_order,
-          ...(link.approved_version_no !== undefined ? { approved_version_no: link.approved_version_no } : {}),
-          ...(pinnedSha !== undefined ? { approved_content_sha256: pinnedSha } : {}),
-        };
-      })),
+    selected_agenda_ids_json: JSON.stringify(agendaEntries.sort((a,b)=>a.display_order-b.display_order)),
     additional_doc_ids_json: JSON.stringify(links.filter(link => link.source === "additional").sort((a,b) => a.display_order-b.display_order)
       .map(link => ({ doc_id: link.document_id, version: link.version, source_label: documents.find(doc => (doc.doc_id ?? doc.id) === link.document_id)?.doc_name ?? link.document_id }))),
   };
