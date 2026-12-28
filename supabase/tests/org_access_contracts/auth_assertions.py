@@ -131,3 +131,35 @@ print("USER_ADMIN_AUDIT_IMMUTABILITY_PASS",flush=True)
 sql(f"SET convay.fixture_user = '{legacy['id']}';\nSET convay.fixture_root = '{root['id']}';\n" +
     (ROOT / "supabase/tests/org_access_contracts/permission_catalog_assertions.sql").read_text())
 print("PERMISSION_CATALOG_SQL_AUTH_PASS", flush=True)
+
+# Exercise request replay through the real local Edge + Auth boundary. Each
+# request is a separate committed HTTP transaction, modeling a lost response.
+access_path="/functions/v1/convay-access"
+create_request=rid()
+create_name="PAM retry "+rid()[:8]
+create_payload={"action":"role_save","name":create_name,"description":"Replay fixture",
+    "level":"Custom","status":"Active","permission_ids":["mtg_view"],"request_id":create_request}
+created=call(access_path,rt,create_payload)
+replayed=call(access_path,rt,create_payload)
+assert created["id"]==replayed["id"], "Edge role-create retry returned a different role"
+changed=call(access_path,rt,{**create_payload,"name":create_name+" changed"},expected=(409,))
+assert "error" in changed, "Edge accepted a reused request ID with changed input"
+assert sql(f"SELECT count(*) FROM public.user_admin_audit WHERE details->>'request_id'='{create_request}';",tuples=True)=="1"
+
+update_request=rid()
+update_payload={"action":"role_save","id":created["id"],"name":create_name+" updated",
+    "description":"Replay fixture","level":"Custom","status":"Active",
+    "permission_ids":["mtg_view"],"request_id":update_request}
+updated=call(access_path,rt,update_payload)
+updated_replay=call(access_path,rt,update_payload)
+assert updated["id"]==created["id"]==updated_replay["id"], "Edge role-update retry changed the target"
+assert sql(f"SELECT count(*) FROM public.user_admin_audit WHERE details->>'request_id'='{update_request}';",tuples=True)=="1"
+
+delete_request=rid()
+delete_payload={"action":"role_delete","id":created["id"],"request_id":delete_request}
+deleted=call(access_path,rt,delete_payload)
+deleted_replay=call(access_path,rt,delete_payload)
+assert deleted.get("ok") is True and deleted_replay.get("ok") is True, "Edge role-delete retry did not return success"
+assert sql(f"SELECT count(*) FROM public.user_admin_audit WHERE details->>'request_id'='{delete_request}';",tuples=True)=="1"
+assert sql(f"SELECT count(*) FROM public.convay_roles WHERE id='{created['id']}';",tuples=True)=="0"
+print("ACCESS_MUTATION_REPLAY_EDGE_PASS",flush=True)
