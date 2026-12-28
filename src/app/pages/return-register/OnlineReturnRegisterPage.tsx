@@ -1816,9 +1816,6 @@ export function OnlineReturnRegisterPage() {
 
       const existingDraftId = String(values._draft_meeting_id ?? "");
       const currentDraftTarget = resolveMeetingDraftTarget(existingDraftId, registry.items);
-      const matchingMeeting = existingDraftId ? registry.items.find(item => item.id === existingDraftId || item.meeting_id === existingDraftId) : null;
-      const existingMeetingStatus = matchingMeeting ? String((matchingMeeting as { approval_status?: string; status?: string }).approval_status ?? (matchingMeeting as { status?: string }).status ?? "").trim() : "";
-      const approvalStatus = existingMeetingStatus || "Scheduled";
       const relationships = normalizeDraftRelationships(values, !values._draft_meeting_id);
       const draftLinksRaw = relationships.participants;
       const agendaEntriesParsed = parseOptionalMeetingAgendas(JSON.stringify(relationships.agendas));
@@ -1969,7 +1966,9 @@ export function OnlineReturnRegisterPage() {
       });
       // C15 non-final planning draft invariant: when Studio agendas require atomic RPC binding,
       // persist the meeting strictly as non-final "Draft" first and NEVER prematurely claim "Scheduled".
-      const effectiveApprovalStatus = hasStudioAgendaSelection ? "Draft" : approvalStatus;
+      // The existing draft identity is the update target, not the final lifecycle.
+      // All configured and persisted sign-off checks above must pass before this transition.
+      const effectiveApprovalStatus = hasStudioAgendaSelection ? "Draft" : "Scheduled";
 
       const meetingCorePayload = {
         ...identity,
@@ -1989,7 +1988,7 @@ export function OnlineReturnRegisterPage() {
         ...(values.board_pack_date !== undefined ? { board_pack_date: String(values.board_pack_date ?? "") } : {}),
         ...templatePayload,
         approval_status: effectiveApprovalStatus,
-        ...(hasStudioAgendaSelection ? { status: "Draft" } : {}),
+        status: effectiveApprovalStatus,
         quorum_forecast: "Pending",
         readiness:       "In Preparation",
         participant_count: "0",
@@ -2250,12 +2249,19 @@ export function OnlineReturnRegisterPage() {
           ]);
         },
         onVerifyReadback: async (frozenIntent) => {
-          const verified = await readCurrentDraft(frozenIntent.meetingId, frozenIntent.meetingId, false);
+          const verified = await readCurrentDraft(
+            draftTarget?.recordId ?? frozenIntent.meetingId,
+            frozenIntent.meetingId,
+            false,
+            effectiveApprovalStatus === "Scheduled" ? "scheduled" : "draft",
+          );
           const verifiedMeeting = verified.meeting as unknown as Record<string, unknown>;
           if (
             verifiedMeeting.meeting_id !== frozenIntent.meetingId ||
             verifiedMeeting.approval_status !== effectiveApprovalStatus ||
-            (verifiedMeeting.request_id !== undefined &&
+            verifiedMeeting.status !== effectiveApprovalStatus ||
+            verified.tenantId !== frozenIntent.tenantId ||
+            ((frozenIntent.tenantId !== null || verifiedMeeting.request_id !== undefined) &&
               verifiedMeeting.request_id !== frozenIntent.requestId) ||
             ((activeTemplateDef || frozenIntent.templateMetadata?.template_id) &&
               !matchesFrozenTemplateReadback(verifiedMeeting, frozenIntent.templateMetadata))

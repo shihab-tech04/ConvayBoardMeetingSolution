@@ -25,7 +25,7 @@ function fixture(options:{parents?:unknown[][]; participants?:unknown[]; fail?:s
     expect(p.get("tenant_id")).toBe("eq.tenant-a");
     return json(entity==="eq.bms.meetingParticipantLinks"? options.participants??[participant] : entity==="eq.bms.meetingAgendaLinks"?[agenda]:[doc]);
   });
-  return {request,read:()=>readMeetingDraftSnapshot(request,"draft-record","MTG-42",()=>!options.denied)};
+  return {request,read:(mode: "draft" | "scheduled" = "draft")=>readMeetingDraftSnapshot(request,"draft-record","MTG-42",()=>!options.denied,mode)};
 }
 describe("MT-12 bounded persisted wizard step",()=>{
   it.each([0,1,2,3,4,"0","1","2","3","4"])("restores exact saved index %s",value=>expect(readDraftWizardStep(value,5)).toEqual({index:Number(value),recovered:false}));
@@ -50,6 +50,26 @@ describe("MT-12 current authorized draft snapshot",()=>{
   });
   it("denies a stale scheduled draft",async()=>{
     const stale=fixture({parents:[[{...parent,payload:{...meeting,approval_status:"Scheduled"}}]]});await expect(stale.read()).rejects.toThrow();expect(stale.request).toHaveBeenCalledTimes(1);
+  });
+  it("verifies the scheduled transition against the same stable registry and canonical meeting identities",async()=>{
+    const scheduled={...parent,revision:8,payload:{...meeting,approval_status:"Scheduled",status:"Scheduled"}};
+    const f=fixture({parents:[[scheduled],[scheduled]]});
+    await expect(f.read("scheduled")).resolves.toMatchObject({
+      meeting:{id:"draft-record",meeting_id:"MTG-42",approval_status:"Scheduled",status:"Scheduled"},
+      revision:8,tenantId:"tenant-a",participants:[participant.payload],agendas:[agenda.payload],documents:[doc.payload],
+    });
+    expect(f.request).toHaveBeenCalledTimes(5);
+  });
+  it.each([
+    {approval_status:"Draft",status:"Draft"},
+    {approval_status:"Scheduled",status:undefined},
+    {approval_status:"Scheduled",status:"Draft"},
+    {approval_status:"Draft",status:"Scheduled"},
+    {approval_status:"Scheduled",status:"Scheduled",archived_at:"2026-12-28"},
+  ])("rejects an incomplete or archived scheduled result %j",async(status)=>{
+    const f=fixture({parents:[[{...parent,payload:{...meeting,...status}}]]});
+    await expect(f.read("scheduled")).rejects.toThrow();
+    expect(f.request).toHaveBeenCalledTimes(1);
   });
   it("denies a mismatched meeting or tenant child",async()=>{
     const foreign=fixture({participants:[{...participant,tenant_id:"tenant-b"}]});await expect(foreign.read()).rejects.toThrow(/scope/);
