@@ -63,6 +63,41 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("HM-04 personal calendar", () => {
+  it("shows only action deadlines assigned to the current user or workflow role", () => {
+    state.user = { name: "Ann", role: "admin", designation: "" };
+    const today = calendarDateWindows(new Date()).today;
+    state.data = {
+      meetings: [], boardPacks: [], rsvps: [], minutes: [], participants: [],
+      actions: [
+        { id: "admin", action_title: "Admin deadline", assigned_to: "Admin", due_date: today },
+        { id: "secretary", action_title: "Secretary deadline", assigned_to: "Secretary", due_date: today },
+        { id: "personal", action_title: "Personal deadline", assigned_to: "Ann", due_date: today },
+        { id: "other", action_title: "Other deadline", assigned_to: "Anna", due_date: today },
+      ],
+    };
+    const view = render(<CombinedDashboardPage />);
+    expect(screen.getAllByText("Admin deadline").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Personal deadline").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Secretary deadline")).not.toBeInTheDocument();
+    expect(screen.queryByText("Other deadline")).not.toBeInTheDocument();
+
+    state.user = { name: "Ann", role: "company_secretary", designation: "" };
+    view.rerender(<CombinedDashboardPage />);
+    expect(screen.queryByText("Admin deadline")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Secretary deadline").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Personal deadline").length).toBeGreaterThan(0);
+
+    state.user = { name: "Ann", role: "admin", designation: "Company Secretary" };
+    view.rerender(<CombinedDashboardPage />);
+    expect(screen.getAllByText("Admin deadline").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Secretary deadline").length).toBeGreaterThan(0);
+
+    state.user = { name: "Ann", role: "admin", designation: "" };
+    view.rerender(<CombinedDashboardPage />);
+    expect(screen.getAllByText("Admin deadline").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Secretary deadline")).not.toBeInTheDocument();
+  });
+
   it("displays only events matching the signed-in member identity", () => {
     state.data.meetings = [
       includedMeeting(),
