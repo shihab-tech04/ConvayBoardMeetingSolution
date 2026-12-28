@@ -98,6 +98,7 @@ const permGroupsFixture = [
         accessLabel: "AUTHORIZE" as const,
         status: "Active" as const,
         isCustom: false,
+        updatedAt: "2026-10-02",
       },
       {
         id: "gov_custom_audit",
@@ -152,6 +153,7 @@ const rolesFixture = [
     usersCount: 0,
     permissions: ["gov_read"],
     status: "Active" as const,
+    updatedAt: "2026-10-02T00:00:00.000Z",
   },
 ];
 
@@ -328,7 +330,7 @@ describe("UI closure: Governance leadership, permissions, roles, and integration
     fireEvent.click(within(baseEditDialog).getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(gState.permUpdateBase).toHaveBeenCalledWith("gov_read", expect.objectContaining({
       description: "Approved display description",
-    })));
+    }), "2026-10-02"));
     expect(gState.permUpdateBase.mock.calls[0]?.[1]).not.toHaveProperty("endpoint");
 
     // Close drawer, inspect custom permission -> Delete opens SConfirmModal
@@ -337,7 +339,7 @@ describe("UI closure: Governance leadership, permissions, roles, and integration
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     const confirmDialog = await screen.findByRole("dialog", { name: "Delete Permission" });
     fireEvent.click(within(confirmDialog).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(gState.permDelete).toHaveBeenCalledWith("gov_custom_audit"));
+    await waitFor(() => expect(gState.permDelete).toHaveBeenCalledWith("gov_custom_audit", "2026-10-02"));
 
     // Add modal enforces duplicate endpoint + method conflict (PAM-12)
     fireEvent.click(screen.getByRole("button", { name: "Add Permission" }));
@@ -376,7 +378,7 @@ describe("UI closure: Governance leadership, permissions, roles, and integration
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     const deleteDialog = await screen.findByRole("dialog", { name: "Delete Role" });
     fireEvent.click(within(deleteDialog).getByRole("button", { name: "Delete Role" }));
-    await waitFor(() => expect(gState.roleDelete).toHaveBeenCalledWith("33333333-3333-4333-8333-333333333333"));
+    await waitFor(() => expect(gState.roleDelete).toHaveBeenCalledWith("33333333-3333-4333-8333-333333333333", "2026-10-02T00:00:00.000Z"));
   });
 
   it("NI-04..13: IntegrationsPage renders all 10 integration catalogue entries and disables unconfigured provider actions", () => {
