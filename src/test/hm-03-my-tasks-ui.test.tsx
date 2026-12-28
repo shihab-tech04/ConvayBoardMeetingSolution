@@ -145,6 +145,36 @@ describe("HM-03 My Tasks screen", () => {
     expect(screen.queryByText("Admin-only assignment")).not.toBeInTheDocument();
   });
 
+  it("refreshes role-assigned tasks when role or designation changes in the same session", () => {
+    state.user = { name: "Ann", role: "admin", designation: "" };
+    state.data = {
+      meetings: [], agendas: [], boardPacks: [], rsvps: [], conflicts: [],
+      minutes: [], documents: [], acks: [],
+      actions: [
+        { id: "admin-task", action_title: "Admin task", assigned_to: "Admin", implementation_status: "In Progress" },
+        { id: "secretary-task", action_title: "Secretary task", assigned_to: "Secretary", implementation_status: "In Progress" },
+      ],
+    };
+    const { rerender } = render(<PSRDashboardPage />);
+    expect(screen.getByText("Admin task")).toBeInTheDocument();
+    expect(screen.queryByText("Secretary task")).not.toBeInTheDocument();
+
+    state.user = { name: "Ann", role: "company_secretary", designation: "" };
+    rerender(<PSRDashboardPage />);
+    expect(screen.queryByText("Admin task")).not.toBeInTheDocument();
+    expect(screen.getByText("Secretary task")).toBeInTheDocument();
+
+    state.user = { name: "Ann", role: "admin", designation: "Company Secretary" };
+    rerender(<PSRDashboardPage />);
+    expect(screen.getByText("Admin task")).toBeInTheDocument();
+    expect(screen.getByText("Secretary task")).toBeInTheDocument();
+
+    state.user = { name: "Ann", role: "admin", designation: "" };
+    rerender(<PSRDashboardPage />);
+    expect(screen.getByText("Admin task")).toBeInTheDocument();
+    expect(screen.queryByText("Secretary task")).not.toBeInTheDocument();
+  });
+
   it("marks meeting minutes preparation as a review task instead of an approval", () => {
     state.data.meetings = [{
       id: "m1", meeting_title: "Quarterly Meeting",

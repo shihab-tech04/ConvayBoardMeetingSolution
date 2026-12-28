@@ -317,7 +317,7 @@ export function PSRDashboardPage() {
       if (ra !== rb) return ra - rb;
       return (a.dueDate || "zzz").localeCompare(b.dueDate || "zzz");
     });
-  }, [meetings, agendas, boardPacks, rsvps, conflicts, minutes, actions, documents, acks, today, weekEnd, monthStr, userName, hasRoleAccess]);
+  }, [meetings, agendas, boardPacks, rsvps, conflicts, minutes, actions, documents, acks, today, weekEnd, monthStr, userName, userRole, userDesig, hasRoleAccess]);
 
   // ── KPI counts ───────────────────────────────────────────────────────────────
 
