@@ -8,6 +8,7 @@ DECLARE
   fixture_user uuid := current_setting('convay.fixture_user')::uuid;
   root_actor uuid := current_setting('convay.fixture_root')::uuid;
   audit_request uuid;
+  audit_readback_request uuid;
   audit_role uuid;
   audit_details jsonb;
   audit_page jsonb;
@@ -173,6 +174,7 @@ BEGIN
      OR audit_details->'after'->'permission_ids'<>'[]'::jsonb THEN
     RAISE EXCEPTION 'Role permission revocation was not atomically audited';
   END IF;
+  audit_readback_request:=audit_request;
 
   SELECT * INTO STRICT retry_base FROM public.convay_permissions p
     WHERE NOT p.is_custom AND p.status='Active' AND p.id<>'mtg_view'
@@ -257,6 +259,7 @@ BEGIN
     RAISE EXCEPTION 'Role delete replay did not preserve the first result';
   END IF;
 
+  audit_request:=audit_readback_request;
   PERFORM set_config('request.jwt.claim.sub',root_actor::text,true);
   audit_page:=public.convay_audit_query_details(NULL,NULL,NULL,NULL,NULL,NULL,200,'read');
   IF NOT EXISTS(
