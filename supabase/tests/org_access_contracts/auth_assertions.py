@@ -136,9 +136,12 @@ print("PERMISSION_CATALOG_SQL_AUTH_PASS", flush=True)
 # functions. Verify the deployed adapter source validates and forwards request
 # IDs; SQL replay itself is exercised above in separate committed DB calls.
 edge_source=(ROOT/"supabase/functions/convay-access/index.ts").read_text()
-for action,next_action in (("role_save","role_delete"),("role_delete","permission_create")):
+for action,next_marker in (
+    ("role_save",'if(input.action==="role_delete"){'),
+    ("role_delete",'if(input.action==="permission_create"||input.action==="permission_update"){'),
+):
     start=edge_source.index(f'if(input.action==="{action}"){{')
-    end=edge_source.index(f'if(input.action==="{next_action}"){{',start)
+    end=edge_source.index(next_marker,start)
     section=edge_source[start:end]
     assert "input.request_id!==undefined" in section, f"{action} does not validate caller request IDs"
     assert "const correlationId=input.request_id??crypto.randomUUID();" in section, f"{action} does not retain caller request IDs"
