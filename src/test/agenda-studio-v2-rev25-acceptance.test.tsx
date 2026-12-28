@@ -1121,7 +1121,11 @@ describe("Rev25 P0 — C15 Atomic meeting_bind_approved_set & Result Recovery", 
 
   it("OnlineReturnRegisterPage preserves non-final Draft planning state and uses atomic set binding without falsely marking Scheduled", () => {
     const src = readFileSync("src/app/pages/return-register/OnlineReturnRegisterPage.tsx", "utf8");
-    expect(src).toContain('const effectiveApprovalStatus = hasStudioAgendaSelection ? "Draft" : approvalStatus;');
+    expect(src).toContain('const effectiveApprovalStatus = hasStudioAgendaSelection ? "Draft" : "Scheduled";');
+    expect(src).toContain("approval_status: effectiveApprovalStatus,");
+    expect(src).toContain("status: effectiveApprovalStatus,");
+    expect(src).toContain('effectiveApprovalStatus === "Scheduled" ? "scheduled" : "draft"');
+    expect(src).toContain("verified.tenantId !== frozenIntent.tenantId");
     const schedule = readFileSync("src/app/pages/return-register/meetingStudioSchedule.ts", "utf8");
     expect(src).toContain("readDurableActionIntent(scope)");
     expect(src).toContain("await finalizeStudioSchedule({");
