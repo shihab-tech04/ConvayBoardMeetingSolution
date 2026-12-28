@@ -126,6 +126,8 @@ const bn: Record<string, string> = {
   "Connected": "সংযুক্ত",
   "Reconnecting": "পুনরায় সংযোগ হচ্ছে",
   "Disconnected": "সংযোগ বিচ্ছিন্ন",
+  "The meeting connection was interrupted. Try again.": "সভার সংযোগ বিচ্ছিন্ন হয়েছে। আবার চেষ্টা করুন।",
+  "The meeting connection timed out. Try again.": "সভার সংযোগের সময়সীমা পেরিয়েছে। আবার চেষ্টা করুন।",
   "Camera device": "ক্যামেরা ডিভাইস",
   "Microphone device": "মাইক্রোফোন ডিভাইস",
   "Camera off · Muted": "ক্যামেরা বন্ধ · মাইক্রোফোন বন্ধ",
