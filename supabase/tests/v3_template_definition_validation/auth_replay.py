@@ -120,6 +120,12 @@ CREATE EVENT TRIGGER ensure_rls ON ddl_command_end
 """)
 hosted_template = runpy.run_path(str(ROOT / "supabase/tests/v3_template_hosted_replay.py"))
 migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))
+# This dedicated historical lane explicitly installs the reviewed prior scope
+# replacement and its pinned candidate later, after original legacy closure.
+# The current production migration has its own full and before/after real-Auth
+# replay in live_voting_transaction; prevent double-install in this lane only.
+if len(sys.argv)==3 and Path(sys.argv[2]).name=="scoped-attendance.sql":
+    migrations = [file for file in migrations if file.name!=hosted_template["SCOPED_ATTENDANCE_MIGRATION"]]
 assert migrations and migrations[0].name == "20261103170409_bootstrap_single_super_admin_profile.sql"
 for index, file in enumerate(migrations):
     source = file.read_text()

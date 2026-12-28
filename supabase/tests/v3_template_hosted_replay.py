@@ -364,6 +364,31 @@ LIFECYCLE_PRIOR_LIVE = {
         "postgres"
     ]
 }
+SCOPED_ATTENDANCE_MIGRATION = "20261228021454_convay_scoped_attendance_release.sql"
+SCOPED_ATTENDANCE_GIT_BLOB = "c8f7fcafdcf168399d860b361c0fc92835a2ea67"
+SCOPED_ATTENDANCE_LIVE = {
+    "convay_private.enforce_authoritative_live_meeting_writes()": ["c0942bfcbef1e5d4b5b406284a63f8a8", "{postgres=X/postgres}", "postgres"],
+    "convay_private.invalidate_live_quorum_on_scope_change()": ["d5383b48b794cd2df462d411a464f4ea", "{postgres=X/postgres}", "postgres"],
+    "public.convay_commit_live_attendance(uuid,text,text,text,bigint,text,boolean,text)": ["85f2a6c752b9ed3a74165615b161baf5", "{postgres=X/postgres,service_role=X/postgres}", "postgres"],
+    "public.convay_read_live_attendance(uuid,text,text)": ["008b6e43dd2e68c8fc9a33891db08fde", "{postgres=X/postgres,service_role=X/postgres}", "postgres"],
+    "public.convay_commit_live_attendance_scoped(uuid,text,text,text,bigint,text,boolean,text,uuid,text)": ["b6dd4773edb21ff2466161aa88559b6a", "{postgres=X/postgres,service_role=X/postgres}", "postgres"],
+    "public.convay_read_live_attendance_scoped(uuid,text,text,uuid,text)": ["fd35ca2e9205bed79f7da8a72e623ce4", "{postgres=X/postgres,service_role=X/postgres}", "postgres"],
+}
+
+
+def verify_scoped_attendance(file, sql):
+    assert batch_source_hash(file)==SCOPED_ATTENDANCE_GIT_BLOB
+    assert file.read_bytes()==(file.parent.parent/"sql"/"convay_scoped_attendance_release.sql").read_bytes()
+    for sig, expected in SCOPED_ATTENDANCE_LIVE.items():
+        assert metadata(sql,sig)==expected,(sig,metadata(sql,sig))
+    for table in ("live_attendance_company_gate","live_attendance_session_history"):
+        assert sql("select relrowsecurity from pg_class where oid='convay_private."+table+"'::regclass;",tuples=True)=="t"
+        for role in ("anon","authenticated","service_role"):
+            assert sql("select not has_table_privilege('"+role+"','convay_private."+table+"','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER');",tuples=True)=="t"
+    assert sql("select enabled from convay_private.live_attendance_company_gate where singleton=true;",tuples=True)=="f"
+    print("HOSTED_SCOPED_ATTENDANCE_MIGRATION_EXACT_SOURCE_CATALOG_ACL_PASS",flush=True)
+
+
 LIFECYCLE_TABLES = ["convay_private.lifecycle_commands","convay_private.minutes_distribution_jobs","convay_private.minutes_distribution_adapters","convay_private.minutes_distribution_events"]
 
 
@@ -373,7 +398,11 @@ def verify_lifecycle(migrations,sql):
         return False
     assert len(matched)==1
     assert batch_source_hash(matched[0])==LIFECYCLE_GIT_BLOB
-    for sig,expected in {**LIFECYCLE_EXPECTED,**LIFECYCLE_PRIOR_LIVE}.items():
+    scoped = [file for file in migrations if file.name==SCOPED_ATTENDANCE_MIGRATION]
+    assert len(scoped)<=1
+    if scoped:
+        verify_scoped_attendance(scoped[0],sql)
+    for sig,expected in {**LIFECYCLE_EXPECTED,**(SCOPED_ATTENDANCE_LIVE if scoped else LIFECYCLE_PRIOR_LIVE)}.items():
         assert metadata(sql,sig)==expected,(sig,metadata(sql,sig))
     for tab in LIFECYCLE_TABLES:
         assert sql("select relrowsecurity from pg_class where oid='"+tab+"'::regclass;",tuples=True)=="t"
@@ -407,6 +436,14 @@ def metadata(sql, signature):
 
 
 def prepare(file, sql):
+    if file.name == SCOPED_ATTENDANCE_MIGRATION:
+        assert batch_source_hash(file)==SCOPED_ATTENDANCE_GIT_BLOB
+        # Reproduce the real, already-approved legacy activation in a disposable
+        # database. Never change the release's actual fingerprint or gate checks.
+        for sig, expected in LIFECYCLE_PRIOR_LIVE.items():
+            assert metadata(sql,sig)==expected,(sig,metadata(sql,sig))
+        sql("update convay_private.live_attendance_release_gate set enabled=true where singleton=true;")
+        return
     if file.name == LIFECYCLE_MIGRATION:
         assert batch_source_hash(file)==LIFECYCLE_GIT_BLOB
         return
