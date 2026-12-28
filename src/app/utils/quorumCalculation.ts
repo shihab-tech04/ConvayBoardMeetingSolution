@@ -9,6 +9,7 @@
 
 import type { MeetingParticipantLink, GovernanceBody, QuorumRule } from "../data/boardMeetingData";
 import type { DraftParticipantLink } from "../components/forms/ParticipantSelectorStep";
+import { entityWorkspace } from "../hooks/entityRecordScope";
 
 export type QuorumStatus =
   | "expected"
@@ -64,7 +65,7 @@ export function selectMeetingQuorumPolicy(input: Pick<QuorumInput, "boardCommitt
   const body = bodies[0];
   if (!body) return { rule: null };
 
-  const general = active.filter(r => !r.meeting_id?.trim() &&
+  const general = active.filter(r => entityWorkspace(r) === entityWorkspace(body) && !r.meeting_id?.trim() &&
     (r.governance_body_id === body.id || r.governance_body_id === body.body_id));
   if (general.length > 1) return { rule: null, conflict: "Multiple active quorum policies for this governance body" };
   return { rule: general[0] ?? null };
