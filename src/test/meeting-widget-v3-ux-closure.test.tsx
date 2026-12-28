@@ -36,6 +36,12 @@ vi.mock("../app/services/supabase/convayAccess", () => {
   };
 });
 
+vi.mock("../app/services/saas/companyDirectory", () => ({
+  listCompanies: async () => ({
+    companies: [], tenant_isolation_certified: false, workspace_activation_enabled: false,
+  }),
+}));
+
 const toastMock = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),

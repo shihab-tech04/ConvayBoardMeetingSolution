@@ -231,6 +231,43 @@ describe("Authorized template loading, error recovery, retry & permission change
     expect(screen.queryByRole("heading", { name: "Create Meeting Template" })).not.toBeInTheDocument();
   });
 
+  it("finds published active company templates for Super Admin without a company-admin assignment, and never lists inactive companies", async () => {
+    const alphaTpl = makeDirectoryEntry(TPL_A, COMPANY_A, "Alpha Published");
+    state.companies = [
+      { id: COMPANY_A, display_name: "Alpha Corp", lifecycle_state: "active" },
+      { id: COMPANY_B, display_name: "Beta Corp", lifecycle_state: "suspended" },
+    ];
+    state.listManagedTemplates.mockImplementation(async (tid: string | null) =>
+      tid === COMPANY_A ? [alphaTpl] : []);
+    state.readManagedTemplate.mockResolvedValue({
+      ...alphaTpl, current_revision: 1, state: "published",
+      published_at: "2026-11-29T00:00:00Z",
+      definition: { steps: [{ id: "s1", title: "Step 1", fields: [] }] },
+    });
+    const onSelect = vi.fn();
+    render(<SelectMeetingTemplateModal open onClose={vi.fn()}
+      onSelectTemplate={onSelect} onNavigateToTemplateBuilder={vi.fn()} />);
+    expect(await screen.findByText("Alpha Published")).toBeInTheDocument();
+    expect(state.listCompanies).toHaveBeenCalledTimes(1);
+    expect(state.listManagedTemplates).toHaveBeenCalledWith(COMPANY_A);
+    expect(state.listManagedTemplates).toHaveBeenCalledWith(null);
+    expect(state.listManagedTemplates).not.toHaveBeenCalledWith(COMPANY_B);
+    fireEvent.click(screen.getByRole("button", { name: /Use Template/i }));
+    await waitFor(() => expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({
+      directoryEntry: alphaTpl,
+      version: expect.objectContaining({ tenant_id: COMPANY_A, revision: 1 }),
+    })));
+  });
+
+  it("does not hide an authorized company-directory failure as an empty template list", async () => {
+    state.listCompanies.mockRejectedValue(new Error("Company directory unavailable"));
+    state.listManagedTemplates.mockResolvedValue([]);
+    render(<SelectMeetingTemplateModal open onClose={vi.fn()}
+      onSelectTemplate={vi.fn()} onNavigateToTemplateBuilder={vi.fn()} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Company directory unavailable");
+    expect(screen.queryByText(/No published meeting templates available/i)).not.toBeInTheDocument();
+  });
+
   it("surfaces partial/rejected+empty scope errors in SelectMeetingTemplateModal and reloads on permission change", async () => {
     const betaTpl = makeDirectoryEntry(TPL_B, COMPANY_B, "Beta Published");
     updateMockAccess({
