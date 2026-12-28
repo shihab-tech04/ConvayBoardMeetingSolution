@@ -151,10 +151,6 @@ Deno.serve(async req => {
     ]);
     const scope = checkLiveKitTenantScope(meetingRow, [...linkRows, ...sessions]);
     if (!scope.allowed) return reply(req, scope.status, { error: scope.error });
-    // Preserve the current default-off company boundary until the scoped SQL,
-    // LiveKit and Edge rollout is coordinated and independently accepted.
-    const persistence = checkAttendancePersistenceScope(meetingRow);
-    if (!persistence.allowed) return reply(req, persistence.status, { error: persistence.error });
     const links = linkRows.map(row => row.payload);
     const matching = links.filter(link =>
       link.meeting_id === canonicalMeetingId && link.user_id === participantId);
@@ -205,14 +201,20 @@ Deno.serve(async req => {
         return reply(req, decision.status, { error: decision.error });
       }
     }
-    if (action === "readback") {
-      if (attendanceContext) {
-        const result = await serviceRpc<Record<string, unknown>>("convay_read_live_attendance_scoped", {
+    // Company writes and provider calls must follow affirmative SQL scope and
+    // release readback. Do not use a legacy RPC if scope proof is unavailable.
+    const companyRead = attendanceContext
+      ? verifyScopedReceipt(await serviceRpc<Record<string, unknown>>("convay_read_live_attendance_scoped", {
           p_actor_id: user.id, p_meeting_id: canonicalMeetingId, p_participant_id: participantId,
           p_tenant_id: attendanceContext.tenantId, p_session_id: attendanceContext.sessionId,
-        });
-        return reply(req, 200, verifyScopedReceipt(result, attendanceContext, canonicalMeetingId, participantId));
-      }
+        }), attendanceContext, canonicalMeetingId, participantId)
+      : null;
+    const persistence = checkAttendancePersistenceScope(meetingRow, attendanceContext ? {
+      meetingId: canonicalMeetingId, sessionId: attendanceContext.sessionId, participantId, receipt: companyRead,
+    } : undefined);
+    if (!persistence.allowed) return reply(req, persistence.status, { error: persistence.error });
+    if (action === "readback") {
+      if (companyRead) return reply(req, 200, companyRead);
       const result = await serviceRpc<Record<string, unknown>>("convay_read_live_attendance", {
         p_actor_id: user.id, p_meeting_id: canonicalMeetingId, p_participant_id: participantId,
       });

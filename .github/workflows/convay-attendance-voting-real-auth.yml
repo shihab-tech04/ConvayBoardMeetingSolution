@@ -5,6 +5,7 @@ on:
     paths:
       - 'supabase/migrations/**'
       - 'supabase/tests/live_attendance_scoped/**'
+      - 'supabase/sql/convay_scoped_attendance_release.sql'
       - 'supabase/tests/live_voting_transaction/**'
       - 'supabase/functions/convay-voting/**'
       - '.github/workflows/convay-attendance-voting-real-auth.yml'

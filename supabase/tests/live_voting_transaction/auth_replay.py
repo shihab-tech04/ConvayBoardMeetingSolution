@@ -208,7 +208,13 @@ if production_backend:
         old_revision = json.loads(old_receipt)["attendanceRevision"]
         legacy_read = f"select public.convay_read_live_attendance('{root['id']}','LOCAL-LIVE-LEGACY','{root['id']}')::text;"
         old_read = json.loads(sql(legacy_read, tuples=True))
-        sql((ROOT / "supabase/tests/live_attendance_scoped/activation_candidate.sql").read_text())
+        # Exercise the exact coordinated release transaction, not just the
+        # disposable test body. Assert the production wrapper retains every
+        # reviewed statement in the staged candidate.
+        candidate = (ROOT / "supabase/tests/live_attendance_scoped/activation_candidate.sql").read_text()
+        release = (ROOT / "supabase/sql/convay_scoped_attendance_release.sql").read_text()
+        assert release.split("-- BEGIN EXACT REVIEWED SCOPED ATTENDANCE BODY\n", 1)[1].split("-- END EXACT REVIEWED SCOPED ATTENDANCE BODY\n", 1)[0] == candidate[candidate.index("alter table convay_private.live_attendance_commands"):]
+        sql(release)
         assert sql(legacy_call, tuples=True) == old_receipt, "Existing legacy retry changed"
         current_read = json.loads(sql(legacy_read, tuples=True))
         assert {k: current_read[k] for k in old_read} == old_read, "Legacy readback or quorum changed"
