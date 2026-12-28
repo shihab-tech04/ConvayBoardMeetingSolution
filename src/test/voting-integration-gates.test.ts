@@ -3,10 +3,13 @@ import { describe, expect, it } from "vitest";
 import { blocksMeetingEndForVoting, requiresScopedVoting, unverifiedLocalRecusals } from "../app/pages/meetings/votingIntegrationGates";
 
 describe("Scoped meeting voting release gates", () => {
-  it("activates the verified company voting gateway in the actual Pages build without exposing Quick Meeting", () => {
+  it("activates company voting and independently verified Quick Meeting gateways in the actual Pages build", () => {
     const workflow = readFileSync(".github/workflows/convay-pages.yml", "utf8");
     expect(workflow).toContain('VITE_CONVAY_TRANSACTIONAL_VOTING_ENABLED: "true"');
-    expect(workflow).toContain('VITE_CONVAY_QUICK_MEETING_ENABLED: "false"');
+    expect(workflow).toContain('VITE_CONVAY_QUICK_MEETING_ENABLED: "true"');
+    expect(workflow).toContain('"quick_meeting":true');
+    expect(workflow).toContain('release.get("quick_meeting") is not True');
+    expect(workflow).toContain('/functions/v1/convay-quick-meeting');
     expect(workflow).toContain('"transactional_voting":true');
     expect(workflow).toContain('release.get("transactional_voting") is not True');
     expect(workflow).toContain('/functions/v1/convay-voting');

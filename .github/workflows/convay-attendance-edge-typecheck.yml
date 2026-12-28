@@ -3,6 +3,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - ".github/workflows/convay-pages.yml"
       - 'supabase/functions/convay-attendance/**'
       - 'supabase/functions/convay-livekit/**'
       - 'supabase/functions/convay-voting/**'
