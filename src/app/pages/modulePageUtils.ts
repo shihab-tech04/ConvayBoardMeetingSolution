@@ -73,6 +73,8 @@ export interface PageCfg {
   showPrint?: boolean;
   kpis?: KpiDef[];
   entryBtn?: string;
+  /** Optional secondary action beside the existing page entry action. */
+  secondaryHeaderAction?: { label: string; icon: IconComponent; onClick: () => void };
   extraBtns?: {
     id: string; label: string; icon: IconComponent; color?: string;
     tone?: "primary" | "neutral" | "warning";

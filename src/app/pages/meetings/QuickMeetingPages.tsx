@@ -5,9 +5,11 @@ import { Copy, DoorOpen, Link2, Lock, Mic, MicOff, Monitor, MonitorOff, PhoneOff
 import { FullScreenWorkspaceShell } from "../../components/shared/FullScreenWorkspaceShell";
 import { PrimaryButton } from "../../components/buttons/PrimaryButton";
 import { SecondaryButton } from "../../components/buttons/SecondaryButton";
+import { SConfirmModal } from "../../components/modals/SConfirmModal";
 import { LiveMeetingMedia } from "./LiveMeetingMedia";
 import { quickGuestShareUrl, quickMeetingApi, type QuickMeetingState } from "../../services/quickMeetingApi";
 import { rememberQuickGuestShareToken, resolveQuickGuestSessionId, resolveQuickGuestShareToken } from "./quickGuestSession";
+import { useQuickMeetingCopy } from "./quickMeetingCopy";
 
 const cardStyle: CSSProperties = {
   background: "var(--color-surface)",
@@ -21,55 +23,72 @@ function displayError(error: unknown, fallback: string) {
 }
 
 export function QuickMeetingLaunchPage() {
+  const t = useQuickMeetingCopy();
   const navigate = useNavigate();
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const creating = useRef(false);
+  const requestId = useRef<string | null>(null);
+
+  function creationRequestId() {
+    if (requestId.current) return requestId.current;
+    try { requestId.current = window.sessionStorage.getItem("convay.quick.create-request"); } catch { /* Storage may be unavailable. */ }
+    if (!requestId.current || !/^[0-9a-f-]{36}$/i.test(requestId.current)) requestId.current = crypto.randomUUID();
+    try { window.sessionStorage.setItem("convay.quick.create-request", requestId.current); } catch { /* Keep the in-memory request ID. */ }
+    return requestId.current;
+  }
 
   async function createQuickMeeting(event: FormEvent) {
     event.preventDefault();
+    if (creating.current) return;
+    creating.current = true;
     setBusy(true);
     setError("");
     try {
-      const created = await quickMeetingApi.create(title.trim() || undefined);
+      const created = await quickMeetingApi.create(title.trim() || undefined, creationRequestId());
+      try { window.sessionStorage.removeItem("convay.quick.create-request"); } catch { /* Storage may be unavailable. */ }
+      requestId.current = null;
       navigate(`/meetings/quick-meeting/${created.meetingId}`, {
-        state: { shareUrl: quickGuestShareUrl(created.shareToken) },
+        state: { shareUrl: created.shareToken ? quickGuestShareUrl(created.shareToken) : "" },
       });
     } catch (cause) {
       setError(displayError(cause, "Unable to create a quick meeting. Try again."));
-    } finally { setBusy(false); }
+    } finally { creating.current = false; setBusy(false); }
   }
 
   return <section className="table-page qm-launch" aria-labelledby="qm-launch-title">
     <div className="qm-launch__card" style={cardStyle}>
       <div className="qm-launch__icon" aria-hidden="true"><Video size={22} /></div>
-      <h1 id="qm-launch-title">Quick Meeting</h1>
-      <p>Start an instant online meeting and share a secure guest link. Quick Meetings are separate from Convay board governance records.</p>
+      <h1 id="qm-launch-title">{t("Quick Meeting")}</h1>
+      <p>{t("Start an instant online meeting and share a secure guest link. Quick Meetings are separate from Convay board governance records.")}</p>
       <form onSubmit={createQuickMeeting} className="qm-form">
-        <label htmlFor="qm-title">Meeting name <span>(optional)</span></label>
-        <input id="qm-title" className="qm-input" value={title} maxLength={80} onChange={event => setTitle(event.target.value)} placeholder="Quick Meeting" />
-        {error && <p className="qm-error" role="alert">{error}</p>}
-        <PrimaryButton type="submit" leadingIcon={Video} loading={busy} loadingText="Creating meeting…">Start Quick Meeting</PrimaryButton>
+        <label htmlFor="qm-title">{t("Meeting name")} <span>{t("(optional)")}</span></label>
+        <input id="qm-title" className="qm-input" value={title} maxLength={80} onChange={event => setTitle(event.target.value)} placeholder={t("Quick Meeting")} />
+        {error && <p className="qm-error" role="alert">{t(error)}</p>}
+        <PrimaryButton type="submit" leadingIcon={Video} loading={busy} loadingText={t("Creating meeting…")}>{t("Start Quick Meeting")}</PrimaryButton>
       </form>
     </div>
   </section>;
 }
 
 export function QuickMeetingHostPage() {
+  const t = useQuickMeetingCopy();
   const { quickMeetingId = "" } = useParams<{ quickMeetingId: string }>();
   const navigate = useNavigate();
   const location = useLocation();
   const routeState = location.state as { shareUrl?: string } | null;
   const [meeting, setMeeting] = useState<QuickMeetingState | null>(null);
   const [shareUrl, setShareUrl] = useState(routeState?.shareUrl ?? "");
-  const [micOn, setMicOn] = useState(true);
-  const [camOn, setCamOn] = useState(true);
+  const [micOn, setMicOn] = useState(false);
+  const [camOn, setCamOn] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [mediaVisible, setMediaVisible] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [copyLabel, setCopyLabel] = useState("Copy link");
+  const [confirmation, setConfirmation] = useState<{ title: string; message: string; label: string; action: () => void } | null>(null);
   const [participants, setParticipants] = useState<Array<{ identity: string; name: string; isLocal: boolean }>>([]);
   const stateRequest = useRef(0);
 
@@ -94,10 +113,14 @@ export function QuickMeetingHostPage() {
   }, [refreshState]);
 
   const requestAdmission = useCallback((id: string) => quickMeetingApi.hostJoin(id), []);
+  const confirmPresence = useCallback(async () => {
+    const result = await quickMeetingApi.confirmHostJoin(quickMeetingId);
+    if (result.confirmed !== true) throw new Error("Meeting attendance could not be confirmed.");
+    await refreshState();
+  }, [quickMeetingId, refreshState]);
   const onPresence = useCallback((connected: boolean, identity?: string) => {
-    if (!identity) return;
-    const request = connected ? quickMeetingApi.confirmHostJoin(quickMeetingId) : quickMeetingApi.hostLeave(quickMeetingId);
-    void request.then(() => refreshState()).catch(cause => setError(displayError(cause, "Meeting attendance could not be saved.")));
+    if (connected || !identity) return;
+    void quickMeetingApi.hostLeave(quickMeetingId).then(() => refreshState()).catch(() => { /* State polling reconciles departure. */ });
   }, [quickMeetingId, refreshState]);
   const onParticipants = useCallback((next: Array<{ identity: string; name: string; isLocal: boolean }>) => setParticipants(next), []);
 
@@ -134,7 +157,7 @@ export function QuickMeetingHostPage() {
   }
 
   async function revokeLink() {
-    if (!quickMeetingId || !window.confirm("Revoke the current guest link and disconnect guests who joined through it?")) return;
+    if (!quickMeetingId) return;
     setBusy(true); setError(""); setNotice("");
     try {
       const result = await quickMeetingApi.revokeLink(quickMeetingId);
@@ -159,13 +182,15 @@ export function QuickMeetingHostPage() {
   }
 
   async function removeGuest(identity: string, name: string) {
-    if (!window.confirm(`Remove ${name} from this Quick Meeting?`)) return;
-    try { await quickMeetingApi.removeGuest(quickMeetingId, identity); await refreshState(); }
+    try {
+      const result = await quickMeetingApi.removeGuest(quickMeetingId, identity);
+      setNotice(result.cleanupConfirmed ? "Guest removed and disconnected." : "Guest access was removed. LiveKit could not confirm disconnection.");
+      await refreshState();
+    }
     catch (cause) { setError(displayError(cause, "The guest could not be removed.")); }
   }
 
   async function endMeeting() {
-    if (!window.confirm("End this Quick Meeting for everyone? Guest links will stop working.")) return;
     setBusy(true); setError("");
     try {
       const result = await quickMeetingApi.end(quickMeetingId);
@@ -184,86 +209,92 @@ export function QuickMeetingHostPage() {
     navigate("/meetings/quick-meeting");
   }, [navigate]);
 
-  if (!quickMeetingId) return <section className="table-page" role="alert"><h1>Quick Meeting unavailable</h1></section>;
+  if (!quickMeetingId) return <section className="table-page" role="alert"><h1>{t("Quick Meeting unavailable")}</h1></section>;
 
-  return <FullScreenWorkspaceShell open title="Quick Meeting" onClose={onClose} confirmOnClose="Leave this Quick Meeting? It will remain open for other participants.">
+  return <FullScreenWorkspaceShell open title={t("Quick Meeting")} onClose={onClose} confirmOnClose={t("Leave this Quick Meeting? It will remain open for other participants.")}>
     <div className="qm-workspace">
       <header className="qm-workspace__header">
         <div className="qm-workspace__title">
           <span className="qm-workspace__mark" aria-hidden="true"><Video size={18} /></span>
-          <div><h1>{meeting?.title || "Quick Meeting"}</h1><p>{meeting?.status === "ended" ? "Meeting ended" : meeting ? "Quick Meeting · Guest link" : "Verifying meeting…"}</p></div>
+          <div><h1>{meeting?.title || t("Quick Meeting")}</h1><p>{t(meeting?.status === "ended" ? "Meeting ended" : meeting ? "Quick Meeting · Guest link" : "Verifying meeting…")}</p></div>
         </div>
         <div className="qm-workspace__header-actions">
-          {meeting?.status !== "ended" && <SecondaryButton leadingIcon={DoorOpen} onClick={() => { setMediaVisible(false); }}>Leave</SecondaryButton>}
-          <button className="qm-icon-button" type="button" onClick={onClose} aria-label="Close quick meeting">×</button>
+          {meeting?.status !== "ended" && <SecondaryButton leadingIcon={DoorOpen} onClick={() => { setMediaVisible(false); }}>{t("Leave")}</SecondaryButton>}
+          <button className="qm-icon-button" type="button" onClick={onClose} aria-label={t("Close quick meeting")}>×</button>
         </div>
       </header>
 
       <div className="qm-workspace__body">
         <main className="qm-media-panel">
-          {meeting?.status === "ended" ? <div className="qm-state-card" style={cardStyle}><h2>This Quick Meeting has ended</h2><p>Guest links are no longer valid.</p><PrimaryButton onClick={() => navigate("/meetings/quick-meeting")}>Start another meeting</PrimaryButton></div>
+          {meeting?.status === "ended" ? <div className="qm-state-card" style={cardStyle}><h2>{t("This Quick Meeting has ended")}</h2><p>{t("Guest links are no longer valid.")}</p><PrimaryButton onClick={() => navigate("/meetings/quick-meeting")}>{t("Start another meeting")}</PrimaryButton></div>
           : meeting && mediaVisible ? <>
             <LiveMeetingMedia
               meetingId={quickMeetingId} micOn={micOn} camOn={camOn} sharing={sharing}
               onMicChange={setMicOn} onCamChange={setCamOn} onSharingChange={setSharing}
-              requestAdmission={requestAdmission} onPresence={onPresence} onParticipants={onParticipants}
+              requestAdmission={requestAdmission} onPresence={onPresence} confirmPresence={confirmPresence} onParticipants={onParticipants} translate={t}
             />
-            <div className="qm-media-controls" aria-label="Quick meeting media controls">
-              <button type="button" className={`qm-control ${micOn ? "" : "is-off"}`} onClick={() => setMicOn(value => !value)} aria-pressed={micOn} aria-label={micOn ? "Mute microphone" : "Unmute microphone"}>{micOn ? <Mic size={18} /> : <MicOff size={18} />}<span>{micOn ? "Mute" : "Unmute"}</span></button>
-              <button type="button" className={`qm-control ${camOn ? "" : "is-off"}`} onClick={() => setCamOn(value => !value)} aria-pressed={camOn} aria-label={camOn ? "Turn camera off" : "Turn camera on"}>{camOn ? <Video size={18} /> : <VideoOff size={18} />}<span>{camOn ? "Camera" : "Camera off"}</span></button>
-              <button type="button" className={`qm-control ${sharing ? "is-on" : ""}`} onClick={() => setSharing(value => !value)} aria-pressed={sharing} aria-label={sharing ? "Stop screen sharing" : "Share screen"}>{sharing ? <MonitorOff size={18} /> : <Monitor size={18} />}<span>{sharing ? "Stop sharing" : "Share screen"}</span></button>
-              {!mediaVisible && <PrimaryButton onClick={() => setMediaVisible(true)}>Rejoin</PrimaryButton>}
+            <div className="qm-media-controls" aria-label={t("Quick meeting media controls")}>
+              <button type="button" className={`qm-control ${micOn ? "" : "is-off"}`} onClick={() => setMicOn(value => !value)} aria-pressed={micOn} aria-label={t(micOn ? "Mute microphone" : "Unmute microphone")}>{micOn ? <Mic size={18} /> : <MicOff size={18} />}<span>{t(micOn ? "Mute" : "Unmute")}</span></button>
+              <button type="button" className={`qm-control ${camOn ? "" : "is-off"}`} onClick={() => setCamOn(value => !value)} aria-pressed={camOn} aria-label={t(camOn ? "Turn camera off" : "Turn camera on")}>{camOn ? <Video size={18} /> : <VideoOff size={18} />}<span>{t(camOn ? "Camera" : "Camera off")}</span></button>
+              <button type="button" className={`qm-control ${sharing ? "is-on" : ""}`} onClick={() => setSharing(value => !value)} aria-pressed={sharing} aria-label={t(sharing ? "Stop screen sharing" : "Share screen")}>{sharing ? <MonitorOff size={18} /> : <Monitor size={18} />}<span>{t(sharing ? "Stop sharing" : "Share screen")}</span></button>
+              {!mediaVisible && <PrimaryButton onClick={() => setMediaVisible(true)}>{t("Rejoin")}</PrimaryButton>}
             </div>
-          </> : meeting ? <div className="qm-state-card" style={cardStyle}><h2>You left the meeting</h2><p>The meeting remains open for other participants.</p><PrimaryButton onClick={() => setMediaVisible(true)}>Rejoin</PrimaryButton></div>
-          : <div className="qm-state-card" style={cardStyle} role="status"><p>Loading meeting status…</p></div>}
+          </> : meeting ? <div className="qm-state-card" style={cardStyle}><h2>{t("You left the meeting")}</h2><p>{t("The meeting remains open for other participants.")}</p><PrimaryButton onClick={() => setMediaVisible(true)}>{t("Rejoin")}</PrimaryButton></div>
+          : <div className="qm-state-card" style={cardStyle} role="status"><p>{t("Loading meeting status…")}</p></div>}
         </main>
 
-        <aside className="qm-host-panel" aria-label="Quick meeting sharing and participants">
+        <aside className="qm-host-panel" aria-label={t("Quick meeting sharing and participants")}>
           <section className="qm-panel-card" style={cardStyle}>
-            <div className="qm-panel-heading"><h2><Link2 size={17} /> Guest link</h2><span>{meeting?.shareLink?.available || shareUrl ? "Active" : "Unavailable"}</span></div>
-            <p>Anyone with this link can join as a guest. Convay sign-in is not required.</p>
+            <div className="qm-panel-heading"><h2><Link2 size={17} /> {t("Guest link")}</h2><span>{t(meeting?.shareLink?.available || shareUrl ? "Active" : "Unavailable")}</span></div>
+            <p>{t("Anyone with this link can join as a guest. Convay sign-in is not required.")}</p>
             {shareUrl ? <>
-              <label className="qm-sr-only" htmlFor="qm-share-link">Quick Meeting guest link</label>
+              <label className="qm-sr-only" htmlFor="qm-share-link">{t("Quick Meeting guest link")}</label>
               <input id="qm-share-link" className="qm-input qm-input--link" readOnly value={shareUrl} onFocus={event => event.currentTarget.select()} />
               <div className="qm-link-actions">
-                <SecondaryButton leadingIcon={Copy} onClick={() => void copyLink()}>{copyLabel}</SecondaryButton>
-                <SecondaryButton leadingIcon={Link2} onClick={() => void shareLink()}>Share</SecondaryButton>
+                <SecondaryButton leadingIcon={Copy} onClick={() => void copyLink()}>{t(copyLabel)}</SecondaryButton>
+                <SecondaryButton leadingIcon={Link2} onClick={() => void shareLink()}>{t("Share")}</SecondaryButton>
               </div>
-            </> : <p className="qm-muted">The original link is never stored in readable form. Create a new link to share it again.</p>}
+            </> : <p className="qm-muted">{t("The original link is never stored in readable form. Create a new link to share it again.")}</p>}
             <div className="qm-link-actions qm-link-actions--manage">
-              <SecondaryButton leadingIcon={RotateCcw} disabled={busy || meeting?.status !== "active"} onClick={() => void rotateLink()}>{shareUrl || meeting?.shareLink?.available ? "Replace link" : "Create link"}</SecondaryButton>
-              <SecondaryButton leadingIcon={ShieldOff} disabled={busy || meeting?.status !== "active" || (!shareUrl && !meeting?.shareLink?.available)} onClick={() => void revokeLink()}>Revoke</SecondaryButton>
+              <SecondaryButton leadingIcon={RotateCcw} disabled={busy || meeting?.status !== "active"} onClick={() => {
+                if (shareUrl || meeting?.shareLink?.available) setConfirmation({ title: "Replace guest link?", message: "The previous link will stop working and its guests will be disconnected.", label: "Replace link", action: () => void rotateLink() });
+                else void rotateLink();
+              }}>{t(shareUrl || meeting?.shareLink?.available ? "Replace link" : "Create link")}</SecondaryButton>
+              <SecondaryButton leadingIcon={ShieldOff} disabled={busy || meeting?.status !== "active" || (!shareUrl && !meeting?.shareLink?.available)} onClick={() => setConfirmation({ title: "Revoke guest link?", message: "The link will stop working and guests who joined through it will be disconnected.", label: "Revoke link", action: () => void revokeLink() })}>{t("Revoke")}</SecondaryButton>
             </div>
-            {meeting?.shareLink && <p className="qm-expiry">Link expires {new Date(meeting.shareLink.expiresAt).toLocaleString()}</p>}
+            {meeting?.shareLink && <p className="qm-expiry">{t("Link expires {date}", { date: new Date(meeting.shareLink.expiresAt).toLocaleString() })}</p>}
           </section>
 
           <section className="qm-panel-card" style={cardStyle}>
-            <div className="qm-panel-heading"><h2><Users size={17} /> Participants</h2><span>{meeting?.onlineCount ?? participants.length}/{meeting?.capacity ?? 4}</span></div>
+            <div className="qm-panel-heading"><h2><Users size={17} /> {t("Participants")}</h2><span>{meeting?.onlineCount ?? participants.length}/{meeting?.capacity ?? 4}</span></div>
             {meeting?.participants.length ? <ul className="qm-participant-list">
               {meeting.participants.map(person => <li key={person.identity}>
-                <span className={`qm-presence ${person.online ? "is-online" : ""}`} aria-label={person.online ? "Online" : "Offline"} />
-                <span className="qm-participant-name">{person.name}{person.participantKind === "host" ? " · Host" : " · Guest"}</span>
-                {person.participantKind === "guest" && person.online && <button type="button" className="qm-remove" onClick={() => void removeGuest(person.identity, person.name)} aria-label={`Remove ${person.name}`}>Remove</button>}
+                <span className={`qm-presence ${person.online ? "is-online" : ""}`} aria-label={t(person.online ? "Online" : "Offline")} />
+                <span className="qm-participant-name">{person.name}{" · "}{t(person.participantKind === "host" ? "Host" : "Guest")}</span>
+                {person.participantKind === "guest" && person.online && <button type="button" className="qm-remove" onClick={() => setConfirmation({ title: "Remove guest?", message: t("Remove {name} from this Quick Meeting?", { name: person.name }), label: "Remove guest", action: () => void removeGuest(person.identity, person.name) })} aria-label={t("Remove {name}", { name: person.name })}>{t("Remove")}</button>}
               </li>)}
-            </ul> : <p className="qm-muted">No participant attendance has been recorded yet.</p>}
-            {participants.length > 0 && <p className="qm-muted">LiveKit presence updates while this page is open.</p>}
+            </ul> : <p className="qm-muted">{t("No participant attendance has been recorded yet.")}</p>}
+            {participants.length > 0 && <p className="qm-muted">{t("LiveKit presence updates while this page is open.")}</p>}
+            {!!meeting?.unconfirmedCount && <p className="qm-error" role="status">{t("{count} connection(s) awaiting confirmation or cleanup.", { count: String(meeting.unconfirmedCount) })}</p>}
           </section>
 
           <section className="qm-panel-card" style={cardStyle}>
-            <div className="qm-panel-heading"><h2><Lock size={17} /> Guest admission</h2><span>{meeting?.admissionLocked ? "Paused" : "Open"}</span></div>
-            <p>Pause new joins while allowing current guests to reconnect.</p>
-            <SecondaryButton leadingIcon={meeting?.admissionLocked ? Unlock : Lock} disabled={busy || meeting?.status !== "active"} onClick={() => void setLocked(!meeting?.admissionLocked)}>{meeting?.admissionLocked ? "Allow new guests" : "Pause new guests"}</SecondaryButton>
+            <div className="qm-panel-heading"><h2><Lock size={17} /> {t("Guest admission")}</h2><span>{t(meeting?.admissionLocked ? "Paused" : "Open")}</span></div>
+            <p>{t("Pause new joins while allowing current guests to reconnect.")}</p>
+            <SecondaryButton leadingIcon={meeting?.admissionLocked ? Unlock : Lock} disabled={busy || meeting?.status !== "active"} onClick={() => void setLocked(!meeting?.admissionLocked)}>{t(meeting?.admissionLocked ? "Allow new guests" : "Pause new guests")}</SecondaryButton>
           </section>
 
           <section className="qm-end-panel">
-            <PrimaryButton className="qm-end-button" leadingIcon={PhoneOff} disabled={busy || meeting?.status !== "active"} onClick={() => void endMeeting()}>{busy ? "Saving…" : "End meeting for everyone"}</PrimaryButton>
+            <PrimaryButton className="qm-end-button" leadingIcon={PhoneOff} disabled={busy || meeting?.status !== "active"} onClick={() => setConfirmation({ title: "End meeting for everyone?", message: "Guest links will stop working and all participants will be disconnected.", label: "End meeting", action: () => void endMeeting() })}>{t(busy ? "Saving…" : "End meeting for everyone")}</PrimaryButton>
           </section>
         </aside>
       </div>
       {(error || notice) && <div className={`qm-toast ${error ? "qm-toast--error" : ""}`} role={error ? "alert" : "status"}>
-        <span>{error || notice}</span>
-        <button type="button" aria-label="Dismiss message" onClick={() => { setError(""); setNotice(""); }}>×</button>
+        <span>{t(error || notice)}</span>
+        <button type="button" aria-label={t("Dismiss message")} onClick={() => { setError(""); setNotice(""); }}>×</button>
       </div>}
+      {confirmation && <SConfirmModal title={t(confirmation.title)} message={t(confirmation.message)} confirmLabel={t(confirmation.label)} danger layer="top"
+        onClose={() => setConfirmation(null)} onConfirm={() => { const action = confirmation.action; setConfirmation(null); action(); }} />}
     </div>
   </FullScreenWorkspaceShell>;
 }
@@ -286,11 +317,12 @@ function useGuestSession(routeToken: string | undefined) {
 }
 
 function GuestPrejoin({
-  onJoin, busy, error,
-}: { onJoin: (name: string, mic: boolean, camera: boolean, micDevice: string, cameraDevice: string) => void; busy: boolean; error: string }) {
+  onJoin, busy, error, meetingTitle,
+}: { onJoin: (name: string, mic: boolean, camera: boolean, micDevice: string, cameraDevice: string) => void; busy: boolean; error: string; meetingTitle: string }) {
+  const t = useQuickMeetingCopy(true);
   const [name, setName] = useState("");
-  const [micOn, setMicOn] = useState(true);
-  const [cameraOn, setCameraOn] = useState(true);
+  const [micOn, setMicOn] = useState(false);
+  const [cameraOn, setCameraOn] = useState(false);
   const [micDevice, setMicDevice] = useState("");
   const [cameraDevice, setCameraDevice] = useState("");
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -305,12 +337,12 @@ function GuestPrejoin({
     let cancelled = false;
     let next: MediaStream | null = null;
     setPermissionError("");
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setPermissionError("This browser does not support camera and microphone access. You can still join with both turned off.");
-      return;
-    }
     if (!micOn && !cameraOn) {
       setStream(null); streamRef.current = null;
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setPermissionError("This browser does not support camera and microphone access. You can still join with both turned off.");
       return;
     }
     const constraints: MediaStreamConstraints = {
@@ -349,28 +381,28 @@ function GuestPrejoin({
   }
 
   return <div className="qm-guest-card" style={cardStyle}>
-    <div className="qm-guest-card__heading"><span className="qm-workspace__mark"><Video size={18} /></span><div><h1>Join Quick Meeting</h1><p>Guest access · No Convay account needed</p></div></div>
+    <div className="qm-guest-card__heading"><span className="qm-workspace__mark"><Video size={18} /></span><div><h1>{t("Join Quick Meeting")}</h1><p>{meetingTitle} · {t("Guest access")}</p></div></div>
     <div className="qm-guest-preview">
-      {stream?.getVideoTracks().length ? <video ref={preview} autoPlay muted playsInline aria-label="Camera preview" /> : <div className="qm-guest-preview__empty">{cameraOn ? "Camera preview will appear here" : "Camera is off"}</div>}
+      {stream?.getVideoTracks().length ? <video ref={preview} autoPlay muted playsInline aria-label={t("Camera preview")} /> : <div className="qm-guest-preview__empty">{t(cameraOn ? "Camera preview will appear here" : "Camera off")}</div>}
     </div>
-    <label htmlFor="qm-guest-name">Your name</label>
+    <label htmlFor="qm-guest-name">{t("Your name")}</label>
     <input id="qm-guest-name" className="qm-input" value={name} maxLength={80} autoComplete="name" onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === "Enter") join(); }} />
     <div className="qm-prejoin-devices">
-      <label htmlFor="qm-guest-mic">Microphone</label>
+      <label htmlFor="qm-guest-mic">{t("Microphone")}</label>
       <select id="qm-guest-mic" className="qm-input" value={micDevice} onChange={event => setMicDevice(event.target.value)} disabled={!micOn}>
-        <option value="">Default microphone</option>{devices.filter(device => device.kind === "audioinput").map(device => <option key={device.deviceId} value={device.deviceId}>{device.label || "Microphone"}</option>)}
+        <option value="">{t("Default microphone")}</option>{devices.filter(device => device.kind === "audioinput").map(device => <option key={device.deviceId} value={device.deviceId}>{device.label || "Microphone"}</option>)}
       </select>
-      <label htmlFor="qm-guest-camera">Camera</label>
+      <label htmlFor="qm-guest-camera">{t("Camera")}</label>
       <select id="qm-guest-camera" className="qm-input" value={cameraDevice} onChange={event => setCameraDevice(event.target.value)} disabled={!cameraOn}>
-        <option value="">Default camera</option>{devices.filter(device => device.kind === "videoinput").map(device => <option key={device.deviceId} value={device.deviceId}>{device.label || "Camera"}</option>)}
+        <option value="">{t("Default camera")}</option>{devices.filter(device => device.kind === "videoinput").map(device => <option key={device.deviceId} value={device.deviceId}>{device.label || "Camera"}</option>)}
       </select>
     </div>
     <div className="qm-prejoin-toggles">
-      <button type="button" className={`qm-control ${micOn ? "" : "is-off"}`} onClick={() => setMicOn(value => !value)} aria-pressed={micOn}>{micOn ? <Mic size={18} /> : <MicOff size={18} />}{micOn ? "Microphone on" : "Microphone off"}</button>
-      <button type="button" className={`qm-control ${cameraOn ? "" : "is-off"}`} onClick={() => setCameraOn(value => !value)} aria-pressed={cameraOn}>{cameraOn ? <Video size={18} /> : <VideoOff size={18} />}{cameraOn ? "Camera on" : "Camera off"}</button>
+      <button type="button" className={`qm-control ${micOn ? "" : "is-off"}`} onClick={() => setMicOn(value => !value)} aria-pressed={micOn}>{micOn ? <Mic size={18} /> : <MicOff size={18} />}{t(micOn ? "Microphone on" : "Microphone off")}</button>
+      <button type="button" className={`qm-control ${cameraOn ? "" : "is-off"}`} onClick={() => setCameraOn(value => !value)} aria-pressed={cameraOn}>{cameraOn ? <Video size={18} /> : <VideoOff size={18} />}{t(cameraOn ? "Camera on" : "Camera off")}</button>
     </div>
-    {(error || permissionError) && <p className="qm-error" role="alert">{error || permissionError}</p>}
-    <PrimaryButton fullWidth loading={busy} loadingText="Joining…" onClick={join}>Join meeting</PrimaryButton>
+    {(error || permissionError) && <p className="qm-error" role="alert">{t(error || permissionError)}</p>}
+    <PrimaryButton fullWidth loading={busy} loadingText={t("Joining…")} onClick={join}>{t("Join meeting")}</PrimaryButton>
   </div>;
 }
 
@@ -389,13 +421,14 @@ export function QuickMeetingGuestPage() {
 function QuickMeetingGuestFlow({
   shareToken, clientSessionId, routeToken,
 }: { shareToken: string; clientSessionId: string; routeToken: string | undefined }) {
+  const t = useQuickMeetingCopy(true);
   const [meeting, setMeeting] = useState<GuestMeetingInfo | null>(null);
   const [phase, setPhase] = useState<"checking" | "prejoin" | "live" | "left" | "unavailable">("checking");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [displayName, setDisplayName] = useState("");
-  const [micOn, setMicOn] = useState(true);
-  const [camOn, setCamOn] = useState(true);
+  const [micOn, setMicOn] = useState(false);
+  const [camOn, setCamOn] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [micDevice, setMicDevice] = useState("");
   const [cameraDevice, setCameraDevice] = useState("");
@@ -429,12 +462,13 @@ function QuickMeetingGuestFlow({
     void id;
     return quickMeetingApi.guestJoin(shareToken, clientSessionId, displayName);
   }, [shareToken, clientSessionId, displayName]);
+  const confirmPresence = useCallback(async () => {
+    const result = await quickMeetingApi.confirmGuestJoin(shareToken, clientSessionId, displayName);
+    if (result.confirmed !== true) throw new Error("Meeting attendance could not be confirmed.");
+  }, [shareToken, clientSessionId, displayName]);
   const onPresence = useCallback((connected: boolean, identity?: string) => {
-    if (!identity) return;
-    const request = connected
-      ? quickMeetingApi.confirmGuestJoin(shareToken, clientSessionId, displayName)
-      : quickMeetingApi.guestLeave(shareToken, clientSessionId, displayName);
-    void request.catch(cause => setError(displayError(cause, "Meeting attendance could not be confirmed.")));
+    if (connected || !identity) return;
+    void quickMeetingApi.guestLeave(shareToken, clientSessionId, displayName).catch(() => { /* The link may have been revoked. */ });
   }, [shareToken, clientSessionId, displayName]);
   const onParticipants = useCallback((next: Array<{ identity: string; name: string; isLocal: boolean }>) => setParticipants(next), []);
 
@@ -449,30 +483,30 @@ function QuickMeetingGuestFlow({
   const retry = () => { void checkLink(); };
 
   return <main className="qm-guest-page">
-    <div className="qm-guest-brand"><span className="qm-workspace__mark" aria-hidden="true"><Video size={18} /></span><span>Convay · Quick Meeting</span></div>
-    {phase === "checking" && <div className="qm-state-card" style={cardStyle} role="status"><p>Checking guest link…</p></div>}
+    <div className="qm-guest-brand"><span className="qm-workspace__mark" aria-hidden="true"><Video size={18} /></span><span>Convay · {t("Quick Meeting")}</span></div>
+    {phase === "checking" && <div className="qm-state-card" style={cardStyle} role="status"><p>{t("Checking guest link…")}</p></div>}
     {phase === "unavailable" && <div className="qm-state-card" style={cardStyle}>
-      <h1>Unable to join</h1><p role="alert">{error}</p><SecondaryButton leadingIcon={RotateCcw} onClick={retry}>Check link again</SecondaryButton>
+      <h1>{t("Unable to join")}</h1><p role="alert">{t(error)}</p><SecondaryButton leadingIcon={RotateCcw} onClick={retry}>{t("Check link again")}</SecondaryButton>
     </div>}
-    {phase === "prejoin" && <GuestPrejoin onJoin={enter} busy={busy} error={error} />}
+    {phase === "prejoin" && <GuestPrejoin onJoin={enter} busy={busy} error={error} meetingTitle={meeting?.title ?? "Quick Meeting"} />}
     {phase === "left" && <div className="qm-state-card" style={cardStyle}>
-      <h1>You left the meeting</h1><p>{meeting?.title || "Quick Meeting"} is still open for other participants.</p>{error && <p role="alert" className="qm-error">{error}</p>}<PrimaryButton onClick={retry}>Rejoin</PrimaryButton>
+      <h1>{t("You left the meeting")}</h1><p>{meeting?.title || t("Quick Meeting")} · {t("The meeting remains open for other participants.")}</p>{error && <p role="alert" className="qm-error">{t(error)}</p>}<PrimaryButton onClick={retry}>{t("Rejoin")}</PrimaryButton>
     </div>}
     {phase === "live" && <section className="qm-guest-live">
-      <header className="qm-guest-live__header"><div><h1>{meeting?.title || "Quick Meeting"}</h1><p>Guest · {displayName}</p></div><SecondaryButton leadingIcon={DoorOpen} onClick={leave}>Leave meeting</SecondaryButton></header>
-      {error && <p role="alert" className="qm-error qm-guest-live__error">{error}</p>}
+      <header className="qm-guest-live__header"><div><h1>{meeting?.title || t("Quick Meeting")}</h1><p>{t("Guest")} · {displayName}</p></div><SecondaryButton leadingIcon={DoorOpen} onClick={leave}>{t("Leave meeting")}</SecondaryButton></header>
+      {error && <p role="alert" className="qm-error qm-guest-live__error">{t(error)}</p>}
       <LiveMeetingMedia
         meetingId="quick-guest"
         micOn={micOn} camOn={camOn} sharing={sharing}
         onMicChange={setMicOn} onCamChange={setCamOn} onSharingChange={setSharing}
-        requestAdmission={requestAdmission} onPresence={onPresence} onParticipants={onParticipants}
-        initialMicDeviceId={micDevice} initialCameraDeviceId={cameraDevice}
+        requestAdmission={requestAdmission} onPresence={onPresence} confirmPresence={confirmPresence} onParticipants={onParticipants}
+        initialMicDeviceId={micDevice} initialCameraDeviceId={cameraDevice} translate={t}
       />
-      <div className="qm-media-controls" aria-label="Guest meeting media controls">
-        <button type="button" className={`qm-control ${micOn ? "" : "is-off"}`} onClick={() => setMicOn(value => !value)} aria-pressed={micOn}>{micOn ? <Mic size={18} /> : <MicOff size={18} />}<span>{micOn ? "Mute" : "Unmute"}</span></button>
-        <button type="button" className={`qm-control ${camOn ? "" : "is-off"}`} onClick={() => setCamOn(value => !value)} aria-pressed={camOn}>{camOn ? <Video size={18} /> : <VideoOff size={18} />}<span>{camOn ? "Camera" : "Camera off"}</span></button>
-        <button type="button" className={`qm-control ${sharing ? "is-on" : ""}`} onClick={() => setSharing(value => !value)} aria-pressed={sharing}>{sharing ? <MonitorOff size={18} /> : <Monitor size={18} />}<span>{sharing ? "Stop sharing" : "Share screen"}</span></button>
-        <span className="qm-online-count"><Users size={16} /> {participants.length} online</span>
+      <div className="qm-media-controls" aria-label={t("Guest meeting media controls")}>
+        <button type="button" className={`qm-control ${micOn ? "" : "is-off"}`} onClick={() => setMicOn(value => !value)} aria-pressed={micOn}>{micOn ? <Mic size={18} /> : <MicOff size={18} />}<span>{t(micOn ? "Mute" : "Unmute")}</span></button>
+        <button type="button" className={`qm-control ${camOn ? "" : "is-off"}`} onClick={() => setCamOn(value => !value)} aria-pressed={camOn}>{camOn ? <Video size={18} /> : <VideoOff size={18} />}<span>{t(camOn ? "Camera" : "Camera off")}</span></button>
+        <button type="button" className={`qm-control ${sharing ? "is-on" : ""}`} onClick={() => setSharing(value => !value)} aria-pressed={sharing}>{sharing ? <MonitorOff size={18} /> : <Monitor size={18} />}<span>{t(sharing ? "Stop sharing" : "Share screen")}</span></button>
+        <span className="qm-online-count"><Users size={16} /> {participants.length} {t("Online")}</span>
       </div>
     </section>}
   </main>;

@@ -115,3 +115,37 @@ export function normalizeQuickParticipantName(value: unknown): string | null {
 export function isQuickMeetingSessionId(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
+
+/** A request is scoped to its verified host. The existing unique room name makes
+ * concurrent retries converge on one SQL record without storing a raw link. */
+export async function quickCreationRoomName(ownerId: string, requestId: string): Promise<string> {
+  if (!isQuickMeetingSessionId(requestId)) throw new Error("Invalid Quick Meeting request ID.");
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`convay-quick-create-v1:${ownerId}:${requestId.toLowerCase()}`)));
+  const hex = Array.from(digest.slice(0, 16), n => n.toString(16).padStart(2, "0"));
+  hex[6] = ((parseInt(hex[6], 16) & 0x0f) | 0x40).toString(16);
+  hex[8] = ((parseInt(hex[8], 16) & 0x3f) | 0x80).toString(16);
+  const id = hex.join("");
+  return `qmr-${id.slice(0,8)}-${id.slice(8,12)}-${id.slice(12,16)}-${id.slice(16,20)}-${id.slice(20)}`;
+}
+
+/** A provider connection is provisional until SQL confirms attendance. */
+export function quickProviderParticipantAllowed(input: {
+  known: boolean;
+  reserved: boolean;
+  linkValid: boolean;
+  removed: boolean;
+  host: boolean;
+  expectedHost: boolean;
+  locked: boolean;
+  joinedAt: number | string | bigint | undefined;
+  now: number;
+}): boolean {
+  if (input.removed || (input.host && !input.expectedHost)) return false;
+  if (input.known) return input.host ? input.expectedHost : input.linkValid;
+  if (!input.reserved || (!input.host && !input.linkValid)) return false;
+  if (input.locked && !input.host) return false;
+  // LiveKit reports joinedAt in Unix seconds. Reject missing or future times.
+  const seconds = Number(input.joinedAt);
+  const age = input.now - seconds * 1000;
+  return Number.isFinite(seconds) && seconds > 0 && age >= 0 && age < 30_000;
+}

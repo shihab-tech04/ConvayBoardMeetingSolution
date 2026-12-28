@@ -1,0 +1,58 @@
+name: Convay Quick Meeting cleanup SQL
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/convay-qm-cleanup.yml'
+      - 'supabase/migrations/20261106062035_convay_quick_meetings.sql'
+      - 'supabase/migrations/20261227213000_convay_quick_meeting_lifecycle.sql'
+      - 'supabase/migrations/20261228120618_convay_quick_meeting_cleanup.sql'
+      - 'supabase/tests/qm01_attendance_bootstrap.sql'
+      - 'supabase/tests/qm_cleanup_*.sql'
+      - 'supabase/functions/convay-quick-meeting/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  edge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Type-check Quick Meeting Edge source
+        run: deno check --no-config supabase/functions/convay-quick-meeting/index.ts
+  cleanup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run isolated PostgreSQL 17 cleanup checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'docker rm -f convay-qm-cleanup-db >/dev/null 2>&1 || true' EXIT
+          docker run -d --name convay-qm-cleanup-db -e POSTGRES_PASSWORD=disposable-only \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for attempt in $(seq 1 45); do
+            if docker exec convay-qm-cleanup-db pg_isready -U postgres >/dev/null; then break; fi
+            sleep 2
+          done
+          docker exec convay-qm-cleanup-db pg_isready -U postgres
+          for file in \
+            supabase/tests/qm01_attendance_bootstrap.sql \
+            supabase/tests/qm_cleanup_bootstrap.sql \
+            supabase/migrations/20261106062035_convay_quick_meetings.sql \
+            supabase/migrations/20261227213000_convay_quick_meeting_lifecycle.sql \
+            supabase/migrations/20261228120618_convay_quick_meeting_cleanup.sql \
+            supabase/tests/qm_cleanup_acceptance.sql; do
+            docker exec convay-qm-cleanup-db psql -X -v ON_ERROR_STOP=1 -U postgres -f "/workspace/$file"
+          done
+          docker exec convay-qm-cleanup-db psql -X -v ON_ERROR_STOP=1 -U postgres \
+            -c "DO \$\$ BEGIN IF EXISTS (SELECT 1 FROM public.convay_quick_meetings) THEN RAISE EXCEPTION 'Fixture rollback failed'; END IF; END \$\$;"
