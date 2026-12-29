@@ -36,7 +36,7 @@ import { calendarDateWindows } from "./calendarDateWindows";
 import { resolveFeaturedMeetings } from "./featuredMeetingSelection";
 import { resolveLifecycleStage } from "./meetingLifecycleStatus";
 import { actionItemDetailsPath } from "./actionItemDetailsPath";
-import { isPersonalActionTask } from "./personalTaskPreviewRules";
+import { isPersonalActionTask, isPersonalBoardPackTask } from "./personalTaskPreviewRules";
 import { resolveDashboardDataState, retryDashboardSources } from "./dashboardRegistryHealth";
 import {
   TYPE_DOT,
@@ -122,11 +122,12 @@ export function CombinedDashboardPage({
     }
 
     if (!meetingCalendarMode) {
-    // Board pack review deadlines — user created
+    // Board pack review deadlines — match the personal task ownership and status rules
     for (const p of boardPacks) {
       const date = String(p.meeting_date ?? "");
       if (!date) continue;
-      if (!fieldMatchesUser(p.created_by, userName)) continue;
+      if (["Published", "Archived", "Approved"].includes(String(p.approval_status ?? ""))) continue;
+      if (!isPersonalBoardPackTask(p, { name: userName, role: userRole, designation: userDesignation })) continue;
       out.push({
         id: `bp-${p.id}`,
         sourceId: String(p.id),

@@ -98,6 +98,39 @@ describe("HM-04 personal calendar", () => {
     expect(screen.queryByText("Secretary deadline")).not.toBeInTheDocument();
   });
 
+  it("shows only open board-pack deadlines assigned to the current user or workflow role", () => {
+    const today = calendarDateWindows(new Date()).today;
+    state.data = {
+      meetings: [], actions: [], rsvps: [], minutes: [], participants: [],
+      boardPacks: [
+        { id: "own", pack_title: "Own review", created_by: "Ann", meeting_date: today, approval_status: "Pending" },
+        { id: "other", pack_title: "Other review", created_by: "Anna", meeting_date: today, approval_status: "Pending" },
+        { id: "approved", pack_title: "Approved pack", created_by: "Ann", meeting_date: today, approval_status: "Approved" },
+        { id: "published", pack_title: "Published pack", created_by: "Ann", meeting_date: today, approval_status: "Published" },
+        { id: "archived", pack_title: "Archived pack", created_by: "Ann", meeting_date: today, approval_status: "Archived" },
+      ],
+    };
+    const view = render(<CombinedDashboardPage />);
+    expect(screen.getAllByText("Own review").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Other review")).not.toBeInTheDocument();
+    expect(screen.queryByText("Approved pack")).not.toBeInTheDocument();
+    expect(screen.queryByText("Published pack")).not.toBeInTheDocument();
+    expect(screen.queryByText("Archived pack")).not.toBeInTheDocument();
+
+    state.user = { name: "Ann", role: "admin", designation: "" };
+    view.rerender(<CombinedDashboardPage />);
+    expect(screen.getAllByText("Own review").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Other review").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Approved pack")).not.toBeInTheDocument();
+    expect(screen.queryByText("Published pack")).not.toBeInTheDocument();
+    expect(screen.queryByText("Archived pack")).not.toBeInTheDocument();
+
+    state.user = { name: "Ann", role: "user", designation: "" };
+    view.rerender(<CombinedDashboardPage />);
+    expect(screen.getAllByText("Own review").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Other review")).not.toBeInTheDocument();
+  });
+
   it("displays only events matching the signed-in member identity", () => {
     state.data.meetings = [
       includedMeeting(),
