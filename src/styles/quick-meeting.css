@@ -79,6 +79,14 @@
 .qm-panel-heading > span, .qm-online-count { font-size: var(--text-body-sm-size); font-variant-numeric: tabular-nums; }
 .qm-panel-card p, .qm-launch__card p { margin: 0; overflow-wrap: anywhere; }
 .qm-link-actions, .qm-media-controls, .qm-prejoin-toggles { flex-wrap: wrap; }
+.qm-meeting-dock {
+  min-height: 64px;
+  padding: .35rem 1rem;
+  background: #1e293b;
+  border-top: 1px solid #334155;
+  gap: .5rem;
+}
+.qm-meeting-dock > button { min-height: 44px; }
 .qm-link-actions--manage { gap: .5rem; }
 .qm-input {
   width: 100%;
