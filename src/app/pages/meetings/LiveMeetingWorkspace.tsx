@@ -5,7 +5,7 @@ import { requiresScopedVoting, blocksMeetingEndForVoting, unverifiedLocalRecusal
 import { newVotingRequestId } from "../../services/supabase/regularMeetingVoting";
 import { LIVE_MEETINGS_RELEASED } from "../../services/liveMeetingReleaseGate";
 import "../../../styles/live-meeting-responsive.css";
-import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties } from "react";
 
 import { toast } from "sonner";
 import {
@@ -67,6 +67,7 @@ import { createTemporaryAgendaAtomic, isAssignedTemporaryAgendaLeader } from "./
 import { reloadAccessSnapshot, useAccessSnapshot } from "../../services/supabase/convayAccess";
 import { buildMeetingStartBatch } from "../../utils/meetingStartCommand";
 import { LiveMeetingMedia } from "./LiveMeetingMedia";
+import { MeetingDockButton as DockButton } from "./MeetingDockButton";
 import { OnlinePresenceTransition } from "./onlinePresenceTransition";
 import {
   projectLiveMeetingAgendasAndDocs,
@@ -4169,18 +4170,5 @@ function TallyBadge({ label, count, color }: { label: string; count: number; col
       <p style={{ margin: 0, fontSize: "1rem", fontWeight: 700, color }}>{count}</p>
       <p style={{ margin: 0, fontSize: "0.62rem", color: "#64748b" }}>{label}</p>
     </div>
-  );
-}
-
-
-function DockButton({ children, label, active, danger, onClick }: { children: ReactNode; label: string; active?: boolean; danger?: boolean; onClick: () => void }) {
-  const bg    = danger ? "rgba(239,68,68,0.18)"    : active ? "rgba(96,165,250,0.14)"  : "#1e293b";
-  const color = danger ? "#f87171"                 : active ? "#93c5fd"                : "#64748b";
-  const border = danger ? "1px solid rgba(239,68,68,0.38)" : active ? "1px solid rgba(96,165,250,0.32)" : "1px solid transparent";
-  return (
-    <button type="button" onClick={onClick} title={label} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "0.25rem", padding: "0.45rem 0.65rem", borderRadius: "10px", background: bg, color, border, cursor: "pointer", position: "relative", minWidth: 48, transition: "background 0.15s, color 0.15s, border-color 0.15s" }}>
-      {children}
-      <span style={{ fontSize: "0.6rem", lineHeight: 1, fontWeight: 500 }}>{label}</span>
-    </button>
   );
 }

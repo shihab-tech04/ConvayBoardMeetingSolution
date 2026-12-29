@@ -7,6 +7,7 @@ import { PrimaryButton } from "../../components/buttons/PrimaryButton";
 import { SecondaryButton } from "../../components/buttons/SecondaryButton";
 import { SConfirmModal } from "../../components/modals/SConfirmModal";
 import { LiveMeetingMedia } from "./LiveMeetingMedia";
+import { MeetingDockButton } from "./MeetingDockButton";
 import { quickGuestShareUrl, quickMeetingApi, type QuickMeetingState } from "../../services/quickMeetingApi";
 import { rememberQuickGuestShareToken, resolveQuickGuestSessionId, resolveQuickGuestShareToken } from "./quickGuestSession";
 import { useQuickMeetingCopy } from "./quickMeetingCopy";
@@ -235,11 +236,10 @@ export function QuickMeetingHostPage() {
               onMicChange={setMicOn} onCamChange={setCamOn} onSharingChange={setSharing}
               requestAdmission={requestAdmission} onPresence={onPresence} confirmPresence={confirmPresence} onParticipants={onParticipants} translate={t}
             />
-            <div className="qm-media-controls" aria-label={t("Quick meeting media controls")}>
-              <button type="button" className={`qm-control ${micOn ? "" : "is-off"}`} onClick={() => setMicOn(value => !value)} aria-pressed={micOn} aria-label={t(micOn ? "Mute microphone" : "Unmute microphone")}>{micOn ? <Mic size={18} /> : <MicOff size={18} />}<span>{t(micOn ? "Mute" : "Unmute")}</span></button>
-              <button type="button" className={`qm-control ${camOn ? "" : "is-off"}`} onClick={() => setCamOn(value => !value)} aria-pressed={camOn} aria-label={t(camOn ? "Turn camera off" : "Turn camera on")}>{camOn ? <Video size={18} /> : <VideoOff size={18} />}<span>{t(camOn ? "Camera" : "Camera off")}</span></button>
-              <button type="button" className={`qm-control ${sharing ? "is-on" : ""}`} onClick={() => setSharing(value => !value)} aria-pressed={sharing} aria-label={t(sharing ? "Stop screen sharing" : "Share screen")}>{sharing ? <MonitorOff size={18} /> : <Monitor size={18} />}<span>{t(sharing ? "Stop sharing" : "Share screen")}</span></button>
-              {!mediaVisible && <PrimaryButton onClick={() => setMediaVisible(true)}>{t("Rejoin")}</PrimaryButton>}
+            <div className="qm-media-controls qm-meeting-dock" role="toolbar" aria-label={t("Quick meeting media controls")}>
+              <MeetingDockButton active={micOn} danger={!micOn} pressed={micOn} onClick={() => setMicOn(value => !value)} ariaLabel={t(micOn ? "Mute microphone" : "Unmute microphone")} label={t(micOn ? "Mute" : "Unmute")}>{micOn ? <Mic size={18} /> : <MicOff size={18} />}</MeetingDockButton>
+              <MeetingDockButton active={camOn} danger={!camOn} pressed={camOn} onClick={() => setCamOn(value => !value)} ariaLabel={t(camOn ? "Turn camera off" : "Turn camera on")} label={t(camOn ? "Camera" : "Camera off")}>{camOn ? <Video size={18} /> : <VideoOff size={18} />}</MeetingDockButton>
+              <MeetingDockButton active={sharing} pressed={sharing} onClick={() => setSharing(value => !value)} ariaLabel={t(sharing ? "Stop screen sharing" : "Share screen")} label={t(sharing ? "Stop sharing" : "Share screen")}>{sharing ? <MonitorOff size={18} /> : <Monitor size={18} />}</MeetingDockButton>
             </div>
           </> : meeting ? <div className="qm-state-card" style={cardStyle}><h2>{t("You left the meeting")}</h2><p>{t("The meeting remains open for other participants.")}</p><PrimaryButton onClick={() => setMediaVisible(true)}>{t("Rejoin")}</PrimaryButton></div>
           : <div className="qm-state-card" style={cardStyle} role="status"><p>{t("Loading meeting status…")}</p></div>}
@@ -504,10 +504,10 @@ function QuickMeetingGuestFlow({
         requestAdmission={requestAdmission} onPresence={onPresence} confirmPresence={confirmPresence} onParticipants={onParticipants}
         initialMicDeviceId={micDevice} initialCameraDeviceId={cameraDevice} translate={t}
       />
-      <div className="qm-media-controls" aria-label={t("Guest meeting media controls")}>
-        <button type="button" className={`qm-control ${micOn ? "" : "is-off"}`} onClick={() => setMicOn(value => !value)} aria-pressed={micOn}>{micOn ? <Mic size={18} /> : <MicOff size={18} />}<span>{t(micOn ? "Mute" : "Unmute")}</span></button>
-        <button type="button" className={`qm-control ${camOn ? "" : "is-off"}`} onClick={() => setCamOn(value => !value)} aria-pressed={camOn}>{camOn ? <Video size={18} /> : <VideoOff size={18} />}<span>{t(camOn ? "Camera" : "Camera off")}</span></button>
-        <button type="button" className={`qm-control ${sharing ? "is-on" : ""}`} onClick={() => setSharing(value => !value)} aria-pressed={sharing}>{sharing ? <MonitorOff size={18} /> : <Monitor size={18} />}<span>{t(sharing ? "Stop sharing" : "Share screen")}</span></button>
+      <div className="qm-media-controls qm-meeting-dock" role="toolbar" aria-label={t("Guest meeting media controls")}>
+        <MeetingDockButton active={micOn} danger={!micOn} pressed={micOn} onClick={() => setMicOn(value => !value)} label={t(micOn ? "Mute" : "Unmute")}>{micOn ? <Mic size={18} /> : <MicOff size={18} />}</MeetingDockButton>
+        <MeetingDockButton active={camOn} danger={!camOn} pressed={camOn} onClick={() => setCamOn(value => !value)} label={t(camOn ? "Camera" : "Camera off")}>{camOn ? <Video size={18} /> : <VideoOff size={18} />}</MeetingDockButton>
+        <MeetingDockButton active={sharing} pressed={sharing} onClick={() => setSharing(value => !value)} label={t(sharing ? "Stop sharing" : "Share screen")}>{sharing ? <MonitorOff size={18} /> : <Monitor size={18} />}</MeetingDockButton>
         <span className="qm-online-count"><Users size={16} /> {participants.length} {t("Online")}</span>
       </div>
     </section>}
