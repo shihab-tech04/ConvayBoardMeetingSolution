@@ -26,6 +26,12 @@ describe("Quick Meeting shared media dock", () => {
       participants: [], onlineCount: 0, capacity: 4, admissionLocked: false });
     render(<QuickMeetingHostPage />);
     await screen.findByText("Media workspace");
+    expect(screen.getByRole("button", { name: "Gallery" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Speaker" }));
+    await waitFor(() => expect(mocks.media).toHaveBeenLastCalledWith(expect.objectContaining({ layout: "speaker" })));
+    expect(screen.getByRole("button", { name: "Speaker" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Gallery" }));
+    await waitFor(() => expect(mocks.media).toHaveBeenLastCalledWith(expect.objectContaining({ layout: "gallery" })));
     const mic = screen.getByRole("button", { name: "Unmute microphone" });
     expect(mic).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(mic);

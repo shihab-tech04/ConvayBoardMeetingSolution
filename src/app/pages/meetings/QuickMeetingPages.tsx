@@ -8,6 +8,7 @@ import { SecondaryButton } from "../../components/buttons/SecondaryButton";
 import { SConfirmModal } from "../../components/modals/SConfirmModal";
 import { LiveMeetingMedia } from "./LiveMeetingMedia";
 import { MeetingDockButton } from "./MeetingDockButton";
+import { MeetingViewModeButton } from "./MeetingViewModeButton";
 import { quickGuestShareUrl, quickMeetingApi, type QuickMeetingState } from "../../services/quickMeetingApi";
 import { rememberQuickGuestShareToken, resolveQuickGuestSessionId, resolveQuickGuestShareToken } from "./quickGuestSession";
 import { useQuickMeetingCopy } from "./quickMeetingCopy";
@@ -84,6 +85,7 @@ export function QuickMeetingHostPage() {
   const [micOn, setMicOn] = useState(false);
   const [camOn, setCamOn] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [viewMode, setViewMode] = useState<"speaker" | "gallery">("gallery");
   const [mediaVisible, setMediaVisible] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -229,8 +231,12 @@ export function QuickMeetingHostPage() {
         <main className="qm-media-panel">
           {meeting?.status === "ended" ? <div className="qm-state-card" style={cardStyle}><h2>{t("This Quick Meeting has ended")}</h2><p>{t("Guest links are no longer valid.")}</p><PrimaryButton onClick={() => navigate("/meetings/quick-meeting")}>{t("Start another meeting")}</PrimaryButton></div>
           : meeting && mediaVisible ? <>
+            <div className="qm-viewbar" role="group" aria-label={t("Meeting view")}>
+              <MeetingViewModeButton label={t("Speaker")} active={viewMode === "speaker"} onClick={() => setViewMode("speaker")} />
+              <MeetingViewModeButton label={t("Gallery")} active={viewMode === "gallery"} onClick={() => setViewMode("gallery")} />
+            </div>
             <LiveMeetingMedia
-              meetingId={quickMeetingId} micOn={micOn} camOn={camOn} sharing={sharing}
+              meetingId={quickMeetingId} layout={viewMode} micOn={micOn} camOn={camOn} sharing={sharing}
               onMicChange={setMicOn} onCamChange={setCamOn} onSharingChange={setSharing}
               requestAdmission={requestAdmission} onPresence={onPresence} confirmPresence={confirmPresence} onParticipants={onParticipants} translate={t}
             />
@@ -430,6 +436,7 @@ function QuickMeetingGuestFlow({
   const [micOn, setMicOn] = useState(false);
   const [camOn, setCamOn] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [viewMode, setViewMode] = useState<"speaker" | "gallery">("gallery");
   const [micDevice, setMicDevice] = useState("");
   const [cameraDevice, setCameraDevice] = useState("");
   const [participants, setParticipants] = useState<Array<{ identity: string; name: string; isLocal: boolean }>>([]);
@@ -495,8 +502,12 @@ function QuickMeetingGuestFlow({
     {phase === "live" && <section className="qm-guest-live">
       <header className="qm-guest-live__header"><div><h1>{meeting?.title || t("Quick Meeting")}</h1><p>{t("Guest")} · {displayName}</p></div><SecondaryButton leadingIcon={DoorOpen} onClick={leave}>{t("Leave meeting")}</SecondaryButton></header>
       {error && <p role="alert" className="qm-error qm-guest-live__error">{t(error)}</p>}
+      <div className="qm-viewbar" role="group" aria-label={t("Meeting view")}>
+        <MeetingViewModeButton label={t("Speaker")} active={viewMode === "speaker"} onClick={() => setViewMode("speaker")} />
+        <MeetingViewModeButton label={t("Gallery")} active={viewMode === "gallery"} onClick={() => setViewMode("gallery")} />
+      </div>
       <LiveMeetingMedia
-        meetingId="quick-guest"
+        meetingId="quick-guest" layout={viewMode}
         micOn={micOn} camOn={camOn} sharing={sharing}
         onMicChange={setMicOn} onCamChange={setCamOn} onSharingChange={setSharing}
         requestAdmission={requestAdmission} onPresence={onPresence} confirmPresence={confirmPresence} onParticipants={onParticipants}
