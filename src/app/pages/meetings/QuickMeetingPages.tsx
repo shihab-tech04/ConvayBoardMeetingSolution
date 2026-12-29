@@ -116,7 +116,9 @@ export function QuickMeetingHostPage() {
   const confirmPresence = useCallback(async () => {
     const result = await quickMeetingApi.confirmHostJoin(quickMeetingId);
     if (result.confirmed !== true) throw new Error("Meeting attendance could not be confirmed.");
-    await refreshState();
+    // Roster refresh is independent of the server's attendance confirmation.
+    // A slow refresh must not make an already-confirmed host connection time out.
+    void refreshState();
   }, [quickMeetingId, refreshState]);
   const onPresence = useCallback((connected: boolean, identity?: string) => {
     if (connected || !identity) return;
