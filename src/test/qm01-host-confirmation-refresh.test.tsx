@@ -1,5 +1,5 @@
 import React from "react";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -48,13 +48,78 @@ const meeting = {
 };
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   mocks.confirmPresence = undefined;
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe("Quick Meeting host confirmation", () => {
+  it("shows a slow meeting read instead of replacing it with another poll", async () => {
+    vi.useFakeTimers();
+    let finishRead!: (value: typeof meeting) => void;
+    const pendingRead = new Promise<typeof meeting>(resolve => { finishRead = resolve; });
+    mocks.state.mockReturnValueOnce(pendingRead).mockReturnValue(new Promise(() => {}));
+
+    render(<QuickMeetingHostPage />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await act(async () => { finishRead(meeting); });
+
+    expect(screen.getByText("Media workspace")).toBeInTheDocument();
+    expect(mocks.state).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(mocks.state).toHaveBeenCalledTimes(2);
+  });
+
+  it("times out a stalled status read and retries without showing stale data", async () => {
+    vi.useFakeTimers();
+    mocks.state.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce(meeting);
+    render(<QuickMeetingHostPage />);
+
+    const signal = mocks.state.mock.calls[0][1] as AbortSignal;
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(signal.aborted).toBe(true);
+    expect(screen.getByRole("alert")).toHaveTextContent("Meeting status could not be refreshed. Try again.");
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.getByText("Media workspace")).toBeInTheDocument();
+    expect(mocks.state).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels the status request and stops polling when the host leaves", async () => {
+    vi.useFakeTimers();
+    let finishRead!: (value: typeof meeting) => void;
+    mocks.state.mockReturnValueOnce(new Promise<typeof meeting>(resolve => { finishRead = resolve; }));
+    const { unmount } = render(<QuickMeetingHostPage />);
+    const signal = mocks.state.mock.calls[0][1] as AbortSignal;
+
+    unmount();
+    expect(signal.aborted).toBe(true);
+    await act(async () => {
+      finishRead(meeting);
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(mocks.state).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not let a periodic poll supersede an active confirmation refresh", async () => {
+    vi.useFakeTimers();
+    let finishRefresh!: (value: typeof meeting) => void;
+    const pendingRefresh = new Promise<typeof meeting>(resolve => { finishRefresh = resolve; });
+    mocks.state.mockResolvedValueOnce(meeting).mockReturnValueOnce(pendingRefresh);
+    mocks.confirmHostJoin.mockResolvedValueOnce({ confirmed: true });
+    await act(async () => { render(<QuickMeetingHostPage />); });
+    expect(mocks.confirmPresence).toBeDefined();
+
+    await act(async () => { await mocks.confirmPresence!(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(mocks.state).toHaveBeenCalledTimes(2);
+    await act(async () => { finishRefresh({ ...meeting, status: "ended" }); });
+    expect(screen.getByText("This Quick Meeting has ended")).toBeInTheDocument();
+  });
+
   it("allows confirmed media to proceed while the roster refresh is still pending", async () => {
     let finishRefresh!: (value: typeof meeting) => void;
     const pendingRefresh = new Promise<typeof meeting>(resolve => { finishRefresh = resolve; });

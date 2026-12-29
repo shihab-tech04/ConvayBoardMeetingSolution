@@ -92,25 +92,55 @@ export function QuickMeetingHostPage() {
   const [confirmation, setConfirmation] = useState<{ title: string; message: string; label: string; action: () => void } | null>(null);
   const [participants, setParticipants] = useState<Array<{ identity: string; name: string; isLocal: boolean }>>([]);
   const stateRequest = useRef(0);
+  const stateControllers = useRef(new Set<AbortController>());
 
   const refreshState = useCallback(async () => {
     if (!quickMeetingId) return;
     const current = ++stateRequest.current;
+    const controller = new AbortController();
+    stateControllers.current.add(controller);
+    let timeout: number | undefined;
+    let timedOut = false;
     try {
-      const state = await quickMeetingApi.state(quickMeetingId);
+      const state = await Promise.race([
+        quickMeetingApi.state(quickMeetingId, controller.signal),
+        new Promise<never>((_resolve, reject) => {
+          timeout = window.setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+            reject(new Error("Meeting status could not be refreshed. Try again."));
+          }, 15_000);
+        }),
+      ]);
       if (stateRequest.current === current) {
         setMeeting(state);
         if (state.status === "ended" || !state.shareLink?.available) setShareUrl("");
       }
     } catch (cause) {
-      if (stateRequest.current === current) setError(displayError(cause, "Meeting status could not be refreshed."));
+      if (stateRequest.current === current) setError(timedOut
+        ? "Meeting status could not be refreshed. Try again."
+        : displayError(cause, "Meeting status could not be refreshed."));
+    } finally {
+      if (timeout !== undefined) window.clearTimeout(timeout);
+      stateControllers.current.delete(controller);
     }
   }, [quickMeetingId]);
 
   useEffect(() => {
-    void refreshState();
-    const timer = window.setInterval(() => { void refreshState(); }, 5000);
-    return () => { window.clearInterval(timer); stateRequest.current++; };
+    let stopped = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      if (stateControllers.current.size === 0) await refreshState();
+      if (!stopped) timer = window.setTimeout(() => { void poll(); }, 5000);
+    };
+    void poll();
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      stateRequest.current++;
+      for (const controller of stateControllers.current) controller.abort();
+      stateControllers.current.clear();
+    };
   }, [refreshState]);
 
   const requestAdmission = useCallback((id: string) => quickMeetingApi.hostJoin(id), []);
