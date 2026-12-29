@@ -50,11 +50,12 @@ async function parseResponse(response: Response): Promise<Json> {
   return body;
 }
 
-async function hostCall<T>(action: string, payload: Json = {}): Promise<T> {
+async function hostCall<T>(action: string, payload: Json = {}, signal?: AbortSignal): Promise<T> {
   const response = await convayAuth.authenticatedRequest("/functions/v1/convay-quick-meeting", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action, ...payload }),
+    signal,
   });
   return await parseResponse(response) as T;
 }
@@ -77,8 +78,8 @@ export const quickMeetingApi = {
   create(title?: string, requestId?: string) {
     return hostCall<QuickMeetingCreated>("create", { ...(title ? { title } : {}), ...(requestId ? { requestId } : {}) });
   },
-  state(meetingId: string) {
-    return hostCall<QuickMeetingState>("state", { meetingId });
+  state(meetingId: string, signal?: AbortSignal) {
+    return hostCall<QuickMeetingState>("state", { meetingId }, signal);
   },
   hostJoin(meetingId: string) {
     return hostCall<QuickRoomAdmission>("host-join", { meetingId });
