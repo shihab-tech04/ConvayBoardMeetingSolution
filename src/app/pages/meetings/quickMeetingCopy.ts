@@ -94,6 +94,8 @@ const bn: Record<string, string> = {
   "Guest admission": "অতিথির প্রবেশ",
   "Paused": "স্থগিত",
   "Open": "খোলা",
+  "Closed": "বন্ধ",
+  "Guest admission is closed because the meeting has ended.": "সভা শেষ হওয়ায় অতিথির প্রবেশ বন্ধ রয়েছে।",
   "Pause new joins while allowing current guests to reconnect.": "বর্তমান অতিথিদের পুনরায় যোগ দেওয়ার সুযোগ রেখে নতুন প্রবেশ স্থগিত করুন।",
   "Pause new guests": "নতুন অতিথি স্থগিত করুন",
   "Allow new guests": "নতুন অতিথির অনুমতি দিন",

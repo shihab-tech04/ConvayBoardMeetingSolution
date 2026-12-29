@@ -21,5 +21,7 @@ describe("Quick Meeting launch access and language", () => {
     expect(quickMeetingText("Start Quick Meeting", "bn")).toBe("দ্রুত সভা শুরু করুন");
     expect(quickMeetingText("Remove {name}", "bn", { name: "নিলা" })).toBe("নিলা-কে সরিয়ে দিন");
     expect(quickMeetingText("Remove {name}", "en", { name: "Nila" })).toBe("Remove Nila");
+    expect(quickMeetingText("Closed", "bn")).toBe("বন্ধ");
+    expect(quickMeetingText("Guest admission is closed because the meeting has ended.", "bn")).not.toBe("Guest admission is closed because the meeting has ended.");
   });
 });

@@ -243,6 +243,7 @@ export function QuickMeetingHostPage() {
   }, [navigate]);
 
   if (!quickMeetingId) return <section className="table-page" role="alert"><h1>{t("Quick Meeting unavailable")}</h1></section>;
+  const meetingEnded = meeting?.status === "ended";
 
   return <FullScreenWorkspaceShell open title={t("Quick Meeting")} onClose={onClose} confirmOnClose={t("Leave this Quick Meeting? It will remain open for other participants.")}>
     <div className="qm-workspace">
@@ -277,24 +278,26 @@ export function QuickMeetingHostPage() {
 
         <aside className="qm-host-panel" aria-label={t("Quick meeting sharing and participants")}>
           <section className="qm-panel-card" style={cardStyle}>
-            <div className="qm-panel-heading"><h2><Link2 size={17} /> {t("Guest link")}</h2><span>{t(meeting?.shareLink?.available || shareUrl ? "Active" : "Unavailable")}</span></div>
-            <p>{t("Anyone with this link can join as a guest. Convay sign-in is not required.")}</p>
-            {shareUrl ? <>
-              <label className="qm-sr-only" htmlFor="qm-share-link">{t("Quick Meeting guest link")}</label>
-              <input id="qm-share-link" className="qm-input qm-input--link" readOnly value={shareUrl} onFocus={event => event.currentTarget.select()} />
-              <div className="qm-link-actions">
-                <SecondaryButton leadingIcon={Copy} onClick={() => void copyLink()}>{t(copyLabel)}</SecondaryButton>
-                <SecondaryButton leadingIcon={Link2} onClick={() => void shareLink()}>{t("Share")}</SecondaryButton>
+            <div className="qm-panel-heading"><h2><Link2 size={17} /> {t("Guest link")}</h2><span>{t(!meetingEnded && (meeting?.shareLink?.available || shareUrl) ? "Active" : "Unavailable")}</span></div>
+            {meetingEnded ? <p>{t("Guest links are no longer valid.")}</p> : <>
+              <p>{t("Anyone with this link can join as a guest. Convay sign-in is not required.")}</p>
+              {shareUrl ? <>
+                <label className="qm-sr-only" htmlFor="qm-share-link">{t("Quick Meeting guest link")}</label>
+                <input id="qm-share-link" className="qm-input qm-input--link" readOnly value={shareUrl} onFocus={event => event.currentTarget.select()} />
+                <div className="qm-link-actions">
+                  <SecondaryButton leadingIcon={Copy} onClick={() => void copyLink()}>{t(copyLabel)}</SecondaryButton>
+                  <SecondaryButton leadingIcon={Link2} onClick={() => void shareLink()}>{t("Share")}</SecondaryButton>
+                </div>
+              </> : <p className="qm-muted">{t("The original link is never stored in readable form. Create a new link to share it again.")}</p>}
+              <div className="qm-link-actions qm-link-actions--manage">
+                <SecondaryButton leadingIcon={RotateCcw} disabled={busy || meeting?.status !== "active"} onClick={() => {
+                  if (shareUrl || meeting?.shareLink?.available) setConfirmation({ title: "Replace guest link?", message: "The previous link will stop working and its guests will be disconnected.", label: "Replace link", action: () => void rotateLink() });
+                  else void rotateLink();
+                }}>{t(shareUrl || meeting?.shareLink?.available ? "Replace link" : "Create link")}</SecondaryButton>
+                <SecondaryButton leadingIcon={ShieldOff} disabled={busy || meeting?.status !== "active" || (!shareUrl && !meeting?.shareLink?.available)} onClick={() => setConfirmation({ title: "Revoke guest link?", message: "The link will stop working and guests who joined through it will be disconnected.", label: "Revoke link", action: () => void revokeLink() })}>{t("Revoke")}</SecondaryButton>
               </div>
-            </> : <p className="qm-muted">{t("The original link is never stored in readable form. Create a new link to share it again.")}</p>}
-            <div className="qm-link-actions qm-link-actions--manage">
-              <SecondaryButton leadingIcon={RotateCcw} disabled={busy || meeting?.status !== "active"} onClick={() => {
-                if (shareUrl || meeting?.shareLink?.available) setConfirmation({ title: "Replace guest link?", message: "The previous link will stop working and its guests will be disconnected.", label: "Replace link", action: () => void rotateLink() });
-                else void rotateLink();
-              }}>{t(shareUrl || meeting?.shareLink?.available ? "Replace link" : "Create link")}</SecondaryButton>
-              <SecondaryButton leadingIcon={ShieldOff} disabled={busy || meeting?.status !== "active" || (!shareUrl && !meeting?.shareLink?.available)} onClick={() => setConfirmation({ title: "Revoke guest link?", message: "The link will stop working and guests who joined through it will be disconnected.", label: "Revoke link", action: () => void revokeLink() })}>{t("Revoke")}</SecondaryButton>
-            </div>
-            {meeting?.shareLink && <p className="qm-expiry">{t("Link expires {date}", { date: new Date(meeting.shareLink.expiresAt).toLocaleString() })}</p>}
+              {meeting?.shareLink && <p className="qm-expiry">{t("Link expires {date}", { date: new Date(meeting.shareLink.expiresAt).toLocaleString() })}</p>}
+            </>}
           </section>
 
           <section className="qm-panel-card" style={cardStyle}>
@@ -311,9 +314,11 @@ export function QuickMeetingHostPage() {
           </section>
 
           <section className="qm-panel-card" style={cardStyle}>
-            <div className="qm-panel-heading"><h2><Lock size={17} /> {t("Guest admission")}</h2><span>{t(meeting?.admissionLocked ? "Paused" : "Open")}</span></div>
-            <p>{t("Pause new joins while allowing current guests to reconnect.")}</p>
-            <SecondaryButton leadingIcon={meeting?.admissionLocked ? Unlock : Lock} disabled={busy || meeting?.status !== "active"} onClick={() => void setLocked(!meeting?.admissionLocked)}>{t(meeting?.admissionLocked ? "Allow new guests" : "Pause new guests")}</SecondaryButton>
+            <div className="qm-panel-heading"><h2><Lock size={17} /> {t("Guest admission")}</h2><span>{t(meetingEnded ? "Closed" : meeting?.admissionLocked ? "Paused" : "Open")}</span></div>
+            {meetingEnded ? <p>{t("Guest admission is closed because the meeting has ended.")}</p> : <>
+              <p>{t("Pause new joins while allowing current guests to reconnect.")}</p>
+              <SecondaryButton leadingIcon={meeting?.admissionLocked ? Unlock : Lock} disabled={busy || meeting?.status !== "active"} onClick={() => void setLocked(!meeting?.admissionLocked)}>{t(meeting?.admissionLocked ? "Allow new guests" : "Pause new guests")}</SecondaryButton>
+            </>}
           </section>
 
           <section className="qm-end-panel">
