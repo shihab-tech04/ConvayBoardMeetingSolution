@@ -739,6 +739,8 @@ describe("Rev25 P0 — C01/C02 Authoritative Draft Register (draft_list)", () =>
     mockRegisterState.agendas = [approvedLegacy, staleRegistryStudioDraft];
 
     let draftListMode: "many" | "empty" | "forbidden" = "many";
+    let releaseFirstRead!: () => void;
+    const firstRead = new Promise<void>((resolve) => { releaseFirstRead = resolve; });
     const draftReadCalls: string[] = [];
     const draftListQueries: Array<{ query: string; limit: number; offset: number }> = [];
 
@@ -753,6 +755,7 @@ describe("Rev25 P0 — C01/C02 Authoritative Draft Register (draft_list)", () =>
             limit: Number(args.limit ?? 10),
             offset: Number(args.offset ?? 0),
           });
+          await firstRead;
           if (draftListMode === "forbidden") {
             return {
               ok: false,
@@ -859,6 +862,15 @@ describe("Rev25 P0 — C01/C02 Authoritative Draft Register (draft_list)", () =>
       </Provider>,
     );
 
+    // While the first authoritative reply is withheld, no false zero, empty
+    // result, or generic draft is rendered.
+    await waitFor(() => expect(draftListQueries.length).toBeGreaterThan(0));
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(screen.queryByText("No parent agendas found.")).toBeNull();
+    expect(screen.queryByText("0 parent agendas")).toBeNull();
+    expect(screen.queryByText("LEAKED GENERIC REGISTRY DRAFT")).toBeNull();
+    releaseFirstRead();
+
     // 1. Authoritative draft_list rows + approved legacy row rendered; generic stale Studio draft excluded
     await waitFor(() => {
       expect(screen.getAllByText("Authoritative Q1 Treasury Draft").length).toBeGreaterThan(0);
@@ -872,8 +884,13 @@ describe("Rev25 P0 — C01/C02 Authoritative Draft Register (draft_list)", () =>
     // 2. Search forwards query to draft_list
     const searchInput = screen.getByPlaceholderText(/search agendas/i);
     fireEvent.change(searchInput, { target: { value: "AUD-2026" } });
+    // The search debounce must not show an empty result before SQL answers.
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(screen.queryByText("No agendas match your search or filters.")).toBeNull();
     await waitFor(() => {
       expect(draftListQueries.some((q) => q.query === "AUD-2026")).toBe(true);
+      expect(screen.getAllByText("Authoritative Audit Charter Draft").length).toBeGreaterThan(0);
+      expect(screen.queryByText("Authoritative Q1 Treasury Draft")).toBeNull();
     });
     fireEvent.change(searchInput, { target: { value: "" } });
     await waitFor(() => {
@@ -912,6 +929,16 @@ describe("Rev25 P0 — C01/C02 Authoritative Draft Register (draft_list)", () =>
     });
     expect(screen.queryByText("Authoritative Q1 Treasury Draft")).toBeNull();
     expect(screen.queryByText("LEAKED GENERIC REGISTRY DRAFT")).toBeNull();
+    expect(screen.queryByText("0 parent agendas")).toBeNull();
+    expect(screen.queryByText("No parent agendas found.")).toBeNull();
+    // Retry with an actual empty SQL result, not an unresolved read.
+    mockRegisterState.agendas = [];
+    draftListMode = "empty";
+    fireEvent.click(screen.getByText("Retry loading drafts"));
+    await waitFor(() => {
+      expect(screen.getAllByText("No parent agendas found.").length).toBeGreaterThan(0);
+      expect(screen.getByText("0 parent agendas")).toBeTruthy();
+    });
   });
 });
 
