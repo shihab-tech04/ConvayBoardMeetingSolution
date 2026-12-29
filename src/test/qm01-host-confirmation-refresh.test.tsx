@@ -1,10 +1,11 @@
 import React from "react";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   state: vi.fn(),
   confirmHostJoin: vi.fn(),
+  end: vi.fn(),
   confirmPresence: undefined as undefined | (() => Promise<void>),
 }));
 
@@ -17,6 +18,7 @@ vi.mock("../app/services/quickMeetingApi", () => ({
   quickMeetingApi: {
     state: mocks.state,
     confirmHostJoin: mocks.confirmHostJoin,
+    end: mocks.end,
     hostJoin: vi.fn(),
     hostLeave: vi.fn(),
   },
@@ -58,6 +60,40 @@ afterEach(() => {
 });
 
 describe("Quick Meeting host confirmation", () => {
+  it("closes the link and admission displays as soon as the meeting ends", async () => {
+    const activeMeeting = {
+      ...meeting,
+      shareLink: { available: true, expiresAt: "2026-12-30T00:00:00.000Z" },
+    };
+    let finishRefresh!: (value: typeof activeMeeting) => void;
+    const pendingRefresh = new Promise<typeof activeMeeting>(resolve => { finishRefresh = resolve; });
+    mocks.state.mockResolvedValueOnce(activeMeeting).mockReturnValueOnce(pendingRefresh);
+    mocks.end.mockResolvedValueOnce({ ended: true, cleanupConfirmed: true });
+
+    render(<QuickMeetingHostPage />);
+    const linkPanel = (await screen.findByRole("heading", { name: "Guest link" })).closest("section")!;
+    const admissionPanel = screen.getByRole("heading", { name: "Guest admission" }).closest("section")!;
+    await waitFor(() => expect(within(linkPanel).getByText("Active")).toBeInTheDocument());
+    expect(within(admissionPanel).getByText("Open")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "End meeting for everyone" }));
+    fireEvent.click(screen.getByRole("button", { name: "End meeting", exact: true }));
+    try {
+      await screen.findByRole("heading", { name: "This Quick Meeting has ended" });
+      expect(within(linkPanel).getByText("Unavailable")).toBeInTheDocument();
+      expect(within(linkPanel).getByText("Guest links are no longer valid.")).toBeInTheDocument();
+      expect(within(linkPanel).queryByText(/Anyone with this link can join/)).not.toBeInTheDocument();
+      expect(within(linkPanel).queryByText(/Create a new link to share it again/)).not.toBeInTheDocument();
+      expect(within(linkPanel).queryByRole("button", { name: "Replace link" })).not.toBeInTheDocument();
+      expect(within(linkPanel).queryByText(/Link expires/)).not.toBeInTheDocument();
+      expect(within(admissionPanel).getByText("Closed")).toBeInTheDocument();
+      expect(within(admissionPanel).getByText("Guest admission is closed because the meeting has ended.")).toBeInTheDocument();
+      expect(within(admissionPanel).queryByText("Open")).not.toBeInTheDocument();
+    } finally {
+      await act(async () => { finishRefresh({ ...activeMeeting, status: "ended" }); });
+    }
+  });
+
   it("shows a slow meeting read instead of replacing it with another poll", async () => {
     vi.useFakeTimers();
     let finishRead!: (value: typeof meeting) => void;
