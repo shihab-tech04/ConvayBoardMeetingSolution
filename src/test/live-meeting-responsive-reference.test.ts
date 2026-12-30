@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 // This contract protects the approved desktop layout and the owner-supplied
 // mobile adaptation without replacing the current LiveKit/SQL meeting engine.
 const source = readFileSync("src/app/pages/meetings/LiveMeetingWorkspace.tsx", "utf8");
+const shell = readFileSync("src/app/pages/meetings/UniversalLiveMeetingShell.tsx", "utf8");
+const chat = readFileSync("src/app/pages/meetings/LiveChatPanel.tsx", "utf8");
 const css = readFileSync("src/styles/live-meeting-responsive.css", "utf8");
 
 describe("Live Meeting responsive reference adaptation", () => {
@@ -17,18 +19,19 @@ describe("Live Meeting responsive reference adaptation", () => {
   });
 
   it("loads a scoped responsive stylesheet without altering other product screens", () => {
-    expect(source).toContain('import "../../../styles/live-meeting-responsive.css"');
+    expect(shell).toContain('import "../../../styles/live-meeting-responsive.css"');
     expect(css).toContain(".convay-live-root");
     expect(css).not.toMatch(/(^|\n)\s*(body|html|button|input)\s*\{/);
-    expect(source).toContain('className="convay-live-root"');
+    expect(shell).toContain('className="convay-live-root"');
+    expect(source).toContain('<UniversalLiveMeetingShell');
   });
 
   it("defaults mobile board controls to closed and restores them on viewport change", () => {
     expect(source).toContain('window.matchMedia("(max-width: 767px)")');
     expect(source).toContain('typeof window.matchMedia !== "function"');
     expect(source).toContain('query.addEventListener("change", onViewportChange)');
-    expect(source).toContain('aria-expanded={panelOpen}');
-    expect(source).toContain('aria-label="Close board controls"');
+    expect(shell).toContain('aria-expanded={panelOpen}');
+    expect(shell).toContain('aria-label="Close panel"');
     expect(source).toContain('event.key === "Escape"');
     expect(source).toContain('event.stopImmediatePropagation()');
     expect(source).toContain('closeOnEscape, { capture: true }');
@@ -47,10 +50,12 @@ describe("Live Meeting responsive reference adaptation", () => {
   });
 
   it("has an accessible mobile board panel, scrollable controls and visible Leave action", () => {
-    expect(source).toContain('role="tablist"');
-    expect(source).toContain('role="tab" aria-selected={panelTab === tab.id}');
-    expect(source).toContain('className="convay-live-sidebar"');
-    expect(source).toContain('className="convay-live-dock"');
+    expect(shell).toContain('role="tablist"');
+    expect(shell).toContain('role="tab"');
+    expect(shell).toContain('aria-selected={isActive}');
+    expect(shell).toContain('className="convay-live-sidebar"');
+    expect(shell).toContain('convay-live-dock');
+    expect(shell).toContain("dockLeaveButton");
     expect(source).toContain('className="convay-live-leave"');
     expect(css).toContain(".convay-live-sidebar-tabs");
     expect(css).toContain("touch-action: pan-x");
@@ -59,9 +64,10 @@ describe("Live Meeting responsive reference adaptation", () => {
   });
 
   it("keeps chat and reactions reachable on mobile instead of fixed desktop geometry", () => {
-    expect(source).toContain('className="convay-live-chat"');
+    expect(chat).toContain('className="convay-live-chat-panel"');
     expect(source).toContain('className="convay-live-reactions"');
-    expect(css).toContain("height: min(55dvh, 420px)");
+    expect(css).toContain("height: min(84dvh, 680px)")
+    expect(css).toContain(".convay-live-chat-panel");
     expect(css).toContain("width: 100% !important");
   });
 });

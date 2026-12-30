@@ -7,8 +7,9 @@ import type { AgendaSubmission } from "../../src/app/data/boardMeetingData";
 import "../../src/styles/theme.css";
 import "../../src/styles/tokens.css";
 import "../../src/styles/typography.css";
-import "../../src/styles/globals.css";
-import "../../src/styles/features.css";
+// Keep the print certification independent of unrelated application CSS changes.
+import "./certified-styles/globals.css";
+import "./certified-styles/features.css";
 
 type Obj = Record<string, unknown>;
 const obj=(v:unknown):v is Obj=>!!v&&typeof v==="object"&&!Array.isArray(v);

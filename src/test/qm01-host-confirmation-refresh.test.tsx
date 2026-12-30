@@ -77,7 +77,7 @@ describe("Quick Meeting host confirmation", () => {
     expect(within(admissionPanel).getByText("Open")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "End meeting for everyone" }));
-    fireEvent.click(screen.getByRole("button", { name: "End meeting", exact: true }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "End meeting for everyone?" })).getByRole("button", { name: "End meeting", exact: true }));
     try {
       await screen.findByRole("heading", { name: "This Quick Meeting has ended" });
       expect(within(linkPanel).getByText("Unavailable")).toBeInTheDocument();

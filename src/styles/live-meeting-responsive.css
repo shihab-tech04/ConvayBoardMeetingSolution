@@ -885,3 +885,8 @@
   color: var(--color-text-on-primary, #ffffff);
   font-weight: 700;
 }
+/* Keep the workspace tab strip horizontally scrollable on touch devices. */
+.convay-live-root .convay-live-sidebar-tabs {
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+}

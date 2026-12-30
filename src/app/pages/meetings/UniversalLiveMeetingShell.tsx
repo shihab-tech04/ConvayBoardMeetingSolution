@@ -405,6 +405,7 @@ export function UniversalLiveMeetingShell({
                   className={`clw-btn clw-btn--secondary clw-btn--xs convay-live-board-trigger${panelOpen ? " is-active" : ""}`}
                   onClick={() => onPanelOpenChange(!panelOpen)}
                   aria-label={panelOpen ? "Hide workspace panel" : "Show workspace panel"}
+                  aria-expanded={panelOpen}
                   style={{ marginLeft: "auto" }}
                 >
                   {panelOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}

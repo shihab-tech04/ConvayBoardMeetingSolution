@@ -31,10 +31,10 @@ describe("Quick Meeting guest view controls", () => {
     fireEvent.change(await screen.findByLabelText("Your name"), { target: { value: "Guest User" } });
     fireEvent.click(screen.getByRole("button", { name: "Join meeting" }));
     expect(await screen.findByText("Guest media workspace")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Gallery" })).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(screen.getByRole("button", { name: "Speaker" }));
+    expect(screen.getByRole("tab", { name: "Gallery" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "Speaker" }));
     await waitFor(() => expect(mocks.media).toHaveBeenLastCalledWith(expect.objectContaining({ layout: "speaker", meetingId: "quick-guest" })));
-    expect(screen.getByRole("button", { name: "Speaker" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "Leave meeting" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Speaker" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "Leave", exact: true })).toBeInTheDocument();
   });
 });

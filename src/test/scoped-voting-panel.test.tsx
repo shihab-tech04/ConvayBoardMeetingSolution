@@ -22,16 +22,16 @@ describe("Scoped voting panel", () => {
   it("fails closed when the authoritative workspace is unavailable", () => {
     render(panel(base));
     expect(screen.getByRole("status").textContent).toContain("Authoritative voting session unavailable");
-    expect(screen.queryByRole("button", { name: "+ Motion" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "+ Vote" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Motion" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open Vote" })).toBeNull();
   });
 
   it("prevents motion and vote creation without confirmed quorum", () => {
     const workspace = { quorumMet: false, eligibleAgendaIds: ["agenda-1"], motions: [], rounds: [], policies: [], canManage: true };
     render(panel({ ...base, workspace }));
     expect(screen.getByText(/Voting requires server-confirmed quorum/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "+ Motion" }).hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "+ Vote" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Motion" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Open Vote" }).hasAttribute("disabled")).toBe(true);
   });
 
   it("does not enable ballot choices when the server denies casting", () => {

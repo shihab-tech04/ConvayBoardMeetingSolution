@@ -59,8 +59,8 @@ describe("LM-19 role-restricted real-media controls", () => {
     expect(workspace).toContain('micOn={canPublishMedia && myMicOn}');
     expect(workspace).toContain('camOn={canPublishMedia && myCamOn}');
     expect(workspace).toContain('sharing={canPublishMedia && shareRequested}');
-    expect(workspace).toContain('{canPublishMedia && <DockButton active={myMicOn}');
-    expect(workspace).toContain('{canPublishMedia && <DockButton active={myCamOn}');
+    expect(workspace).toMatch(/\{canPublishMedia && \(\s*<DockButton active=\{myMicOn\}/);
+    expect(workspace).toMatch(/\{canPublishMedia && \(\s*<DockButton active=\{myCamOn\}/);
     expect(workspace).toContain('!canPublishMedia && <span role="status"');
   });
 });
