@@ -40,21 +40,6 @@ const darkStageCardStyle: CSSProperties = {
   boxShadow: "0 16px 36px rgba(2, 6, 23, 0.55)",
 };
 
-const darkPanelBtnStyle: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  gap: "0.38rem",
-  minHeight: 36,
-  padding: "0.42rem 0.78rem",
-  borderRadius: 8,
-  border: "1px solid #334155",
-  background: "#162236",
-  color: "#e2e8f0",
-  fontSize: "0.76rem",
-  fontWeight: 600,
-  cursor: "pointer",
-};
 
 function displayError(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback;
@@ -308,15 +293,6 @@ export function QuickMeetingHostPage() {
     });
   };
 
-  const openPanelOnTab = (tab: "share" | "participants") => {
-    if (panelOpen && panelTab === tab) {
-      setPanelOpen(false);
-    } else {
-      setPanelTab(tab);
-      setPanelOpen(true);
-    }
-  };
-
   return <FullScreenWorkspaceShell open title={t("Quick Meeting")} onClose={onClose} confirmOnClose={t("Leave this Quick Meeting? It will remain open for other participants.")}>
     <UniversalLiveMeetingShell
       mode="quick-host"
@@ -327,40 +303,17 @@ export function QuickMeetingHostPage() {
       onBack={onClose}
       backAriaLabel={t("Close quick meeting")}
       topBarActions={
-        <>
-          {!meetingEnded && mediaVisible && (
-            <button
-              type="button"
-              onClick={() => setMediaVisible(false)}
-              style={{
-                display: "inline-flex", alignItems: "center", gap: "0.35rem",
-                padding: "0.32rem 0.68rem", borderRadius: 8,
-                border: "1px solid #334155", background: "#162236", color: "#e2e8f0",
-                fontSize: "0.74rem", fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap",
-              }}
-            >
-              <DoorOpen size={14} />
-              <span>{t("Leave")}</span>
-            </button>
-          )}
-          {!meetingEnded && (
-            <button
-              type="button"
-              disabled={busy || meeting?.status !== "active"}
-              onClick={promptEndMeeting}
-              style={{
-                display: "inline-flex", alignItems: "center", gap: "0.35rem",
-                padding: "0.32rem 0.72rem", borderRadius: 8,
-                border: "1px solid rgba(239,68,68,0.5)", background: "rgba(220,38,38,0.9)", color: "#fff",
-                fontSize: "0.74rem", fontWeight: 700, cursor: busy || meeting?.status !== "active" ? "not-allowed" : "pointer",
-                opacity: busy || meeting?.status !== "active" ? 0.55 : 1, whiteSpace: "nowrap",
-              }}
-            >
-              <PhoneOff size={14} />
-              <span>{t("End meeting")}</span>
-            </button>
-          )}
-        </>
+        !meetingEnded ? (
+          <button
+            type="button"
+            className="clw-btn clw-btn--danger clw-btn--sm"
+            disabled={busy || meeting?.status !== "active"}
+            onClick={promptEndMeeting}
+          >
+            <PhoneOff size={14} />
+            <span>{t("End meeting")}</span>
+          </button>
+        ) : undefined
       }
       viewOptions={canControlMedia ? [
         { id: "speaker", label: t("Speaker") },
@@ -454,24 +407,6 @@ export function QuickMeetingHostPage() {
           >
             {sharing ? <MonitorOff size={18} /> : <Monitor size={18} />}
           </MeetingDockButton>
-          <MeetingDockButton
-            active={panelOpen && panelTab === "share"}
-            pressed={panelOpen && panelTab === "share"}
-            onClick={() => openPanelOnTab("share")}
-            ariaLabel={t("Guest link")}
-            label={t("Guest link")}
-          >
-            <Link2 size={18} />
-          </MeetingDockButton>
-          <MeetingDockButton
-            active={panelOpen && panelTab === "participants"}
-            pressed={panelOpen && panelTab === "participants"}
-            onClick={() => openPanelOnTab("participants")}
-            ariaLabel={t("Participants")}
-            label={`${t("Participants")} (${onlineCount})`}
-          >
-            <Users size={18} />
-          </MeetingDockButton>
         </>
       }
       dockLeaveButton={
@@ -480,11 +415,6 @@ export function QuickMeetingHostPage() {
             type="button"
             className="convay-live-leave"
             onClick={() => setMediaVisible(false)}
-            style={{
-              display: "inline-flex", alignItems: "center", gap: "0.4rem",
-              padding: "0.52rem 1rem", borderRadius: 10, border: "none",
-              background: "#ef4444", color: "#fff", fontSize: "0.78rem", fontWeight: 700, cursor: "pointer",
-            }}
           >
             <PhoneOff size={15} />
             <span>{t("Leave")}</span>
@@ -515,24 +445,15 @@ export function QuickMeetingHostPage() {
           </button>
           <button
             type="button"
-            className={`convay-mobile-dock-btn${panelOpen && panelTab === "share" ? " is-active" : ""}`}
-            onClick={() => openPanelOnTab("share")}
-            aria-label={t("Guest link")}
-          >
-            <span className="convay-mobile-dock-btn__circle"><Link2 size={19} /></span>
-            <span>{t("Link")}</span>
-          </button>
-          <button
-            type="button"
-            className={`convay-mobile-dock-btn${panelOpen && panelTab === "participants" ? " is-active" : ""}`}
-            onClick={() => openPanelOnTab("participants")}
-            aria-label={t("Participants")}
+            className={`convay-mobile-dock-btn${panelOpen ? " is-active" : ""}`}
+            onClick={() => setPanelOpen(v => !v)}
+            aria-label={t("Host Controls")}
           >
             <span className="convay-mobile-dock-btn__circle">
               <Users size={19} />
               {onlineCount > 0 && <span className="convay-mobile-dock-btn__badge">{onlineCount}</span>}
             </span>
-            <span>{t("People")}</span>
+            <span>{t("Host")}</span>
           </button>
           <button
             type="button"
@@ -569,15 +490,6 @@ export function QuickMeetingHostPage() {
           >
             {sharing ? <MonitorOff size={19} /> : <Monitor size={19} />}
             <span>{t(sharing ? "Stop sharing" : "Share screen")}</span>
-          </button>
-          <button
-            type="button"
-            disabled={!shareUrl || meetingEnded}
-            className="convay-mobile-action-tile"
-            onClick={() => { void copyLink(); setMobileOverflowOpen(false); }}
-          >
-            <Copy size={19} />
-            <span>{t(copyLabel)}</span>
           </button>
           <button
             type="button"
@@ -639,11 +551,11 @@ export function QuickMeetingHostPage() {
                         value={shareUrl}
                         onFocus={event => event.currentTarget.select()}
                       />
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.45rem" }}>
-                        <button type="button" style={darkPanelBtnStyle} onClick={() => void copyLink()}>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "0.45rem" }}>
+                        <button type="button" className="clw-btn clw-btn--secondary clw-btn--sm clw-btn--full" onClick={() => void copyLink()}>
                           <Copy size={14} /> {t(copyLabel)}
                         </button>
-                        <button type="button" style={darkPanelBtnStyle} onClick={() => void shareLink()}>
+                        <button type="button" className="clw-btn clw-btn--secondary clw-btn--sm clw-btn--full" onClick={() => void shareLink()}>
                           <Link2 size={14} /> {t("Share")}
                         </button>
                       </div>
@@ -653,10 +565,10 @@ export function QuickMeetingHostPage() {
                       {t("The original link is never stored in readable form. Create a new link to share it again.")}
                     </p>
                   )}
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.45rem" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "0.45rem" }}>
                     <button
                       type="button"
-                      style={{ ...darkPanelBtnStyle, opacity: busy || meeting?.status !== "active" ? 0.5 : 1 }}
+                      className="clw-btn clw-btn--secondary clw-btn--sm clw-btn--full"
                       disabled={busy || meeting?.status !== "active"}
                       onClick={() => {
                         if (shareUrl || meeting?.shareLink?.available) {
@@ -675,12 +587,7 @@ export function QuickMeetingHostPage() {
                     </button>
                     <button
                       type="button"
-                      style={{
-                        ...darkPanelBtnStyle,
-                        borderColor: "rgba(239,68,68,0.4)",
-                        color: "#fca5a5",
-                        opacity: busy || meeting?.status !== "active" || (!shareUrl && !meeting?.shareLink?.available) ? 0.45 : 1,
-                      }}
+                      className="clw-btn clw-btn--danger-subtle clw-btn--sm clw-btn--full"
                       disabled={busy || meeting?.status !== "active" || (!shareUrl && !meeting?.shareLink?.available)}
                       onClick={() => setConfirmation({
                         title: "Revoke guest link?",
@@ -725,7 +632,7 @@ export function QuickMeetingHostPage() {
                   </p>
                   <button
                     type="button"
-                    style={{ ...darkPanelBtnStyle, width: "100%", opacity: busy || meeting?.status !== "active" ? 0.5 : 1 }}
+                    className="clw-btn clw-btn--secondary clw-btn--sm clw-btn--full"
                     disabled={busy || meeting?.status !== "active"}
                     onClick={() => void setLocked(!meeting?.admissionLocked)}
                   >
@@ -739,16 +646,9 @@ export function QuickMeetingHostPage() {
             <section style={{ marginTop: "auto", paddingTop: "0.25rem" }}>
               <button
                 type="button"
+                className="clw-btn clw-btn--danger clw-btn--md clw-btn--full"
                 disabled={busy || meeting?.status !== "active"}
                 onClick={promptEndMeeting}
-                style={{
-                  width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "0.45rem",
-                  minHeight: 42, padding: "0.55rem 0.9rem", borderRadius: 10,
-                  border: "1px solid rgba(239,68,68,0.5)", background: "rgba(220,38,38,0.92)", color: "#fff",
-                  fontSize: "0.8rem", fontWeight: 700,
-                  cursor: busy || meeting?.status !== "active" ? "not-allowed" : "pointer",
-                  opacity: busy || meeting?.status !== "active" ? 0.5 : 1,
-                }}
               >
                 <PhoneOff size={15} />
                 <span>{t(busy ? "Saving…" : "End meeting for everyone")}</span>
@@ -795,6 +695,7 @@ export function QuickMeetingHostPage() {
                     {person.participantKind === "guest" && person.online && (
                       <button
                         type="button"
+                        className="clw-btn clw-btn--danger-subtle clw-btn--xs"
                         onClick={() => setConfirmation({
                           title: "Remove guest?",
                           message: t("Remove {name} from this Quick Meeting?", { name: person.name }),
@@ -802,11 +703,6 @@ export function QuickMeetingHostPage() {
                           action: () => void removeGuest(person.identity, person.name),
                         })}
                         aria-label={t("Remove {name}", { name: person.name })}
-                        style={{
-                          padding: "0.24rem 0.55rem", borderRadius: 7,
-                          border: "1px solid rgba(239,68,68,0.45)", background: "rgba(239,68,68,0.14)",
-                          color: "#fca5a5", fontSize: "0.7rem", fontWeight: 700, cursor: "pointer",
-                        }}
                       >
                         {t("Remove")}
                       </button>
@@ -853,10 +749,8 @@ export function QuickMeetingHostPage() {
                 type="button"
                 aria-label={t("Dismiss message")}
                 onClick={() => { setError(""); setNotice(""); }}
-                style={{
-                  background: "transparent", border: "none", color: "#e2e8f0",
-                  fontSize: "1rem", lineHeight: 1, cursor: "pointer", padding: "0 0.2rem",
-                }}
+                className="clw-btn clw-btn--ghost clw-btn--icon clw-btn--xs"
+                style={{ color: "#e2e8f0", fontSize: "1rem", lineHeight: 1 }}
               >
                 ×
               </button>
@@ -1073,23 +967,8 @@ function QuickMeetingGuestFlow({
           subtitle={`${t("Guest")} · ${displayName}`}
           statusLabel={`${participants.length} ${t("Online")}`}
           statusColor="#22c55e"
-          topBarActions={
-            <button
-              type="button"
-              onClick={leave}
-              style={{
-                display: "inline-flex", alignItems: "center", gap: "0.35rem",
-                padding: "0.32rem 0.72rem", borderRadius: 8,
-                border: "1px solid rgba(239,68,68,0.5)", background: "rgba(220,38,38,0.9)", color: "#fff",
-                fontSize: "0.74rem", fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap",
-              }}
-            >
-              <DoorOpen size={14} />
-              <span>{t("Leave meeting")}</span>
-            </button>
-          }
           alertBanner={error ? (
-            <div role="alert" style={{ padding: "0.5rem 0.9rem", background: "rgba(185,28,28,0.92)", color: "#fff", fontSize: "0.78rem", fontWeight: 600 }}>
+            <div role="alert" className="convay-live-alert-banner">
               {t(error)}
             </div>
           ) : undefined}
@@ -1140,7 +1019,7 @@ function QuickMeetingGuestFlow({
               >
                 {camOn ? <Video size={18} /> : <VideoOff size={18} />}
               </MeetingDockButton>
-              <MeetingDockButton
+          <MeetingDockButton
                 active={sharing}
                 pressed={sharing}
                 onClick={() => setSharing(value => !value)}
@@ -1149,16 +1028,6 @@ function QuickMeetingGuestFlow({
               >
                 {sharing ? <MonitorOff size={18} /> : <Monitor size={18} />}
               </MeetingDockButton>
-              <span
-                style={{
-                  display: "inline-flex", alignItems: "center", gap: "0.35rem",
-                  padding: "0.32rem 0.65rem", borderRadius: 9999,
-                  background: "#162236", border: "1px solid #26364d",
-                  color: "#cbd5e1", fontSize: "0.72rem", fontWeight: 600, whiteSpace: "nowrap",
-                }}
-              >
-                <Users size={14} /> {participants.length} {t("Online")}
-              </span>
             </>
           }
           dockLeaveButton={
@@ -1166,11 +1035,6 @@ function QuickMeetingGuestFlow({
               type="button"
               className="convay-live-leave"
               onClick={leave}
-              style={{
-                display: "inline-flex", alignItems: "center", gap: "0.4rem",
-                padding: "0.52rem 1rem", borderRadius: 10, border: "none",
-                background: "#ef4444", color: "#fff", fontSize: "0.78rem", fontWeight: 700, cursor: "pointer",
-              }}
             >
               <PhoneOff size={15} />
               <span>{t("Leave")}</span>

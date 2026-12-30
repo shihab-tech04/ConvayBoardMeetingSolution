@@ -2320,7 +2320,7 @@ export function Register4ListPage({
         {/* Agenda Summary */}
         <div className="detail-section">
           <h3 className="detail-section__head detail-section__head--static">Agenda Summary</h3>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px 16px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 140px), 1fr))", gap: "8px 16px" }}>
             {[
               ["Child Agendas", children.length],
               ["Total Duration", formatMinutes(totalMin)],

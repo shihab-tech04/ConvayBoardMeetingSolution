@@ -343,7 +343,7 @@ export function DynamicDetailsDrawer({
           <button
             type="button"
             onClick={() => setMoreOpen(v => !v)}
-            style={{ display: "flex", alignItems: "center", gap: "0.35rem", padding: "0.45rem 0.75rem", borderRadius: "var(--radius, 6px)", background: "var(--color-surface)", border: "1px solid var(--color-border)", cursor: "pointer", fontSize: "0.82rem", color: "var(--color-text)", fontWeight: 500 }}
+            className="app-btn app-btn--secondary app-btn--sm"
             aria-haspopup="true"
             aria-expanded={moreOpen}
           >
@@ -390,12 +390,8 @@ export function DynamicDetailsDrawer({
         <button
           type="button"
           onClick={backAction.onClick}
-          style={{
-            display: "inline-flex", alignItems: "center", gap: 6,
-            background: "none", border: "none", cursor: "pointer",
-            fontSize: "0.8rem", color: "var(--color-primary)",
-            padding: "0 0 12px", fontWeight: 500,
-          }}
+          className="app-btn app-btn--tertiary app-btn--xs"
+          style={{ marginBottom: 10 }}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <polyline points="15 18 9 12 15 6" />

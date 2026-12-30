@@ -187,20 +187,7 @@ export function ScopedVotingPanel({
           type="button"
           onClick={refresh}
           disabled={voting.busy}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "0.3rem",
-            padding: "0.28rem 0.55rem",
-            borderRadius: "6px",
-            background: "#1e293b",
-            color: "#cbd5e1",
-            border: "1px solid #334155",
-            fontSize: "0.7rem",
-            fontWeight: 600,
-            cursor: voting.busy ? "wait" : "pointer",
-            whiteSpace: "nowrap",
-          }}
+          className="clw-btn clw-btn--secondary clw-btn--xs"
         >
           <RefreshCw size={11} />
           Refresh
@@ -236,16 +223,7 @@ export function ScopedVotingPanel({
           onClick={async () => {
             if (voting.pending && (await voting.execute(voting.pending))) setModal(null);
           }}
-          style={{
-            padding: "0.45rem 0.75rem",
-            borderRadius: "8px",
-            background: "rgba(245, 158, 11, 0.16)",
-            border: "1px solid rgba(245, 158, 11, 0.4)",
-            color: "#fde68a",
-            fontSize: "0.74rem",
-            fontWeight: 600,
-            cursor: voting.busy || !ws ? "not-allowed" : "pointer",
-          }}
+          className="clw-btn clw-btn--warning clw-btn--sm clw-btn--full"
         >
           Retry same request
         </button>
@@ -303,7 +281,7 @@ export function ScopedVotingPanel({
           )}
 
           {/* Action bar */}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.45rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "0.45rem" }}>
             <button
               type="button"
               disabled={disabled || !eligible}
@@ -315,21 +293,7 @@ export function ScopedVotingPanel({
                     : "Record a formal motion"
               }
               onClick={() => setModal("motion")}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: "0.35rem",
-                padding: "0.48rem 0.65rem",
-                borderRadius: "8px",
-                background: !disabled && eligible ? "#1e293b" : "#151f30",
-                color: !disabled && eligible ? "#f1f5f9" : "#64748b",
-                border: `1px solid ${!disabled && eligible ? "#475569" : "#263449"}`,
-                fontSize: "0.75rem",
-                fontWeight: 600,
-                cursor: !disabled && eligible ? "pointer" : "not-allowed",
-                whiteSpace: "nowrap",
-              }}
+              className="clw-btn clw-btn--secondary clw-btn--sm clw-btn--full"
             >
               <Plus size={13} />
               Motion
@@ -354,21 +318,7 @@ export function ScopedVotingPanel({
                 setMethod("");
                 setModal("vote");
               }}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: "0.35rem",
-                padding: "0.48rem 0.65rem",
-                borderRadius: "8px",
-                background: canOpenVote ? "var(--color-primary)" : "#151f30",
-                color: canOpenVote ? "var(--color-text-on-primary, #fff)" : "#64748b",
-                border: canOpenVote ? "none" : "1px solid #263449",
-                fontSize: "0.75rem",
-                fontWeight: 600,
-                cursor: canOpenVote ? "pointer" : "not-allowed",
-                whiteSpace: "nowrap",
-              }}
+              className="clw-btn clw-btn--primary clw-btn--sm clw-btn--full"
             >
               <Gavel size={13} />
               Open Vote
@@ -421,18 +371,7 @@ export function ScopedVotingPanel({
                       onClick={() =>
                         void voting.execute({ action: "close", roundId: open.roundId, requestId: newVotingRequestId() })
                       }
-                      style={{
-                        padding: "0.35rem 0.65rem",
-                        borderRadius: "6px",
-                        background: "#15803d",
-                        color: "#f0fdf4",
-                        border: "none",
-                        fontSize: "0.72rem",
-                        fontWeight: 600,
-                        cursor: disabled || !ws.quorumMet ? "not-allowed" : "pointer",
-                        opacity: disabled || !ws.quorumMet ? 0.55 : 1,
-                        whiteSpace: "nowrap",
-                      }}
+                      className="clw-btn clw-btn--success clw-btn--xs"
                     >
                       Close Vote
                     </button>
@@ -440,17 +379,7 @@ export function ScopedVotingPanel({
                       type="button"
                       disabled
                       title="Cancellation policy is not approved"
-                      style={{
-                        padding: "0.35rem 0.5rem",
-                        borderRadius: "6px",
-                        background: "#1e293b",
-                        color: "#64748b",
-                        border: "1px solid #334155",
-                        fontSize: "0.7rem",
-                        fontWeight: 600,
-                        cursor: "not-allowed",
-                        whiteSpace: "nowrap",
-                      }}
+                      className="clw-btn clw-btn--secondary clw-btn--xs"
                     >
                       Cancel
                     </button>
@@ -461,7 +390,7 @@ export function ScopedVotingPanel({
               {/* Tally */}
               {open.for !== undefined && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "0.4rem" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "0.4rem" }}>
                     {(
                       [
                         ["For", open.for ?? 0, "#22c55e"],
@@ -530,9 +459,9 @@ export function ScopedVotingPanel({
                   <span>Your ballot is recorded.</span>
                 </div>
               ) : (
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "0.4rem" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "0.4rem" }}>
                   {(["For", "Against", "Abstain"] as const).map((choice) => {
-                    const accent = choice === "For" ? "#22c55e" : choice === "Against" ? "#ef4444" : "#94a3b8";
+                    const variant = choice === "For" ? "clw-btn--vote-for" : choice === "Against" ? "clw-btn--vote-against" : "clw-btn--vote-abstain";
                     return (
                       <button
                         type="button"
@@ -546,20 +475,7 @@ export function ScopedVotingPanel({
                             requestId: newVotingRequestId(),
                           })
                         }
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          gap: "0.3rem",
-                          padding: "0.52rem 0.4rem",
-                          borderRadius: "8px",
-                          background: disabled || !open.canCast ? "#1e293b" : `${accent}18`,
-                          border: `1px solid ${disabled || !open.canCast ? "#334155" : `${accent}55`}`,
-                          color: disabled || !open.canCast ? "#64748b" : accent,
-                          fontSize: "0.75rem",
-                          fontWeight: 700,
-                          cursor: disabled || !open.canCast ? "not-allowed" : "pointer",
-                        }}
+                        className={`clw-btn clw-btn--sm clw-btn--full ${variant}`}
                       >
                         {choice === "For" ? (
                           <ThumbsUp size={12} />
@@ -622,16 +538,7 @@ export function ScopedVotingPanel({
                   type="button"
                   disabled
                   title="No approved casting-vote policy"
-                  style={{
-                    padding: "0.4rem 0.6rem",
-                    borderRadius: "7px",
-                    background: "#1e293b",
-                    color: "#94a3b8",
-                    border: "1px solid #334155",
-                    fontSize: "0.72rem",
-                    fontWeight: 600,
-                    cursor: "not-allowed",
-                  }}
+                  className="clw-btn clw-btn--secondary clw-btn--sm clw-btn--full"
                 >
                   Chairperson casting vote (policy not configured)
                 </button>
@@ -686,20 +593,7 @@ export function ScopedVotingPanel({
                             setReason("");
                             setModal("reopen");
                           }}
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "0.25rem",
-                            padding: "0.25rem 0.5rem",
-                            borderRadius: "6px",
-                            background: canReopen ? "#334155" : "#151f30",
-                            color: canReopen ? "#e2e8f0" : "#475569",
-                            border: "1px solid #334155",
-                            fontSize: "0.68rem",
-                            fontWeight: 600,
-                            cursor: canReopen ? "pointer" : "not-allowed",
-                            flexShrink: 0,
-                          }}
+                          className="clw-btn clw-btn--secondary clw-btn--xs"
                         >
                           <RotateCcw size={10} />
                           Reopen
@@ -806,16 +700,7 @@ export function ScopedVotingPanel({
                           type="button"
                           disabled
                           title="Seconding is captured on the authoritative motion"
-                          style={{
-                            padding: "0.28rem 0.55rem",
-                            borderRadius: "6px",
-                            background: "#151f30",
-                            color: "#64748b",
-                            border: "1px solid #263449",
-                            fontSize: "0.7rem",
-                            fontWeight: 600,
-                            cursor: "not-allowed",
-                          }}
+                          className="clw-btn clw-btn--secondary clw-btn--xs"
                         >
                           Second
                         </button>
@@ -827,16 +712,7 @@ export function ScopedVotingPanel({
                             setMethod("");
                             setModal("vote");
                           }}
-                          style={{
-                            padding: "0.28rem 0.65rem",
-                            borderRadius: "6px",
-                            background: canPutToVote ? "var(--color-primary)" : "#151f30",
-                            color: canPutToVote ? "var(--color-text-on-primary, #fff)" : "#64748b",
-                            border: canPutToVote ? "none" : "1px solid #263449",
-                            fontSize: "0.7rem",
-                            fontWeight: 600,
-                            cursor: canPutToVote ? "pointer" : "not-allowed",
-                          }}
+                          className="clw-btn clw-btn--primary clw-btn--xs"
                         >
                           Put to Vote
                         </button>

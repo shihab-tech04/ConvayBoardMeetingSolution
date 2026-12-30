@@ -839,7 +839,7 @@ export function AgendaItemContextPanel({
               maxHeight: 240,
               overflowY: "auto",
               display: "grid",
-              gridTemplateColumns: "1fr 1fr",
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 148px), 1fr))",
               gap: 8,
             }}
           >

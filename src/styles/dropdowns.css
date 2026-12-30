@@ -263,6 +263,7 @@
   right: 0;
   width: 22.5rem;
   max-height: calc(100vh - 5.625rem);
+  max-height: calc(100dvh - 5.625rem);
   z-index: var(--z-dropdown);
 }
 

@@ -108,7 +108,7 @@ export function LiveAgendaCommentsPanel({
           <button
             type="button"
             onClick={onPost}
-            style={{ padding: "0.35rem 0.6rem", borderRadius: 6, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.7rem", fontWeight: 600 }}
+            className="clw-btn clw-btn--primary clw-btn--xs"
           >Post</button>
         </div>
       </>
@@ -142,7 +142,8 @@ export function LiveAgendaCommentsPanel({
           type="button"
           onClick={onPost}
           disabled={!inputVal.trim()}
-          style={{ marginTop: "0.35rem", width: "100%", padding: "0.3rem", borderRadius: 5, background: inputVal.trim() ? "var(--color-primary)" : "#334155", color: inputVal.trim() ? "var(--color-text-on-primary, #fff)" : "#94a3b8", border: "none", cursor: inputVal.trim() ? "pointer" : "default", fontSize: "0.7rem", fontWeight: 600 }}
+          className="clw-btn clw-btn--primary clw-btn--xs clw-btn--full"
+          style={{ marginTop: "0.35rem" }}
         >Post</button>
       </div>
     </>
@@ -168,9 +169,9 @@ export function LiveAgendaMotionsSection({
     <button
       type="button"
       onClick={() => onFormPatch({ open: !form.open })}
-      style={{ padding: "0.32rem 0.8rem", borderRadius: 6, background: form.open ? "#334155" : "#f59e0b", color: form.open ? "#94a3b8" : "#0f172a", border: form.open ? "1px solid #475569" : "none", cursor: "pointer", fontSize: "0.72rem", fontWeight: 700 }}
+      className={`clw-btn clw-btn--xs ${form.open ? "clw-btn--secondary" : "clw-btn--warning"}`}
     >
-      {form.open ? "✕ Cancel" : "+ Raise Motion"}
+      {form.open ? "Cancel" : "+ Raise Motion"}
     </button>
   );
 
@@ -200,7 +201,8 @@ export function LiveAgendaMotionsSection({
           });
           onFormPatch({ open: false, text: "", proposedBy: "", secondedBy: "" });
         }}
-        style={{ alignSelf: "flex-end", padding: "0.35rem 1rem", borderRadius: 6, background: "#f59e0b", color: "#0f172a", border: "none", cursor: "pointer", fontSize: "0.75rem", fontWeight: 700 }}
+        className="clw-btn clw-btn--primary clw-btn--sm"
+        style={{ alignSelf: "flex-end" }}
       >Submit Motion</button>
     </div>
   );
@@ -239,15 +241,15 @@ export function LiveAgendaMotionsSection({
             )}
             <div style={{ display: "flex", gap: "0.3rem", flexWrap: "wrap" }}>
               {VOTE_OPTIONS.map(opt => {
-                const col = voteColor(opt);
                 const Icon = opt === "For" ? ThumbsUp : opt === "Against" ? ThumbsDown : Minus;
+                const variant = opt === "For" ? "clw-btn--vote-for" : opt === "Against" ? "clw-btn--vote-against" : "clw-btn--vote-abstain";
                 return (
                   <button
                     type="button"
                     key={opt}
                     disabled={!mOk}
                     onClick={() => onCastVote(m.id, opt)}
-                    style={{ display: "flex", alignItems: "center", gap: "0.2rem", padding: "0.25rem 0.55rem", borderRadius: 5, background: myV === opt ? col : `${col}18`, color: myV === opt ? "#fff" : col, border: `1px solid ${myV === opt ? col : `${col}40`}`, cursor: mOk ? "pointer" : "default", fontSize: "0.65rem", fontWeight: 600, opacity: mOk ? 1 : 0.5 }}
+                    className={`clw-btn clw-btn--xs ${variant}${myV === opt ? " is-selected" : ""}`}
                   >
                     <Icon size={10} /> {opt}
                   </button>
@@ -332,25 +334,20 @@ export function LiveQuickVotePanel({
           <p className="clw-label" style={{ margin: "0 0 0.5rem", color: "#94a3b8" }}>Cast Your Vote</p>
           <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
             {VOTE_OPTIONS.map(opt => {
-              const col = voteColor(opt);
               const Icon = opt === "For" ? ThumbsUp : opt === "Against" ? ThumbsDown : Minus;
               const active = myVote === opt;
+              const variant = opt === "For" ? "clw-btn--vote-for" : opt === "Against" ? "clw-btn--vote-against" : "clw-btn--vote-abstain";
               return (
                 <button
                   type="button"
                   key={opt}
                   disabled={!canVote}
                   onClick={() => onCast(opt)}
-                  style={{
-                    display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.6rem 0.85rem", borderRadius: 8,
-                    background: active ? col : `${col}12`, color: active ? "#fff" : col,
-                    border: `1.5px solid ${active ? col : `${col}35`}`, cursor: canVote ? "pointer" : "not-allowed",
-                    fontSize: "0.82rem", fontWeight: 700, opacity: canVote ? 1 : 0.45, transition: "all 0.15s", width: "100%",
-                  }}
+                  className={`clw-btn clw-btn--md clw-btn--full ${variant}${active ? " is-selected" : ""}`}
                 >
                   <Icon size={15} />
                   <span style={{ flex: 1, textAlign: "left" }}>{opt}</span>
-                  {active && <span style={{ fontSize: "0.65rem", opacity: 0.8 }}>✓ Your vote</span>}
+                  {active && <span style={{ fontSize: "0.68rem", opacity: 0.9 }}>✓ Your vote</span>}
                 </button>
               );
             })}
@@ -514,22 +511,13 @@ export function LiveDocumentsTabPanel({
           Meeting Documents {totalCount > 0 ? `(${totalCount})` : ""}
         </p>
         {activeAgendaKey && totalCount > 0 && (
-          <div style={{ display: "inline-flex", background: "#0b1220", border: "1px solid #1e293b", borderRadius: 7, padding: 2 }}>
+          <div className="clw-segmented">
             {(["all", "agenda"] as const).map(nextScope => (
               <button
                 key={nextScope}
                 type="button"
                 onClick={() => setScope(nextScope)}
-                style={{
-                  padding: "0.2rem 0.48rem",
-                  borderRadius: 5,
-                  border: "none",
-                  cursor: "pointer",
-                  fontSize: "0.66rem",
-                  fontWeight: 600,
-                  background: effectiveScope === nextScope ? "var(--color-primary)" : "transparent",
-                  color: effectiveScope === nextScope ? "var(--color-text-on-primary, #fff)" : "#94a3b8",
-                }}
+                className={`clw-segmented__btn${effectiveScope === nextScope ? " is-active" : ""}`}
               >
                 {nextScope === "all" ? "All" : "Current Agenda"}
               </button>
@@ -591,7 +579,7 @@ export function LiveDocumentsTabPanel({
                 <button
                   type="button"
                   onClick={() => (onOpenResolvedDoc ? onOpenResolvedDoc(entry) : onOpenDoc(entry.doc!))}
-                  style={{ minHeight: 32, padding: "0.25rem 0.65rem", borderRadius: 6, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.7rem", fontWeight: 600, flexShrink: 0 }}
+                  className="clw-btn clw-btn--primary clw-btn--xs"
                 >
                   Open
                 </button>
@@ -613,7 +601,7 @@ export function LiveDocumentsTabPanel({
                   <p style={{ margin: 0, fontSize: "0.78rem", fontWeight: 600, color: "#f1f5f9", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{docName}</p>
                   <p style={{ margin: "0.1rem 0 0", fontSize: "0.67rem", color: "#94a3b8" }}>{doc.doc_type ?? "Document"} · v{doc.version ?? "1.0"} · {doc.confidentiality ?? "Confidential"}</p>
                 </div>
-                <button type="button" onClick={() => onOpenDoc(doc)} style={{ minHeight: 32, padding: "0.25rem 0.65rem", borderRadius: 6, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.7rem", fontWeight: 600, flexShrink: 0 }}>Open</button>
+                <button type="button" onClick={() => onOpenDoc(doc)} className="clw-btn clw-btn--primary clw-btn--xs">Open</button>
               </div>
             );
           })}
@@ -724,18 +712,12 @@ export function LiveDecisionsTabPanel({
       )}
 
       {canCreate && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "0.35rem" }}>
+        <div className="clw-decisions-cta-grid">
           <button
             type="button"
             onClick={onOpenDecision}
             disabled={!quorumMet}
-            style={{
-              minHeight: 34, padding: "0.35rem 0.5rem", borderRadius: 7,
-              background: quorumMet ? "var(--color-primary)" : "#1e293b",
-              color: quorumMet ? "var(--color-text-on-primary, #fff)" : "#64748b",
-              border: quorumMet ? "none" : "1px solid #334155",
-              cursor: quorumMet ? "pointer" : "not-allowed", fontSize: "0.7rem", fontWeight: 700,
-            }}
+            className="clw-btn clw-btn--primary clw-btn--sm clw-btn--full"
           >
             + Decision
           </button>
@@ -743,24 +725,14 @@ export function LiveDecisionsTabPanel({
             type="button"
             onClick={onOpenResolution}
             disabled={!quorumMet}
-            style={{
-              minHeight: 34, padding: "0.35rem 0.5rem", borderRadius: 7,
-              background: quorumMet ? "#1e3a5f" : "#1e293b",
-              color: quorumMet ? "#93c5fd" : "#64748b",
-              border: `1px solid ${quorumMet ? "rgba(96,165,250,0.35)" : "#334155"}`,
-              cursor: quorumMet ? "pointer" : "not-allowed", fontSize: "0.7rem", fontWeight: 700,
-            }}
+            className="clw-btn clw-btn--secondary clw-btn--sm clw-btn--full"
           >
             + Resolution
           </button>
           <button
             type="button"
             onClick={onOpenAction}
-            style={{
-              minHeight: 34, padding: "0.35rem 0.5rem", borderRadius: 7,
-              background: "#1e293b", color: "#e2e8f0",
-              border: "1px solid #334155", cursor: "pointer", fontSize: "0.7rem", fontWeight: 700,
-            }}
+            className="clw-btn clw-btn--secondary clw-btn--sm clw-btn--full"
           >
             + Action
           </button>
@@ -777,25 +749,12 @@ export function LiveDecisionsTabPanel({
                 key={tab.id}
                 type="button"
                 onClick={() => setCategory(tab.id)}
-                style={{
-                  flexShrink: 0,
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "0.3rem",
-                  minHeight: 30,
-                  padding: "0.25rem 0.55rem",
-                  borderRadius: 7,
-                  border: `1px solid ${active ? "var(--color-primary)" : "#26364d"}`,
-                  background: active ? "rgba(59,130,246,0.16)" : "#0f172a",
-                  color: active ? "#f8fafc" : "#94a3b8",
-                  cursor: "pointer",
-                  fontSize: "0.68rem",
-                  fontWeight: active ? 700 : 600,
-                }}
+                className={`clw-filter-chip${active ? " is-active" : ""}`}
+                style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", gap: "0.3rem", minHeight: 28, paddingInline: "0.55rem" }}
               >
                 <span>{tab.label}</span>
                 {tab.count > 0 && (
-                  <span style={{ fontSize: "0.6rem", fontVariantNumeric: "tabular-nums", padding: "0.05rem 0.3rem", borderRadius: 9999, background: active ? "var(--color-primary)" : "#1e293b", color: active ? "#fff" : "#cbd5e1" }}>
+                  <span style={{ fontSize: "0.6rem", fontVariantNumeric: "tabular-nums", padding: "0.05rem 0.3rem", borderRadius: 9999, background: active ? "rgba(255,255,255,0.22)" : "#1e293b", color: active ? "#fff" : "#cbd5e1" }}>
                     {tab.count}
                   </span>
                 )}
@@ -809,18 +768,13 @@ export function LiveDecisionsTabPanel({
             <span style={{ fontSize: "0.66rem", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {effectiveScope === "agenda" && activeAgendaTitle ? `Scoped: ${activeAgendaTitle}` : "Showing all meeting outcomes"}
             </span>
-            <div style={{ display: "inline-flex", background: "#0b1220", border: "1px solid #1e293b", borderRadius: 6, padding: 2, flexShrink: 0 }}>
+            <div className="clw-segmented" style={{ flexShrink: 0 }}>
               {(["all", "agenda"] as const).map(s => (
                 <button
                   key={s}
                   type="button"
                   onClick={() => setAgendaScope(s)}
-                  style={{
-                    padding: "0.14rem 0.42rem", borderRadius: 4, border: "none", cursor: "pointer",
-                    fontSize: "0.62rem", fontWeight: 600,
-                    background: effectiveScope === s ? "#334155" : "transparent",
-                    color: effectiveScope === s ? "#f8fafc" : "#64748b",
-                  }}
+                  className={`clw-segmented__btn${effectiveScope === s ? " is-active" : ""}`}
                 >
                   {s === "all" ? "Meeting" : "Agenda"}
                 </button>
@@ -1030,7 +984,7 @@ export function LiveClosureModal({
             <AlertCircle size={14} /> A vote is still open. Close it before ending the meeting.
           </div>
         )}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", marginBottom: "0.75rem" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 160px), 1fr))", gap: "0.5rem", marginBottom: "0.75rem" }}>
           {summaryRows.map(({ label, value }) => (
             <div key={label} style={{ padding: "0.4rem 0.6rem", borderRadius: 6, background: "var(--muted)", fontSize: "0.75rem" }}>
               <span style={{ color: "var(--muted-foreground)" }}>{label}: </span>

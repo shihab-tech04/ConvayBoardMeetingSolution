@@ -1522,7 +1522,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                       </div>
 
                       {/* Purpose + Presenter in a 2-col grid */}
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "1rem" }}>
                         <div>
                           <AppSelectField
                             id="afm-child-purpose"
@@ -1542,7 +1542,7 @@ export function AgendaFormModal({ open, onClose, agendaId, initialChildId, onSav
                         />
                       </div>
 
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "1rem" }}>
                         <AppSelectField id="afm-child-priority" label="Priority"
                           value={cf.priority} options={Array.from(new Set([...PRIORITIES, cf.priority]))}
                           onChange={v => { setCf(p => ({ ...p, priority: v })); setCDirty(true); }} />

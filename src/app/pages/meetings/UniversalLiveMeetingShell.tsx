@@ -193,20 +193,7 @@ export function UniversalLiveMeetingShell({
             type="button"
             onClick={onBack}
             aria-label={backAriaLabel}
-            className="convay-live-back-btn"
-            style={{
-              background: "rgba(30,41,59,0.7)",
-              border: "1px solid #26364d",
-              borderRadius: 9,
-              color: "#cbd5e1",
-              cursor: "pointer",
-              width: 34,
-              height: 34,
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              flexShrink: 0,
-            }}
+            className="clw-btn clw-btn--secondary clw-btn--icon convay-live-back-btn"
           >
             <ArrowLeft size={16} />
           </button>
@@ -310,22 +297,10 @@ export function UniversalLiveMeetingShell({
             <button
               type="button"
               onClick={quorumChip.onClick}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "0.32rem",
-                fontSize: "0.7rem",
-                fontWeight: 700,
-                padding: "0.24rem 0.6rem",
-                borderRadius: 9999,
-                border: `1px solid ${quorumChip.met ? "rgba(34,197,94,0.38)" : "rgba(245,158,11,0.42)"}`,
-                background: quorumChip.met ? "rgba(34,197,94,0.14)" : "rgba(245,158,11,0.14)",
-                color: quorumChip.met ? "#86efac" : "#fcd34d",
-                cursor: quorumChip.onClick ? "pointer" : "default",
-                whiteSpace: "nowrap",
-              }}
+              className={`clw-header-chip ${quorumChip.met ? "clw-header-chip--met" : "clw-header-chip--unmet"}`}
+              style={{ cursor: quorumChip.onClick ? "pointer" : "default" }}
             >
-              <span style={{ width: 6, height: 6, borderRadius: "50%", background: quorumChip.met ? "#22c55e" : "#f59e0b" }} />
+              <span className="clw-header-chip__dot" style={{ background: quorumChip.met ? "#22c55e" : "#f59e0b" }} />
               {quorumChip.label}
             </button>
           )}
@@ -334,20 +309,7 @@ export function UniversalLiveMeetingShell({
             <button
               type="button"
               onClick={activeVoteAlert.onClick}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "0.35rem",
-                fontSize: "0.72rem",
-                fontWeight: 700,
-                padding: "0.25rem 0.65rem",
-                borderRadius: 9999,
-                background: "#d97706",
-                color: "#fff",
-                border: "none",
-                cursor: "pointer",
-                whiteSpace: "nowrap",
-              }}
+              className="clw-header-chip clw-header-chip--alert"
             >
               <Vote size={13} />
               <span>{activeVoteAlert.label}</span>
@@ -370,44 +332,18 @@ export function UniversalLiveMeetingShell({
               onClick={quorumChip.onClick}
               aria-label={quorumChip.label}
               title={quorumChip.label}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "0.25rem",
-                minHeight: 32,
-                padding: "0.2rem 0.5rem",
-                borderRadius: 9999,
-                border: `1px solid ${quorumChip.met ? "rgba(34,197,94,0.4)" : "rgba(245,158,11,0.45)"}`,
-                background: quorumChip.met ? "rgba(34,197,94,0.16)" : "rgba(245,158,11,0.16)",
-                color: quorumChip.met ? "#86efac" : "#fcd34d",
-                fontSize: "0.64rem",
-                fontWeight: 700,
-                cursor: "pointer",
-                whiteSpace: "nowrap",
-              }}
+              className={`clw-header-chip clw-header-chip--compact ${quorumChip.met ? "clw-header-chip--met" : "clw-header-chip--unmet"}`}
             >
-              <span style={{ width: 6, height: 6, borderRadius: "50%", background: quorumChip.met ? "#22c55e" : "#f59e0b" }} />
+              <span className="clw-header-chip__dot" style={{ background: quorumChip.met ? "#22c55e" : "#f59e0b" }} />
               <span>{quorumChip.met ? "Quorum" : "No Quorum"}</span>
             </button>
           )}
-          {mobileOverflowContent && (
+          {mobileOverflowContent && !mobileDockContent && (
             <button
               type="button"
               onClick={() => setOverflowOpen(true)}
               aria-label={mobileOverflowTitle}
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 10,
-                border: "1px solid #26364d",
-                background: "#162033",
-                color: "#f1f5f9",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                cursor: "pointer",
-                flexShrink: 0,
-              }}
+              className="clw-btn clw-btn--secondary clw-btn--icon"
             >
               <MoreHorizontal size={18} />
             </button>
@@ -438,18 +374,9 @@ export function UniversalLiveMeetingShell({
             >
               {visibleViewOptions.length > 0 && (
                 <div
-                  className="convay-live-view-segmented"
+                  className="convay-live-view-segmented clw-segmented"
                   role="tablist"
                   aria-label="Meeting layout"
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "0.2rem",
-                    background: "#111b2e",
-                    border: "1px solid #1e293b",
-                    borderRadius: 8,
-                    padding: 3,
-                  }}
                 >
                   {visibleViewOptions.map(opt => {
                     const active = activeView === opt.id;
@@ -460,20 +387,7 @@ export function UniversalLiveMeetingShell({
                         role="tab"
                         aria-selected={active}
                         onClick={() => onViewChange?.(opt.id)}
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "0.3rem",
-                          padding: "0.24rem 0.65rem",
-                          borderRadius: 6,
-                          border: "none",
-                          cursor: "pointer",
-                          fontSize: "0.73rem",
-                          fontWeight: active ? 700 : 600,
-                          background: active ? "var(--color-primary)" : "transparent",
-                          color: active ? "var(--color-text-on-primary, #fff)" : "#94a3b8",
-                          transition: "background 0.15s, color 0.15s",
-                        }}
+                        className={`clw-segmented__btn${active ? " is-active" : ""}`}
                       >
                         {opt.icon}
                         <span>{opt.label}</span>
@@ -488,23 +402,10 @@ export function UniversalLiveMeetingShell({
               {hasPanel && onPanelOpenChange && (
                 <button
                   type="button"
-                  className="convay-live-board-trigger"
+                  className={`clw-btn clw-btn--secondary clw-btn--xs convay-live-board-trigger${panelOpen ? " is-active" : ""}`}
                   onClick={() => onPanelOpenChange(!panelOpen)}
                   aria-label={panelOpen ? "Hide workspace panel" : "Show workspace panel"}
-                  style={{
-                    marginLeft: "auto",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "0.35rem",
-                    padding: "0.25rem 0.6rem",
-                    borderRadius: 7,
-                    background: panelOpen ? "rgba(59,130,246,0.14)" : "#111b2e",
-                    border: `1px solid ${panelOpen ? "rgba(59,130,246,0.35)" : "#26364d"}`,
-                    color: panelOpen ? "#93c5fd" : "#cbd5e1",
-                    cursor: "pointer",
-                    fontSize: "0.72rem",
-                    fontWeight: 600,
-                  }}
+                  style={{ marginLeft: "auto" }}
                 >
                   {panelOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
                   <span>{panelOpen ? "Hide Panel" : panelTitle}</span>
@@ -621,8 +522,9 @@ export function UniversalLiveMeetingShell({
                     type="button"
                     aria-label="Close panel"
                     onClick={() => onPanelOpenChange?.(false)}
+                    className="clw-btn clw-btn--secondary clw-btn--icon"
                   >
-                    <X size={18} />
+                    <X size={16} />
                   </button>
                 </div>
               </div>
@@ -651,27 +553,7 @@ export function UniversalLiveMeetingShell({
                       role="tab"
                       aria-selected={isActive}
                       onClick={() => onTabChange?.(tab.id)}
-                      className={isActive ? "is-active" : undefined}
-                      style={{
-                        position: "relative",
-                        flex: "1 0 auto",
-                        minWidth: 48,
-                        padding: "0.52rem 0.28rem",
-                        background: isActive ? "rgba(59,130,246,0.12)" : "transparent",
-                        border: "none",
-                        borderBottom: `2px solid ${isActive ? "var(--color-primary)" : "transparent"}`,
-                        color: isActive ? "#f8fafc" : tab.highlight ? "#fbbf24" : "#94a3b8",
-                        cursor: "pointer",
-                        display: "flex",
-                        flexDirection: "column",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: "0.2rem",
-                        fontSize: "0.62rem",
-                        fontWeight: isActive ? 700 : 600,
-                        whiteSpace: "nowrap",
-                        transition: "color 0.15s, background 0.15s",
-                      }}
+                      className={`clw-panel-tab${isActive ? " is-active" : ""}${tab.highlight ? " is-highlight" : ""}`}
                     >
                       <span style={{ position: "relative", display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
                         {tab.icon}
@@ -750,11 +632,7 @@ export function UniversalLiveMeetingShell({
                 type="button"
                 aria-label="Close controls"
                 onClick={() => setOverflowOpen(false)}
-                style={{
-                  width: 34, height: 34, borderRadius: 9999,
-                  background: "#1e293b", border: "1px solid #334155",
-                  color: "#e2e8f0", display: "inline-flex", alignItems: "center", justifyContent: "center", cursor: "pointer",
-                }}
+                className="clw-btn clw-btn--secondary clw-btn--icon"
               >
                 <X size={16} />
               </button>

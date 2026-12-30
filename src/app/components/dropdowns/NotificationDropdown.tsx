@@ -83,7 +83,7 @@ export function NotificationDropdown({
       aria-label="Notifications"
       aria-modal={isMobile ? true : undefined}
       className={isMobile ? "notification-dropdown notification-dropdown--bottom-sheet" : "notification-dropdown dropdown-enter"}
-      style={isMobile ? undefined : { width: "min(420px, calc(100vw - 32px))", maxHeight: "calc(100vh - 120px)" }}
+      style={isMobile ? undefined : { width: "min(420px, calc(100vw - 32px))", maxHeight: "calc(100dvh - 120px)" }}
     >
       {/* Header */}
       <div className="notification-dropdown__header">

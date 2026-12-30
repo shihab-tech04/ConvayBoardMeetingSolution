@@ -764,3 +764,68 @@
   color: var(--color-error, #dc2626);
 }
 
+@media (max-width: 639px) {
+  .table-page {
+    gap: 0.875rem;
+  }
+  .table-page__header {
+    gap: 0.625rem;
+  }
+  .table-page__title {
+    font-size: 1.25rem;
+    line-height: 1.3;
+  }
+  .table-page__actions {
+    width: 100%;
+    gap: 0.5rem;
+  }
+  .udt__toolbar {
+    padding: 0.75rem 0.875rem;
+    gap: 0.625rem;
+  }
+  .udt__toolbar-right {
+    width: 100%;
+    gap: 0.5rem;
+  }
+  .udt__search-wrap {
+    width: 100%;
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+  .udt__tabs {
+    padding: 0 0.75rem;
+  }
+  .udt__filter-panel,
+  .applied-chips {
+    padding: 0.75rem 0.875rem;
+  }
+  .mobile-table-card-list {
+    padding: 0.75rem;
+    gap: 0.625rem;
+  }
+  .mobile-table-card {
+    padding: 0.875rem;
+    gap: 0.625rem;
+  }
+  .mobile-table-card__footer {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .udt__pagination {
+    padding: 0.75rem 0.875rem;
+  }
+  .pagination {
+    justify-content: center;
+    gap: 0.5rem;
+  }
+  .pagination__controls {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .pagination__btn,
+  .pagination__page {
+    min-width: 2.25rem;
+    height: 2.25rem;
+  }
+}
+

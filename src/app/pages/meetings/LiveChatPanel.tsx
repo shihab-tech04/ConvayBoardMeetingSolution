@@ -93,20 +93,7 @@ export function LiveChatPanel({
               disabled={refreshing}
               title="Refresh chat messages"
               aria-label="Refresh chat messages"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "0.3rem",
-                padding: "0.25rem 0.5rem",
-                borderRadius: "6px",
-                background: "#1e293b",
-                border: "1px solid #334155",
-                color: "#cbd5e1",
-                fontSize: "0.7rem",
-                fontWeight: 600,
-                cursor: refreshing ? "wait" : "pointer",
-                whiteSpace: "nowrap",
-              }}
+              className="clw-btn clw-btn--secondary clw-btn--xs"
             >
               <RefreshCw size={11} />
               Refresh
@@ -119,15 +106,7 @@ export function LiveChatPanel({
           <div
             role="group"
             aria-label="Filter chat by scope"
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr",
-              gap: "0.25rem",
-              padding: "0.18rem",
-              borderRadius: "8px",
-              background: "#0b1322",
-              border: "1px solid #263449",
-            }}
+            className="clw-segmented clw-segmented--grid"
           >
             {(
               [
@@ -144,20 +123,7 @@ export function LiveChatPanel({
                   key={opt.id}
                   type="button"
                   onClick={() => setScope(opt.id)}
-                  style={{
-                    padding: "0.3rem 0.45rem",
-                    borderRadius: "6px",
-                    border: "none",
-                    background: active ? "#1e293b" : "transparent",
-                    color: active ? "#f8fafc" : "#94a3b8",
-                    fontSize: "0.7rem",
-                    fontWeight: active ? 600 : 500,
-                    cursor: "pointer",
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    fontVariantNumeric: "tabular-nums",
-                  }}
+                  className={`clw-segmented__btn${active ? " is-active" : ""}`}
                 >
                   {opt.label}
                 </button>
@@ -353,22 +319,7 @@ export function LiveChatPanel({
             onClick={onSend}
             disabled={isEnded || chatBusy || !chatInput.trim()}
             aria-label="Send chat message"
-            style={{
-              height: 36,
-              padding: "0 0.8rem",
-              borderRadius: "8px",
-              border: "none",
-              background: !isEnded && !chatBusy && chatInput.trim() ? "var(--color-primary)" : "#334155",
-              color: !isEnded && !chatBusy && chatInput.trim() ? "var(--color-text-on-primary, #fff)" : "#94a3b8",
-              fontSize: "0.76rem",
-              fontWeight: 600,
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "0.35rem",
-              cursor: !isEnded && !chatBusy && chatInput.trim() ? "pointer" : "not-allowed",
-              flexShrink: 0,
-              whiteSpace: "nowrap",
-            }}
+            className="clw-btn clw-btn--primary clw-btn--md"
           >
             <Send size={13} />
             {chatBusy ? "Sending…" : "Send"}

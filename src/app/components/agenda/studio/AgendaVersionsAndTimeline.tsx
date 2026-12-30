@@ -351,7 +351,7 @@ export function AgendaVersionsView({
                   <p style={{ display: "flex", alignItems: "center", gap: "0.375rem", marginBottom: "0.25rem", fontSize: "0.75rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>
                     {d.section} · <strong style={{ color: "var(--color-text-primary)", fontSize: "0.8125rem" }}>{d.label}</strong>
                   </p>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.625rem" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "0.625rem" }}>
                     <p style={{ color: "var(--color-text-secondary)", overflowWrap: "anywhere" }}>
                       <strong>Before:</strong> {d.before}
                     </p>

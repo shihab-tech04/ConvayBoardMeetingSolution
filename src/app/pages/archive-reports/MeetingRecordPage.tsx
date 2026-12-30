@@ -174,10 +174,10 @@ export function MeetingRecordPage() {
         </p>
         <button
           type="button"
+          className="app-btn app-btn--primary app-btn--md"
           onClick={() => { void Promise.resolve(meetingReg.refresh?.()).catch(error =>
             toast.error(error instanceof Error ? error.message : "Unable to load the meeting record.")
           ); }}
-          style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}
         >
           Retry Loading
         </button>
@@ -193,7 +193,7 @@ export function MeetingRecordPage() {
         <p style={{ color: "var(--color-muted-foreground)", marginBottom: "1.5rem" }}>
           No meeting record found for ID: {meetingId}
         </p>
-        <button type="button" onClick={() => navigate(-1)} style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}>
+        <button type="button" className="app-btn app-btn--primary app-btn--md" onClick={() => navigate(-1)}>
           Go Back
         </button>
       </div>
@@ -205,7 +205,7 @@ export function MeetingRecordPage() {
   if (entityWorkspace(meeting) === undefined) {
     return <div role="alert"><h2>Meeting workspace unavailable</h2>
       <p>Refresh the authorized meeting record before opening its history.</p>
-      <button type="button" onClick={() => { void Promise.resolve(meetingReg.refresh?.()).catch(() => toast.error("Unable to refresh the meeting.")); }}>Retry loading</button>
+      <button type="button" className="app-btn app-btn--primary app-btn--md" onClick={() => { void Promise.resolve(meetingReg.refresh?.()).catch(() => toast.error("Unable to refresh the meeting.")); }}>Retry loading</button>
     </div>;
   }
   const scoped = <T extends { items: object[] }>(registry: T): T => ({
@@ -337,8 +337,7 @@ export function MeetingRecordPage() {
         ) : participantHistoryState === "error" ? (
           <div role="alert" style={{ textAlign: "center", padding: "1.5rem" }}>
             <p style={{ marginBottom: "0.75rem" }}>Unable to load meeting participants.</p>
-            <button type="button" onClick={() => { void Promise.resolve(participantReg.refresh?.()).catch(() => toast.error("Unable to refresh participants.")); }}
-              style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}>Retry</button>
+            <button type="button" className="app-btn app-btn--primary app-btn--sm" onClick={() => { void Promise.resolve(participantReg.refresh?.()).catch(() => toast.error("Unable to refresh participants.")); }}>Retry</button>
           </div>
         ) : participantHistoryState === "empty" ? (
           <EmptyState icon={Users} message="No participant records linked to this meeting." />
@@ -367,8 +366,7 @@ export function MeetingRecordPage() {
         ) : attendanceHistoryState === "error" ? (
           <div role="alert" style={{ textAlign: "center", padding: "1.5rem" }}>
             <p style={{ marginBottom: "0.75rem" }}>Unable to load attendance history.</p>
-            <button type="button" onClick={() => { void Promise.resolve(attendanceReg.refresh?.()).catch(() => toast.error("Unable to refresh attendance.")); }}
-              style={{ padding: "0.5rem 1.25rem", borderRadius: 8, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}>Retry</button>
+            <button type="button" className="app-btn app-btn--primary app-btn--sm" onClick={() => { void Promise.resolve(attendanceReg.refresh?.()).catch(() => toast.error("Unable to refresh attendance.")); }}>Retry</button>
           </div>
         ) : attendanceHistoryState === "empty" ? (
           <EmptyState icon={Users} message="No attendance records for this meeting." />
@@ -810,7 +808,7 @@ export function MeetingRecordPage() {
                         setBusyMinutesId(null);
                       }
                     }}
-                    style={{ padding: "4px 10px", borderRadius: 6, fontSize: "0.75rem", background: "#22c55e22", color: "#22c55e", border: "1px solid #22c55e44", cursor: "pointer", display: "flex", alignItems: "center", gap: 4 }}
+                    className="app-btn app-btn--success-subtle app-btn--xs"
                   >
                     <CheckCircle size={12} /> Record Internal Signature
                   </button>
@@ -820,7 +818,7 @@ export function MeetingRecordPage() {
                     type="button"
                     disabled={busyMinutesId !== null}
                     onClick={() => { setRevisionMinutesId(m.id); setRevisionInstructions(""); }}
-                    style={{ padding: "4px 10px", borderRadius: 6, fontSize: "0.75rem", background: "#f59e0b22", color: "#f59e0b", border: "1px solid #f59e0b44", cursor: "pointer", display: "flex", alignItems: "center", gap: 4 }}
+                    className="app-btn app-btn--warning-subtle app-btn--xs"
                   >
                     <RefreshCw size={12} /> Request Revision
                   </button>
@@ -830,7 +828,7 @@ export function MeetingRecordPage() {
                     type="button"
                     onClick={() => { void archiveMinutes(m.id); }}
                     disabled={busyMinutesId !== null}
-                    style={{ padding: "4px 10px", borderRadius: 6, fontSize: "0.75rem", background: "#6b728022", color: "#6b7280", border: "1px solid #6b728044", cursor: "pointer" }}
+                    className="app-btn app-btn--secondary app-btn--xs"
                   >
                     Archive
                   </button>
@@ -883,7 +881,7 @@ export function MeetingRecordPage() {
                       setBusyMinutesId(null);
                     }
                   }}
-                  style={{ padding: "4px 12px", borderRadius: 6, fontSize: "0.78rem", background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}
+                  className="app-btn app-btn--primary app-btn--xs"
                 >
                   Submit Revision Request
                 </button>
@@ -891,7 +889,7 @@ export function MeetingRecordPage() {
                   type="button"
                   disabled={busyMinutesId !== null}
                   onClick={() => { setRevisionMinutesId(null); setRevisionInstructions(""); }}
-                  style={{ padding: "4px 12px", borderRadius: 6, fontSize: "0.78rem", background: "var(--color-card)", color: "var(--color-foreground)", border: "1px solid var(--color-border)", cursor: "pointer" }}
+                  className="app-btn app-btn--secondary app-btn--xs"
                 >
                   Cancel
                 </button>
@@ -932,11 +930,11 @@ export function MeetingRecordPage() {
                       toast.error(error instanceof Error ? error.message : "Could not update minutes.");
                     } finally { setBusyMinutesId(null); }
                   }}
-                  style={{ padding: "4px 14px", borderRadius: 6, fontSize: "0.8rem", background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer" }}
+                  className="app-btn app-btn--primary app-btn--sm"
                 >
                   Save
                 </button>
-                <button type="button" onClick={() => setEditMinutesId(null)} style={{ padding: "4px 14px", borderRadius: 6, fontSize: "0.8rem", background: "var(--color-muted)", color: "var(--color-foreground)", border: "1px solid var(--color-border)", cursor: "pointer" }}>
+                <button type="button" className="app-btn app-btn--secondary app-btn--sm" onClick={() => setEditMinutesId(null)}>
                   Cancel
                 </button>
               </div>
@@ -951,7 +949,8 @@ export function MeetingRecordPage() {
                   type="button"
                   disabled={busyMinutesId !== null}
                   onClick={() => setEditMinutesId(m.id)}
-                  style={{ marginTop: "0.5rem", padding: "4px 10px", borderRadius: 6, fontSize: "0.75rem", background: "var(--color-muted)", color: "var(--color-muted-foreground)", border: "1px solid var(--color-border)", cursor: "pointer" }}
+                  className="app-btn app-btn--secondary app-btn--xs"
+                  style={{ marginTop: "0.5rem" }}
                 >
                   Edit Minutes
                 </button>
@@ -1014,20 +1013,20 @@ export function MeetingRecordPage() {
                       </p>
                     )}
                     {status === "Approved" && (
-                      <div style={{ marginTop: "0.5rem" }}>
-                        <label style={{ fontSize: "0.75rem", fontWeight: 600, display: "block", marginBottom: "0.25rem" }}>Place under parent agenda:</label>
+                      <div style={{ marginTop: "0.5rem", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.4rem" }}>
+                        <label style={{ fontSize: "0.75rem", fontWeight: 600, width: "100%" }}>Place under parent agenda:</label>
                         <select
                           aria-label="Place under parent agenda"
                           value={tempAgendaParent[a.id] ?? ""}
                           onChange={e => setTempAgendaParent(p => ({ ...p, [a.id]: e.target.value }))}
-                          style={{ padding: "0.3rem 0.5rem", fontSize: "0.8rem", borderRadius: 6, border: "1px solid var(--color-border)", background: "var(--color-background)", color: "var(--color-foreground)" }}
+                          style={{ padding: "0.3rem 0.5rem", fontSize: "0.8rem", borderRadius: 6, border: "1px solid var(--color-border)", background: "var(--color-background)", color: "var(--color-foreground)", minWidth: 0, maxWidth: "100%" }}
                         >
                           <option value="">— None (Top Level) —</option>
                           {parentOptions.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
                         </select>
                         <button
                           type="button"
-                          style={{ marginLeft: "0.5rem", padding: "0.3rem 0.75rem", borderRadius: 6, background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.78rem", fontWeight: 600 }}
+                          className="app-btn app-btn--primary app-btn--xs"
                           onClick={async () => {
                             const tempCandidate: TemporaryAgendaWithProvenance = {
                               ...(a as TemporaryAgendaWithProvenance),
@@ -1159,7 +1158,7 @@ export function MeetingRecordPage() {
                           const saved = await agendaReg.update(a.id, { approval_status: "Approved" } as never);
                           if (saved !== false) toast.success("Temporary agenda approved.");
                         }}
-                        style={{ padding: "0.3rem 0.65rem", borderRadius: 6, background: "#22c55e22", color: "#22c55e", border: "1px solid #22c55e44", cursor: "pointer", fontSize: "0.75rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}
+                        className="app-btn app-btn--success-subtle app-btn--xs"
                       >
                         <CheckCircle size={12} /> Approve
                       </button>
@@ -1173,7 +1172,7 @@ export function MeetingRecordPage() {
                           const saved = await agendaReg.update(a.id, { approval_status: "Revision Requested" } as never);
                           if (saved !== false) toast.info("Revision requested.");
                         }}
-                        style={{ padding: "0.3rem 0.65rem", borderRadius: 6, background: "#f59e0b22", color: "#f59e0b", border: "1px solid #f59e0b44", cursor: "pointer", fontSize: "0.75rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}
+                        className="app-btn app-btn--warning-subtle app-btn--xs"
                       >
                         <RefreshCw size={12} /> Revise
                       </button>
@@ -1187,7 +1186,7 @@ export function MeetingRecordPage() {
                           const saved = await agendaReg.update(a.id, { approval_status: "Rejected" } as never);
                           if (saved !== false) toast.info("Temporary agenda rejected.");
                         }}
-                        style={{ padding: "0.3rem 0.65rem", borderRadius: 6, background: "#ef444422", color: "#ef4444", border: "1px solid #ef444444", cursor: "pointer", fontSize: "0.75rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}
+                        className="app-btn app-btn--destructive-subtle app-btn--xs"
                       >
                         <AlertCircle size={12} /> Reject
                       </button>
@@ -1218,7 +1217,7 @@ export function MeetingRecordPage() {
   };
 
   return (
-    <div style={{ minHeight: "100vh", background: "var(--color-background)" }}>
+    <div style={{ minHeight: "100dvh", background: "var(--color-background)" }}>
       {/* Header */}
       <div style={{
         background: "var(--color-card)", borderBottom: "1px solid var(--color-border)",
@@ -1228,7 +1227,7 @@ export function MeetingRecordPage() {
         <button
           type="button"
           onClick={() => navigate(-1)}
-          style={{ padding: "6px", borderRadius: 8, background: "transparent", border: "1px solid var(--color-border)", cursor: "pointer", color: "var(--color-foreground)", display: "flex", alignItems: "center" }}
+          className="app-icon-btn app-icon-btn--sm app-icon-btn--default"
           aria-label="Go back"
         >
           <ArrowLeft size={16} />
