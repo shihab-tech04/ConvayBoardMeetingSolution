@@ -94,32 +94,64 @@ export function QuickMeetingHostPage() {
   const [confirmation, setConfirmation] = useState<{ title: string; message: string; label: string; action: () => void } | null>(null);
   const [participants, setParticipants] = useState<Array<{ identity: string; name: string; isLocal: boolean }>>([]);
   const stateRequest = useRef(0);
+  const stateControllers = useRef(new Set<AbortController>());
 
   const refreshState = useCallback(async () => {
     if (!quickMeetingId) return;
     const current = ++stateRequest.current;
+    const controller = new AbortController();
+    stateControllers.current.add(controller);
+    let timeout: number | undefined;
+    let timedOut = false;
     try {
-      const state = await quickMeetingApi.state(quickMeetingId);
+      const state = await Promise.race([
+        quickMeetingApi.state(quickMeetingId, controller.signal),
+        new Promise<never>((_resolve, reject) => {
+          timeout = window.setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+            reject(new Error("Meeting status could not be refreshed. Try again."));
+          }, 15_000);
+        }),
+      ]);
       if (stateRequest.current === current) {
         setMeeting(state);
         if (state.status === "ended" || !state.shareLink?.available) setShareUrl("");
       }
     } catch (cause) {
-      if (stateRequest.current === current) setError(displayError(cause, "Meeting status could not be refreshed."));
+      if (stateRequest.current === current) setError(timedOut
+        ? "Meeting status could not be refreshed. Try again."
+        : displayError(cause, "Meeting status could not be refreshed."));
+    } finally {
+      if (timeout !== undefined) window.clearTimeout(timeout);
+      stateControllers.current.delete(controller);
     }
   }, [quickMeetingId]);
 
   useEffect(() => {
-    void refreshState();
-    const timer = window.setInterval(() => { void refreshState(); }, 5000);
-    return () => { window.clearInterval(timer); stateRequest.current++; };
+    let stopped = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      if (stateControllers.current.size === 0) await refreshState();
+      if (!stopped) timer = window.setTimeout(() => { void poll(); }, 5000);
+    };
+    void poll();
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      stateRequest.current++;
+      for (const controller of stateControllers.current) controller.abort();
+      stateControllers.current.clear();
+    };
   }, [refreshState]);
 
   const requestAdmission = useCallback((id: string) => quickMeetingApi.hostJoin(id), []);
   const confirmPresence = useCallback(async () => {
     const result = await quickMeetingApi.confirmHostJoin(quickMeetingId);
     if (result.confirmed !== true) throw new Error("Meeting attendance could not be confirmed.");
-    await refreshState();
+    // Roster refresh is independent of the server's attendance confirmation.
+    // A slow refresh must not make an already-confirmed host connection time out.
+    void refreshState();
   }, [quickMeetingId, refreshState]);
   const onPresence = useCallback((connected: boolean, identity?: string) => {
     if (connected || !identity) return;
@@ -213,6 +245,7 @@ export function QuickMeetingHostPage() {
   }, [navigate]);
 
   if (!quickMeetingId) return <section className="table-page" role="alert"><h1>{t("Quick Meeting unavailable")}</h1></section>;
+  const meetingEnded = meeting?.status === "ended";
 
   return <FullScreenWorkspaceShell open title={t("Quick Meeting")} onClose={onClose} confirmOnClose={t("Leave this Quick Meeting? It will remain open for other participants.")}>
     <div className="qm-workspace">
@@ -251,24 +284,26 @@ export function QuickMeetingHostPage() {
 
         <aside className="qm-host-panel" aria-label={t("Quick meeting sharing and participants")}>
           <section className="qm-panel-card" style={cardStyle}>
-            <div className="qm-panel-heading"><h2><Link2 size={17} /> {t("Guest link")}</h2><span>{t(meeting?.shareLink?.available || shareUrl ? "Active" : "Unavailable")}</span></div>
-            <p>{t("Anyone with this link can join as a guest. Convay sign-in is not required.")}</p>
-            {shareUrl ? <>
-              <label className="qm-sr-only" htmlFor="qm-share-link">{t("Quick Meeting guest link")}</label>
-              <input id="qm-share-link" className="qm-input qm-input--link" readOnly value={shareUrl} onFocus={event => event.currentTarget.select()} />
-              <div className="qm-link-actions">
-                <SecondaryButton leadingIcon={Copy} onClick={() => void copyLink()}>{t(copyLabel)}</SecondaryButton>
-                <SecondaryButton leadingIcon={Link2} onClick={() => void shareLink()}>{t("Share")}</SecondaryButton>
+            <div className="qm-panel-heading"><h2><Link2 size={17} /> {t("Guest link")}</h2><span>{t(!meetingEnded && (meeting?.shareLink?.available || shareUrl) ? "Active" : "Unavailable")}</span></div>
+            {meetingEnded ? <p>{t("Guest links are no longer valid.")}</p> : <>
+              <p>{t("Anyone with this link can join as a guest. Convay sign-in is not required.")}</p>
+              {shareUrl ? <>
+                <label className="qm-sr-only" htmlFor="qm-share-link">{t("Quick Meeting guest link")}</label>
+                <input id="qm-share-link" className="qm-input qm-input--link" readOnly value={shareUrl} onFocus={event => event.currentTarget.select()} />
+                <div className="qm-link-actions">
+                  <SecondaryButton leadingIcon={Copy} onClick={() => void copyLink()}>{t(copyLabel)}</SecondaryButton>
+                  <SecondaryButton leadingIcon={Link2} onClick={() => void shareLink()}>{t("Share")}</SecondaryButton>
+                </div>
+              </> : <p className="qm-muted">{t("The original link is never stored in readable form. Create a new link to share it again.")}</p>}
+              <div className="qm-link-actions qm-link-actions--manage">
+                <SecondaryButton leadingIcon={RotateCcw} disabled={busy || meeting?.status !== "active"} onClick={() => {
+                  if (shareUrl || meeting?.shareLink?.available) setConfirmation({ title: "Replace guest link?", message: "The previous link will stop working and its guests will be disconnected.", label: "Replace link", action: () => void rotateLink() });
+                  else void rotateLink();
+                }}>{t(shareUrl || meeting?.shareLink?.available ? "Replace link" : "Create link")}</SecondaryButton>
+                <SecondaryButton leadingIcon={ShieldOff} disabled={busy || meeting?.status !== "active" || (!shareUrl && !meeting?.shareLink?.available)} onClick={() => setConfirmation({ title: "Revoke guest link?", message: "The link will stop working and guests who joined through it will be disconnected.", label: "Revoke link", action: () => void revokeLink() })}>{t("Revoke")}</SecondaryButton>
               </div>
-            </> : <p className="qm-muted">{t("The original link is never stored in readable form. Create a new link to share it again.")}</p>}
-            <div className="qm-link-actions qm-link-actions--manage">
-              <SecondaryButton leadingIcon={RotateCcw} disabled={busy || meeting?.status !== "active"} onClick={() => {
-                if (shareUrl || meeting?.shareLink?.available) setConfirmation({ title: "Replace guest link?", message: "The previous link will stop working and its guests will be disconnected.", label: "Replace link", action: () => void rotateLink() });
-                else void rotateLink();
-              }}>{t(shareUrl || meeting?.shareLink?.available ? "Replace link" : "Create link")}</SecondaryButton>
-              <SecondaryButton leadingIcon={ShieldOff} disabled={busy || meeting?.status !== "active" || (!shareUrl && !meeting?.shareLink?.available)} onClick={() => setConfirmation({ title: "Revoke guest link?", message: "The link will stop working and guests who joined through it will be disconnected.", label: "Revoke link", action: () => void revokeLink() })}>{t("Revoke")}</SecondaryButton>
-            </div>
-            {meeting?.shareLink && <p className="qm-expiry">{t("Link expires {date}", { date: new Date(meeting.shareLink.expiresAt).toLocaleString() })}</p>}
+              {meeting?.shareLink && <p className="qm-expiry">{t("Link expires {date}", { date: new Date(meeting.shareLink.expiresAt).toLocaleString() })}</p>}
+            </>}
           </section>
 
           <section className="qm-panel-card" style={cardStyle}>
@@ -285,9 +320,11 @@ export function QuickMeetingHostPage() {
           </section>
 
           <section className="qm-panel-card" style={cardStyle}>
-            <div className="qm-panel-heading"><h2><Lock size={17} /> {t("Guest admission")}</h2><span>{t(meeting?.admissionLocked ? "Paused" : "Open")}</span></div>
-            <p>{t("Pause new joins while allowing current guests to reconnect.")}</p>
-            <SecondaryButton leadingIcon={meeting?.admissionLocked ? Unlock : Lock} disabled={busy || meeting?.status !== "active"} onClick={() => void setLocked(!meeting?.admissionLocked)}>{t(meeting?.admissionLocked ? "Allow new guests" : "Pause new guests")}</SecondaryButton>
+            <div className="qm-panel-heading"><h2><Lock size={17} /> {t("Guest admission")}</h2><span>{t(meetingEnded ? "Closed" : meeting?.admissionLocked ? "Paused" : "Open")}</span></div>
+            {meetingEnded ? <p>{t("Guest admission is closed because the meeting has ended.")}</p> : <>
+              <p>{t("Pause new joins while allowing current guests to reconnect.")}</p>
+              <SecondaryButton leadingIcon={meeting?.admissionLocked ? Unlock : Lock} disabled={busy || meeting?.status !== "active"} onClick={() => void setLocked(!meeting?.admissionLocked)}>{t(meeting?.admissionLocked ? "Allow new guests" : "Pause new guests")}</SecondaryButton>
+            </>}
           </section>
 
           <section className="qm-end-panel">
