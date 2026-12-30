@@ -3139,6 +3139,11 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           <DockButton active={reactionsOpen} label="Reactions" onClick={() => setReactionsOpen(v => !v)}>
             <Smile size={18} />
           </DockButton>
+          {isMinutesCapture && canDraftMinutes && (
+            <DockButton active={!isMinutesPaused} label={isMinutesPaused ? "Resume Notes" : "Pause Notes"} onClick={pauseResumeMinutes}>
+              {isMinutesPaused ? <Play size={18} /> : <Pause size={18} />}
+            </DockButton>
+          )}
           <DockButton active={panelOpen && panelTab === "chat"} label="Chat" onClick={toggleChatPanel}>
             <MessageSquare size={18} />
             {unreadChatCount > 0 && (
@@ -3431,7 +3436,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                             {isCurrentlyActive && (
                               <div>
                                 <p style={{ margin: "0 0 0.4rem", fontSize: "0.68rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.02em" }}>Discussion Notes</p>
-                                <textarea value={notes[detailIdx] ?? ""} onChange={e => setNotes(p => ({ ...p, [detailIdx]: e.target.value }))} placeholder="Capture discussion notes…" rows={4} style={{ width: "100%", padding: "0.4rem 0.5rem", fontSize: "0.75rem", borderRadius: "6px", border: "1px solid #334155", background: "#0f172a", color: "#f1f5f9", resize: "vertical", fontFamily: "inherit", boxSizing: "border-box" }} />
+                                <textarea value={notes[detailIdx] ?? ""} disabled={isMinutesPaused} onChange={e => setNotes(p => ({ ...p, [detailIdx]: e.target.value }))} placeholder="Capture discussion notes…" rows={4} style={{ width: "100%", padding: "0.4rem 0.5rem", fontSize: "0.75rem", borderRadius: "6px", border: "1px solid #334155", background: "#0f172a", color: "#f1f5f9", resize: "vertical", fontFamily: "inherit", boxSizing: "border-box" }} />
                               </div>
                             )}
                           </>
@@ -4224,7 +4229,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                       <div style={{ padding: "0.45rem 0.6rem", background: agendaStatuses[idx] === "In Discussion" ? "#1e3a5f" : "#1e293b", fontSize: "0.75rem", fontWeight: 600, color: "#f1f5f9" }}>
                         {idx + 1}. {item.title}
                       </div>
-                      <textarea value={notes[idx] ?? ""} onChange={e => setNotes(p => ({ ...p, [idx]: e.target.value }))} placeholder="Notes…" disabled={ctrlStatus === "ended" || isObserver(myRole)} style={{ width: "100%", minHeight: 50, padding: "0.4rem 0.6rem", fontSize: "0.75rem", border: "none", borderTop: "1px solid #334155", background: "#0f172a", color: "#f1f5f9", resize: "vertical", fontFamily: "inherit", boxSizing: "border-box" }} />
+                      <textarea value={notes[idx] ?? ""} onChange={e => setNotes(p => ({ ...p, [idx]: e.target.value }))} placeholder="Notes…" disabled={isMinutesPaused || ctrlStatus === "ended" || isObserver(myRole)} style={{ width: "100%", minHeight: 50, padding: "0.4rem 0.6rem", fontSize: "0.75rem", border: "none", borderTop: "1px solid #334155", background: "#0f172a", color: "#f1f5f9", resize: "vertical", fontFamily: "inherit", boxSizing: "border-box" }} />
                     </div>
                   ))}
                 </div>

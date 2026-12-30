@@ -5,6 +5,16 @@ import { bindEntityWorkspace } from "../app/hooks/entityRecordScope";
 
 const WORKSPACE_TENANT = "11111111-1111-4111-8111-111111111111";
 const ws = <T extends object>(row: T): T => bindEntityWorkspace(row, WORKSPACE_TENANT);
+// Registries retain their rows between changes. Match that behavior in the test.
+const scopedRowsCache = new WeakMap<object, object[]>();
+function scopedRows<T extends object>(rows: T[]): T[] {
+  let scoped = scopedRowsCache.get(rows);
+  if (!scoped) {
+    scoped = rows.map(row => ws({ ...row }));
+    scopedRowsCache.set(rows, scoped);
+  }
+  return scoped as T[];
+}
 
 const lmState = vi.hoisted(() => ({
   currentUser: { id: "u-chair", name: "Dr. Farida Rahman", email: "chair@convay.example" },
@@ -56,10 +66,10 @@ const lmState = vi.hoisted(() => ({
   applyBatch: vi.fn(async (ops: Array<{ entity_key: string; payload: Record<string, unknown> }>) => {
     for (const op of ops) {
       if (op.entity_key === "bms.meetings" && lmState.meetings[0]) {
-        Object.assign(lmState.meetings[0], op.payload);
+        Object.assign(scopedRows(lmState.meetings)[0], op.payload);
       }
       if (op.entity_key === "bms.liveSessions" && lmState.liveSessions[0]) {
-        Object.assign(lmState.liveSessions[0], op.payload);
+        Object.assign(scopedRows(lmState.liveSessions)[0], op.payload);
       }
     }
     return { ok: true };
@@ -108,10 +118,10 @@ vi.mock("../app/pages/meetings/LiveMeetingMedia", () => ({
 
 vi.mock("../app/pages/meetings/useRegularMeetingVoting", () => ({
   useRegularMeetingVoting: () => ({
-    enabled: false,
-    motions: [],
-    myVotes: {},
-    results: {},
+    mode: "legacy",
+    workspace: null,
+    pending: null,
+    execute: vi.fn(),
     busy: false,
     error: null,
     refresh: vi.fn(),
@@ -130,7 +140,7 @@ vi.mock("../app/services/repositories/documentContentStore", () => ({
 
 vi.mock("../app/data/bmsUsers", () => ({
   useBmsUserRegistry: () => ({
-    items: lmState.bmsUsers.map(u => ws({ ...u })),
+    items: scopedRows(lmState.bmsUsers),
     loading: false,
     error: null,
     refresh: vi.fn(),
@@ -150,27 +160,27 @@ vi.mock("../app/data/documentWorkspaceData", () => ({
 
 vi.mock("../app/data/boardMeetingData", async (original) => ({
   ...(await original<typeof import("../app/data/boardMeetingData")>()),
-  useMeetingRegistry: () => ({ items: lmState.meetings.map(m => ws({ ...m })), loading: false, error: null, refresh: lmState.refreshMeetings }),
-  useDecisionRegistry: () => ({ items: lmState.decisions.map(d => ws({ ...d })), loading: false, error: null, add: vi.fn(async () => true), refresh: vi.fn() }),
-  useActionItemRegistry: () => ({ items: lmState.actions.map(a => ws({ ...a })), loading: false, error: null, add: vi.fn(async () => true), refresh: vi.fn() }),
-  useMotionRegistry: () => ({ items: lmState.motions.map(m => ws({ ...m })), loading: false, error: null, add: vi.fn(async () => true), refresh: vi.fn() }),
+  useMeetingRegistry: () => ({ items: scopedRows(lmState.meetings), loading: false, error: null, refresh: lmState.refreshMeetings }),
+  useDecisionRegistry: () => ({ items: scopedRows(lmState.decisions), loading: false, error: null, add: vi.fn(async () => true), refresh: vi.fn() }),
+  useActionItemRegistry: () => ({ items: scopedRows(lmState.actions), loading: false, error: null, add: vi.fn(async () => true), refresh: vi.fn() }),
+  useMotionRegistry: () => ({ items: scopedRows(lmState.motions), loading: false, error: null, add: vi.fn(async () => true), refresh: vi.fn() }),
   useMinutesRegistry: () => ({ items: [], loading: false, error: null, add: vi.fn(async () => true), refresh: vi.fn() }),
-  useResolutionRegistry: () => ({ items: lmState.resolutions.map(r => ws({ ...r })), loading: false, error: null, add: vi.fn(async () => true), refresh: vi.fn() }),
+  useResolutionRegistry: () => ({ items: scopedRows(lmState.resolutions), loading: false, error: null, add: vi.fn(async () => true), refresh: vi.fn() }),
   useVoteRegistry: () => ({ items: [], loading: false, error: null, refresh: vi.fn() }),
-  useParticipantRegistry: () => ({ items: lmState.participants.map(p => ws({ ...p })), loading: false, error: null, refresh: vi.fn() }),
-  useAgendaRegistry: () => ({ items: lmState.agendas.map(a => ws({ ...a })), loading: false, error: null, refresh: vi.fn() }),
-  useMeetingAgendaLinkRegistry: () => ({ items: lmState.meetingAgendaLinks.map(l => ws({ ...l })), loading: false, error: null, refresh: vi.fn() }),
-  useAgendaDocumentLinkRegistry: () => ({ items: lmState.agendaDocLinks.map(l => ws({ ...l })), loading: false, error: null, refresh: vi.fn() }),
-  useDocumentRegistry: () => ({ items: lmState.documents.map(d => ws({ ...d })), loading: false, error: null, refresh: vi.fn() }),
+  useParticipantRegistry: () => ({ items: scopedRows(lmState.participants), loading: false, error: null, refresh: vi.fn() }),
+  useAgendaRegistry: () => ({ items: scopedRows(lmState.agendas), loading: false, error: null, refresh: vi.fn() }),
+  useMeetingAgendaLinkRegistry: () => ({ items: scopedRows(lmState.meetingAgendaLinks), loading: false, error: null, refresh: vi.fn() }),
+  useAgendaDocumentLinkRegistry: () => ({ items: scopedRows(lmState.agendaDocLinks), loading: false, error: null, refresh: vi.fn() }),
+  useDocumentRegistry: () => ({ items: scopedRows(lmState.documents), loading: false, error: null, refresh: vi.fn() }),
   useDocumentVersionRegistry: () => ({ items: [], loading: false, error: null, refresh: vi.fn() }),
-  useMeetingParticipantLinkRegistry: () => ({ items: lmState.participantLinks.map(l => ws({ ...l })), loading: false, error: null, refresh: vi.fn() }),
-  useMeetingInteractionRegistry: () => ({ items: lmState.interactions.map(i => ws({ ...i })), loading: false, error: null, add: lmState.addInteraction, refresh: lmState.refreshInteractions }),
-  useLiveMeetingSessionRegistry: () => ({ items: lmState.liveSessions.map(s => ws({ ...s })), loading: false, error: null, refresh: lmState.refreshLiveSessions }),
-  useAttendanceRegistry: () => ({ items: lmState.attendance.map(a => ws({ ...a })), loading: false, error: null, add: lmState.addAttendance, update: lmState.updateAttendance, refresh: lmState.refreshAttendance }),
+  useMeetingParticipantLinkRegistry: () => ({ items: scopedRows(lmState.participantLinks), loading: false, error: null, refresh: vi.fn() }),
+  useMeetingInteractionRegistry: () => ({ items: scopedRows(lmState.interactions), loading: false, error: null, add: lmState.addInteraction, refresh: lmState.refreshInteractions }),
+  useLiveMeetingSessionRegistry: () => ({ items: scopedRows(lmState.liveSessions), loading: false, error: null, refresh: lmState.refreshLiveSessions }),
+  useAttendanceRegistry: () => ({ items: scopedRows(lmState.attendance), loading: false, error: null, add: lmState.addAttendance, update: lmState.updateAttendance, refresh: lmState.refreshAttendance }),
   useQuorumEventRegistry: () => ({ items: [], loading: false, error: null, add: vi.fn(async () => true), refresh: vi.fn() }),
-  useGovernanceRegistry: () => ({ items: lmState.govBodies.map(g => ws({ ...g })), loading: false, error: null, refresh: vi.fn() }),
+  useGovernanceRegistry: () => ({ items: scopedRows(lmState.govBodies), loading: false, error: null, refresh: vi.fn() }),
   useParticipantGroupRegistry: () => ({ items: [], loading: false, error: null, refresh: vi.fn() }),
-  useQuorumRuleRegistry: () => ({ items: lmState.quorumRules.map(q => ws({ ...q })), loading: false, error: null, refresh: vi.fn() }),
+  useQuorumRuleRegistry: () => ({ items: scopedRows(lmState.quorumRules), loading: false, error: null, refresh: vi.fn() }),
 }));
 
 import { LiveMeetingWorkspace } from "../app/pages/meetings/LiveMeetingWorkspace";
@@ -214,6 +224,7 @@ function seedInProgress(overrides?: {
       meeting_id: MTG_ID,
       meeting_title: "Q4 Board Strategy Session",
       committee: "Audit Committee",
+      governance_body_id: "gov-audit",
       mode: "Physical",
       chairperson: "u-chair",
       secretary: "u-sec",
@@ -302,7 +313,7 @@ describe("UI Closure: LiveMeetingWorkspace 13 remaining LM-* requirements", () =
     seedInProgress();
     render(<LiveMeetingWorkspace meetingId={MTG_ID} onClose={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Members" }));
+    fireEvent.click(screen.getByRole("tab", { name: /Members/i }));
 
     const select = await screen.findByLabelText("Attendance status for Dr. Farida Rahman");
     expect(within(select).getByRole("option", { name: "Temporarily Away" })).toBeTruthy();
@@ -389,7 +400,7 @@ describe("UI Closure: LiveMeetingWorkspace 13 remaining LM-* requirements", () =
     expect(within(chatRegion).getByText("Previous chat from Director")).toBeTruthy();
 
     const input = within(chatRegion).getByLabelText("Chat message");
-    const sendBtn = within(chatRegion).getByRole("button", { name: "Send" });
+    const sendBtn = within(chatRegion).getByRole("button", { name: "Send chat message" });
     expect(sendBtn).toBeDisabled();
 
     fireEvent.change(input, { target: { value: "Quorum confirmed for Q4 vote." } });
@@ -406,8 +417,8 @@ describe("UI Closure: LiveMeetingWorkspace 13 remaining LM-* requirements", () =
       ),
     );
 
-    fireEvent.click(within(chatRegion).getByRole("button", { name: "Close chat" }));
-    expect(screen.queryByRole("region", { name: "Meeting chat" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Hide workspace panel" }));
+    expect(Boolean(screen.queryByRole("region", { name: "Meeting chat" }))).toBe(false);
   });
 
   it("LM-20, LM-21, LM-22 & LM-24: exposes host lock/fullscreen/pause/break/resume controls and applies canonical SQL transitions", async () => {
