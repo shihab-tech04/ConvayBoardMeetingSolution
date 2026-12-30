@@ -68,6 +68,7 @@ import { reloadAccessSnapshot, useAccessSnapshot } from "../../services/supabase
 import { buildMeetingStartBatch } from "../../utils/meetingStartCommand";
 import { LiveMeetingMedia } from "./LiveMeetingMedia";
 import { MeetingDockButton as DockButton } from "./MeetingDockButton";
+import { MeetingViewModeButton } from "./MeetingViewModeButton";
 import { OnlinePresenceTransition } from "./onlinePresenceTransition";
 import {
   projectLiveMeetingAgendasAndDocs,
@@ -2219,9 +2220,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           {/* View mode bar */}
           <div className="convay-live-viewbar" style={{ height: 36, background: "#1a2332", borderBottom: "1px solid #334155", display: "flex", alignItems: "center", padding: "0 0.75rem", gap: "0.5rem", flexShrink: 0 }}>
             {(["speaker","grid","document"] as ViewMode[]).map(v => (
-              <button type="button" key={v} onClick={() => setViewMode(v)} style={{ padding: "0.2rem 0.6rem", borderRadius: "4px", background: viewMode === v ? "var(--color-primary)" : "none", color: viewMode === v ? "var(--color-text-on-primary, #fff)" : "#64748b", border: "none", cursor: "pointer", fontSize: "0.72rem", fontWeight: viewMode === v ? 600 : 400, textTransform: "capitalize" }}>
-                {v === "speaker" ? "Speaker" : v === "grid" ? "Gallery" : "Present"}
-              </button>
+              <MeetingViewModeButton key={v} active={viewMode === v} onClick={() => setViewMode(v)} label={v === "speaker" ? "Speaker" : v === "grid" ? "Gallery" : "Present"} />
             ))}
             <div style={{ flex: 1 }} />
             {isSharing && <span style={{ fontSize: "0.72rem", color: "#22c55e", display: "flex", alignItems: "center", gap: "0.3rem" }}><Monitor size={12} /> Sharing screen</span>}
