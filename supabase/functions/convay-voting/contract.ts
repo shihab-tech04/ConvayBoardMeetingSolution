@@ -1,813 +1,158 @@
-export type VoteChoice = "For" | "Against" | "Abstain";
-
-export interface Scope {
-  tenantId: string;
-  meetingId: string;
-  sessionId: string;
-}
-
-export interface MotionCommand {
-  action: "motion";
-  agendaId: string;
-  title: string;
-  wording: string;
-  seconderId: string | null;
-  notes: string;
-  amendments: string;
-  votingRequired: boolean;
-  requestId: string;
-}
-
-export interface OpenVoteCommand {
-  action: "open";
-  motionId: string;
-  policyId: string;
-  policyVersion: number;
-  voteTitle: string;
-  voteNotes: string;
-  requestId: string;
-}
-
-export interface CastVoteCommand {
-  action: "cast";
-  roundId: string;
-  choice: VoteChoice;
-  requestId: string;
-}
-
-export interface CloseVoteCommand {
-  action: "close";
-  roundId: string;
-  requestId: string;
-}
-
-export interface ReopenVoteCommand {
-  action: "reopen";
-  motionId: string;
-  priorRoundId: string;
-  policyId: string;
-  policyVersion: number;
-  reason: string;
-  voteTitle?: string | null;
-  voteNotes?: string | null;
-  requestId: string;
-}
-
-export interface RecuseCommand {
-  action: "recuse";
-  agendaId: string;
-  voterId: string;
-  requestId: string;
-}
-
-export type VotingMutation =
-  | MotionCommand
-  | OpenVoteCommand
-  | CastVoteCommand
-  | CloseVoteCommand
-  | ReopenVoteCommand
-  | RecuseCommand;
-
+// Strict wire contract. No user-controlled actor or authorization fields.
+export type Scope = { tenantId: string; meetingId: string; sessionId: string };
+export type Choice = 'For' | 'Against' | 'Abstain';
 export type Command =
-  | VotingMutation
-  | { action: "read"; roundId: string }
-  | { action: "workspace" };
-
-export interface ParsedRequest extends Scope {
-  command: Command;
+  | { action: 'motion'; agendaId: string; title: string; wording: string; seconderId?: string | null; notes?: string; amendments?: string; votingRequired?: boolean; requestId: string }
+  | { action: 'recuse'; agendaId: string; voterId: string; requestId: string }
+  | { action: 'open'; motionId: string; policyId: string; policyVersion: number; voteTitle?:string; voteNotes?:string; requestId: string }
+  | { action: 'reopen'; motionId: string; policyId: string; policyVersion: number; priorRoundId: string; reason: string; voteTitle?:string; voteNotes?:string; requestId: string }
+  | { action: 'cast'; roundId: string; choice: Choice; requestId: string }
+  | { action: 'close'; roundId: string; requestId: string }
+  | { action: 'read'; roundId: string }
+  | { action: 'workspace' }
+  | { action: 'archive' };
+export const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+export const uuid = (x: unknown): x is string => typeof x === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
+const identity = (x: unknown): x is string => typeof x === 'string' && /^[A-Za-z0-9_-]{1,180}$/.test(x);
+const requestId = (x: unknown) => typeof x === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(x);
+const wording = (x: unknown, max: number) => typeof x === 'string' && !!x.trim() && x.length <= max;
+const choice = (x: unknown): x is Choice => x === 'For' || x === 'Against' || x === 'Abstain';
+const keys = (x: Record<string,unknown>, allowed: string[]) => Object.keys(x).every(k => allowed.includes(k));
+const integer = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
+const unique = (ids: readonly string[]): boolean => new Set(ids).size === ids.length;
+export function parseDiscovery(raw:unknown):{meetingId:string;sessionId:string}|null {
+ if(!record(raw)||!keys(raw,['meetingId','sessionId','command'])||!identity(raw.meetingId)||!identity(raw.sessionId)||!record(raw.command)||!keys(raw.command,['action'])||raw.command.action!=='discover')return null;
+ return {meetingId:raw.meetingId,sessionId:raw.sessionId};
 }
-
-export interface PolicyView {
-  policyId: string;
-  version: number;
-  method: "Open" | "Secret Ballot" | string;
-  comparison: "gte" | "gt";
-  numerator: number;
-  denominator: number;
-  basis: string;
-}
-
-export interface MotionView {
-  motionId: string;
-  agendaId: string;
-  title: string;
-  wording: string;
-  proposerId: string;
-  seconderId: string | null;
-  amendments?: string | null;
-  notes?: string | null;
-  votingRequired: boolean;
-}
-
-export interface BallotEntryView {
-  voter: string;
-  choice: VoteChoice;
-}
-
-export interface RoundView {
-  roundId: string;
-  motionId: string;
-  round: number;
-  state: "Open" | "Closed";
-  method: "Open" | "Secret Ballot" | string;
-  policyId: string;
-  policyVersion: number;
-  voteTitle?: string | null;
-  voteNotes?: string | null;
-  for?: number;
-  against?: number;
-  abstain?: number;
-  myRecorded: boolean;
-  canCast?: boolean;
-  ballots?: BallotEntryView[];
-  outcome?: "Passed" | "Rejected" | string | null;
-  reopenAllowed?: boolean;
-  reopenReason?: string | null;
-  priorRound?: string | null;
-}
-
-export interface RecusalView {
-  agendaId: string;
-  voterId: string;
-}
-
-export interface WorkspaceView extends Scope {
-  quorumMet: boolean;
-  canManage: boolean;
-  eligibleAgendaIds: string[];
-  policies: PolicyView[];
-  motions: MotionView[];
-  rounds: RoundView[];
-  recusals: RecusalView[];
-}
-
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-const VALID_CHOICES = new Set<VoteChoice>(["For", "Against", "Abstain"]);
-
-export function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function uuid(value: unknown): value is string {
-  return typeof value === "string" && UUID_REGEX.test(value);
-}
-
-function nonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function optionalString(value: unknown): string | null | undefined {
-  if (value === undefined || value === null) return value;
-  return typeof value === "string" ? value : undefined;
-}
-
-function nonNegativeInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0;
-}
-
-function positiveInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value > 0;
-}
-
-function normalizeId(value: string): string {
-  return UUID_REGEX.test(value) ? value.toLowerCase() : value;
-}
-
-function sameId(a: unknown, b: unknown): boolean {
-  if (typeof a !== "string" || typeof b !== "string") return false;
-  return normalizeId(a) === normalizeId(b);
-}
-
-function isVoteChoice(value: unknown): value is VoteChoice {
-  return typeof value === "string" && VALID_CHOICES.has(value as VoteChoice);
-}
-
-function parseScope(input: Record<string, unknown>): Scope | null {
-  if (
-    !uuid(input.tenantId) ||
-    !nonEmptyString(input.meetingId) ||
-    !nonEmptyString(input.sessionId)
-  ) {
-    return null;
+export function parseRequest(raw: unknown): { scope: Scope; command: Command } | null {
+  if (!record(raw) || !keys(raw,['tenantId','meetingId','sessionId','command']) || !uuid(raw.tenantId) || !identity(raw.meetingId) || !identity(raw.sessionId) || !record(raw.command)) return null;
+  const c=raw.command;
+  let valid=false;
+  switch(c.action) {
+    case 'motion': valid=keys(c,['action','agendaId','title','wording','seconderId','notes','requestId','amendments','votingRequired']) && identity(c.agendaId) && wording(c.title,500) && wording(c.wording,20000) && (c.seconderId===undefined || c.seconderId===null || uuid(c.seconderId)) && (c.notes===undefined || (typeof c.notes==='string' && c.notes.length<=20000)) && (c.amendments===undefined||(typeof c.amendments==='string'&&c.amendments.length<=20000)) && (c.votingRequired===undefined||typeof c.votingRequired==='boolean') && requestId(c.requestId); break;
+    case 'recuse': valid=keys(c,['action','agendaId','voterId','requestId']) && identity(c.agendaId) && uuid(c.voterId) && requestId(c.requestId); break;
+    case 'open': case 'reopen': valid=keys(c,c.action==='open'?['action','motionId','policyId','policyVersion','requestId','voteTitle','voteNotes']:['action','motionId','policyId','policyVersion','priorRoundId','reason','requestId','voteTitle','voteNotes']) && uuid(c.motionId) && identity(c.policyId) && integer(c.policyVersion) && c.policyVersion>0 && (c.voteTitle===undefined||wording(c.voteTitle,500)) && (c.voteNotes===undefined||(typeof c.voteNotes==='string'&&c.voteNotes.length<=20000)) && requestId(c.requestId) && (c.action==='open' || (uuid(c.priorRoundId) && wording(c.reason,2000))); break;
+    case 'cast': valid=keys(c,['action','roundId','choice','requestId']) && uuid(c.roundId) && choice(c.choice) && requestId(c.requestId); break;
+    case 'close': valid=keys(c,['action','roundId','requestId']) && uuid(c.roundId) && requestId(c.requestId); break;
+    case 'read': valid=keys(c,['action','roundId']) && uuid(c.roundId); break;
+    case 'workspace': case 'archive': valid=keys(c,['action']); break;
   }
-  return {
-    tenantId: input.tenantId,
-    meetingId: input.meetingId,
-    sessionId: input.sessionId,
-  };
+  return valid ? { scope:{tenantId:raw.tenantId,meetingId:raw.meetingId,sessionId:raw.sessionId},command:c as Command } : null;
+}
+// Decode ONLY after Auth has verified this exact token. SQL independently
+// checks the persisted auth.sessions row, owner and expiration.
+export function verifiedSession(jwt: string, verifiedUserId: string, now = Date.now()): string | null {
+  try {
+    const parts=jwt.split('.'); if(parts.length!==3 || !uuid(verifiedUserId)) return null;
+    const b64=parts[1].replace(/-/g,'+').replace(/_/g,'/');
+    const claims: unknown=JSON.parse(atob(b64.padEnd(Math.ceil(b64.length/4)*4,'=')));
+    if(!record(claims) || claims.sub!==verifiedUserId || !uuid(claims.session_id) || typeof claims.exp!=='number' || !Number.isFinite(claims.exp) || claims.exp*1000<=now) return null;
+    return claims.session_id;
+  } catch { return null; }
+}
+// Reconstruct an allowlisted response, never forward arbitrary SQL payloads.
+// Secret rounds may expose only final aggregate counts and own recorded flag.
+export function projectReceipt(raw: unknown, scope: Scope, c: Command): Record<string,unknown> | null {
+  if(!record(raw) || raw.tenantId!==scope.tenantId || raw.meetingId!==scope.meetingId || raw.sessionId!==scope.sessionId) return null;
+  const base={...scope};
+  if(c.action==='workspace') return projectWorkspace(raw,scope);
+  if(c.action==='archive') return projectArchive(raw,scope);
+  if(c.action==='motion') return uuid(raw.motionId)?{...base,motionId:raw.motionId}:null;
+  if(c.action==='recuse') return raw.agendaId===c.agendaId && uuid(raw.voterId) && raw.voterId.toLowerCase()===c.voterId.toLowerCase() && raw.recorded===true && typeof raw.replayed==='boolean'?{...base,agendaId:c.agendaId,voterId:c.voterId,recorded:true,replayed:raw.replayed}:null;
+  if(c.action==='open'||c.action==='reopen') return uuid(raw.roundId)?{...base,roundId:raw.roundId}:null;
+  if(raw.roundId!==c.roundId) return null;
+  if(c.action==='cast') return raw.recorded===true && typeof raw.replayed==='boolean'?{...base,roundId:c.roundId,recorded:true,replayed:raw.replayed}:null;
+  if(c.action==='close') return raw.outcome==='Passed'||raw.outcome==='Rejected'?{...base,roundId:c.roundId,outcome:raw.outcome}:null;
+  if(!uuid(raw.motionId) || !integer(raw.round) || raw.round<1 || !identity(raw.policyId) || !integer(raw.policyVersion) || raw.policyVersion<1 || (typeof raw.state!=='string'||!['Open','Closed'].includes(raw.state)) || (typeof raw.method!=='string'||!['Open','Secret Ballot'].includes(raw.method)) || typeof raw.myRecorded!=='boolean' || !(raw.priorRound===null || uuid(raw.priorRound)) || !(raw.reopenReason===null || typeof raw.reopenReason==='string')) return null;
+  const out:Record<string,unknown>={...base,roundId:c.roundId,motionId:raw.motionId,round:raw.round,state:raw.state,method:raw.method,policyId:raw.policyId,policyVersion:raw.policyVersion,priorRound:raw.priorRound,reopenReason:raw.reopenReason,myRecorded:raw.myRecorded};
+  if(typeof raw.voteTitle==='string'&&typeof raw.voteNotes==='string')Object.assign(out,{voteTitle:raw.voteTitle,voteNotes:raw.voteNotes});
+  ;
+  const hasCounts=['for','against','abstain'].some(k=>k in raw);
+  if(raw.state==='Closed' || (raw.method==='Open' && hasCounts)) {
+    if(!integer(raw.for)||!integer(raw.against)||!integer(raw.abstain)) return null;
+    if(raw.state==='Closed' && raw.outcome!=='Passed' && raw.outcome!=='Rejected') return null;
+    Object.assign(out,{for:raw.for,against:raw.against,abstain:raw.abstain,outcome:raw.state==='Closed'?raw.outcome:null});
+  }
+  if(raw.method==='Open' && (raw.state==='Closed'||hasCounts) && 'ballots' in raw) {
+    if(!Array.isArray(raw.ballots)||!raw.ballots.every(b=>record(b)&&uuid(b.voter)&&choice(b.choice))) return null;
+    const ballots=raw.ballots.map(b=>({voter:b.voter,choice:b.choice}));
+    if(!unique(ballots.map(b=>b.voter.toLowerCase())) || ballots.filter(b=>b.choice==='For').length!==raw.for || ballots.filter(b=>b.choice==='Against').length!==raw.against || ballots.filter(b=>b.choice==='Abstain').length!==raw.abstain) return null;
+    out.ballots=ballots;
+  }
+  return out;
 }
 
-function parseCommand(input: unknown): Command | null {
-  if (!record(input) || typeof input.action !== "string") return null;
-
-  switch (input.action) {
-    case "workspace":
-      return { action: "workspace" };
-
-    case "read":
-      if (!nonEmptyString(input.roundId)) return null;
-      return { action: "read", roundId: input.roundId };
-
-    case "motion": {
-      const seconderId =
-        input.seconderId === null
-          ? null
-          : nonEmptyString(input.seconderId)
-            ? input.seconderId
-            : undefined;
-      if (
-        !nonEmptyString(input.agendaId) ||
-        !nonEmptyString(input.title) ||
-        typeof input.wording !== "string" ||
-        seconderId === undefined ||
-        typeof input.notes !== "string" ||
-        typeof input.amendments !== "string" ||
-        typeof input.votingRequired !== "boolean" ||
-        !nonEmptyString(input.requestId)
-      ) {
-        return null;
-      }
-      return {
-        action: "motion",
-        agendaId: input.agendaId,
-        title: input.title,
-        wording: input.wording,
-        seconderId,
-        notes: input.notes,
-        amendments: input.amendments,
-        votingRequired: input.votingRequired,
-        requestId: input.requestId,
-      };
-    }
-
-    case "open":
-      if (
-        !nonEmptyString(input.motionId) ||
-        !nonEmptyString(input.policyId) ||
-        !positiveInt(input.policyVersion) ||
-        typeof input.voteTitle !== "string" ||
-        typeof input.voteNotes !== "string" ||
-        !nonEmptyString(input.requestId)
-      ) {
-        return null;
-      }
-      return {
-        action: "open",
-        motionId: input.motionId,
-        policyId: input.policyId,
-        policyVersion: input.policyVersion,
-        voteTitle: input.voteTitle,
-        voteNotes: input.voteNotes,
-        requestId: input.requestId,
-      };
-
-    case "cast":
-      if (
-        !nonEmptyString(input.roundId) ||
-        !isVoteChoice(input.choice) ||
-        !nonEmptyString(input.requestId)
-      ) {
-        return null;
-      }
-      return {
-        action: "cast",
-        roundId: input.roundId,
-        choice: input.choice,
-        requestId: input.requestId,
-      };
-
-    case "close":
-      if (!nonEmptyString(input.roundId) || !nonEmptyString(input.requestId)) {
-        return null;
-      }
-      return {
-        action: "close",
-        roundId: input.roundId,
-        requestId: input.requestId,
-      };
-
-    case "reopen":
-      if (
-        !nonEmptyString(input.motionId) ||
-        !nonEmptyString(input.priorRoundId) ||
-        !nonEmptyString(input.policyId) ||
-        !positiveInt(input.policyVersion) ||
-        !nonEmptyString(input.reason) ||
-        !nonEmptyString(input.requestId)
-      ) {
-        return null;
-      }
-      if (
-        input.voteTitle !== undefined &&
-        input.voteTitle !== null &&
-        typeof input.voteTitle !== "string"
-      ) {
-        return null;
-      }
-      if (
-        input.voteNotes !== undefined &&
-        input.voteNotes !== null &&
-        typeof input.voteNotes !== "string"
-      ) {
-        return null;
-      }
-      return {
-        action: "reopen",
-        motionId: input.motionId,
-        priorRoundId: input.priorRoundId,
-        policyId: input.policyId,
-        policyVersion: input.policyVersion,
-        reason: input.reason,
-        voteTitle: optionalString(input.voteTitle),
-        voteNotes: optionalString(input.voteNotes),
-        requestId: input.requestId,
-      };
-
-    case "recuse":
-      if (
-        !nonEmptyString(input.agendaId) ||
-        !nonEmptyString(input.voterId) ||
-        !nonEmptyString(input.requestId)
-      ) {
-        return null;
-      }
-      return {
-        action: "recuse",
-        agendaId: input.agendaId,
-        voterId: input.voterId,
-        requestId: input.requestId,
-      };
-
-    default:
-      return null;
-  }
+export type MotionView={motionId:string;agendaId:string;title:string;wording:string;proposerId:string;seconderId:string|null;notes:string;amendments:string;votingRequired:boolean;createdAt:string};
+export type PolicyView={policyId:string;version:number;method:'Open'|'Secret Ballot';numerator:number;denominator:number;basis:'decisive'|'cast'|'electorate';comparison:'gt'|'gte';seconderRequired:boolean;reopenAllowed:boolean};
+export type RoundView={roundId:string;motionId:string;round:number;state:'Open'|'Closed';method:'Open'|'Secret Ballot';policyId:string;policyVersion:number;priorRound:string|null;reopenReason:string|null;myRecorded:boolean;voteTitle?:string;voteNotes?:string;canCast:boolean;reopenAllowed:boolean;for?:number;against?:number;abstain?:number;outcome?:'Passed'|'Rejected'|null;ballots?:{voter:string;choice:Choice}[]};
+export type WorkspaceView=Scope&{motions:MotionView[];rounds:RoundView[];policies:PolicyView[];recusals:{agendaId:string;voterId:string}[];eligibleAgendaIds:string[];canManage:boolean;quorumMet:boolean};
+const string=(x:unknown):x is string=>typeof x==='string';
+const date=(x:unknown):x is string=>string(x)&&Number.isFinite(Date.parse(x));
+function policy(x:unknown):PolicyView|null {
+ if(!record(x)||!identity(x.policyId)||!integer(x.version)||x.version<1||(typeof x.method!=='string'||!['Open','Secret Ballot'].includes(x.method))||!integer(x.numerator)||!integer(x.denominator)||x.numerator<1||x.numerator>x.denominator||(typeof x.basis!=='string'||!['decisive','cast','electorate'].includes(x.basis))||(typeof x.comparison!=='string'||!['gt','gte'].includes(x.comparison))||typeof x.seconderRequired!=='boolean'||typeof x.reopenAllowed!=='boolean')return null;
+ return {policyId:x.policyId,version:x.version,method:x.method,numerator:x.numerator,denominator:x.denominator,basis:x.basis,comparison:x.comparison,seconderRequired:x.seconderRequired,reopenAllowed:x.reopenAllowed} as PolicyView;
+}
+function motion(x:unknown):MotionView|null {
+ if(!record(x)||!uuid(x.motionId)||!identity(x.agendaId)||!string(x.title)||!string(x.wording)||!uuid(x.proposerId)||!(x.seconderId===null||uuid(x.seconderId))||!string(x.notes)||!string(x.amendments)||typeof x.votingRequired!=='boolean'||!date(x.createdAt))return null;
+ return {motionId:x.motionId,agendaId:x.agendaId,title:x.title,wording:x.wording,proposerId:x.proposerId,seconderId:x.seconderId,notes:x.notes,amendments:x.amendments,votingRequired:x.votingRequired,createdAt:x.createdAt};
+}
+// Nested SQL rows may omit scope, but must never contradict the verified parent scope.
+const nestedScopeMatches=(row:Record<string,unknown>,scope:Scope):boolean =>
+ (['tenantId','meetingId','sessionId'] as const).every(key=>!Object.prototype.hasOwnProperty.call(row,key)||row[key]===scope[key]);
+function projectWorkspace(raw:Record<string,unknown>,scope:Scope):WorkspaceView|null {
+ if(!Array.isArray(raw.motions)||!Array.isArray(raw.rounds)||!Array.isArray(raw.policies)||!Array.isArray(raw.recusals)||!raw.recusals.every(r=>record(r)&&nestedScopeMatches(r,scope)&&identity(r.agendaId)&&uuid(r.voterId))||typeof raw.canManage!=='boolean'||typeof raw.quorumMet!=='boolean'||!Array.isArray(raw.eligibleAgendaIds)||!raw.eligibleAgendaIds.every(identity))return null;
+ const recusals=raw.recusals.map(r=>({agendaId:r.agendaId as string,voterId:r.voterId as string}));
+ if(!unique(recusals.map(r=>`${r.agendaId}:${r.voterId.toLowerCase()}`)))return null;
+ if(!raw.motions.every(m=>record(m)&&nestedScopeMatches(m,scope))||!raw.policies.every(p=>record(p)&&nestedScopeMatches(p,scope)))return null;
+ const motions=raw.motions.map(motion),policies=raw.policies.map(policy);
+ if(motions.some(x=>!x)||policies.some(x=>!x))return null;
+ if(!unique((motions as MotionView[]).map(m=>m.motionId.toLowerCase()))||!unique((policies as PolicyView[]).map(p=>`${p.policyId}:${p.version}`)))return null;
+ const rounds=raw.rounds.map(r=>{
+  if(!record(r)||!nestedScopeMatches(r,scope)||!uuid(r.roundId)||typeof r.canCast!=='boolean'||typeof r.reopenAllowed!=='boolean')return null;
+  const projected=projectReceipt({...r,...scope},scope,{action:'read',roundId:r.roundId});if(!projected)return null;
+  const {tenantId:_,meetingId:__,sessionId:___,...round}=projected;
+  return {...round,canCast:r.canCast,reopenAllowed:r.reopenAllowed} as RoundView;
+ });
+ if(rounds.some(x=>!x)||rounds.filter(r=>r?.state==='Open').length>1||rounds.some(r=>!motions.some(m=>m?.motionId===r?.motionId)))return null;
+ const verifiedRounds=rounds as RoundView[];
+ if(!unique(verifiedRounds.map(r=>r.roundId.toLowerCase()))||!unique(verifiedRounds.map(r=>`${r.motionId.toLowerCase()}:${r.round}`)))return null;
+ return {...scope,motions:motions as MotionView[],policies:policies as PolicyView[],rounds:rounds as RoundView[],recusals,eligibleAgendaIds:raw.eligibleAgendaIds as string[],canManage:raw.canManage,quorumMet:raw.quorumMet};
+}
+function projectArchive(raw:Record<string,unknown>,scope:Scope):Record<string,unknown>|null {
+ if(!Array.isArray(raw.rounds))return null;
+ const rounds=raw.rounds.map(r=>{
+  if(!record(r)||!nestedScopeMatches(r,scope)||!uuid(r.roundId)||r.state!=='Closed'||!identity(r.agendaId)||!string(r.title)||!string(r.wording)||!date(r.closedAt))return null;
+  const projected=projectReceipt({...r,...scope,myRecorded:false},scope,{action:'read',roundId:r.roundId});
+  if(!projected||!integer(r.numerator)||!integer(r.denominator)||r.numerator<1||r.numerator>r.denominator||(typeof r.basis!=='string'||!['decisive','cast','electorate'].includes(r.basis))||(typeof r.comparison!=='string'||!['gt','gte'].includes(r.comparison)))return null;
+  const {tenantId:_,meetingId:__,sessionId:___,myRecorded:____,...round}=projected;
+  return {...round,agendaId:r.agendaId,title:r.title,wording:r.wording,closedAt:r.closedAt,numerator:r.numerator,denominator:r.denominator,basis:r.basis,comparison:r.comparison};
+ });
+ if(rounds.some(r=>!r))return null;
+ // Each accepted projection already has a verified UUID and round number.
+ const ids=raw.rounds.map(r=>r.roundId.toLowerCase());
+ const motionRounds=raw.rounds.map(r=>`${r.motionId.toLowerCase()}:${r.round}`);
+ return unique(ids)&&unique(motionRounds)?{...scope,rounds}:null;
 }
 
-export function parseRequest(input: unknown): ParsedRequest | null {
-  if (!record(input)) return null;
-  const scope = parseScope(input);
-  if (!scope) return null;
-  const command = parseCommand(input.command);
-  if (!command) return null;
-  return { ...scope, command };
-}
-
-function projectPolicies(raw: unknown): PolicyView[] | null {
-  if (!Array.isArray(raw)) return null;
-  const seen = new Set<string>();
-  const policies: PolicyView[] = [];
-  for (const item of raw) {
-    if (!record(item)) return null;
-    if (
-      !nonEmptyString(item.policyId) ||
-      !positiveInt(item.version) ||
-      !nonEmptyString(item.method) ||
-      (item.comparison !== "gte" && item.comparison !== "gt") ||
-      !positiveInt(item.numerator) ||
-      !positiveInt(item.denominator) ||
-      !nonEmptyString(item.basis)
-    ) {
-      return null;
-    }
-    const key = `${normalizeId(item.policyId)}@${item.version}`;
-    if (seen.has(key)) return null;
-    seen.add(key);
-    policies.push({
-      policyId: item.policyId,
-      version: item.version,
-      method: item.method,
-      comparison: item.comparison,
-      numerator: item.numerator,
-      denominator: item.denominator,
-      basis: item.basis,
-    });
-  }
-  return policies;
-}
-
-function projectMotions(raw: unknown): MotionView[] | null {
-  if (!Array.isArray(raw)) return null;
-  const seen = new Set<string>();
-  const motions: MotionView[] = [];
-  for (const item of raw) {
-    if (!record(item)) return null;
-    const seconderId =
-      item.seconderId === null
-        ? null
-        : nonEmptyString(item.seconderId)
-          ? item.seconderId
-          : undefined;
-    if (
-      !nonEmptyString(item.motionId) ||
-      !nonEmptyString(item.agendaId) ||
-      !nonEmptyString(item.title) ||
-      typeof item.wording !== "string" ||
-      !nonEmptyString(item.proposerId) ||
-      seconderId === undefined ||
-      typeof item.votingRequired !== "boolean"
-    ) {
-      return null;
-    }
-    const idKey = normalizeId(item.motionId);
-    if (seen.has(idKey)) return null;
-    seen.add(idKey);
-    motions.push({
-      motionId: item.motionId,
-      agendaId: item.agendaId,
-      title: item.title,
-      wording: item.wording,
-      proposerId: item.proposerId,
-      seconderId,
-      amendments: optionalString(item.amendments),
-      notes: optionalString(item.notes),
-      votingRequired: item.votingRequired,
-    });
-  }
-  return motions;
-}
-
-function projectRound(raw: unknown): RoundView | null {
-  if (!record(raw)) return null;
-  if (
-    !nonEmptyString(raw.roundId) ||
-    !nonEmptyString(raw.motionId) ||
-    !positiveInt(raw.round) ||
-    (raw.state !== "Open" && raw.state !== "Closed") ||
-    !nonEmptyString(raw.method) ||
-    !nonEmptyString(raw.policyId) ||
-    !positiveInt(raw.policyVersion) ||
-    typeof raw.myRecorded !== "boolean"
-  ) {
-    return null;
-  }
-
-  const isSecret = raw.method === "Secret Ballot";
-  const isOpen = raw.state === "Open";
-
-  // Secret ballots must never expose named ballots or live tallies while open.
-  if (isSecret && raw.ballots !== undefined && raw.ballots !== null) {
-    return null;
-  }
-  if (
-    isSecret &&
-    isOpen &&
-    (raw.for !== undefined || raw.against !== undefined || raw.abstain !== undefined)
-  ) {
-    return null;
-  }
-
-  const hasAnyTally =
-    raw.for !== undefined || raw.against !== undefined || raw.abstain !== undefined;
-  let tallyFor: number | undefined;
-  let tallyAgainst: number | undefined;
-  let tallyAbstain: number | undefined;
-
-  if (hasAnyTally) {
-    if (
-      !nonNegativeInt(raw.for) ||
-      !nonNegativeInt(raw.against) ||
-      !nonNegativeInt(raw.abstain)
-    ) {
-      return null;
-    }
-    tallyFor = raw.for;
-    tallyAgainst = raw.against;
-    tallyAbstain = raw.abstain;
-  }
-
-  let ballots: BallotEntryView[] | undefined;
-  if (raw.ballots !== undefined && raw.ballots !== null) {
-    if (!Array.isArray(raw.ballots)) return null;
-    const seenVoters = new Set<string>();
-    const list: BallotEntryView[] = [];
-    let countFor = 0;
-    let countAgainst = 0;
-    let countAbstain = 0;
-    for (const entry of raw.ballots) {
-      if (!record(entry) || !nonEmptyString(entry.voter) || !isVoteChoice(entry.choice)) {
-        return null;
-      }
-      const voterKey = normalizeId(entry.voter);
-      if (seenVoters.has(voterKey)) return null;
-      seenVoters.add(voterKey);
-      if (entry.choice === "For") countFor += 1;
-      else if (entry.choice === "Against") countAgainst += 1;
-      else countAbstain += 1;
-      list.push({ voter: entry.voter, choice: entry.choice });
-    }
-    if (
-      hasAnyTally &&
-      (countFor !== tallyFor || countAgainst !== tallyAgainst || countAbstain !== tallyAbstain)
-    ) {
-      return null;
-    }
-    ballots = list;
-  }
-
-  const outcome: string | null | undefined =
-    raw.outcome === undefined
-      ? undefined
-      : typeof raw.outcome === "string" || raw.outcome === null
-        ? raw.outcome
-        : null;
-
-  return {
-    roundId: raw.roundId,
-    motionId: raw.motionId,
-    round: raw.round,
-    state: raw.state,
-    method: raw.method,
-    policyId: raw.policyId,
-    policyVersion: raw.policyVersion,
-    voteTitle: optionalString(raw.voteTitle),
-    voteNotes: optionalString(raw.voteNotes),
-    ...(hasAnyTally
-      ? { for: tallyFor, against: tallyAgainst, abstain: tallyAbstain }
-      : {}),
-    myRecorded: raw.myRecorded,
-    ...(typeof raw.canCast === "boolean" ? { canCast: raw.canCast } : {}),
-    ...(ballots !== undefined ? { ballots } : {}),
-    ...(outcome !== undefined ? { outcome } : {}),
-    ...(typeof raw.reopenAllowed === "boolean" ? { reopenAllowed: raw.reopenAllowed } : {}),
-    ...(raw.reopenReason !== undefined
-      ? { reopenReason: optionalString(raw.reopenReason) }
-      : {}),
-    ...(raw.priorRound !== undefined ? { priorRound: optionalString(raw.priorRound) } : {}),
-  };
-}
-
-function projectRounds(raw: unknown): RoundView[] | null {
-  if (!Array.isArray(raw)) return null;
-  const seenRoundIds = new Set<string>();
-  const seenMotionRounds = new Set<string>();
-  const rounds: RoundView[] = [];
-  for (const item of raw) {
-    const projected = projectRound(item);
-    if (!projected) return null;
-    const roundKey = normalizeId(projected.roundId);
-    const motionRoundKey = `${normalizeId(projected.motionId)}#${projected.round}`;
-    if (seenRoundIds.has(roundKey) || seenMotionRounds.has(motionRoundKey)) {
-      return null;
-    }
-    seenRoundIds.add(roundKey);
-    seenMotionRounds.add(motionRoundKey);
-    rounds.push(projected);
-  }
-  return rounds;
-}
-
-function projectRecusals(raw: unknown): RecusalView[] | null {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw)) return null;
-  const seen = new Set<string>();
-  const recusals: RecusalView[] = [];
-  for (const item of raw) {
-    if (!record(item) || !nonEmptyString(item.agendaId) || !nonEmptyString(item.voterId)) {
-      return null;
-    }
-    const key = `${normalizeId(item.agendaId)}::${normalizeId(item.voterId)}`;
-    if (seen.has(key)) return null;
-    seen.add(key);
-    recusals.push({ agendaId: item.agendaId, voterId: item.voterId });
-  }
-  return recusals;
-}
-
-function matchesScope(raw: Record<string, unknown>, scope: Scope): boolean {
-  return (
-    sameId(raw.tenantId, scope.tenantId) &&
-    sameId(raw.meetingId, scope.meetingId) &&
-    sameId(raw.sessionId, scope.sessionId)
-  );
-}
-
-function projectWorkspace(raw: Record<string, unknown>, scope: Scope): WorkspaceView | null {
-  if (!matchesScope(raw, scope)) return null;
-  if (typeof raw.quorumMet !== "boolean" || typeof raw.canManage !== "boolean") {
-    return null;
-  }
-  if (
-    !Array.isArray(raw.eligibleAgendaIds) ||
-    !raw.eligibleAgendaIds.every(nonEmptyString)
-  ) {
-    return null;
-  }
-
-  const policies = projectPolicies(raw.policies);
-  const motions = projectMotions(raw.motions);
-  const rounds = projectRounds(raw.rounds);
-  const recusals = projectRecusals(raw.recusals);
-  if (!policies || !motions || !rounds || !recusals) return null;
-
-  return {
-    tenantId: scope.tenantId,
-    meetingId: scope.meetingId,
-    sessionId: scope.sessionId,
-    quorumMet: raw.quorumMet,
-    canManage: raw.canManage,
-    eligibleAgendaIds: [...raw.eligibleAgendaIds],
-    policies,
-    motions,
-    rounds,
-    recusals,
-  };
-}
-
-export function projectReceipt(
-  raw: unknown,
-  scope: Scope,
-  command: Command,
-): Record<string, unknown> | null {
-  if (!record(raw) || !matchesScope(raw, scope)) return null;
-
-  if (command.action === "workspace") {
-    const workspace = projectWorkspace(raw, scope);
-    return workspace ? { ...workspace } : null;
-  }
-
-  if (command.action === "read") {
-    if (raw.roundId !== undefined && !sameId(raw.roundId, command.roundId)) {
-      return null;
-    }
-    if (typeof raw.myRecorded !== "boolean") return null;
-    if (raw.method === "Secret Ballot" && raw.ballots !== undefined && raw.ballots !== null) {
-      return null;
-    }
-    return {
-      tenantId: scope.tenantId,
-      meetingId: scope.meetingId,
-      sessionId: scope.sessionId,
-      roundId: command.roundId,
-      myRecorded: raw.myRecorded,
-      ...(typeof raw.state === "string" ? { state: raw.state } : {}),
-    };
-  }
-
-  if (
-    raw.action !== undefined &&
-    raw.action !== command.action
-  ) {
-    return null;
-  }
-
-  if (
-    raw.requestId !== undefined &&
-    raw.requestId !== command.requestId
-  ) {
-    return null;
-  }
-
-  switch (command.action) {
-    case "motion":
-      if (!nonEmptyString(raw.motionId)) return null;
-      return {
-        tenantId: scope.tenantId,
-        meetingId: scope.meetingId,
-        sessionId: scope.sessionId,
-        action: "motion",
-        requestId: command.requestId,
-        motionId: raw.motionId,
-      };
-
-    case "open":
-    case "reopen":
-      if (!nonEmptyString(raw.roundId)) return null;
-      return {
-        tenantId: scope.tenantId,
-        meetingId: scope.meetingId,
-        sessionId: scope.sessionId,
-        action: command.action,
-        requestId: command.requestId,
-        roundId: raw.roundId,
-        motionId: command.motionId,
-      };
-
-    case "cast":
-      if (raw.roundId !== undefined && !sameId(raw.roundId, command.roundId)) {
-        return null;
-      }
-      if (raw.recorded !== undefined && raw.recorded !== true) {
-        return null;
-      }
-      return {
-        tenantId: scope.tenantId,
-        meetingId: scope.meetingId,
-        sessionId: scope.sessionId,
-        action: "cast",
-        requestId: command.requestId,
-        roundId: command.roundId,
-        recorded: true,
-      };
-
-    case "close":
-      if (raw.roundId !== undefined && !sameId(raw.roundId, command.roundId)) {
-        return null;
-      }
-      return {
-        tenantId: scope.tenantId,
-        meetingId: scope.meetingId,
-        sessionId: scope.sessionId,
-        action: "close",
-        requestId: command.requestId,
-        roundId: command.roundId,
-      };
-
-    case "recuse":
-      if (
-        (raw.agendaId !== undefined && !sameId(raw.agendaId, command.agendaId)) ||
-        (raw.voterId !== undefined && !sameId(raw.voterId, command.voterId))
-      ) {
-        return null;
-      }
-      return {
-        tenantId: scope.tenantId,
-        meetingId: scope.meetingId,
-        sessionId: scope.sessionId,
-        action: "recuse",
-        requestId: command.requestId,
-        agendaId: command.agendaId,
-        voterId: command.voterId,
-      };
-  }
-}
-
-export function confirmsVotingMutation(
-  scope: Scope,
-  actorId: string,
-  command: VotingMutation,
-  receipt: Record<string, unknown>,
-  workspace: WorkspaceView,
-): boolean {
-  if (!matchesScope(workspace as unknown as Record<string, unknown>, scope)) {
-    return false;
-  }
-  if (!matchesScope(receipt, scope)) {
-    return false;
-  }
-
-  switch (command.action) {
-    case "motion": {
-      const motionId = receipt.motionId;
-      if (!nonEmptyString(motionId)) return false;
-      return workspace.motions.some(
-        (m) =>
-          sameId(m.motionId, motionId) &&
-          sameId(m.agendaId, command.agendaId) &&
-          m.title === command.title &&
-          m.wording === command.wording &&
-          sameId(m.proposerId, actorId) &&
-          (command.seconderId === null
-            ? m.seconderId === null
-            : sameId(m.seconderId, command.seconderId)) &&
-          m.votingRequired === command.votingRequired,
-      );
-    }
-
-    case "open": {
-      const roundId = receipt.roundId;
-      if (!nonEmptyString(roundId)) return false;
-      return workspace.rounds.some(
-        (r) =>
-          sameId(r.roundId, roundId) &&
-          sameId(r.motionId, command.motionId) &&
-          sameId(r.policyId, command.policyId) &&
-          r.policyVersion === command.policyVersion,
-      );
-    }
-
-    case "cast": {
-      return workspace.rounds.some(
-        (r) => sameId(r.roundId, command.roundId) && r.myRecorded === true,
-      );
-    }
-
-    case "close": {
-      return workspace.rounds.some(
-        (r) => sameId(r.roundId, command.roundId) && r.state === "Closed",
-      );
-    }
-
-    case "reopen": {
-      const roundId = receipt.roundId;
-      if (!nonEmptyString(roundId)) return false;
-      return workspace.rounds.some(
-        (r) =>
-          sameId(r.roundId, roundId) &&
-          sameId(r.motionId, command.motionId) &&
-          sameId(r.priorRound, command.priorRoundId) &&
-          sameId(r.policyId, command.policyId) &&
-          r.policyVersion === command.policyVersion,
-      );
-    }
-
-    case "recuse": {
-      return workspace.recusals.some(
-        (rec) =>
-          sameId(rec.agendaId, command.agendaId) &&
-          sameId(rec.voterId, command.voterId),
-      );
-    }
-  }
+// A successful command receipt is not proof that the requested record was saved.
+// Reconcile the immutable command intent against independently fetched SQL state.
+// A round may already be closed by another authorized host; its identity and
+// original policy/content must still match. Secret choices never enter readback.
+export type VotingMutation=Exclude<Command,{action:'read'|'workspace'|'archive'}>;
+export function confirmsVotingMutation(scope:Scope,actorId:string,command:VotingMutation,receipt:Record<string,unknown>,workspace:WorkspaceView):boolean {
+ if(![receipt,workspace].every(row=>row.tenantId===scope.tenantId&&row.meetingId===scope.meetingId&&row.sessionId===scope.sessionId))return false;
+ if(command.action==='motion'){
+  const m=workspace.motions.find(m=>m.motionId===receipt.motionId);
+  return !!m&&m.proposerId===actorId&&m.agendaId===command.agendaId&&m.title===command.title&&m.wording===command.wording&&m.seconderId===(command.seconderId??null)&&m.notes===(command.notes??'')&&m.amendments===(command.amendments??'')&&m.votingRequired===(command.votingRequired??true);
+ }
+ if(command.action==='recuse')return receipt.recorded===true&&workspace.recusals.some(r=>r.agendaId===command.agendaId&&r.voterId.toLowerCase()===command.voterId.toLowerCase());
+ const r=workspace.rounds.find(r=>r.roundId===receipt.roundId);
+ if(!r)return false;
+ if(command.action==='cast')return r.roundId===command.roundId&&receipt.recorded===true&&r.myRecorded;
+ if(command.action==='close')return r.roundId===command.roundId&&r.state==='Closed'&&r.outcome===receipt.outcome;
+ const m=workspace.motions.find(m=>m.motionId===command.motionId);
+ if(!m||r.motionId!==command.motionId||r.policyId!==command.policyId||r.policyVersion!==command.policyVersion||r.voteTitle!==(command.voteTitle||m.title)||r.voteNotes!==(command.voteNotes??''))return false;
+ if(command.action==='open')return r.round===1&&r.priorRound===null&&r.reopenReason===null;
+ const prior=workspace.rounds.find(p=>p.roundId===command.priorRoundId);
+ return !!prior&&prior.state==='Closed'&&prior.motionId===r.motionId&&prior.policyId===r.policyId&&prior.policyVersion===r.policyVersion&&r.round===prior.round+1&&r.priorRound===command.priorRoundId&&r.reopenReason===command.reason;
 }

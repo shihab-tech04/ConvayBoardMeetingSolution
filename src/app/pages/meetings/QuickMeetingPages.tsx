@@ -107,7 +107,7 @@ export function QuickMeetingHostPage() {
   const [camOn, setCamOn] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [mediaVisible, setMediaVisible] = useState(true);
-  const [viewMode, setViewMode] = useState<"speaker" | "gallery">("speaker");
+  const [viewMode, setViewMode] = useState<"speaker" | "gallery">("gallery");
   const [panelOpen, setPanelOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 768 : true
   );
@@ -904,7 +904,7 @@ function QuickMeetingGuestFlow({
   const [micOn, setMicOn] = useState(false);
   const [camOn, setCamOn] = useState(false);
   const [sharing, setSharing] = useState(false);
-  const [viewMode, setViewMode] = useState<"speaker" | "gallery">("speaker");
+  const [viewMode, setViewMode] = useState<"speaker" | "gallery">("gallery");
   const [micDevice, setMicDevice] = useState("");
   const [cameraDevice, setCameraDevice] = useState("");
   const [participants, setParticipants] = useState<Array<{ identity: string; name: string; isLocal: boolean }>>([]);

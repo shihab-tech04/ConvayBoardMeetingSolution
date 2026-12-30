@@ -29,9 +29,11 @@ describe("LM-04/05 provider-unavailable fail-closed guard", () => {
     ]) expect(source).not.toContain(unsupported);
   });
 
-  it("continues to tell users that provider recording and transcription are unavailable", () => {
-    expect(source).toContain('label="Record" onClick={() => toast("Recording integration is not configured.")}');
-    expect(source).toContain('label="Captions" onClick={() => toast("Transcription integration is not configured.")}');
+  it("does not expose controls that imply an unconfigured provider can record or transcribe", () => {
+    expect(source).not.toMatch(/label=["']Record["']/);
+    expect(source).not.toMatch(/label=["']Captions["']/);
+    expect(source).not.toContain("startRecording(");
+    expect(source).not.toContain("startTranscription(");
   });
 
   it("preserves the independent server-acknowledged LM-06 minutes capture command", () => {
