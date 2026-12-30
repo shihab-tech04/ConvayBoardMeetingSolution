@@ -1,5 +1,5 @@
-/* Live-meeting layout only. Ported and refined from the owner-supplied mobile reference.
-   The up-to-date LiveKit, meeting lifecycle, quorum and SQL handlers remain untouched. */
+/* Universal Live Meeting Panel layout — Desktop executive workspace + Native-app Mobile view.
+   Media stage stays in ONE stable DOM slot across breakpoints and sheet toggles so LiveKit never remounts. */
 .convay-live-root {
   position: relative;
   isolation: isolate;
@@ -11,205 +11,448 @@
 .convay-live-root *, .convay-live-root *::before, .convay-live-root *::after { box-sizing: border-box; }
 .convay-live-heading { overflow: hidden; }
 .convay-live-heading > p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.convay-live-subtitle-mobile { display: none; }
+.convay-live-topbar-meta { display: flex; align-items: center; gap: 0.45rem; flex-shrink: 0; }
+.convay-live-topbar-actions { display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; }
+.convay-live-mobile-header-actions { display: none; }
+.convay-live-alert-slot { flex-shrink: 0; }
 .convay-live-main { position: relative; min-width: 0; min-height: 0; }
 .convay-live-stage-column { position: relative; min-width: 0; min-height: 0; }
 .convay-live-stage { min-width: 0; min-height: 0; }
 .convay-live-stage > * { min-width: 0; }
-.convay-live-dock { min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; padding-right: 5.25rem !important; }
+.convay-live-dock {
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  padding-right: 5.5rem !important;
+}
 .convay-live-dock > button { flex-shrink: 0; }
-.convay-live-leave { position: absolute !important; right: .65rem; bottom: .7rem; z-index: 4; flex-shrink: 0; box-shadow: -8px 0 12px #1e293b; }
+.convay-live-leave {
+  position: absolute !important;
+  right: 0.75rem;
+  bottom: 0.85rem;
+  z-index: 4;
+  flex-shrink: 0;
+  box-shadow: -10px 0 16px #0f172a;
+}
+.convay-mobile-dock { display: none; }
+.convay-mobile-vote-banner { display: none; }
+.convay-mobile-sheet-backdrop { display: none; }
+.convay-mobile-overflow-layer { display: none; }
 .convay-live-sidebar { min-height: 0; }
 .convay-live-sidebar-body { min-width: 0; min-height: 0; overscroll-behavior: contain; }
 .convay-live-mobile-sidebar-header { display: none; }
 .convay-live-sidebar-tabs button { flex-shrink: 0; }
+.convay-live-sidebar-tabs::-webkit-scrollbar { display: none; }
 .convay-live-media { min-width: 0; width: 100%; }
 .convay-live-media-gallery { min-width: 0; }
-.convay-live-media select { max-width: min(100%, 13rem); min-height: 36px; border: 1px solid #475569; border-radius: 6px; color: #e2e8f0; background: #1e293b; }
+.convay-live-media select {
+  max-width: min(100%, 13rem);
+  min-height: 36px;
+  border: 1px solid #334155;
+  border-radius: 7px;
+  color: #e2e8f0;
+  background: #162033;
+  padding: 0 0.5rem;
+}
 .convay-live-root :is(button, input, textarea, select):focus-visible {
   outline: 2px solid #93c5fd;
   outline-offset: 2px;
 }
-/* On laptops, let the board controls use a stable share without compressing video. */
+
+/* Native mobile dock button primitives (reused by regular + quick host + quick guest) */
+.convay-mobile-dock-btn {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.22rem;
+  min-width: 48px;
+  min-height: 48px;
+  padding: 0.2rem 0.35rem;
+  border: none;
+  background: transparent;
+  color: #cbd5e1;
+  cursor: pointer;
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  -webkit-tap-highlight-color: transparent;
+}
+.convay-mobile-dock-btn__circle {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 9999px;
+  background: #162236;
+  border: 1px solid #26364d;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #e2e8f0;
+  transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.convay-mobile-dock-btn:active .convay-mobile-dock-btn__circle { transform: scale(0.94); }
+.convay-mobile-dock-btn.is-active .convay-mobile-dock-btn__circle {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.6);
+  color: #93c5fd;
+}
+.convay-mobile-dock-btn.is-danger .convay-mobile-dock-btn__circle {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
+}
+.convay-mobile-dock-btn.is-leave .convay-mobile-dock-btn__circle {
+  background: #ef4444;
+  border-color: #ef4444;
+  color: #ffffff;
+  box-shadow: 0 6px 16px rgba(239, 68, 68, 0.35);
+}
+.convay-mobile-dock-btn__badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 9999px;
+  background: #ef4444;
+  color: #ffffff;
+  font-size: 0.58rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #0b1322;
+}
+
+/* Mobile overflow action grid */
+.convay-mobile-action-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+.convay-mobile-action-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-height: 68px;
+  padding: 0.6rem 0.4rem;
+  border-radius: 14px;
+  background: #162236;
+  border: 1px solid #26364d;
+  color: #e2e8f0;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+}
+.convay-mobile-action-tile.is-active {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(96, 165, 250, 0.55);
+  color: #93c5fd;
+}
+.convay-mobile-action-tile.is-danger {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+.convay-mobile-action-tile:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Medium screens / tablets / laptops */
 @media (min-width: 768px) and (max-width: 1199px) {
-  .convay-live-sidebar { width: clamp(280px, 32vw, 360px) !important; }
-  .convay-live-topbar { gap: .45rem !important; padding-inline: .6rem !important; }
-  .convay-live-topbar > button { flex-shrink: 0; }
-  .convay-live-dock { justify-content: flex-start !important; padding-inline: .6rem !important; }
-  .convay-live-dock > button { min-width: 44px; }
+  .convay-live-sidebar { width: clamp(300px, 34vw, 376px) !important; }
+  .convay-live-topbar { gap: 0.45rem !important; padding-inline: 0.65rem !important; }
+  .convay-live-dock { justify-content: flex-start !important; padding-inline: 0.65rem !important; }
 }
 @media (min-width: 1600px) {
-  .convay-live-sidebar { width: clamp(360px, 24vw, 480px) !important; }
-  .convay-live-stage { padding: clamp(.75rem, 1.2vw, 1.5rem) !important; }
-  .convay-live-dock { gap: .65rem !important; }
+  .convay-live-sidebar { width: clamp(380px, 25vw, 460px) !important; }
+  .convay-live-stage { padding: clamp(0.85rem, 1.2vw, 1.4rem) !important; }
+  .convay-live-dock { gap: 0.6rem !important; }
 }
+
+/* ─── True Native-App Mobile View (< 768px) ─── */
 @media (max-width: 767px) {
   .convay-live-root {
     height: 100dvh !important;
-    min-height: 0;
+    min-height: 0 !important;
     max-height: 100dvh;
     overflow: hidden;
-    background: #08111f !important;
+    background: #060c18 !important;
   }
+
+  /* Compact single-row translucent app header */
   .convay-live-topbar {
     height: auto !important;
-    min-height: 66px;
-    max-height: 38dvh;
-    display: flex;
-    flex-wrap: wrap;
-    align-content: center;
-    gap: .4rem .55rem !important;
-    padding: max(.55rem, env(safe-area-inset-top)) .7rem .55rem !important;
-    overflow-x: hidden;
-    overflow-y: auto;
-    background: #111c2e !important;
+    min-height: calc(54px + env(safe-area-inset-top));
+    padding: max(0.5rem, env(safe-area-inset-top)) 0.7rem 0.5rem !important;
+    gap: 0.5rem !important;
+    background: rgba(11, 19, 34, 0.94) !important;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid #1b2840 !important;
   }
-  .convay-live-topbar > button { flex-shrink: 0; min-width: 36px; min-height: 36px; }
-  .convay-live-heading { flex: 1 1 calc(100% - 60px) !important; }
-  .convay-live-heading > p:first-child { font-size: .88rem !important; }
-  .convay-live-heading > p:last-child { font-size: .63rem !important; }
-  .convay-live-status { flex-shrink: 0; }
-  .convay-live-topbar > div:last-child { margin-left: auto; }
-  .convay-live-main { flex: 1; background: #08111f; overflow: hidden; }
+  .convay-live-subtitle-desktop { display: none !important; }
+  .convay-live-subtitle-mobile {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-top: 0.08rem;
+    min-width: 0;
+  }
+  .convay-live-topbar-meta { display: none !important; }
+  .convay-live-topbar-actions { display: none !important; }
+  .convay-live-mobile-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-shrink: 0;
+  }
+
+  .convay-live-main {
+    flex: 1;
+    background: #060c18;
+    overflow: hidden;
+  }
   .convay-live-stage-column { width: 100%; }
+
+  /* Clean mobile segmented viewbar */
   .convay-live-viewbar {
     height: 44px !important;
     min-height: 44px;
-    padding-inline: .5rem !important;
-    gap: .2rem !important;
-    background: #0c1728 !important;
+    padding: 0 0.65rem !important;
+    gap: 0.35rem !important;
+    background: #091222 !important;
+    border-bottom: 1px solid #172338 !important;
   }
-  .convay-live-viewbar > button {
+  .convay-live-board-trigger { display: none !important; }
+
+  /* Mobile Floating Active Vote Alert Banner */
+  .convay-mobile-vote-banner {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0.45rem 0.65rem 0;
+    padding: 0.55rem 0.75rem;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #d97706, #b45309);
+    color: #ffffff;
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
     flex-shrink: 0;
-    min-width: 0;
-    min-height: 34px;
-    padding: .3rem .45rem !important;
-    border-radius: 8px !important;
-    font-size: .7rem !important;
+    box-shadow: 0 6px 18px rgba(217, 119, 6, 0.28);
   }
-  .convay-live-board-trigger { margin-left: auto; white-space: nowrap; color: #cbd5e1 !important; }
-  .convay-live-stage { padding: .5rem !important; gap: .45rem !important; overflow-y: auto !important; }
-  .convay-live-gallery, .convay-live-media-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: .4rem !important; }
+
+  /* Full-bleed edge-to-edge stage */
+  .convay-live-stage {
+    padding: 0.55rem 0.65rem !important;
+    gap: 0.5rem !important;
+    overflow-y: auto !important;
+  }
+  .convay-live-gallery, .convay-live-media-gallery {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0.45rem !important;
+  }
   .convay-live-document-split { flex-direction: column !important; overflow-y: auto; }
-  .convay-live-document-body { padding: .75rem !important; flex-basis: auto; min-height: 12rem; }
-  .convay-live-dock {
-    height: calc(76px + env(safe-area-inset-bottom)) !important;
-    min-height: calc(76px + env(safe-area-inset-bottom));
-    gap: .3rem !important;
+  .convay-live-document-body { padding: 0.75rem !important; flex-basis: auto; min-height: 12rem; }
+
+  /* Hide desktop dock when native mobile dock is provided */
+  .convay-live-dock--desktop-only { display: none !important; }
+  .convay-live-leave-desktop-only { display: none !important; }
+
+  /* Fallback mobile styling when a page uses dockContent directly */
+  .convay-live-dock:not(.convay-live-dock--desktop-only) {
+    height: calc(74px + env(safe-area-inset-bottom)) !important;
+    min-height: calc(74px + env(safe-area-inset-bottom));
+    gap: 0.35rem !important;
     justify-content: flex-start !important;
-    padding: .35rem 4.7rem max(.35rem, env(safe-area-inset-bottom)) .55rem !important;
-    border-top: 1px solid #26364d !important;
-    background: #0d1829 !important;
+    padding: 0.4rem 4.8rem max(0.4rem, env(safe-area-inset-bottom)) 0.6rem !important;
+    border-top: 1px solid #1e2d44 !important;
+    background: #0b1322 !important;
     scrollbar-width: none;
+  }
+  .convay-live-dock::-webkit-scrollbar { display: none; }
+
+  /* Native-App Mobile Bottom Bar */
+  .convay-mobile-dock {
+    display: flex;
+    align-items: center;
+    justify-content: space-around;
+    gap: 0.2rem;
+    padding: 0.45rem 0.5rem calc(0.5rem + env(safe-area-inset-bottom));
+    background: rgba(11, 19, 34, 0.96);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-top: 1px solid #1d2c44;
     flex-shrink: 0;
-    touch-action: pan-x;
-    overflow-x: auto;
+    z-index: 10;
   }
-  .convay-live-dock::-webkit-scrollbar, .convay-live-sidebar-tabs::-webkit-scrollbar { display: none; }
-  .convay-live-dock > button {
-    min-width: 56px !important;
-    min-height: 52px;
-    flex: 0 0 auto;
-    padding: .4rem .45rem !important;
-    align-self: center;
-  }
-  .convay-live-dock > button > span { font-size: .62rem !important; line-height: 1.2 !important; }
-  .convay-live-dock > span[title="Integration not configured"] { display: none !important; }
-  .convay-live-dock-spacer { display: none !important; }
-  .convay-live-leave {
-    position: absolute !important;
-    right: .45rem;
-    bottom: calc(.35rem + env(safe-area-inset-bottom));
-    z-index: 3;
-    width: 57px;
-    min-width: 57px !important;
-    min-height: 52px !important;
-    padding: .4rem !important;
-    background: #ef4444 !important;
-    box-shadow: -8px 0 12px #0d1829;
-    justify-content: center;
-  }
-  .convay-live-sidebar {
-    position: absolute;
-    z-index: 20;
+
+  /* Dimmed Sheet Backdrop */
+  .convay-mobile-sheet-backdrop {
+    display: block;
+    position: fixed;
     inset: 0;
+    z-index: 30;
+    background: rgba(2, 6, 23, 0.68);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+  }
+
+  /* Slide-Up Native Bottom Sheet Workspace Drawer */
+  .convay-live-sidebar {
+    position: fixed !important;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    z-index: 35;
     width: 100% !important;
     max-width: 100% !important;
-    border: 0 !important;
-    background: #111c2e !important;
-    box-shadow: 0 0 0 1px #26364d;
+    height: min(84dvh, 680px) !important;
+    max-height: 86dvh;
+    border: none !important;
+    border-top: 1px solid #2b3c56 !important;
+    border-radius: 22px 22px 0 0 !important;
+    background: #0e182a !important;
+    box-shadow: 0 -18px 42px rgba(2, 6, 23, 0.72);
+    padding-bottom: env(safe-area-inset-bottom);
   }
+
   .convay-live-mobile-sidebar-header {
     display: flex;
+    flex-direction: column;
     flex-shrink: 0;
+    padding: 0.5rem 0.95rem 0.6rem;
+    background: #0b1322;
+    border-radius: 22px 22px 0 0;
+    border-bottom: 1px solid #1d2c44;
+  }
+  .convay-mobile-sheet-handle {
+    width: 38px;
+    height: 4px;
+    border-radius: 9999px;
+    background: #475569;
+    margin: 0 auto 0.5rem;
+  }
+  .convay-mobile-sheet-titlebar {
+    display: flex;
     align-items: center;
     justify-content: space-between;
-    min-height: 48px;
-    padding: .4rem .75rem;
-    background: #0d1829;
-    border-bottom: 1px solid #334155;
-    font-size: .84rem;
-    font-weight: 700;
+    gap: 0.65rem;
   }
   .convay-live-mobile-sidebar-header button {
     color: #f1f5f9;
-    background: #1e293b;
-    border: 1px solid #475569;
-    border-radius: 9px;
-    min-width: 38px;
-    min-height: 38px;
-    display: grid;
-    place-items: center;
+    background: #1b2840;
+    border: 1px solid #334155;
+    border-radius: 9999px;
+    width: 34px;
+    height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    cursor: pointer;
   }
+
+  /* Pill-style scrollable mobile tabs with generous 44px touch targets */
   .convay-live-sidebar-tabs {
-    overflow-x: auto !important;
-    overflow-y: hidden;
-    scrollbar-width: none;
-    padding-inline: .2rem;
+    padding: 0.5rem 0.7rem !important;
+    gap: 0.35rem;
+    background: #0b1322 !important;
+    border-bottom: 1px solid #1d2c44 !important;
   }
   .convay-live-sidebar-tabs button {
-    flex: 0 0 78px !important;
-    min-width: 78px !important;
-    min-height: 54px;
-    padding: .45rem .2rem !important;
-    font-size: .67rem !important;
-    white-space: nowrap;
+    flex: 0 0 auto !important;
+    min-width: auto !important;
+    min-height: 38px !important;
+    padding: 0.38rem 0.75rem !important;
+    flex-direction: row !important;
+    gap: 0.38rem !important;
+    border-radius: 9999px !important;
+    border: 1px solid #26364d !important;
+    border-bottom: 1px solid #26364d !important;
+    background: #131f33 !important;
+    font-size: 0.74rem !important;
   }
+  .convay-live-sidebar-tabs button.is-active {
+    background: var(--color-primary) !important;
+    border-color: var(--color-primary) !important;
+    color: var(--color-text-on-primary, #ffffff) !important;
+  }
+  .convay-live-sidebar-tabs button span > span {
+    position: static !important;
+    margin-left: 0.15rem;
+  }
+
   .convay-live-sidebar-body {
-    padding: .65rem !important;
+    padding: 0.85rem !important;
     overflow-x: hidden;
     -webkit-overflow-scrolling: touch;
   }
-  .convay-live-chat {
-    left: 0 !important;
-    right: 0 !important;
-    bottom: calc(76px + env(safe-area-inset-bottom)) !important;
-    width: 100% !important;
-    height: min(55dvh, 420px) !important;
-    max-height: 55dvh;
-    border-radius: 16px 16px 0 0 !important;
-    z-index: 80 !important;
+
+  /* Mobile Overflow Sheet */
+  .convay-mobile-overflow-layer {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 45;
   }
-  .convay-live-chat input { min-width: 0; font-size: 16px !important; }
-  .convay-live-reactions { bottom: calc(84px + env(safe-area-inset-bottom)) !important; max-width: 95vw; overflow-x: auto; border-radius: 14px !important; }
+  .convay-mobile-overflow-sheet {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 50;
+    max-height: 80dvh;
+    background: #0e182a;
+    border-top: 1px solid #2b3c56;
+    border-radius: 22px 22px 0 0;
+    padding-top: 0.55rem;
+    padding-bottom: max(0.9rem, env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 -18px 42px rgba(2, 6, 23, 0.75);
+  }
+
+  .convay-live-reactions {
+    bottom: calc(84px + env(safe-area-inset-bottom)) !important;
+    max-width: 94vw;
+    overflow-x: auto;
+    border-radius: 16px !important;
+  }
 }
+
 @media (max-width: 380px) {
-  .convay-live-topbar { padding-inline: .45rem !important; }
-  .convay-live-viewbar > button { padding-inline: .35rem !important; font-size: .65rem !important; }
+  .convay-live-topbar { padding-inline: 0.5rem !important; }
   .convay-live-gallery, .convay-live-media-gallery { grid-template-columns: minmax(0, 1fr) !important; }
+  .convay-mobile-dock-btn__circle { width: 40px; height: 40px; }
 }
-@media (max-height: 540px) and (max-width: 767px) {
-  .convay-live-topbar { min-height: 50px; max-height: 33dvh; padding-block: .25rem !important; }
-  .convay-live-dock { height: calc(64px + env(safe-area-inset-bottom)) !important; min-height: calc(64px + env(safe-area-inset-bottom)); }
-  .convay-live-chat { bottom: calc(64px + env(safe-area-inset-bottom)) !important; }
-}
+
 @media (prefers-reduced-motion: reduce) {
-  .convay-live-root *, .convay-live-root *::before, .convay-live-root *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+  .convay-live-root *, .convay-live-root *::before, .convay-live-root *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
 }
-.clw-card { border-radius: 8px; background: #1e293b; border: 1px solid #334155; }
-.clw-mini-card { padding: 0.4rem 0.5rem; border-radius: 6px; background: #1e293b; border: 1px solid #334155; margin-bottom: 0.2rem; }
-.clw-label { font-size: 0.75rem; font-weight: 700; color: #94a3b8; }
-.clw-section-title { font-size: 0.8125rem; font-weight: 700; color: #cbd5e1; }
-.clw-input { width: 100%; padding: 0.35rem 0.55rem; font-size: 0.8125rem; border-radius: 0.375rem; border: 1px solid #334155; background: #0f172a; color: #f1f5f9; box-sizing: border-box; }
-.clw-textarea { width: 100%; padding: 0.4rem 0.5rem; font-size: 0.8125rem; border-radius: 0.375rem; border: 1px solid #334155; background: #0f172a; color: #f1f5f9; resize: none; font-family: inherit; box-sizing: border-box; }
-.clw-empty-center { font-size: 0.75rem; color: #94a3b8; text-align: center; padding: 1rem 0; }
+
+.clw-card { border-radius: 9px; background: #162236; border: 1px solid #26364d; }
+.clw-mini-card { padding: 0.45rem 0.55rem; border-radius: 7px; background: #162236; border: 1px solid #26364d; margin-bottom: 0.25rem; }
+.clw-label { font-size: 0.74rem; font-weight: 700; color: #94a3b8; }
+.clw-section-title { font-size: 0.82rem; font-weight: 700; color: #e2e8f0; }
+.clw-input { width: 100%; padding: 0.4rem 0.6rem; font-size: 0.82rem; border-radius: 0.45rem; border: 1px solid #334155; background: #0b1322; color: #f1f5f9; box-sizing: border-box; }
+.clw-textarea { width: 100%; padding: 0.45rem 0.55rem; font-size: 0.82rem; border-radius: 0.45rem; border: 1px solid #334155; background: #0b1322; color: #f1f5f9; resize: none; font-family: inherit; box-sizing: border-box; }
+.clw-empty-center { font-size: 0.76rem; color: #94a3b8; text-align: center; padding: 1.1rem 0; }
 .clw-empty-italic { font-size: 0.75rem; color: #94a3b8; font-style: italic; }

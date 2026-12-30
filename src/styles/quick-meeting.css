@@ -87,16 +87,6 @@
   gap: .5rem;
 }
 .qm-meeting-dock > button { min-height: 44px; }
-.qm-viewbar {
-  min-height: 36px;
-  display: flex;
-  align-items: center;
-  gap: .5rem;
-  padding: 0 .75rem;
-  background: #1a2332;
-  border-bottom: 1px solid #334155;
-}
-.qm-viewbar > button { min-height: 36px; }
 .qm-link-actions--manage { gap: .5rem; }
 .qm-input {
   width: 100%;

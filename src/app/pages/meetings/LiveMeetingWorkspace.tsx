@@ -68,7 +68,6 @@ import { reloadAccessSnapshot, useAccessSnapshot } from "../../services/supabase
 import { buildMeetingStartBatch } from "../../utils/meetingStartCommand";
 import { LiveMeetingMedia } from "./LiveMeetingMedia";
 import { MeetingDockButton as DockButton } from "./MeetingDockButton";
-import { MeetingViewModeButton } from "./MeetingViewModeButton";
 import { OnlinePresenceTransition } from "./onlinePresenceTransition";
 import {
   projectLiveMeetingAgendasAndDocs,
@@ -82,6 +81,18 @@ import { canOfferRegularMeetingPublishing, savedRegularMeetingRole, type Regular
 import { canonicalLiveControlStatus, canonicalLiveStatusKey, requestedLiveSessionStatus } from "./regularMeetingSessionState";
 import { resolveCanonicalOnlineRoomEntry } from "./onlineMeetingEntryState";
 import { meetingStartWindowState } from "../../utils/meetingStartWindow";
+import { LiveChatPanel } from "./LiveChatPanel";
+import { UniversalLiveMeetingShell, type UniversalLiveTab } from "./UniversalLiveMeetingShell";
+import {
+  computeSafeInitials,
+  countUnreadChatMessages,
+  dedupeParticipantLinks,
+  projectChatMessages,
+  resolveEffectiveActiveSpeaker,
+  resolveGovernanceContext,
+  resolveUserDisplayName,
+  shortDisplayName,
+} from "./liveMeetingPanelHelpers";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -95,7 +106,7 @@ const EMPTY_LIVE_MOTIONS: LiveMotion[] = [];
 const EMPTY_LOCAL_BALLOTS: Record<string, Record<string, "For" | "Against" | "Abstain">> = Object.freeze({});
 type AgendaStatus      = "Not Started" | "In Discussion" | "Completed" | "Deferred" | "Skipped";
 type ViewMode          = "speaker" | "grid" | "document";
-type PanelTab          = "agenda" | "documents" | "participants" | "motions" | "decisions" | "minutes" | "template";
+type PanelTab          = "agenda" | "documents" | "participants" | "chat" | "motions" | "decisions" | "minutes" | "template";
 type ConnectionQuality = "excellent" | "good" | "poor" | "offline";
 type MyRole            = RegularMeetingRole;
 
@@ -339,28 +350,30 @@ const REACTIONS = ["👍", "👏", "❤️", "😄", "🤔", "🙋"];
 // ─── Participant Tile ─────────────────────────────────────────────────────────
 
 function ParticipantTile({ p, isActive, size = "normal" }: { p: VirtualParticipant; isActive?: boolean; size?: "normal" | "large" | "small" }) {
-  const sz = size === "large" ? 80 : size === "small" ? 32 : 52;
-  const nameSz = size === "large" ? "0.9rem" : size === "small" ? "0.65rem" : "0.75rem";
-  const roleSz = size === "small" ? "0.6rem" : "0.68rem";
+  const sz = size === "large" ? 84 : size === "small" ? 32 : 52;
+  const nameSz = size === "large" ? "0.94rem" : size === "small" ? "0.66rem" : "0.78rem";
+  const roleSz = size === "small" ? "0.6rem" : "0.7rem";
+  const hue = [...(p.id || p.name || "b")].reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 360, 210);
+  const label = size === "large" ? p.name : shortDisplayName(p.name);
   return (
-    <div style={{ position: "relative", borderRadius: "10px", overflow: "hidden", background: "#1e293b", ...(size === "large" ? { flex: 1 } : { aspectRatio: "16/9" }), display: "flex", alignItems: "center", justifyContent: "center", border: isActive ? "2px solid var(--color-primary)" : "2px solid transparent" }}>
-      <div style={{ width: sz, height: sz, borderRadius: "50%", background: p.isCameraOff ? "var(--color-primary)" : `hsl(${p.id.charCodeAt(1) * 30},40%,30%)`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: `${sz * 0.35}px`, fontWeight: 700, color: p.isCameraOff ? "var(--color-text-on-primary, #fff)" : "#fff" }}>
+    <div style={{ position: "relative", borderRadius: "12px", overflow: "hidden", background: "radial-gradient(circle at 50% 35%, #1a2740 0%, #0e172a 100%)", ...(size === "large" ? { flex: 1, minHeight: 220 } : { aspectRatio: "16/9" }), display: "flex", alignItems: "center", justifyContent: "center", border: isActive ? "2px solid var(--color-primary)" : "1px solid #26364d" }}>
+      <div style={{ width: sz, height: sz, borderRadius: "50%", background: p.isCameraOff ? "var(--color-primary)" : `hsl(${hue},44%,34%)`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: `${Math.round(sz * 0.36)}px`, fontWeight: 700, color: "#fff", letterSpacing: "0.02em", boxShadow: "0 8px 24px rgba(2,6,23,0.45)" }}>
         {p.initials}
       </div>
-      <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, padding: "0.3rem 0.5rem", background: "linear-gradient(transparent, rgba(0,0,0,0.7))", display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>
+      <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, padding: size === "small" ? "0.28rem 0.45rem" : "0.55rem 0.75rem", background: "linear-gradient(transparent, rgba(2,6,23,0.85))", display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: "0.4rem" }}>
         <div style={{ minWidth: 0 }}>
-          <p style={{ margin: 0, fontSize: nameSz, fontWeight: 600, color: "#fff", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{size === "small" ? p.initials : p.name.split(" ").slice(-2).join(" ")}</p>
-          {size !== "small" && <p style={{ margin: 0, fontSize: roleSz, color: "#94a3b8" }}>{p.role}</p>}
+          <p style={{ margin: 0, fontSize: nameSz, fontWeight: 600, color: "#f8fafc", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</p>
+          {size !== "small" && <p style={{ margin: "0.05rem 0 0", fontSize: roleSz, color: "#cbd5e1" }}>{p.role}</p>}
         </div>
-        <div style={{ display: "flex", gap: "0.25rem", flexShrink: 0 }}>
-          {p.isMuted    && <MicOff  size={size === "small" ? 10 : 12} style={{ color: "#ef4444" }} />}
-          {p.isSpeaking && <Mic     size={size === "small" ? 10 : 12} style={{ color: "#22c55e" }} />}
-          {p.handRaised && <Hand    size={size === "small" ? 10 : 12} style={{ color: "#f59e0b" }} />}
+        <div style={{ display: "flex", gap: "0.28rem", flexShrink: 0, alignItems: "center" }}>
+          {p.isMuted    && <MicOff  size={size === "small" ? 10 : 13} style={{ color: "#ef4444" }} />}
+          {p.isSpeaking && <Mic     size={size === "small" ? 10 : 13} style={{ color: "#22c55e" }} />}
+          {p.handRaised && <Hand    size={size === "small" ? 10 : 13} style={{ color: "#f59e0b" }} />}
           {size !== "small" && <Signal size={12} style={{ color: CONNECTION_COLOR[p.connectionQuality] }} />}
         </div>
       </div>
       {p.isHost && size !== "small" && (
-        <div style={{ position: "absolute", top: "0.3rem", left: "0.3rem", padding: "0.15rem 0.4rem", borderRadius: "4px", background: "rgba(139,92,246,0.9)", fontSize: "0.62rem", fontWeight: 700, color: "#fff" }}>HOST</div>
+        <div style={{ position: "absolute", top: "0.5rem", left: "0.5rem", padding: "0.18rem 0.5rem", borderRadius: "6px", background: "rgba(124,58,237,0.88)", fontSize: "0.62rem", fontWeight: 700, color: "#fff", letterSpacing: "0.04em" }}>HOST</div>
       )}
     </div>
   );
@@ -477,17 +490,23 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   );
   const hasCanonicalOnlineSession = isOnlineMeeting && canonicalRoomEntry.canJoin;
 
-  // Build participant list from registry — no synthetic defaults
-  const baseParticipants: VirtualParticipant[] = (() => {
+  // Build participant list from registry — no synthetic defaults, UUID-safe and deduplicated
+  const baseParticipants: VirtualParticipant[] = useMemo(() => {
     // Resolve signed-in voter IDs from the SQL-backed meeting participant links first.
     const linksForMeeting = allParticipantLinks.filter(l => l.meeting_id === meetingId);
     if (linksForMeeting.length > 0) {
-      return linksForMeeting.map(l => {
-        const user = bmsUsers.find(u => u.id === l.user_id);
-        const name = user?.name ?? l.user_id;
+      const uniqueLinks = dedupeParticipantLinks(linksForMeeting);
+      return uniqueLinks.map(l => {
+        const name = resolveUserDisplayName({
+          userId: l.user_id,
+          bmsUsers,
+          currentUser,
+          participants: allParticipants,
+          fallbackRole: l.participant_type,
+        });
         return {
           id: l.user_id, name, role: l.participant_type,
-          initials: INITIALS(name),
+          initials: computeSafeInitials(name, l.participant_type),
           isMuted: false, isCameraOff: false, isSpeaking: false, handRaised: false,
           connectionQuality: "good" as ConnectionQuality, isHost: l.participant_type === "Chairperson",
         };
@@ -497,14 +516,23 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     // They must never grant ballot eligibility without a real linked user.
     const fromReg = allParticipants.filter(p => p.meeting_id === meetingId);
     if (fromReg.length > 0) {
-      return fromReg.map(p => ({
-        id: p.participant_id, name: p.name, role: p.role, initials: INITIALS(p.name),
-        isMuted: false, isCameraOff: false, isSpeaking: false, handRaised: false,
-        connectionQuality: "good" as ConnectionQuality, isHost: p.role === "Chairperson",
-      }));
+      return fromReg.map(p => {
+        const name = resolveUserDisplayName({
+          userId: p.name || p.participant_id,
+          bmsUsers,
+          currentUser,
+          participants: allParticipants,
+          fallbackRole: p.role,
+        });
+        return {
+          id: p.participant_id, name, role: p.role, initials: computeSafeInitials(name, p.role),
+          isMuted: false, isCameraOff: false, isSpeaking: false, handRaised: false,
+          connectionQuality: "good" as ConnectionQuality, isHost: p.role === "Chairperson",
+        };
+      });
     }
     return []; // no canonical data — empty state shown in UI
-  })();
+  }, [allParticipantLinks, allParticipants, bmsUsers, currentUser, meetingId]);
 
   const activeTenantId =
     ((meeting as { tenant_id?: string | null } | undefined)?.tenant_id ??
@@ -537,10 +565,24 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     [projectedAgendaDocLinks, allDocuments, allDocVersions, activeTenantId, liveDocsAuthorized],
   );
 
-  // ── Governance quorum ──────────────────────────────────────────────────────
-  const govBody    = govBodies.find(g => g.body_name === meeting?.committee);
-  const partGroup  = partGroups.find(g => g.governance_body === meeting?.committee && g.group_type === "Voting Members");
-  const govQuorumRule = quorumRules.find(r => r.body_name === meeting?.committee && r.status === "Active");
+  // ── Governance quorum (resolves both body name and canonical GB-* ID) ──────
+  const governanceCtx = useMemo(
+    () =>
+      resolveGovernanceContext({
+        committeeRef: meeting?.committee,
+        meetingId,
+        govBodies,
+        partGroups,
+        quorumRules,
+      }),
+    [meeting?.committee, meetingId, govBodies, partGroups, quorumRules],
+  );
+  const govBody = governanceCtx.govBody;
+  const partGroup = governanceCtx.partGroup;
+  const govQuorumRule = governanceCtx.govQuorumRule;
+  const govDisplayName = governanceCtx.displayName;
+  const govBoardCommitteeId = governanceCtx.boardCommitteeId;
+  const govBoardCommitteeName = governanceCtx.boardCommitteeName;
   const memberCount = parseInt(partGroup?.member_count ?? govBody?.member_count ?? "0") || baseParticipants.length;
   // Priority: QuorumRule registry → participant group rule → governance body requirement → default 60%
   const quorumPct   = parseQuorumPct(govQuorumRule?.quorum_percent ?? partGroup?.quorum_rule ?? govBody?.quorum_requirement, memberCount);
@@ -1062,7 +1104,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const setGuardedAgendaMotionVotes: typeof setAgendaMotionVotes = value => { if (scopedVotingRequired) redirectScopedVoting(); else setAgendaMotionVotes(value); };
   const canViewTemplate = hasSavedTemplateMetadata(meeting) && mayViewSavedTemplate(meeting, currentUser.id, access);
   useEffect(() => { if (!canViewTemplate && panelTab === "template") setPanelTab("agenda"); }, [canViewTemplate, panelTab]);
-  const [chatOpen, setChatOpen]       = useState(false);
+  const [chatLastSeenAt, setChatLastSeenAt] = useState<string | null>(null);
+  const [mobileOverflowOpen, setMobileOverflowOpen] = useState(false);
+  const [selectedVoteMotionId, setSelectedVoteMotionId] = useState<string>("");
+  const workspaceRootRef = useRef<HTMLDivElement | null>(null);
   const [reactionsOpen, setReactionsOpen] = useState(false);
   const [speakingQueue, setSpeakingQueue] = useState<string[]>([]);
 
@@ -1078,6 +1123,30 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
         ? new Date(event.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
         : "",
     })), [interactionItems, meetingId]);
+
+  const projectedChatMessages = useMemo(
+    () =>
+      projectChatMessages({
+        interactions: interactionItems,
+        meetingId,
+        agendaItems,
+        bmsUsers,
+        currentUser,
+        participants: allParticipants,
+      }),
+    [interactionItems, meetingId, agendaItems, bmsUsers, currentUser, allParticipants],
+  );
+
+  const unreadChatCount = useMemo(
+    () => (panelOpen && panelTab === "chat" ? 0 : countUnreadChatMessages(projectedChatMessages, chatLastSeenAt, currentUser.id)),
+    [panelOpen, panelTab, projectedChatMessages, chatLastSeenAt, currentUser.id],
+  );
+
+  useEffect(() => {
+    if (!panelOpen || panelTab !== "chat") return;
+    const latest = projectedChatMessages[projectedChatMessages.length - 1]?.createdAt ?? new Date().toISOString();
+    setChatLastSeenAt(prev => (!prev || latest > prev ? latest : prev));
+  }, [panelOpen, panelTab, projectedChatMessages]);
   // Server-confirmed signals are shared between all meeting participants.
   // Poll when the workspace is open; unlike toasts these persist and reconcile.
   useEffect(() => {
@@ -1149,6 +1218,17 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const [endConfirmOpen, setEndConfirmOpen] = useState(false);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [participants, setParticipants]   = useState<VirtualParticipant[]>(baseParticipants);
+  useEffect(() => {
+    setParticipants(prev => {
+      const prevById = new Map(prev.map(p => [p.id, p]));
+      return baseParticipants.map(bp => {
+        const existing = prevById.get(bp.id);
+        return existing
+          ? { ...bp, handRaised: existing.handRaised, isMuted: existing.isMuted, isCameraOff: existing.isCameraOff, isSpeaking: existing.isSpeaking }
+          : bp;
+      });
+    });
+  }, [baseParticipants]);
 
   // Modal flags
   const [motionOpen,     setMotionOpen]     = useState(false);
@@ -1191,8 +1271,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const presentQuorumLinks = meetingLinks
     .filter(l => l.quorum_eligible && presentIds.includes(l.user_id) && !recusedIds.includes(l.user_id));
   const calculatedQuorum = calculateMeetingQuorum({
-    boardCommitteeId: meeting?.committee ?? "",
-    boardCommitteeName: meeting?.committee ?? "",
+    meetingId: meetingId ?? undefined,
+    boardCommitteeId: govBoardCommitteeId,
+    boardCommitteeName: govBoardCommitteeName,
     participantLinks: presentQuorumLinks,
     governanceBodies: govBodies,
     quorumRules,
@@ -1439,8 +1520,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     const newRecusedIds  = Object.entries(updatedMap).filter(([, s]) => s === "Recused").map(([uid]) => uid);
     const newPresentQuorum = meetingLinks.filter(l => l.quorum_eligible && newPresentIds.includes(l.user_id) && !newRecusedIds.includes(l.user_id));
     const newQuorumCalc = calculateMeetingQuorum({
-      boardCommitteeId: meeting?.committee ?? "",
-      boardCommitteeName: meeting?.committee ?? "",
+      meetingId: meetingId ?? undefined,
+      boardCommitteeId: govBoardCommitteeId,
+      boardCommitteeName: govBoardCommitteeName,
       participantLinks: newPresentQuorum,
       governanceBodies: govBodies, quorumRules,
     });
@@ -1933,6 +2015,30 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     } finally { tempAgendaInFlight.current = false; setTempAgendaBusy(false); }
   };
 
+  const scopedOutcomeRounds = useMemo(() => {
+    const ws = scopedVoting.workspace;
+    if (!ws) return [];
+    const motionById = new Map(ws.motions.map(m => [m.motionId, m]));
+    return ws.rounds.map(r => {
+      const m = motionById.get(r.motionId);
+      const forCount = r.for ?? 0;
+      const againstCount = r.against ?? 0;
+      const abstainCount = r.abstain ?? 0;
+      const ballotCount = r.ballots ? r.ballots.length : (forCount + againstCount + abstainCount);
+      return {
+        id: r.roundId,
+        motionTitle: m?.title ?? r.motionId,
+        state: r.state,
+        outcome: r.outcome ?? null,
+        forCount,
+        againstCount,
+        abstainCount,
+        ballotCount,
+        agendaItemId: m?.agendaId ?? null,
+      };
+    });
+  }, [scopedVoting.workspace]);
+
   // ── Not found ──────────────────────────────────────────────────────────────
   if (!meeting && meetings.length > 0) {
     return (
@@ -2041,22 +2147,38 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   }
 
   // ── Meeting workspace ──────────────────────────────────────────────────────
-  const activeSpeaker  = participants.find(p => p.id === activeSpeakerId) ?? participants[0] ?? null;
+  const { activeSpeaker, otherParticipants } = resolveEffectiveActiveSpeaker(participants, activeSpeakerId);
   const statusColor    = { "not-started": "#64748b", "in-progress": "#22c55e", "paused": "#f59e0b", "on-break": "#f59e0b", "adjourned": "#a78bfa", "ended": "#94a3b8" }[ctrlStatus];
   const statusLabel    = { "not-started": "Not Started", "in-progress": "In Progress", "paused": "Paused", "on-break": "On Break", "adjourned": "Adjourned", "ended": "Ended" }[ctrlStatus];
 
-  const PANEL_TABS = [
-    { id: "agenda"       as PanelTab, label: "Agenda",       icon: <Layers     size={13} /> },
-    { id: "documents"    as PanelTab, label: "Docs",         icon: <BookOpen   size={13} /> },
-    { id: "participants" as PanelTab, label: "Members",      icon: <Users      size={13} /> },
-    { id: "motions"      as PanelTab, label: "Motions",      icon: <Gavel      size={13} /> },
-    { id: "decisions"    as PanelTab, label: "Decisions",    icon: <CheckCircle size={13} /> },
-    { id: "minutes"      as PanelTab, label: "Minutes",      icon: <FileText   size={13} /> },
-    ...(canViewTemplate ? [{ id: "template" as PanelTab, label: "Template", icon: <Layers size={13} /> }] : []),
+  const resolvePersonName = (raw: string) =>
+    resolveUserDisplayName({
+      userId: raw,
+      bmsUsers,
+      currentUser,
+      participants: allParticipants,
+    });
+
+  const scopedOpenRound = scopedVotingRequired
+    ? scopedVoting.workspace?.rounds.find(r => r.state === "Open")
+    : undefined;
+  const isAnyVoteOpen = activeVote?.status === "Open" || Boolean(scopedOpenRound);
+
+  const activeAgendaItem = agendaItems[activeIdx];
+  const activeAgendaKey = activeAgendaItem?.key ?? "";
+  const activeAgendaTitle = activeAgendaItem?.title ?? "";
+
+  const PANEL_TABS: UniversalLiveTab[] = [
+    { id: "agenda",       label: "Agenda",    icon: <Layers        size={14} />, badge: agendaItems.length > 0 ? agendaItems.length : undefined },
+    { id: "documents",    label: "Docs",      icon: <BookOpen      size={14} />, badge: meetingResolvedDocs.length > 0 ? meetingResolvedDocs.length : undefined },
+    { id: "participants", label: "Members",   icon: <Users         size={14} />, badge: presentCount > 0 ? presentCount : undefined },
+    { id: "chat",         label: "Chat",      icon: <MessageSquare size={14} />, badge: unreadChatCount > 0 ? unreadChatCount : undefined, highlight: unreadChatCount > 0 },
+    { id: "motions",      label: "Motions",   icon: <Gavel         size={14} />, badge: isAnyVoteOpen ? 1 : (motions.length > 0 ? motions.length : undefined), highlight: isAnyVoteOpen },
+    { id: "decisions",    label: "Decisions", icon: <CheckCircle   size={14} /> },
+    { id: "minutes",      label: "Minutes",   icon: <FileText      size={14} /> },
+    ...(canViewTemplate ? [{ id: "template", label: "Template", icon: <Layers size={14} /> }] : []),
   ];
 
-  // Agenda-specific recusal for active agenda item (Section 14)
-  const activeAgendaKey = agendaItems[activeIdx]?.key ?? "";
   const agendaRecusedIds = new Set(scopedVotingRequired
     ? (scopedVoting.workspace?.recusals ?? []).filter(r => r.agendaId === activeAgendaKey).map(r => r.voterId)
     : agendaRecusals[activeAgendaKey] ?? []);
@@ -2074,11 +2196,17 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   // Present participants eligible to propose/second a motion
   const presentParticipantOptions = (() => {
     if (meetingLinks.length > 0) {
-      return meetingLinks
+      return dedupeParticipantLinks(meetingLinks)
         .filter(l => ACTIVE_STATES.includes(attendanceMap[l.user_id] ?? "Not Joined" as AttendanceStatus))
         .map(l => {
           const user = bmsUsers.find(u => u.id === l.user_id);
-          const name = user?.name ?? l.user_id;
+          const name = resolveUserDisplayName({
+            userId: l.user_id,
+            bmsUsers,
+            currentUser,
+            participants: allParticipants,
+            fallbackRole: l.participant_type,
+          });
           const desig = user?.designation ?? l.participant_type;
           return { value: l.user_id, label: desig ? `${name} — ${desig}` : name };
         });
@@ -2115,123 +2243,289 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     ? [...votingEligibleIds].filter(id => !activeVote.castVotes[id]).length
     : 0;
 
+  const toggleFullscreen = () => {
+    const next = !isFullscreen;
+    setIsFullscreen(next);
+    if (typeof document === "undefined") return;
+    if (next) {
+      void workspaceRootRef.current?.requestFullscreen?.().catch(() => undefined);
+    } else if (document.fullscreenElement) {
+      void document.exitFullscreen?.().catch(() => undefined);
+    }
+  };
+
+  const quorumChipLabel =
+    isOnlineMeeting && !serverQuorum ? "Quorum Pending"
+    : quorumRequired === 0 ? "Quorum Not Configured"
+    : quorumMet
+      ? `Quorum (${quorumCalcResult.eligibleCount}/${quorumRequired})`
+      : `No Quorum (${quorumCalcResult.eligibleCount}/${quorumRequired})`;
+
+  const headerSubtitle = [
+    meeting?.meeting_id ?? meeting?.id ?? "",
+    govDisplayName || "",
+    clockStr,
+    myRole,
+  ].filter(Boolean).join(" · ");
+
+  const openVoteAlertLabel = scopedOpenRound
+    ? (() => {
+        const castCount = scopedOpenRound.ballots
+          ? scopedOpenRound.ballots.length
+          : ((scopedOpenRound.for ?? 0) + (scopedOpenRound.against ?? 0) + (scopedOpenRound.abstain ?? 0));
+        return scopedOpenRound.method === "Secret Ballot"
+          ? `Secret Vote Open · Round ${scopedOpenRound.round}`
+          : `Vote Open · ${castCount} cast`;
+      })()
+    : `Vote Open · ${pendingVotes} pending`;
+
+  const myHandRaised = isOnlineMeeting
+    ? confirmedHandStates[currentUser.id] === true
+    : (participants.find(p => p.id === currentUser.id)?.handRaised ?? false);
+
+  const toggleHandRaise = () => {
+    if (isOnlineMeeting) {
+      void writeLiveSignal("hand_raise", !(confirmedHandStates[currentUser.id] ?? false));
+    } else {
+      setParticipants(prev => prev.map(p => p.id === currentUser.id ? { ...p, handRaised: !p.handRaised } : p));
+    }
+  };
+
+  const toggleChatPanel = () => {
+    if (panelOpen && panelTab === "chat") {
+      setPanelOpen(false);
+    } else {
+      setPanelTab("chat");
+      setPanelOpen(true);
+    }
+  };
+
   return (
-    <div className="convay-live-root" style={{ display: "flex", flexDirection: "column", height: "100%", background: "#0f172a", color: "#f1f5f9", overflow: "hidden", fontFamily: "inherit" }}>
+    <UniversalLiveMeetingShell
+      mode="regular"
+      rootRef={workspaceRootRef}
+      title={meeting?.meeting_title ?? "Board Meeting"}
+      subtitle={headerSubtitle}
+      statusLabel={statusLabel}
+      statusColor={statusColor}
+      timerText={fmtTime(elapsed)}
+      quorumChip={{
+        label: quorumChipLabel,
+        met: quorumMet,
+        configured: quorumRequired > 0,
+        onClick: () => { setPanelTab("participants"); setPanelOpen(true); },
+      }}
+      activeVoteAlert={isAnyVoteOpen ? {
+        label: openVoteAlertLabel,
+        onClick: () => { setPanelTab("motions"); setPanelOpen(true); },
+      } : undefined}
+      onBack={() => onClose()}
+      backAriaLabel="Back to meetings"
+      topBarActions={
+        <>
+          <button type="button" aria-label={isLocked ? "Unlock meeting" : "Lock meeting"} onClick={() => setIsLocked(v => !v)} style={{ background: "none", border: "none", cursor: "pointer", color: isLocked ? "#f59e0b" : "#94a3b8", padding: "0.3rem", borderRadius: "6px" }}>
+            {isLocked ? <Lock size={14} /> : <Unlock size={14} />}
+          </button>
+          <button type="button" aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"} onClick={toggleFullscreen} style={{ background: "none", border: "none", cursor: "pointer", color: "#94a3b8", padding: "0.3rem", borderRadius: "6px" }}>
+            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          </button>
 
-      {/* ── TOP BAR ──────────────────────────────────────────────────────────── */}
-      <div className="convay-live-topbar" style={{ height: 52, background: "#1e293b", borderBottom: "1px solid #334155", display: "flex", alignItems: "center", padding: "0 1rem", gap: "0.75rem", flexShrink: 0 }}>
-        <button type="button" onClick={() => onClose()} style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b", padding: "0.3rem", borderRadius: "6px" }}>
-          <ArrowLeft size={15} />
-        </button>
-        <div className="convay-live-heading" style={{ flex: 1, minWidth: 0 }}>
-          <p style={{ margin: 0, fontSize: "0.82rem", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{meeting?.meeting_title ?? "Board Meeting"}</p>
-          <p style={{ margin: 0, fontSize: "0.68rem", color: "#64748b" }}>{meeting?.meeting_id ?? meeting?.id ?? ""}{meeting?.committee ? ` · ${meeting.committee}` : ""} · {clockStr} · <span style={{ color: "#94a3b8" }}>{myRole}</span></p>
-        </div>
-
-        {/* Status */}
-        <span className="convay-live-status" style={{ padding: "0.2rem 0.6rem", borderRadius: "9999px", fontSize: "0.7rem", fontWeight: 600, background: `${statusColor}22`, color: statusColor, border: `1px solid ${statusColor}44`, whiteSpace: "nowrap" }}>
-          {statusLabel}
-        </span>
-
-        {/* Duration */}
-        <span style={{ fontSize: "0.8rem", fontVariantNumeric: "tabular-nums", color: ctrlStatus === "in-progress" ? "#22c55e" : "#64748b", display: "flex", alignItems: "center", gap: "0.3rem" }}>
-          <Clock size={13} /> {fmtTime(elapsed)}
-        </span>
-
-        {/* Quorum badge */}
-        <span
-          title={`Rule: ${quorumRuleDisplay} · ${presentCount} present of ${eligibleCount} eligible`}
-          style={{ padding: "0.2rem 0.6rem", borderRadius: "9999px", fontSize: "0.7rem", fontWeight: 600, background: quorumMet ? "#14532d22" : (quorumRequired === 0 || isOnlineMeeting && !serverQuorum) ? "#334155" : "#7f1d1d22", color: quorumMet ? "#22c55e" : (quorumRequired === 0 || isOnlineMeeting && !serverQuorum) ? "#cbd5e1" : "#ef4444", border: `1px solid ${quorumMet ? "#22c55e44" : (quorumRequired === 0 || isOnlineMeeting && !serverQuorum) ? "#475569" : "#ef444444"}`, whiteSpace: "nowrap", cursor: "help" }}>
-          {isOnlineMeeting && !serverQuorum ? "Quorum Pending"
-            : quorumRequired === 0 ? "Quorum Not Configured"
-            : quorumMet ? "✓ Quorum" : "✗ No Quorum"}
-          {quorumRequired > 0 ? ` (${quorumCalcResult.eligibleCount}/${quorumRequired})` : ""}
-        </span>
-
-        {/* Active vote indicator */}
-        {activeVote?.status === "Open" && (
-          <span style={{ padding: "0.2rem 0.6rem", borderRadius: "9999px", fontSize: "0.7rem", fontWeight: 600, background: "#7c3aed22", color: "#a78bfa", border: "1px solid #7c3aed44", display: "flex", alignItems: "center", gap: "0.3rem", animation: "pulse 1.5s infinite", whiteSpace: "nowrap" }}>
-            <Gavel size={11} /> Vote Open · {pendingVotes} pending
+          {/* Meeting controls — gated by role */}
+          <div style={{ display: "flex", gap: "0.4rem" }}>
+            {ctrlStatus === "not-started" && canControlMeeting && (
+              <button type="button" onClick={() => { void handleStart(); }} disabled={startBusy} style={{ padding: "0.35rem 0.75rem", borderRadius: "6px", background: "#22c55e", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.75rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}>
+                <Play size={12} /> {startBusy ? "Starting…" : access.is_super_admin ? "Force Start Now" : "Start"}
+              </button>
+            )}
+            {ctrlStatus === "in-progress" && canControlMeeting && (
+              <>
+                <button type="button" aria-label="Pause meeting" onClick={() => { void setCtrlStatus("paused"); }} disabled={statusBusy} style={{ padding: "0.35rem 0.6rem", borderRadius: "6px", background: "#162236", color: "#cbd5e1", border: "1px solid #334155", cursor: "pointer", fontSize: "0.72rem" }} title="Pause">
+                  <Pause size={12} />
+                </button>
+                <button type="button" aria-label="Start break" onClick={() => { void setCtrlStatus("on-break"); }} disabled={statusBusy} style={{ padding: "0.35rem 0.6rem", borderRadius: "6px", background: "#162236", color: "#f59e0b", border: "1px solid #334155", cursor: "pointer", fontSize: "0.72rem" }} title="Break">
+                  <Coffee size={12} />
+                </button>
+                <button type="button" onClick={() => { if (!quorumMet) void setCtrlStatus("adjourned"); }} disabled={quorumMet || statusBusy} title={quorumMet ? "Meeting is in quorum — use End to close" : "Adjourn (quorum lost)"} style={{ padding: "0.35rem 0.6rem", borderRadius: "6px", background: quorumMet ? "#162236" : "#7c3aed44", color: quorumMet ? "#64748b" : "#c4b5fd", border: "1px solid #334155", cursor: quorumMet ? "not-allowed" : "pointer", fontSize: "0.68rem", fontWeight: 600 }}>
+                  Adjourn
+                </button>
+                <button type="button" onClick={() => setClosureOpen(true)} style={{ padding: "0.35rem 0.75rem", borderRadius: "6px", background: "#ef4444", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.72rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}>
+                  <PhoneOff size={12} /> End
+                </button>
+              </>
+            )}
+            {(ctrlStatus === "paused" || ctrlStatus === "on-break" || ctrlStatus === "adjourned") && canControlMeeting && (
+              <button type="button" onClick={() => { void setCtrlStatus("in-progress"); }} disabled={statusBusy} style={{ padding: "0.35rem 0.75rem", borderRadius: "6px", background: "#22c55e", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.72rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}>
+                <Play size={12} /> Resume
+              </button>
+            )}
+            {ctrlStatus === "not-started" && !canControlMeeting && (
+              <span style={{ fontSize: "0.72rem", color: "#94a3b8", padding: "0.35rem 0.5rem" }}>Waiting for chair to start…</span>
+            )}
+          </div>
+        </>
+      }
+      alertBanner={
+        !quorumMet && ctrlStatus === "in-progress" ? (
+          <div role="alert" style={{ padding: "0.42rem 0.9rem", background: "#7f1d1d", borderBottom: "1px solid #ef4444", display: "flex", alignItems: "center", gap: "0.5rem", flexShrink: 0 }}>
+            <AlertCircle size={14} style={{ color: "#fca5a5", flexShrink: 0 }} />
+            <span style={{ fontSize: "0.74rem", color: "#fecaca", fontWeight: 600, lineHeight: 1.35 }}>
+              {isOnlineMeeting && !serverQuorum ? "Quorum confirmation pending."
+                : quorumRequired === 0 ? "Quorum rule has not been configured."
+                : `Quorum not met — ${quorumStatusLabel(quorumCalcResult)}. Present eligible: ${quorumCalcResult.eligibleCount} of ${quorumCalcResult.requiredCount} required.`}
+              {" "}New votes and formal resolutions remain blocked until SQL confirms quorum.
+            </span>
+          </div>
+        ) : undefined
+      }
+      viewOptions={[
+        { id: "speaker", label: "Speaker" },
+        { id: "grid", label: "Gallery" },
+        { id: "document", label: "Present" },
+      ]}
+      activeView={viewMode}
+      onViewChange={v => setViewMode(v as ViewMode)}
+      viewBarIndicator={
+        isSharing ? (
+          <span style={{ fontSize: "0.72rem", color: "#4ade80", display: "inline-flex", alignItems: "center", gap: "0.3rem", fontWeight: 600 }}>
+            <Monitor size={12} /> Sharing screen
           </span>
-        )}
-
-        {/* Recording indicator: only shown when a real integration is active (never simulated) */}
-
-        <button type="button" aria-label={isLocked ? "Unlock meeting" : "Lock meeting"} onClick={() => setIsLocked(v => !v)} style={{ background: "none", border: "none", cursor: "pointer", color: isLocked ? "#f59e0b" : "#475569", padding: "0.3rem", borderRadius: "6px" }}>
-          {isLocked ? <Lock size={14} /> : <Unlock size={14} />}
-        </button>
-        <button type="button" aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"} onClick={() => setIsFullscreen(v => !v)} style={{ background: "none", border: "none", cursor: "pointer", color: "#475569", padding: "0.3rem", borderRadius: "6px" }}>
-          {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-        </button>
-
-        {/* Meeting controls — gated by role */}
-        <div style={{ display: "flex", gap: "0.4rem" }}>
-          {ctrlStatus === "not-started" && canControlMeeting && (
-            <button type="button" onClick={() => { void handleStart(); }} disabled={startBusy} style={{ padding: "0.35rem 0.75rem", borderRadius: "6px", background: "#22c55e", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.75rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}>
-              <Play size={12} /> {startBusy ? "Starting…" : access.is_super_admin ? "Force Start Now" : "Start"}
-            </button>
-          )}
-          {ctrlStatus === "in-progress" && canControlMeeting && (
-            <>
-              <button type="button" aria-label="Pause meeting" onClick={() => { void setCtrlStatus("paused"); }} disabled={statusBusy} style={{ padding: "0.35rem 0.6rem", borderRadius: "6px", background: "#1e293b", color: "#94a3b8", border: "1px solid #334155", cursor: "pointer", fontSize: "0.72rem" }} title="Pause">
-                <Pause size={12} />
-              </button>
-              <button type="button" aria-label="Start break" onClick={() => { void setCtrlStatus("on-break"); }} disabled={statusBusy} style={{ padding: "0.35rem 0.6rem", borderRadius: "6px", background: "#1e293b", color: "#f59e0b", border: "1px solid #334155", cursor: "pointer", fontSize: "0.72rem" }} title="Break">
-                <Coffee size={12} />
-              </button>
-              <button type="button" onClick={() => { if (!quorumMet) void setCtrlStatus("adjourned"); }} disabled={quorumMet || statusBusy} title={quorumMet ? "Meeting is in quorum — use End to close" : "Adjourn (quorum lost)"} style={{ padding: "0.35rem 0.6rem", borderRadius: "6px", background: quorumMet ? "#1e293b" : "#7c3aed44", color: quorumMet ? "#475569" : "#a78bfa", border: "1px solid #334155", cursor: quorumMet ? "not-allowed" : "pointer", fontSize: "0.68rem" }}>
-                Adjourn
-              </button>
-              <button type="button" onClick={() => setClosureOpen(true)} style={{ padding: "0.35rem 0.75rem", borderRadius: "6px", background: "#ef4444", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.72rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}>
-                <PhoneOff size={12} /> End
-              </button>
-            </>
-          )}
-          {(ctrlStatus === "paused" || ctrlStatus === "on-break" || ctrlStatus === "adjourned") && canControlMeeting && (
-            <button type="button" onClick={() => { void setCtrlStatus("in-progress"); }} disabled={statusBusy} style={{ padding: "0.35rem 0.75rem", borderRadius: "6px", background: "#22c55e", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.72rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}>
-              <Play size={12} /> Resume
-            </button>
-          )}
-          {ctrlStatus === "not-started" && !canControlMeeting && (
-            <span style={{ fontSize: "0.72rem", color: "#475569", padding: "0.35rem 0.5rem" }}>Waiting for chair to start…</span>
-          )}
-        </div>
-      </div>
-
-      {/* ── QUORUM LOSS BANNER (Spec §7) — persistent when quorum is lost during in-progress meeting ── */}
-      {!quorumMet && ctrlStatus === "in-progress" && (
-        <div role="alert" style={{ padding: "0.4rem 1rem", background: "#7f1d1d", borderBottom: "1px solid #ef4444", display: "flex", alignItems: "center", gap: "0.5rem", flexShrink: 0 }}>
-          <AlertCircle size={14} style={{ color: "#fca5a5", flexShrink: 0 }} />
-          <span style={{ fontSize: "0.75rem", color: "#fecaca", fontWeight: 600 }}>
-            {isOnlineMeeting && !serverQuorum ? "Quorum confirmation pending."
-              : quorumRequired === 0 ? "Quorum rule has not been configured."
-              : `Quorum not met — ${quorumStatusLabel(quorumCalcResult)}. Present eligible: ${quorumCalcResult.eligibleCount} of ${quorumCalcResult.requiredCount} required.`}
-            {" "}New votes and formal resolutions remain blocked until SQL confirms quorum.
-          </span>
-        </div>
-      )}
-
-      {/* ── MAIN AREA ──────────────────────────────────────────────────────────── */}
-      <div className="convay-live-main" style={{ flex: 1, display: "flex", minHeight: 0, overflow: "hidden" }}>
-
-        {/* Video area */}
-        <div className="convay-live-stage-column" style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "hidden", position: "relative" }}>
-
-          {/* View mode bar */}
-          <div className="convay-live-viewbar" style={{ height: 36, background: "#1a2332", borderBottom: "1px solid #334155", display: "flex", alignItems: "center", padding: "0 0.75rem", gap: "0.5rem", flexShrink: 0 }}>
-            {(["speaker","grid","document"] as ViewMode[]).map(v => (
-              <MeetingViewModeButton key={v} active={viewMode === v} onClick={() => setViewMode(v)} label={v === "speaker" ? "Speaker" : v === "grid" ? "Gallery" : "Present"} />
-            ))}
-            <div style={{ flex: 1 }} />
-            {isSharing && <span style={{ fontSize: "0.72rem", color: "#22c55e", display: "flex", alignItems: "center", gap: "0.3rem" }}><Monitor size={12} /> Sharing screen</span>}
-            <button className="convay-live-board-trigger" type="button" aria-label={panelOpen ? "Hide board controls" : "Show board controls"} aria-expanded={panelOpen} onClick={() => setPanelOpen(v => !v)} style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b", display: "flex", alignItems: "center", gap: "0.3rem", fontSize: "0.72rem" }}>
-              {panelOpen ? <ChevronRight size={13} /> : <ChevronLeft size={13} />}
-              {panelOpen ? "Hide Panel" : "Board Controls"}
+        ) : undefined
+      }
+      panelTitle="Board Controls"
+      panelAriaLabel="Board workspace"
+      panelOpen={panelOpen}
+      onPanelOpenChange={setPanelOpen}
+      panelTabs={PANEL_TABS}
+      activeTab={panelTab}
+      onTabChange={t => setPanelTab(t as PanelTab)}
+      panelContextBar={
+        activeAgendaItem && activeAgendaTitle.trim() && panelTab !== "agenda" ? (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.45rem" }}>
+            <div style={{ minWidth: 0, display: "flex", alignItems: "center", gap: "0.35rem" }}>
+              <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#3b82f6", flexShrink: 0 }} />
+              <span style={{ fontSize: "0.68rem", color: "#93c5fd", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                Active Agenda: {activeAgendaTitle}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPanelTab("agenda")}
+              style={{ flexShrink: 0, fontSize: "0.64rem", fontWeight: 700, color: "#cbd5e1", background: "#162236", border: "1px solid #26364d", borderRadius: 5, padding: "0.14rem 0.45rem", cursor: "pointer" }}
+            >
+              View
             </button>
           </div>
+        ) : undefined
+      }
+      mobileOverflowTitle="Session & Controls"
+      mobileOverflowOpen={mobileOverflowOpen}
+      onMobileOverflowOpenChange={setMobileOverflowOpen}
+      mobileOverflowContent={
+        <>
+          {/* Quorum & Session Status Card */}
+          <div style={{ padding: "0.7rem 0.85rem", borderRadius: 12, background: "#131f33", border: "1px solid #26364d", display: "flex", flexDirection: "column", gap: "0.25rem" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+              <span style={{ fontSize: "0.74rem", fontWeight: 700, color: "#f1f5f9" }}>{quorumChipLabel}</span>
+              <span style={{ fontSize: "0.7rem", fontWeight: 700, color: statusColor }}>{statusLabel} · {fmtTime(elapsed)}</span>
+            </div>
+            <p style={{ margin: 0, fontSize: "0.68rem", color: "#94a3b8" }}>
+              {govDisplayName ? `${govDisplayName} · ` : ""}{myRole} · {presentCount} present
+            </p>
+          </div>
 
-          {/* Video stage */}
-          <div className="convay-live-stage" style={{ flex: 1, overflow: "hidden", padding: "0.75rem", display: "flex", flexDirection: "column", gap: "0.5rem", minHeight: 0 }}>
+          {/* Host Lifecycle Controls */}
+          {canControlMeeting && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
+              <p className="clw-label" style={{ margin: 0 }}>Meeting Lifecycle</p>
+              <div className="convay-mobile-action-grid">
+                {ctrlStatus === "not-started" && (
+                  <button type="button" className="convay-mobile-action-tile is-active" disabled={startBusy} onClick={() => { setMobileOverflowOpen(false); void handleStart(); }}>
+                    <Play size={18} />
+                    <span>{startBusy ? "Starting…" : access.is_super_admin ? "Force Start" : "Start"}</span>
+                  </button>
+                )}
+                {ctrlStatus === "in-progress" && (
+                  <>
+                    <button type="button" className="convay-mobile-action-tile" disabled={statusBusy} onClick={() => { setMobileOverflowOpen(false); void setCtrlStatus("paused"); }}>
+                      <Pause size={18} />
+                      <span>Pause</span>
+                    </button>
+                    <button type="button" className="convay-mobile-action-tile" disabled={statusBusy} onClick={() => { setMobileOverflowOpen(false); void setCtrlStatus("on-break"); }}>
+                      <Coffee size={18} style={{ color: "#f59e0b" }} />
+                      <span>Break</span>
+                    </button>
+                    <button type="button" className="convay-mobile-action-tile" disabled={quorumMet || statusBusy} onClick={() => { if (!quorumMet) { setMobileOverflowOpen(false); void setCtrlStatus("adjourned"); } }}>
+                      <Clock size={18} />
+                      <span>Adjourn</span>
+                    </button>
+                    <button type="button" className="convay-mobile-action-tile is-danger" onClick={() => { setMobileOverflowOpen(false); setClosureOpen(true); }}>
+                      <PhoneOff size={18} />
+                      <span>End All</span>
+                    </button>
+                  </>
+                )}
+                {(ctrlStatus === "paused" || ctrlStatus === "on-break" || ctrlStatus === "adjourned") && (
+                  <button type="button" className="convay-mobile-action-tile is-active" disabled={statusBusy} onClick={() => { setMobileOverflowOpen(false); void setCtrlStatus("in-progress"); }}>
+                    <Play size={18} />
+                    <span>Resume</span>
+                  </button>
+                )}
+                <button type="button" className={`convay-mobile-action-tile${isLocked ? " is-active" : ""}`} onClick={() => setIsLocked(v => !v)}>
+                  {isLocked ? <Lock size={18} /> : <Unlock size={18} />}
+                  <span>{isLocked ? "Unlock" : "Lock Room"}</span>
+                </button>
+                <button type="button" className="convay-mobile-action-tile" onClick={() => { setMobileOverflowOpen(false); toggleFullscreen(); }}>
+                  {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+                  <span>{isFullscreen ? "Exit Full" : "Fullscreen"}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Secondary Meeting Tools */}
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
+            <p className="clw-label" style={{ margin: 0 }}>Tools & Participation</p>
+            <div className="convay-mobile-action-grid">
+              {canOfferScreenShare && (
+                <button
+                  type="button"
+                  className={`convay-mobile-action-tile${isSharing ? " is-active" : ""}`}
+                  onClick={() => {
+                    setMobileOverflowOpen(false);
+                    if (isOnlineMeeting) setShareRequested(requested => !requested);
+                    else { setIsSharing(v => !v); if (!isSharing) setViewMode("document"); }
+                  }}
+                >
+                  {isSharing ? <MonitorOff size={18} /> : <Monitor size={18} />}
+                  <span>{isSharing ? "Stop Share" : "Share"}</span>
+                </button>
+              )}
+              <button type="button" className={`convay-mobile-action-tile${myHandRaised ? " is-active" : ""}`} onClick={() => { setMobileOverflowOpen(false); toggleHandRaise(); }}>
+                <Hand size={18} />
+                <span>{myHandRaised ? "Lower Hand" : "Raise Hand"}</span>
+              </button>
+              <button type="button" className={`convay-mobile-action-tile${reactionsOpen ? " is-active" : ""}`} onClick={() => { setMobileOverflowOpen(false); setReactionsOpen(v => !v); }}>
+                <Smile size={18} />
+                <span>Reactions</span>
+              </button>
+              <button type="button" className={`convay-mobile-action-tile${isMinutesCapture ? " is-active" : ""}`} onClick={() => { setMobileOverflowOpen(false); void toggleMinutesCapture(); }}>
+                <FileText size={18} />
+                <span>{isMinutesCapture ? "Finish Min" : "Minutes"}</span>
+              </button>
+              <button type="button" className="convay-mobile-action-tile" onClick={() => { setMobileOverflowOpen(false); setPanelTab("motions"); setPanelOpen(true); }}>
+                <Gavel size={18} />
+                <span>Votes</span>
+              </button>
+              <button type="button" className="convay-mobile-action-tile" onClick={() => { setMobileOverflowOpen(false); setPanelTab("decisions"); setPanelOpen(true); }}>
+                <CheckCircle size={18} />
+                <span>Decisions</span>
+              </button>
+            </div>
+          </div>
+        </>
+      }
+      stageContent={
+        <>
             {isOnlineMeeting && canonicalRoomEntry.canJoin && (
               <div style={{ display: viewMode === "document" ? "none" : "flex", flex: 1, minHeight: 0 }}>
                 <LiveMeetingMedia meetingId={meetingId} layout={viewMode === "grid" ? "gallery" : "speaker"}
@@ -2249,25 +2543,35 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
               </div>
             )}
             {!isOnlineMeeting && viewMode === "speaker" && (
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "0.5rem", minHeight: 0 }}>
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "0.55rem", minHeight: 0 }}>
                 <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-                  {activeSpeaker && <ParticipantTile p={activeSpeaker} isActive size="large" />}
-                </div>
-                <div style={{ display: "flex", gap: "0.4rem", height: 80, overflowX: "auto", flexShrink: 0 }}>
-                  {participants.filter(p => p.id !== activeSpeakerId).map(p => (
-                    <div
-                      key={p.id}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Spotlight ${p.name}`}
-                      style={{ width: 120, flexShrink: 0, cursor: "pointer" }}
-                      onClick={() => setActiveSpeakerId(p.id)}
-                      onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setActiveSpeakerId(p.id); } }}
-                    >
-                      <ParticipantTile p={p} size="small" />
+                  {activeSpeaker ? (
+                    <ParticipantTile p={activeSpeaker} isActive size="large" />
+                  ) : (
+                    <div style={{ flex: 1, borderRadius: 12, background: "#0e172a", border: "1px dashed #26364d", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "0.4rem", padding: "1.5rem", textAlign: "center" }}>
+                      <Users size={28} style={{ color: "#475569" }} />
+                      <p style={{ margin: 0, fontSize: "0.86rem", fontWeight: 600, color: "#cbd5e1" }}>No participants linked to this session yet</p>
+                      <p style={{ margin: 0, fontSize: "0.72rem", color: "#64748b" }}>Linked attendees will appear on stage once assigned to this meeting.</p>
                     </div>
-                  ))}
+                  )}
                 </div>
+                {otherParticipants.length > 0 && (
+                  <div style={{ display: "flex", gap: "0.45rem", height: 84, overflowX: "auto", flexShrink: 0, paddingBottom: 2 }}>
+                    {otherParticipants.map(p => (
+                      <div
+                        key={p.id}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Spotlight ${p.name}`}
+                        style={{ width: 124, flexShrink: 0, cursor: "pointer" }}
+                        onClick={() => setActiveSpeakerId(p.id)}
+                        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setActiveSpeakerId(p.id); } }}
+                      >
+                        <ParticipantTile p={p} size="small" />
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
             {!isOnlineMeeting && viewMode === "grid" && (
@@ -2771,11 +3075,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                 </div>
               );
             })()}
-          </div>
-
-          {/* ── BOTTOM DOCK ──────────────────────────────────────────────────── */}
-          <div className="convay-live-dock" role="toolbar" aria-label="Meeting controls" style={{ height: 64, background: "#1e293b", borderTop: "1px solid #334155", display: "flex", alignItems: "center", justifyContent: "center", gap: "0.5rem", padding: "0 1rem", flexShrink: 0 }}>
-            <>
+        </>
+      }
+      dockContent={
+        <>
             {canPublishMedia && <DockButton active={myMicOn}  danger={!myMicOn}  label={myMicOn  ? "Mute"        : "Unmute"}      onClick={() => setMyMicOn(v => !v)}>
               {myMicOn ? <Mic size={18} /> : <MicOff size={18} />}
             </DockButton>}
@@ -2791,16 +3094,15 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                 {isSharing ? <MonitorOff size={18} /> : <Monitor size={18} />}
               </DockButton>
             )}
-            </>
 
-            <div style={{ width: 1, height: 32, background: "#334155", margin: "0 0.25rem" }} />
+            <div style={{ width: 1, height: 32, background: "#26364d", margin: "0 0.2rem", flexShrink: 0 }} />
 
             <DockButton active={panelOpen && panelTab === "participants"} label="Members" onClick={() => { setPanelTab("participants"); setPanelOpen(p => panelTab === "participants" ? !p : true); }}>
               <Users size={18} />
             </DockButton>
-            <DockButton active={chatOpen} label="Chat" onClick={() => setChatOpen(v => !v)}>
+            <DockButton active={panelOpen && panelTab === "chat"} label="Chat" onClick={toggleChatPanel}>
               <MessageSquare size={18} />
-              {chatMessages.length > 0 && <span style={{ position: "absolute", top: -4, right: -4, background: "#ef4444", color: "#fff", fontSize: "0.6rem", borderRadius: "9999px", padding: "1px 4px", fontWeight: 700 }}>{chatMessages.length}</span>}
+              {unreadChatCount > 0 && <span style={{ position: "absolute", top: -4, right: -4, background: "#ef4444", color: "#fff", fontSize: "0.6rem", borderRadius: "9999px", padding: "1px 5px", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{unreadChatCount > 99 ? "99+" : unreadChatCount}</span>}
             </DockButton>
             {isOnlineMeeting
               ? <DockButton active={confirmedHandStates[currentUser.id] === true} label={signalBusy ? "Saving hand…" : confirmedHandStates[currentUser.id] ? "Lower Hand" : "Raise Hand"} onClick={() => { void writeLiveSignal("hand_raise", !(confirmedHandStates[currentUser.id] ?? false)); }}>
@@ -2813,7 +3115,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
               <Smile size={18} />
             </DockButton>
 
-            <div style={{ width: 1, height: 32, background: "#334155", margin: "0 0.25rem" }} />
+            <div style={{ width: 1, height: 32, background: "#26364d", margin: "0 0.2rem", flexShrink: 0 }} />
 
             {/* Recording and transcription require real integrations — not configured */}
             <span title="Integration not configured" style={{ opacity: 0.4, display: "contents" }}>
@@ -2839,31 +3141,101 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
             </DockButton>
 
             <div className="convay-live-dock-spacer" style={{ flex: 1 }} />
-
-            <button className="convay-live-leave" type="button" aria-label="Leave meeting"
-              onClick={() => setLeaveConfirmOpen(true)}
-              style={{ padding: "0.5rem 1rem", borderRadius: "8px", background: "#ef4444", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.8rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.35rem" }}>
-              <Phone size={14} /> Leave
+        </>
+      }
+      dockLeaveButton={
+        <button className="convay-live-leave" type="button" aria-label="Leave meeting"
+          onClick={() => setLeaveConfirmOpen(true)}
+          style={{ padding: "0.52rem 1rem", borderRadius: "9px", background: "#ef4444", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.8rem", fontWeight: 700, display: "flex", alignItems: "center", gap: "0.35rem" }}>
+          <Phone size={14} /> Leave
+        </button>
+      }
+      mobileDockContent={
+        <>
+          {canPublishMedia && (
+            <button
+              type="button"
+              className={`convay-mobile-dock-btn${myMicOn ? " is-active" : " is-danger"}`}
+              aria-label={myMicOn ? "Mute microphone" : "Unmute microphone"}
+              onClick={() => setMyMicOn(v => !v)}
+            >
+              <span className="convay-mobile-dock-btn__circle">
+                {myMicOn ? <Mic size={19} /> : <MicOff size={19} />}
+              </span>
+              <span>{myMicOn ? "Mute" : "Unmute"}</span>
             </button>
-          </div>
-        </div>
-
-        {/* ── RIGHT PANEL ──────────────────────────────────────────────────────── */}
-        {panelOpen && (
-          <div className="convay-live-sidebar" aria-label="Board workspace" style={{ width: 360, borderLeft: "1px solid #334155", display: "flex", flexDirection: "column", background: "#1a2332", flexShrink: 0, overflow: "hidden" }}>
-            <div className="convay-live-mobile-sidebar-header">
-              <span>{PANEL_TABS.find(tab => tab.id === panelTab)?.label ?? "Board controls"}</span>
-              <button type="button" onClick={() => setPanelOpen(false)} aria-label="Close board controls"><X size={19} /></button>
-            </div>
-            <div className="convay-live-sidebar-tabs" role="tablist" aria-label="Board control sections" style={{ display: "flex", borderBottom: "1px solid #334155", flexShrink: 0, overflowX: "auto" }}>
-              {PANEL_TABS.map(tab => (
-                <button key={tab.id} type="button" role="tab" aria-selected={panelTab === tab.id} onClick={() => setPanelTab(tab.id)} style={{ flex: 1, minWidth: 0, padding: "0.55rem 0.25rem", background: panelTab === tab.id ? "#1e293b" : "none", color: panelTab === tab.id ? "#f1f5f9" : "#64748b", border: "none", borderBottom: panelTab === tab.id ? "2px solid var(--color-primary)" : "2px solid transparent", cursor: "pointer", fontSize: "0.65rem", fontWeight: panelTab === tab.id ? 700 : 400, display: "flex", flexDirection: "column", alignItems: "center", gap: "0.2rem" }}>
-                  {tab.icon} {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="convay-live-sidebar-body" role="tabpanel" style={{ flex: 1, display: "flex", flexDirection: "column", overflowY: panelTab === "agenda" && (agendaDetailIdx !== null || agendaChildListParentIdx !== null) ? "hidden" : "auto", padding: "0.75rem" }}>
+          )}
+          {canPublishMedia && (
+            <button
+              type="button"
+              className={`convay-mobile-dock-btn${myCamOn ? " is-active" : " is-danger"}`}
+              aria-label={myCamOn ? "Turn camera off" : "Turn camera on"}
+              onClick={() => setMyCamOn(v => !v)}
+            >
+              <span className="convay-mobile-dock-btn__circle">
+                {myCamOn ? <Video size={19} /> : <VideoOff size={19} />}
+              </span>
+              <span>{myCamOn ? "Video" : "Cam Off"}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className={`convay-mobile-dock-btn${panelOpen && panelTab === "chat" ? " is-active" : ""}`}
+            aria-label="Open meeting chat"
+            onClick={toggleChatPanel}
+          >
+            <span className="convay-mobile-dock-btn__circle">
+              <MessageSquare size={19} />
+              {unreadChatCount > 0 && (
+                <span className="convay-mobile-dock-btn__badge">{unreadChatCount > 99 ? "99+" : unreadChatCount}</span>
+              )}
+            </span>
+            <span>Chat</span>
+          </button>
+          <button
+            type="button"
+            className={`convay-mobile-dock-btn${panelOpen && panelTab !== "chat" ? " is-active" : ""}`}
+            aria-label="Open board workspace"
+            onClick={() => {
+              if (panelOpen && panelTab !== "chat") setPanelOpen(false);
+              else {
+                if (panelTab === "chat") setPanelTab(isAnyVoteOpen ? "motions" : "agenda");
+                setPanelOpen(true);
+              }
+            }}
+          >
+            <span className="convay-mobile-dock-btn__circle">
+              <Layers size={19} />
+              {isAnyVoteOpen && <span className="convay-mobile-dock-btn__badge">!</span>}
+            </span>
+            <span>Board</span>
+          </button>
+          <button
+            type="button"
+            className={`convay-mobile-dock-btn${mobileOverflowOpen ? " is-active" : ""}`}
+            aria-label="More meeting controls"
+            onClick={() => setMobileOverflowOpen(true)}
+          >
+            <span className="convay-mobile-dock-btn__circle">
+              <MoreHorizontal size={19} />
+            </span>
+            <span>More</span>
+          </button>
+          <button
+            type="button"
+            className="convay-mobile-dock-btn is-leave"
+            aria-label="Leave meeting"
+            onClick={() => setLeaveConfirmOpen(true)}
+          >
+            <span className="convay-mobile-dock-btn__circle">
+              <PhoneOff size={19} />
+            </span>
+            <span>Leave</span>
+          </button>
+        </>
+      }
+      panelContent={
+        <>
 
               {panelTab === "template" && canViewTemplate && meeting && (
                 <div className="rounded-lg bg-[var(--surface)] text-[var(--foreground)] p-3 min-w-0">
@@ -3365,7 +3737,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.02em", margin: 0 }}>Agenda</p>
-                    {ctrlStatus === "in-progress" && canRecordMeeting && (
+                    {ctrlStatus === "in-progress" && canRecordMeeting && agendaItems.length > 0 && (
                       <div style={{ display: "flex", gap: "0.2rem", flexWrap: "wrap" }}>
                         <button type="button" onClick={() => { const prev = activeIdx - 1; if (prev >= 0) { setActiveIdx(prev); if (!agendaStatuses[prev] || agendaStatuses[prev] === "Not Started") setAgendaStatuses(p => ({ ...p, [prev]: "In Discussion" })); } }} disabled={activeIdx === 0} title="Previous item" aria-label="Previous agenda item" style={{ padding: "0.2rem 0.4rem", borderRadius: "4px", background: "#1e293b", color: activeIdx === 0 ? "#334155" : "#94a3b8", border: "1px solid #334155", cursor: activeIdx === 0 ? "not-allowed" : "pointer", fontSize: "0.68rem" }}>◀</button>
                         <button type="button" onClick={() => setAgendaReasonModal({ action: "Defer", idx: activeIdx })} style={{ padding: "0.2rem 0.4rem", borderRadius: "4px", background: "#1e293b", color: "#f59e0b", border: "1px solid #334155", cursor: "pointer", fontSize: "0.68rem" }}>Defer</button>
@@ -3377,8 +3749,13 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   </div>
 
                   {parentItems.length === 0 && (
-                    <div style={{ padding: "1.5rem", textAlign: "center", color: "#64748b", fontSize: "0.78rem", background: "#1e293b", borderRadius: "8px", border: "1px dashed #334155" }}>
-                      No agendas are linked to this meeting.
+                    <div style={{ padding: "1.35rem 1rem", textAlign: "center", color: "#94a3b8", fontSize: "0.78rem", background: "#131f33", borderRadius: "10px", border: "1px dashed #334155" }}>
+                      <p style={{ margin: "0 0 0.25rem", fontWeight: 600, color: "#cbd5e1" }}>No agendas are linked to this meeting.</p>
+                      <p style={{ margin: 0, fontSize: "0.7rem", color: "#64748b" }}>
+                        {ctrlStatus === "in-progress" && canCreateTemporaryAgenda
+                          ? "Add a temporary agenda below to structure live discussion, votes, and minutes."
+                          : "Agenda items linked to this session will appear here automatically."}
+                      </p>
                     </div>
                   )}
 
@@ -3470,6 +3847,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                 <LiveDocumentsTabPanel
                   docs={meetingResolvedDocs.map(e => e.doc).filter((d): d is BoardDocument => !!d)}
                   resolvedEntries={meetingResolvedDocs}
+                  activeAgendaKey={activeAgendaKey || undefined}
+                  activeAgendaTitle={activeAgendaTitle || undefined}
                   onOpenDoc={doc => {
                     if (meetingId) {
                       const docName = doc.doc_name ?? doc.file_name ?? doc.id;
@@ -3484,12 +3863,40 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                 />
               )}
 
+              {/* ── CHAT TAB (SQL-persisted meeting interactions) ─────────── */}
+              {panelTab === "chat" && (
+                <LiveChatPanel
+                  messages={projectedChatMessages}
+                  chatInput={chatInput}
+                  onInputChange={setChatInput}
+                  onSend={() => { void sendChat(); }}
+                  chatBusy={chatBusy}
+                  isEnded={ctrlStatus === "ended"}
+                  activeAgendaKey={activeAgendaKey || undefined}
+                  activeAgendaTitle={activeAgendaTitle || undefined}
+                  onRefresh={refreshInteractions ? () => { void Promise.resolve(refreshInteractions()).catch(() => undefined); } : undefined}
+                />
+              )}
+
               {/* ── PARTICIPANTS TAB (Section 13) ─────────────────────────── */}
               {panelTab === "participants" && (() => {
-                const canonicalEntries: PEntry[] = meetingLinks.map(l => {
-                  const user = bmsUsers.find(u => u.id === l.user_id) ?? participants.find(p => p.id === l.user_id);
-                  const name = (user && "name" in user ? user.name : null) ?? l.user_id;
-                  return { id: l.user_id, name, role: l.participant_type, category: (l.member_category === "quorum" || l.quorum_eligible) ? "quorum" as const : "general" as const, isRequired: l.is_required, votingEligible: l.voting_eligible, initials: name.split(" ").map((w: string) => w[0]).join("").slice(0, 2).toUpperCase() };
+                const canonicalEntries: PEntry[] = dedupeParticipantLinks(meetingLinks).map(l => {
+                  const name = resolveUserDisplayName({
+                    userId: l.user_id,
+                    bmsUsers,
+                    currentUser,
+                    participants: allParticipants,
+                    fallbackRole: l.participant_type,
+                  });
+                  return {
+                    id: l.user_id,
+                    name,
+                    role: l.participant_type,
+                    category: (l.member_category === "quorum" || l.quorum_eligible) ? "quorum" as const : "general" as const,
+                    isRequired: l.is_required,
+                    votingEligible: l.voting_eligible,
+                    initials: computeSafeInitials(name, l.participant_type),
+                  };
                 });
                 const entries: PEntry[] = canonicalEntries.length > 0
                   ? canonicalEntries
@@ -3696,16 +4103,18 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   {motions.map(m => (
                     <div key={m.id} style={{ padding: "0.6rem 0.75rem", borderRadius: "8px", background: "#1e293b", border: "1px solid #334155" }}>
                       <p style={{ margin: 0, fontSize: "0.78rem", fontWeight: 700, color: "#f1f5f9" }}>{m.title}</p>
-                      <p style={{ margin: "0.2rem 0 0", fontSize: "0.68rem", color: "#64748b" }}>By {m.proposedBy}{m.secondedBy ? ` · Seconded by ${m.secondedBy}` : ""}</p>
+                      <p style={{ margin: "0.2rem 0 0", fontSize: "0.68rem", color: "#94a3b8" }}>By {resolvePersonName(m.proposedBy)}{m.secondedBy ? ` · Seconded by ${resolvePersonName(m.secondedBy)}` : ""}</p>
                       <div style={{ display: "flex", gap: "0.35rem", marginTop: "0.5rem", alignItems: "center" }}>
-                        {canRecordMeeting && m.status === "Proposed" && !activeVote?.id && (
+                        {canRecordMeeting && (m.status === "Proposed" || m.status === "Seconded") && !activeVote?.id && (
                           <>
-                            <button type="button" onClick={() => setMotions(prev => prev.map(x => x.id === m.id ? { ...x, status: "Seconded" } : x))} style={{ padding: "0.2rem 0.4rem", borderRadius: "4px", background: "#1e3a5f", color: "#60a5fa", border: "none", cursor: "pointer", fontSize: "0.65rem" }}>Second</button>
-                            <button type="button" onClick={() => setVoteOpen(true)} disabled={!canManageVotes} style={{ padding: "0.2rem 0.4rem", borderRadius: "4px", background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: canManageVotes ? "pointer" : "not-allowed", fontSize: "0.65rem" }}>Put to Vote</button>
+                            {m.status === "Proposed" && (
+                              <button type="button" onClick={() => setMotions(prev => prev.map(x => x.id === m.id ? { ...x, status: "Seconded" } : x))} style={{ padding: "0.22rem 0.5rem", borderRadius: "5px", background: "#1e3a5f", color: "#93c5fd", border: "none", cursor: "pointer", fontSize: "0.68rem", fontWeight: 600 }}>Second</button>
+                            )}
+                            <button type="button" onClick={() => { setSelectedVoteMotionId(m.id); setVoteOpen(true); }} disabled={!canManageVotes} style={{ padding: "0.22rem 0.55rem", borderRadius: "5px", background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: canManageVotes ? "pointer" : "not-allowed", fontSize: "0.68rem", fontWeight: 600 }}>Put to Vote</button>
                           </>
                         )}
                         
-                        <span style={{ marginLeft: "auto", fontSize: "0.68rem", padding: "0.15rem 0.4rem", borderRadius: "4px", background: m.status === "Passed" ? "#14532d" : m.status === "Rejected" ? "#7f1d1d" : m.status === "Seconded" ? "#1e3a5f" : "#1e293b", color: m.status === "Passed" ? "#22c55e" : m.status === "Rejected" ? "#ef4444" : m.status === "Seconded" ? "#60a5fa" : "#94a3b8" }}>{m.status}</span>
+                        <span style={{ marginLeft: "auto", fontSize: "0.68rem", padding: "0.15rem 0.45rem", borderRadius: "9999px", background: m.status === "Passed" ? "#14532d" : m.status === "Rejected" ? "#7f1d1d" : m.status === "Seconded" ? "#1e3a5f" : "#1e293b", color: m.status === "Passed" ? "#22c55e" : m.status === "Rejected" ? "#ef4444" : m.status === "Seconded" ? "#60a5fa" : "#94a3b8", fontWeight: 700 }}>{m.status}</span>
                       </div>
                     </div>
                   ))}
@@ -3726,6 +4135,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   decisionItems={decisionItems}
                   resolutionItems={resolutionItems}
                   actionItems={actionItems}
+                  activeAgendaKey={activeAgendaKey || undefined}
+                  activeAgendaTitle={activeAgendaTitle || undefined}
+                  resolveName={resolvePersonName}
+                  scopedRounds={scopedOutcomeRounds}
                   onOpenDecision={() => {
                     if (hasUnavailableStudioSnapshots) {
                       toast.error("Unavailable bound Studio agenda snapshot blocks recording formal decisions until verified.");
@@ -3812,39 +4225,15 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   ))}
                 </div>
               )}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* ── CHAT OVERLAY ─────────────────────────────────────────────────────── */}
-      {chatOpen && (
-        <div className="convay-live-chat" role="region" aria-label="Meeting chat" style={{ position: "fixed", bottom: 80, right: panelOpen ? 376 : 16, width: 300, height: 360, background: "#1e293b", border: "1px solid #334155", borderRadius: "12px", display: "flex", flexDirection: "column", zIndex: 100 }}>
-          <div style={{ padding: "0.6rem 0.75rem", borderBottom: "1px solid #334155", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontSize: "0.78rem", fontWeight: 700 }}>Chat</span>
-            <button type="button" aria-label="Close chat" onClick={() => setChatOpen(false)} style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b" }}><X size={14} /></button>
-          </div>
-          <div style={{ flex: 1, overflowY: "auto", padding: "0.5rem 0.75rem", display: "flex", flexDirection: "column", gap: "0.4rem" }}>
-            {chatMessages.length === 0 && <p style={{ fontSize: "0.75rem", color: "#475569", textAlign: "center", padding: "1rem 0" }}>No messages yet.</p>}
-            {chatMessages.map(m => (
-              <div key={m.id} style={{ padding: "0.3rem 0.5rem", borderRadius: "6px", background: "#0f172a" }}>
-                <p style={{ margin: 0, fontSize: "0.72rem", fontWeight: 700, color: "var(--color-primary)" }}>{m.from} <span style={{ fontWeight: 400, color: "#475569" }}>{m.time}</span></p>
-                <p style={{ margin: 0, fontSize: "0.78rem", color: "#f1f5f9" }}>{m.text}</p>
-              </div>
-            ))}
-          </div>
-          <div style={{ padding: "0.4rem 0.5rem", borderTop: "1px solid #334155", display: "flex", gap: "0.4rem" }}>
-            <input aria-label="Chat message" value={chatInput} onChange={e => setChatInput(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void sendChat(); }} placeholder="Type a message…" style={{ flex: 1, padding: "0.35rem 0.5rem", borderRadius: "6px", border: "1px solid #334155", background: "#0f172a", color: "#f1f5f9", fontSize: "0.78rem" }} />
-            <Button type="button" variant="primary" size="lg" onClick={() => { void sendChat(); }} disabled={chatBusy || !chatInput.trim()}>Send</Button>
-          </div>
-        </div>
-      )}
-
+        </>
+      }
+      overlays={
+        <>
       {/* Persisted participant reactions, refreshed from SQL across clients. */}
       {isOnlineMeeting && recentReactions.length > 0 && phase === "meeting" && (
         <div role="status" aria-live="polite" style={{ position: "fixed", bottom: 140, left: "50%", transform: "translateX(-50%)", zIndex: 100, background: "#1e293b", border: "1px solid #334155", padding: "0.4rem 0.7rem", borderRadius: 12, color: "#f1f5f9", fontSize: "0.8rem" }}>
           {recentReactions.map(e => <span key={e.id} style={{ marginRight: 12 }}>
-            {String(e.metadata?.sender ?? "Participant")} {e.content}
+            {resolvePersonName(String(e.metadata?.sender ?? e.user_id ?? "Participant"))} {e.content}
           </span>)}
         </div>
       )}
@@ -3864,7 +4253,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
       {/* ── CLOSURE CHECKLIST ────────────────────────────────────────────────── */}
       {closureOpen && (
         <LiveClosureModal
-          voteOpen={activeVote?.status === "Open"}
+          voteOpen={isAnyVoteOpen}
           closureChecklist={CLOSURE_CHECKLIST}
           closureChecked={closureChecked}
           closureAllChecked={closureAllChecked}
@@ -3906,6 +4295,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           title="Open Vote"
           formId="live-vote-form"
           submitLabel="Open Vote"
+          initialValues={selectedVoteMotionId ? {
+            related_motion: selectedVoteMotionId,
+            vote_title: motions.find(m => m.id === selectedVoteMotionId)?.title ?? "",
+          } : undefined}
           fields={[
             { key: "vote_title", label: "Vote Title", type: "text", required: true, span: true },
             { key: "related_motion", label: "Related Motion", type: "select", options: motionOptions, span: true },
@@ -3913,8 +4306,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
             { key: "threshold", label: "Threshold", type: "select", options: ["Simple Majority", "Two-Thirds", "Three-Quarters", "Unanimous"], defaultValue: "Simple Majority" },
             { key: "notes", label: "Notes", type: "textarea", span: true, rows: 2 },
           ]}
-          onClose={() => setVoteOpen(false)}
-          onSubmit={handleVoteSubmit}
+          onClose={() => { setVoteOpen(false); setSelectedVoteMotionId(""); }}
+          onSubmit={values => { setSelectedVoteMotionId(""); handleVoteSubmit(values); }}
         />
       )}
 
@@ -4016,7 +4409,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           const updatedMap = { ...attendanceMap, [myParticipantId]: "Left" as AttendanceStatus };
           const updatedPresentIds = Object.entries(updatedMap).filter(([, s]) => ACTIVE_STATES.includes(s as AttendanceStatus)).map(([id]) => id);
           const updatedPresQuorum = meetingLinks.filter(l => l.quorum_eligible && updatedPresentIds.includes(l.user_id));
-          const calc = calculateMeetingQuorum({ boardCommitteeId: meeting?.committee ?? "", boardCommitteeName: meeting?.committee ?? "", participantLinks: updatedPresQuorum, governanceBodies: govBodies, quorumRules });
+          const calc = calculateMeetingQuorum({ meetingId: meetingId ?? undefined, boardCommitteeId: govBoardCommitteeId, boardCommitteeName: govBoardCommitteeName, participantLinks: updatedPresQuorum, governanceBodies: govBodies, quorumRules });
           return calc.status === "not_expected";
         })();
         const message = willLoseQuorum
@@ -4157,7 +4550,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           </div>
         </AppModal>
       )}
-    </div>
+        </>
+      }
+    />
   );
 }
 

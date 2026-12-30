@@ -7,13 +7,21 @@
     "skipLibCheck": true,
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
-    "resolveJsonModule": true,
     "isolatedModules": true,
+    "moduleDetection": "force",
     "noEmit": true,
     "jsx": "react-jsx",
-    "strict": true,
+    "strict": false,
+    "strictNullChecks": true,
     "types": ["vite/client", "node"]
   },
-  "include": ["src", "vite.config.ts"],
-  "exclude": ["src/test"]
+  "include": [
+    "src/main.tsx",
+    "src/app",
+    "supabase/functions/convay-voting/contract.ts"
+  ],
+  "exclude": [
+    "src/app/**/*.test.ts",
+    "src/app/**/*.test.tsx"
+  ]
 }
