@@ -76,6 +76,65 @@ for uid,participant_type in ((a["id"],"Chairperson"),(pt_secretary["id"],"Meetin
         {"entity_key":"bms.participants","action":"create","payload":participant_payload},
         {"entity_key":"bms.rsvp","action":"create","payload":rsvp_payload}
     ])
+# C15 regression: the recorded Individual selection is not itself a grant.
+# Exercise the real Auth schedule RPC with the same three-representation roster
+# used by the approved-set schedule path. Preserve the original quorum-source
+# fixture below for all existing invitation, alternate and RSVP assertions.
+pt_outsider=principal("pt-individual-without-board-membership")
+sql(f"""
+INSERT INTO public.user_profiles(user_id,username,display_name,account_role,account_status,email)
+VALUES ('{pt_outsider["id"]}','pt-individual-outsider','Local Participant Outsider','user','active','{pt_outsider["email"]}');
+""")
+tenant_action("add_member",p_tenant_id=pt_tenant,p_member_user_id=pt_outsider["id"],p_member_role="member")
+
+def individual_governance_draft(chair_id):
+    draft_id="local-c15-individual-"+rid()
+    request_id=rid()
+    replacements={pt_meeting:draft_id,pt_request:request_id}
+    for old_id in [*pt_link_ids.values(),*pt_participant_ids.values(),*pt_rsvp_ids.values()]:
+        replacements[old_id]="local-c15-child-"+rid()
+    encoded=json.dumps(pt_ops)
+    for old_id,new_id in replacements.items():
+        encoded=encoded.replace(old_id,new_id)
+    batch=json.loads(encoded)
+    batch[0]["payload"]["governance_body_id"]=pt_body
+    batch[0]["payload"]["chairperson_user_id"]=chair_id
+    original_chair_link=None
+    for operation in batch[1:]:
+        payload=operation["payload"]
+        if payload.get("user_id")!=a["id"]:
+            continue
+        payload["user_id"]=chair_id
+        if operation["entity_key"]=="bms.meetingParticipantLinks":
+            original_chair_link=payload["id"]
+            payload["selection_source_type"]="individual"
+            payload["selection_source_id"]=chair_id
+            payload["selection_sources_json"]=json.dumps([{
+                "type":"individual","source_id":chair_id,"source_label":"Individual"
+            }],separators=(",",":"))
+    assert original_chair_link
+    receipt=rpc("convay_apply_scoped_meeting_submission",at,{
+        "p_request_id":request_id,"p_tenant_id":pt_tenant,"p_ops":batch
+    })
+    assert receipt["state"]=="committed" and receipt["batch_size"]==10
+    assert rpc("convay_approve_meeting",at,{"p_record_id":draft_id,"p_approval_remark":"C15 fixture"})["approval_status"]=="Approved"
+    return draft_id,original_chair_link
+
+eligible_id,eligible_link=individual_governance_draft(a["id"])
+assert rpc("convay_schedule_meeting",at,{"p_record_id":eligible_id})["approval_status"]=="Scheduled"
+eligible_stored=call("/rest/v1/convay_entity_records?entity_key=eq.bms.meetingParticipantLinks&record_id=eq."+eligible_link,at)[0]["payload"]
+assert eligible_stored["selection_source_type"]=="individual"
+assert json.loads(eligible_stored["selection_sources_json"])==[{
+    "type":"individual","source_id":a["id"],"source_label":"Individual"
+}]
+denied_id,denied_link=individual_governance_draft(pt_outsider["id"])
+missing_membership=rpc("convay_schedule_meeting",at,{"p_record_id":denied_id},expected=(403,))
+assert missing_membership["code"]=="42501"
+assert "Effective governance membership unavailable" in missing_membership["message"]
+assert call("/rest/v1/convay_entity_records?entity_key=eq.bms.meetings&record_id=eq."+denied_id,at)[0]["payload"]["approval_status"]=="Approved"
+rpc("convay_schedule_meeting",bt,{"p_record_id":denied_id},expected=(401,403))
+print("C15_INDIVIDUAL_GOVERNANCE_REAL_AUTH_PASS: verified member scheduled; outsider denied; provenance preserved",flush=True)
+
 created=rpc("convay_apply_scoped_meeting_submission",at,{
     "p_request_id":pt_request,"p_tenant_id":pt_tenant,"p_ops":pt_ops
 })
