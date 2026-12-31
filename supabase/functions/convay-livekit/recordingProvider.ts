@@ -105,7 +105,12 @@ export function createRecordingEgress(transport: RecordingEgressTransport) {
         throw new Error("A recording is in progress or requires reconciliation.");
       }
       const evidence = await transport.start(reservation.roomName, key);
-      return projectRecordingEvidence(reservation, evidence);
+      const receipt = projectRecordingEvidence(reservation, evidence);
+      // A start acknowledgement may already claim ACTIVE, but the persisted
+      // job must be independently read back before the UI reports recording.
+      // Return the exact provider ID for durable reconciliation, never issue
+      // another start just because a later readback is unavailable.
+      return receipt.state === "recording" ? { ...receipt, state: "starting" } : receipt;
     },
     async read(reservation: RecordingReservation, verifyPrivateObject: (objectKey: string) => Promise<PrivateObjectEvidence | null>): Promise<RecordingReceipt> {
       const evidence = await exact(reservation);

@@ -46,6 +46,16 @@ describe("LM-04 server-owned recording provider boundary", () => {
     await expect(provider.startReserved(pending)).rejects.toThrow();
     expect(start).toHaveBeenCalledTimes(1);
   });
+  it("requires independent readback even when the start acknowledgement claims active", async () => {
+    const list=vi.fn(async ():Promise<EgressEvidence[]> => []);
+    const start=vi.fn(async () => receipt(1));
+    const provider=createRecordingEgress({list,start,stop:vi.fn()});
+    const issued=await provider.startReserved({...base,providerId:null});
+    expect(issued).toMatchObject({providerId:base.providerId,state:"starting"});
+    list.mockResolvedValue([receipt(1)]);
+    expect((await provider.read(base,vi.fn())).state).toBe("recording");
+    expect(start).toHaveBeenCalledTimes(1);
+  });
   it("stops only an exact persisted active job and never repeats a stop for ending jobs", async () => {
     const list=vi.fn(async () => [receipt(1)]);
     const stop=vi.fn(async () => receipt(2));
