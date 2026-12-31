@@ -408,7 +408,7 @@ export function PreMeetingReadinessPanel({ meetingId, onClose, onStartMeeting }:
               </p>
             </div>
           </div>
-          <button type="button" aria-label="Close meeting readiness" onClick={() => { if (!attendanceSaveInFlight.current && !startRequested.current) onClose(); }} disabled={savingAttendance || startingMeeting} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--muted-foreground)", padding: "0.5rem" }}>
+          <button type="button" aria-label="Close meeting readiness" onClick={() => { if (!attendanceSaveInFlight.current && !startRequested.current) onClose(); }} disabled={savingAttendance || startingMeeting} className="app-icon-btn app-icon-btn--sm app-icon-btn--ghost">
             <X size={18} />
           </button>
         </div>
@@ -507,7 +507,8 @@ export function PreMeetingReadinessPanel({ meetingId, onClose, onStartMeeting }:
                     <button
                       type="button"
                       onClick={() => toggleAttendance(link.user_id)}
-                      style={{ padding: "0.2rem 0.5rem", borderRadius: 4, background: isPresent ? "#14532d" : "var(--muted)", color: isPresent ? "#22c55e" : "var(--muted-foreground)", border: "none", cursor: "pointer", fontSize: "0.68rem", fontWeight: 600 }}
+                      className={`app-btn app-btn--xs ${isPresent ? "app-btn--secondary" : "app-btn--ghost"}`}
+                      style={isPresent ? { color: "var(--color-success, #16a34a)", borderColor: "rgba(34, 197, 94, 0.35)" } : undefined}
                     >
                       {status}
                     </button>
@@ -589,7 +590,7 @@ export function PreMeetingReadinessPanel({ meetingId, onClose, onStartMeeting }:
               <p style={{ margin: 0, fontSize: "0.8rem", fontWeight: 700, color: "#ef4444" }}>
                 ⛔ Critical blockers must be resolved before starting
               </p>
-              <button type="button" onClick={() => setShowOverride(v => !v)} style={{ background: "none", border: "none", cursor: "pointer", fontSize: "0.72rem", color: "#ef4444", textDecoration: "underline" }}>
+              <button type="button" onClick={() => setShowOverride(v => !v)} className="app-btn app-btn--destructive-subtle app-btn--xs">
                 {showOverride ? "Hide override" : "Override (requires reason)"}
               </button>
             </div>

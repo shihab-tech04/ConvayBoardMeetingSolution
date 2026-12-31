@@ -492,13 +492,13 @@ export function LiveMeetingMedia({
         <select aria-label={translate("Microphone device")} defaultValue={initialMicDeviceId ?? ""} onChange={e => { void selectDevice("audioinput", e.target.value); }}><option value="">{translate("Microphone")}</option>{devices.filter(d => d.kind === "audioinput").map(d => <option key={d.deviceId} value={d.deviceId}>{d.label || translate("Microphone device")}</option>)}</select>
         <select aria-label={translate("Camera device")} defaultValue={initialCameraDeviceId ?? ""} onChange={e => { void selectDevice("videoinput", e.target.value); }}><option value="">{translate("Camera")}</option>{devices.filter(d => d.kind === "videoinput").map(d => <option key={d.deviceId} value={d.deviceId}>{d.label || "Camera device"}</option>)}</select>
       </>}
-      {status === "Disconnected" && <button type="button" onClick={() => { setRoom(null); setAttempt(n => n + 1); }}>{translate("Rejoin")}</button>}
+      {status === "Disconnected" && <button type="button" className="clw-btn clw-btn--secondary clw-btn--xs" onClick={() => { setRoom(null); setAttempt(n => n + 1); }}>{translate("Rejoin")}</button>}
     </div>
     {status === "Connected" && audioPlaybackBlocked && (
       <div role="status" aria-live="polite" style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", padding: "0.55rem 0.7rem", borderRadius: 8, border: "1px solid #a16207", background: "#422006", color: "#fef3c7", fontSize: 13 }}>
         <span>{translate("Incoming meeting audio is blocked by your browser.")}</span>
         <button type="button" aria-label={translate("Enable incoming meeting audio")} disabled={audioUnlockBusy} onClick={() => { void enableIncomingAudio(); }}
-          style={{ minHeight: 38, padding: "0.4rem 0.75rem", color: "#111827", background: "#fbbf24", border: "none", borderRadius: 6, cursor: audioUnlockBusy ? "wait" : "pointer", fontWeight: 650 }}>
+          className="clw-btn clw-btn--warning clw-btn--sm">
           {translate(audioUnlockBusy ? "Enabling audio…" : "Enable Audio")}
         </button>
       </div>

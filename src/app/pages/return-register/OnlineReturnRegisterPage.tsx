@@ -10,7 +10,7 @@ import { entityWorkspace } from "../../hooks/entityRecordScope";
 import { buildMeetingRegisterFilters, meetingRegisterSourceState } from "./meetingRegisterReadiness";
 import { reconcileSavedDraftChildren } from "./meetingDraftRetainedChildren";
 import { loadScopedMeetingAgendaCatalog, mergeScopedMeetingAgendas } from "./meetingScopedAgendaCatalog";
-import { normalizeMeetingIdentity, validateMeetingIdentity } from "./meetingIdentity";
+import { meetingGovernanceReference, normalizeMeetingIdentity, validateMeetingIdentity } from "./meetingIdentity";
 import { normalizeMeetingSchedule, validateMeetingSchedule } from "./meetingSchedule";
 import { meetingAccessBlockers, meetingUpdateAccessBlockers, meetingWizardAccess } from "./meetingAccess";
 import { parseOptionalMeetingAgendas, validateOptionalMeetingAgendas } from "./meetingAgendaSelection";
@@ -1653,7 +1653,7 @@ export function OnlineReturnRegisterPage() {
       const meetingPayload: Record<string, unknown> = {
         meeting_title:    title,
         meeting_type:     String(values.meeting_type     ?? ""),
-        committee:        String(values.committee        ?? ""),
+        ...meetingGovernanceReference(values.committee),
         meeting_date:     String(values.meeting_date     ?? ""),
         start_time:       String(values.start_time       ?? ""),
         end_time:         String(values.end_time         ?? ""),
@@ -1765,7 +1765,10 @@ export function OnlineReturnRegisterPage() {
           intent, requireAuthoritativeRpc: true, requireExactReadback: true,
           onVerifyReadback: async frozen => {
             const verified = await readCurrentDraft(draftTarget?.recordId ?? frozen.meetingId, frozen.meetingId, false);
-            if (verified.tenantId !== tenantId || (verified.meeting as unknown as Record<string, unknown>).request_id !== frozen.requestId) return false;
+            const body = meetingGovernanceReference(values.committee);
+            const verifiedRecord = verified.meeting as unknown as Record<string, unknown>;
+            if (verified.tenantId !== tenantId || verifiedRecord.request_id !== frozen.requestId ||
+                verifiedRecord.committee !== body.committee || verifiedRecord.governance_body_id !== body.governance_body_id) return false;
             assertDraftRelationshipReadback(verified, relationships, savedStep.index);
             assertMeetingApprovalConfiguration(verified.meeting as unknown as Record<string, unknown>, values);
             return true;
@@ -2028,6 +2031,7 @@ export function OnlineReturnRegisterPage() {
 
       const meetingCorePayload = {
         ...identity,
+        ...meetingGovernanceReference(identity.committee),
         ...schedule,
         mode:          String(values.mode ?? "Physical"),
         venue:         String(values.venue ?? ""),
@@ -2331,6 +2335,8 @@ export function OnlineReturnRegisterPage() {
             verifiedMeeting.approval_status !== effectiveApprovalStatus ||
             verifiedMeeting.status !== effectiveApprovalStatus ||
             verified.tenantId !== frozenIntent.tenantId ||
+            (explicitTenantId !== null && (verifiedMeeting.committee !== identity.committee ||
+              verifiedMeeting.governance_body_id !== identity.committee)) ||
             ((frozenIntent.tenantId !== null || verifiedMeeting.request_id !== undefined) &&
               verifiedMeeting.request_id !== frozenIntent.requestId) ||
             ((activeTemplateDef || frozenIntent.templateMetadata?.template_id) &&
@@ -2602,6 +2608,7 @@ export function OnlineReturnRegisterPage() {
       }
       return registry.update(id, {
         ...identity,
+        ...meetingGovernanceReference(identity.committee),
         ...schedule,
         mode:                String(submittedValues.mode             ?? ""),
         venue:               String(submittedValues.venue            ?? ""),

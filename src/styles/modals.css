@@ -409,16 +409,62 @@
 }
 
 @media (max-width: 639px) {
-  .app-modal-backdrop {
-    padding: 10px;
+  .app-modal-backdrop,
+  .mobile-modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
   }
   .app-modal-backdrop--fullpage {
+    align-items: stretch;
     padding: 0;
   }
+  .app-modal-panel:not(.app-modal-panel--fullpage),
+  .mobile-modal-wrapper {
+    max-width: 100% !important;
+    max-height: 92dvh;
+    border-radius: 22px 22px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    box-shadow: 0 -14px 36px rgba(15, 23, 42, 0.22);
+  }
+  .app-modal-panel:not(.app-modal-panel--fullpage)::before,
+  .mobile-modal-wrapper::before {
+    content: "";
+    display: block;
+    width: 2.5rem;
+    height: 0.25rem;
+    border-radius: 9999px;
+    background: var(--color-border-strong);
+    margin: 0.5rem auto 0;
+    flex-shrink: 0;
+  }
   .app-modal-header,
+  .mobile-modal-header,
+  .modal-form-header {
+    padding: 0.75rem 1rem;
+  }
   .app-modal-body,
-  .app-modal-footer {
-    padding-inline: 16px;
+  .mobile-modal-body,
+  .crm-body {
+    padding: 1rem;
+  }
+  .app-modal-footer,
+  .mobile-modal-footer,
+  .modal-form-footer,
+  .crm-footer {
+    padding: 0.875rem 1rem max(0.875rem, env(safe-area-inset-bottom, 0px));
+    justify-content: stretch;
+  }
+  .app-modal-footer > .app-btn,
+  .mobile-modal-footer > .app-btn,
+  .modal-form-footer > .app-btn {
+    flex: 1 1 auto;
+  }
+  .crm-stepper {
+    padding: 0.625rem 1rem;
   }
   .perm-form__row {
     grid-template-columns: 1fr;

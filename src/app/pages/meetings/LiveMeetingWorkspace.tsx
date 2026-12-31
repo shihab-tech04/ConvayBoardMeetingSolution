@@ -15,7 +15,7 @@ import {
   Clock, CheckCircle, FileText, ArrowLeft, AlertCircle,
   Coffee, X, Maximize2, Minimize2,
   Signal, ChevronRight, ChevronLeft,
-  Layers, BookOpen, Gavel,
+  Layers, LayoutTemplate, BookOpen, Gavel,
   ThumbsUp, ThumbsDown, Minus, RotateCcw, Eye,
 } from "lucide-react";
 import {
@@ -81,6 +81,18 @@ import { canOfferRegularMeetingPublishing, savedRegularMeetingRole, type Regular
 import { canonicalLiveControlStatus, canonicalLiveStatusKey, requestedLiveSessionStatus } from "./regularMeetingSessionState";
 import { resolveCanonicalOnlineRoomEntry } from "./onlineMeetingEntryState";
 import { meetingStartWindowState } from "../../utils/meetingStartWindow";
+import { LiveChatPanel } from "./LiveChatPanel";
+import { UniversalLiveMeetingShell, type UniversalLiveTab } from "./UniversalLiveMeetingShell";
+import {
+  computeSafeInitials,
+  countUnreadChatMessages,
+  dedupeParticipantLinks,
+  projectChatMessages,
+  resolveEffectiveActiveSpeaker,
+  resolveGovernanceContext,
+  resolveUserDisplayName,
+  shortDisplayName,
+} from "./liveMeetingPanelHelpers";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -94,7 +106,7 @@ const EMPTY_LIVE_MOTIONS: LiveMotion[] = [];
 const EMPTY_LOCAL_BALLOTS: Record<string, Record<string, "For" | "Against" | "Abstain">> = Object.freeze({});
 type AgendaStatus      = "Not Started" | "In Discussion" | "Completed" | "Deferred" | "Skipped";
 type ViewMode          = "speaker" | "grid" | "document";
-type PanelTab          = "agenda" | "documents" | "participants" | "motions" | "decisions" | "minutes" | "template";
+type PanelTab          = "agenda" | "documents" | "participants" | "chat" | "motions" | "decisions" | "minutes" | "template";
 type ConnectionQuality = "excellent" | "good" | "poor" | "offline";
 type MyRole            = RegularMeetingRole;
 
@@ -259,7 +271,7 @@ function ParticipantPanel({ entries, attendanceMap, activeStates, quorumMet, quo
             disabled={scopedRecusal && (recusalBusy || isAgendaRecused)}
             title={isAgendaRecused && scopedRecusal ? "Restoration requires an approved review policy" : isAgendaRecused ? "Restore voting rights for this agenda item" : "Recuse from this agenda item only"}
             onClick={() => onToggleAgendaRecusal(e.id)}
-            style={{ fontSize: "0.6rem", padding: "0.12rem 0.35rem", borderRadius: "4px", border: `1px solid ${isAgendaRecused ? "#7c3aed" : "#475569"}`, background: isAgendaRecused ? "#4c1d95" : "transparent", color: isAgendaRecused ? "#c4b5fd" : "#64748b", cursor: "pointer", flexShrink: 0, whiteSpace: "nowrap" }}
+            className={`clw-btn clw-btn--xs ${isAgendaRecused ? "clw-btn--info" : "clw-btn--secondary"}`}
           >
             {isAgendaRecused ? "Restore" : needsConfirmation ? "Confirm recusal" : "Recuse"}
           </button>
@@ -276,10 +288,10 @@ function ParticipantPanel({ entries, attendanceMap, activeStates, quorumMet, quo
         <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.02em", margin: 0 }}>Participants ({entries.length})</p>
         <p style={{ margin: 0, fontSize: "0.68rem", padding: "0.12rem 0.4rem", borderRadius: 9999, background: quorumMet ? "#14532d" : "#7f1d1d", color: quorumMet ? "#22c55e" : "#ef4444", fontWeight: 600 }}>{quorumLabel}</p>
       </div>
-      {retryRecusal && <button type="button" disabled={retryDisabled} onClick={retryRecusal}>Retry same recusal request</button>}
+      {retryRecusal && <button type="button" disabled={retryDisabled} onClick={retryRecusal} className="clw-btn clw-btn--warning clw-btn--xs clw-btn--full">Retry same recusal request</button>}
       <p style={{ fontSize: "0.65rem", color: "#64748b", margin: 0 }}>Present eligible: {eligibleCount} · Required: {requiredCount}</p>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.25rem", margin: "0.2rem 0" }}>
-        {PFILTER.map(f => <button key={f} type="button" onClick={() => setFilter(f)} style={{ padding: "0.15rem 0.4rem", borderRadius: 9999, fontSize: "0.65rem", fontWeight: filter === f ? 700 : 400, background: filter === f ? "var(--color-primary)" : "#334155", color: filter === f ? "var(--color-text-on-primary, #fff)" : "#94a3b8", border: "none", cursor: "pointer" }}>{f}</button>)}
+        {PFILTER.map(f => <button key={f} type="button" onClick={() => setFilter(f)} className={`clw-filter-chip${filter === f ? " is-active" : ""}`}>{f}</button>)}
       </div>
       {qEntries.length > 0 && <><p style={{ fontSize: "0.68rem", fontWeight: 700, color: "#94a3b8", margin: "0.2rem 0 0" }}>Quorum Members</p>{qEntries.map(renderRow)}</>}
       {gEntries.length > 0 && <><p style={{ fontSize: "0.68rem", fontWeight: 700, color: "#94a3b8", margin: "0.35rem 0 0" }}>General Members</p>{gEntries.map(renderRow)}</>}
@@ -338,28 +350,30 @@ const REACTIONS = ["👍", "👏", "❤️", "😄", "🤔", "🙋"];
 // ─── Participant Tile ─────────────────────────────────────────────────────────
 
 function ParticipantTile({ p, isActive, size = "normal" }: { p: VirtualParticipant; isActive?: boolean; size?: "normal" | "large" | "small" }) {
-  const sz = size === "large" ? 80 : size === "small" ? 32 : 52;
-  const nameSz = size === "large" ? "0.9rem" : size === "small" ? "0.65rem" : "0.75rem";
-  const roleSz = size === "small" ? "0.6rem" : "0.68rem";
+  const sz = size === "large" ? 84 : size === "small" ? 32 : 52;
+  const nameSz = size === "large" ? "0.94rem" : size === "small" ? "0.66rem" : "0.78rem";
+  const roleSz = size === "small" ? "0.6rem" : "0.7rem";
+  const hue = [...(p.id || p.name || "b")].reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 360, 210);
+  const label = size === "large" ? p.name : shortDisplayName(p.name);
   return (
-    <div style={{ position: "relative", borderRadius: "10px", overflow: "hidden", background: "#1e293b", ...(size === "large" ? { flex: 1 } : { aspectRatio: "16/9" }), display: "flex", alignItems: "center", justifyContent: "center", border: isActive ? "2px solid var(--color-primary)" : "2px solid transparent" }}>
-      <div style={{ width: sz, height: sz, borderRadius: "50%", background: p.isCameraOff ? "var(--color-primary)" : `hsl(${p.id.charCodeAt(1) * 30},40%,30%)`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: `${sz * 0.35}px`, fontWeight: 700, color: p.isCameraOff ? "var(--color-text-on-primary, #fff)" : "#fff" }}>
+    <div style={{ position: "relative", borderRadius: "12px", overflow: "hidden", background: "radial-gradient(circle at 50% 35%, #1a2740 0%, #0e172a 100%)", ...(size === "large" ? { flex: 1, minHeight: 220 } : { aspectRatio: "16/9" }), display: "flex", alignItems: "center", justifyContent: "center", border: isActive ? "2px solid var(--color-primary)" : "1px solid #26364d" }}>
+      <div style={{ width: sz, height: sz, borderRadius: "50%", background: p.isCameraOff ? "var(--color-primary)" : `hsl(${hue},44%,34%)`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: `${Math.round(sz * 0.36)}px`, fontWeight: 700, color: "#fff", letterSpacing: "0.02em", boxShadow: "0 8px 24px rgba(2,6,23,0.45)" }}>
         {p.initials}
       </div>
-      <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, padding: "0.3rem 0.5rem", background: "linear-gradient(transparent, rgba(0,0,0,0.7))", display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>
+      <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, padding: size === "small" ? "0.28rem 0.45rem" : "0.55rem 0.75rem", background: "linear-gradient(transparent, rgba(2,6,23,0.85))", display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: "0.4rem" }}>
         <div style={{ minWidth: 0 }}>
-          <p style={{ margin: 0, fontSize: nameSz, fontWeight: 600, color: "#fff", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{size === "small" ? p.initials : p.name.split(" ").slice(-2).join(" ")}</p>
-          {size !== "small" && <p style={{ margin: 0, fontSize: roleSz, color: "#94a3b8" }}>{p.role}</p>}
+          <p style={{ margin: 0, fontSize: nameSz, fontWeight: 600, color: "#f8fafc", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</p>
+          {size !== "small" && <p style={{ margin: "0.05rem 0 0", fontSize: roleSz, color: "#cbd5e1" }}>{p.role}</p>}
         </div>
-        <div style={{ display: "flex", gap: "0.25rem", flexShrink: 0 }}>
-          {p.isMuted    && <MicOff  size={size === "small" ? 10 : 12} style={{ color: "#ef4444" }} />}
-          {p.isSpeaking && <Mic     size={size === "small" ? 10 : 12} style={{ color: "#22c55e" }} />}
-          {p.handRaised && <Hand    size={size === "small" ? 10 : 12} style={{ color: "#f59e0b" }} />}
+        <div style={{ display: "flex", gap: "0.28rem", flexShrink: 0, alignItems: "center" }}>
+          {p.isMuted    && <MicOff  size={size === "small" ? 10 : 13} style={{ color: "#ef4444" }} />}
+          {p.isSpeaking && <Mic     size={size === "small" ? 10 : 13} style={{ color: "#22c55e" }} />}
+          {p.handRaised && <Hand    size={size === "small" ? 10 : 13} style={{ color: "#f59e0b" }} />}
           {size !== "small" && <Signal size={12} style={{ color: CONNECTION_COLOR[p.connectionQuality] }} />}
         </div>
       </div>
       {p.isHost && size !== "small" && (
-        <div style={{ position: "absolute", top: "0.3rem", left: "0.3rem", padding: "0.15rem 0.4rem", borderRadius: "4px", background: "rgba(139,92,246,0.9)", fontSize: "0.62rem", fontWeight: 700, color: "#fff" }}>HOST</div>
+        <div style={{ position: "absolute", top: "0.5rem", left: "0.5rem", padding: "0.18rem 0.5rem", borderRadius: "6px", background: "rgba(124,58,237,0.88)", fontSize: "0.62rem", fontWeight: 700, color: "#fff", letterSpacing: "0.04em" }}>HOST</div>
       )}
     </div>
   );
@@ -387,7 +401,7 @@ function DocCommentCard({ thread, currentUser, onReply, onResolve }: {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.4rem", marginBottom: "0.3rem" }}>
         <span style={{ fontSize: "0.68rem", fontWeight: 700, color: "#e2e8f0" }}>{thread.created_by}</span>
         <div style={{ display: "flex", gap: "0.3rem", flexShrink: 0 }}>
-          <button type="button" onClick={onResolve} title={isResolved ? "Reopen" : "Resolve"} style={{ background: "none", border: "none", cursor: "pointer", fontSize: "0.6rem", color: isResolved ? "#22c55e" : "#64748b", padding: "0 2px" }}>
+          <button type="button" onClick={onResolve} title={isResolved ? "Reopen" : "Resolve"} className={isResolved ? "clw-btn clw-btn--success clw-btn--xs" : "clw-btn clw-btn--ghost clw-btn--xs"}>
             {isResolved ? "✓ Resolved" : "Resolve"}
           </button>
         </div>
@@ -401,13 +415,13 @@ function DocCommentCard({ thread, currentUser, onReply, onResolve }: {
       ))}
       {!isResolved && (
         replyOpen ? (
-          <div style={{ marginTop: "0.4rem", display: "flex", gap: "0.35rem" }}>
-            <input value={replyBody} onChange={e => setReplyBody(e.target.value)} onKeyDown={e => e.key === "Enter" && submit()} placeholder="Reply…" style={{ flex: 1, padding: "0.25rem 0.4rem", fontSize: "0.68rem", borderRadius: "4px", border: "1px solid #334155", background: "#0f172a", color: "#f1f5f9" }} />
-            <button type="button" onClick={submit} style={{ padding: "0.25rem 0.5rem", borderRadius: "4px", background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.65rem", fontWeight: 600 }}>Send</button>
-            <button type="button" onClick={() => setReplyOpen(false)} style={{ padding: "0.25rem 0.4rem", borderRadius: "4px", background: "#334155", color: "#94a3b8", border: "none", cursor: "pointer", fontSize: "0.65rem" }}>✕</button>
+          <div style={{ marginTop: "0.4rem", display: "flex", gap: "0.35rem", alignItems: "center" }}>
+            <input value={replyBody} onChange={e => setReplyBody(e.target.value)} onKeyDown={e => e.key === "Enter" && submit()} placeholder="Reply…" className="clw-input" style={{ flex: 1, minWidth: 0, height: 28, fontSize: "0.7rem" }} />
+            <button type="button" onClick={submit} className="clw-btn clw-btn--primary clw-btn--xs">Send</button>
+            <button type="button" onClick={() => setReplyOpen(false)} aria-label="Cancel reply" className="clw-btn clw-btn--secondary clw-btn--icon clw-btn--xs">✕</button>
           </div>
         ) : (
-          <button type="button" onClick={() => setReplyOpen(true)} style={{ marginTop: "0.35rem", background: "none", border: "none", cursor: "pointer", color: "#60a5fa", fontSize: "0.65rem", padding: 0 }}>Reply</button>
+          <button type="button" onClick={() => setReplyOpen(true)} className="clw-btn clw-btn--ghost clw-btn--xs" style={{ marginTop: "0.3rem", paddingInline: "0.35rem", color: "#60a5fa" }}>Reply</button>
         )
       )}
     </div>
@@ -476,17 +490,23 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   );
   const hasCanonicalOnlineSession = isOnlineMeeting && canonicalRoomEntry.canJoin;
 
-  // Build participant list from registry — no synthetic defaults
-  const baseParticipants: VirtualParticipant[] = (() => {
+  // Build participant list from registry — no synthetic defaults, UUID-safe and deduplicated
+  const baseParticipants: VirtualParticipant[] = useMemo(() => {
     // Resolve signed-in voter IDs from the SQL-backed meeting participant links first.
     const linksForMeeting = allParticipantLinks.filter(l => l.meeting_id === meetingId);
     if (linksForMeeting.length > 0) {
-      return linksForMeeting.map(l => {
-        const user = bmsUsers.find(u => u.id === l.user_id);
-        const name = user?.name ?? l.user_id;
+      const uniqueLinks = dedupeParticipantLinks(linksForMeeting);
+      return uniqueLinks.map(l => {
+        const name = resolveUserDisplayName({
+          userId: l.user_id,
+          bmsUsers,
+          currentUser,
+          participants: allParticipants,
+          fallbackRole: l.participant_type,
+        });
         return {
           id: l.user_id, name, role: l.participant_type,
-          initials: INITIALS(name),
+          initials: computeSafeInitials(name, l.participant_type),
           isMuted: false, isCameraOff: false, isSpeaking: false, handRaised: false,
           connectionQuality: "good" as ConnectionQuality, isHost: l.participant_type === "Chairperson",
         };
@@ -496,14 +516,23 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     // They must never grant ballot eligibility without a real linked user.
     const fromReg = allParticipants.filter(p => p.meeting_id === meetingId);
     if (fromReg.length > 0) {
-      return fromReg.map(p => ({
-        id: p.participant_id, name: p.name, role: p.role, initials: INITIALS(p.name),
-        isMuted: false, isCameraOff: false, isSpeaking: false, handRaised: false,
-        connectionQuality: "good" as ConnectionQuality, isHost: p.role === "Chairperson",
-      }));
+      return fromReg.map(p => {
+        const name = resolveUserDisplayName({
+          userId: p.name || p.participant_id,
+          bmsUsers,
+          currentUser,
+          participants: allParticipants,
+          fallbackRole: p.role,
+        });
+        return {
+          id: p.participant_id, name, role: p.role, initials: computeSafeInitials(name, p.role),
+          isMuted: false, isCameraOff: false, isSpeaking: false, handRaised: false,
+          connectionQuality: "good" as ConnectionQuality, isHost: p.role === "Chairperson",
+        };
+      });
     }
     return []; // no canonical data — empty state shown in UI
-  })();
+  }, [allParticipantLinks, allParticipants, bmsUsers, currentUser, meetingId]);
 
   const activeTenantId =
     ((meeting as { tenant_id?: string | null } | undefined)?.tenant_id ??
@@ -536,10 +565,24 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     [projectedAgendaDocLinks, allDocuments, allDocVersions, activeTenantId, liveDocsAuthorized],
   );
 
-  // ── Governance quorum ──────────────────────────────────────────────────────
-  const govBody    = govBodies.find(g => g.body_name === meeting?.committee);
-  const partGroup  = partGroups.find(g => g.governance_body === meeting?.committee && g.group_type === "Voting Members");
-  const govQuorumRule = quorumRules.find(r => r.body_name === meeting?.committee && r.status === "Active");
+  // ── Governance quorum (resolves both body name and canonical GB-* ID) ──────
+  const governanceCtx = useMemo(
+    () =>
+      resolveGovernanceContext({
+        committeeRef: meeting?.committee,
+        meetingId,
+        govBodies,
+        partGroups,
+        quorumRules,
+      }),
+    [meeting?.committee, meetingId, govBodies, partGroups, quorumRules],
+  );
+  const govBody = governanceCtx.govBody;
+  const partGroup = governanceCtx.partGroup;
+  const govQuorumRule = governanceCtx.govQuorumRule;
+  const govDisplayName = governanceCtx.displayName;
+  const govBoardCommitteeId = governanceCtx.boardCommitteeId;
+  const govBoardCommitteeName = governanceCtx.boardCommitteeName;
   const memberCount = parseInt(partGroup?.member_count ?? govBody?.member_count ?? "0") || baseParticipants.length;
   // Priority: QuorumRule registry → participant group rule → governance body requirement → default 60%
   const quorumPct   = parseQuorumPct(govQuorumRule?.quorum_percent ?? partGroup?.quorum_rule ?? govBody?.quorum_requirement, memberCount);
@@ -1061,7 +1104,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const setGuardedAgendaMotionVotes: typeof setAgendaMotionVotes = value => { if (scopedVotingRequired) redirectScopedVoting(); else setAgendaMotionVotes(value); };
   const canViewTemplate = hasSavedTemplateMetadata(meeting) && mayViewSavedTemplate(meeting, currentUser.id, access);
   useEffect(() => { if (!canViewTemplate && panelTab === "template") setPanelTab("agenda"); }, [canViewTemplate, panelTab]);
-  const [chatOpen, setChatOpen]       = useState(false);
+  const [chatLastSeenAt, setChatLastSeenAt] = useState<string | null>(null);
+  const [mobileOverflowOpen, setMobileOverflowOpen] = useState(false);
+  const [selectedVoteMotionId, setSelectedVoteMotionId] = useState<string>("");
+  const workspaceRootRef = useRef<HTMLDivElement | null>(null);
   const [reactionsOpen, setReactionsOpen] = useState(false);
   const [speakingQueue, setSpeakingQueue] = useState<string[]>([]);
 
@@ -1077,6 +1123,30 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
         ? new Date(event.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
         : "",
     })), [interactionItems, meetingId]);
+
+  const projectedChatMessages = useMemo(
+    () =>
+      projectChatMessages({
+        interactions: interactionItems,
+        meetingId,
+        agendaItems,
+        bmsUsers,
+        currentUser,
+        participants: allParticipants,
+      }),
+    [interactionItems, meetingId, agendaItems, bmsUsers, currentUser, allParticipants],
+  );
+
+  const unreadChatCount = useMemo(
+    () => (panelOpen && panelTab === "chat" ? 0 : countUnreadChatMessages(projectedChatMessages, chatLastSeenAt, currentUser.id)),
+    [panelOpen, panelTab, projectedChatMessages, chatLastSeenAt, currentUser.id],
+  );
+
+  useEffect(() => {
+    if (!panelOpen || panelTab !== "chat") return;
+    const latest = projectedChatMessages[projectedChatMessages.length - 1]?.createdAt ?? new Date().toISOString();
+    setChatLastSeenAt(prev => (!prev || latest > prev ? latest : prev));
+  }, [panelOpen, panelTab, projectedChatMessages]);
   // Server-confirmed signals are shared between all meeting participants.
   // Poll when the workspace is open; unlike toasts these persist and reconcile.
   useEffect(() => {
@@ -1148,6 +1218,17 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const [endConfirmOpen, setEndConfirmOpen] = useState(false);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [participants, setParticipants]   = useState<VirtualParticipant[]>(baseParticipants);
+  useEffect(() => {
+    setParticipants(prev => {
+      const prevById = new Map(prev.map(p => [p.id, p]));
+      return baseParticipants.map(bp => {
+        const existing = prevById.get(bp.id);
+        return existing
+          ? { ...bp, handRaised: existing.handRaised, isMuted: existing.isMuted, isCameraOff: existing.isCameraOff, isSpeaking: existing.isSpeaking }
+          : bp;
+      });
+    });
+  }, [baseParticipants]);
 
   // Modal flags
   const [motionOpen,     setMotionOpen]     = useState(false);
@@ -1190,8 +1271,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   const presentQuorumLinks = meetingLinks
     .filter(l => l.quorum_eligible && presentIds.includes(l.user_id) && !recusedIds.includes(l.user_id));
   const calculatedQuorum = calculateMeetingQuorum({
-    boardCommitteeId: meeting?.committee ?? "",
-    boardCommitteeName: meeting?.committee ?? "",
+    meetingId: meetingId ?? undefined,
+    boardCommitteeId: govBoardCommitteeId,
+    boardCommitteeName: govBoardCommitteeName,
     participantLinks: presentQuorumLinks,
     governanceBodies: govBodies,
     quorumRules,
@@ -1438,8 +1520,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     const newRecusedIds  = Object.entries(updatedMap).filter(([, s]) => s === "Recused").map(([uid]) => uid);
     const newPresentQuorum = meetingLinks.filter(l => l.quorum_eligible && newPresentIds.includes(l.user_id) && !newRecusedIds.includes(l.user_id));
     const newQuorumCalc = calculateMeetingQuorum({
-      boardCommitteeId: meeting?.committee ?? "",
-      boardCommitteeName: meeting?.committee ?? "",
+      meetingId: meetingId ?? undefined,
+      boardCommitteeId: govBoardCommitteeId,
+      boardCommitteeName: govBoardCommitteeName,
       participantLinks: newPresentQuorum,
       governanceBodies: govBodies, quorumRules,
     });
@@ -1932,13 +2015,37 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     } finally { tempAgendaInFlight.current = false; setTempAgendaBusy(false); }
   };
 
+  const scopedOutcomeRounds = useMemo(() => {
+    const ws = scopedVoting.workspace;
+    if (!ws) return [];
+    const motionById = new Map(ws.motions.map(m => [m.motionId, m]));
+    return ws.rounds.map(r => {
+      const m = motionById.get(r.motionId);
+      const forCount = r.for ?? 0;
+      const againstCount = r.against ?? 0;
+      const abstainCount = r.abstain ?? 0;
+      const ballotCount = r.ballots ? r.ballots.length : (forCount + againstCount + abstainCount);
+      return {
+        id: r.roundId,
+        motionTitle: m?.title ?? r.motionId,
+        state: r.state,
+        outcome: r.outcome ?? null,
+        forCount,
+        againstCount,
+        abstainCount,
+        ballotCount,
+        agendaItemId: m?.agendaId ?? null,
+      };
+    });
+  }, [scopedVoting.workspace]);
+
   // ── Not found ──────────────────────────────────────────────────────────────
   if (!meeting && meetings.length > 0) {
     return (
-      <div style={{ minHeight: "100vh", background: "#0f172a", display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: "1rem", color: "#f1f5f9" }}>
+      <div style={{ minHeight: "100dvh", background: "#0f172a", display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: "1rem", color: "#f1f5f9", padding: "1.5rem" }}>
         <AlertCircle size={40} style={{ color: "#f59e0b" }} />
-        <p>Meeting <strong>{meetingId}</strong> not found.</p>
-        <button type="button" onClick={() => onClose()} style={{ padding: "0.6rem 1.2rem", borderRadius: "8px", background: "#1e293b", color: "#94a3b8", border: "1px solid #334155", cursor: "pointer", display: "flex", alignItems: "center", gap: "0.4rem" }}>
+        <p style={{ textAlign: "center" }}>Meeting <strong>{meetingId}</strong> not found.</p>
+        <button type="button" onClick={() => onClose()} className="clw-btn clw-btn--secondary clw-btn--md">
           <ArrowLeft size={14} /> Back
         </button>
       </div>
@@ -1981,7 +2088,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           <p style={{ margin: 0, color: "#94a3b8", maxWidth: 400 }}>
             You are not listed as a participant in this meeting. Contact the meeting organizer to be added.
           </p>
-          <button type="button" onClick={() => onClose()} style={{ marginTop: "0.5rem", padding: "0.5rem 1.25rem", borderRadius: "8px", background: "#1e293b", color: "#94a3b8", border: "1px solid #334155", cursor: "pointer", fontSize: "0.85rem" }}>
+          <button type="button" onClick={() => onClose()} className="clw-btn clw-btn--secondary clw-btn--md" style={{ marginTop: "0.5rem" }}>
             Go Back
           </button>
         </div>
@@ -2040,22 +2147,38 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   }
 
   // ── Meeting workspace ──────────────────────────────────────────────────────
-  const activeSpeaker  = participants.find(p => p.id === activeSpeakerId) ?? participants[0] ?? null;
+  const { activeSpeaker, otherParticipants } = resolveEffectiveActiveSpeaker(participants, activeSpeakerId);
   const statusColor    = { "not-started": "#64748b", "in-progress": "#22c55e", "paused": "#f59e0b", "on-break": "#f59e0b", "adjourned": "#a78bfa", "ended": "#94a3b8" }[ctrlStatus];
   const statusLabel    = { "not-started": "Not Started", "in-progress": "In Progress", "paused": "Paused", "on-break": "On Break", "adjourned": "Adjourned", "ended": "Ended" }[ctrlStatus];
 
-  const PANEL_TABS = [
-    { id: "agenda"       as PanelTab, label: "Agenda",       icon: <Layers     size={13} /> },
-    { id: "documents"    as PanelTab, label: "Docs",         icon: <BookOpen   size={13} /> },
-    { id: "participants" as PanelTab, label: "Members",      icon: <Users      size={13} /> },
-    { id: "motions"      as PanelTab, label: "Motions",      icon: <Gavel      size={13} /> },
-    { id: "decisions"    as PanelTab, label: "Decisions",    icon: <CheckCircle size={13} /> },
-    { id: "minutes"      as PanelTab, label: "Minutes",      icon: <FileText   size={13} /> },
-    ...(canViewTemplate ? [{ id: "template" as PanelTab, label: "Template", icon: <Layers size={13} /> }] : []),
+  const resolvePersonName = (raw: string) =>
+    resolveUserDisplayName({
+      userId: raw,
+      bmsUsers,
+      currentUser,
+      participants: allParticipants,
+    });
+
+  const scopedOpenRound = scopedVotingRequired
+    ? scopedVoting.workspace?.rounds.find(r => r.state === "Open")
+    : undefined;
+  const isAnyVoteOpen = activeVote?.status === "Open" || Boolean(scopedOpenRound);
+
+  const activeAgendaItem = agendaItems[activeIdx];
+  const activeAgendaKey = activeAgendaItem?.key ?? "";
+  const activeAgendaTitle = activeAgendaItem?.title ?? "";
+
+  const PANEL_TABS: UniversalLiveTab[] = [
+    { id: "agenda",       label: "Agenda",    icon: <Layers        size={14} />, badge: agendaItems.length > 0 ? agendaItems.length : undefined },
+    { id: "documents",    label: "Docs",      icon: <BookOpen      size={14} />, badge: meetingResolvedDocs.length > 0 ? meetingResolvedDocs.length : undefined },
+    { id: "participants", label: "Members",   icon: <Users         size={14} />, badge: presentCount > 0 ? presentCount : undefined },
+    { id: "chat",         label: "Chat",      icon: <MessageSquare size={14} />, badge: unreadChatCount > 0 ? unreadChatCount : undefined, highlight: unreadChatCount > 0 },
+    { id: "motions",      label: "Motions",   icon: <Gavel         size={14} />, badge: isAnyVoteOpen ? 1 : (motions.length > 0 ? motions.length : undefined), highlight: isAnyVoteOpen },
+    { id: "decisions",    label: "Decisions", icon: <CheckCircle   size={14} /> },
+    { id: "minutes",      label: "Minutes",   icon: <FileText      size={14} /> },
+    ...(canViewTemplate ? [{ id: "template", label: "Template", icon: <LayoutTemplate size={14} /> }] : []),
   ];
 
-  // Agenda-specific recusal for active agenda item (Section 14)
-  const activeAgendaKey = agendaItems[activeIdx]?.key ?? "";
   const agendaRecusedIds = new Set(scopedVotingRequired
     ? (scopedVoting.workspace?.recusals ?? []).filter(r => r.agendaId === activeAgendaKey).map(r => r.voterId)
     : agendaRecusals[activeAgendaKey] ?? []);
@@ -2073,11 +2196,17 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
   // Present participants eligible to propose/second a motion
   const presentParticipantOptions = (() => {
     if (meetingLinks.length > 0) {
-      return meetingLinks
+      return dedupeParticipantLinks(meetingLinks)
         .filter(l => ACTIVE_STATES.includes(attendanceMap[l.user_id] ?? "Not Joined" as AttendanceStatus))
         .map(l => {
           const user = bmsUsers.find(u => u.id === l.user_id);
-          const name = user?.name ?? l.user_id;
+          const name = resolveUserDisplayName({
+            userId: l.user_id,
+            bmsUsers,
+            currentUser,
+            participants: allParticipants,
+            fallbackRole: l.participant_type,
+          });
           const desig = user?.designation ?? l.participant_type;
           return { value: l.user_id, label: desig ? `${name} — ${desig}` : name };
         });
@@ -2114,125 +2243,334 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
     ? [...votingEligibleIds].filter(id => !activeVote.castVotes[id]).length
     : 0;
 
+  const toggleFullscreen = () => {
+    const next = !isFullscreen;
+    setIsFullscreen(next);
+    if (typeof document === "undefined") return;
+    if (next) {
+      void workspaceRootRef.current?.requestFullscreen?.().catch(() => undefined);
+    } else if (document.fullscreenElement) {
+      void document.exitFullscreen?.().catch(() => undefined);
+    }
+  };
+
+  const quorumChipLabel =
+    isOnlineMeeting && !serverQuorum ? "Quorum Pending"
+    : quorumRequired === 0 ? "Quorum Not Configured"
+    : quorumMet
+      ? `Quorum (${quorumCalcResult.eligibleCount}/${quorumRequired})`
+      : `No Quorum (${quorumCalcResult.eligibleCount}/${quorumRequired})`;
+
+  const headerSubtitle = [
+    meeting?.meeting_id ?? meeting?.id ?? "",
+    govDisplayName || "",
+    clockStr,
+    myRole,
+  ].filter(Boolean).join(" · ");
+
+  const openVoteAlertLabel = scopedOpenRound
+    ? (() => {
+        const castCount = scopedOpenRound.ballots
+          ? scopedOpenRound.ballots.length
+          : ((scopedOpenRound.for ?? 0) + (scopedOpenRound.against ?? 0) + (scopedOpenRound.abstain ?? 0));
+        return scopedOpenRound.method === "Secret Ballot"
+          ? `Secret Vote Open · Round ${scopedOpenRound.round}`
+          : `Vote Open · ${castCount} cast`;
+      })()
+    : `Vote Open · ${pendingVotes} pending`;
+
+  const myHandRaised = isOnlineMeeting
+    ? confirmedHandStates[currentUser.id] === true
+    : (participants.find(p => p.id === currentUser.id)?.handRaised ?? false);
+
+  const toggleHandRaise = () => {
+    if (isOnlineMeeting) {
+      void writeLiveSignal("hand_raise", !(confirmedHandStates[currentUser.id] ?? false));
+    } else {
+      setParticipants(prev => prev.map(p => p.id === currentUser.id ? { ...p, handRaised: !p.handRaised } : p));
+    }
+  };
+
+  const toggleChatPanel = () => {
+    if (panelOpen && panelTab === "chat") {
+      setPanelOpen(false);
+    } else {
+      setPanelTab("chat");
+      setPanelOpen(true);
+    }
+  };
+
   return (
-    <div className="convay-live-root" style={{ display: "flex", flexDirection: "column", height: "100%", background: "#0f172a", color: "#f1f5f9", overflow: "hidden", fontFamily: "inherit" }}>
+    <UniversalLiveMeetingShell
+      mode="regular"
+      rootRef={workspaceRootRef}
+      title={meeting?.meeting_title ?? "Board Meeting"}
+      subtitle={headerSubtitle}
+      statusLabel={statusLabel}
+      statusColor={statusColor}
+      timerText={fmtTime(elapsed)}
+      quorumChip={{
+        label: quorumChipLabel,
+        met: quorumMet,
+        configured: quorumRequired > 0,
+        onClick: () => { setPanelTab("participants"); setPanelOpen(true); },
+      }}
+      activeVoteAlert={isAnyVoteOpen ? {
+        label: openVoteAlertLabel,
+        onClick: () => { setPanelTab("motions"); setPanelOpen(true); },
+      } : undefined}
+      onBack={() => onClose()}
+      backAriaLabel="Back to meetings"
+      topBarActions={
+        <>
+          <button
+            type="button"
+            aria-label={isLocked ? "Unlock meeting" : "Lock meeting"}
+            onClick={() => setIsLocked(v => !v)}
+            className={isLocked ? "clw-btn clw-btn--warning clw-btn--icon" : "clw-btn clw-btn--ghost clw-btn--icon"}
+          >
+            {isLocked ? <Lock size={14} /> : <Unlock size={14} />}
+          </button>
+          <button
+            type="button"
+            aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+            onClick={toggleFullscreen}
+            className="clw-btn clw-btn--ghost clw-btn--icon"
+          >
+            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          </button>
 
-      {/* ── TOP BAR ──────────────────────────────────────────────────────────── */}
-      <div className="convay-live-topbar" style={{ height: 52, background: "#1e293b", borderBottom: "1px solid #334155", display: "flex", alignItems: "center", padding: "0 1rem", gap: "0.75rem", flexShrink: 0 }}>
-        <button type="button" onClick={() => onClose()} style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b", padding: "0.3rem", borderRadius: "6px" }}>
-          <ArrowLeft size={15} />
-        </button>
-        <div className="convay-live-heading" style={{ flex: 1, minWidth: 0 }}>
-          <p style={{ margin: 0, fontSize: "0.82rem", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{meeting?.meeting_title ?? "Board Meeting"}</p>
-          <p style={{ margin: 0, fontSize: "0.68rem", color: "#64748b" }}>{meeting?.meeting_id ?? meeting?.id ?? ""}{meeting?.committee ? ` · ${meeting.committee}` : ""} · {clockStr} · <span style={{ color: "#94a3b8" }}>{myRole}</span></p>
-        </div>
-
-        {/* Status */}
-        <span className="convay-live-status" style={{ padding: "0.2rem 0.6rem", borderRadius: "9999px", fontSize: "0.7rem", fontWeight: 600, background: `${statusColor}22`, color: statusColor, border: `1px solid ${statusColor}44`, whiteSpace: "nowrap" }}>
-          {statusLabel}
-        </span>
-
-        {/* Duration */}
-        <span style={{ fontSize: "0.8rem", fontVariantNumeric: "tabular-nums", color: ctrlStatus === "in-progress" ? "#22c55e" : "#64748b", display: "flex", alignItems: "center", gap: "0.3rem" }}>
-          <Clock size={13} /> {fmtTime(elapsed)}
-        </span>
-
-        {/* Quorum badge */}
-        <span
-          title={`Rule: ${quorumRuleDisplay} · ${presentCount} present of ${eligibleCount} eligible`}
-          style={{ padding: "0.2rem 0.6rem", borderRadius: "9999px", fontSize: "0.7rem", fontWeight: 600, background: quorumMet ? "#14532d22" : (quorumRequired === 0 || isOnlineMeeting && !serverQuorum) ? "#334155" : "#7f1d1d22", color: quorumMet ? "#22c55e" : (quorumRequired === 0 || isOnlineMeeting && !serverQuorum) ? "#cbd5e1" : "#ef4444", border: `1px solid ${quorumMet ? "#22c55e44" : (quorumRequired === 0 || isOnlineMeeting && !serverQuorum) ? "#475569" : "#ef444444"}`, whiteSpace: "nowrap", cursor: "help" }}>
-          {isOnlineMeeting && !serverQuorum ? "Quorum Pending"
-            : quorumRequired === 0 ? "Quorum Not Configured"
-            : quorumMet ? "✓ Quorum" : "✗ No Quorum"}
-          {quorumRequired > 0 ? ` (${quorumCalcResult.eligibleCount}/${quorumRequired})` : ""}
-        </span>
-
-        {/* Active vote indicator */}
-        {activeVote?.status === "Open" && (
-          <span style={{ padding: "0.2rem 0.6rem", borderRadius: "9999px", fontSize: "0.7rem", fontWeight: 600, background: "#7c3aed22", color: "#a78bfa", border: "1px solid #7c3aed44", display: "flex", alignItems: "center", gap: "0.3rem", animation: "pulse 1.5s infinite", whiteSpace: "nowrap" }}>
-            <Gavel size={11} /> Vote Open · {pendingVotes} pending
+          {/* Meeting controls — gated by role */}
+          <div style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
+            {ctrlStatus === "not-started" && canControlMeeting && (
+              <button
+                type="button"
+                onClick={() => { void handleStart(); }}
+                disabled={startBusy}
+                className="clw-btn clw-btn--success clw-btn--sm"
+              >
+                <Play size={12} /> {startBusy ? "Starting…" : access.is_super_admin ? "Force Start Now" : "Start"}
+              </button>
+            )}
+            {ctrlStatus === "in-progress" && canControlMeeting && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Pause meeting"
+                  onClick={() => { void setCtrlStatus("paused"); }}
+                  disabled={statusBusy}
+                  className="clw-btn clw-btn--secondary clw-btn--icon"
+                  title="Pause"
+                >
+                  <Pause size={13} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Start break"
+                  onClick={() => { void setCtrlStatus("on-break"); }}
+                  disabled={statusBusy}
+                  className="clw-btn clw-btn--warning clw-btn--icon"
+                  title="Break"
+                >
+                  <Coffee size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { if (!quorumMet) void setCtrlStatus("adjourned"); }}
+                  disabled={quorumMet || statusBusy}
+                  title={quorumMet ? "Meeting is in quorum — use End to close" : "Adjourn (quorum lost)"}
+                  className="clw-btn clw-btn--secondary clw-btn--sm"
+                >
+                  Adjourn
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClosureOpen(true)}
+                  className="clw-btn clw-btn--danger clw-btn--sm"
+                >
+                  <PhoneOff size={12} /> End
+                </button>
+              </>
+            )}
+            {(ctrlStatus === "paused" || ctrlStatus === "on-break" || ctrlStatus === "adjourned") && canControlMeeting && (
+              <button
+                type="button"
+                onClick={() => { void setCtrlStatus("in-progress"); }}
+                disabled={statusBusy}
+                className="clw-btn clw-btn--success clw-btn--sm"
+              >
+                <Play size={12} /> Resume
+              </button>
+            )}
+            {ctrlStatus === "not-started" && !canControlMeeting && (
+              <span style={{ fontSize: "0.72rem", color: "#94a3b8", padding: "0 0.35rem" }}>Waiting for chair to start…</span>
+            )}
+          </div>
+        </>
+      }
+      alertBanner={
+        !quorumMet && ctrlStatus === "in-progress" ? (
+          <div role="alert" className="convay-live-alert-banner">
+            <AlertCircle size={14} style={{ color: "#fca5a5", flexShrink: 0 }} />
+            <span className="convay-live-alert-banner__desktop">
+              {isOnlineMeeting && !serverQuorum ? "Quorum confirmation pending."
+                : quorumRequired === 0 ? "Quorum rule has not been configured."
+                : `Quorum not met — ${quorumStatusLabel(quorumCalcResult)}. Present eligible: ${quorumCalcResult.eligibleCount} of ${quorumCalcResult.requiredCount} required.`}
+              {" "}New votes and formal resolutions remain blocked until SQL confirms quorum.
+            </span>
+            <span className="convay-live-alert-banner__mobile">
+              {isOnlineMeeting && !serverQuorum
+                ? "Quorum pending — votes blocked"
+                : quorumRequired === 0
+                  ? "Quorum unconfigured — votes blocked"
+                  : `No quorum (${quorumCalcResult.eligibleCount}/${quorumCalcResult.requiredCount}) — votes blocked`}
+            </span>
+          </div>
+        ) : undefined
+      }
+      viewOptions={[
+        { id: "speaker", label: "Speaker" },
+        { id: "grid", label: "Gallery" },
+        { id: "document", label: "Present" },
+      ]}
+      activeView={viewMode}
+      onViewChange={v => setViewMode(v as ViewMode)}
+      viewBarIndicator={
+        isSharing ? (
+          <span style={{ fontSize: "0.72rem", color: "#4ade80", display: "inline-flex", alignItems: "center", gap: "0.3rem", fontWeight: 600 }}>
+            <Monitor size={12} /> Sharing screen
           </span>
-        )}
-
-        {/* Recording indicator: only shown when a real integration is active (never simulated) */}
-
-        <button type="button" aria-label={isLocked ? "Unlock meeting" : "Lock meeting"} onClick={() => setIsLocked(v => !v)} style={{ background: "none", border: "none", cursor: "pointer", color: isLocked ? "#f59e0b" : "#475569", padding: "0.3rem", borderRadius: "6px" }}>
-          {isLocked ? <Lock size={14} /> : <Unlock size={14} />}
-        </button>
-        <button type="button" aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"} onClick={() => setIsFullscreen(v => !v)} style={{ background: "none", border: "none", cursor: "pointer", color: "#475569", padding: "0.3rem", borderRadius: "6px" }}>
-          {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-        </button>
-
-        {/* Meeting controls — gated by role */}
-        <div style={{ display: "flex", gap: "0.4rem" }}>
-          {ctrlStatus === "not-started" && canControlMeeting && (
-            <button type="button" onClick={() => { void handleStart(); }} disabled={startBusy} style={{ padding: "0.35rem 0.75rem", borderRadius: "6px", background: "#22c55e", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.75rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}>
-              <Play size={12} /> {startBusy ? "Starting…" : access.is_super_admin ? "Force Start Now" : "Start"}
-            </button>
-          )}
-          {ctrlStatus === "in-progress" && canControlMeeting && (
-            <>
-              <button type="button" aria-label="Pause meeting" onClick={() => { void setCtrlStatus("paused"); }} disabled={statusBusy} style={{ padding: "0.35rem 0.6rem", borderRadius: "6px", background: "#1e293b", color: "#94a3b8", border: "1px solid #334155", cursor: "pointer", fontSize: "0.72rem" }} title="Pause">
-                <Pause size={12} />
-              </button>
-              <button type="button" aria-label="Start break" onClick={() => { void setCtrlStatus("on-break"); }} disabled={statusBusy} style={{ padding: "0.35rem 0.6rem", borderRadius: "6px", background: "#1e293b", color: "#f59e0b", border: "1px solid #334155", cursor: "pointer", fontSize: "0.72rem" }} title="Break">
-                <Coffee size={12} />
-              </button>
-              <button type="button" onClick={() => { if (!quorumMet) void setCtrlStatus("adjourned"); }} disabled={quorumMet || statusBusy} title={quorumMet ? "Meeting is in quorum — use End to close" : "Adjourn (quorum lost)"} style={{ padding: "0.35rem 0.6rem", borderRadius: "6px", background: quorumMet ? "#1e293b" : "#7c3aed44", color: quorumMet ? "#475569" : "#a78bfa", border: "1px solid #334155", cursor: quorumMet ? "not-allowed" : "pointer", fontSize: "0.68rem" }}>
-                Adjourn
-              </button>
-              <button type="button" onClick={() => setClosureOpen(true)} style={{ padding: "0.35rem 0.75rem", borderRadius: "6px", background: "#ef4444", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.72rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}>
-                <PhoneOff size={12} /> End
-              </button>
-            </>
-          )}
-          {(ctrlStatus === "paused" || ctrlStatus === "on-break" || ctrlStatus === "adjourned") && canControlMeeting && (
-            <button type="button" onClick={() => { void setCtrlStatus("in-progress"); }} disabled={statusBusy} style={{ padding: "0.35rem 0.75rem", borderRadius: "6px", background: "#22c55e", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.72rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.3rem" }}>
-              <Play size={12} /> Resume
-            </button>
-          )}
-          {ctrlStatus === "not-started" && !canControlMeeting && (
-            <span style={{ fontSize: "0.72rem", color: "#475569", padding: "0.35rem 0.5rem" }}>Waiting for chair to start…</span>
-          )}
-        </div>
-      </div>
-
-      {/* ── QUORUM LOSS BANNER (Spec §7) — persistent when quorum is lost during in-progress meeting ── */}
-      {!quorumMet && ctrlStatus === "in-progress" && (
-        <div role="alert" style={{ padding: "0.4rem 1rem", background: "#7f1d1d", borderBottom: "1px solid #ef4444", display: "flex", alignItems: "center", gap: "0.5rem", flexShrink: 0 }}>
-          <AlertCircle size={14} style={{ color: "#fca5a5", flexShrink: 0 }} />
-          <span style={{ fontSize: "0.75rem", color: "#fecaca", fontWeight: 600 }}>
-            {isOnlineMeeting && !serverQuorum ? "Quorum confirmation pending."
-              : quorumRequired === 0 ? "Quorum rule has not been configured."
-              : `Quorum not met — ${quorumStatusLabel(quorumCalcResult)}. Present eligible: ${quorumCalcResult.eligibleCount} of ${quorumCalcResult.requiredCount} required.`}
-            {" "}New votes and formal resolutions remain blocked until SQL confirms quorum.
-          </span>
-        </div>
-      )}
-
-      {/* ── MAIN AREA ──────────────────────────────────────────────────────────── */}
-      <div className="convay-live-main" style={{ flex: 1, display: "flex", minHeight: 0, overflow: "hidden" }}>
-
-        {/* Video area */}
-        <div className="convay-live-stage-column" style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "hidden", position: "relative" }}>
-
-          {/* View mode bar */}
-          <div className="convay-live-viewbar" style={{ height: 36, background: "#1a2332", borderBottom: "1px solid #334155", display: "flex", alignItems: "center", padding: "0 0.75rem", gap: "0.5rem", flexShrink: 0 }}>
-            {(["speaker","grid","document"] as ViewMode[]).map(v => (
-              <button type="button" key={v} onClick={() => setViewMode(v)} style={{ padding: "0.2rem 0.6rem", borderRadius: "4px", background: viewMode === v ? "var(--color-primary)" : "none", color: viewMode === v ? "var(--color-text-on-primary, #fff)" : "#64748b", border: "none", cursor: "pointer", fontSize: "0.72rem", fontWeight: viewMode === v ? 600 : 400, textTransform: "capitalize" }}>
-                {v === "speaker" ? "Speaker" : v === "grid" ? "Gallery" : "Present"}
-              </button>
-            ))}
-            <div style={{ flex: 1 }} />
-            {isSharing && <span style={{ fontSize: "0.72rem", color: "#22c55e", display: "flex", alignItems: "center", gap: "0.3rem" }}><Monitor size={12} /> Sharing screen</span>}
-            <button className="convay-live-board-trigger" type="button" aria-label={panelOpen ? "Hide board controls" : "Show board controls"} aria-expanded={panelOpen} onClick={() => setPanelOpen(v => !v)} style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b", display: "flex", alignItems: "center", gap: "0.3rem", fontSize: "0.72rem" }}>
-              {panelOpen ? <ChevronRight size={13} /> : <ChevronLeft size={13} />}
-              {panelOpen ? "Hide Panel" : "Board Controls"}
+        ) : undefined
+      }
+      panelTitle="Board Controls"
+      panelAriaLabel="Board workspace"
+      panelOpen={panelOpen}
+      onPanelOpenChange={setPanelOpen}
+      panelTabs={PANEL_TABS}
+      activeTab={panelTab}
+      onTabChange={t => setPanelTab(t as PanelTab)}
+      panelContextBar={
+        activeAgendaItem && activeAgendaTitle.trim() && panelTab !== "agenda" ? (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.45rem" }}>
+            <div style={{ minWidth: 0, display: "flex", alignItems: "center", gap: "0.35rem" }}>
+              <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#3b82f6", flexShrink: 0 }} />
+              <span style={{ fontSize: "0.68rem", color: "#93c5fd", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                Active Agenda: {activeAgendaTitle}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPanelTab("agenda")}
+              className="clw-btn clw-btn--secondary clw-btn--xs"
+            >
+              View
             </button>
           </div>
+        ) : undefined
+      }
+      mobileOverflowTitle="Session & Controls"
+      mobileOverflowOpen={mobileOverflowOpen}
+      onMobileOverflowOpenChange={setMobileOverflowOpen}
+      mobileOverflowContent={
+        <>
+          {/* Quorum & Session Status Card */}
+          <div style={{ padding: "0.7rem 0.85rem", borderRadius: 12, background: "#131f33", border: "1px solid #26364d", display: "flex", flexDirection: "column", gap: "0.25rem" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+              <span style={{ fontSize: "0.74rem", fontWeight: 700, color: "#f1f5f9" }}>{quorumChipLabel}</span>
+              <span style={{ fontSize: "0.7rem", fontWeight: 700, color: statusColor }}>{statusLabel} · {fmtTime(elapsed)}</span>
+            </div>
+            <p style={{ margin: 0, fontSize: "0.68rem", color: "#94a3b8" }}>
+              {govDisplayName ? `${govDisplayName} · ` : ""}{myRole} · {presentCount} present
+            </p>
+          </div>
 
-          {/* Video stage */}
-          <div className="convay-live-stage" style={{ flex: 1, overflow: "hidden", padding: "0.75rem", display: "flex", flexDirection: "column", gap: "0.5rem", minHeight: 0 }}>
+          {/* Host Lifecycle Controls */}
+          {canControlMeeting && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
+              <p className="clw-label" style={{ margin: 0 }}>Meeting Lifecycle</p>
+              <div className="convay-mobile-action-grid">
+                {ctrlStatus === "not-started" && (
+                  <button type="button" className="convay-mobile-action-tile is-active" disabled={startBusy} onClick={() => { setMobileOverflowOpen(false); void handleStart(); }}>
+                    <Play size={18} />
+                    <span>{startBusy ? "Starting…" : access.is_super_admin ? "Force Start" : "Start"}</span>
+                  </button>
+                )}
+                {ctrlStatus === "in-progress" && (
+                  <>
+                    <button type="button" className="convay-mobile-action-tile" disabled={statusBusy} onClick={() => { setMobileOverflowOpen(false); void setCtrlStatus("paused"); }}>
+                      <Pause size={18} />
+                      <span>Pause</span>
+                    </button>
+                    <button type="button" className="convay-mobile-action-tile" disabled={statusBusy} onClick={() => { setMobileOverflowOpen(false); void setCtrlStatus("on-break"); }}>
+                      <Coffee size={18} style={{ color: "#f59e0b" }} />
+                      <span>Break</span>
+                    </button>
+                    <button type="button" className="convay-mobile-action-tile" disabled={quorumMet || statusBusy} onClick={() => { if (!quorumMet) { setMobileOverflowOpen(false); void setCtrlStatus("adjourned"); } }}>
+                      <Clock size={18} />
+                      <span>Adjourn</span>
+                    </button>
+                    <button type="button" className="convay-mobile-action-tile is-danger" onClick={() => { setMobileOverflowOpen(false); setClosureOpen(true); }}>
+                      <PhoneOff size={18} />
+                      <span>End All</span>
+                    </button>
+                  </>
+                )}
+                {(ctrlStatus === "paused" || ctrlStatus === "on-break" || ctrlStatus === "adjourned") && (
+                  <button type="button" className="convay-mobile-action-tile is-active" disabled={statusBusy} onClick={() => { setMobileOverflowOpen(false); void setCtrlStatus("in-progress"); }}>
+                    <Play size={18} />
+                    <span>Resume</span>
+                  </button>
+                )}
+                <button type="button" className={`convay-mobile-action-tile${isLocked ? " is-active" : ""}`} onClick={() => setIsLocked(v => !v)}>
+                  {isLocked ? <Lock size={18} /> : <Unlock size={18} />}
+                  <span>{isLocked ? "Unlock" : "Lock Room"}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Secondary Meeting Tools (non-duplicated actions only — tabs live in Board sheet) */}
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
+            <p className="clw-label" style={{ margin: 0 }}>Tools &amp; Participation</p>
+            <div className="convay-mobile-action-grid">
+              {canOfferScreenShare && (
+                <button
+                  type="button"
+                  className={`convay-mobile-action-tile${isSharing ? " is-active" : ""}`}
+                  onClick={() => {
+                    setMobileOverflowOpen(false);
+                    if (isOnlineMeeting) setShareRequested(requested => !requested);
+                    else { setIsSharing(v => !v); if (!isSharing) setViewMode("document"); }
+                  }}
+                >
+                  {isSharing ? <MonitorOff size={18} /> : <Monitor size={18} />}
+                  <span>{isSharing ? "Stop Share" : "Share"}</span>
+                </button>
+              )}
+              {canPublishMedia && (
+                <button type="button" className={`convay-mobile-action-tile${myHandRaised ? " is-active" : ""}`} onClick={() => { setMobileOverflowOpen(false); toggleHandRaise(); }}>
+                  <Hand size={18} />
+                  <span>{myHandRaised ? "Lower Hand" : "Raise Hand"}</span>
+                </button>
+              )}
+              <button type="button" className={`convay-mobile-action-tile${reactionsOpen ? " is-active" : ""}`} onClick={() => { setMobileOverflowOpen(false); setReactionsOpen(v => !v); }}>
+                <Smile size={18} />
+                <span>Reactions</span>
+              </button>
+              <button type="button" className={`convay-mobile-action-tile${isMinutesCapture ? " is-active" : ""}`} onClick={() => { setMobileOverflowOpen(false); void toggleMinutesCapture(); }}>
+                <FileText size={18} />
+                <span>{minutesCaptureBusy ? "Saving…" : isMinutesCapture ? "Finish Min" : "Capture Min"}</span>
+              </button>
+              <button type="button" className="convay-mobile-action-tile" onClick={() => { setMobileOverflowOpen(false); toggleFullscreen(); }}>
+                {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+                <span>{isFullscreen ? "Exit Full" : "Fullscreen"}</span>
+              </button>
+            </div>
+          </div>
+        </>
+      }
+      stageContent={
+        <>
             {isOnlineMeeting && canonicalRoomEntry.canJoin && (
               <div style={{ display: viewMode === "document" ? "none" : "flex", flex: 1, minHeight: 0 }}>
                 <LiveMeetingMedia meetingId={meetingId} layout={viewMode === "grid" ? "gallery" : "speaker"}
@@ -2250,29 +2588,39 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
               </div>
             )}
             {!isOnlineMeeting && viewMode === "speaker" && (
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "0.5rem", minHeight: 0 }}>
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "0.55rem", minHeight: 0 }}>
                 <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-                  {activeSpeaker && <ParticipantTile p={activeSpeaker} isActive size="large" />}
-                </div>
-                <div style={{ display: "flex", gap: "0.4rem", height: 80, overflowX: "auto", flexShrink: 0 }}>
-                  {participants.filter(p => p.id !== activeSpeakerId).map(p => (
-                    <div
-                      key={p.id}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Spotlight ${p.name}`}
-                      style={{ width: 120, flexShrink: 0, cursor: "pointer" }}
-                      onClick={() => setActiveSpeakerId(p.id)}
-                      onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setActiveSpeakerId(p.id); } }}
-                    >
-                      <ParticipantTile p={p} size="small" />
+                  {activeSpeaker ? (
+                    <ParticipantTile p={activeSpeaker} isActive size="large" />
+                  ) : (
+                    <div style={{ flex: 1, borderRadius: 12, background: "#0e172a", border: "1px dashed #26364d", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "0.4rem", padding: "1.5rem", textAlign: "center" }}>
+                      <Users size={28} style={{ color: "#475569" }} />
+                      <p style={{ margin: 0, fontSize: "0.86rem", fontWeight: 600, color: "#cbd5e1" }}>No participants linked to this session yet</p>
+                      <p style={{ margin: 0, fontSize: "0.72rem", color: "#64748b" }}>Linked attendees will appear on stage once assigned to this meeting.</p>
                     </div>
-                  ))}
+                  )}
                 </div>
+                {otherParticipants.length > 0 && (
+                  <div style={{ display: "flex", gap: "0.45rem", height: 84, overflowX: "auto", flexShrink: 0, paddingBottom: 2 }}>
+                    {otherParticipants.map(p => (
+                      <div
+                        key={p.id}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Spotlight ${p.name}`}
+                        style={{ width: 124, flexShrink: 0, cursor: "pointer" }}
+                        onClick={() => setActiveSpeakerId(p.id)}
+                        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setActiveSpeakerId(p.id); } }}
+                      >
+                        <ParticipantTile p={p} size="small" />
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
             {!isOnlineMeeting && viewMode === "grid" && (
-              <div className="convay-live-gallery" style={{ flex: 1, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "0.5rem", alignContent: "start", overflowY: "auto" }}>
+              <div className="convay-live-gallery" style={{ flex: 1, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(180px, 100%), 1fr))", gap: "0.5rem", alignContent: "start", overflowY: "auto" }}>
                 {participants.map(p => (
                   <div
                     key={p.id}
@@ -2305,24 +2653,24 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                 return (
                   <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, borderRadius: "10px", overflow: "hidden", background: "#0f172a", border: "1px solid #1e293b" }}>
                     {/* Doc header */}
-                    <div style={{ height: 44, background: "#1e293b", borderBottom: "1px solid #334155", display: "flex", alignItems: "center", padding: "0 1rem", gap: "0.75rem", flexShrink: 0 }}>
+                    <div className="convay-live-doc-header">
                       <button
                         type="button"
                         onClick={clearPresentingDoc}
-                        style={{ background: "none", border: "none", cursor: "pointer", color: "#94a3b8", display: "flex", alignItems: "center", gap: "0.35rem", fontSize: "0.75rem", padding: "0.25rem 0.5rem", borderRadius: "5px" }}
+                        className="clw-btn clw-btn--ghost clw-btn--xs"
                       >
                         <ArrowLeft size={13} /> Back to Agenda
                       </button>
-                      <div style={{ width: 1, height: 20, background: "#334155" }} />
+                      <div style={{ width: 1, height: 20, background: "#334155", flexShrink: 0 }} />
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <p style={{ margin: 0, fontSize: "0.78rem", fontWeight: 600, color: "#f1f5f9", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           {displayDocName}
                         </p>
-                        <p style={{ margin: 0, fontSize: "0.62rem", color: "#64748b" }}>
+                        <p style={{ margin: 0, fontSize: "0.62rem", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           v{displayVersionLabel} · {presentingDocEntry?.confidentiality ?? presentingDoc.confidentiality ?? "Confidential"} · {presentingDocEntry?.docType ?? presentingDoc.doc_type ?? "Document"}
                         </p>
                       </div>
-                      <span style={{ fontSize: "0.62rem", padding: "0.15rem 0.45rem", borderRadius: 9999, background: "#1e3a5f", color: "#60a5fa", fontWeight: 600, flexShrink: 0 }}>Read-only · Live Meeting</span>
+                      <span className="convay-live-readonly-pill">Read-only · Live Meeting</span>
                     </div>
                     {/* Doc content + comments split */}
                     <div className="convay-live-document-split" style={{ flex: 1, display: "flex", minHeight: 0 }}>
@@ -2392,7 +2740,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                         const docQvTotal = Object.keys(docQvVotes).length;
                         const dmForm = agendaMotionForms[docAKey] ?? { open: false, text: "", proposedBy: "", secondedBy: "" };
                         return (
-                          <div style={{ width: 288, borderLeft: "1px solid #1e293b", display: "flex", flexDirection: "column", flexShrink: 0 }}>
+                          <div className="convay-live-split-side" style={{ width: 288 }}>
                             {/* Tab bar */}
                             <div style={{ display: "flex", borderBottom: "1px solid #1e293b", flexShrink: 0 }}>
                               {(["comments", "motions", "voting"] as const).map(tab => {
@@ -2404,18 +2752,11 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                                     type="button"
                                     key={tab}
                                     onClick={() => setDocSidebarTab(tab)}
-                                    style={{
-                                      flex: 1, padding: "0.6rem 0.5rem", border: "none", background: "transparent",
-                                      borderBottom: isActive ? "2px solid var(--color-primary)" : "2px solid transparent",
-                                      color: isActive ? "#f1f5f9" : "#64748b", cursor: "pointer",
-                                      fontSize: "0.7rem", fontWeight: isActive ? 700 : 500,
-                                      display: "flex", alignItems: "center", justifyContent: "center", gap: "0.3rem",
-                                      transition: "color 0.15s",
-                                    }}
+                                    className={`clw-subtab${isActive ? " is-active" : ""}`}
                                   >
                                     {label}
                                     {badge > 0 && (
-                                      <span style={{ fontSize: "0.55rem", fontWeight: 700, background: isActive ? "var(--color-primary)" : "#334155", color: isActive ? "var(--color-text-on-primary, #fff)" : "#fff", borderRadius: 9999, padding: "0 5px", minWidth: 16, textAlign: "center" }}>{badge}</span>
+                                      <span className="clw-subtab__badge">{badge}</span>
                                     )}
                                   </button>
                                 );
@@ -2433,7 +2774,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                                 </div>
                                 <div style={{ padding: "0.65rem 0.75rem", borderTop: "1px solid #1e293b", flexShrink: 0 }}>
                                   <textarea className="clw-textarea" value={newBody} onChange={e => setNewBody(e.target.value)} placeholder="Add a comment…" rows={2} />
-                                  <button type="button" onClick={submitThread} disabled={!newBody.trim()} style={{ marginTop: "0.35rem", width: "100%", padding: "0.3rem", borderRadius: "5px", background: newBody.trim() ? "var(--color-primary)" : "#334155", color: newBody.trim() ? "var(--color-text-on-primary, #fff)" : "#94a3b8", border: "none", cursor: newBody.trim() ? "pointer" : "default", fontSize: "0.7rem", fontWeight: 600 }}>Post</button>
+                                  <button type="button" onClick={submitThread} disabled={!newBody.trim()} className="clw-btn clw-btn--primary clw-btn--sm clw-btn--full" style={{ marginTop: "0.4rem" }}>Post</button>
                                 </div>
                               </>
                             )}
@@ -2527,23 +2868,23 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                         aria-label="Previous presented agenda item"
                         onClick={() => { const prev = (pIdx - 1 + agendaItems.length) % agendaItems.length; setPresentingAgendaIdx(prev); setActiveIdx(prev); clearPresentingDoc(); }}
                         disabled={agendaItems.length <= 1}
-                        style={{ padding: "0.2rem 0.5rem", borderRadius: "4px", background: "#334155", color: "#94a3b8", border: "none", cursor: "pointer", fontSize: "0.72rem" }}
+                        className="clw-btn clw-btn--secondary clw-btn--icon clw-btn--xs"
                       >◀</button>
                       <button
                         type="button"
                         aria-label="Next presented agenda item"
                         onClick={() => { const next = (pIdx + 1) % agendaItems.length; setPresentingAgendaIdx(next); setActiveIdx(next); clearPresentingDoc(); }}
                         disabled={agendaItems.length <= 1}
-                        style={{ padding: "0.2rem 0.5rem", borderRadius: "4px", background: "#334155", color: "#94a3b8", border: "none", cursor: "pointer", fontSize: "0.72rem" }}
+                        className="clw-btn clw-btn--secondary clw-btn--icon clw-btn--xs"
                       >▶</button>
                     </div>
                   </div>
 
                   {/* Body split: left content + right sidebar */}
-                  <div style={{ flex: 1, display: "flex", minHeight: 0 }}>
+                  <div className="convay-live-split">
                   {/* Left column: scrollable content + action footer */}
-                  <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, borderRight: "1px solid #1e293b" }}>
-                  <div style={{ flex: 1, overflowY: "auto", padding: "2rem 2.5rem" }}>
+                  <div className="convay-live-split-main">
+                  <div className="convay-live-present-body">
                     {/* Purpose badge */}
                     <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "1.25rem", flexWrap: "wrap" }}>
                       <p style={{ margin: 0, fontSize: "0.7rem", fontWeight: 700, padding: "0.25rem 0.75rem", borderRadius: 9999, background: pColor, color: "#fff", letterSpacing: "0.02em" }}>
@@ -2592,7 +2933,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                                 <button
                                   type="button"
                                   onClick={() => openResolvedDoc(entry)}
-                                  style={{ padding: "0.3rem 0.8rem", borderRadius: "6px", background: "rgba(96,165,250,0.12)", color: "#60a5fa", border: "1px solid rgba(96,165,250,0.25)", cursor: "pointer", fontSize: "0.72rem", fontWeight: 600, flexShrink: 0 }}
+                                  className="clw-btn clw-btn--info clw-btn--xs"
                                 >
                                   Open →
                                 </button>
@@ -2617,7 +2958,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   </div>{/* /scrollable */}
 
                   {/* ── Action footer ── */}
-                  <div style={{ flexShrink: 0, background: "#080f1e", borderTop: "1px solid #1e293b", padding: "0.85rem 1.75rem", display: "flex", alignItems: "center", gap: "0.75rem" }}>
+                  <div className="convay-live-present-footer">
                     {/* Current status pill */}
                     <span style={{
                       fontSize: "0.65rem", fontWeight: 700, padding: "0.28rem 0.7rem", borderRadius: 9999, flexShrink: 0,
@@ -2634,11 +2975,11 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                     {canRecordMeeting && pSt !== "Completed" && (
                       <>
                         <button type="button" onClick={() => setAgendaReasonModal({ action: "Defer", idx: pIdx })}
-                          style={{ padding: "0.42rem 0.9rem", borderRadius: "7px", background: "rgba(245,158,11,0.07)", color: "#f59e0b", border: "1px solid rgba(245,158,11,0.22)", cursor: "pointer", fontSize: "0.72rem", fontWeight: 600 }}>
+                          className="clw-btn clw-btn--warning clw-btn--sm">
                           Defer
                         </button>
                         <button type="button" onClick={() => setAgendaReasonModal({ action: "Skip", idx: pIdx })}
-                          style={{ padding: "0.42rem 0.9rem", borderRadius: "7px", background: "transparent", color: "#475569", border: "1px solid #334155", cursor: "pointer", fontSize: "0.72rem", fontWeight: 600 }}>
+                          className="clw-btn clw-btn--secondary clw-btn--sm">
                           Skip
                         </button>
                       </>
@@ -2646,9 +2987,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
                     {/* Primary: Mark as Complete / Completed indicator */}
                     {pSt === "Completed" ? (
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", padding: "0.45rem 1rem", borderRadius: "8px", background: "rgba(34,197,94,0.08)", border: "1px solid rgba(34,197,94,0.2)" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", padding: "0.4rem 0.85rem", borderRadius: "var(--radius-sm)", background: "rgba(34,197,94,0.08)", border: "1px solid rgba(34,197,94,0.2)" }}>
                         <CheckCircle size={14} style={{ color: "#22c55e" }} />
-                        <span style={{ fontSize: "0.78rem", fontWeight: 700, color: "#22c55e" }}>Completed</span>
+                        <span style={{ fontSize: "0.76rem", fontWeight: 700, color: "#22c55e" }}>Completed</span>
                       </div>
                     ) : (
                       <button
@@ -2662,17 +3003,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                             setActiveIdx(next);
                           }
                         }}
-                        style={{
-                          display: "flex", alignItems: "center", gap: "0.45rem",
-                          padding: "0.52rem 1.35rem", borderRadius: "8px",
-                          background: "linear-gradient(135deg, #16a34a 0%, #22c55e 100%)",
-                          color: "#fff", border: "none", cursor: "pointer",
-                          fontSize: "0.8rem", fontWeight: 700,
-                          boxShadow: "0 2px 10px rgba(34,197,94,0.28)",
-                          letterSpacing: "0.01em",
-                        }}
+                        className="clw-btn clw-btn--success clw-btn--sm"
                       >
-                        <CheckCircle size={15} />
+                        <CheckCircle size={14} />
                         Mark as Complete
                       </button>
                     )}
@@ -2690,7 +3023,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                     const inputVal = agendaCommentInputs[aKey] ?? "";
                     const mForm = agendaMotionForms[aKey] ?? { open: false, text: "", proposedBy: "", secondedBy: "" };
                     return (
-                      <div style={{ width: 300, borderLeft: "1px solid #1e293b", display: "flex", flexDirection: "column", flexShrink: 0 }}>
+                      <div className="convay-live-split-side">
                         {/* Tab bar */}
                         <div style={{ display: "flex", borderBottom: "1px solid #1e293b", flexShrink: 0 }}>
                           {(["comments", "motions", "voting"] as const).map(tab => {
@@ -2702,17 +3035,11 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                                 type="button"
                                 key={tab}
                                 onClick={() => setAgendaSidebarTab(tab)}
-                                style={{
-                                  flex: 1, padding: "0.6rem 0.5rem", border: "none", background: "transparent",
-                                  borderBottom: isActive ? "2px solid var(--color-primary)" : "2px solid transparent",
-                                  color: isActive ? "#f1f5f9" : "#64748b", cursor: "pointer",
-                                  fontSize: "0.7rem", fontWeight: isActive ? 700 : 500,
-                                  display: "flex", alignItems: "center", justifyContent: "center", gap: "0.3rem",
-                                }}
+                                className={`clw-subtab${isActive ? " is-active" : ""}`}
                               >
                                 {label}
                                 {badge > 0 && (
-                                  <span style={{ fontSize: "0.55rem", fontWeight: 700, background: isActive ? "var(--color-primary)" : "#334155", color: isActive ? "var(--color-text-on-primary, #fff)" : "#fff", borderRadius: 9999, padding: "0 5px", minWidth: 16, textAlign: "center" }}>{badge}</span>
+                                  <span className="clw-subtab__badge">{badge}</span>
                                 )}
                               </button>
                             );
@@ -2772,99 +3099,157 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                 </div>
               );
             })()}
-          </div>
-
-          {/* ── BOTTOM DOCK ──────────────────────────────────────────────────── */}
-          <div className="convay-live-dock" role="toolbar" aria-label="Meeting controls" style={{ height: 64, background: "#1e293b", borderTop: "1px solid #334155", display: "flex", alignItems: "center", justifyContent: "center", gap: "0.5rem", padding: "0 1rem", flexShrink: 0 }}>
-            <>
-            {canPublishMedia && <DockButton active={myMicOn}  danger={!myMicOn}  label={myMicOn  ? "Mute"        : "Unmute"}      onClick={() => setMyMicOn(v => !v)}>
+        </>
+      }
+      dockContent={
+        <>
+          {canPublishMedia && (
+            <DockButton active={myMicOn} danger={!myMicOn} label={myMicOn ? "Mute" : "Unmute"} onClick={() => setMyMicOn(v => !v)}>
               {myMicOn ? <Mic size={18} /> : <MicOff size={18} />}
-            </DockButton>}
-            {canPublishMedia && <DockButton active={myCamOn} danger={!myCamOn} label={myCamOn  ? "Stop Video"  : "Start Video"}  onClick={() => setMyCamOn(v => !v)}>
+            </DockButton>
+          )}
+          {canPublishMedia && (
+            <DockButton active={myCamOn} danger={!myCamOn} label={myCamOn ? "Stop Video" : "Start Video"} onClick={() => setMyCamOn(v => !v)}>
               {myCamOn ? <Video size={18} /> : <VideoOff size={18} />}
-            </DockButton>}
-            {!canPublishMedia && <span role="status" style={{ color: "#cbd5e1", fontSize: "0.78rem" }}>View only</span>}
-            {canOfferScreenShare && (
-              <DockButton active={isSharing} label={isSharing ? "Stop Share" : shareRequested ? "Cancel Share" : "Share Screen"} onClick={() => {
+            </DockButton>
+          )}
+          {!canPublishMedia && <span role="status" style={{ color: "#cbd5e1", fontSize: "0.78rem" }}>View only</span>}
+          {canOfferScreenShare && (
+            <DockButton
+              active={isSharing}
+              label={isSharing ? "Stop Share" : shareRequested ? "Cancel Share" : "Share Screen"}
+              onClick={() => {
                 if (isOnlineMeeting) setShareRequested(requested => !requested);
                 else { setIsSharing(v => !v); if (!isSharing) setViewMode("document"); }
-              }}>
-                {isSharing ? <MonitorOff size={18} /> : <Monitor size={18} />}
-              </DockButton>
+              }}
+            >
+              {isSharing ? <MonitorOff size={18} /> : <Monitor size={18} />}
+            </DockButton>
+          )}
+
+          <div style={{ width: 1, height: 30, background: "#26364d", margin: "0 0.25rem", flexShrink: 0 }} />
+
+          <DockButton
+            active={myHandRaised}
+            label={signalBusy ? "Saving…" : myHandRaised ? "Lower Hand" : "Raise Hand"}
+            onClick={toggleHandRaise}
+          >
+            <Hand size={18} />
+          </DockButton>
+          <DockButton active={reactionsOpen} label="Reactions" onClick={() => setReactionsOpen(v => !v)}>
+            <Smile size={18} />
+          </DockButton>
+          {isMinutesCapture && canDraftMinutes && (
+            <DockButton active={!isMinutesPaused} label={isMinutesPaused ? "Resume Notes" : "Pause Notes"} onClick={pauseResumeMinutes}>
+              {isMinutesPaused ? <Play size={18} /> : <Pause size={18} />}
+            </DockButton>
+          )}
+          <DockButton active={panelOpen && panelTab === "chat"} label="Chat" onClick={toggleChatPanel}>
+            <MessageSquare size={18} />
+            {unreadChatCount > 0 && (
+              <span className="convay-dock-btn__badge">{unreadChatCount > 99 ? "99+" : unreadChatCount}</span>
             )}
+          </DockButton>
+        </>
+      }
+      dockLeaveButton={
+        <button
+          className="convay-live-leave"
+          type="button"
+          aria-label="Leave meeting"
+          onClick={() => setLeaveConfirmOpen(true)}
+        >
+          <PhoneOff size={15} /> Leave
+        </button>
+      }
+      mobileDockContent={
+        <>
+          {canPublishMedia ? (
+            <>
+              <button
+                type="button"
+                className={`convay-mobile-dock-btn${myMicOn ? " is-active" : " is-danger"}`}
+                aria-label={myMicOn ? "Mute microphone" : "Unmute microphone"}
+                onClick={() => setMyMicOn(v => !v)}
+              >
+                <span className="convay-mobile-dock-btn__circle">
+                  {myMicOn ? <Mic size={19} /> : <MicOff size={19} />}
+                </span>
+                <span>{myMicOn ? "Mute" : "Unmute"}</span>
+              </button>
+              <button
+                type="button"
+                className={`convay-mobile-dock-btn${myCamOn ? " is-active" : " is-danger"}`}
+                aria-label={myCamOn ? "Turn camera off" : "Turn camera on"}
+                onClick={() => setMyCamOn(v => !v)}
+              >
+                <span className="convay-mobile-dock-btn__circle">
+                  {myCamOn ? <Video size={19} /> : <VideoOff size={19} />}
+                </span>
+                <span>{myCamOn ? "Video" : "Cam Off"}</span>
+              </button>
             </>
-
-            <div style={{ width: 1, height: 32, background: "#334155", margin: "0 0.25rem" }} />
-
-            <DockButton active={panelOpen && panelTab === "participants"} label="Members" onClick={() => { setPanelTab("participants"); setPanelOpen(p => panelTab === "participants" ? !p : true); }}>
-              <Users size={18} />
-            </DockButton>
-            <DockButton active={chatOpen} label="Chat" onClick={() => setChatOpen(v => !v)}>
-              <MessageSquare size={18} />
-              {chatMessages.length > 0 && <span style={{ position: "absolute", top: -4, right: -4, background: "#ef4444", color: "#fff", fontSize: "0.6rem", borderRadius: "9999px", padding: "1px 4px", fontWeight: 700 }}>{chatMessages.length}</span>}
-            </DockButton>
-            {isOnlineMeeting
-              ? <DockButton active={confirmedHandStates[currentUser.id] === true} label={signalBusy ? "Saving hand…" : confirmedHandStates[currentUser.id] ? "Lower Hand" : "Raise Hand"} onClick={() => { void writeLiveSignal("hand_raise", !(confirmedHandStates[currentUser.id] ?? false)); }}>
-                  <Hand size={18} />
-                </DockButton>
-              : <DockButton active={participants.find(p => p.id === currentUser.id)?.handRaised ?? false} label="Raise Hand" onClick={() => setParticipants(prev => prev.map(p => p.id === currentUser.id ? { ...p, handRaised: !p.handRaised } : p))}>
-                  <Hand size={18} />
-                </DockButton>}
-            <DockButton active={reactionsOpen} label="Reactions" onClick={() => setReactionsOpen(v => !v)}>
-              <Smile size={18} />
-            </DockButton>
-
-            <div style={{ width: 1, height: 32, background: "#334155", margin: "0 0.25rem" }} />
-
-            {/* Recording and transcription require real integrations — not configured */}
-            <span title="Integration not configured" style={{ opacity: 0.4, display: "contents" }}>
-              <DockButton active={false} label="Record" onClick={() => toast("Recording integration is not configured.")}>
-                <Radio size={18} />
-              </DockButton>
-            </span>
-            <span title="Integration not configured" style={{ opacity: 0.4, display: "contents" }}>
-              <DockButton active={false} label="Captions" onClick={() => toast("Transcription integration is not configured.")}>
-                <MessageSquare size={18} />
-              </DockButton>
-            </span>
-            <DockButton active={isMinutesCapture} label={minutesCaptureBusy ? "Saving..." : minutesCompleted ? "Min Done" : isMinutesCapture ? "Finish Min" : "Minutes"} onClick={() => { void toggleMinutesCapture(); }}>
-              <FileText size={18} />
-            </DockButton>
-            {isMinutesCapture && (
-              <DockButton active={!isMinutesPaused} label={isMinutesPaused ? "Resume Notes" : "Pause Notes"} onClick={pauseResumeMinutes}>
-                {isMinutesPaused ? <Play size={18} /> : <Pause size={18} />}
-              </DockButton>
-            )}
-            <DockButton active={panelOpen} label="More" onClick={() => setPanelOpen(open => !open)}>
-              <MoreHorizontal size={18} />
-            </DockButton>
-
-            <div className="convay-live-dock-spacer" style={{ flex: 1 }} />
-
-            <button className="convay-live-leave" type="button" aria-label="Leave meeting"
-              onClick={() => setLeaveConfirmOpen(true)}
-              style={{ padding: "0.5rem 1rem", borderRadius: "8px", background: "#ef4444", color: "#fff", border: "none", cursor: "pointer", fontSize: "0.8rem", fontWeight: 600, display: "flex", alignItems: "center", gap: "0.35rem" }}>
-              <Phone size={14} /> Leave
+          ) : (
+            <button
+              type="button"
+              className={`convay-mobile-dock-btn${myHandRaised ? " is-active" : ""}`}
+              aria-label={myHandRaised ? "Lower hand" : "Raise hand"}
+              onClick={toggleHandRaise}
+            >
+              <span className="convay-mobile-dock-btn__circle">
+                <Hand size={19} />
+              </span>
+              <span>{myHandRaised ? "Lower" : "Hand"}</span>
             </button>
-          </div>
-        </div>
-
-        {/* ── RIGHT PANEL ──────────────────────────────────────────────────────── */}
-        {panelOpen && (
-          <div className="convay-live-sidebar" aria-label="Board workspace" style={{ width: 360, borderLeft: "1px solid #334155", display: "flex", flexDirection: "column", background: "#1a2332", flexShrink: 0, overflow: "hidden" }}>
-            <div className="convay-live-mobile-sidebar-header">
-              <span>{PANEL_TABS.find(tab => tab.id === panelTab)?.label ?? "Board controls"}</span>
-              <button type="button" onClick={() => setPanelOpen(false)} aria-label="Close board controls"><X size={19} /></button>
-            </div>
-            <div className="convay-live-sidebar-tabs" role="tablist" aria-label="Board control sections" style={{ display: "flex", borderBottom: "1px solid #334155", flexShrink: 0, overflowX: "auto" }}>
-              {PANEL_TABS.map(tab => (
-                <button key={tab.id} type="button" role="tab" aria-selected={panelTab === tab.id} onClick={() => setPanelTab(tab.id)} style={{ flex: 1, minWidth: 0, padding: "0.55rem 0.25rem", background: panelTab === tab.id ? "#1e293b" : "none", color: panelTab === tab.id ? "#f1f5f9" : "#64748b", border: "none", borderBottom: panelTab === tab.id ? "2px solid var(--color-primary)" : "2px solid transparent", cursor: "pointer", fontSize: "0.65rem", fontWeight: panelTab === tab.id ? 700 : 400, display: "flex", flexDirection: "column", alignItems: "center", gap: "0.2rem" }}>
-                  {tab.icon} {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="convay-live-sidebar-body" role="tabpanel" style={{ flex: 1, display: "flex", flexDirection: "column", overflowY: panelTab === "agenda" && (agendaDetailIdx !== null || agendaChildListParentIdx !== null) ? "hidden" : "auto", padding: "0.75rem" }}>
+          )}
+          <button
+            type="button"
+            className={`convay-mobile-dock-btn${panelOpen ? " is-active" : ""}`}
+            aria-label="Open board workspace"
+            onClick={() => {
+              if (panelOpen) setPanelOpen(false);
+              else {
+                if (isAnyVoteOpen) setPanelTab("motions");
+                setPanelOpen(true);
+              }
+            }}
+          >
+            <span className="convay-mobile-dock-btn__circle">
+              <Layers size={19} />
+              {(isAnyVoteOpen || unreadChatCount > 0) && (
+                <span className="convay-mobile-dock-btn__badge">
+                  {isAnyVoteOpen ? "!" : unreadChatCount > 99 ? "99+" : unreadChatCount}
+                </span>
+              )}
+            </span>
+            <span>Board</span>
+          </button>
+          <button
+            type="button"
+            className={`convay-mobile-dock-btn${mobileOverflowOpen ? " is-active" : ""}`}
+            aria-label="More meeting controls"
+            onClick={() => setMobileOverflowOpen(true)}
+          >
+            <span className="convay-mobile-dock-btn__circle">
+              <MoreHorizontal size={19} />
+            </span>
+            <span>More</span>
+          </button>
+          <button
+            type="button"
+            className="convay-mobile-dock-btn is-leave"
+            aria-label="Leave meeting"
+            onClick={() => setLeaveConfirmOpen(true)}
+          >
+            <span className="convay-mobile-dock-btn__circle">
+              <PhoneOff size={19} />
+            </span>
+            <span>Leave</span>
+          </button>
+        </>
+      }
+      panelContent={
+        <>
 
               {panelTab === "template" && canViewTemplate && meeting && (
                 <div className="rounded-lg bg-[var(--surface)] text-[var(--foreground)] p-3 min-w-0">
@@ -2964,7 +3349,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                         <button
                           type="button"
                           onClick={() => { setAgendaDetailIdx(null); setAgendaDetailTab("info"); }}
-                          style={{ display: "flex", alignItems: "center", gap: "0.3rem", padding: "0.25rem 0.55rem", borderRadius: "6px", background: "rgba(148,163,184,0.1)", color: "#94a3b8", border: "1px solid #334155", cursor: "pointer", fontSize: "0.7rem", fontWeight: 600 }}
+                          className="clw-btn clw-btn--secondary clw-btn--xs"
                         >
                           <ArrowLeft size={12} /> Back
                         </button>
@@ -3000,18 +3385,11 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                               type="button"
                               key={tab.id}
                               onClick={() => setAgendaDetailTab(tab.id)}
-                              style={{
-                                flex: 1, minWidth: 0, padding: "0.5rem 0.3rem 0.45rem", border: "none", background: "transparent",
-                                borderBottom: isAct ? "2px solid var(--color-primary)" : "2px solid transparent",
-                                color: isAct ? "#f1f5f9" : "#64748b", cursor: "pointer",
-                                fontSize: "0.62rem", fontWeight: isAct ? 700 : 500,
-                                display: "flex", flexDirection: "column", alignItems: "center", gap: "0.15rem",
-                                transition: "color 0.15s",
-                              }}
+                              className={`clw-subtab clw-subtab--stacked${isAct ? " is-active" : ""}`}
                             >
                               <span>{tab.label}</span>
                               {tab.badge > 0 && (
-                                <span style={{ fontSize: "0.52rem", fontWeight: 700, background: isAct ? "var(--color-primary)" : "#334155", color: isAct ? "var(--color-text-on-primary, #fff)" : "#fff", borderRadius: 9999, padding: "0 4px", minWidth: 14, textAlign: "center", lineHeight: "14px" }}>{tab.badge}</span>
+                                <span className="clw-subtab__badge">{tab.badge}</span>
                               )}
                             </button>
                           );
@@ -3035,20 +3413,20 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                             {/* Action buttons */}
                             {ctrlStatus === "in-progress" && (
                               <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
-                                <div style={{ display: "flex", gap: "0.4rem" }}>
-                                  <button type="button" onClick={() => { setPresentingAgendaIdx(detailIdx); setViewMode("document"); }} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: "0.3rem", padding: "0.45rem 0.6rem", borderRadius: "7px", background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.73rem", fontWeight: 600 }}>
+                                <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                                  <button type="button" onClick={() => { setPresentingAgendaIdx(detailIdx); setViewMode("document"); }} className="clw-btn clw-btn--primary clw-btn--sm" style={{ flex: 1 }}>
                                     ▶ Present
                                   </button>
                                   {!isCurrentlyActive && canRecordMeeting && st !== "Completed" && (
-                                    <button type="button" onClick={() => { setActiveIdx(detailIdx); setAgendaStatuses(p => ({ ...p, [detailIdx]: "In Discussion" })); }} style={{ padding: "0.45rem 0.6rem", borderRadius: "7px", background: "#1e293b", color: "#60a5fa", border: "1px solid #334155", cursor: "pointer", fontSize: "0.72rem", fontWeight: 600 }}>
+                                    <button type="button" onClick={() => { setActiveIdx(detailIdx); setAgendaStatuses(p => ({ ...p, [detailIdx]: "In Discussion" })); }} className="clw-btn clw-btn--info clw-btn--sm">
                                       Make Active
                                     </button>
                                   )}
                                 </div>
                                 {canRecordMeeting && (
                                   <div style={{ display: "flex", gap: "0.4rem" }}>
-                                    <button type="button" onClick={() => setAgendaReasonModal({ action: "Defer", idx: detailIdx })} style={{ flex: 1, padding: "0.38rem 0.5rem", borderRadius: "6px", background: "rgba(245,158,11,0.1)", color: "#f59e0b", border: "1px solid rgba(245,158,11,0.25)", cursor: "pointer", fontSize: "0.7rem", fontWeight: 600 }}>Defer</button>
-                                    <button type="button" onClick={() => setAgendaReasonModal({ action: "Skip", idx: detailIdx })} style={{ flex: 1, padding: "0.38rem 0.5rem", borderRadius: "6px", background: "rgba(100,116,139,0.08)", color: "#94a3b8", border: "1px solid #334155", cursor: "pointer", fontSize: "0.7rem", fontWeight: 600 }}>Skip</button>
+                                    <button type="button" onClick={() => setAgendaReasonModal({ action: "Defer", idx: detailIdx })} className="clw-btn clw-btn--warning clw-btn--xs" style={{ flex: 1 }}>Defer</button>
+                                    <button type="button" onClick={() => setAgendaReasonModal({ action: "Skip", idx: detailIdx })} className="clw-btn clw-btn--secondary clw-btn--xs" style={{ flex: 1 }}>Skip</button>
                                   </div>
                                 )}
                               </div>
@@ -3058,7 +3436,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                             {isCurrentlyActive && (
                               <div>
                                 <p style={{ margin: "0 0 0.4rem", fontSize: "0.68rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.02em" }}>Discussion Notes</p>
-                                <textarea value={notes[detailIdx] ?? ""} onChange={e => setNotes(p => ({ ...p, [detailIdx]: e.target.value }))} placeholder="Capture discussion notes…" rows={4} style={{ width: "100%", padding: "0.4rem 0.5rem", fontSize: "0.75rem", borderRadius: "6px", border: "1px solid #334155", background: "#0f172a", color: "#f1f5f9", resize: "vertical", fontFamily: "inherit", boxSizing: "border-box" }} />
+                                <textarea value={notes[detailIdx] ?? ""} disabled={isMinutesPaused} onChange={e => setNotes(p => ({ ...p, [detailIdx]: e.target.value }))} placeholder="Capture discussion notes…" rows={4} style={{ width: "100%", padding: "0.4rem 0.5rem", fontSize: "0.75rem", borderRadius: "6px", border: "1px solid #334155", background: "#0f172a", color: "#f1f5f9", resize: "vertical", fontFamily: "inherit", boxSizing: "border-box" }} />
                               </div>
                             )}
                           </>
@@ -3112,7 +3490,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                                       )}
                                     </div>
                                     {entry.available && entry.doc ? (
-                                      <button type="button" onClick={() => openResolvedDoc(entry)} style={{ padding: "0.22rem 0.55rem", borderRadius: "5px", background: "rgba(96,165,250,0.12)", color: "#60a5fa", border: "1px solid rgba(96,165,250,0.25)", cursor: "pointer", fontSize: "0.65rem", fontWeight: 600, flexShrink: 0 }}>Open →</button>
+                                      <button type="button" onClick={() => openResolvedDoc(entry)} className="clw-btn clw-btn--info clw-btn--xs">Open →</button>
                                     ) : (
                                       <span style={{ fontSize: "0.6rem", padding: "0.15rem 0.4rem", borderRadius: "5px", background: "rgba(245,158,11,0.14)", color: "#fbbf24", fontWeight: 700, flexShrink: 0 }}>Unavailable</span>
                                     )}
@@ -3161,14 +3539,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                           <button
                             type="button"
                             onClick={() => completeItem(detailIdx)}
-                            style={{
-                              width: "100%", padding: "0.65rem", borderRadius: "8px",
-                              background: "#22c55e", color: "#fff",
-                              border: "none", cursor: "pointer",
-                              fontSize: "0.82rem", fontWeight: 700,
-                              display: "flex", alignItems: "center", justifyContent: "center", gap: "0.45rem",
-                              transition: "background 0.15s",
-                            }}
+                            className="clw-btn clw-btn--success clw-btn--md clw-btn--full"
                           >
                             <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M2.5 7l3.5 3.5 5.5-6" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/></svg>
                             Mark as Complete
@@ -3177,7 +3548,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                           <button
                             type="button"
                             onClick={() => setAgendaStatuses(p => ({ ...p, [detailIdx]: "Not Started" }))}
-                            style={{ width: "100%", padding: "0.65rem", borderRadius: "8px", background: "#1e293b", color: "#94a3b8", border: "1px solid #334155", cursor: "pointer", fontSize: "0.82rem", fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: "0.45rem" }}
+                            className="clw-btn clw-btn--secondary clw-btn--md clw-btn--full"
                           >
                             <RotateCcw size={14} /> Reopen Item
                           </button>
@@ -3203,7 +3574,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                         <button
                           type="button"
                           onClick={() => setAgendaChildListParentIdx(null)}
-                          style={{ display: "flex", alignItems: "center", gap: "0.3rem", padding: "0.25rem 0.55rem", borderRadius: "6px", background: "rgba(148,163,184,0.1)", color: "#94a3b8", border: "1px solid #334155", cursor: "pointer", fontSize: "0.7rem", fontWeight: 600 }}
+                          className="clw-btn clw-btn--secondary clw-btn--xs"
                         >
                           <ArrowLeft size={12} /> Back
                         </button>
@@ -3261,7 +3632,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                               <button
                                 type="button"
                                 onClick={e => { e.stopPropagation(); setPresentingAgendaIdx(idx); setViewMode("document"); }}
-                                style={{ padding: "0.2rem 0.5rem", borderRadius: "5px", background: "rgba(96,165,250,0.12)", color: "#60a5fa", border: "1px solid rgba(96,165,250,0.25)", cursor: "pointer", fontSize: "0.65rem", fontWeight: 600, flexShrink: 0 }}
+                                className="clw-btn clw-btn--info clw-btn--xs"
                               >
                                 Open
                               </button>
@@ -3366,20 +3737,25 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.02em", margin: 0 }}>Agenda</p>
-                    {ctrlStatus === "in-progress" && canRecordMeeting && (
-                      <div style={{ display: "flex", gap: "0.2rem", flexWrap: "wrap" }}>
-                        <button type="button" onClick={() => { const prev = activeIdx - 1; if (prev >= 0) { setActiveIdx(prev); if (!agendaStatuses[prev] || agendaStatuses[prev] === "Not Started") setAgendaStatuses(p => ({ ...p, [prev]: "In Discussion" })); } }} disabled={activeIdx === 0} title="Previous item" aria-label="Previous agenda item" style={{ padding: "0.2rem 0.4rem", borderRadius: "4px", background: "#1e293b", color: activeIdx === 0 ? "#334155" : "#94a3b8", border: "1px solid #334155", cursor: activeIdx === 0 ? "not-allowed" : "pointer", fontSize: "0.68rem" }}>◀</button>
-                        <button type="button" onClick={() => setAgendaReasonModal({ action: "Defer", idx: activeIdx })} style={{ padding: "0.2rem 0.4rem", borderRadius: "4px", background: "#1e293b", color: "#f59e0b", border: "1px solid #334155", cursor: "pointer", fontSize: "0.68rem" }}>Defer</button>
-                        <button type="button" onClick={() => setAgendaReasonModal({ action: "Skip", idx: activeIdx })} style={{ padding: "0.2rem 0.4rem", borderRadius: "4px", background: "#1e293b", color: "#94a3b8", border: "1px solid #334155", cursor: "pointer", fontSize: "0.68rem" }}>Skip</button>
-                        <button type="button" onClick={() => completeItem(activeIdx)} style={{ padding: "0.2rem 0.4rem", borderRadius: "4px", background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.68rem", fontWeight: 600 }}>Complete</button>
-                        <button type="button" onClick={() => { const next = activeIdx + 1; if (next < agendaItems.length) { if (agendaStatuses[activeIdx] === "In Discussion") setAgendaStatuses(p => ({ ...p, [activeIdx]: "Completed" })); setAgendaStatuses(p => ({ ...p, [next]: "In Discussion" })); setActiveIdx(next); } }} disabled={activeIdx >= agendaItems.length - 1} title="Next item" aria-label="Next agenda item" style={{ padding: "0.2rem 0.4rem", borderRadius: "4px", background: "#1e293b", color: activeIdx >= agendaItems.length - 1 ? "#334155" : "#94a3b8", border: "1px solid #334155", cursor: activeIdx >= agendaItems.length - 1 ? "not-allowed" : "pointer", fontSize: "0.68rem" }}>▶</button>
+                    {ctrlStatus === "in-progress" && canRecordMeeting && agendaItems.length > 0 && (
+                      <div style={{ display: "flex", gap: "0.25rem", flexWrap: "wrap" }}>
+                        <button type="button" onClick={() => { const prev = activeIdx - 1; if (prev >= 0) { setActiveIdx(prev); if (!agendaStatuses[prev] || agendaStatuses[prev] === "Not Started") setAgendaStatuses(p => ({ ...p, [prev]: "In Discussion" })); } }} disabled={activeIdx === 0} title="Previous item" aria-label="Previous agenda item" className="clw-btn clw-btn--secondary clw-btn--icon clw-btn--xs">◀</button>
+                        <button type="button" onClick={() => setAgendaReasonModal({ action: "Defer", idx: activeIdx })} className="clw-btn clw-btn--warning clw-btn--xs">Defer</button>
+                        <button type="button" onClick={() => setAgendaReasonModal({ action: "Skip", idx: activeIdx })} className="clw-btn clw-btn--secondary clw-btn--xs">Skip</button>
+                        <button type="button" onClick={() => completeItem(activeIdx)} className="clw-btn clw-btn--primary clw-btn--xs">Complete</button>
+                        <button type="button" onClick={() => { const next = activeIdx + 1; if (next < agendaItems.length) { if (agendaStatuses[activeIdx] === "In Discussion") setAgendaStatuses(p => ({ ...p, [activeIdx]: "Completed" })); setAgendaStatuses(p => ({ ...p, [next]: "In Discussion" })); setActiveIdx(next); } }} disabled={activeIdx >= agendaItems.length - 1} title="Next item" aria-label="Next agenda item" className="clw-btn clw-btn--secondary clw-btn--icon clw-btn--xs">▶</button>
                       </div>
                     )}
                   </div>
 
                   {parentItems.length === 0 && (
-                    <div style={{ padding: "1.5rem", textAlign: "center", color: "#64748b", fontSize: "0.78rem", background: "#1e293b", borderRadius: "8px", border: "1px dashed #334155" }}>
-                      No agendas are linked to this meeting.
+                    <div style={{ padding: "1.35rem 1rem", textAlign: "center", color: "#94a3b8", fontSize: "0.78rem", background: "#131f33", borderRadius: "10px", border: "1px dashed #334155" }}>
+                      <p style={{ margin: "0 0 0.25rem", fontWeight: 600, color: "#cbd5e1" }}>No agendas are linked to this meeting.</p>
+                      <p style={{ margin: 0, fontSize: "0.7rem", color: "#64748b" }}>
+                        {ctrlStatus === "in-progress" && canCreateTemporaryAgenda
+                          ? "Add a temporary agenda below to structure live discussion, votes, and minutes."
+                          : "Agenda items linked to this session will appear here automatically."}
+                      </p>
                     </div>
                   )}
 
@@ -3458,7 +3834,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
                   {/* Temporary agenda button */}
                   {ctrlStatus === "in-progress" && canCreateTemporaryAgenda && (
-                    <button type="button" onClick={() => setTempAgendaOpen(true)} style={{ padding: "0.4rem 0.75rem", borderRadius: "6px", background: "#1e293b", color: "#f59e0b", border: "1px dashed #f59e0b", cursor: "pointer", fontSize: "0.72rem", fontWeight: 600, textAlign: "center" }}>
+                    <button type="button" onClick={() => setTempAgendaOpen(true)} className="clw-btn clw-btn--warning clw-btn--sm clw-btn--full" style={{ borderStyle: "dashed" }}>
                       + Create Temporary Agenda
                     </button>
                   )}
@@ -3471,6 +3847,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                 <LiveDocumentsTabPanel
                   docs={meetingResolvedDocs.map(e => e.doc).filter((d): d is BoardDocument => !!d)}
                   resolvedEntries={meetingResolvedDocs}
+                  activeAgendaKey={activeAgendaKey || undefined}
+                  activeAgendaTitle={activeAgendaTitle || undefined}
                   onOpenDoc={doc => {
                     if (meetingId) {
                       const docName = doc.doc_name ?? doc.file_name ?? doc.id;
@@ -3485,12 +3863,40 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                 />
               )}
 
+              {/* ── CHAT TAB (SQL-persisted meeting interactions) ─────────── */}
+              {panelTab === "chat" && (
+                <LiveChatPanel
+                  messages={projectedChatMessages}
+                  chatInput={chatInput}
+                  onInputChange={setChatInput}
+                  onSend={() => { void sendChat(); }}
+                  chatBusy={chatBusy}
+                  isEnded={ctrlStatus === "ended"}
+                  activeAgendaKey={activeAgendaKey || undefined}
+                  activeAgendaTitle={activeAgendaTitle || undefined}
+                  onRefresh={refreshInteractions ? () => { void Promise.resolve(refreshInteractions()).catch(() => undefined); } : undefined}
+                />
+              )}
+
               {/* ── PARTICIPANTS TAB (Section 13) ─────────────────────────── */}
               {panelTab === "participants" && (() => {
-                const canonicalEntries: PEntry[] = meetingLinks.map(l => {
-                  const user = bmsUsers.find(u => u.id === l.user_id) ?? participants.find(p => p.id === l.user_id);
-                  const name = (user && "name" in user ? user.name : null) ?? l.user_id;
-                  return { id: l.user_id, name, role: l.participant_type, category: (l.member_category === "quorum" || l.quorum_eligible) ? "quorum" as const : "general" as const, isRequired: l.is_required, votingEligible: l.voting_eligible, initials: name.split(" ").map((w: string) => w[0]).join("").slice(0, 2).toUpperCase() };
+                const canonicalEntries: PEntry[] = dedupeParticipantLinks(meetingLinks).map(l => {
+                  const name = resolveUserDisplayName({
+                    userId: l.user_id,
+                    bmsUsers,
+                    currentUser,
+                    participants: allParticipants,
+                    fallbackRole: l.participant_type,
+                  });
+                  return {
+                    id: l.user_id,
+                    name,
+                    role: l.participant_type,
+                    category: (l.member_category === "quorum" || l.quorum_eligible) ? "quorum" as const : "general" as const,
+                    isRequired: l.is_required,
+                    votingEligible: l.voting_eligible,
+                    initials: computeSafeInitials(name, l.participant_type),
+                  };
                 });
                 const entries: PEntry[] = canonicalEntries.length > 0
                   ? canonicalEntries
@@ -3569,14 +3975,15 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   })()}
                   <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center" }}>
                     {ctrlStatus === "in-progress" && canRecordMeeting && (
-                      <div style={{ display: "flex", gap: "0.3rem" }}>
-                        <button type="button" onClick={() => setMotionOpen(true)} style={{ padding: "0.2rem 0.5rem", borderRadius: "4px", background: "#334155", color: "#f1f5f9", border: "none", cursor: "pointer", fontSize: "0.68rem" }}>+ Motion</button>
+                      <div style={{ display: "flex", gap: "0.35rem" }}>
+                        <button type="button" onClick={() => setMotionOpen(true)} className="clw-btn clw-btn--secondary clw-btn--xs">+ Motion</button>
                         <button
                           type="button"
                           onClick={() => setVoteOpen(true)}
                           disabled={!canManageVotes || !quorumMet || activeVote?.status === "Open"}
                           title={!canManageVotes ? "Voting permission required" : !quorumMet ? "No quorum" : activeVote?.status === "Open" ? "A vote is already open" : "Open vote"}
-                          style={{ padding: "0.2rem 0.5rem", borderRadius: "4px", background: quorumMet && activeVote?.status !== "Open" ? "var(--color-primary)" : "#334155", color: quorumMet && activeVote?.status !== "Open" ? "var(--color-text-on-primary, #fff)" : "#64748b", border: "none", cursor: quorumMet && activeVote?.status !== "Open" ? "pointer" : "not-allowed", fontSize: "0.68rem", fontWeight: 600 }}>
+                          className="clw-btn clw-btn--primary clw-btn--xs"
+                        >
                           + Vote
                         </button>
                       </div>
@@ -3586,16 +3993,16 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   {/* Active vote panel */}
                   {activeVote && activeVote.status === "Open" && (
                     <div style={{ padding: "0.75rem", borderRadius: "8px", background: "#1e1a3f", border: "1px solid #7c3aed44" }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "0.5rem" }}>
-                        <div>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.5rem" }}>
+                        <div style={{ minWidth: 0, flex: 1 }}>
                           <p style={{ margin: 0, fontSize: "0.78rem", fontWeight: 700, color: "#a78bfa" }}>🗳 Vote in Progress</p>
-                          <p style={{ margin: "0.2rem 0 0", fontSize: "0.72rem", color: "#64748b" }}>{activeVote.motionTitle}</p>
-                          <p style={{ margin: "0.1rem 0 0", fontSize: "0.66rem", color: "#475569" }}>{activeVote.voteType} · {activeVote.threshold} · {pendingVotes} pending</p>
+                          <p style={{ margin: "0.2rem 0 0", fontSize: "0.72rem", color: "#94a3b8" }}>{activeVote.motionTitle}</p>
+                          <p style={{ margin: "0.1rem 0 0", fontSize: "0.66rem", color: "#64748b" }}>{activeVote.voteType} · {activeVote.threshold} · {pendingVotes} pending</p>
                         </div>
                         {canRecordMeeting && (
-                          <div style={{ display: "flex", gap: "0.3rem" }}>
-                            <button type="button" onClick={() => { void closeVote(); }} disabled={closingVoteBusy} style={{ padding: "0.2rem 0.5rem", borderRadius: "4px", background: "#14532d", color: "#22c55e", border: "none", cursor: closingVoteBusy ? "wait" : "pointer", fontSize: "0.68rem", fontWeight: 600 }}>{closingVoteBusy ? "Saving vote…" : "Close Vote"}</button>
-                            <button type="button" onClick={cancelVote} disabled={closingVoteBusy} style={{ padding: "0.2rem 0.4rem", borderRadius: "4px", background: "#7f1d1d", color: "#ef4444", border: "none", cursor: closingVoteBusy ? "wait" : "pointer", fontSize: "0.68rem" }}>Cancel</button>
+                          <div style={{ display: "flex", gap: "0.3rem", flexShrink: 0 }}>
+                            <button type="button" onClick={() => { void closeVote(); }} disabled={closingVoteBusy} className="clw-btn clw-btn--success clw-btn--xs">{closingVoteBusy ? "Saving…" : "Close Vote"}</button>
+                            <button type="button" onClick={cancelVote} disabled={closingVoteBusy} className="clw-btn clw-btn--danger-subtle clw-btn--xs">Cancel</button>
                           </div>
                         )}
                       </div>
@@ -3610,18 +4017,22 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                       {/* Cast vote — only for eligible voters */}
                       {canCastOwnBallot && activeVote.voteType !== "Secret Ballot" && (
                         <div>
-                          <p style={{ fontSize: "0.68rem", color: "#64748b", margin: "0 0 0.3rem" }}>Cast your vote:</p>
-                          <div style={{ display: "flex", gap: "0.3rem" }}>
-                            {(["For","Against","Abstain"] as const).map(choice => (
-                              <button
-                                type="button"
-                                key={choice}
-                                onClick={() => castVote(currentUser.id, choice)}
-                                style={{ flex: 1, padding: "0.35rem 0.3rem", borderRadius: "6px", border: `1px solid ${activeVote.castVotes[currentUser.id] === choice ? (choice === "For" ? "#22c55e" : choice === "Against" ? "#ef4444" : "#64748b") : "#334155"}`, background: activeVote.castVotes[currentUser.id] === choice ? (choice === "For" ? "#14532d" : choice === "Against" ? "#7f1d1d" : "#1e293b") : "#1e293b", color: activeVote.castVotes[currentUser.id] === choice ? (choice === "For" ? "#22c55e" : choice === "Against" ? "#ef4444" : "#94a3b8") : "#64748b", cursor: "pointer", fontSize: "0.68rem", fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: "0.25rem" }}
-                              >
-                                {choice === "For" ? <ThumbsUp size={11} /> : choice === "Against" ? <ThumbsDown size={11} /> : <Minus size={11} />} {choice}
-                              </button>
-                            ))}
+                          <p style={{ fontSize: "0.68rem", color: "#94a3b8", margin: "0 0 0.3rem" }}>Cast your vote:</p>
+                          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "0.35rem" }}>
+                            {(["For","Against","Abstain"] as const).map(choice => {
+                              const variant = choice === "For" ? "clw-btn--vote-for" : choice === "Against" ? "clw-btn--vote-against" : "clw-btn--vote-abstain";
+                              const isSelected = activeVote.castVotes[currentUser.id] === choice;
+                              return (
+                                <button
+                                  type="button"
+                                  key={choice}
+                                  onClick={() => castVote(currentUser.id, choice)}
+                                  className={`clw-btn clw-btn--sm clw-btn--full ${variant}${isSelected ? " is-selected" : ""}`}
+                                >
+                                  {choice === "For" ? <ThumbsUp size={11} /> : choice === "Against" ? <ThumbsDown size={11} /> : <Minus size={11} />} {choice}
+                                </button>
+                              );
+                            })}
                           </div>
                         </div>
                       )}
@@ -3629,22 +4040,26 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                       {/* Individual vote tracking */}
                       {activeVote.voteType !== "Secret Ballot" && (
                         <div style={{ marginTop: "0.5rem" }}>
-                          <p style={{ fontSize: "0.68rem", color: "#64748b", margin: "0 0 0.3rem" }}>Individual votes (Chair/Secretary can record):</p>
+                          <p style={{ fontSize: "0.68rem", color: "#94a3b8", margin: "0 0 0.3rem" }}>Individual votes (Chair/Secretary can record):</p>
                           {participants.filter(p => ["Board Member","Independent Director","Chairperson"].includes(p.role) && votingEligibleIds.has(p.id)).map(p => (
-                            <div key={p.id} style={{ display: "flex", alignItems: "center", gap: "0.4rem", padding: "0.2rem 0", borderBottom: "1px solid #1e293b" }}>
-                              <span style={{ flex: 1, fontSize: "0.72rem", color: "#94a3b8" }}>{p.name.split(" ").slice(-1)[0]}</span>
-                              {(["For","Against","Abstain"] as const).map(choice => (
-                                <button
-                                  type="button"
-                                  key={choice}
-                                  onClick={() => canRecordMeeting && votingEligibleIds.has(p.id) ? castVote(p.id, choice) : undefined}
-                                  disabled={!canRecordMeeting || !votingEligibleIds.has(p.id)}
-                                  style={{ padding: "0.1rem 0.3rem", borderRadius: "3px", border: "none", background: activeVote.castVotes[p.id] === choice ? (choice === "For" ? "#14532d" : choice === "Against" ? "#7f1d1d" : "#334155") : "transparent", color: activeVote.castVotes[p.id] === choice ? (choice === "For" ? "#22c55e" : choice === "Against" ? "#ef4444" : "#94a3b8") : "#475569", cursor: canRecordMeeting ? "pointer" : "default", fontSize: "0.65rem" }}
-                                >
-                                  {choice[0]}
-                                </button>
-                              ))}
-                              {!activeVote.castVotes[p.id] && <span style={{ fontSize: "0.62rem", color: "#475569" }}>—</span>}
+                            <div key={p.id} style={{ display: "flex", alignItems: "center", gap: "0.35rem", padding: "0.2rem 0", borderBottom: "1px solid #1e293b" }}>
+                              <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "0.72rem", color: "#cbd5e1" }}>{p.name.split(" ").slice(-1)[0]}</span>
+                              {(["For","Against","Abstain"] as const).map(choice => {
+                                const isSel = activeVote.castVotes[p.id] === choice;
+                                const selCls = isSel ? (choice === "For" ? "clw-btn--vote-for is-selected" : choice === "Against" ? "clw-btn--vote-against is-selected" : "clw-btn--vote-abstain is-selected") : "clw-btn--ghost";
+                                return (
+                                  <button
+                                    type="button"
+                                    key={choice}
+                                    onClick={() => canRecordMeeting && votingEligibleIds.has(p.id) ? castVote(p.id, choice) : undefined}
+                                    disabled={!canRecordMeeting || !votingEligibleIds.has(p.id)}
+                                    className={`clw-btn clw-btn--icon clw-btn--xs ${selCls}`}
+                                  >
+                                    {choice[0]}
+                                  </button>
+                                );
+                              })}
+                              {!activeVote.castVotes[p.id] && <span style={{ fontSize: "0.62rem", color: "#64748b" }}>—</span>}
                             </div>
                           ))}
                         </div>
@@ -3652,11 +4067,11 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
                       {/* Chairman casting vote (tie-breaking) */}
                       {canControlMeeting && activeVote.votesFor === activeVote.votesAgainst && activeVote.votesFor > 0 && (
-                        <div style={{ marginTop: "0.5rem", padding: "0.4rem 0.5rem", borderRadius: "6px", background: "#1e293b", border: "1px solid #f59e0b44" }}>
-                          <p style={{ fontSize: "0.68rem", color: "#f59e0b", margin: "0 0 0.3rem" }}>⚖ Tied — Chairperson casting vote</p>
-                          <div style={{ display: "flex", gap: "0.3rem" }}>
-                            <button type="button" onClick={() => setActiveVote(v => v ? { ...v, chairmanCastingVote: "For",     votesFor:      v.votesFor + 1     } : v)} style={{ padding: "0.2rem 0.5rem", borderRadius: "4px", background: "#14532d", color: "#22c55e", border: "none", cursor: "pointer", fontSize: "0.68rem" }}>Cast For</button>
-                            <button type="button" onClick={() => setActiveVote(v => v ? { ...v, chairmanCastingVote: "Against", votesAgainst:  v.votesAgainst + 1 } : v)} style={{ padding: "0.2rem 0.5rem", borderRadius: "4px", background: "#7f1d1d", color: "#ef4444", border: "none", cursor: "pointer", fontSize: "0.68rem" }}>Cast Against</button>
+                        <div style={{ marginTop: "0.5rem", padding: "0.45rem 0.55rem", borderRadius: "6px", background: "#1e293b", border: "1px solid #f59e0b44" }}>
+                          <p style={{ fontSize: "0.68rem", color: "#fbbf24", margin: "0 0 0.35rem" }}>⚖ Tied — Chairperson casting vote</p>
+                          <div style={{ display: "flex", gap: "0.35rem" }}>
+                            <button type="button" onClick={() => setActiveVote(v => v ? { ...v, chairmanCastingVote: "For", votesFor: v.votesFor + 1 } : v)} className="clw-btn clw-btn--vote-for clw-btn--xs">Cast For</button>
+                            <button type="button" onClick={() => setActiveVote(v => v ? { ...v, chairmanCastingVote: "Against", votesAgainst: v.votesAgainst + 1 } : v)} className="clw-btn clw-btn--vote-against clw-btn--xs">Cast Against</button>
                           </div>
                         </div>
                       )}
@@ -3666,14 +4081,14 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   {/* Closed/cancelled vote result */}
                   {activeVote && activeVote.status !== "Open" && (
                     <div style={{ padding: "0.6rem 0.75rem", borderRadius: "8px", background: "#1e293b", border: `1px solid ${activeVote.result === "Passed" ? "#22c55e44" : "#ef444444"}` }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        <div>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                        <div style={{ minWidth: 0 }}>
                           <p style={{ margin: 0, fontSize: "0.78rem", fontWeight: 700, color: activeVote.status === "Cancelled" ? "#94a3b8" : activeVote.result === "Passed" ? "#22c55e" : "#ef4444" }}>
                             {activeVote.status === "Cancelled" ? "Vote Cancelled" : `Vote ${activeVote.result}`}
                           </p>
-                          <p style={{ margin: "0.2rem 0 0", fontSize: "0.68rem", color: "#64748b" }}>{activeVote.motionTitle}</p>
+                          <p style={{ margin: "0.2rem 0 0", fontSize: "0.68rem", color: "#94a3b8" }}>{activeVote.motionTitle}</p>
                           {activeVote.status === "Closed" && (
-                            <p style={{ margin: "0.1rem 0 0", fontSize: "0.66rem", color: "#475569" }}>
+                            <p style={{ margin: "0.1rem 0 0", fontSize: "0.66rem", color: "#64748b" }}>
                               For: {activeVote.votesFor} · Against: {activeVote.votesAgainst} · Abstain: {activeVote.abstentions}
                             </p>
                           )}
@@ -3682,7 +4097,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                           )}
                         </div>
                         {canRecordMeeting && (
-                          <button type="button" onClick={() => setReopenOpen(true)} style={{ padding: "0.2rem 0.4rem", borderRadius: "4px", background: "#334155", color: "#94a3b8", border: "none", cursor: "pointer", fontSize: "0.65rem", display: "flex", alignItems: "center", gap: "0.25rem" }}>
+                          <button type="button" onClick={() => setReopenOpen(true)} className="clw-btn clw-btn--secondary clw-btn--xs">
                             <RotateCcw size={10} /> Reopen
                           </button>
                         )}
@@ -3692,21 +4107,23 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
 
                   {/* Motion list */}
                   {motions.length === 0 && !activeVote && (
-                    <p style={{ fontSize: "0.78rem", color: "#475569", textAlign: "center", padding: "1.5rem 0" }}>No motions recorded yet.</p>
+                    <p style={{ fontSize: "0.78rem", color: "#64748b", textAlign: "center", padding: "1.5rem 0" }}>No motions recorded yet.</p>
                   )}
                   {motions.map(m => (
                     <div key={m.id} style={{ padding: "0.6rem 0.75rem", borderRadius: "8px", background: "#1e293b", border: "1px solid #334155" }}>
                       <p style={{ margin: 0, fontSize: "0.78rem", fontWeight: 700, color: "#f1f5f9" }}>{m.title}</p>
-                      <p style={{ margin: "0.2rem 0 0", fontSize: "0.68rem", color: "#64748b" }}>By {m.proposedBy}{m.secondedBy ? ` · Seconded by ${m.secondedBy}` : ""}</p>
-                      <div style={{ display: "flex", gap: "0.35rem", marginTop: "0.5rem", alignItems: "center" }}>
-                        {canRecordMeeting && m.status === "Proposed" && !activeVote?.id && (
+                      <p style={{ margin: "0.2rem 0 0", fontSize: "0.68rem", color: "#94a3b8" }}>By {resolvePersonName(m.proposedBy)}{m.secondedBy ? ` · Seconded by ${resolvePersonName(m.secondedBy)}` : ""}</p>
+                      <div style={{ display: "flex", gap: "0.35rem", marginTop: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                        {canRecordMeeting && (m.status === "Proposed" || m.status === "Seconded") && !activeVote?.id && (
                           <>
-                            <button type="button" onClick={() => setMotions(prev => prev.map(x => x.id === m.id ? { ...x, status: "Seconded" } : x))} style={{ padding: "0.2rem 0.4rem", borderRadius: "4px", background: "#1e3a5f", color: "#60a5fa", border: "none", cursor: "pointer", fontSize: "0.65rem" }}>Second</button>
-                            <button type="button" onClick={() => setVoteOpen(true)} disabled={!canManageVotes} style={{ padding: "0.2rem 0.4rem", borderRadius: "4px", background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: canManageVotes ? "pointer" : "not-allowed", fontSize: "0.65rem" }}>Put to Vote</button>
+                            {m.status === "Proposed" && (
+                              <button type="button" onClick={() => setMotions(prev => prev.map(x => x.id === m.id ? { ...x, status: "Seconded" } : x))} className="clw-btn clw-btn--info clw-btn--xs">Second</button>
+                            )}
+                            <button type="button" onClick={() => { setSelectedVoteMotionId(m.id); setVoteOpen(true); }} disabled={!canManageVotes} className="clw-btn clw-btn--primary clw-btn--xs">Put to Vote</button>
                           </>
                         )}
                         
-                        <span style={{ marginLeft: "auto", fontSize: "0.68rem", padding: "0.15rem 0.4rem", borderRadius: "4px", background: m.status === "Passed" ? "#14532d" : m.status === "Rejected" ? "#7f1d1d" : m.status === "Seconded" ? "#1e3a5f" : "#1e293b", color: m.status === "Passed" ? "#22c55e" : m.status === "Rejected" ? "#ef4444" : m.status === "Seconded" ? "#60a5fa" : "#94a3b8" }}>{m.status}</span>
+                        <span style={{ marginLeft: "auto", fontSize: "0.68rem", padding: "0.15rem 0.45rem", borderRadius: "9999px", background: m.status === "Passed" ? "#14532d" : m.status === "Rejected" ? "#7f1d1d" : m.status === "Seconded" ? "#1e3a5f" : "#1e293b", color: m.status === "Passed" ? "#22c55e" : m.status === "Rejected" ? "#ef4444" : m.status === "Seconded" ? "#60a5fa" : "#94a3b8", fontWeight: 700 }}>{m.status}</span>
                       </div>
                     </div>
                   ))}
@@ -3727,6 +4144,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   decisionItems={decisionItems}
                   resolutionItems={resolutionItems}
                   actionItems={actionItems}
+                  activeAgendaKey={activeAgendaKey || undefined}
+                  activeAgendaTitle={activeAgendaTitle || undefined}
+                  resolveName={resolvePersonName}
+                  scopedRounds={scopedOutcomeRounds}
                   onOpenDecision={() => {
                     if (hasUnavailableStudioSnapshots) {
                       toast.error("Unavailable bound Studio agenda snapshot blocks recording formal decisions until verified.");
@@ -3751,7 +4172,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.25rem" }}>
                     <p style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.02em", margin: 0 }}>Live Minutes</p>
                     {ctrlStatus !== "not-started" && canDraftMinutes && (
-                      <button type="button" onClick={() => setMinutesOpen(true)} style={{ padding: "0.2rem 0.5rem", borderRadius: "4px", background: "var(--color-primary)", color: "var(--color-text-on-primary, #fff)", border: "none", cursor: "pointer", fontSize: "0.68rem", fontWeight: 600 }}>Save Draft</button>
+                      <button type="button" onClick={() => setMinutesOpen(true)} className="clw-btn clw-btn--primary clw-btn--xs">Save Draft</button>
                     )}
                   </div>
 
@@ -3769,15 +4190,15 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                     const totalMotions        = motions.length;
                     const hasNotes = Object.values(notes).some(n => n && n.trim().length > 0);
                     const statPill = (label: string, val: number, color: string) => (
-                      <div style={{ flex: 1, textAlign: "center", padding: "0.4rem 0.25rem", borderRadius: "6px", background: "#0f172a" }}>
-                        <p style={{ margin: 0, fontSize: "0.88rem", fontWeight: 700, color }}>{val}</p>
-                        <p style={{ margin: 0, fontSize: "0.6rem", color: "#64748b", whiteSpace: "nowrap" }}>{label}</p>
+                      <div style={{ textAlign: "center", padding: "0.45rem 0.25rem", borderRadius: "6px", background: "#0f172a", minWidth: 0 }}>
+                        <p style={{ margin: 0, fontSize: "0.88rem", fontWeight: 700, color, fontVariantNumeric: "tabular-nums" }}>{val}</p>
+                        <p style={{ margin: 0, fontSize: "0.62rem", color: "#94a3b8", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</p>
                       </div>
                     );
                     return (
                       <div style={{ padding: "0.6rem", borderRadius: "8px", background: "#1e293b", border: "1px solid #334155", marginBottom: "0.25rem" }}>
-                        <p style={{ margin: "0 0 0.5rem", fontSize: "0.68rem", fontWeight: 700, color: "#64748b", letterSpacing: "0.02em" }}>Captured This Meeting</p>
-                        <div style={{ display: "flex", gap: "0.3rem", marginBottom: "0.45rem" }}>
+                        <p style={{ margin: "0 0 0.5rem", fontSize: "0.68rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.02em" }}>Captured This Meeting</p>
+                        <div className="convay-live-stats-grid">
                           {statPill("Agenda Done", completedCount, "#60a5fa")}
                           {statPill("Motions", totalMotions, "#a78bfa")}
                           {statPill("Decisions", capturedDecisions, "#22c55e")}
@@ -3808,44 +4229,20 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
                       <div style={{ padding: "0.45rem 0.6rem", background: agendaStatuses[idx] === "In Discussion" ? "#1e3a5f" : "#1e293b", fontSize: "0.75rem", fontWeight: 600, color: "#f1f5f9" }}>
                         {idx + 1}. {item.title}
                       </div>
-                      <textarea value={notes[idx] ?? ""} onChange={e => setNotes(p => ({ ...p, [idx]: e.target.value }))} placeholder="Notes…" disabled={ctrlStatus === "ended" || isObserver(myRole)} style={{ width: "100%", minHeight: 50, padding: "0.4rem 0.6rem", fontSize: "0.75rem", border: "none", borderTop: "1px solid #334155", background: "#0f172a", color: "#f1f5f9", resize: "vertical", fontFamily: "inherit", boxSizing: "border-box" }} />
+                      <textarea value={notes[idx] ?? ""} onChange={e => setNotes(p => ({ ...p, [idx]: e.target.value }))} placeholder="Notes…" disabled={isMinutesPaused || ctrlStatus === "ended" || isObserver(myRole)} style={{ width: "100%", minHeight: 50, padding: "0.4rem 0.6rem", fontSize: "0.75rem", border: "none", borderTop: "1px solid #334155", background: "#0f172a", color: "#f1f5f9", resize: "vertical", fontFamily: "inherit", boxSizing: "border-box" }} />
                     </div>
                   ))}
                 </div>
               )}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* ── CHAT OVERLAY ─────────────────────────────────────────────────────── */}
-      {chatOpen && (
-        <div className="convay-live-chat" role="region" aria-label="Meeting chat" style={{ position: "fixed", bottom: 80, right: panelOpen ? 376 : 16, width: 300, height: 360, background: "#1e293b", border: "1px solid #334155", borderRadius: "12px", display: "flex", flexDirection: "column", zIndex: 100 }}>
-          <div style={{ padding: "0.6rem 0.75rem", borderBottom: "1px solid #334155", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontSize: "0.78rem", fontWeight: 700 }}>Chat</span>
-            <button type="button" aria-label="Close chat" onClick={() => setChatOpen(false)} style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b" }}><X size={14} /></button>
-          </div>
-          <div style={{ flex: 1, overflowY: "auto", padding: "0.5rem 0.75rem", display: "flex", flexDirection: "column", gap: "0.4rem" }}>
-            {chatMessages.length === 0 && <p style={{ fontSize: "0.75rem", color: "#475569", textAlign: "center", padding: "1rem 0" }}>No messages yet.</p>}
-            {chatMessages.map(m => (
-              <div key={m.id} style={{ padding: "0.3rem 0.5rem", borderRadius: "6px", background: "#0f172a" }}>
-                <p style={{ margin: 0, fontSize: "0.72rem", fontWeight: 700, color: "var(--color-primary)" }}>{m.from} <span style={{ fontWeight: 400, color: "#475569" }}>{m.time}</span></p>
-                <p style={{ margin: 0, fontSize: "0.78rem", color: "#f1f5f9" }}>{m.text}</p>
-              </div>
-            ))}
-          </div>
-          <div style={{ padding: "0.4rem 0.5rem", borderTop: "1px solid #334155", display: "flex", gap: "0.4rem" }}>
-            <input aria-label="Chat message" value={chatInput} onChange={e => setChatInput(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void sendChat(); }} placeholder="Type a message…" style={{ flex: 1, padding: "0.35rem 0.5rem", borderRadius: "6px", border: "1px solid #334155", background: "#0f172a", color: "#f1f5f9", fontSize: "0.78rem" }} />
-            <Button type="button" variant="primary" size="lg" onClick={() => { void sendChat(); }} disabled={chatBusy || !chatInput.trim()}>Send</Button>
-          </div>
-        </div>
-      )}
-
+        </>
+      }
+      overlays={
+        <>
       {/* Persisted participant reactions, refreshed from SQL across clients. */}
       {isOnlineMeeting && recentReactions.length > 0 && phase === "meeting" && (
         <div role="status" aria-live="polite" style={{ position: "fixed", bottom: 140, left: "50%", transform: "translateX(-50%)", zIndex: 100, background: "#1e293b", border: "1px solid #334155", padding: "0.4rem 0.7rem", borderRadius: 12, color: "#f1f5f9", fontSize: "0.8rem" }}>
           {recentReactions.map(e => <span key={e.id} style={{ marginRight: 12 }}>
-            {String(e.metadata?.sender ?? "Participant")} {e.content}
+            {resolvePersonName(String(e.metadata?.sender ?? e.user_id ?? "Participant"))} {e.content}
           </span>)}
         </div>
       )}
@@ -3858,14 +4255,14 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
               else { toast(r); setReactionsOpen(false); }
             }} style={{ fontSize: "1.3rem", background: "none", border: "none", cursor: signalBusy ? "wait" : "pointer" }}>{r}</button>
           ))}
-          <button type="button" onClick={() => setReactionsOpen(false)} style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b" }}><X size={14} /></button>
+          <button type="button" aria-label="Close reactions" onClick={() => setReactionsOpen(false)} className="clw-btn clw-btn--ghost clw-btn--icon clw-btn--xs"><X size={14} /></button>
         </div>
       )}
 
       {/* ── CLOSURE CHECKLIST ────────────────────────────────────────────────── */}
       {closureOpen && (
         <LiveClosureModal
-          voteOpen={activeVote?.status === "Open"}
+          voteOpen={isAnyVoteOpen}
           closureChecklist={CLOSURE_CHECKLIST}
           closureChecked={closureChecked}
           closureAllChecked={closureAllChecked}
@@ -3907,6 +4304,10 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           title="Open Vote"
           formId="live-vote-form"
           submitLabel="Open Vote"
+          initialValues={selectedVoteMotionId ? {
+            related_motion: selectedVoteMotionId,
+            vote_title: motions.find(m => m.id === selectedVoteMotionId)?.title ?? "",
+          } : undefined}
           fields={[
             { key: "vote_title", label: "Vote Title", type: "text", required: true, span: true },
             { key: "related_motion", label: "Related Motion", type: "select", options: motionOptions, span: true },
@@ -3914,8 +4315,8 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
             { key: "threshold", label: "Threshold", type: "select", options: ["Simple Majority", "Two-Thirds", "Three-Quarters", "Unanimous"], defaultValue: "Simple Majority" },
             { key: "notes", label: "Notes", type: "textarea", span: true, rows: 2 },
           ]}
-          onClose={() => setVoteOpen(false)}
-          onSubmit={handleVoteSubmit}
+          onClose={() => { setVoteOpen(false); setSelectedVoteMotionId(""); }}
+          onSubmit={values => { setSelectedVoteMotionId(""); handleVoteSubmit(values); }}
         />
       )}
 
@@ -4017,7 +4418,7 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           const updatedMap = { ...attendanceMap, [myParticipantId]: "Left" as AttendanceStatus };
           const updatedPresentIds = Object.entries(updatedMap).filter(([, s]) => ACTIVE_STATES.includes(s as AttendanceStatus)).map(([id]) => id);
           const updatedPresQuorum = meetingLinks.filter(l => l.quorum_eligible && updatedPresentIds.includes(l.user_id));
-          const calc = calculateMeetingQuorum({ boardCommitteeId: meeting?.committee ?? "", boardCommitteeName: meeting?.committee ?? "", participantLinks: updatedPresQuorum, governanceBodies: govBodies, quorumRules });
+          const calc = calculateMeetingQuorum({ meetingId: meetingId ?? undefined, boardCommitteeId: govBoardCommitteeId, boardCommitteeName: govBoardCommitteeName, participantLinks: updatedPresQuorum, governanceBodies: govBodies, quorumRules });
           return calc.status === "not_expected";
         })();
         const message = willLoseQuorum
@@ -4071,15 +4472,15 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
       {/* ── DOCUMENT VIEWER OVERLAY (Spec §12) — renders above live workspace, preserves session ── */}
       {viewerDoc && (
         <div style={{ position: "fixed", inset: 0, zIndex: 200, background: "#0f172a", display: "flex", flexDirection: "column" }}>
-          <div style={{ height: 48, background: "#1e293b", borderBottom: "1px solid #334155", display: "flex", alignItems: "center", padding: "0 1rem", gap: "0.75rem", flexShrink: 0 }}>
-            <button type="button" onClick={() => setViewerDoc(null)} style={{ background: "none", border: "none", cursor: "pointer", color: "#94a3b8", display: "flex", alignItems: "center", gap: "0.35rem", fontSize: "0.78rem", padding: "0.3rem 0.5rem", borderRadius: "6px" }}>
+          <div className="convay-live-doc-header">
+            <button type="button" onClick={() => setViewerDoc(null)} className="clw-btn clw-btn--ghost clw-btn--sm">
               <ArrowLeft size={14} /> Back to Meeting
             </button>
             <div style={{ flex: 1, minWidth: 0 }}>
               <p style={{ margin: 0, fontSize: "0.82rem", fontWeight: 600, color: "#f1f5f9", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{viewerDoc.doc_name ?? viewerDoc.title}</p>
-              <p style={{ margin: 0, fontSize: "0.68rem", color: "#64748b" }}>v{viewerDoc.version ?? "1.0"} · {viewerDoc.confidentiality ?? "Confidential"} · {viewerDoc.doc_type ?? "Document"}</p>
+              <p style={{ margin: 0, fontSize: "0.68rem", color: "#94a3b8", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>v{viewerDoc.version ?? "1.0"} · {viewerDoc.confidentiality ?? "Confidential"} · {viewerDoc.doc_type ?? "Document"}</p>
             </div>
-            <span style={{ fontSize: "0.68rem", padding: "0.15rem 0.45rem", borderRadius: 9999, background: "#1e3a5f", color: "#60a5fa", fontWeight: 600 }}>Read-only · Live Meeting</span>
+            <span className="convay-live-readonly-pill">Read-only · Live Meeting</span>
           </div>
           <div style={{ flex: 1, overflow: "auto" }}>
             <DocumentWorkspaceRouter
@@ -4158,7 +4559,9 @@ export function LiveMeetingWorkspace({ meetingId, entryAction, onClose, openedFr
           </div>
         </AppModal>
       )}
-    </div>
+        </>
+      }
+    />
   );
 }
 

@@ -1,5 +1,5 @@
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ state: vi.fn(), media: vi.fn(), navigate: vi.fn() }));
@@ -26,16 +26,24 @@ describe("Quick Meeting shared media dock", () => {
       participants: [], onlineCount: 0, capacity: 4, admissionLocked: false });
     render(<QuickMeetingHostPage />);
     await screen.findByText("Media workspace");
-    const mic = screen.getByRole("button", { name: "Unmute microphone" });
+    expect(screen.getByRole("tab", { name: "Gallery" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "Speaker" }));
+    await waitFor(() => expect(mocks.media).toHaveBeenLastCalledWith(expect.objectContaining({ layout: "speaker" })));
+    expect(screen.getByRole("tab", { name: "Speaker" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "Gallery" }));
+    await waitFor(() => expect(mocks.media).toHaveBeenLastCalledWith(expect.objectContaining({ layout: "gallery" })));
+    const mic = within(screen.getByRole("toolbar", { name: "Meeting controls" })).getByRole("button", { name: "Unmute microphone" });
     expect(mic).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(mic);
     await waitFor(() => expect(mocks.media).toHaveBeenLastCalledWith(expect.objectContaining({ micOn: true })));
-    expect(screen.getByRole("button", { name: "Mute microphone" })).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(screen.getByRole("button", { name: "Turn camera on" }));
+    expect(within(screen.getByRole("toolbar", { name: "Meeting controls" })).getByRole("button", { name: "Mute microphone" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(screen.getByRole("toolbar", { name: "Meeting controls" })).getByRole("button", { name: "Turn camera on" }));
     await waitFor(() => expect(mocks.media).toHaveBeenLastCalledWith(expect.objectContaining({ camOn: true })));
-    fireEvent.click(screen.getByRole("button", { name: "Share screen" }));
+    fireEvent.click(within(screen.getByRole("toolbar", { name: "Meeting controls" })).getByRole("button", { name: "Share screen" }));
     await waitFor(() => expect(mocks.media).toHaveBeenLastCalledWith(expect.objectContaining({ sharing: true })));
-    fireEvent.click(screen.getByRole("button", { name: "Leave", exact: true }));
+    const leave = screen.getAllByRole("button", { name: "Leave", exact: true }).find(button => button.classList.contains("convay-live-leave"));
+    expect(leave).toBeDefined();
+    fireEvent.click(leave!);
     expect(screen.getByText("You left the meeting")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Rejoin" }));
     expect(screen.getByText("Media workspace")).toBeInTheDocument();

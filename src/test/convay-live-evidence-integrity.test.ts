@@ -64,6 +64,10 @@ describe("Convay meeting evidence integrity", () => {
   });
 
   it("opens the existing live right-hand panel when More is selected", () => {
-    expect(workspace).toContain('label="More" onClick={() => setPanelOpen(open => !open)}');
+    const shell = readFileSync("src/app/pages/meetings/UniversalLiveMeetingShell.tsx", "utf8");
+    expect(workspace).toContain("<UniversalLiveMeetingShell");
+    expect(shell).toContain("onPanelOpenChange(!panelOpen)");
+    expect(shell).toContain('aria-expanded={panelOpen}');
+    expect(shell).toContain('"Show workspace panel"');
   });
 });
