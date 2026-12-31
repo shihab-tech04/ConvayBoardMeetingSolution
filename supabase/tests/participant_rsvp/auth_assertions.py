@@ -84,6 +84,10 @@ pt_outsider=principal("pt-individual-without-board-membership")
 sql(f"""
 INSERT INTO public.user_profiles(user_id,username,display_name,account_role,account_status,email)
 VALUES ('{pt_outsider["id"]}','pt-individual-outsider','Local Participant Outsider','user','active','{pt_outsider["email"]}');
+-- Company membership requires an active application role. This actor has the
+-- same business role but deliberately no governance-board membership.
+INSERT INTO public.convay_user_roles(user_id,role_id,assigned_by)
+VALUES ('{pt_outsider["id"]}','{role}','{root["id"]}');
 """)
 tenant_action("add_member",p_tenant_id=pt_tenant,p_member_user_id=pt_outsider["id"],p_member_role="member")
 
