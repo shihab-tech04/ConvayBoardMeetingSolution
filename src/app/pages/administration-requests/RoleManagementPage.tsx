@@ -68,7 +68,7 @@ export function RoleManagementPage() {
 
   const [selectedRoleId,    setSelectedRoleId]    = useState<string | null>(null);
   const [roleSearch,        setRoleSearch]         = useState("");
-  const [confirmDeleteRole, setConfirmDeleteRole]  = useState<string | null>(null);
+  const [confirmDeleteRole, setConfirmDeleteRole]  = useState<{ id: string; expectedUpdatedAt: string } | null>(null);
   const [createRoleOpen,    setCreateRoleOpen]     = useState(false);
   const [editRoleId,        setEditRoleId]         = useState<string | null>(null);
   const [detailsOpen,       setDetailsOpen]        = useState(false);
@@ -176,14 +176,16 @@ export function RoleManagementPage() {
       toast.error(impact.message);
       return;
     }
-    setConfirmDeleteRole(roleId);
+    const role = roles.find(item => item.id === roleId);
+    if (!role?.updatedAt) { toast.error("Refresh Role Management before deleting."); return; }
+    setConfirmDeleteRole({ id: roleId, expectedUpdatedAt: role.updatedAt });
     setDetailsOpen(false);
   };
 
-  const handleDelete = async (roleId: string) => {
+  const handleDelete = async (target: { id: string; expectedUpdatedAt: string }) => {
     try {
-      await deleteRole(roleId);
-      if (selectedRoleId === roleId) { setSelectedRoleId(null); setDetailsOpen(false); }
+      await deleteRole(target.id, target.expectedUpdatedAt);
+      if (selectedRoleId === target.id) { setSelectedRoleId(null); setDetailsOpen(false); }
       setConfirmDeleteRole(null);
       toast.success("Role deleted");
     } catch (error) {
@@ -336,15 +338,15 @@ export function RoleManagementPage() {
         <SConfirmModal
           title={"Delete Role"}
           message={(() => {
-            const impact = roleDeletionImpact(readAccessSnapshot(), confirmDeleteRole);
+            const impact = roleDeletionImpact(readAccessSnapshot(), confirmDeleteRole.id);
             return impact.status === "ready"
-              ? `Delete Role "${roles.find(r => r.id === confirmDeleteRole)?.name ?? "selected role"}"? No users are assigned. This role and its permission grants will be removed.`
+              ? `Delete Role "${roles.find(r => r.id === confirmDeleteRole.id)?.name ?? "selected role"}"? No users are assigned. This role and its permission grants will be removed.`
               : impact.message;
           })()}
           confirmLabel={"Delete Role"}
           onConfirm={() => {
             // Re-check again inside deleteRole() against a new server snapshot.
-            const impact = roleDeletionImpact(readAccessSnapshot(), confirmDeleteRole);
+            const impact = roleDeletionImpact(readAccessSnapshot(), confirmDeleteRole.id);
             if (impact.status !== "ready") {
               toast.error(impact.message);
               setConfirmDeleteRole(null);

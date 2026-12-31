@@ -128,6 +128,118 @@ print("USER_ADMIN_AUDIT_IMMUTABILITY_PASS",flush=True)
 
 # Validate the protected built-in mappings and permission propagation only
 # against this disposable Auth database. The SQL fixture rolls back all writes.
-sql(f"SET convay.fixture_user = '{legacy['id']}';\n" +
+sql(f"SET convay.fixture_user = '{legacy['id']}';\nSET convay.fixture_root = '{root['id']}';\n" +
     (ROOT / "supabase/tests/org_access_contracts/permission_catalog_assertions.sql").read_text())
 print("PERMISSION_CATALOG_SQL_AUTH_PASS", flush=True)
+
+# The local organization replay starts PostgreSQL/Auth but does not serve Edge
+# functions. Verify the adapter validates and forwards both caller IDs and the
+# row revision used for optimistic concurrency.
+edge_source=(ROOT/"supabase/functions/convay-access/index.ts").read_text()
+for action,next_marker in (
+    ("role_save",'if(input.action==="role_delete"){'),
+    ("role_delete",'if(input.action==="permission_create"||input.action==="permission_update"){'),
+):
+    start=edge_source.index(f'if(input.action==="{action}"){{')
+    end=edge_source.index(next_marker,start)
+    section=edge_source[start:end]
+    assert "input.request_id!==undefined" in section, f"{action} does not validate caller request IDs"
+    assert "const correlationId=input.request_id??crypto.randomUUID();" in section, f"{action} does not retain caller request IDs"
+    assert "p_request_id:correlationId" in section, f"{action} does not forward request IDs to SQL"
+for action,next_marker in (
+    ("permission_update",'if(input.action==="permission_delete"){'),
+    ("permission_delete",'if(input.action==="assign_roles"){'),
+):
+    start=edge_source.index('if(input.action==="permission_create"||input.action==="permission_update"){') if action=="permission_update" else edge_source.index(f'if(input.action==="{action}"){{')
+    end=edge_source.index(next_marker,start)
+    section=edge_source[start:end]
+    assert "validRevision(input.expected_updated_at)" in section, f"{action} does not validate the expected revision"
+    assert "p_expected_updated_at:input.expected_updated_at" in section, f"{action} does not forward the expected revision"
+for action,next_marker in (
+    ("role_save",'if(input.action==="role_delete"){'),
+    ("role_delete",'if(input.action==="permission_create"||input.action==="permission_update"){'),
+):
+    start=edge_source.index(f'if(input.action==="{action}"){{')
+    end=edge_source.index(next_marker,start)
+    section=edge_source[start:end]
+    assert "validRevision(input.expected_updated_at)" in section, f"{action} does not validate the expected revision"
+    assert "p_expected_updated_at:input.expected_updated_at" in section, f"{action} does not forward the expected revision"
+print("PAM_EDGE_RETRY_ID_AND_VERSION_PROPAGATION_SOURCE_PASS",flush=True)
+
+# Separate psql processes commit each mutation before the retry, reproducing a
+# response lost after commit rather than two calls inside one open transaction.
+committed_request=rid()
+committed_name="PAM committed retry "+rid()[:8]
+create_sql=f"SELECT public.convay_access_role_save('{root['id']}',NULL,'{committed_name}','Retry fixture','Custom','Active',ARRAY['mtg_view'],'{committed_request}');"
+committed_role=sql(create_sql,tuples=True)
+replayed_role=sql(create_sql,tuples=True)
+assert committed_role==replayed_role, "Committed role-create retry changed its result"
+assert sql(f"SELECT count(*) FROM public.user_admin_audit WHERE details->>'request_id'='{committed_request}';",tuples=True)=="1"
+
+committed_update_request=rid()
+committed_role_revision=sql(f"SELECT updated_at::text FROM public.convay_roles WHERE id='{committed_role}'::uuid;",tuples=True)
+update_sql=f"SELECT public.convay_access_role_save('{root['id']}','{committed_role}'::uuid,'{committed_name} updated','Retry fixture','Custom','Active',ARRAY['mtg_view'],'{committed_update_request}','{committed_role_revision}'::timestamptz);"
+updated_role=sql(update_sql,tuples=True)
+replayed_update_role=sql(update_sql,tuples=True)
+assert updated_role==replayed_update_role==committed_role, "Committed role-update retry changed its result"
+assert sql(f"SELECT count(*) FROM public.user_admin_audit WHERE details->>'request_id'='{committed_update_request}';",tuples=True)=="1"
+
+committed_delete_request=rid()
+committed_role_revision=sql(f"SELECT updated_at::text FROM public.convay_roles WHERE id='{committed_role}'::uuid;",tuples=True)
+delete_sql=f"SELECT public.convay_access_role_delete('{root['id']}','{committed_role}'::uuid,'{committed_delete_request}','{committed_role_revision}'::timestamptz);"
+sql(delete_sql)
+sql(delete_sql)
+assert sql(f"SELECT count(*) FROM public.user_admin_audit WHERE details->>'request_id'='{committed_delete_request}';",tuples=True)=="1"
+assert sql(f"SELECT count(*) FROM public.convay_roles WHERE id='{committed_role}'::uuid;",tuples=True)=="0"
+# A second editor submits the revision it first loaded after editor A has
+# committed a change. Every stale edit/delete must fail without a second audit.
+def expect_stale_mutation(statement, message):
+    try:
+        sql(statement)
+    except RuntimeError as error:
+        assert message in str(error), f"Expected stale revision rejection; got {error}"
+        return
+    raise AssertionError("Stale access mutation was accepted")
+
+stale_permission="pam_stale_"+rid().replace("-","")
+stale_permission_request=rid()
+sql(f"SELECT public.convay_access_permission_mutate('{root['id']}','permission_create','{stale_permission}',"
+    f"'Stale fixture','Fixture','meetings','Stale test','Active','mtg_view','{stale_permission_request}');")
+stale_permission_revision=sql(f"SELECT updated_at::text FROM public.convay_permissions WHERE id='{stale_permission}';",tuples=True)
+editor_a_request=rid()
+sql(f"SELECT public.convay_access_permission_mutate('{root['id']}','permission_update','{stale_permission}',"
+    f"'Editor A permission','Fixture','meetings','Stale test','Active','mtg_view','{editor_a_request}',"
+    f"'{stale_permission_revision}'::timestamptz);")
+stale_update_request=rid()
+expect_stale_mutation(
+    f"SELECT public.convay_access_permission_mutate('{root['id']}','permission_update','{stale_permission}',"
+    f"'Stale editor permission','Fixture','meetings','Stale test','Active','mtg_view','{stale_update_request}',"
+    f"'{stale_permission_revision}'::timestamptz);",
+    "Permission changed since it was loaded")
+stale_delete_request=rid()
+expect_stale_mutation(
+    f"SELECT public.convay_access_permission_mutate('{root['id']}','permission_delete','{stale_permission}',"
+    f"NULL,NULL,NULL,NULL,NULL,NULL,'{stale_delete_request}','{stale_permission_revision}'::timestamptz);",
+    "Permission changed since it was loaded")
+assert sql(f"SELECT label FROM public.convay_permissions WHERE id='{stale_permission}';",tuples=True)=="Editor A permission"
+assert sql(f"SELECT count(*) FROM public.user_admin_audit WHERE details->>'request_id' IN ('{stale_update_request}','{stale_delete_request}');",tuples=True)=="0"
+
+stale_role_request=rid()
+stale_role_name="PAM stale role "+rid()[:8]
+stale_role=sql(f"SELECT public.convay_access_role_save('{root['id']}',NULL,'{stale_role_name}','Fixture','Custom','Active',ARRAY['mtg_view'],'{stale_role_request}');",tuples=True)
+stale_role_revision=sql(f"SELECT updated_at::text FROM public.convay_roles WHERE id='{stale_role}'::uuid;",tuples=True)
+editor_a_role_request=rid()
+sql(f"SELECT public.convay_access_role_save('{root['id']}','{stale_role}'::uuid,'Editor A role','Fixture','Custom','Active',ARRAY['mtg_view'],'{editor_a_role_request}','{stale_role_revision}'::timestamptz);")
+stale_role_update_request=rid()
+expect_stale_mutation(
+    f"SELECT public.convay_access_role_save('{root['id']}','{stale_role}'::uuid,'Stale editor role','Fixture','Custom','Active',ARRAY['mtg_view'],'{stale_role_update_request}','{stale_role_revision}'::timestamptz);",
+    "Role changed since it was loaded")
+stale_role_delete_request=rid()
+expect_stale_mutation(
+    f"SELECT public.convay_access_role_delete('{root['id']}','{stale_role}'::uuid,'{stale_role_delete_request}','{stale_role_revision}'::timestamptz);",
+    "Role changed since it was loaded")
+assert sql(f"SELECT name FROM public.convay_roles WHERE id='{stale_role}'::uuid;",tuples=True)=="Editor A role"
+assert sql(f"SELECT count(*) FROM public.user_admin_audit WHERE details->>'request_id' IN ('{stale_role_update_request}','{stale_role_delete_request}');",tuples=True)=="0"
+print("PAM_STALE_EDIT_AND_DELETE_SQL_PASS",flush=True)
+
+print("PAM_COMMITTED_REPLAY_SQL_PASS",flush=True)

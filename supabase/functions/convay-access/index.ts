@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.95.0";
+import { resolvePermissionBinding } from "./permissionBinding.ts";
 
 const h={
   "Access-Control-Allow-Origin":"*",
@@ -14,7 +15,8 @@ if(!serverUrl||!serverKey) throw new Error("Missing server-side Supabase configu
 const db=createClient(serverUrl,serverKey,{auth:{autoRefreshToken:false,persistSession:false}});
 
 type Permission={
-  id:string; label:string; label_key:string|null; group_id:string; endpoint:string; method:string;
+  id:string; label:string; description:string; label_key:string|null; group_id:string; endpoint:string; method:string;
+  parent_permission_id:string|null;
   service_name:string; access_label:string; status:"Active"|"Inactive"; is_custom:boolean;
   created_at:string;updated_at:string;
 };
@@ -25,8 +27,8 @@ type Role={
 type Input={
   action:string; id?:string;name?:string;description?:string;level?:string;
   status?:string;permission_ids?:string[];role_ids?:string[];user_id?:string;
-  label?:string;group_id?:string;endpoint?:string;method?:string;
-  service_name?:string;access_label?:string;
+  label?:string;group_id?:string;endpoint?:string;method?:string;parent_permission_id?:string;request_id?:string;
+  service_name?:string;access_label?:string;expected_updated_at?:string;
 };
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -35,16 +37,18 @@ const groups=new Set(["home","meetings","agenda-documents","decisions-followup",
 const methods=new Set(["GET","POST","PUT","PATCH","DELETE"]);
 const access=new Set(["PUBLIC","AUTH","AUTHORIZE"]);
 const statuses=new Set(["Active","Inactive"]);
+const validRevision=(value:unknown):value is string=>typeof value==="string"&&value.length<=64&&/[T ]/.test(value)&&Number.isFinite(Date.parse(value));
 const safeErr=(error:unknown)=>error instanceof Error?error.message:"Action failed";
 async function audit(actor:string,subject:string|null,action:string,details:Record<string,unknown>={}){
   const {error}=await db.from("user_admin_audit").insert({
-    actor_id:actor,subject_id:subject,action,details,
+    actor_id:actor,subject_id:subject,action,details:{scope:"platform",...details},
   });
   if(error) console.error("RBAC audit failure",error.message);
 }
 function validatePermission(input:Input):string|null{
   if(!input.id || !code.test(input.id))return "Permission ID must use letters, numbers, - or _";
   if(!input.label?.trim() || input.label.trim().length>150)return "Permission name is required";
+  if((input.description??"").length>1000)return "Permission description is too long";
   if(!input.group_id || !groups.has(input.group_id))return "Invalid permission group";
   if(!input.endpoint?.startsWith("/api/v1/") || input.endpoint.length>255)return "Endpoint must start with /api/v1/";
   if(!input.method || !methods.has(input.method))return "Invalid HTTP method";
@@ -93,9 +97,11 @@ Deno.serve(async req=>{
    const userRoles=assignments.filter(x=>x.user_id===user.id).map(x=>x.role_id);
    const activeRoles=new Set(roles.filter(r=>r.status==="Active"&&userRoles.includes(r.id)).map(r=>r.id));
    const activeCodes=new Set(grants.filter(g=>activeRoles.has(g.role_id)).map(g=>g.permission_id));
-   const effective=isAdmin
-     ? permissions.filter(p=>p.status==="Active").map(p=>p.id)
-     : permissions.filter(p=>p.status==="Active"&&activeCodes.has(p.id)).map(p=>p.id);
+   const permissionById=new Map(permissions.map(p=>[p.id,p]));
+   const effective=[...new Set(permissions
+    .filter(p=>p.status==="Active"&&(!p.parent_permission_id||permissionById.get(p.parent_permission_id)?.status==="Active"))
+    .filter(p=>isAdmin||activeCodes.has(p.id))
+    .map(p=>p.parent_permission_id??p.id))];
    if(!isAdmin)return reply(200,{is_super_admin:false,effective_permissions:effective,user_role_ids:userRoles});
    const assignedCount=new Map<string,number>();
    for(const a of assignments)assignedCount.set(a.role_id,(assignedCount.get(a.role_id)??0)+1);
@@ -111,65 +117,104 @@ Deno.serve(async req=>{
   // All mutations require the same single server-verified Super Admin.
   if(!isAdmin)return reply(403,{error:"Only the Super Admin may modify access"});
   if(input.action==="role_save"){
+   if(input.request_id!==undefined && (typeof input.request_id!=="string"||!uuid.test(input.request_id)))
+    return reply(400,{error:"Invalid request correlation ID"});
+   const correlationId=input.request_id??crypto.randomUUID();
    if(!input.name?.trim() || input.name.trim().length>100)
     return reply(400,{error:"Role name is required"});
    if(input.id && !uuid.test(input.id))return reply(400,{error:"Invalid role ID"});
+   if(input.id && !validRevision(input.expected_updated_at))return reply(400,{error:"Refresh the role before saving"});
+   if(!input.id && input.expected_updated_at!==undefined)return reply(400,{error:"New roles cannot carry a revision"});
    if(!statuses.has(input.status??""))return reply(400,{error:"Invalid status"});
    if(!Array.isArray(input.permission_ids)||input.permission_ids.length>1000||
      input.permission_ids.some(code=>typeof code!=="string"))
     return reply(400,{error:"Invalid permission selection"});
-   const {data,error}=await db.rpc("convay_save_role",{
-    p_id:input.id??null,p_name:input.name,p_description:input.description??"",
+   const {data,error}=await db.rpc("convay_access_role_save",{
+    p_actor:user.id,p_id:input.id??null,p_name:input.name,p_description:input.description??"",
     p_level:input.level??"Custom",p_status:input.status,p_permissions:input.permission_ids,
+    p_request_id:correlationId,p_expected_updated_at:input.expected_updated_at??null,
    });
    if(error)return reply(409,{error:error.message});
-   await audit(user.id,null,input.id?"role_updated":"role_created",{role_id:data,name:input.name});
    return reply(200,{id:data});
   }
   if(input.action==="role_delete"){
+   if(input.request_id!==undefined && (typeof input.request_id!=="string"||!uuid.test(input.request_id)))
+    return reply(400,{error:"Invalid request correlation ID"});
+   const correlationId=input.request_id??crypto.randomUUID();
    if(!input.id||!uuid.test(input.id))return reply(400,{error:"Invalid role ID"});
-   const {data:target}=await db.from("convay_roles").select("is_system_role").eq("id",input.id).maybeSingle();
-   if(!target)return reply(404,{error:"Role not found"});
-   if(target.is_system_role)return reply(403,{error:"The sole Super Admin role cannot be deleted"});
-   const {count}=await db.from("convay_user_roles").select("*",{head:true,count:"exact"}).eq("role_id",input.id);
-   if(count)return reply(409,{error:"This role is assigned to users. Remove those assignments first."});
-   const {error}=await db.from("convay_roles").delete().eq("id",input.id);
+   if(!validRevision(input.expected_updated_at))return reply(400,{error:"Refresh the role before deleting"});
+   const {error}=await db.rpc("convay_access_role_delete",{
+    p_actor:user.id,p_id:input.id,p_request_id:correlationId,p_expected_updated_at:input.expected_updated_at,
+   });
    if(error)return reply(409,{error:error.message});
-   await audit(user.id,null,"role_deleted",{role_id:input.id});
    return reply(200,{ok:true});
   }
   if(input.action==="permission_create"||input.action==="permission_update"){
    const issue=validatePermission(input);
    if(issue)return reply(400,{error:issue});
+   if(input.request_id!==undefined && (typeof input.request_id!=="string"||!uuid.test(input.request_id)))
+    return reply(400,{error:"Invalid request correlation ID"});
+   const correlationId=input.request_id??crypto.randomUUID();
+   let original:Permission|null=null;
+   if(input.action==="permission_update"&&!validRevision(input.expected_updated_at))
+    return reply(400,{error:"Refresh the permission before saving"});
+   if(input.action==="permission_create"&&input.expected_updated_at!==undefined)
+    return reply(400,{error:"New permissions cannot carry a revision"});
    if(input.action==="permission_update"){
-    const {data:original}=await db.from("convay_permissions").select("id,is_custom")
+    const {data,error:readError}=await db.from("convay_permissions").select("*")
       .eq("id",input.id).maybeSingle();
-    if(!original)return reply(404,{error:"Permission not found"});
+    if(readError)return reply(503,{error:"Unable to verify the existing permission"});
+    if(!data)return reply(404,{error:"Permission not found"});
+    original=data as Permission;
+    if(!original.is_custom && (
+      input.parent_permission_id!==undefined ||
+      input.endpoint!==original.endpoint || input.method!==original.method ||
+      input.access_label!==original.access_label || input.status!==original.status
+    ))return reply(403,{error:"Base permission handler and lifecycle controls are read-only"});
+   }
+   const custom=input.action==="permission_create"||original?.is_custom===true;
+   let binding:Permission|null=null;
+   if(custom){
+    if(!input.parent_permission_id||!code.test(input.parent_permission_id))
+     return reply(400,{error:"Select a known secured Base operation"});
+    const {data,error:bindingError}=await db.from("convay_permissions").select("*")
+      .eq("id",input.parent_permission_id).eq("is_custom",false).maybeSingle();
+    if(bindingError)return reply(503,{error:"Unable to verify the secured operation"});
+    if(!data)return reply(400,{error:"Secured operation was not found"});
+    binding=data as Permission;
+    const resolved=resolvePermissionBinding({
+     endpoint:input.endpoint!,method:input.method!,access_label:input.access_label!,
+     permission_status:input.status as "Active"|"Inactive",
+    },binding);
+    if(!resolved.ok)return reply(resolved.status,{error:resolved.error});
    }
    const value={
     label:input.label!.trim(),group_id:input.group_id!,
-    endpoint:input.endpoint!,method:input.method!,
-    service_name:input.service_name?.trim()??"",access_label:input.access_label!,
+    description:input.description?.trim()??original?.description??"",
+    parent_permission_id:custom?binding!.id:null,
+    endpoint:custom?binding!.endpoint:input.endpoint!,method:custom?binding!.method:input.method!,
+    service_name:input.service_name?.trim()??"",access_label:custom?binding!.access_label:input.access_label!,
     status:input.status!,updated_at:new Date().toISOString(),
    };
-   const {data,error}=input.action==="permission_create"
-    ? await db.from("convay_permissions").insert({id:input.id!,...value,is_custom:true})
-       .select("id").single()
-    : await db.from("convay_permissions").update(value).eq("id",input.id!)
-       .select("id").single();
+   const {data,error}=await db.rpc("convay_access_permission_mutate",{
+    p_actor:user.id,p_action:input.action,p_id:input.id!,p_label:value.label,
+    p_description:value.description,p_group_id:value.group_id,p_service_name:value.service_name,
+    p_status:value.status,p_parent_permission_id:value.parent_permission_id,
+    p_request_id:correlationId,p_expected_updated_at:input.expected_updated_at??null,
+   });
    if(error)return reply(409,{error:error.message});
-   await audit(user.id,null,input.action,{permission_id:data.id});
-   return reply(200,{id:data.id});
+   return reply(200,{id:data});
   }
   if(input.action==="permission_delete"){
    if(!input.id||!code.test(input.id))return reply(400,{error:"Invalid permission ID"});
-   const {data:target}=await db.from("convay_permissions").select("is_custom")
-      .eq("id",input.id).maybeSingle();
-   if(!target)return reply(404,{error:"Permission not found"});
-   if(!target.is_custom)return reply(403,{error:"Base permissions cannot be deleted; disable them instead"});
-   const {error}=await db.from("convay_permissions").delete().eq("id",input.id);
+   if(!validRevision(input.expected_updated_at))return reply(400,{error:"Refresh the permission before deleting"});
+   if(input.request_id!==undefined && (typeof input.request_id!=="string"||!uuid.test(input.request_id)))
+    return reply(400,{error:"Invalid request correlation ID"});
+   const {error}=await db.rpc("convay_access_permission_mutate",{
+    p_actor:user.id,p_action:"permission_delete",p_id:input.id,
+    p_request_id:input.request_id??crypto.randomUUID(),p_expected_updated_at:input.expected_updated_at,
+   });
    if(error)return reply(409,{error:error.message});
-   await audit(user.id,null,"permission_deleted",{permission_id:input.id});
    return reply(200,{ok:true});
   }
   if(input.action==="assign_roles"){

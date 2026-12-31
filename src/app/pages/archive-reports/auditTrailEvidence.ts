@@ -10,6 +10,7 @@ export type AuditEvent = AuditCursor & {
   entity_type: string;
   entity_id: string;
   revision: string | null;
+  details?: Record<string, unknown> | null;
 };
 export type AuditQuery = { search: string; from: string; to: string };
 export type AuditPurpose = "read" | "export" | "print";
@@ -59,7 +60,7 @@ export async function readAuditPage(tenantId: string | null, before: AuditCursor
   if (query.search.length > 200 || (query.from && !/^\d{4}-\d{2}-\d{2}$/.test(query.from))
     || (query.to && !/^\d{4}-\d{2}-\d{2}$/.test(query.to))
     || (query.from && query.to && query.from > query.to)) throw new Error("Invalid audit search or date range");
-  const result = await rpc("convay_audit_query", {
+  const result = await rpc("convay_audit_query_details", {
     p_tenant_id: tenantId, p_search: query.search.trim() || null,
     p_from: query.from || null, p_to: query.to || null, p_purpose: purpose,
     p_before: before?.occurred_at ?? null, p_before_id: before?.event_id ?? null,
@@ -72,7 +73,8 @@ export async function readAuditPage(tenantId: string | null, before: AuditCursor
       if (!object(e) || !text(e.action) || !text(e.entity_type) || !text(e.entity_id)
         || !(e.actor_id === null || (typeof e.actor_id === "string" && UUID.test(e.actor_id)))
         || !(e.actor_name === null || typeof e.actor_name === "string")
-        || !(e.revision === null || typeof e.revision === "string") || !cursor(e)) return true;
+        || !(e.revision === null || typeof e.revision === "string")
+        || !(e.details === undefined || e.details === null || object(e.details)) || !cursor(e)) return true;
       if (ids.has(e.event_id)) return true;
       ids.add(e.event_id);
       return false;
@@ -87,6 +89,8 @@ export function auditEventRow(event: AuditEvent): TableRow {
     action: event.action === "INSERT" ? "Created" : event.action === "UPDATE" ? "Updated"
       : event.action === "DELETE" ? "Deleted" : event.action.replace(/_/g, " "),
     entity_type: event.entity_type, entity_id: event.entity_id, status: "Recorded",
-    details: event.revision ? "Revision " + event.revision : "Event metadata",
+    details: event.details && Object.keys(event.details).length
+      ? JSON.stringify(event.details)
+      : event.revision ? "Revision " + event.revision : "Event metadata",
   };
 }

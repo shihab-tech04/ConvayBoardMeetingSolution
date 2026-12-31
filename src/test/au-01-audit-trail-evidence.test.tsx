@@ -21,7 +21,7 @@ vi.mock("../app/services/supabase/convayAuth", async (importOriginal) => ({
 }));
 
 import { AuditTrailPage } from "../app/pages/archive-reports/AuditTrailPage";
-import { listAuditScopes, readAuditPage } from "../app/pages/archive-reports/auditTrailEvidence";
+import { auditEventRow, listAuditScopes, readAuditPage } from "../app/pages/archive-reports/auditTrailEvidence";
 
 import { auditCsv, collectAuditReport } from "../app/pages/archive-reports/auditTrailReports";
 
@@ -83,6 +83,17 @@ describe("AU-01 scoped audit trail", () => {
     expect(JSON.parse(String(state.request.mock.calls[0][1].body))).toMatchObject({
       p_tenant_id: tenantA, p_before: event.occurred_at, p_before_id: event.event_id,
     });
+  });
+
+  it("loads immutable platform change details and displays them in the event row", async () => {
+    const details = { scope: "platform", target_type: "permission", target_id: "mtg_view",
+      request_id: "44444444-4444-4444-8444-444444444444", before: { label: "Old" }, after: { label: "New" } };
+    const platformEvent = { ...event, event_id: "user:17", entity_type: "user administration", details };
+    state.request.mockResolvedValue(response({ tenant_id: null, events: [platformEvent], next_cursor: null }));
+    const page = await readAuditPage(null);
+    expect(state.request.mock.calls[0][0]).toContain("convay_audit_query_details");
+    expect(page.events[0].details).toEqual(details);
+    expect(auditEventRow(page.events[0]).details).toContain('"request_id":"44444444-4444-4444-8444-444444444444"');
   });
 
   it("surfaces a failed read and allows a retry", async () => {

@@ -17,6 +17,8 @@ export interface AccessRole {
 export interface AccessPermission {
   id: string;
   label: string;
+  description?: string | null;
+  parent_permission_id?: string | null;
   label_key?: string | null;
   group_id: string;
   endpoint: string;

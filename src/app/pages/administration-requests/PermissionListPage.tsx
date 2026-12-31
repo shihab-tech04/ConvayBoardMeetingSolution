@@ -39,9 +39,11 @@ const MOBILE_MAPPING = {
 const DRAWER_COLUMNS = [
   { key: "name",           label: "Permission Name",  groupLabel: "Basic Information", groupLabelKey: "groups.basicInfo" },
   { key: "permission_group", label: "Permission Group", groupLabel: "Basic Information", groupLabelKey: "groups.basicInfo" },
+  { key: "description",    label: "Description",      groupLabel: "Basic Information", groupLabelKey: "groups.basicInfo" },
   { key: "status",         label: "Status",           groupLabel: "Basic Information", groupLabelKey: "groups.basicInfo" },
   { key: "type",           label: "Type",             groupLabel: "Basic Information", groupLabelKey: "groups.basicInfo" },
   { key: "endpoint",       label: "API Endpoint",     groupLabel: "API Information",   groupLabelKey: "groups.apiInfo" },
+  { key: "secured_operation", label: "Secured Operation", groupLabel: "API Information", groupLabelKey: "groups.apiInfo" },
   { key: "method",         label: "Method",           groupLabel: "API Information",   groupLabelKey: "groups.apiInfo" },
   { key: "service_name",   label: "Service Name",     groupLabel: "API Information",   groupLabelKey: "groups.apiInfo" },
   { key: "access_label",   label: "API Access Label", groupLabel: "API Information",   groupLabelKey: "groups.apiInfo" },
@@ -65,7 +67,7 @@ export function PermissionListPage() {
   const [addOpen, setAddOpen]       = useState(false);
   const [editPerm, setEditPerm]     = useState<EditingPermission | null>(null);
   const [viewRowId, setViewRowId]   = useState<string | null>(null);
-  const [deleteId, setDeleteId]     = useState<string | null>(null);
+  const [deleteId, setDeleteId]     = useState<{ id: string; expectedUpdatedAt: string } | null>(null);
 
   // ── Filter definitions ───────────────────────────────────────────────────
   const filters: FilterDef[] = useMemo(() => [
@@ -83,6 +85,8 @@ export function PermissionListPage() {
       label:       p.label,
       groupId:     p.groupId,
       groupLabel:  p.groupLabel,
+      description: p.description ?? "",
+      parentPermissionId: p.parentPermissionId ?? "",
       endpoint:    p.endpoint    ?? "—",
       method:      p.method      ?? "—",
       serviceName: p.serviceName ?? "—",
@@ -144,6 +148,8 @@ export function PermissionListPage() {
     originCustom: true,
     id:          String(row.id),
     label:       String(row.label),
+    description: String(row.description ?? ""),
+    parentPermissionId: String(row.parentPermissionId ?? ""),
     groupId:     String(row.groupId),
     endpoint:    String(row.endpoint),
     method:      String(row.method) as CustomPermission["method"],
@@ -155,11 +161,11 @@ export function PermissionListPage() {
     updatedAt:   String(row.updatedAt),
   });
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async (target: { id: string; expectedUpdatedAt: string }) => {
     try {
       if (loading || error) throw new Error("Refresh Permission List before deleting.");
-      requirePermissionEditKind(id, id, true, flatPermissions);
-      await deleteCustomPermission(id);
+      requirePermissionEditKind(target.id, target.id, true, flatPermissions);
+      await deleteCustomPermission(target.id, target.expectedUpdatedAt);
       setDeleteId(null);
       setViewRowId(null);
       setPage(1);
@@ -175,6 +181,10 @@ export function PermissionListPage() {
     name:             viewRow.label,
     summary_subtitle: `${viewRow.groupLabel} · ${viewRow.typeLabel}`,
     permission_group: viewRow.groupLabel,
+    description:      viewRow.description || undefined,
+    secured_operation: viewRow.parentPermissionId
+      ? flatPermissions.find(permission => permission.id === viewRow.parentPermissionId)?.label ?? viewRow.parentPermissionId
+      : undefined,
     status:           viewRow.status,
     type:             viewRow.typeLabel,
     endpoint:         viewRow.endpoint !== "—" ? viewRow.endpoint : undefined,
@@ -187,9 +197,6 @@ export function PermissionListPage() {
   } : null;
 
   const existingIds = flatPermissions.map((p) => p.id);
-  const existingEndpoints = flatPermissions
-    .filter((p) => p.endpoint && p.method)
-    .map((p) => ({ endpoint: p.endpoint!, method: p.method! }));
 
   // ── Footer: Edit / Delete segmented ──────────────────────────────────────────
   const drawerExtraActions = viewRow ? (
@@ -197,7 +204,7 @@ export function PermissionListPage() {
       <div className="drawer-action-footer__row drawer-action-footer__row--single">
         <Button
           variant="secondary" size="sm" leadingIcon={Pencil}
-          title={isCustomRow(viewRow) ? undefined : "Base permission metadata is read-only."}
+          title={isCustomRow(viewRow) ? undefined : "Only approved display metadata can be edited."}
           onClick={() => {
             if (isCustomRow(viewRow)) {
               setEditPerm(toCustomPerm(viewRow));
@@ -205,6 +212,8 @@ export function PermissionListPage() {
               setEditPerm({
                 originCustom: false,
                 id: String(viewRow.id), label: String(viewRow.label),
+                description: String(viewRow.description ?? ""),
+                parentPermissionId: String(viewRow.id),
                 groupId: String(viewRow.groupId),
                 endpoint: viewRow.endpoint !== "—" ? String(viewRow.endpoint) : "",
                 method: (viewRow.method !== "—" ? viewRow.method : "GET") as CustomPermission["method"],
@@ -212,7 +221,7 @@ export function PermissionListPage() {
                 accessLabel: (viewRow.accessLabel !== "—" ? viewRow.accessLabel : "PUBLIC") as CustomPermission["accessLabel"],
                 status: (viewRow.status as CustomPermission["status"]) ?? "Active",
                 isCustom: true,
-                createdAt: "", updatedAt: "",
+                createdAt: String(viewRow.createdAt ?? ""), updatedAt: String(viewRow.updatedAt ?? ""),
               });
             }
             setViewRowId(null);
@@ -225,7 +234,7 @@ export function PermissionListPage() {
           variant="destructive-subtle" size="sm" leadingIcon={Trash2}
           disabled={!isCustomRow(viewRow)}
           title={!isCustomRow(viewRow) ? "Base permissions cannot be deleted." : undefined}
-          onClick={() => { if (isCustomRow(viewRow)) { setDeleteId(String(viewRow.id)); setViewRowId(null); } }}
+          onClick={() => { if (isCustomRow(viewRow)) { setDeleteId({ id: String(viewRow.id), expectedUpdatedAt: String(viewRow.updatedAt ?? "") }); setViewRowId(null); } }}
         >{"Delete"}</Button>
       </div>
     </div>
@@ -301,8 +310,8 @@ export function PermissionListPage() {
       <CreateEditPermissionModal
         open={addOpen || editPerm !== null}
         editing={editPerm}
+        isBasePermission={editPerm !== null && !editPerm.originCustom}
         existingIds={existingIds}
-        existingEndpoints={existingEndpoints}
         onClose={() => { setAddOpen(false); setEditPerm(null); }}
         onSave={async (perm) => {
           if (loading || error) throw new Error("Refresh Permission List before saving.");
@@ -310,17 +319,17 @@ export function PermissionListPage() {
             const isBaseEdit = requirePermissionEditKind(editPerm.id, perm.id, editPerm.originCustom, flatPermissions) === "base";
             if (isBaseEdit) {
               await updateBasePermission(perm.id, {
-                endpoint: perm.endpoint, method: perm.method,
-                serviceName: perm.serviceName, accessLabel: perm.accessLabel,
-                status: perm.status,
-              });
+                label: perm.label, description: perm.description, groupId: perm.groupId,
+                serviceName: perm.serviceName,
+              }, editPerm.updatedAt);
             } else {
               await updatePermission(perm.id, {
-                label: perm.label, groupId: perm.groupId,
+                label: perm.label, description: perm.description,
+                parentPermissionId: perm.parentPermissionId, groupId: perm.groupId,
                 endpoint: perm.endpoint, method: perm.method,
                 serviceName: perm.serviceName, accessLabel: perm.accessLabel,
                 status: perm.status,
-              });
+              }, editPerm.updatedAt);
             }
           } else {
             await addPermission(perm);
@@ -334,7 +343,7 @@ export function PermissionListPage() {
       {deleteId && (
         <SConfirmModal
           title="Delete Permission"
-          message={`Are you sure you want to delete "${flatPermissions.find((p) => p.id === deleteId)?.label}"? This cannot be undone.`}
+          message={`Are you sure you want to delete "${flatPermissions.find((p) => p.id === deleteId.id)?.label}"? This cannot be undone.`}
           confirmLabel="Delete"
           onConfirm={() => { void handleDelete(deleteId); }}
           onClose={() => setDeleteId(null)}
