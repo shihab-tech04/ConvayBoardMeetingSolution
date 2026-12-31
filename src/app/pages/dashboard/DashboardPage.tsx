@@ -246,24 +246,24 @@ function MeetingDetailModal({ meeting, onClose, navigate, startAction }: Meeting
               )}
             </div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, flexWrap: "wrap" }}>
             {startAction && <StartMeetingCardButton action={startAction} />}
             {canJoinLiveWorkspace && (
-              <button type="button" onClick={() => { onClose(); navigate(`/meetings/${mid}/live`); }} style={{ display: "inline-flex", alignItems: "center", gap: 7, background: "var(--color-success)", color: "#fff", border: "none", borderRadius: 8, padding: "9px 18px", cursor: "pointer", fontSize: 13, fontWeight: 700 }}>
+              <button type="button" className="clw-btn clw-btn--success clw-btn--md" onClick={() => { onClose(); navigate(`/meetings/${mid}/live`); }}>
                 <Radio size={14} /> Join Live
               </button>
             )}
-            <button type="button" onClick={() => { onClose(); navigate(meetingRecordPath(mid)); }} style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "rgba(255,255,255,0.15)", color: "#fff", border: "1px solid rgba(255,255,255,0.25)", borderRadius: 8, padding: "8px 14px", cursor: "pointer", fontSize: 12, fontWeight: 500 }}>
+            <button type="button" className="clw-btn clw-btn--secondary clw-btn--sm" onClick={() => { onClose(); navigate(meetingRecordPath(mid)); }}>
               <ExternalLink size={13} /> Full Record
             </button>
-            <button type="button" aria-label="Close" onClick={onClose} style={{ width: 36, height: 36, borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(255,255,255,0.12)", border: "1px solid rgba(255,255,255,0.2)", cursor: "pointer", color: "#fff", flexShrink: 0 }}>
+            <button type="button" aria-label="Close" className="clw-btn clw-btn--ghost clw-btn--icon clw-btn--sm" onClick={onClose}>
               <X size={18} />
             </button>
           </div>
         </div>
 
         {/* Body */}
-        <div style={{ flex: 1, overflowY: "auto", padding: "28px 28px 40px" }}>
+        <div style={{ flex: 1, overflowY: "auto", padding: "clamp(14px, 3vw, 28px) clamp(14px, 3vw, 28px) 40px" }}>
           <div style={{ maxWidth: 960, margin: "0 auto" }}>
 
             {(str(m.meeting_id) || str(m.priority) || str(m.confidentiality) || str(m.purpose)) && (
@@ -571,14 +571,16 @@ function MeetingHeroCarousel({ meetings, now, navigate, getPrimaryAction, getSta
   if (total === 0) {
     return (
       <div style={{
-        display: "flex", alignItems: "center", gap: 16,
+        display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 14,
         background: "var(--color-surface)", border: "1px solid var(--color-border)",
-        borderRadius: "var(--radius-xl)", padding: "20px 22px", color: "var(--color-text-secondary)", minHeight: 220,
+        borderRadius: "var(--radius-xl)", padding: "18px 20px", color: "var(--color-text-secondary)", minHeight: 140,
       }}>
-        <Calendar size={28} strokeWidth={1.5} style={{ opacity: 0.3, flexShrink: 0 }} />
-        <div style={{ flex: 1 }}>
-          <p style={{ fontWeight: 600, color: "var(--color-text-primary)", marginBottom: 2 }}>No upcoming meetings</p>
-          <p style={{ fontSize: 13 }}>Your next scheduled meeting will appear here.</p>
+        <div style={{ display: "flex", alignItems: "center", gap: 14, flex: "1 1 200px", minWidth: 0 }}>
+          <Calendar size={26} strokeWidth={1.5} style={{ opacity: 0.35, flexShrink: 0 }} />
+          <div style={{ minWidth: 0 }}>
+            <p style={{ fontWeight: 600, color: "var(--color-text-primary)", marginBottom: 2 }}>No upcoming meetings</p>
+            <p style={{ fontSize: 13 }}>Your next scheduled meeting will appear here.</p>
+          </div>
         </div>
         <Button type="button" variant="secondary" size="sm" trailingIcon={ArrowRight} style={{ flexShrink: 0 }} onClick={() => navigate("/meetings/all-meetings")}>
           Schedule a Meeting

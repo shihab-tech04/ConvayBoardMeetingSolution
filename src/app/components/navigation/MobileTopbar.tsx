@@ -1,18 +1,20 @@
 import React from "react";
 import { useRef, useState, useEffect, startTransition } from "react";
-import { Menu, Bell } from "lucide-react";
+import { Menu, Bell, ChevronLeft } from "lucide-react";
 import { useDispatch } from "react-redux";
 import { useNavigate, useLocation } from "react-router";
 import type { AppDispatch } from "../../store/store";
 import { useSettings } from "../../hooks/useSettings";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useNotificationsState } from "../../hooks/useNotificationsState";
+import { useBreadcrumbs } from "../../hooks/useBreadcrumbs";
 import { notificationDestinationPath } from "../../services/supabase/convayNotifications";
 import { setAssessmentYear } from "../../store/settingsSlice";
 import { ASSESSMENT_YEARS } from "../../data/navigation";
 import { NotificationDropdown } from "../dropdowns/NotificationDropdown";
 import { UserProfileDropdown } from "../dropdowns/UserProfileDropdown";
 import { AppSelectField } from "../forms/AppSelectField";
+import { resolveMobileHeaderMeta } from "./mobileNavHelpers";
 
 interface MobileTopbarProps {
   onMenuToggle: () => void;
@@ -27,7 +29,9 @@ export function MobileTopbar({ onMenuToggle, onSignOut }: MobileTopbarProps) {
 
   const { assessmentYear } = useSettings();
   const currentUser = useCurrentUser();
+  const { breadcrumbs } = useBreadcrumbs();
   const { notifications, unreadCount, markRead, markAllRead, loading, error, reload } = useNotificationsState();
+  const headerMeta = resolveMobileHeaderMeta(breadcrumbs, pathname);
 
   const [notificationPanelOpen, setNotificationPanelOpen] = useState(false);
   const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
@@ -52,18 +56,42 @@ export function MobileTopbar({ onMenuToggle, onSignOut }: MobileTopbarProps) {
 
   return (
     <header className="mobile-topbar">
-      {/* Left: Hamburger */}
-      <button
-        type="button"
-        onClick={onMenuToggle}
-        className="mobile-topbar__menu-btn"
-        aria-label="Toggle navigation"
-      >
-        <Menu size={20} strokeWidth={1.75} aria-hidden="true" />
-      </button>
+      {/* Left: Back button on detail screens, or tablet-only hamburger (phones use Bottom Tab Bar Menu) */}
+      <div className="mobile-topbar__left">
+        {headerMeta.showBack ? (
+          <button
+            type="button"
+            onClick={() => {
+              if (headerMeta.backPath) {
+                startTransition(() => navigate(headerMeta.backPath!));
+              } else {
+                navigate(-1);
+              }
+            }}
+            className="mobile-topbar__back-btn"
+            aria-label="Go back"
+          >
+            <ChevronLeft size={21} strokeWidth={2} aria-hidden="true" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onMenuToggle}
+            className="mobile-topbar__menu-btn mobile-topbar__menu-btn--tablet-only"
+            aria-label="Toggle navigation"
+          >
+            <Menu size={20} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        )}
 
-      {/* Center: System name or FY selector */}
-      <div className="mobile-topbar__center">
+        {/* Phone (<768px): native left-aligned route title */}
+        <div className="mobile-topbar__mobile-title-wrap">
+          <h1 className="mobile-topbar__mobile-title">{headerMeta.title}</h1>
+        </div>
+      </div>
+
+      {/* Tablet (768px–1023px): Center system name or FY selector */}
+      <div className="mobile-topbar__center mobile-topbar__center--tablet-only">
         {!isHomePage ? (
           <div className="mobile-topbar__assessment-year-wrapper">
             <AppSelectField
@@ -94,7 +122,7 @@ export function MobileTopbar({ onMenuToggle, onSignOut }: MobileTopbarProps) {
                 : "Notifications"
             }
           >
-            <Bell size={18} strokeWidth={1.75} className="mobile-topbar__notification-button-icon" aria-hidden="true" />
+            <Bell size={19} strokeWidth={1.75} className="mobile-topbar__notification-button-icon" aria-hidden="true" />
             {unreadCount > 0 && (
               unreadCount > 9 ? (
                 <p className="mobile-topbar__notification-badge">

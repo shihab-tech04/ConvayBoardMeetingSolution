@@ -104,6 +104,7 @@
   gap: 24px;
   width: 100%;
   max-width: 1240px;
+  min-width: 0;
 }
 
 /* ── Left column ─────────────────────────────────────────────────────────── */
@@ -111,6 +112,8 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Camera well */
@@ -525,16 +528,20 @@
 @media (max-width: 620px) {
   .meeting-prejoin__layout {
     align-items: flex-start;
-    padding: 16px;
+    padding: 12px;
+    width: 100%;
+    overflow-x: hidden;
   }
 
   .meeting-prejoin__grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
+    width: 100%;
+    min-width: 0;
   }
 
   .meeting-prejoin__header-inner {
-    padding: 10px 16px;
+    padding: 10px 12px;
   }
 
   .meeting-prejoin__header-label {
@@ -542,15 +549,36 @@
   }
 
   .meeting-prejoin__camera-well {
-    min-height: 200px;
-    aspect-ratio: 16 / 9;
+    min-height: 240px;
+    aspect-ratio: 4 / 3;
     flex: unset;
+    width: 100%;
+    padding-bottom: 68px;
+  }
+
+  .meeting-prejoin__avatar-state {
+    gap: 8px;
+  }
+
+  .meeting-prejoin__avatar {
+    width: 72px;
+    height: 72px;
+  }
+
+  .meeting-prejoin__camera-off-label {
+    font-size: 12.5px;
   }
 
   .meeting-prejoin__alert {
     top: auto;
-    bottom: 74px;
-    width: calc(100% - 32px);
+    bottom: 70px;
+    width: calc(100% - 24px);
+  }
+
+  .meeting-prejoin__device-controls {
+    bottom: 14px;
+    padding: 6px 10px;
+    gap: 10px;
   }
 
   .meeting-prejoin__dev-btn {
@@ -559,21 +587,51 @@
   }
 
   .meeting-prejoin__readiness-tray {
-    padding: 12px 14px;
-    min-height: 60px;
+    padding: 10px 12px;
+    min-height: auto;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    align-items: start;
+  }
+
+  .meeting-prejoin__tray-sep {
+    display: none;
+  }
+
+  .meeting-prejoin__tray-item {
+    min-width: 0;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .meeting-prejoin__tray-info {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .meeting-prejoin__tray-label,
+  .meeting-prejoin__tray-state {
+    white-space: normal;
+    word-break: break-word;
+    font-size: 0.72rem;
+    line-height: 1.25;
   }
 
   .meeting-prejoin__card {
-    padding: 18px 20px;
+    padding: 16px;
     height: auto;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .meeting-prejoin__details-grid {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .meeting-prejoin__actions {
     margin-top: 0;
-    padding-top: 16px;
+    padding-top: 12px;
   }
 }

@@ -179,7 +179,7 @@ describe("UI closure: Voting gates, scoped analytics, appearance modal, and comp
       expect(btn.getAttribute("type")).toBe("button");
     }
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Chairperson casting vote" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Chairperson casting vote (policy not configured)" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "For" }));
     expect(mState.votingExecute).toHaveBeenCalledWith(expect.objectContaining({ action: "cast", choice: "For" }));
   });

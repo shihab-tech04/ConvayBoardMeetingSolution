@@ -260,13 +260,8 @@ function UnsupportedViewer({
           type="button"
           onClick={() => { void handleDownload(); }}
           disabled={downloading}
-          style={{
-            marginTop: "1.25rem", display: "inline-flex", alignItems: "center",
-            gap: 6, padding: "9px 20px", borderRadius: 8,
-            border: "1px solid var(--color-border)", background: "var(--color-card)",
-            cursor: "pointer", fontSize: "0.85rem", fontWeight: 500,
-            color: "var(--color-foreground)",
-          }}
+          className="app-btn app-btn--secondary app-btn--md"
+          style={{ marginTop: "1.25rem" }}
         >
           <Download size={14} strokeWidth={1.75} />
           Download to open locally

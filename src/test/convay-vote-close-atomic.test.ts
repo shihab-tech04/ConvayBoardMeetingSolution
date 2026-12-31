@@ -36,6 +36,6 @@ describe("Live vote close: SQL and UI consistency", () => {
   });
   it("disables Close and Cancel during a pending atomic transaction", () => {
     expect(source).toContain('disabled={closingVoteBusy}');
-    expect(source).toContain('closingVoteBusy ? "Saving vote…" : "Close Vote"');
+    expect(source).toContain('closingVoteBusy ? "Saving…" : "Close Vote"');
   });
 });

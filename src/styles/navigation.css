@@ -467,31 +467,73 @@
 
 /* ── Mobile Topbar & Drawer ───────────────────────────────────────────────── */
 .mobile-topbar {
-  height: 3.5rem;
+  min-height: 3.5rem;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 0.75rem;
-  background: var(--color-surface);
+  padding-top: env(safe-area-inset-top, 0px);
+  background: color-mix(in srgb, var(--color-surface) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--color-border);
   gap: 0.5rem;
+  z-index: 25;
+}
+
+.mobile-topbar__left {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .mobile-topbar__menu-btn,
+.mobile-topbar__back-btn,
 .mobile-topbar__notification-button,
 .mobile-topbar__profile-button {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
+  width: 2.5rem;
+  height: 2.5rem;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text-primary);
   cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--duration-fast) var(--ease-standard), transform 0.1s ease;
+}
+
+.mobile-topbar__menu-btn:active,
+.mobile-topbar__back-btn:active,
+.mobile-topbar__notification-button:active,
+.mobile-topbar__profile-button:active {
+  background: var(--color-surface-hover);
+  transform: scale(0.95);
+}
+
+.mobile-topbar__mobile-title-wrap {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  padding-left: 0.125rem;
+}
+
+.mobile-topbar__mobile-title {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mobile-topbar__center {
@@ -515,6 +557,25 @@
   display: flex;
   align-items: center;
   gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+/* On phones (<768px): Bottom tab bar owns Menu, so hide tablet-only hamburger & center FY selector */
+@media (max-width: 767px) {
+  .mobile-topbar__menu-btn--tablet-only,
+  .mobile-topbar__center--tablet-only {
+    display: none;
+  }
+}
+
+/* On tablets (768px–1023px): Bottom tab bar is hidden, show hamburger + center title/FY */
+@media (min-width: 768px) {
+  .mobile-topbar__left {
+    flex: 0 0 auto;
+  }
+  .mobile-topbar__mobile-title-wrap {
+    display: none;
+  }
 }
 
 .mobile-topbar__notification-wrapper,
@@ -743,6 +804,142 @@
 @media (max-width: 1023px) {
   .breadcrumb-bar {
     padding: 0.375rem 1rem;
+  }
+}
+
+/* Hide desktop breadcrumb bar on phones (<768px) — native MobileTopbar + MobileSubNavStrip handle navigation */
+@media (max-width: 767px) {
+  .breadcrumb-bar {
+    display: none;
+  }
+}
+
+/* ── Native Mobile Horizontal Sub-Navigation Strip (< 768px) ──────────────── */
+.mobile-subnav-strip {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .mobile-subnav-strip {
+    display: block;
+    flex-shrink: 0;
+    background: var(--color-surface);
+    border-bottom: 1px solid var(--color-border-subtle);
+    padding: 0.4375rem 0.75rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .mobile-subnav-strip::-webkit-scrollbar {
+    display: none;
+  }
+  .mobile-subnav-strip__track {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 100%;
+  }
+  .mobile-subnav-strip__pill {
+    flex: 0 0 auto;
+    min-height: 2rem;
+    padding: 0.3125rem 0.75rem;
+    border-radius: 9999px;
+    border: 1px solid var(--color-border);
+    background: var(--color-surface-secondary);
+    color: var(--color-text-secondary);
+    font-size: 0.78125rem;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color var(--duration-fast) var(--ease-standard),
+                color var(--duration-fast) var(--ease-standard),
+                border-color var(--duration-fast) var(--ease-standard);
+  }
+  .mobile-subnav-strip__pill.is-active {
+    background: var(--color-primary);
+    border-color: var(--color-primary);
+    color: var(--color-text-on-primary);
+    font-weight: 600;
+    box-shadow: 0 2px 6px var(--color-primary-alpha-20);
+  }
+}
+
+/* ── Native Mobile Fixed Bottom Tab Bar (< 768px) ─────────────────────────── */
+.mobile-bottom-nav {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .mobile-bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 45;
+    display: flex;
+    align-items: stretch;
+    justify-content: space-around;
+    padding: 0.375rem 0.25rem calc(0.375rem + env(safe-area-inset-bottom, 0px));
+    background: color-mix(in srgb, var(--color-surface) 94%, transparent);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-top: 1px solid var(--color-border);
+    box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.06);
+  }
+
+  .mobile-bottom-nav__item {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 48px;
+    padding: 0.1875rem 0.125rem;
+    border: none;
+    background: transparent;
+    color: var(--color-text-secondary);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.1875rem;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: color var(--duration-fast) var(--ease-standard), transform 0.1s ease;
+  }
+
+  .mobile-bottom-nav__item:active {
+    transform: scale(0.94);
+  }
+
+  .mobile-bottom-nav__icon-wrap {
+    width: 3rem;
+    height: 1.875rem;
+    border-radius: 9999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
+  }
+
+  .mobile-bottom-nav__item.is-active {
+    color: var(--color-primary);
+  }
+
+  .mobile-bottom-nav__item.is-active .mobile-bottom-nav__icon-wrap {
+    background: var(--color-primary-alpha-12);
+    color: var(--color-primary);
+  }
+
+  .mobile-bottom-nav__label {
+    font-size: 0.6875rem;
+    font-weight: 500;
+    line-height: 1.1;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mobile-bottom-nav__item.is-active .mobile-bottom-nav__label {
+    font-weight: 700;
   }
 }
 

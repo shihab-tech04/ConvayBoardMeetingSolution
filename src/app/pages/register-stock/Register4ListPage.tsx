@@ -23,7 +23,7 @@ import {
   type AgendaSubmission,
 } from "../../data/boardMeetingData";
 import { useBmsUserRegistry } from "../../data/bmsUsers";
-import { useAccessSnapshot, hasAccess } from "../../services/supabase/convayAccess";
+import { useAccessSnapshot, hasAccess, reloadAccessSnapshot } from "../../services/supabase/convayAccess";
 import { AgendaFormModal } from "../../components/agenda/AgendaFormModal";
 import { AgendaDecisionContextDetails } from "../../components/agenda/AgendaDecisionContextDetails";
 import { AgendaReviewDocuments } from "../../components/agenda/AgendaReviewDocuments";
@@ -510,6 +510,7 @@ export function Register4ListPage({
     offset: number;
     error?: string;
     scopeKey: string;
+    requestKey?: string;
   }>({
     status: "idle",
     rows: [],
@@ -562,6 +563,10 @@ export function Register4ListPage({
   );
   const rawDraftListQuery = (activeView === "mine" ? approvalSearch : allSearch).trim().slice(0, 180);
   const activeDraftListPage = activeView === "mine" ? approvalPage : allPage;
+  const draftRequestKey = JSON.stringify([draftListScopeKey, activeView, rawDraftListQuery, activeDraftListPage, draftListReloadTick]);
+  // A new search/page/scope is unresolved even before its debounced request starts.
+  const draftRequestCurrent = authoritativeDraftState.scopeKey === draftListScopeKey &&
+    authoritativeDraftState.requestKey === draftRequestKey;
 
   useEffect(() => {
     draftListSeqRef.current += 1;
@@ -587,7 +592,7 @@ export function Register4ListPage({
     const runFetch = () => {
       setAuthoritativeDraftState((prev) =>
         prev.scopeKey === draftListScopeKey
-          ? { ...prev, status: "loading", error: undefined }
+          ? { ...prev, status: "loading", error: undefined, requestKey: draftRequestKey }
           : {
               status: "loading",
               rows: [],
@@ -595,6 +600,7 @@ export function Register4ListPage({
               limit: PER_PAGE,
               offset,
               scopeKey: draftListScopeKey,
+              requestKey: draftRequestKey,
             },
       );
       void fetchAuthoritativeDraftList({
@@ -615,6 +621,7 @@ export function Register4ListPage({
             limit: result.limit,
             offset: result.offset,
             scopeKey: draftListScopeKey,
+            requestKey: draftRequestKey,
           });
         } else {
           setAuthoritativeDraftState({
@@ -625,6 +632,7 @@ export function Register4ListPage({
             offset,
             error: result.error,
             scopeKey: draftListScopeKey,
+            requestKey: draftRequestKey,
           });
         }
       });
@@ -647,6 +655,7 @@ export function Register4ListPage({
     draftListEnabled,
     draftListReloadTick,
     draftListScopeKey,
+    draftRequestKey,
     rawDraftListQuery,
   ]);
 
@@ -1708,6 +1717,40 @@ export function Register4ListPage({
     draftListEnabled,
   ]);
 
+  // Never present unknown or partially read results as an authoritative empty register.
+  const registerSourceError = Boolean(access.error || registry.error);
+  const registerSourceLoading = !access.loaded || Boolean(registry.loading);
+  const scopedSourceError = scopedRegisterEnabled && scopedRegister.key === scopedRegisterKey &&
+    scopedRegister.status === "error";
+  const scopedSourceLoading = !studio.backendCapabilities.probed ||
+    (scopedRegisterEnabled && (scopedRegister.key !== scopedRegisterKey ||
+      scopedRegister.status === "idle" || scopedRegister.status === "loading"));
+  const needsDraftList = draftListEnabled && (activeView === "all" || activeView === "mine");
+  const draftSourceError = needsDraftList && draftRequestCurrent &&
+    ["error", "forbidden", "unavailable"].includes(authoritativeDraftState.status);
+  const draftSourceLoading = needsDraftList && (!draftRequestCurrent ||
+    authoritativeDraftState.status === "idle" || authoritativeDraftState.status === "loading");
+  const baseRegisterReady = !registerSourceError && !registerSourceLoading &&
+    !scopedSourceError && !scopedSourceLoading;
+  const registerError = registerSourceError || (activeView !== "temp" && (scopedSourceError || draftSourceError));
+  const registerLoading = !registerError && (registerSourceLoading ||
+    (activeView !== "temp" && (scopedSourceLoading || draftSourceLoading)));
+  // If an additional RPC fails, already-authorized rows remain usable.
+  // An empty table is only a valid result when every required source succeeds.
+  const registerTableState = (visibleRows: readonly TableRow[]) => ({
+    loading: registerLoading,
+    error: registerError && (registerSourceError || visibleRows.length === 0) ? (locale === "bn" ? "এজেন্ডার তালিকা লোড করা যায়নি।" : "Agenda data could not be loaded.") : undefined,
+    hideCount: registerLoading || registerError,
+    loadingLabel: locale === "bn" ? "লোড হচ্ছে…" : "Loading…",
+    onRetry: access.error ? () => { void reloadAccessSnapshot().catch(() => undefined); } : undefined,
+  });
+  // The draft RPC total is search-specific. Do not apply filtered or stale
+  // totals to global KPI cards or other tabs.
+  const globalDraftTotalKnown = !draftListEnabled ||
+    (needsDraftList && draftRequestCurrent && authoritativeDraftState.status === "ready" && !rawDraftListQuery);
+  const parentTotalsReady = baseRegisterReady && globalDraftTotalKnown;
+  const globalDraftTotal = draftListEnabled && globalDraftTotalKnown ? authoritativeDraftState.total : 0;
+
   // ── KPIs (derived strictly from authorized rows) ──────────────────────────
 
   const totalChildCount = nonAuthoritativeRegistryParentEntries.reduce(
@@ -1718,10 +1761,10 @@ export function Register4ListPage({
   const approvedCount = parentRows.filter(row => row.approval_status === "Approved").length;
 
   const kpis: KpiDef[] = [
-    { label: "Parent Agendas", value: String(parentRows.length + (draftListEnabled && authoritativeDraftState.status === "ready" ? authoritativeDraftState.total : 0)), tone: "primary" },
-    { label: "Child Agendas",  value: String(totalChildCount),     tone: "neutral" },
-    { label: "Pending Approval", value: String(pendingCount),      tone: "warning" },
-    { label: "Approved",       value: String(approvedCount),       tone: "success" },
+    { label: "Parent Agendas", value: parentTotalsReady ? String(parentRows.length + globalDraftTotal) : "—", tone: "primary" },
+    { label: "Child Agendas",  value: parentTotalsReady ? String(totalChildCount) : "—",     tone: "neutral" },
+    { label: "Pending Approval", value: baseRegisterReady ? String(pendingCount) : "—",      tone: "warning" },
+    { label: "Approved",       value: baseRegisterReady ? String(approvedCount) : "—",       tone: "success" },
   ];
 
   // ── Parent table columns ──────────────────────────────────────────────────
@@ -2277,7 +2320,7 @@ export function Register4ListPage({
         {/* Agenda Summary */}
         <div className="detail-section">
           <h3 className="detail-section__head detail-section__head--static">Agenda Summary</h3>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px 16px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 140px), 1fr))", gap: "8px 16px" }}>
             {[
               ["Child Agendas", children.length],
               ["Total Duration", formatMinutes(totalMin)],
@@ -2517,16 +2560,13 @@ export function Register4ListPage({
     return items.length > 0 ? items : undefined;
   })();
 
-  const authoritativeDraftTabAdd =
-    draftListEnabled && authoritativeDraftState.status === "ready" ? authoritativeDraftState.total : 0;
-
   const tabs = [
-    { id: "all",          label: copy.tabs.all,               count: parentRows.length + authoritativeDraftTabAdd },
-    { id: "mine",         label: copy.tabs.mine,              count: myRows.length + authoritativeDraftTabAdd },
-    { id: "pending_mine", label: copy.tabs.pendingMyApproval, count: pendingMineRows.length },
-    { id: "cc",           label: copy.tabs.ccShared,          count: ccRows.length },
-    { id: "temp",         label: copy.tabs.temp,              count: tempRows.length },
-    { id: "archived",     label: copy.tabs.archived,          count: archivedRows.length },
+    { id: "all",          label: copy.tabs.all,               count: parentTotalsReady ? parentRows.length + globalDraftTotal : undefined },
+    { id: "mine",         label: copy.tabs.mine,              count: parentTotalsReady ? myRows.length + globalDraftTotal : undefined },
+    { id: "pending_mine", label: copy.tabs.pendingMyApproval, count: baseRegisterReady ? pendingMineRows.length : undefined },
+    { id: "cc",           label: copy.tabs.ccShared,          count: baseRegisterReady ? ccRows.length : undefined },
+    { id: "temp",         label: copy.tabs.temp,              count: !registerSourceError && !registerSourceLoading ? tempRows.length : undefined },
+    { id: "archived",     label: copy.tabs.archived,          count: baseRegisterReady ? archivedRows.length : undefined },
   ];
 
   const previewDoc = studio.previewTarget
@@ -2623,7 +2663,7 @@ export function Register4ListPage({
           </div>
         )}
 
-        {draftListEnabled &&
+        {draftListEnabled && draftRequestCurrent &&
           (activeView === "all" || activeView === "mine") &&
           (authoritativeDraftState.status === "forbidden" ||
             authoritativeDraftState.status === "error" ||
@@ -2673,6 +2713,7 @@ export function Register4ListPage({
         {activeView === "all" && (
           <div style={{ padding: "16px 24px 0" }}>
             <UnifiedDataTable
+              {...registerTableState(paginatedAllRows)}
               title={copy.tabs.all}
               countLabel="parent agendas"
               totalCount={allTableTotalCount}
@@ -2710,6 +2751,7 @@ export function Register4ListPage({
         {(activeView === "mine" || activeView === "pending_mine" || activeView === "cc" || activeView === "archived") && (
           <div style={{ padding: "16px 24px 0" }}>
             <UnifiedDataTable
+              {...registerTableState(paginatedScopedRows)}
               title={
                 activeView === "mine"
                   ? copy.tabs.mine
@@ -2749,6 +2791,7 @@ export function Register4ListPage({
         {activeView === "temp" && (
           <div style={{ padding: "16px 24px 0" }}>
             <UnifiedDataTable
+              {...registerTableState(tempRows)}
               title={copy.tabs.temp}
               countLabel="agendas"
               totalCount={tempRows.length}
@@ -2808,7 +2851,7 @@ export function Register4ListPage({
               activeTab={activeView}
               onTabChange={(id) => setActiveView(id as View)}
             />
-            {!isDesktop && tempRows.length > 0 && (
+            {!registerError && !registerLoading && !isDesktop && tempRows.length > 0 && (
               <div
                 data-testid="temp-mobile-promote-actions"
                 style={{

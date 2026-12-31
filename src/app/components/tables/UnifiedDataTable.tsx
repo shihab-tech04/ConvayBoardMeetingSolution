@@ -75,6 +75,9 @@ export interface UnifiedDataTableProps {
 
   // States
   loading?: boolean;
+  /** Hide the numeric count when the underlying result is not yet known. */
+  hideCount?: boolean;
+  loadingLabel?: string;
   error?: string;
   onRetry?: () => void;
   emptyLabel?: string;
@@ -130,6 +133,8 @@ export function UnifiedDataTable({
   perPage = 10,
   onPageChange,
   loading,
+  hideCount,
+  loadingLabel = "Loading…",
   error,
   onRetry,
   emptyLabel,
@@ -182,7 +187,7 @@ export function UnifiedDataTable({
           <div className="udt__toolbar-left">
             <span className="udt__title">{title}</span>
             <span className="udt__count-badge" aria-live="polite" aria-atomic="true">
-              {totalCount} {effectiveLabel}
+              {hideCount ? "—" : `${totalCount} ${effectiveLabel}`}
             </span>
           </div>
           <div className="udt__toolbar-right">
@@ -272,7 +277,7 @@ export function UnifiedDataTable({
       <div className="udt__body">
         {loading ? (
           <div className="udt__state" role="status" aria-live="polite">
-            <span className="udt__state-text">Loading…</span>
+            <span className="udt__state-text">{loadingLabel}</span>
           </div>
         ) : error ? (
           <div className="udt__state">

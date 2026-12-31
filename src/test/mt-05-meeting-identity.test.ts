@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeMeetingIdentity, validateMeetingIdentity } from "../app/pages/return-register/meetingIdentity";
+import { meetingGovernanceReference, normalizeMeetingIdentity, validateMeetingIdentity } from "../app/pages/return-register/meetingIdentity";
 
 describe("MT-05 meeting identity", () => {
   it("normalizes title, meeting type, and governance body into the SQL identity fields", () => {
@@ -15,6 +15,15 @@ describe("MT-05 meeting identity", () => {
       committee: "Board of Directors",
     });
     expect(validateMeetingIdentity(identity)).toEqual([]);
+  });
+
+  it("writes the same canonical board ID for the meeting and Studio binding guard", () => {
+    expect(meetingGovernanceReference("  GB-canonical-qa  ")).toEqual({
+      committee: "GB-canonical-qa",
+      governance_body_id: "GB-canonical-qa",
+    });
+    // Incomplete drafts must not invent a governance association.
+    expect(meetingGovernanceReference(undefined)).toEqual({ committee: "", governance_body_id: "" });
   });
 
   it("blocks each missing identity field before the record is written", () => {

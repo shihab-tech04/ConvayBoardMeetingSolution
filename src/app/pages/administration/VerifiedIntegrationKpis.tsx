@@ -33,7 +33,7 @@ export function VerifiedIntegrationKpis({ read, onRetry }: VerifiedIntegrationKp
   if (result.state === "error") {
     return <div role="alert" style={{ marginBottom: "1rem", color: "var(--muted-foreground)" }}>
       Integration connection status is unavailable.
-      {onRetry && <button type="button" onClick={onRetry} style={{ marginLeft: "0.75rem", color: "var(--primary)", background: "transparent", border: "none", cursor: "pointer", textDecoration: "underline" }}>Retry</button>}
+      {onRetry && <button type="button" onClick={onRetry} className="app-btn app-btn--tertiary app-btn--xs" style={{ marginLeft: "0.5rem" }}>Retry</button>}
     </div>;
   }
 

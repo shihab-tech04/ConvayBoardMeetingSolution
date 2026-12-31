@@ -184,7 +184,7 @@ export function IntegrationsPage() {
   const hasActiveFilters = activeCategory !== "All" || activeStatus !== "All" || search.trim().length > 0;
 
   return (
-    <div style={{ minHeight: "100vh", background: "var(--background)", color: "var(--foreground)" }}>
+    <div style={{ minHeight: "100dvh", background: "var(--background)", color: "var(--foreground)" }}>
 
       {/* ── Page header ─────────────────────────────────────────────────────── */}
       <div style={{ padding: "1.25rem clamp(1rem, 3vw, 2rem) 0", borderBottom: "1px solid var(--border)", background: "var(--card)" }}>
@@ -282,7 +282,7 @@ export function IntegrationsPage() {
                 )}
               </div>
             ) : (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 280px), 1fr))", gap: "1rem" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 300px), 1fr))", gap: "1rem" }}>
             {filtered.map(itg => {
               const s = STATUS_CONFIG[itg.status];
               const Icon = itg.icon;
@@ -302,28 +302,28 @@ export function IntegrationsPage() {
                   }}
                 >
                   {/* Header */}
-                  <div style={{ display: "flex", alignItems: "flex-start", gap: "0.75rem" }}>
-                    <div style={{ width: 44, height: 44, borderRadius: 10, background: "var(--muted)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                      <Icon size={22} style={{ color: "var(--primary)" }} />
-                    </div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.1rem" }}>
-                        <h3 style={{ fontSize: "0.9rem", fontWeight: 700, margin: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{itg.name}</h3>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem" }}>
+                      <div style={{ width: 42, height: 42, borderRadius: 10, background: "var(--muted)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                        <Icon size={20} style={{ color: "var(--primary)" }} />
                       </div>
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
-                        <span style={{ fontSize: "0.68rem", padding: "0.15rem 0.45rem", borderRadius: 9999, background: "var(--muted)", color: "var(--muted-foreground)", border: "1px solid var(--border)" }}>
+                      {/* Status badge */}
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem", padding: "0.2rem 0.55rem", borderRadius: 9999, background: s.bg, color: s.color, border: `1px solid ${s.border}`, fontSize: "0.68rem", fontWeight: 700, flexShrink: 0, whiteSpace: "nowrap" }}>
+                        <StatusIcon size={11} />
+                        {s.label}
+                      </span>
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <h3 style={{ fontSize: "0.94rem", fontWeight: 700, margin: 0, lineHeight: 1.3 }}>{itg.name}</h3>
+                      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "0.4rem", marginTop: "0.3rem" }}>
+                        <span style={{ fontSize: "0.68rem", padding: "0.15rem 0.5rem", borderRadius: 9999, background: "var(--muted)", color: "var(--muted-foreground)", border: "1px solid var(--border)", whiteSpace: "nowrap" }}>
                           {itg.category}
                         </span>
                         {itg.provider && (
-                          <span style={{ fontSize: "0.68rem", color: "var(--muted-foreground)" }}>{itg.provider}</span>
+                          <span style={{ fontSize: "0.7rem", color: "var(--muted-foreground)", whiteSpace: "nowrap" }}>{itg.provider}</span>
                         )}
                       </div>
                     </div>
-                    {/* Status badge */}
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem", padding: "0.2rem 0.55rem", borderRadius: 9999, background: s.bg, color: s.color, border: `1px solid ${s.border}`, fontSize: "0.68rem", fontWeight: 700, flexShrink: 0 }}>
-                      <StatusIcon size={11} />
-                      {s.label}
-                    </span>
                   </div>
 
                   {/* Description */}
@@ -347,21 +347,23 @@ export function IntegrationsPage() {
 
                   {/* Actions */}
                   {itg.status !== "Unverified" && (
-                    <div style={{ display: "flex", gap: "0.5rem", borderTop: "1px solid var(--border)", paddingTop: "0.75rem", marginTop: "auto" }}>
+                    <div style={{ display: "flex", gap: "0.5rem", borderTop: "1px solid var(--border)", paddingTop: "0.75rem", marginTop: "auto", flexWrap: "wrap" }}>
                     {itg.status === "Connected" && (
                       <>
                         <button
                           type="button"
                           onClick={refresh}
-                          style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: "0.35rem", padding: "0.4rem 0.6rem", borderRadius: 7, background: "var(--muted)", border: "1px solid var(--border)", color: "var(--foreground)", fontSize: "0.75rem", fontWeight: 600, cursor: "pointer" }}
+                          className="app-btn app-btn--secondary app-btn--xs"
+                          style={{ flex: 1 }}
                         >
                           <RefreshCw size={13} /> Refresh Status
                         </button>
                         <button
                           type="button"
                           disabled
-                        title="This provider operation is not configured"
-                          style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: "0.35rem", padding: "0.4rem 0.6rem", borderRadius: 7, background: "var(--muted)", border: "1px solid var(--border)", color: "var(--foreground)", fontSize: "0.75rem", fontWeight: 600, cursor: "pointer" }}
+                          title="This provider operation is not configured"
+                          className="app-btn app-btn--secondary app-btn--xs"
+                          style={{ flex: 1 }}
                         >
                           <Settings size={13} /> Configure
                         </button>
@@ -372,7 +374,8 @@ export function IntegrationsPage() {
                         type="button"
                         disabled
                         title="This provider operation is not configured"
-                        style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: "0.35rem", padding: "0.4rem 0.6rem", borderRadius: 7, background: "var(--primary)", border: "none", color: "#fff", fontSize: "0.75rem", fontWeight: 600, cursor: "pointer" }}
+                        className="app-btn app-btn--primary app-btn--xs"
+                        style={{ flex: 1 }}
                       >
                         <Link2 size={13} /> Connect
                       </button>
@@ -382,15 +385,17 @@ export function IntegrationsPage() {
                         <button
                           type="button"
                           onClick={refresh}
-                          style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: "0.35rem", padding: "0.4rem 0.6rem", borderRadius: 7, background: "#7f1d1d22", border: "1px solid #ef444444", color: "#ef4444", fontSize: "0.75rem", fontWeight: 600, cursor: "pointer" }}
+                          className="app-btn app-btn--destructive-subtle app-btn--xs"
+                          style={{ flex: 1 }}
                         >
                           <RefreshCw size={13} /> Refresh Status
                         </button>
                         <button
                           type="button"
                           disabled
-                        title="This provider operation is not configured"
-                          style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: "0.35rem", padding: "0.4rem 0.6rem", borderRadius: 7, background: "var(--muted)", border: "1px solid var(--border)", color: "var(--foreground)", fontSize: "0.75rem", fontWeight: 600, cursor: "pointer" }}
+                          title="This provider operation is not configured"
+                          className="app-btn app-btn--secondary app-btn--xs"
+                          style={{ flex: 1 }}
                         >
                           <Settings size={13} /> Diagnose
                         </button>
@@ -401,7 +406,8 @@ export function IntegrationsPage() {
                         type="button"
                         disabled
                         title="This provider operation is not configured"
-                        style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: "0.35rem", padding: "0.4rem 0.6rem", borderRadius: 7, background: "#78350f22", border: "1px solid #f59e0b44", color: "#f59e0b", fontSize: "0.75rem", fontWeight: 600, cursor: "pointer" }}
+                        className="app-btn app-btn--secondary app-btn--xs"
+                        style={{ flex: 1, color: "var(--color-warning, #f59e0b)", borderColor: "rgba(245, 158, 11, 0.4)" }}
                       >
                         <Settings size={13} /> Setup Integration
                       </button>
@@ -410,7 +416,7 @@ export function IntegrationsPage() {
                       type="button"
                       disabled
                       aria-label="Documentation unavailable"
-                      style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "0.4rem 0.6rem", borderRadius: 7, background: "var(--muted)", border: "1px solid var(--border)", color: "var(--muted-foreground)", fontSize: "0.75rem", cursor: "pointer" }}
+                      className="app-icon-btn app-icon-btn--xs app-icon-btn--default"
                       title="Provider documentation is not configured"
                     >
                       <ExternalLink size={13} />
