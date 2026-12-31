@@ -38,6 +38,9 @@ for member_id,body_role in ((a["id"],"chair"),(pt_secretary["id"],"secretary"),(
     })
     assert added["changed_body_id"]==pt_body
 
+# Governance memberships are effective from the disposable database's current
+# date. A frozen calendar date makes the real Auth lane fail on later reruns.
+pt_meeting_day=sql("SELECT (current_date + 1)::text;",tuples=True)
 pt_meeting="local-pt-invitation-"+rid()
 pt_link_ids={a["id"]:"local-pt-link-"+rid(),pt_secretary["id"]:"local-pt-link-"+rid(),legacy["id"]:"local-pt-link-"+rid()}
 pt_participant_ids={uid:"local-pt-participant-"+rid() for uid in pt_link_ids}
@@ -46,7 +49,7 @@ pt_request=rid()
 pt_source=json.dumps([{"type":"quorum","source_id":pt_body,"source_label":"Local Participant Acceptance Board"}],separators=(",",":"))
 pt_meeting_payload={
     "id":pt_meeting,"meeting_id":pt_meeting,"meeting_title":"Participant acceptance fixture",
-    "committee":pt_body,"approval_status":"Pending Approval","meeting_date":"2026-12-28",
+    "committee":pt_body,"approval_status":"Pending Approval","meeting_date":pt_meeting_day,
     "allow_proxy_attendance":True,
     "start_time":"10:00","end_time":"11:00","time_zone":"Asia/Dhaka",
     "organizer_user_id":legacy["id"],"secretary_user_id":pt_secretary["id"],
@@ -125,7 +128,8 @@ def individual_governance_draft(chair_id):
     return draft_id,original_chair_link
 
 eligible_id,eligible_link=individual_governance_draft(a["id"])
-assert rpc("convay_schedule_meeting",at,{"p_record_id":eligible_id})["approval_status"]=="Scheduled"
+eligible_scheduled=rpc("convay_schedule_meeting",at,{"p_record_id":eligible_id},expected=(200,400,403))
+assert eligible_scheduled.get("approval_status")=="Scheduled", "C15 eligible roster scheduling: "+str(eligible_scheduled.get("message","no detail"))
 eligible_stored=call("/rest/v1/convay_entity_records?entity_key=eq.bms.meetingParticipantLinks&record_id=eq."+eligible_link,at)[0]["payload"]
 assert eligible_stored["selection_source_type"]=="individual"
 assert json.loads(eligible_stored["selection_sources_json"])==[{
@@ -212,7 +216,7 @@ assert alt_participant["quorum_eligible"]=="Yes" and alt_participant["voting_eli
 assert alt_rsvp["rsvp_id"]==alt_rsvp["id"] and alt_rsvp["participant_id"]==alt_id and alt_rsvp["response"]=="Pending"
 assert orig_rsvp["response"]==orig_participant["rsvp_status"]=="Pending" and orig_rsvp["proxy_nominee"]=="Local Participant Alternate"
 assert orig_rsvp["proxy_assignment_request_id"]==alt_request
-assert alt_participant["alternate_effective_meeting_id"]==pt_meeting and alt_participant["alternate_effective_meeting_date"]=="2026-12-28"
+assert alt_participant["alternate_effective_meeting_id"]==pt_meeting and alt_participant["alternate_effective_meeting_date"]==pt_meeting_day
 sql("INSERT INTO convay_private.meeting_invitation_adapters(provider_key,enabled) VALUES ('local-fixture',true);")
 
 # A member without allow_proxy cannot create a second representation.
