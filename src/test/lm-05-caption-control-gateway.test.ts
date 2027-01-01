@@ -48,3 +48,83 @@ describe("LM-05 trusted edge caption ingress",()=>{
   expect(await result.json()).toEqual({...ctx,allowed:true,leaseSeconds:2});
  });
 });
+
+import {createCaptionDispatchPollHandler,parseCaptionWork,selectExactCaptionDispatch,verifyCaptionWorkerJob,type CaptionDispatchDeps,type CaptionWork,type DispatchEvidence} from "../../supabase/functions/convay-caption-control/dispatch";
+describe("caption trusted dispatch and cleanup watchdog",()=>{
+ const token="synthetic-caption-dispatch-test-secret-not-real";
+ const scope={captureId:"11111111-1111-4111-8111-111111111111",roomName:"cv-room-"+"a".repeat(40),sessionId:"SES-CAPTION",language:"bn" as const};
+ const md=JSON.stringify(scope),work={...scope,action:"dispatch" as const,dispatchId:null,jobId:null};
+ const provider=(job=true):DispatchEvidence=>({id:"AD_exact",room:scope.roomName,agentName:"convay-captions",metadata:md,deleted:false,
+  jobs:job?[{id:"AJ_exact",dispatchId:"AD_exact",room:scope.roomName,agentName:"convay-captions",metadata:md}]:[]});
+ const headers={Authorization:"Bearer "+token};
+ const req=(init:RequestInit={})=>new Request("https://unit.test/caption/poll",{method:"POST",headers,...init});
+ function fixture(overrides:Partial<CaptionDispatchDeps>={}){
+  let dispatch:DispatchEvidence|undefined;let created=false;
+  const deps:CaptionDispatchDeps={
+    enabled:true,workerToken:token,
+    pending:vi.fn(async()=>[work]),purge:vi.fn(async()=>0),
+    roster:vi.fn(async()=>["cv-user-"+"b".repeat(40)]),
+    claim:vi.fn(async w=>({...scope,dispatchAllowed:w.action==="dispatch"&&!created,leaseSeconds:5,dispatchId:w.dispatchId,jobId:w.jobId})),
+    bind:vi.fn(async(s,id,job)=>({...s,dispatchId:id,jobId:job})),
+    close:vi.fn(async(w,id)=>({captureId:w.captureId,dispatchId:id,closed:true})),
+    list:vi.fn(async()=>dispatch?[dispatch]:[]),
+    create:vi.fn(async()=>{created=true;dispatch=provider();return dispatch}),
+    remove:vi.fn(async()=>{dispatch=undefined}),
+    now:()=>0,...overrides
+  };
+  return {deps,handler:createCaptionDispatchPollHandler(deps),set:(d:DispatchEvidence|undefined)=>{dispatch=d}};
+ }
+ it("denies malformed, browser and disabled poll before querying work",async()=>{
+  const f=fixture();
+  expect((await f.handler(req({headers:{Authorization:"Bearer wrong"}}))).status).toBe(403);
+  expect((await f.handler(req({headers:{...headers,Origin:"https://app.test"}}))).status).toBe(403);
+  expect((await f.handler(req({body:"{}"}))).status).toBe(400);
+  expect((await createCaptionDispatchPollHandler({...f.deps,enabled:false})(req())).status).toBe(503);
+  expect(f.deps.pending).not.toHaveBeenCalled();
+  expect(()=>parseCaptionWork({...work,providerKey:"fake"})).toThrow();
+ });
+ it("uses durable SQL claim, actual exact provider metadata and assigned job readback",async()=>{
+  const f=fixture();const res=await f.handler(req());
+  expect(res.status).toBe(200);expect(await res.json()).toEqual({attempted:1,verified:1,unverified:0,purged:0});
+  expect(f.deps.create).toHaveBeenCalledExactlyOnceWith(scope.roomName,md);
+  expect(f.deps.bind).toHaveBeenCalledWith(scope,"AD_exact","AJ_exact");
+ });
+ it("denies missing consent/roster and duplicate or foreign active dispatch before paid creation",async()=>{
+  const denied=fixture({claim:async()=>{throw Error("Denied")}});expect((await denied.handler(req())).status).toBe(207);expect(denied.deps.create).not.toHaveBeenCalled();
+  const unknown=fixture({roster:async()=>["unknown"]});expect((await unknown.handler(req())).status).toBe(207);expect(unknown.deps.create).not.toHaveBeenCalled();
+  const foreign=fixture();foreign.set({...provider(),metadata:JSON.stringify({...scope,captureId:"22222222-2222-4222-8222-222222222222"})});
+  expect((await foreign.handler(req())).status).toBe(207);expect(foreign.deps.create).not.toHaveBeenCalled();expect(foreign.deps.remove).not.toHaveBeenCalled();
+  expect(()=>selectExactCaptionDispatch([provider(),provider()],scope,null,true)).toThrow();
+ });
+ it("reconciles an uncertain claimed dispatch without sending another create",async()=>{
+  const existing:CaptionWork={...work,action:"reconcile"};
+  const f=fixture({pending:async()=>[existing],claim:async()=>({...scope,dispatchAllowed:false,leaseSeconds:5,dispatchId:null,jobId:null})});
+  f.set(provider());
+  expect((await f.handler(req())).status).toBe(200);expect(f.deps.create).not.toHaveBeenCalled();
+  expect(f.deps.bind).toHaveBeenCalledWith(scope,"AD_exact","AJ_exact");
+  f.set(undefined);expect((await f.handler(req())).status).toBe(207);expect(f.deps.create).not.toHaveBeenCalled();
+ });
+ it("worker identity needs exact provider job assignment and never trusts a requested job alias",async()=>{
+  const f=fixture();f.set(provider());
+  const command={...scope,action:"authorize" as const,jobId:"AJ_exact"};
+  await expect(verifyCaptionWorkerJob(f.deps,command)).resolves.toBeUndefined();
+  await expect(verifyCaptionWorkerJob(f.deps,{...command,jobId:"AJ_other"})).rejects.toThrow();
+  f.set(provider(false));await expect(verifyCaptionWorkerJob(f.deps,command)).rejects.toThrow();
+  f.set({...provider(),jobs:[{...provider().jobs[0],dispatchId:"AD_wrong"}]});
+  await expect(verifyCaptionWorkerJob(f.deps,command)).rejects.toThrow();
+ });
+ it("revocation or explicit stop deletes only exact bound dispatch and requires fresh deletion readback",async()=>{
+  const w:CaptionWork={...work,action:"reconcile",dispatchId:"AD_exact",jobId:"AJ_exact"};
+  const f=fixture({pending:async()=>[w],claim:async()=>{throw Error("Revoked")}});
+  f.set(provider());expect((await f.handler(req())).status).toBe(200);
+  expect(f.deps.remove).toHaveBeenCalledExactlyOnceWith(scope.roomName,"AD_exact");expect(f.deps.close).toHaveBeenCalledTimes(1);
+  const unchanged=fixture({pending:async()=>[{...w,action:"stop"}],remove:async()=>{}});unchanged.set(provider());
+  expect((await unchanged.handler(req())).status).toBe(207);expect(unchanged.deps.close).not.toHaveBeenCalled();
+  unchanged.set({...provider(),id:"AD_wrong",jobs:[]});expect((await unchanged.handler(req())).status).toBe(207);
+ });
+ it("a failed purge is unverified, and no provider start is inferred",async()=>{
+  const f=fixture({pending:async()=>[],purge:async()=>{throw Error("Offline")}});
+  const response=await f.handler(req());expect(response.status).toBe(207);
+  expect(await response.json()).toEqual({attempted:0,verified:0,unverified:0,purged:null});
+ });
+});

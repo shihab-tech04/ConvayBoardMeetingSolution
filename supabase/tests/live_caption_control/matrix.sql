@@ -4,7 +4,7 @@ language sql stable as $$select exists(select 1 from public.user_profiles where 
 do $test$
 declare a uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; ua uuid:='11111111-1111-4111-8111-111111111111'; ub uuid:='22222222-2222-4222-8222-222222222222';
 uc uuid:='33333333-3333-4333-8333-333333333333'; b uuid:='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-i uuid:='10000000-0000-4000-8000-000000000001'; seg uuid:='20000000-0000-4000-8000-000000000001';
+i uuid:='10000000-0000-4000-8000-000000000001'; pol uuid:='10000000-0000-4000-8000-000000000002'; seg uuid:='20000000-0000-4000-8000-000000000001';
 room text:='cv-room-'||substr(encode(sha256(convert_to('convay-livekit-v1:room:tenant:'||a::text||':record-A','UTF8')),'hex'),1,40);
 sp text:='cv-user-'||substr(encode(sha256(convert_to('convay-livekit-v1:user:'||ua::text,'UTF8')),'hex'),1,40);
 rec text:='cv-user-'||substr(encode(sha256(convert_to('convay-livekit-v1:user:'||ub::text,'UTF8')),'hex'),1,40);
@@ -23,8 +23,10 @@ insert into public.convay_entity_records(entity_key,record_id,tenant_id,payload,
 ('bms.liveSessions','SES-A',a,'{"id":"SES-A","meeting_id":"MTG-SHARED","session_status":"active"}',ua),
 ('bms.meetingParticipantLinks','link-A',a,jsonb_build_object('meeting_id','MTG-SHARED','user_id',ua::text),ua),
 ('bms.meetingParticipantLinks','link-B',a,jsonb_build_object('meeting_id','MTG-SHARED','user_id',ub::text),ua);
-insert into convay_private.caption_capture_jobs(capture_id,tenant_id,meeting_id,session_id,room_name,language,job_id,leader_id,consent_policy_revision,provider_entitlement_until,expires_at,retention_until)
-values(i,a,'MTG-SHARED','SES-A',room,'bn','job-1',ua,'test-policy-v1',now()+interval '15 minutes',now()+interval '10 minutes',now()+interval '1 day');
+insert into convay_private.caption_capture_policies(policy_id,tenant_id,policy_revision,consent_notice,entitlement_reference,valid_from,entitlement_until,max_capture_seconds,retention_seconds,max_open_jobs)
+values(pol,a,'test-policy-v1','Synthetic only','fixture entitlement',now()-interval '1 hour',now()+interval '15 minutes',600,86400,2);
+insert into convay_private.caption_capture_jobs(capture_id,policy_id,tenant_id,meeting_id,session_id,room_name,language,dispatch_id,job_id,dispatch_claimed_at,leader_id,consent_policy_revision,provider_entitlement_until,expires_at,retention_until,prepared_at)
+values(i,pol,a,'MTG-SHARED','SES-A',room,'bn','dispatch-1','job-1',now(),ua,'test-policy-v1',now()+interval '15 minutes',now()+interval '10 minutes',now()+interval '1 day',now());
 cmd:=jsonb_build_object('action','authorize','captureId',i,'roomName',room,'sessionId','SES-A','language','bn','jobId','job-1');
 begin perform public.convay_caption_control(cmd,array[sp,rec],false);raise exception 'Disabled job authorized';exception when insufficient_privilege then null;end;
 update convay_private.caption_capture_jobs set enabled=true where capture_id=i;

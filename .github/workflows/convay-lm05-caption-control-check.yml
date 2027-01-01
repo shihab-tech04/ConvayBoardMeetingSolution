@@ -58,4 +58,6 @@ jobs:
             -f supabase/migrations/20261123094219_convay_quorum_snapshot_safeupdate.sql \
             -f supabase/tests/live_attendance_scoped/activation_candidate.sql \
             -f supabase/tests/live_caption_control/activation_candidate.sql \
-            -f supabase/tests/live_caption_control/matrix.sql
+            -f supabase/tests/live_caption_control/matrix.sql \
+            -f supabase/tests/live_caption_control/provisioning_candidate.sql \
+            -f supabase/tests/live_caption_control/provisioning_matrix.sql
