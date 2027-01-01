@@ -40,6 +40,33 @@ beforeEach(()=>{
   vi.mocked(readPhaseAnswers).mockResolvedValue(snapshot);
 });
 describe("Custom lifecycle editor interaction",()=>{
+  it("does not read or edit answers when the authoritative workspace differs from the requested workspace",async()=>{
+    vi.mocked(resolvePhaseScope).mockResolvedValue({...scope,tenantId:TENANT_ID});
+    render(<CustomLifecycleAnswers meeting={meeting} step={step} actorId="actor" tenantId="44444444-4444-4444-8444-444444444444"/>);
+    await screen.findByText(/Recorded lifecycle answers could not be verified/);
+    expect(readPhaseAnswers).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button",{name:"Edit recorded answers"})).not.toBeInTheDocument();
+  });
+
+  it("keeps an unresolved save isolated when the same record and actor switch workspaces",async()=>{
+    const tenantB="44444444-4444-4444-8444-444444444444";
+    const scopeA={...scope,tenantId:TENANT_ID};
+    const scopeB={...scope,tenantId:tenantB};
+    vi.mocked(resolvePhaseScope).mockResolvedValueOnce(scopeA).mockResolvedValueOnce(scopeB);
+    vi.mocked(readPhaseAnswers).mockResolvedValueOnce({...snapshot,scope:scopeA,answers:{count:1,detail:"Workspace A"}})
+      .mockResolvedValueOnce({...snapshot,scope:scopeB,answers:{count:2,detail:"Workspace B"}});
+    vi.mocked(savePhaseAnswers).mockRejectedValueOnce(new Error("Interrupted"));
+    const {rerender}=render(<CustomLifecycleAnswers meeting={meeting} step={step} actorId="actor" tenantId={TENANT_ID}/>);
+    fireEvent.click(await screen.findByRole("button",{name:"Edit recorded answers"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save answers"}));
+    await screen.findByText(/Save not yet verified/);
+    rerender(<CustomLifecycleAnswers meeting={meeting} step={step} actorId="actor" tenantId={tenantB}/>);
+    await screen.findByText("Workspace B");
+    expect(screen.queryByText("Workspace A")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button",{name:"Resolve pending save"})).not.toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"Edit recorded answers"})).toBeEnabled();
+  });
+
   it("shows typed dependent fields and waits for verified save before success",async()=>{
     vi.mocked(savePhaseAnswers).mockResolvedValue({...snapshot,phaseRevision:1,stepRevision:1,answers:{count:2,detail:"Recorded detail"}});
     render(<CustomLifecycleAnswers meeting={meeting} step={step} actorId="actor"/>);
@@ -573,6 +600,40 @@ describe("Custom lifecycle editor interaction",()=>{
     fireEvent.click(screen.getByRole("button",{name:"Retry identical save"}));
     await screen.findByText("Answers saved and verified.");
     expect(vi.mocked(savePhaseAnswers).mock.calls[1][0]).toEqual(vi.mocked(savePhaseAnswers).mock.calls[2][0]);
+  });
+
+  it("keeps both in-flight scope locks when navigating A to B and back to A",async()=>{
+    const actorB="99999999-9999-4999-8999-999999999999";
+    const scopeA={...scope,tenantId:TENANT_ID,recordId:"REC-DUAL-LOCK",meetingId:"MTG-DUAL-LOCK",templateId:TEMPLATE_ID,actorId:ACTOR_ID};
+    const scopeB={...scopeA,actorId:actorB};
+    const record={id:scopeA.recordId,meeting_id:scopeA.meetingId,tenant_id:TENANT_ID,template_id:TEMPLATE_ID,template_revision:1};
+    const snapA={...snapshot,scope:scopeA,answers:{count:0}};
+    const snapB={...snapshot,scope:scopeB,answers:{count:0}};
+    let finishA!: (value:PhaseSnapshot)=>void;
+    let finishB!: (value:PhaseSnapshot)=>void;
+    vi.mocked(resolvePhaseScope).mockImplementation(async(arg)=>arg.actorId===ACTOR_ID?scopeA:scopeB);
+    vi.mocked(readPhaseAnswers).mockImplementation(async(sc)=>sc.actorId===ACTOR_ID?snapA:snapB);
+    vi.mocked(savePhaseAnswers)
+      .mockImplementationOnce(()=>new Promise<PhaseSnapshot>(resolve=>{finishA=resolve;}))
+      .mockImplementationOnce(()=>new Promise<PhaseSnapshot>(resolve=>{finishB=resolve;}));
+    const {rerender}=render(<CustomLifecycleAnswers meeting={record} step={step} actorId={ACTOR_ID} tenantId={TENANT_ID}/>);
+    fireEvent.click(await screen.findByRole("button",{name:"Edit recorded answers"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save answers"}));
+    await waitFor(()=>expect(savePhaseAnswers).toHaveBeenCalledTimes(1));
+    rerender(<CustomLifecycleAnswers meeting={record} step={step} actorId={actorB} tenantId={TENANT_ID}/>);
+    fireEvent.click(await screen.findByRole("button",{name:"Edit recorded answers"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save answers"}));
+    await waitFor(()=>expect(savePhaseAnswers).toHaveBeenCalledTimes(2));
+    rerender(<CustomLifecycleAnswers meeting={record} step={step} actorId={ACTOR_ID} tenantId={TENANT_ID}/>);
+    const edit=await screen.findByRole("button",{name:"Edit recorded answers"});
+    expect(edit).toBeDisabled();
+    expect(screen.getByRole("button",{name:"Refresh answers"})).toBeDisabled();
+    fireEvent.click(edit);
+    expect(savePhaseAnswers).toHaveBeenCalledTimes(2);
+    finishB({...snapB,phaseRevision:1,stepRevision:1});
+    finishA({...snapA,phaseRevision:1,stepRevision:1});
+    await screen.findByText("Answers saved and verified.");
+    expect(savePhaseAnswers).toHaveBeenCalledTimes(2);
   });
 
   it("Batch C: preserves historical code/title readback for archived agendas and inactive governance bodies without allowing inactive selection",async()=>{

@@ -11,6 +11,7 @@ import {
   resolvePhaseScope,
   savePhaseAnswers,
   type PhaseIntent,
+  type PhaseScope,
   type PhaseSnapshot,
 } from "../../../services/meetings/phaseAnswerService";
 import { convayAuth } from "../../../services/supabase/convayAuth";
@@ -33,6 +34,7 @@ import {
   type PhaseLinkedOptions,
 } from "./phaseAnswerFields";
 import { savedTemplateValue, type SavedMeetingTemplateRecord } from "./savedMeetingTemplate";
+import { parsePhaseLinkedRegistryRows } from "./phaseLinkedRegistry";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PHASE_RETRY_STORAGE_PREFIX = "convay:phase_retry:";
@@ -41,9 +43,16 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function samePhaseScope(actual: PhaseScope, expected: PhaseScope): boolean {
+  return actual.tenantId === expected.tenantId && actual.recordId === expected.recordId &&
+    actual.meetingId === expected.meetingId && actual.templateId === expected.templateId &&
+    actual.templateRevision === expected.templateRevision && actual.stepId === expected.stepId &&
+    actual.phase === expected.phase && actual.actorId === expected.actorId;
+}
+
 function readStoredPendingIntent(
   scopeKey: string,
-  expected: { recordId: string; stepId: string; actorId: string },
+  expected: PhaseScope,
 ): PhaseIntent | null {
   try {
     const raw = window.sessionStorage.getItem(`${PHASE_RETRY_STORAGE_PREFIX}${scopeKey}`);
@@ -62,9 +71,7 @@ function readStoredPendingIntent(
     }
     const sc = parsed.snapshot.scope;
     if (
-      sc.recordId !== expected.recordId ||
-      sc.stepId !== expected.stepId ||
-      sc.actorId !== expected.actorId ||
+      !samePhaseScope(sc, expected) ||
       typeof parsed.snapshot.phaseRevision !== "number" ||
       typeof parsed.snapshot.stepRevision !== "number"
     ) {
@@ -122,7 +129,11 @@ export function CustomLifecycleAnswers({
   const meetingId = String(meeting.meeting_id ?? "");
   const templateId = String(meeting.template_id ?? "");
   const templateRevision = Number(meeting.template_revision);
-  const scopeKey = `${recordId}::${meetingId}::${templateId}::${templateRevision}::${step.id}::${actorId}`;
+  const rowTenant = (meeting as { tenant_id?: unknown }).tenant_id;
+  const tenantHint = typeof propTenantId === "string" && propTenantId.trim()
+    ? propTenantId.trim()
+    : typeof rowTenant === "string" && rowTenant.trim() ? rowTenant.trim() : null;
+  const scopeKey = JSON.stringify([tenantHint, recordId, meetingId, templateId, templateRevision, step.phase, step.id, actorId]);
 
   const [snapshot, setSnapshot] = useState<PhaseSnapshot | null>(null);
   const [error, setError] = useState("");
@@ -142,7 +153,8 @@ export function CustomLifecycleAnswers({
   const pendingByScope = useRef<Map<string, PhaseIntent>>(new Map());
   const pending = useRef<PhaseIntent | null>(null);
   const newlyStagedRefs = useRef<Map<string, StagedFileReference>>(new Map());
-  const busyScope = useRef<string | null>(null);
+  // Multiple scopes can be in flight while a user navigates between records.
+  const busyScopes = useRef<Set<string>>(new Set());
   const activeScopeKeyRef = useRef(scopeKey);
   const prevScopeKeyRef = useRef<string | null>(null);
   activeScopeKeyRef.current = scopeKey;
@@ -164,23 +176,23 @@ export function CustomLifecycleAnswers({
     }
   };
 
-  const restorePendingIntent = (targetScope: string) => {
+  const restorePendingIntent = (targetScope: string, expected: PhaseScope) => {
     const cached =
       pendingByScope.current.get(targetScope) ??
-      readStoredPendingIntent(targetScope, { recordId, stepId: step.id, actorId });
-    if (cached) {
+      readStoredPendingIntent(targetScope, expected);
+    if (cached && samePhaseScope(cached.snapshot.scope, expected)) {
       pendingByScope.current.set(targetScope, cached);
+      return cached;
     }
-    return cached;
+    if (cached) clearPendingIntent(targetScope);
+    return null;
   };
 
   const activeTenantId = useMemo(() => {
     const scopeTenant = snapshot?.scope.tenantId;
-    if (typeof scopeTenant === "string" && scopeTenant.trim()) return scopeTenant.trim();
-    if (typeof propTenantId === "string" && propTenantId.trim()) return propTenantId.trim();
-    const rowTenant = (meeting as { tenant_id?: unknown }).tenant_id;
-    return typeof rowTenant === "string" && rowTenant.trim() ? rowTenant.trim() : null;
-  }, [snapshot?.scope.tenantId, propTenantId, meeting]);
+    if (typeof scopeTenant === "string" && scopeTenant.trim() && (!tenantHint || tenantHint === scopeTenant.trim())) return scopeTenant.trim();
+    return tenantHint;
+  }, [snapshot?.scope.tenantId, tenantHint]);
 
   const effectiveLinkedOptions = propLinkedOptions ?? lazyLinkedOptions;
 
@@ -222,7 +234,7 @@ export function CustomLifecycleAnswers({
     setDownloadError("");
     setSnapshot(null);
     setSaved(false);
-    setSaving(false);
+    setSaving(busyScopes.current.has(capturedScope));
     setEditing(false);
     setV1UnsupportedNonCustom(false);
     if (scopeChanged) {
@@ -230,7 +242,8 @@ export function CustomLifecycleAnswers({
       newlyStagedRefs.current.clear();
     }
     // Preserve ambiguous retry intent across UI resets/refreshes for the same scope; isolate across actor/step switches.
-    pending.current = restorePendingIntent(capturedScope);
+    // Reconcile cached intent only after authoritative scope and answers are read.
+    pending.current = null;
     if (step.phase !== "during_meeting" && step.phase !== "post_meeting") {
       setLoading(false);
       return;
@@ -244,11 +257,16 @@ export function CustomLifecycleAnswers({
       phase: step.phase,
       actorId,
     })
-      .then(readPhaseAnswers)
+      .then((resolvedScope) => {
+        if (tenantHint && resolvedScope.tenantId !== tenantHint) {
+          throw new Error("Meeting workspace changed.");
+        }
+        return readPhaseAnswers(resolvedScope);
+      })
       .then((result) => {
         if (!current || activeScopeKeyRef.current !== capturedScope) return;
         setSnapshot(result);
-        const restored = restorePendingIntent(capturedScope);
+        const restored = restorePendingIntent(capturedScope, result.scope);
         if (restored) {
           pending.current = restored;
           setError(
@@ -320,19 +338,10 @@ export function CustomLifecycleAnswers({
         if (!res.ok) {
           throw new Error("Unable to load linked field options for this workspace.");
         }
-        const rows = (await res.json().catch(() => [])) as Array<{
-          record_id?: string;
-          payload?: Record<string, unknown>;
-        }>;
-        return rows.map(
-          (r) =>
-            ({
-              ...(r.payload ?? {}),
-              id:
-                (typeof r.record_id === "string" && r.record_id.trim()) ||
-                (r.payload as { id?: string } | undefined)?.id,
-            }) as T,
-        );
+        const rows: unknown = await res.json().catch(() => {
+          throw new Error("Unable to load linked field options for this workspace.");
+        });
+        return parsePhaseLinkedRegistryRows(rows) as unknown as T[];
       };
       const [governanceBodies, bmsUsers, allAgendas] = await Promise.all([
         neededSources.has("governance_bodies")
@@ -470,7 +479,7 @@ export function CustomLifecycleAnswers({
 
   async function submit(values?: Record<string, EntryFormValue>) {
     const capturedScope = scopeKey;
-    if (busyScope.current === capturedScope || !snapshot || readOnly) return;
+    if (busyScopes.current.has(capturedScope) || !snapshot || readOnly) return;
     let intentToSubmit = pending.current;
     if (!intentToSubmit) {
       if (!snapshot.canWrite || !values || !fields) return;
@@ -498,7 +507,7 @@ export function CustomLifecycleAnswers({
           setError("An active company workspace session is required to upload file attachments.");
           return;
         }
-        busyScope.current = capturedScope;
+        busyScopes.current.add(capturedScope);
         setSaving(true);
         setError("");
         try {
@@ -536,7 +545,7 @@ export function CustomLifecycleAnswers({
                 confidentiality: confidentialityValue,
               });
               if (!alive.current || activeScopeKeyRef.current !== capturedScope) {
-                if (busyScope.current === capturedScope) busyScope.current = null;
+                busyScopes.current.delete(capturedScope);
                 return;
               }
               newlyStagedRefs.current.set(staged.content_id, staged);
@@ -548,7 +557,7 @@ export function CustomLifecycleAnswers({
             workingValues[f.key] = nextRefs;
           }
         } catch (err) {
-          if (busyScope.current === capturedScope) busyScope.current = null;
+          busyScopes.current.delete(capturedScope);
           if (alive.current && activeScopeKeyRef.current === capturedScope) {
             setSaving(false);
             setError(err instanceof Error ? err.message : "Unable to upload file attachment.");
@@ -558,7 +567,7 @@ export function CustomLifecycleAnswers({
       }
 
       if (!alive.current || activeScopeKeyRef.current !== capturedScope) {
-        if (busyScope.current === capturedScope) busyScope.current = null;
+        busyScopes.current.delete(capturedScope);
         return;
       }
 
@@ -570,7 +579,7 @@ export function CustomLifecycleAnswers({
         };
         pending.current = intentToSubmit;
       } catch (e) {
-        if (busyScope.current === capturedScope) busyScope.current = null;
+        busyScopes.current.delete(capturedScope);
         if (alive.current && activeScopeKeyRef.current === capturedScope) {
           setSaving(false);
           setError(e instanceof Error ? e.message : "Invalid answers.");
@@ -579,7 +588,7 @@ export function CustomLifecycleAnswers({
       }
     }
 
-    busyScope.current = capturedScope;
+    busyScopes.current.add(capturedScope);
     setSaving(true);
     setError("");
     try {
@@ -606,9 +615,7 @@ export function CustomLifecycleAnswers({
         }
       }
     } finally {
-      if (busyScope.current === capturedScope) {
-        busyScope.current = null;
-      }
+      busyScopes.current.delete(capturedScope);
       if (alive.current && activeScopeKeyRef.current === capturedScope) {
         setSaving(false);
       }
@@ -701,7 +708,9 @@ export function CustomLifecycleAnswers({
         <Button
           variant="secondary"
           size="sm"
+          disabled={saving}
           onClick={() => {
+            if (busyScopes.current.has(scopeKey)) return;
             if (!pending.current) setError("");
             setEditing(true);
           }}
@@ -716,7 +725,10 @@ export function CustomLifecycleAnswers({
         <Button
           variant="secondary"
           size="sm"
-          onClick={() => setReload((n) => n + 1)}
+          disabled={saving}
+          onClick={() => {
+            if (!busyScopes.current.has(scopeKey)) setReload((n) => n + 1);
+          }}
         >
           Refresh answers
         </Button>
@@ -728,7 +740,7 @@ export function CustomLifecycleAnswers({
           layer="top"
           size="lg"
           onClose={() => {
-            if (busyScope.current !== scopeKey) {
+            if (!busyScopes.current.has(scopeKey)) {
               clearLocalStagedTracking();
               setEditing(false);
               if (!pending.current) setError("");
@@ -783,7 +795,7 @@ export function CustomLifecycleAnswers({
               closeOnSubmit={false}
               isLoading={saving}
               onClose={() => {
-                if (busyScope.current !== scopeKey) {
+                if (!busyScopes.current.has(scopeKey)) {
                   clearLocalStagedTracking();
                   setEditing(false);
                   setError("");
