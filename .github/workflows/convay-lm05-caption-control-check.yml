@@ -1,0 +1,63 @@
+name: Convay LM-05 — caption control gateway and isolated SQL
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/functions/convay-caption-control/**'
+      - 'supabase/tests/live_caption_control/**'
+      - 'supabase/tests/live_attendance_scoped/**'
+      - 'src/test/lm-05-caption-control-gateway.test.ts'
+      - '.github/workflows/convay-lm05-caption-control-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  caption-deno-typecheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Check server gateway with actual pinned SDK types
+        run: deno check --no-lock --node-modules-dir=auto --config supabase/functions/convay-caption-control/deno.json supabase/functions/convay-caption-control/index.ts
+  caption-isolated-postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: caption_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d caption_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: test-only
+      PGDATABASE: caption_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Apply isolated fixture and verify service-only SQL proof
+        run: |
+          psql -v ON_ERROR_STOP=1 \
+            -f supabase/tests/live_attendance_scoped/bootstrap.sql \
+            -f supabase/migrations/20261123011852_convay_authoritative_live_attendance.sql \
+            -f supabase/migrations/20261123094219_convay_quorum_snapshot_safeupdate.sql \
+            -f supabase/tests/live_attendance_scoped/activation_candidate.sql \
+            -f supabase/tests/live_caption_control/activation_candidate.sql \
+            -f supabase/tests/live_caption_control/matrix.sql \
+            -f supabase/tests/live_caption_control/provisioning_candidate.sql \
+            -f supabase/tests/live_caption_control/provisioning_matrix.sql
