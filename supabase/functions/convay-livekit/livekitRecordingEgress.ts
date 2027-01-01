@@ -37,8 +37,8 @@ export function createLiveKitRecordingTransport(config: RecordingProviderConfig)
       && !request.streamOutputs.length&&!request.segmentOutputs.length&&!request.imageOutputs.length
       && f?.fileType===EncodedFileType.MP4&&s3?.bucket==="convay-recordings"
       && s3.endpoint===config.storageEndpoint ? f.filepath : undefined;
-    return {egressId:value.egressId,roomName:value.roomName,status:value.status,
-      backupStorageUsed:value.backupStorageUsed===true,privateRequestedOutputKey};
+    return { egressId: value.egressId, roomName: value.roomName, status: value.status,
+      backupStorageUsed: value.backupStorageUsed === true, privateRequestedOutputKey };
   };
   return {
     async list(roomName) {
