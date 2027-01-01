@@ -7,6 +7,7 @@ import type { PageCfg, TableRow, StatusTabDef } from "../modulePageUtils";
 import { fc, BADGE } from "../modulePageUtils";
 import { ScopedMeetingStatusBadge } from "../../components/badges/ScopedMeetingStatusBadge";
 import { bindEntityWorkspace, entityWorkspace } from "../../hooks/entityRecordScope";
+import { meetingRegisterWorkspaceRows } from "./meetingRegisterWorkspaceRows";
 import { buildMeetingRegisterFilters, meetingRegisterSourceState } from "./meetingRegisterReadiness";
 import { reconcileSavedDraftChildren } from "./meetingDraftRetainedChildren";
 import { loadScopedMeetingAgendaCatalog, mergeScopedMeetingAgendas } from "./meetingScopedAgendaCatalog";
@@ -944,18 +945,32 @@ export function OnlineReturnRegisterPage() {
   // ── Enrich meeting rows with computed child-record data ─────────────────────
   const rows = registry.items.map(m => {
     const mid = m.meeting_id ?? m.id;
+    // A user may legitimately see several organizations. Meeting business IDs
+    // alone never establish a relationship across their SQL workspaces.
+    const scoped = <T extends object,>(records: readonly T[]) => meetingRegisterWorkspaceRows(m, records);
+    const scopedParticipants = scoped(participantRegistry.items);
+    const scopedRsvp = scoped(rsvpRegistry.items);
+    const scopedPacks = scoped(boardPackRegistry.items);
+    const scopedParticipantLinks = scoped(participantLinkRegistry.items);
+    const scopedAgendaLinks = scoped(agendaLinkRegistry.items);
+    const scopedDocumentLinks = scoped(meetingDocLinkRegistry.items);
+    const scopedAgendas = scoped(agendaRegistry.items);
+    const scopedAgendaDocuments = scoped(agendaDocLinkRegistry.items);
+    const scopedDocuments = scoped(documentRegistry.items);
+    const scopedBodies = scoped(govRegistry.items);
+    const scopedRules = scoped(quorumRuleRegistry.items);
 
     // Legacy adapters (RSVP/Live Meeting compatibility)
-    const legacyParticipants = participantRegistry.items.filter(p => p.meeting_id === mid);
-    const allRSVP        = rsvpRegistry.items.filter(r => r.meeting_id === mid);
-    const boardPack      = boardPackRegistry.items.find(bp => bp.related_meeting === mid);
+    const legacyParticipants = scopedParticipants.filter(p => p.meeting_id === mid);
+    const allRSVP        = scopedRsvp.filter(r => r.meeting_id === mid);
+    const boardPack      = scopedPacks.find(bp => bp.related_meeting === mid);
 
     // Canonical registries
-    const canonicalLinks = participantLinkRegistry.items.filter(l => l.meeting_id === mid);
-    const canonicalAgendaLinks = agendaLinkRegistry.items
+    const canonicalLinks = scopedParticipantLinks.filter(l => l.meeting_id === mid);
+    const canonicalAgendaLinks = scopedAgendaLinks
       .filter(l => l.meeting_id === mid)
       .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
-    const canonicalDocLinks  = meetingDocLinkRegistry.items.filter(l => l.meeting_id === mid);
+    const canonicalDocLinks  = scopedDocumentLinks.filter(l => l.meeting_id === mid);
 
     const totalParticipants = canonicalLinks.length || legacyParticipants.length;
     const rsvpAccepted = allRSVP.filter(r => r.response === "Accepted").length;
@@ -1004,14 +1019,14 @@ export function OnlineReturnRegisterPage() {
       : "—";
 
     // Agenda details for drawer
-    const agendaDocLinks  = agendaDocLinkRegistry.items;
+    const agendaDocLinks  = scopedAgendaDocuments;
     const linkedAgendaIds = canonicalAgendaLinks.map(l => l.agenda_id);
-    const parentAgendas   = agendaRegistry.items.filter(a => linkedAgendaIds.includes(a.agenda_id ?? a.id));
+    const parentAgendas   = scopedAgendas.filter(a => linkedAgendaIds.includes(a.agenda_id ?? a.id));
     const agendaList = canonicalAgendaLinks.length > 0
       ? canonicalAgendaLinks
           .map((l, i) => {
             const agenda = parentAgendas.find(a => (a.agenda_id ?? a.id) === l.agenda_id);
-            const childCount = agendaRegistry.items.filter(a => a.parent_agenda_id === l.agenda_id).length;
+            const childCount = scopedAgendas.filter(a => a.parent_agenda_id === l.agenda_id).length;
             const docCount = agendaDocLinks.filter(d => d.agenda_id === l.agenda_id).length;
             return `${i + 1}. ${(agenda as {agenda_title?: string})?.agenda_title ?? l.agenda_id}${childCount > 0 ? ` (${childCount} items` : ""}${docCount > 0 ? `, ${docCount} docs` : ""}${childCount > 0 ? ")" : ""}`;
           })
@@ -1026,8 +1041,8 @@ export function OnlineReturnRegisterPage() {
           agendaDocs.length > 0     ? `Agenda documents: ${agendaDocs.length}` : null,
           additionalDocs.length > 0 ? `Additional documents: ${additionalDocs.length}` : null,
         ].filter(Boolean).join("\n")
-      : (documentRegistry.items.filter(d => d.related_meeting === mid).length > 0
-          ? `${documentRegistry.items.filter(d => d.related_meeting === mid).length} documents`
+      : (scopedDocuments.filter(d => d.related_meeting === mid).length > 0
+          ? `${scopedDocuments.filter(d => d.related_meeting === mid).length} documents`
           : "—");
 
     // Quorum forecast (shared calculation)
@@ -1036,8 +1051,8 @@ export function OnlineReturnRegisterPage() {
       boardCommitteeId: m.committee ?? "",
       boardCommitteeName: m.committee ?? "",
       participantLinks: canonicalLinks,
-      governanceBodies: govRegistry.items,
-      quorumRules: quorumRuleRegistry.items,
+      governanceBodies: scopedBodies,
+      quorumRules: scopedRules,
     });
     const quorumRule = quorumCalc.selectedRule;
     const quorumForecast = quorumStatusLabel(quorumCalc);
@@ -1049,7 +1064,7 @@ export function OnlineReturnRegisterPage() {
       !!(m.venue || m.virtual_link),
       totalParticipants > 0,
       // Agendas are optional for both scheduling and starting a meeting.
-      canonicalDocLinks.length > 0 || documentRegistry.items.some(d => d.related_meeting === mid),
+      canonicalDocLinks.length > 0 || scopedDocuments.some(d => d.related_meeting === mid),
       !!quorumRule,
     ];
     const readinessScore = `${checks.filter(Boolean).length}/${checks.length} checks`;
@@ -1096,11 +1111,11 @@ export function OnlineReturnRegisterPage() {
       display_order: l.display_order,
     }));
 
-    const restoredAdditionalDocs = meetingDocLinkRegistry.items
+    const restoredAdditionalDocs = scopedDocumentLinks
       .filter(l => l.meeting_id === mid && l.source === "additional")
       .sort((a, b) => a.display_order - b.display_order)
       .map(l => {
-        const doc = documentRegistry.items.find(d => (d.doc_id ?? d.id) === l.document_id);
+        const doc = scopedDocuments.find(d => (d.doc_id ?? d.id) === l.document_id);
         return {
           doc_id: l.document_id,
           version: l.version,
@@ -1110,7 +1125,7 @@ export function OnlineReturnRegisterPage() {
 
     // Resolve the display label independently of the selected quorum policy.
     const committeeKey = m.committee ?? "";
-    const bodyForLabel = govRegistry.items.find(b => b.id === committeeKey || b.body_id === committeeKey || b.body_name === committeeKey);
+    const bodyForLabel = scopedBodies.find(b => b.id === committeeKey || b.body_id === committeeKey || b.body_name === committeeKey);
     const committeeLabel = bodyForLabel?.body_name ?? committeeKey;
 
     return bindEntityWorkspace({
@@ -1144,7 +1159,7 @@ export function OnlineReturnRegisterPage() {
       readiness_score:     readinessScore,
       agenda_count:        String(canonicalAgendaLinks.length || parentAgendas.length),
       agenda_list:         agendaList,
-      document_count:      String(canonicalDocLinks.length || documentRegistry.items.filter(d => d.related_meeting === mid).length),
+      document_count:      String(canonicalDocLinks.length || scopedDocuments.filter(d => d.related_meeting === mid).length),
       document_list:       docList,
       board_pack_status:   boardPack ? `${boardPack.pack_title} (${boardPack.version} — ${boardPack.approval_status})` : "Not created",
       quorum_rule_summary: quorumRule ? `${quorumRule.rule_type ?? "Quorum"} — min ${quorumCalc.requiredCount} members${quorumCalc.requiredPercent > 0 ? `, ${quorumCalc.requiredPercent}%` : ""}` : quorumCalc.reasons.join("; "),
@@ -1154,9 +1169,8 @@ export function OnlineReturnRegisterPage() {
 
   // ── KPIs ────────────────────────────────────────────────────────────────────
   const tableRows = rows as unknown as TableRow[];
-  const workspaces = new Map(registry.items.map(m => [m.id, entityWorkspace(m)]));
   const renderMeetingStatus = (row: TableRow) => <ScopedMeetingStatusBadge
-    value={String(row.status ?? row.approval_status ?? "")} tenant={workspaces.get(String(row.id))} />;
+    value={String(row.status ?? row.approval_status ?? "")} tenant={entityWorkspace(row)} />;
   const meetingDrawerCols = MEETING_DRAWER_COLS.map(def => {
     if (def.type !== "group") return def;
     return { ...def, group: { ...def.group, cols: def.group.cols.map(col =>
