@@ -2,7 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { AccessToken, RoomServiceClient } from "npm:livekit-server-sdk@2.19.2";
 import { checkOnlineAdmission, checkOnlineRoomCapacity, type OnlineMeeting, type OnlineLink, type OnlineSession } from "./admission.ts";
 import { canPublishOnlineMeeting } from "./publisherGrant.ts";
-import { checkLiveKitTenantScope, resolveLiveKitRoomIdentity, opaqueId, meetingLookupParams, uniqueSavedMeeting, checkAttendancePersistenceScope, type SavedMeetingRow, type SqlEntity } from "./tenantScope.ts";
+import { checkLiveKitTenantScope, resolveLiveKitRoomIdentity, opaqueId, meetingLookupParams, uniqueSavedMeeting, relatedMeetingTenantFilter, checkAttendancePersistenceScope, type SavedMeetingRow, type SqlEntity } from "./tenantScope.ts";
 
 /**
  * Server-side LiveKit admission. The browser never holds an API secret.
@@ -37,9 +37,9 @@ async function jsonRequest<T>(path: string, jwt: string, init?: RequestInit): Pr
   if (!res.ok) throw new Error("Convay account or registry verification failed (" + res.status + ").");
   return await res.json() as T;
 }
-async function entityRows<T>(entity: string, meetingId: string, jwt: string): Promise<SqlEntity<T>[]> {
+async function entityRows<T>(entity: string, meetingId: string, meeting: SqlEntity<OnlineMeeting>, jwt: string): Promise<SqlEntity<T>[]> {
   const query = new URLSearchParams({
-    select: "tenant_id,payload",
+    select: "tenant_id,payload", tenant_id: relatedMeetingTenantFilter(meeting),
     entity_key: "eq." + entity,
     "payload->>meeting_id": "eq." + meetingId,
     limit: "1000",
@@ -97,8 +97,8 @@ Deno.serve(async req => {
     if (!meeting) return response(req, 404, { error: "The saved meeting was not found." });
     const canonicalMeetingId = meeting.payload.meeting_id ?? meeting.payload.id ?? meetingId;
     const [links, sessions] = await Promise.all([
-      entityRows<OnlineLink>("bms.meetingParticipantLinks", canonicalMeetingId, jwt),
-      entityRows<OnlineSession>("bms.liveSessions", canonicalMeetingId, jwt),
+      entityRows<OnlineLink>("bms.meetingParticipantLinks", canonicalMeetingId, meeting, jwt),
+      entityRows<OnlineSession>("bms.liveSessions", canonicalMeetingId, meeting, jwt),
     ]);
     // SQL RLS first authorizes each row. Compare their authoritative tenant
     // columns as a second boundary before granting any provider token.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { checkLiveKitTenantScope, scopedRoomIdentity, resolveLiveKitRoomIdentity, meetingLookupParams, uniqueSavedMeeting, checkAttendancePersistenceScope, type SqlEntity }
+import { checkLiveKitTenantScope, scopedRoomIdentity, resolveLiveKitRoomIdentity, meetingLookupParams, uniqueSavedMeeting, relatedMeetingTenantFilter, checkAttendancePersistenceScope, type SqlEntity }
   from "../../supabase/functions/convay-livekit/tenantScope";
 import type { OnlineMeeting, OnlineSession, OnlineLink }
   from "../../supabase/functions/convay-livekit/admission";
@@ -154,5 +154,29 @@ describe("regular meeting lookup and persistence safety", () => {
     expect(attendance.indexOf("checkAttendancePersistenceScope(meetingRow,")).toBeLessThan(attendance.indexOf('await serviceRpc<Record<string, unknown>>("convay_read_live_attendance"'));
     expect(attendance.indexOf("checkAttendancePersistenceScope(meetingRow,")).toBeLessThan(attendance.indexOf("confirmedInLiveKit(meetingRow"));
     expect(edgeSource).toContain("convay_read_live_attendance_scoped");
+  });
+});
+
+
+describe("TEN-03 related live records use the verified SQL workspace", () => {
+  it.each([[alpha,"eq."+alpha],[beta,"eq."+beta],[null,"is.null"]] as const)("queries only the resolved meeting namespace %s", (tenant,expected)=>{
+    const selected=record(tenant);
+    // Payload tenancy is untrusted and cannot change the column-derived locator.
+    Object.assign(selected.payload,{tenant_id: tenant===alpha?beta:alpha});
+    expect(relatedMeetingTenantFilter(selected)).toBe(expected);
+  });
+  it("rejects missing or malformed SQL ownership before any related query",()=>{
+    expect(()=>relatedMeetingTenantFilter({payload:record(null).payload} as SqlEntity<OnlineMeeting>)).toThrow(/tenant authorization/);
+    expect(()=>relatedMeetingTenantFilter(record("injected,tenant_id.is.null"))).toThrow(/tenant authorization/);
+    expect(()=>uniqueSavedMeeting([{record_id:"MTG-42",payload:record(null).payload} as never],"MTG-42")).toThrow(/tenant authorization/);
+  });
+  it("uses the verified meeting row in both gateways and retains post-read scope denial",()=>{
+    const attendance=readFileSync("supabase/functions/convay-attendance/index.ts","utf8");
+    for (const [source,meeting] of [[edgeSource,"meeting"],[attendance,"meetingRow"]]) {
+      expect(source).toContain("tenant_id: relatedMeetingTenantFilter(meeting)");
+      expect(source).toContain(`entityRows<OnlineLink>("bms.meetingParticipantLinks", canonicalMeetingId, ${meeting}, jwt)`);
+      expect(source).toContain(`entityRows<OnlineSession>("bms.liveSessions", canonicalMeetingId, ${meeting}, jwt)`);
+      expect(source).toContain(`checkLiveKitTenantScope(${meeting},`);
+    }
   });
 });

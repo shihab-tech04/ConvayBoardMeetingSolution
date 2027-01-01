@@ -10,6 +10,22 @@ export type SqlEntity<T> = { tenant_id: string | null; payload: T };
 const canonicalUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type RelatedEntity = SqlEntity<OnlineLink> | SqlEntity<OnlineSession>;
 
+/** Narrow companion-record queries to the verified SQL meeting workspace.
+ * This is a locator, never a replacement for the authenticated RLS lookup
+ * or the independent post-read checkLiveKitTenantScope boundary. */
+export function relatedMeetingTenantFilter(meeting: SqlEntity<OnlineMeeting>): string {
+  if (!meeting || !Object.prototype.hasOwnProperty.call(meeting, "tenant_id")) {
+    throw new Error("Meeting tenant authorization is unavailable.");
+  }
+  const tenant = meeting.tenant_id;
+  if (tenant === null) return "is.null";
+  if (typeof tenant !== "string" || !canonicalUuid.test(tenant)) {
+    throw new Error("Meeting tenant authorization is unavailable.");
+  }
+  return "eq." + tenant;
+}
+
+
 export function checkLiveKitTenantScope(
   meeting: SqlEntity<OnlineMeeting>,
   related: readonly RelatedEntity[],
@@ -78,9 +94,10 @@ export function meetingLookupParams(meetingId: string): URLSearchParams {
   });
 }
 export function uniqueSavedMeeting(rows: SavedMeetingRow[], requestedId: string): SavedMeetingRow | null {
-  if (rows.length > 1) throw new Error("Ambiguous meeting identity");
+  if (!Array.isArray(rows) || rows.length > 1) throw new Error("Ambiguous meeting identity");
   const meeting = rows[0];
   if (!meeting) return null;
+  relatedMeetingTenantFilter(meeting);
   const canonicalId = meeting.payload?.meeting_id ?? meeting.payload?.id;
   if (!meeting.record_id || !canonicalId || !/^[A-Za-z0-9_-]{1,180}$/.test(canonicalId)
       || ![meeting.record_id, meeting.payload.meeting_id, meeting.payload.id].includes(requestedId)) {
