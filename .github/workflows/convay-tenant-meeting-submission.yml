@@ -10,6 +10,9 @@ on:
       - 'supabase/migrations/20261227200500_convay_pt14_meeting_alternate.sql'
       - 'supabase/tests/tenant_meeting_submission/**'
       - 'supabase/tests/participant_rsvp/**'
+      - 'supabase/tests/tenant_legacy_revocation/**'
+      - 'supabase/migrations/20270101021943_convay_tenant_legacy_revocation_boundary.sql'
+      - 'supabase/migrations/20270101023046_convay_tenant_legacy_guard_dependents.sql'
       - '.github/workflows/convay-tenant-meeting-submission.yml'
   workflow_dispatch:
 permissions:

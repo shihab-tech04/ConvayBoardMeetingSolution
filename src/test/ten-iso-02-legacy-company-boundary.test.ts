@@ -48,3 +48,43 @@ describe("TEN-ISO-02 legacy records cannot become a company data bypass", () => 
     expect(migration).not.toMatch(/GRANT (SELECT|INSERT|UPDATE|DELETE|ALL) ON (public\.convay_entity_records|storage\.objects)/i);
   });
 });
+
+// Original migration is immutable. This later migration is the effective
+// legacy predicate after the historical migration chain is replayed.
+describe("TEN-03 / TEN-08 current revocation-safe legacy boundary", () => {
+  const fix = readFileSync(
+    "supabase/migrations/20270101021943_convay_tenant_legacy_revocation_boundary.sql",
+    "utf8",
+  );
+  it("excludes any retained membership, not just a currently active tenant", () => {
+    expect(fix).toMatch(/not exists\s*\(\s*select 1\s+from convay_private\.tenant_memberships m\s+where m\.user_id=p\.user_id\s*\)/i);
+    expect(fix).not.toMatch(/m\.membership_state|m\.revoked_at|t\.lifecycle_state/i);
+    expect(fix).toContain("p.account_status='active'");
+    expect(fix).toContain("p.account_role='super_admin'");
+    expect(fix).toContain("p.user_id=(select auth.uid())");
+  });
+  it("preserves feature grants, tenant and Storage policies and legacy records", () => {
+    expect(fix).toMatch(/revoke all on function convay_private\.legacy_unscoped_authorized\(\)\s+from public,anon,authenticated/i);
+    expect(fix).toMatch(/grant execute on function convay_private\.legacy_unscoped_authorized\(\)\s+to authenticated/i);
+    expect(fix).not.toMatch(/(create|drop|alter)\s+policy|(?:update|delete from|insert into)\s+public\.convay_entity_records/i);
+  });
+});
+
+describe("TEN-03 / TEN-08 / QM-01 dependent legacy scope", () => {
+  const fix = readFileSync(
+    "supabase/migrations/20270101023046_convay_tenant_legacy_guard_dependents.sql",
+    "utf8",
+  );
+  it("covers privileged legacy meeting mutation and refuses legacy roster/notification fallback", () => {
+    expect(fix).toContain("CASE WHEN OLD.tenant_id IS NULL THEN convay_private.legacy_unscoped_authorized()");
+    expect(fix).toContain("FOR EACH ROW WHEN (OLD.entity_key='bms.meetings')");
+    expect(fix).toContain("WHERE m.user_id=p_user");
+    expect(fix).toContain("SELECT 1 FROM convay_private.tenant_memberships m WHERE m.user_id=u");
+  });
+  it("retains service-only Quick host scope but does not treat a previously enrolled host as legacy", () => {
+    expect(fix).toContain("if v_count=0 then");
+    expect(fix).toContain("if exists (select 1 from convay_private.tenant_memberships m where m.user_id=p_owner_id)");
+    expect(fix).toContain("REVOKE ALL ON FUNCTION public.convay_quick_host_scope(uuid) FROM public,anon,authenticated");
+    expect(fix).toContain("GRANT EXECUTE ON FUNCTION public.convay_quick_host_scope(uuid) TO service_role");
+  });
+});
