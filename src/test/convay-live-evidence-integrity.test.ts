@@ -36,7 +36,8 @@ describe("Convay meeting evidence integrity", () => {
   });
 
   it("reads meeting chat and agenda comments from SQL registry events", () => {
-    expect(workspace).toContain("items: interactionItems, add: addInteraction");
+    expect(workspace).toContain("items: unscopedInteractionItems, add: addInteraction, refresh: refreshInteractions } = useMeetingInteractionRegistry()");
+    expect(workspace).toContain("const interactionItems = useMemo(() => liveWorkspaceRows(unscopedInteractionItems, meetingWorkspace)");
     expect(workspace).toContain('event.interaction_type !== "comment"');
     expect(workspace).toContain('event.metadata?.source !== "agenda_comment"');
     expect(workspace).toContain('event.interaction_type === "chat"');
