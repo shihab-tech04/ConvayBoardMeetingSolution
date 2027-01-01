@@ -1,5 +1,5 @@
 import { EgressClient, EncodedFileOutput, EncodedFileType, S3Upload } from "npm:livekit-server-sdk@2.19.2";
-import { createRecordingEgress, type EgressEvidence } from "./recordingProvider.ts";
+import { createRecordingEgress, type EgressEvidence, type RecordingEgressTransport } from "./recordingProvider.ts";
 
 export interface RecordingProviderConfig {
   livekitUrl: string;
@@ -15,7 +15,7 @@ export interface RecordingProviderConfig {
  * Use a private recording bucket; bucket privacy is verified separately by
  * the SQL/storage release gate. Do not configure this with public keys or
  * put S3 credentials in client configuration. */
-export function createLiveKitRecordingProvider(config: RecordingProviderConfig) {
+export function createLiveKitRecordingTransport(config: RecordingProviderConfig): RecordingEgressTransport {
   if (!/^wss:\/\/[a-z0-9.-]+(?::\d+)?\/?$/i.test(config.livekitUrl)
     || !/^[a-z0-9]{20}$/.test(config.supabaseProjectRef)
     || config.storageEndpoint !== "https://" + config.supabaseProjectRef + ".storage.supabase.co/storage/v1/s3"
@@ -31,7 +31,7 @@ export function createLiveKitRecordingProvider(config: RecordingProviderConfig) 
     egressId: value.egressId, roomName: value.roomName,
     status: value.status, backupStorageUsed: value.backupStorageUsed === true,
   });
-  return createRecordingEgress({
+  return {
     async list(roomName) {
       return (await client.listEgress({ roomName })).map(project);
     },
@@ -49,5 +49,9 @@ export function createLiveKitRecordingProvider(config: RecordingProviderConfig) 
     async stop(egressId) {
       return project(await client.stopEgress(egressId));
     },
-  });
+  };
+}
+
+export function createLiveKitRecordingProvider(config: RecordingProviderConfig) {
+  return createRecordingEgress(createLiveKitRecordingTransport(config));
 }
