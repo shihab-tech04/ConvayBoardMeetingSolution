@@ -1,7 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { RoomServiceClient } from "npm:livekit-server-sdk@2.19.2";
 import { createLiveKitRecordingTransport, type RecordingProviderConfig } from "../convay-livekit/livekitRecordingEgress.ts";
-import { createRecordingControlHandler } from "./control.ts";
+import { createRecordingControlHandler,createRecordingPollHandler,type RecordingControlDeps } from "./control.ts";
 import type { RecordingEgressTransport, PrivateObjectEvidence } from "../convay-livekit/recordingProvider.ts";
 
 const env=(name:string)=>Deno.env.get(name)??"";
@@ -40,7 +40,7 @@ async function verifyPrivateObject(objectKey:string):Promise<PrivateObjectEviden
 // This endpoint is service-only, disabled by default, and is not a new
 // client-side meeting panel. Do not activate without real admission/consent
 // enforcement, configured entitlement, trusted dispatch/watchdog and retention.
-Deno.serve(createRecordingControlHandler({
+const deps:RecordingControlDeps={
   enabled:configured,workerToken:token,transport,privateBucket,verifyPrivateObject,
   async providerIdentities(roomName){
     const client=new RoomServiceClient(config.livekitUrl.replace(/^wss:/i,"https:"),config.livekitApiKey,config.livekitApiSecret);
@@ -53,4 +53,7 @@ Deno.serve(createRecordingControlHandler({
   bind:(c,id)=>rpc("convay_recording_bind",{p_id:c.reservationId,p_room:c.roomName,p_session:c.sessionId,p_provider:id}),
   observe:(c,e,s)=>rpc("convay_recording_observe",{p_id:c.reservationId,p_room:c.roomName,p_session:c.sessionId,p_provider:e.egressId,p_status:e.status,
     p_backup:e.backupStorageUsed??null,p_object_key:s?.objectKey??null,p_content_type:s?.contentType??null,p_size:s?.sizeBytes??null,p_private:s?.privateBucket??null}),
-}));
+};
+const control=createRecordingControlHandler(deps);
+const poll=createRecordingPollHandler(deps,limit=>rpc("convay_recording_pending",{p_limit:limit}));
+Deno.serve(request=>new URL(request.url).pathname.endsWith("/poll")?poll(request):control(request));

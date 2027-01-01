@@ -4,7 +4,7 @@ $$select exists(select 1 from public.user_profiles where user_id=auth.uid() and 
 do $matrix$
 declare a uuid:='cccccccc-cccc-4ccc-8ccc-cccccccccccc'; b uuid:='dddddddd-dddd-4ddd-8ddd-dddddddddddd';
   ua uuid:='33333333-3333-4333-8333-333333333333'; ub uuid:='44444444-4444-4444-8444-444444444444'; uc uuid:='55555555-5555-4555-8555-555555555555';
-  i uuid:='30000000-0000-4000-8000-000000000001';
+  i uuid:='30000000-0000-4000-8000-000000000001'; pol uuid:='30000000-0000-4000-8000-000000000002';
   room text:='cv-room-'||substr(encode(sha256(convert_to('convay-livekit-v1:room:tenant:'||a::text||':record-C','UTF8')),'hex'),1,40);
   leader text:='cv-user-'||substr(encode(sha256(convert_to('convay-livekit-v1:user:'||ua::text,'UTF8')),'hex'),1,40);
   attendee text:='cv-user-'||substr(encode(sha256(convert_to('convay-livekit-v1:user:'||ub::text,'UTF8')),'hex'),1,40);
@@ -33,8 +33,10 @@ begin
     ('bms.liveSessions','SES-C',a,'{"id":"SES-C","meeting_id":"MTG-SHARED","session_status":"active"}',ua),
     ('bms.meetingParticipantLinks','link-C1',a,jsonb_build_object('meeting_id','MTG-SHARED','user_id',ua::text),ua),
     ('bms.meetingParticipantLinks','link-C2',a,jsonb_build_object('meeting_id','MTG-SHARED','user_id',ub::text),ua);
-  insert into convay_private.recording_capture_jobs(reservation_id,tenant_id,meeting_id,session_id,room_name,leader_id,policy_revision,entitlement_until,expires_at,retention_until)
-    values(i,a,'MTG-SHARED','SES-C',room,ua,'policy-test-v1',now()+interval '10 minutes',now()+interval '5 minutes',now()+interval '1 day');
+  insert into convay_private.recording_capture_policies(policy_id,tenant_id,policy_revision,consent_notice,entitlement_reference,valid_from,entitlement_until,max_capture_seconds,retention_seconds,max_open_jobs)
+    values(pol,a,'policy-test-v1','Synthetic only','fixture entitlement',now()-interval '1 hour',now()+interval '10 minutes',300,86400,2);
+  insert into convay_private.recording_capture_jobs(reservation_id,policy_id,tenant_id,meeting_id,session_id,room_name,leader_id,policy_revision,entitlement_until,expires_at,retention_until,prepared_at)
+    values(i,pol,a,'MTG-SHARED','SES-C',room,ua,'policy-test-v1',now()+interval '10 minutes',now()+interval '5 minutes',now()+interval '1 day',now());
   begin perform public.convay_recording_authorize(i,room,'SES-C','start',array[leader,attendee]);raise exception 'Disabled job started';exception when insufficient_privilege then null;end;
   perform set_config('request.jwt.claim.sub',uc::text,true);
   begin perform public.convay_set_recording_consent(i,'policy-test-v1',true);raise exception 'Foreign consent';exception when insufficient_privilege then null;end;

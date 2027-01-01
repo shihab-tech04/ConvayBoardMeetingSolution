@@ -138,3 +138,39 @@ export function createRecordingControlHandler(deps:RecordingControlDeps){
     }
   };
 }
+
+// An explicitly installed trusted scheduler invokes POST /poll with no body.
+// This does not create jobs or assert provider state. The bounded feed comes
+// from SQL and every exact command still passes the existing control handler.
+export function createRecordingPollHandler(deps:RecordingControlDeps,pending:(limit:number)=>Promise<unknown>){
+  const control=createRecordingControlHandler(deps), limit=4;
+  return async(request:Request):Promise<Response>=>{
+    if(request.method!=="POST")return reply(405,{error:"Method not allowed"});
+    if(!deps.enabled||deps.workerToken.length<32)return reply(503,{error:"Recording control unavailable"});
+    if(request.headers.has("Origin")||!await sameToken(request.headers.get("Authorization"),deps.workerToken))
+      return reply(403,{error:"Recording control denied"});
+    if(request.body!==null || (request.headers.get("Content-Length")!==null&&request.headers.get("Content-Length")!=="0"))
+      return reply(400,{error:"Invalid recording poll"});
+    let commands:RecordingCommand[];
+    try{
+      const raw=await pending(limit);
+      if(!Array.isArray(raw)||raw.length>limit)throw Error("Invalid work feed");
+      commands=raw.map(parseRecordingCommand);
+      if(new Set(commands.map(c=>c.reservationId)).size!==commands.length)throw Error("Duplicate recording work");
+    }catch{return reply(409,{error:"Recording work feed unavailable"});}
+    const reports=await Promise.allSettled(commands.map(c=>control(new Request("https://convay.internal/recording-control",{
+      method:"POST",headers:{Authorization:"Bearer "+deps.workerToken},body:JSON.stringify(c),
+    }))));
+    // A receipt marked unknown is not a verified operation. Never present
+    // queued work or an accepted HTTP response as active capture.
+    let verified=0;
+    for(const report of reports){
+      if(report.status!=="fulfilled"||!report.value.ok)continue;
+      try{
+        const result=await report.value.json();
+        if(obj(result)&&typeof result.state==="string"&&states.has(result.state)&&result.state!=="unknown")verified++;
+      }catch{/* no success without a verified receipt */}
+    }
+    return reply(verified===commands.length?200:207,{attempted:commands.length,verified,unverified:commands.length-verified});
+  };
+}

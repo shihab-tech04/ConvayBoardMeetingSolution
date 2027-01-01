@@ -2,14 +2,47 @@
 -- policy presentation, admission/consent enforcement and watchdog are release
 -- prerequisites. This is a private authorized command/receipt boundary only.
 begin;
+-- Owner-provisioned, immutable real policy facts. No default entitlement, price,
+-- retention or consent notice. A revision can be revoked, not rewritten/reused.
+create table convay_private.recording_capture_policies (
+  policy_id uuid primary key default gen_random_uuid(),
+  tenant_id uuid,
+  policy_revision text not null check(length(btrim(policy_revision)) between 1 and 180),
+  consent_notice text not null check(length(btrim(consent_notice)) between 1 and 12000),
+  entitlement_reference text not null check(length(btrim(entitlement_reference)) between 1 and 500),
+  valid_from timestamptz not null, entitlement_until timestamptz not null,
+  max_capture_seconds integer not null check(max_capture_seconds>0),
+  retention_seconds integer not null check(retention_seconds>=max_capture_seconds),
+  max_open_jobs integer not null check(max_open_jobs>0),
+  revoked_at timestamptz,
+  check(valid_from<entitlement_until),
+  unique nulls not distinct(tenant_id,policy_revision)
+);
+create unique index recording_capture_one_policy on convay_private.recording_capture_policies(tenant_id) nulls not distinct where revoked_at is null;
+alter table convay_private.recording_capture_policies enable row level security;
+revoke all on convay_private.recording_capture_policies from public,anon,authenticated,service_role;
+create function convay_private.recording_policy_immutable() returns trigger language plpgsql set search_path='' as $immutable$
+begin
+  if tg_op='DELETE' or old.revoked_at is not null or new.revoked_at is null
+    or (to_jsonb(old)-'revoked_at') is distinct from (to_jsonb(new)-'revoked_at')
+    then raise exception 'Recording policy facts are immutable' using errcode='42501';end if;
+  return new;
+end $immutable$;
+revoke all on function convay_private.recording_policy_immutable() from public,anon,authenticated,service_role;
+create trigger recording_policy_immutable before update or delete on convay_private.recording_capture_policies
+for each row execute function convay_private.recording_policy_immutable();
+
 create table convay_private.recording_capture_jobs (
-  reservation_id uuid primary key, tenant_id uuid, meeting_id text not null,
+  reservation_id uuid primary key, policy_id uuid not null references convay_private.recording_capture_policies(policy_id),
+  tenant_id uuid, meeting_id text not null,
   session_id text not null, room_name text not null check(room_name ~ '^cv-room-[0-9a-f]{40}$'),
   leader_id uuid not null, enabled boolean not null default false,
   policy_revision text not null check(length(btrim(policy_revision))>0),
   entitlement_until timestamptz not null, expires_at timestamptz not null,
-  retention_until timestamptz not null,
-  check(expires_at <= entitlement_until and expires_at <= retention_until)
+  retention_until timestamptz not null, prepared_at timestamptz not null default clock_timestamp(),
+  stop_requested_at timestamptz, dispatch_after timestamptz not null default clock_timestamp(),
+  check(expires_at <= entitlement_until and expires_at <= retention_until),
+  unique nulls not distinct (tenant_id,meeting_id,session_id)
 );
 create unique index recording_capture_one_enabled_room on convay_private.recording_capture_jobs(room_name) where enabled;
 create table convay_private.recording_capture_consents (
@@ -21,6 +54,42 @@ create table convay_private.recording_capture_consents (
 alter table convay_private.recording_capture_jobs enable row level security;
 alter table convay_private.recording_capture_consents enable row level security;
 revoke all on convay_private.recording_capture_jobs,convay_private.recording_capture_consents from public,anon,authenticated,service_role;
+-- Append immutable decision evidence; a changed affirmative decision does not
+-- overwrite the historical withdrawal that preceded it.
+create table convay_private.recording_consent_events (
+  event_id bigint generated always as identity primary key,
+  reservation_id uuid not null references convay_private.recording_capture_jobs(reservation_id),
+  participant_id uuid not null, policy_revision text not null,
+  consented boolean not null, decision_at timestamptz not null, consent_until timestamptz not null
+);
+alter table convay_private.recording_consent_events enable row level security;
+revoke all on convay_private.recording_consent_events from public,anon,authenticated,service_role;
+create function convay_private.record_recording_consent_event() returns trigger language plpgsql security invoker set search_path='' as $event$
+begin
+  if tg_op='UPDATE' and to_jsonb(old) is not distinct from to_jsonb(new) then return new;end if;
+  insert into convay_private.recording_consent_events(reservation_id,participant_id,policy_revision,consented,decision_at,consent_until)
+    values(new.reservation_id,new.participant_id,new.policy_revision,new.revoked_at is null,coalesce(new.revoked_at,new.consented_at),new.consent_until);
+  return new;
+end $event$;
+revoke all on function convay_private.record_recording_consent_event() from public,anon,authenticated,service_role;
+create trigger recording_consent_event after insert or update on convay_private.recording_capture_consents
+for each row execute function convay_private.record_recording_consent_event();
+
+
+-- Lock the exact policy facts during use. Revocation and expiration deny
+-- new consent or capture leases even when a prepared job still exists.
+create function convay_private.recording_policy_current(j convay_private.recording_capture_jobs)
+returns boolean language plpgsql security invoker set search_path='' as $current$
+declare p convay_private.recording_capture_policies%rowtype;
+begin
+  select * into p from convay_private.recording_capture_policies where policy_id=j.policy_id for share;
+  return found and p.tenant_id is not distinct from j.tenant_id and p.policy_revision=j.policy_revision
+    and p.revoked_at is null and p.valid_from<=clock_timestamp() and p.entitlement_until>clock_timestamp()
+    and j.entitlement_until<=p.entitlement_until
+    and j.expires_at<=j.prepared_at+make_interval(secs=>p.max_capture_seconds)
+    and j.retention_until<=j.prepared_at+make_interval(secs=>p.retention_seconds);
+end $current$;
+revoke all on function convay_private.recording_policy_current(convay_private.recording_capture_jobs) from public,anon,authenticated,service_role;
 
 create function public.convay_set_recording_consent(p_id uuid,p_policy text,p_consent boolean)
 returns jsonb language plpgsql security definer set search_path='' as $consent$
@@ -37,11 +106,13 @@ begin
   end if;
   expiry:=least(j.expires_at,j.entitlement_until,j.retention_until);
   if expiry<=clock_timestamp() or p_policy is distinct from j.policy_revision
+    or j.stop_requested_at is not null
     or not coalesce(convay_private.has_permission('mtg_join'),false)
     or not exists(select 1 from public.user_profiles p where p.user_id=actor and p.account_status='active')
     then raise exception 'Recording consent unavailable' using errcode='42501';end if;
   select * into strict scope from convay_private.resolve_live_attendance_scope(j.tenant_id,j.meeting_id,j.session_id);
-  if scope.canonical_meeting_id is distinct from j.meeting_id or scope.active_session_id is distinct from j.session_id
+  if not coalesce(convay_private.recording_policy_current(j),false)
+    or scope.canonical_meeting_id is distinct from j.meeting_id or scope.active_session_id is distinct from j.session_id
     or not exists(select 1 from public.convay_entity_records l where l.entity_key='bms.meetingParticipantLinks'
       and l.tenant_id is not distinct from j.tenant_id and l.payload->>'meeting_id'=j.meeting_id and l.payload->>'user_id'=actor::text)
     then raise exception 'Recording consent unavailable' using errcode='42501';end if;
@@ -65,7 +136,7 @@ declare prev text:=current_setting('request.jwt.claim.sub',true); scope record;
   c convay_private.recording_capture_consents%rowtype; actor text; deadline timestamptz;
   room_identity text; outcome float8:=0;
 begin
-  if not j.enabled or coalesce(cardinality(p_identities),0) not between 1 and 256
+  if not j.enabled or j.stop_requested_at is not null or coalesce(cardinality(p_identities),0) not between 1 and 256
     or exists(select 1 from unnest(p_identities) v where v is null or v !~ '^cv-user-[0-9a-f]{40}$')
     or (select count(distinct v) from unnest(p_identities) v)<>cardinality(p_identities)
     then return 0;end if;
@@ -78,7 +149,8 @@ begin
       and tenant_id is not distinct from j.tenant_id and record_id=scope.meeting_record_id;
     select * into strict s from public.convay_entity_records where entity_key='bms.liveSessions'
       and tenant_id is not distinct from j.tenant_id and record_id=scope.active_session_id;
-    if s.payload->>'session_status' is distinct from 'active' or scope.canonical_meeting_id is distinct from j.meeting_id
+    if not coalesce(convay_private.recording_policy_current(j),false)
+      or s.payload->>'session_status' is distinct from 'active' or scope.canonical_meeting_id is distinct from j.meeting_id
       or not coalesce(convay_private.has_permission('mtg_start'),false)
       or not coalesce(convay_private.is_meeting_leader(j.leader_id,m.payload,m.created_by),false)
       or not exists(select 1 from public.user_profiles p where p.user_id=j.leader_id and p.account_status='active')

@@ -77,3 +77,37 @@ describe("LM-04 service-only recording controller",()=>{
    expect(()=>parseRecordingCommand({...base,action:"start",consented:true})).toThrow();
  });
 });
+
+import { createRecordingPollHandler } from "../../supabase/functions/convay-recording-control/control";
+describe("trusted bounded recording dispatch/watchdog poll",()=>{
+  const pollReq=(headers:Record<string,string>={Authorization:"Bearer "+token},options:RequestInit={})=>new Request("https://unit.test/control/poll",{method:"POST",headers,...options});
+  it("rejects browser, wrong token, payload and disabled scheduler before querying work",async()=>{
+    const f=fixture();const pending=vi.fn(async()=>[]);
+    const handler=createRecordingPollHandler(f.deps,pending);
+    expect((await handler(pollReq({Authorization:"Bearer wrong"}))).status).toBe(403);
+    expect((await handler(pollReq({Authorization:"Bearer "+token,Origin:"https://app.test"}))).status).toBe(403);
+    expect((await handler(pollReq(undefined,{body:"{}"}))).status).toBe(400);
+    expect((await createRecordingPollHandler({...f.deps,enabled:false},pending)(pollReq())).status).toBe(503);
+    expect(pending).not.toHaveBeenCalled();
+  });
+  it("never dispatches malformed, oversized or duplicate feed",async()=>{
+    const f=fixture();
+    for(const result of [[{...base,action:"start",tenantId:tenant}],[{...base,action:"start"},{...base,action:"stop"}],Array(5).fill({...base,action:"start"})]){
+      expect((await createRecordingPollHandler(f.deps,async()=>result)(pollReq())).status).toBe(409);
+    }
+    expect(f.transport.start).not.toHaveBeenCalled();expect(f.transport.stop).not.toHaveBeenCalled();
+  });
+  it("uses exact SQL start work through the existing controller, not a bypass",async()=>{
+    const f=fixture();const pending=vi.fn(async()=>[{...base,action:"start"}]);
+    const res=await createRecordingPollHandler(f.deps,pending)(pollReq());
+    expect(pending).toHaveBeenCalledExactlyOnceWith(4);
+    expect(res.status).toBe(200);expect(await res.json()).toEqual({attempted:1,verified:1,unverified:0});
+    expect(f.transport.start).toHaveBeenCalledTimes(1);
+  });
+  it("failed/ambiguous reservation readback is explicitly unverified, never counted as active",async()=>{
+    const f=fixture({authorize:vi.fn(async c=>authorization(c,{state:"issued",providerId:null,dispatchAllowed:false,captureAllowed:false,leaseSeconds:0}))});
+    const res=await createRecordingPollHandler(f.deps,async()=>[{...base,action:"reconcile"}])(pollReq());
+    expect(res.status).toBe(207);expect(await res.json()).toEqual({attempted:1,verified:0,unverified:1});
+    expect(f.transport.start).not.toHaveBeenCalled();
+  });
+});
