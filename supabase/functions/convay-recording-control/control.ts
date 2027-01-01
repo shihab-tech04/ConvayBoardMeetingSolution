@@ -87,7 +87,22 @@ export function createRecordingControlHandler(deps:RecordingControlDeps){
     return e;
   }
   async function reconcile(cmd:RecordingCommand,auth:Authorization & {deadline:number}){
-    if(auth.providerId===null)return {...responseIdentity(cmd),state:auth.state==="not_started"?"not_started":"unknown",captureAllowed:false,stopPending:auth.state==="issued"};
+    if(auth.providerId===null){
+      if(auth.state==="not_started")return {...responseIdentity(cmd),state:"not_started",captureAllowed:false,stopPending:false};
+      // A lost start ACK is never another start. The original provider
+      // request must independently prove this exact reservation output.
+      const key=recordingObjectKey(auth);
+      const found=(await deps.transport.list(auth.roomName)).filter(e=>
+        e.roomName===auth.roomName&&e.privateRequestedOutputKey===key);
+      if(found.length!==1)return {...responseIdentity(cmd),state:"unknown",captureAllowed:false,stopPending:true};
+      const e=found[0];projectRecordingEvidence(auth,e);
+      const state=verifyReceipt(cmd,e.egressId,await deps.bind(cmd,e.egressId));
+      if(state!=="starting"&&!["recording","processing","ready","failed"].includes(state))throw Error("Unverified recording recovery");
+      const next:RecordingCommand={...cmd,action:cmd.action==="stop"?"stop":"reconcile"};
+      const fresh=await authorize(next);
+      if(fresh.providerId!==e.egressId)throw Error("Recovered provider binding unavailable");
+      return reconcile(next,fresh);
+    }
     const r:RecordingReservation=auth;
     let stopRequired=cmd.action==="stop"||!auth.captureAllowed||now()>=auth.deadline;
     let e=stopRequired?await cleanupBound(r):await exact(r);
@@ -173,4 +188,44 @@ export function createRecordingPollHandler(deps:RecordingControlDeps,pending:(li
     }
     return reply(verified===commands.length?200:207,{attempted:commands.length,verified,unverified:commands.length-verified});
   };
+}
+
+// Service-only, explicitly configured non-versioned-object expiry worker.
+// Unknown, active and unscoped objects never enter this feed. No caller
+// chooses an object. Neither a DELETE ACK nor a public-bucket 404 is proof.
+type ExpiryWork=RecordingReservation & {sessionId:string;objectKey:string};
+export interface RecordingRetentionDeps {
+ enabled:boolean;workerToken:string;privateBucket():Promise<boolean>;
+ expired(limit:number):Promise<unknown>;
+ eraseAndVerifyAbsent(objectKey:string):Promise<boolean>;
+ confirm(work:ExpiryWork):Promise<unknown>;
+}
+export function createRecordingRetentionHandler(deps:RecordingRetentionDeps){
+ return async(request:Request):Promise<Response>=>{
+  if(request.method!=="POST")return reply(405,{error:"Method not allowed"});
+  if(!deps.enabled||deps.workerToken.length<32)return reply(503,{error:"Recording retention unavailable"});
+  if(request.headers.has("Origin")||!await sameToken(request.headers.get("Authorization"),deps.workerToken))return reply(403,{error:"Recording retention denied"});
+  if(request.body!==null||(request.headers.get("Content-Length")!==null&&request.headers.get("Content-Length")!=="0"))return reply(400,{error:"Invalid retention poll"});
+  let work:ExpiryWork[];
+  try{
+   if(!await deps.privateBucket())throw Error("Private bucket unavailable");
+   const raw=await deps.expired(4);
+   if(!Array.isArray(raw)||raw.length>4)throw Error("Invalid expiry feed");
+   work=raw.map(v=>{
+    if(!obj(v)||!match(v.reservationId,uuid)||!match(v.roomName,room)||!match(v.sessionId,session)
+      ||(v.tenantId!==null&&!match(v.tenantId,uuid))||Object.keys(v).some(k=>!["reservationId","tenantId","roomName","sessionId","objectKey"].includes(k)))throw Error("Invalid expiry work");
+    const r={reservationId:v.reservationId,tenantId:v.tenantId,roomName:v.roomName,providerId:null,sessionId:v.sessionId} as const;
+    const key=recordingObjectKey(r);if(v.objectKey!==key)throw Error("Object scope mismatch");
+    return {...r,objectKey:key};
+   });
+   if(new Set(work.map(w=>w.reservationId)).size!==work.length)throw Error("Duplicate expiry work");
+  }catch{return reply(409,{error:"Recording expiry feed unavailable"});}
+  const results=await Promise.allSettled(work.map(async w=>{
+   if(!await deps.privateBucket()||!await deps.eraseAndVerifyAbsent(w.objectKey)||!await deps.privateBucket())return false;
+   const r=await deps.confirm(w);
+   return obj(r)&&r.reservationId===w.reservationId&&r.roomName===w.roomName&&r.sessionId===w.sessionId&&r.objectKey===w.objectKey&&r.absent===true;
+  }));
+  const verified=results.filter(r=>r.status==="fulfilled"&&r.value===true).length;
+  return reply(verified===work.length?200:207,{attempted:work.length,verifiedAbsent:verified,unverified:work.length-verified});
+ };
 }

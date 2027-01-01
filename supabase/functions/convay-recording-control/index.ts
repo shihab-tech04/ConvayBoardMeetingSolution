@@ -1,7 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { RoomServiceClient } from "npm:livekit-server-sdk@2.19.2";
 import { createLiveKitRecordingTransport, type RecordingProviderConfig } from "../convay-livekit/livekitRecordingEgress.ts";
-import { createRecordingControlHandler,createRecordingPollHandler,type RecordingControlDeps } from "./control.ts";
+import { createRecordingControlHandler,createRecordingPollHandler,createRecordingRetentionHandler,type RecordingControlDeps } from "./control.ts";
 import type { RecordingEgressTransport, PrivateObjectEvidence } from "../convay-livekit/recordingProvider.ts";
 
 const env=(name:string)=>Deno.env.get(name)??"";
@@ -56,4 +56,30 @@ const deps:RecordingControlDeps={
 };
 const control=createRecordingControlHandler(deps);
 const poll=createRecordingPollHandler(deps,limit=>rpc("convay_recording_pending",{p_limit:limit}));
-Deno.serve(request=>new URL(request.url).pathname.endsWith("/poll")?poll(request):control(request));
+const retention=createRecordingRetentionHandler({
+  // A separate explicit release gate: the provisioned storage must be
+  // verified private, non-versioned, with actual contractual expiry and no
+  // unhandled backup copies or hold obligations. Never enable by default.
+  enabled:configured&&env("CONVAY_RECORDING_ERASURE_ENABLED")==="true",
+  workerToken:token,privateBucket,
+  expired:limit=>rpc("convay_recording_expired_objects",{p_limit:limit}),
+  async eraseAndVerifyAbsent(key){
+    if(!await privateBucket())return false;
+    const path=key.split("/").map(encodeURIComponent).join("/");
+    const exists=()=>fetch(origin+"/storage/v1/object/authenticated/convay-recordings/"+path,{method:"HEAD",headers,redirect:"error",cache:"no-store",signal:AbortSignal.timeout(3000)});
+    const before=await exists();
+    if(before.status===404)return await privateBucket();
+    if(!before.ok)return false;
+    const result=await fetch(origin+"/storage/v1/object/convay-recordings",{method:"DELETE",headers:{...headers,"Content-Type":"application/json"},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(3000),body:JSON.stringify({prefixes:[key]})});
+    // A lost/failed DELETE receipt leaves the work unresolved; the next
+    // attempt independently proves absence without guessing. No prefixes
+    // are supplied other than the exact immutable MP4 object name.
+    if(!result.ok)return false;
+    return (await exists()).status===404&&await privateBucket();
+  },
+  confirm:w=>rpc("convay_recording_confirm_absent",{p_id:w.reservationId,p_room:w.roomName,p_session:w.sessionId,p_object_key:w.objectKey,p_absent:true}),
+});
+Deno.serve(request=>{
+ const path=new URL(request.url).pathname;
+ return path.endsWith("/erasure-poll")?retention(request):path.endsWith("/poll")?poll(request):control(request);
+});

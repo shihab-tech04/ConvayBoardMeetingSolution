@@ -111,3 +111,60 @@ describe("trusted bounded recording dispatch/watchdog poll",()=>{
     expect(f.transport.start).not.toHaveBeenCalled();
   });
 });
+
+
+describe("lost start acknowledgment exact recovery",()=>{
+  const output="tenant/"+tenant+"/"+roomName+"/"+id+".mp4";
+  it("binds exactly one independently proven output, reauthorizes and stops after revocation",async()=>{
+    const f=fixture();let bound=false;
+    vi.mocked(f.deps.authorize).mockImplementation(async c=>authorization(c,{providerId:bound?providerId:null,state:bound?"recording":"issued",dispatchAllowed:false,captureAllowed:false,leaseSeconds:0}));
+    vi.mocked(f.deps.bind).mockImplementation(async()=>{bound=true;return {...base,providerId,state:"starting"}});
+    f.setStatus(1);
+    vi.mocked(f.transport.list).mockImplementation(async()=>[ {...evidence(f.transport.stop.mock.calls.length?2:1),privateRequestedOutputKey:output} ]);
+    const r=await f.handler(req("stop"));
+    expect(r.status).toBe(200);expect(await r.json()).toMatchObject({state:"processing",providerId,captureAllowed:false});
+    expect(f.deps.bind).toHaveBeenCalledExactlyOnceWith({...base,action:"stop"},providerId);
+    expect(f.transport.start).not.toHaveBeenCalled();expect(f.transport.stop).toHaveBeenCalledExactlyOnceWith(providerId);
+  });
+  it.each([ {jobs:[]}, {jobs:[{...evidence(1),privateRequestedOutputKey:"wrong"}]}, {jobs:[{...evidence(1),roomName:"foreign",privateRequestedOutputKey:output}]}, {jobs:[{...evidence(1),privateRequestedOutputKey:output},{...evidence(1),egressId:"EG_duplicate",privateRequestedOutputKey:output}]} ])("rejects absent, foreign or ambiguous output proof",async({jobs})=>{
+    const f=fixture({authorize:vi.fn(async c=>authorization(c,{state:"issued",providerId:null,dispatchAllowed:false,captureAllowed:false,leaseSeconds:0}))});
+    vi.mocked(f.transport.list).mockResolvedValue(jobs as EgressEvidence[]);
+    const res=await f.handler(req("stop"));expect(await res.json()).toMatchObject({state:"unknown",stopPending:true});
+    expect(f.deps.bind).not.toHaveBeenCalled();expect(f.transport.stop).not.toHaveBeenCalled();expect(f.transport.start).not.toHaveBeenCalled();
+  });
+});
+
+
+import { createRecordingRetentionHandler } from "../../supabase/functions/convay-recording-control/control";
+describe("recording expiration exact-object worker",()=>{
+ const key="tenant/"+tenant+"/"+roomName+"/"+id+".mp4",work={...base,tenantId:tenant,objectKey:key};
+ const request=(options:RequestInit={})=>new Request("https://unit.test/erasure-poll",{method:"POST",headers:{Authorization:"Bearer "+token},...options});
+ function fixtureRetention(){
+  const deps={enabled:true,workerToken:token,privateBucket:vi.fn(async()=>true),expired:vi.fn(async():Promise<unknown>=>[work]),eraseAndVerifyAbsent:vi.fn(async()=>true),confirm:vi.fn(async()=>({...work,absent:true}))};
+  return {deps,handler:createRecordingRetentionHandler(deps)};
+ }
+ it("rejects wrong worker, browser, user body, disabled flag and public bucket before deleting",async()=>{
+  const f=fixtureRetention();
+  expect((await f.handler(request({headers:{Authorization:"Bearer wrong"}}))).status).toBe(403);
+  expect((await f.handler(request({headers:{Authorization:"Bearer "+token,Origin:"https://app.test"}}))).status).toBe(403);
+  expect((await f.handler(request({body:"{}"}))).status).toBe(400);
+  expect((await createRecordingRetentionHandler({...f.deps,enabled:false})(request())).status).toBe(503);
+  f.deps.privateBucket.mockResolvedValue(false);expect((await f.handler(request())).status).toBe(409);
+  expect(f.deps.expired).not.toHaveBeenCalled();expect(f.deps.eraseAndVerifyAbsent).not.toHaveBeenCalled();
+ });
+ it("does not delete mismatched, caller-controlled or duplicate work",async()=>{
+  const f=fixtureRetention();
+  for(const items of [[{...work,objectKey:key+"other"}],[{...work,providerId:"EG_other"}],[work,work],Array(5).fill(work)]){
+   f.deps.expired.mockResolvedValue(items);expect((await f.handler(request())).status).toBe(409);
+  }
+  expect(f.deps.eraseAndVerifyAbsent).not.toHaveBeenCalled();
+ });
+ it("requires independent absence before persisting exact receipt",async()=>{
+  const f=fixtureRetention();f.deps.eraseAndVerifyAbsent.mockResolvedValueOnce(false);
+  expect(await (await f.handler(request())).json()).toEqual({attempted:1,verifiedAbsent:0,unverified:1});
+  expect(f.deps.confirm).not.toHaveBeenCalled();
+  expect(await (await f.handler(request())).json()).toEqual({attempted:1,verifiedAbsent:1,unverified:0});
+  expect(f.deps.expired).toHaveBeenCalledWith(4);expect(f.deps.eraseAndVerifyAbsent).toHaveBeenCalledWith(key);
+  expect(f.deps.confirm).toHaveBeenCalledWith({...work,providerId:null});
+ });
+});

@@ -19,6 +19,8 @@ export interface EgressEvidence {
   roomName: string;
   status: number;
   backupStorageUsed?: boolean;
+  /** Exact server-configured private output from independent provider request readback. */
+  privateRequestedOutputKey?: string;
 }
 export interface RecordingReceipt {
   providerId: string;
