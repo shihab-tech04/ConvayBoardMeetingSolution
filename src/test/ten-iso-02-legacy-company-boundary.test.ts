@@ -48,3 +48,24 @@ describe("TEN-ISO-02 legacy records cannot become a company data bypass", () => 
     expect(migration).not.toMatch(/GRANT (SELECT|INSERT|UPDATE|DELETE|ALL) ON (public\.convay_entity_records|storage\.objects)/i);
   });
 });
+
+// Original migration is immutable. This later migration is the effective
+// legacy predicate after the historical migration chain is replayed.
+describe("TEN-03 / TEN-08 current revocation-safe legacy boundary", () => {
+  const fix = readFileSync(
+    "supabase/migrations/20270101021943_convay_tenant_legacy_revocation_boundary.sql",
+    "utf8",
+  );
+  it("excludes any retained membership, not just a currently active tenant", () => {
+    expect(fix).toMatch(/not exists\s*\(\s*select 1\s+from convay_private\.tenant_memberships m\s+where m\.user_id=p\.user_id\s*\)/i);
+    expect(fix).not.toMatch(/m\.membership_state|m\.revoked_at|t\.lifecycle_state/i);
+    expect(fix).toContain("p.account_status='active'");
+    expect(fix).toContain("p.account_role='super_admin'");
+    expect(fix).toContain("p.user_id=(select auth.uid())");
+  });
+  it("preserves feature grants, tenant and Storage policies and legacy records", () => {
+    expect(fix).toMatch(/revoke all on function convay_private\.legacy_unscoped_authorized\(\)\s+from public,anon,authenticated/i);
+    expect(fix).toMatch(/grant execute on function convay_private\.legacy_unscoped_authorized\(\)\s+to authenticated/i);
+    expect(fix).not.toMatch(/(create|drop|alter)\s+policy|(?:update|delete from|insert into)\s+public\.convay_entity_records/i);
+  });
+});

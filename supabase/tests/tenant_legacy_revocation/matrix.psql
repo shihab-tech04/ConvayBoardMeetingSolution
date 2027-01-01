@@ -1,0 +1,7 @@
+\set ON_ERROR_STOP on
+\ir fixture.sql
+\ir ../../migrations/20261124041253_convay_tenant_registry_storage_boundary.sql
+\ir ../../migrations/20261124052133_convay_tenant_legacy_visibility_boundary.sql
+\ir before.sql
+\ir ../../migrations/20270101021943_convay_tenant_legacy_revocation_boundary.sql
+\ir after.sql

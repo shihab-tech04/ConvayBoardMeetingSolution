@@ -1,0 +1,35 @@
+name: Convay TEN-03 and TEN-08 — legacy boundary after revocation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/20270101021943_convay_tenant_legacy_revocation_boundary.sql'
+      - 'supabase/tests/tenant_legacy_revocation/**'
+      - '.github/workflows/convay-tenant-legacy-revocation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start isolated PostgreSQL 17
+        run: |
+          set -euo pipefail
+          docker run -d --name convay-ten-legacy-db -e POSTGRES_PASSWORD=synthetic-only -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for attempt in $(seq 1 45); do
+            if docker exec convay-ten-legacy-db pg_isready -U postgres >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - name: Reproduce original failure then prove corrected real SQL policy
+        run: docker exec convay-ten-legacy-db psql -X -U postgres -v ON_ERROR_STOP=1 -f /workspace/supabase/tests/tenant_legacy_revocation/matrix.psql
+      - name: Remove test database
+        if: always()
+        run: docker rm -f convay-ten-legacy-db || true

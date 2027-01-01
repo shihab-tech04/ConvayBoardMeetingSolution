@@ -15,3 +15,14 @@ exec(
     ),
     scope,
 )
+
+# Independently named regression, after the existing participant journey has
+# completed, using the same isolated signed Auth/REST infrastructure.
+exec(
+    compile(
+        (root / "supabase/tests/tenant_legacy_revocation/auth_assertions.py").read_text(),
+        "tenant_legacy_revocation/auth_assertions.py",
+        "exec",
+    ),
+    scope,
+)
