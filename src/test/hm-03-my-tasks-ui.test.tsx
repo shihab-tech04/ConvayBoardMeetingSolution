@@ -1,5 +1,5 @@
 import React from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 
 const state = vi.hoisted(() => ({
@@ -98,6 +98,8 @@ beforeEach(() => {
   state.refreshes = 0;
   state.navigate.mockReset();
 });
+
+afterEach(() => { vi.useRealTimers(); });
 
 describe("HM-03 My Tasks screen", () => {
   it("does not list Anna's tasks for Ann", () => {
@@ -201,14 +203,24 @@ describe("HM-03 My Tasks screen", () => {
   });
 
   it("moves completed work out of the active queue while keeping it in Completed", () => {
-    const today = new Date().toISOString().slice(0, 10);
+    // Freeze the actual local month boundary, where the UTC month may differ.
+    const now = new Date(2027, 0, 1, 0, 15);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
     state.data.actions = [{
       id: "done-now",
       action_title: "Completed follow-up",
       assigned_to: "Ann",
       implementation_status: "Completed",
-      updated_at: `${today}T12:00:00.000Z`,
-      due_date: today,
+      updated_at: now.toISOString(),
+      due_date: "2027-01-01",
+    }, {
+      id: "done-previous-month",
+      action_title: "Previous month completed follow-up",
+      assigned_to: "Ann",
+      implementation_status: "Completed",
+      updated_at: new Date(2026, 11, 31, 23, 45).toISOString(),
+      due_date: "2026-12-31",
     }];
 
     render(<PSRDashboardPage />);
@@ -224,5 +236,6 @@ describe("HM-03 My Tasks screen", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Completed (1)" }));
     expect(screen.getByText("Completed follow-up")).toBeInTheDocument();
+    expect(screen.queryByText("Previous month completed follow-up")).not.toBeInTheDocument();
   });
 });

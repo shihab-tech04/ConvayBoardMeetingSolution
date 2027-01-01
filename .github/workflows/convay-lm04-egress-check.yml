@@ -3,8 +3,12 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'supabase/tests/live_recording_reservation/**'
+      - 'supabase/tests/live_attendance_scoped/activation_candidate.sql'
       - 'supabase/functions/convay-livekit/recordingProvider.ts'
       - 'supabase/functions/convay-livekit/livekitRecordingEgress.ts'
+      - 'supabase/functions/convay-recording-control/**'
+      - 'src/test/lm-04-recording-control-gateway.test.ts'
       - '.github/workflows/convay-lm04-egress-check.yml'
   workflow_dispatch:
 permissions:
@@ -21,4 +25,25 @@ jobs:
         with:
           deno-version: v2.x
       - name: Check actual pinned SDK types without provider credentials
-        run: deno check --no-lock --node-modules-dir=auto supabase/functions/convay-livekit/livekitRecordingEgress.ts
+        run: deno check --no-lock --node-modules-dir=auto supabase/functions/convay-livekit/livekitRecordingEgress.ts supabase/functions/convay-recording-control/index.ts
+  recording-reservation-sql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start disposable PostgreSQL 17
+        run: |
+          docker run -d --name convay-recording-fixture -e POSTGRES_PASSWORD=isolated-fixture-only -e POSTGRES_DB=fixture -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for n in $(seq 1 45); do docker exec convay-recording-fixture pg_isready -U postgres -d fixture && exit 0; sleep 2; done
+          exit 1
+      - name: Execute exact private reservation and denial matrix
+        run: |
+          set -euo pipefail
+          for f in supabase/tests/live_attendance_scoped/bootstrap.sql supabase/migrations/20261123011852_convay_authoritative_live_attendance.sql supabase/migrations/20261123094219_convay_quorum_snapshot_safeupdate.sql supabase/tests/live_attendance_scoped/activation_candidate.sql supabase/tests/live_recording_reservation/activation_candidate.sql supabase/tests/live_recording_reservation/matrix.sql supabase/tests/live_recording_reservation/control_candidate.sql supabase/tests/live_recording_reservation/control_matrix.sql supabase/tests/live_recording_reservation/provisioning_candidate.sql supabase/tests/live_recording_reservation/provisioning_matrix.sql supabase/tests/live_recording_reservation/retention_candidate.sql supabase/tests/live_recording_reservation/retention_matrix.sql; do
+            docker exec convay-recording-fixture psql -X -v ON_ERROR_STOP=1 -U postgres -d fixture -f "/workspace/$f"
+          done
+      - name: Destroy disposable PostgreSQL
+        if: always()
+        run: docker rm -f convay-recording-fixture || true

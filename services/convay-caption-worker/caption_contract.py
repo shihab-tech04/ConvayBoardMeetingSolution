@@ -70,12 +70,31 @@ def validate_scope(context, response, track=None):
         raise PermissionError("Caption authorization scope mismatch")
 
 
-def lease_deadline(context, response, track=None, now=None):
+def lease_deadline(context, response, track=None, now=None, *, request_started=None):
     validate_scope(context, response, track)
     seconds = response.get("leaseSeconds")
     if type(seconds) not in (float, int) or not math.isfinite(seconds) or not 0 < seconds <= 5:
         raise PermissionError("Invalid caption authorization lease")
-    return (time.monotonic() if now is None else now) + seconds
+    received = time.monotonic() if now is None else now
+    started = received if request_started is None else request_started
+    # The remote lease may have started while the response was in flight.
+    # Use the conservative request start; a slow network must not extend it.
+    if not (math.isfinite(received) and math.isfinite(started) and started <= received):
+        raise PermissionError("Invalid caption authorization clock")
+    deadline = started + seconds
+    if deadline <= received:
+        raise PermissionError("Caption authorization expired during request")
+    return deadline
+
+
+def remaining_lease(*deadlines, now=None):
+    """Return the strictest current authorization's remaining seconds."""
+    received = time.monotonic() if now is None else now
+    if not deadlines or not math.isfinite(received) or any(
+        not math.isfinite(value) or value <= received for value in deadlines
+    ):
+        raise PermissionError("Caption authorization expired")
+    return min(deadlines) - received
 
 
 def validate_final_text(text):

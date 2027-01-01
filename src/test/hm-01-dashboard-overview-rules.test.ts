@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dashboardCalendarWindow, isMeetingApprovalPending } from "../app/pages/dashboard/dashboardOverviewRules";
+import { dashboardCalendarWindow, dashboardRecordCalendarMonth, isMeetingApprovalPending } from "../app/pages/dashboard/dashboardOverviewRules";
 
 describe("HM-01 executive overview calendar and status", () => {
   it("uses the browser's local calendar date, not a UTC date", () => {
@@ -19,6 +19,22 @@ describe("HM-01 executive overview calendar and status", () => {
     const now = new Date(2026, 2, 7, 23, 30);
     const window = dashboardCalendarWindow(now);
     expect(window).toEqual({ today: "2026-03-07", weekEnd: "2026-03-14" });
+  });
+
+  it("uses the same local month for UTC timestamps at the first and last local minute of each year", () => {
+    const first = new Date(2027, 0, 1, 0, 15);
+    const last = new Date(2026, 11, 31, 23, 45);
+    expect(dashboardRecordCalendarMonth(first.toISOString())).toBe("2027-01");
+    expect(dashboardRecordCalendarMonth(last.toISOString())).toBe("2026-12");
+    expect(dashboardCalendarWindow(first).today.slice(0, 7)).toBe(dashboardRecordCalendarMonth(first.toISOString()));
+  });
+
+  it("does not timezone-shift calendar dates or count malformed values", () => {
+    expect(dashboardRecordCalendarMonth("2027-01-01")).toBe("2027-01");
+    expect(dashboardRecordCalendarMonth("2026-12-31")).toBe("2026-12");
+    for (const value of [null, "", "2027-02-30", "2027-02-30T12:00:00Z", "2027-13-01", "not a timestamp", "2027-01"]) {
+      expect(dashboardRecordCalendarMonth(value)).toBeNull();
+    }
   });
 
   it("counts actual meeting approvals but excludes minutes preparation", () => {

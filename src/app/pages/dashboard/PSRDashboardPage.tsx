@@ -22,7 +22,7 @@ import {
 import { useDocumentAcknowledgementRegistry } from "../../data/documentWorkspaceData";
 import { friendlyDue } from "./dateUtils";
 import { fieldMatchesUser, isWorkflowRole, roleAssignmentMatchesUser } from "./homeWorkspaceUtils";
-import { dashboardCalendarWindow } from "./dashboardOverviewRules";
+import { dashboardCalendarWindow, dashboardRecordCalendarMonth } from "./dashboardOverviewRules";
 import { resolveDashboardDataState, retryDashboardSources } from "./dashboardRegistryHealth";
 import { buildPersonalDocumentTasks } from "./personalDocumentTasks";
 import type { TableRow } from "../modulePageUtils";
@@ -260,7 +260,7 @@ export function PSRDashboardPage() {
 
       const status = String(a.implementation_status ?? "");
       if (status === "Completed") {
-        const updated = String(a.updated_at ?? a.due_date ?? "").slice(0, 7);
+        const updated = dashboardRecordCalendarMonth(a.updated_at ?? a.due_date);
         if (updated === monthStr) {
           const due = String(a.due_date ?? "");
           out.push({

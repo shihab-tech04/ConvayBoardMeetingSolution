@@ -21,6 +21,28 @@ export function dashboardCalendarWindow(now: Date): { today: string; weekEnd: st
   return { today: calendarKey(localMidnight), weekEnd: calendarKey(inSevenCalendarDays) };
 }
 
+/**
+ * HM-03: compare completed-action timestamps in the same local calendar as
+ * dashboardCalendarWindow. A database UTC/offset timestamp represents an
+ * instant; a bare date represents a calendar day and must never shift zones.
+ */
+export function dashboardRecordCalendarMonth(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const key = value.trim();
+  const day = /^(\d{4}-\d{2}-\d{2})(?:$|[T ]\d{2}:\d{2})/.exec(key);
+  if (!day) return null;
+  const normalized = new Date(day[1] + "T00:00:00.000Z");
+  // Reject impossible dates (Date may normalize Feb 30 into March).
+  if (!Number.isFinite(normalized.getTime()) || normalized.toISOString().slice(0, 10) !== day[1]) {
+    return null;
+  }
+  if (key === day[1]) return day[1].slice(0, 7);
+  // Supabase/Postgres supplies ISO timestamps (including timezone offsets).
+  // Legacy timezone-less ISO date-times use the browser's local calendar.
+  const timestamp = new Date(key);
+  return Number.isFinite(timestamp.getTime()) ? calendarKey(timestamp).slice(0, 7) : null;
+}
+
 /** Preparing minutes is follow-up work, not an approval waiting for a reviewer. */
 export function isMeetingApprovalPending(status: unknown): boolean {
   return status === "Pending Approval" || status === "Awaiting Approval";
