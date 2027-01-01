@@ -1,0 +1,12 @@
+\set ON_ERROR_STOP on
+-- Fresh DB. Exact production index additions plus prior isolated baseline.
+\ir ../wsf_ten_foundation/bootstrap.sql
+\ir ../wsf_ten_namespace/legacy_unique_fixture.sql
+\ir ../../migrations/20261123065108_convay_governance_body_unique_name_type.sql
+begin;
+\ir ../wsf_ten_foundation/foundation.sql
+\ir seed.sql
+\ir legacy_safe_candidate.sql
+\ir assertions.sql
+rollback;
+\ir rollback_assertions.sql
