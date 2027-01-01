@@ -1,0 +1,36 @@
+name: Convay TEN-03 — legacy-safe namespace rehearsal
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/tests/wsf_ten_namespace_v2/**'
+      - 'supabase/tests/wsf_ten_foundation/**'
+      - 'supabase/tests/wsf_ten_namespace/legacy_unique_fixture.sql'
+      - '.github/workflows/convay-wsf-ten-namespace-v2-isolated.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start isolated PostgreSQL 17
+        run: |
+          set -euo pipefail
+          docker run -d --name convay-ten-namespace-v2-db -e POSTGRES_PASSWORD=synthetic-only -v "$GITHUB_WORKSPACE:/workspace:ro" postgres:17-alpine
+          for attempt in $(seq 1 45); do
+            if docker exec convay-ten-namespace-v2-db pg_isready -U postgres >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - name: Rehearse legacy-safe identity migration and rollback
+        run: docker exec convay-ten-namespace-v2-db psql -X -U postgres -v ON_ERROR_STOP=1 -f /workspace/supabase/tests/wsf_ten_namespace_v2/matrix.psql
+      - name: Remove test database
+        if: always()
+        run: docker rm -f convay-ten-namespace-v2-db || true
